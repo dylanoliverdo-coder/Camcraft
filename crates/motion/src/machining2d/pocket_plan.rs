@@ -78,6 +78,43 @@ pub fn pocket_tool_fits(region: &Region, tool_diameter: f64, stock_to_leave: f64
     Ok(!non_sliver_center(region, tool_diameter * 0.5 + stock_to_leave)?.is_empty())
 }
 
+/// The refusal for a pocket that no legal tool position reaches (lead H1).
+/// Gives the widest circle that fits in the pocket next to the diameter the
+/// tool needs (tool plus wall stock on each side), naming no tool. Keeps the
+/// "pocket is narrower than the tool" prefix callers match on.
+pub(super) fn narrow_pocket(region: &Region, tool_diameter: f64, stock_to_leave: f64) -> GenError {
+    let need = tool_diameter + 2.0 * stock_to_leave;
+    let Some(widest) = widest_circle(region, need * 0.5) else {
+        return GenError::Invalid("pocket is narrower than the tool".into());
+    };
+    let points = if widest >= need { " (the tool touches it only at points)" } else { "" };
+    GenError::Invalid(format!(
+        "pocket is narrower than the tool: the widest circle that fits in the pocket is {widest:.3} mm across{points}; \
+         the tool is {tool_diameter:.3} mm with {stock_to_leave:.3} mm left on each wall, so it needs {need:.3} mm"
+    ))
+}
+
+/// Diameter of the widest circle inside `region`, bisected on the inward
+/// offset and rounded down to 0.001 mm, up to `2 * cap`.
+fn widest_circle(region: &Region, cap: f64) -> Option<f64> {
+    if !(cap.is_finite() && cap > 0.0) {
+        return None;
+    }
+    if !region.offset(-cap).ok()?.is_empty() {
+        return Some(2.0 * cap);
+    }
+    let (mut lo, mut hi) = (0.0_f64, cap);
+    for _ in 0..30 {
+        let mid = 0.5 * (lo + hi);
+        if region.offset(-mid).ok()?.is_empty() {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    Some((2.0 * lo * 1000.0).floor() / 1000.0)
+}
+
 #[cfg(test)]
 mod non_sliver_tests {
     use super::non_sliver_center;
@@ -103,5 +140,35 @@ mod non_sliver_tests {
         let Ok(kept) = non_sliver_center(&reg, 5.0) else { panic!("non_sliver_center") };
         assert_eq!(plain.loops().iter().filter(|l| l.is_ccw()).count(), 2, "fixture must have two pieces");
         assert_eq!(kept, plain);
+    }
+}
+
+#[cfg(test)]
+mod narrow_pocket_tests {
+    use super::narrow_pocket;
+    use crate::geo2d::{Loop, Point2, Region};
+
+    fn rect(w: f64, h: f64) -> Region {
+        let pts = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
+        let Ok(l) = Loop::new(pts.iter().map(|&(x, y)| Point2::new(x, y)).collect()) else {
+            panic!("fixture loop")
+        };
+        let Ok(r) = Region::new(vec![l]) else { panic!("fixture region") };
+        r
+    }
+
+    #[test]
+    fn the_refusal_gives_the_widest_circle_and_what_the_tool_needs() {
+        let msg = narrow_pocket(&rect(40.0, 3.0), 4.0, 0.25).to_string();
+        assert!(msg.contains("pocket is narrower than the tool: "), "{msg}");
+        let w: f64 = msg
+            .split("the pocket is ")
+            .nth(1)
+            .and_then(|r| r.split(" mm").next())
+            .and_then(|v| v.parse().ok())
+            .expect("a width");
+        assert!((w - 3.0).abs() < 0.01 && w <= 3.0, "{msg}");
+        assert!(msg.contains("the tool is 4.000 mm with 0.250 mm left on each wall, so it needs 4.500 mm"), "{msg}");
+        assert!(!msg.contains("touches it only at points"), "{msg}");
     }
 }

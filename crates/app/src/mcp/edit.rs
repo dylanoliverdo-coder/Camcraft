@@ -206,11 +206,17 @@ pub(super) fn add_tool(env: &mut Env, a: &Map<String, Value>) -> Result<Value, S
     let catalog = opt_str(a, "catalog")?;
     let (default_name, tool) = match (catalog, a.get("definition")) {
         (Some(c), None) => {
-            let t = crate::tools::catalog()
-                .into_iter()
-                .find(|(n, _)| *n == c)
-                .map(|(_, t)| t)
-                .ok_or_else(|| format!("no catalog tool named '{c}' - see list_tool_catalog"))?;
+            let entries = crate::tools::catalog();
+            let Some(t) = entries.iter().find(|(n, _)| *n == c).map(|(_, t)| t.clone()) else {
+                // Lead H2: tell an agent that swapped catalog/name which argument holds the catalog entry.
+                let swapped = opt_str(a, "name")?.filter(|n| entries.iter().any(|(e, _)| *e == *n));
+                return Err(match swapped {
+                    Some(n) => format!(
+                        "'{c}' is not a catalog entry; '{n}' in \"name\" is - put it in \"catalog\" (\"name\" is the document's own name for the tool)"
+                    ),
+                    None => format!("no catalog tool named '{c}' - see list_tool_catalog"),
+                });
+            };
             (Some(c.to_owned()), t)
         }
         (None, Some(d)) => {

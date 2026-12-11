@@ -88,7 +88,7 @@ pub fn adaptive_spiral_avoid_on(
     let off = p.tool_diameter * 0.5 + p.stock_to_leave;
     let center = non_sliver_center(region, off)?;
     if center.is_empty() {
-        return Err(GenError::Invalid("pocket is narrower than the tool".into()));
+        return Err(crate::machining2d::pocket_plan::narrow_pocket(region, p.tool_diameter, p.stock_to_leave));
     }
     let plan = plan_corner_reliefs(region, &center, off, relief)?;
     for r in &plan.reliefs {

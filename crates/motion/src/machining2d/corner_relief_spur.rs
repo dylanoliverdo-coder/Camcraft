@@ -143,7 +143,7 @@ pub fn pocket_relief_plan(
     let off = tool_diameter * 0.5 + stock_to_leave;
     let center = non_sliver_center(region, off)?;
     if center.is_empty() {
-        return Err(GenError::Invalid("pocket is narrower than the tool".into()));
+        return Err(crate::machining2d::pocket_plan::narrow_pocket(region, tool_diameter, stock_to_leave));
     }
     plan_corner_reliefs(region, &center, off, relief)
 }

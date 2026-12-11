@@ -224,7 +224,7 @@ pub fn rest_plan(
     let r = tool_diameter * 0.5;
     let own_center = region.offset(-(r + stock_to_leave))?;
     if own_center.is_empty() {
-        return Err(GenError::Invalid("pocket is narrower than the tool".into()));
+        return Err(crate::machining2d::pocket_plan::narrow_pocket(region, tool_diameter, stock_to_leave));
     }
     // What this operation is to leave free of material.
     let target = if stock_to_leave > 0.0 { region.offset(-stock_to_leave)? } else { region.clone() };

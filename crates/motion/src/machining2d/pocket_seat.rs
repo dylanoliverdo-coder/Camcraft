@@ -45,7 +45,7 @@ pub(super) fn pocket_seated_on(
     let center = non_sliver_center(region, off)?;
     if center.is_empty() {
         // Material exists that no legal tool position can reach.
-        return Err(GenError::Invalid("pocket is narrower than the tool".into()));
+        return Err(crate::machining2d::pocket_plan::narrow_pocket(region, p.tool_diameter, p.stock_to_leave));
     }
     let plan = plan_corner_reliefs(region, &center, off, relief)?;
     pocket_over_with_relief(region, &center, p, Vec::new(), false, holes, &plan.reliefs, side, seam)

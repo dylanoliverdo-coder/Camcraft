@@ -187,7 +187,7 @@ fn target_of(region: &Region, tool_diameter: f64, stock_to_leave: f64) -> Result
     }
     let own_center = region.offset(-(tool_diameter * 0.5 + stock_to_leave))?;
     if own_center.is_empty() {
-        return Err(GenError::Invalid("pocket is narrower than the tool".into()));
+        return Err(crate::machining2d::pocket_plan::narrow_pocket(region, tool_diameter, stock_to_leave));
     }
     let target = if stock_to_leave > 0.0 { region.offset(-stock_to_leave)? } else { region.clone() };
     Ok((target, own_center))

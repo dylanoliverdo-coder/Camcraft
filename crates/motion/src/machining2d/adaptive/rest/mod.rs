@@ -89,7 +89,7 @@ fn guarded(region: &Region, p: &PocketParams, stock: &RestStock, guards: Guards)
     let r = p.tool_diameter * 0.5;
     let center = region.offset(-(r + p.stock_to_leave))?;
     if center.is_empty() {
-        return Err(GenError::Invalid("pocket is narrower than the tool".into()));
+        return Err(crate::machining2d::pocket_plan::narrow_pocket(region, p.tool_diameter, p.stock_to_leave));
     }
     let reach = center.offset(r)?;
     // One plan per answer of the stock: depths whose material bound is
