@@ -16,15 +16,15 @@ pub enum Pick {
 }
 #[derive(Copy, Clone, Debug, Hash, Eq, PartialEq, Serialize, Default)]
 pub struct State {
-    pub(crate) gone: u64,
+    pub(crate) gone: [u64; 16],
     pub(crate) side: Option<usize>,
     pub(crate) pending: Option<usize>,
     pub(crate) spindle: Option<usize>,
     loads: usize,
 }
 impl State {
-    fn cut(self, i: usize) -> bool {
-        self.gone & (1 << i) != 0
+    pub(crate) fn cut(self, i: usize) -> bool {
+        self.gone[i / 64] & (1 << (i % 64)) != 0
     }
     pub(crate) fn advance(mut self, pick: Pick) -> Self {
         match pick {
@@ -35,7 +35,7 @@ impl State {
             Pick::Feature(f) => self.pending = Some(f),
             Pick::Tool(t) => {
                 if let Some(f) = self.pending.take() {
-                    self.gone |= 1 << f;
+                    self.gone[f / 64] |= 1 << (f % 64);
                 }
                 self.spindle = Some(t);
             }
@@ -47,6 +47,7 @@ impl State {
 #[derive(Copy, Clone, Default)]
 pub(crate) struct ResultPath {
     pub first: Option<Pick>,
+    pub tie: bool,
     pub minutes: Option<f64>,
     pub complete: bool,
     pub priced: bool,
@@ -59,7 +60,7 @@ impl ResultPath {
         } else if self.complete {
             "dead end"
         } else {
-            "not proven"
+            "not known"
         }
     }
     pub fn best(self) -> Option<f64> {
@@ -100,13 +101,21 @@ impl Graph {
         Ok(graph)
     }
     pub(crate) fn finished(&self, s: State) -> bool {
-        s.gone.count_ones() as usize == self.job.features.len()
+        s.gone
+            .iter()
+            .map(|v| v.count_ones() as usize)
+            .sum::<usize>()
+            == self.job.features.len()
     }
     pub(crate) fn compatible(&self, s: State) -> bool {
         s.pending.is_none_or(|i| i < self.job.features.len())
             && s.side.is_none_or(|i| i < self.job.sides.len())
             && s.spindle.is_none_or(|i| i < self.job.tools.len())
-            && s.gone >> self.job.features.len() == 0
+            && s.gone.iter().enumerate().all(|(i, w)| {
+                w.checked_shr(self.job.features.len().saturating_sub(i * 64) as u32)
+                    .unwrap_or_default()
+                    == 0
+            })
     }
     pub(crate) fn candidates(&self, s: State) -> Vec<Pick> {
         if !self.compatible(s) {
@@ -151,6 +160,15 @@ impl Graph {
                 {
                     return Some(Block("empty", "0 facing pieces".into()));
                 }
+                if side.grip.as_ref().is_none_or(|x| {
+                    x.trim().is_empty()
+                        || matches!(
+                            x.trim().to_ascii_lowercase().as_str(),
+                            "unknown" | "not known" | "none" | "not stated"
+                        )
+                }) {
+                    return Some(Block("unknown", "grip not stated".into()));
+                }
                 None
             }
             Pick::Feature(i) => {
@@ -172,23 +190,23 @@ impl Graph {
                     return Some(b);
                 }
                 if self.policy.pilots.contains(&f.kind)
-                    && !f
-                        .needs
-                        .iter()
-                        .any(|&x| s.cut(x) && self.policy.pilot_kinds.contains(&j.features[x].kind))
+                    && let Some(reason) = self.pilot(s, i)
                 {
-                    return Some(Block("pilot", format!("0 completed pilots for piece {i}")));
+                    return Some(reason);
                 }
                 f.needs
                     .iter()
                     .find(|&&x| !s.cut(x))
                     .map(|x| Block("prior", format!("need piece {x}")))
             }
-            Pick::Tool(t) => self.tables[s.side?][s.pending?].cells[t].block.clone(),
+            Pick::Tool(t) => self.tables[s.side?][s.pending?].cells.get(t).map_or_else(
+                || Some(Block("axis", "wrong entry side".into())),
+                |cell| cell.block.clone(),
+            ),
         }
     }
     pub(crate) fn quote(&self, s: State, t: usize) -> Option<&crate::Quote> {
-        let i = self.tables[s.side?][s.pending?].cells[t].quote?;
+        let i = self.tables[s.side?][s.pending?].cells.get(t)?.quote?;
         self.job.quotes.get(i)
     }
     pub(crate) fn cost(&self, s: State, p: Pick) -> Option<f64> {
@@ -208,6 +226,7 @@ impl Graph {
     pub(crate) fn outcome(&self, s: State, p: Pick) -> ResultPath {
         let mut r = self.memo.get(&s.advance(p)).copied().unwrap_or_default();
         r.minutes = r.minutes.zip(self.cost(s, p)).map(|(a, b)| a + b);
+        r.minutes = r.minutes.filter(|v| v.is_finite());
         r.priced &= r.minutes.is_some();
         r
     }
@@ -230,7 +249,10 @@ impl Graph {
             r.minutes = Some(0.);
         }
         for p in self.candidates(s) {
-            if self.block(s, p).is_some() {
+            if let Some(Block(rule, _)) = self.block(s, p) {
+                if rule == "unknown" {
+                    r.complete = false
+                }
                 continue;
             }
             self.links += 1;
@@ -241,6 +263,9 @@ impl Graph {
                 continue;
             }
             r.priced &= child.priced;
+            if r.found && child.minutes.is_some() && child.minutes == r.minutes {
+                r.tie = true;
+            }
             if !r.found
                 || child
                     .minutes
@@ -248,6 +273,7 @@ impl Graph {
             {
                 r.minutes = child.minutes;
                 r.first = Some(p);
+                r.tie = child.tie;
             }
             r.found = true;
         }
@@ -262,6 +288,9 @@ impl Graph {
         }
         if self.outcome(s, p).status() == "dead end" {
             return Err(self.policy.rules["future"].why.clone());
+        }
+        if !self.outcome(s, p).found {
+            return Err("not known: downstream fit or search incomplete".into());
         }
         Ok(s.advance(p))
     }

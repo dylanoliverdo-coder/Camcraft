@@ -7,7 +7,9 @@ use crate::{
 use serde_json::json;
 
 fn policy() -> Policy {
-    serde_json::from_str(include_str!("../rules.json")).unwrap()
+    let mut p: Policy = serde_json::from_str(include_str!("../rules.json")).unwrap();
+    p.shared=Some(serde_json::from_value(json!({"schema":"hole-rules/1","source":"synthetic","nominal_is_limit":false,"priority":["explicit_limits","general_tolerance","unknown"],"tool_rounding_units":0.5,"no_print_note":"synthetic","axis_line_epsilon_mm":0.001})).unwrap());
+    p
 }
 fn job() -> Job {
     serde_json::from_value(json!({
@@ -15,9 +17,9 @@ fn job() -> Job {
     "sides":[{"label":"top","axis":[0,0,1],"grip":"base","setup_minutes":2},
     {"label":"flip","axis":[0,0,-1],"grip":"shoulder","setup_minutes":3}],
     "features":[
-    {"label":"pilot","kind":"pilot","axis":[0,0,1],"max_diameter_mm":4},
-    {"label":"tap","kind":"tap","axis":[0,0,1],"needs":[0]},
-    {"label":"profile","kind":"contour","axis":[0,0,-1],"depth_mm":8,"corner_mm":3}],
+    {"label":"pilot","kind":"pilot","axis":[0,0,1],"depth_mm":5,"center_mm":[0,0,1],"limits_mm":[3.9,4.1],"max_diameter_mm":4},
+    {"label":"tap","kind":"tap","axis":[0,0,1],"needs":[0],"depth_mm":5,"center_mm":[0,0,0],"limits_mm":[4.9,5.1],"pilot_mm":[3.9,4.1]},
+    {"label":"profile","kind":"contour","axis":[0,0,-1],"depth_mm":8,"max_diameter_mm":9,"corner_mm":3}],
     "tools":[{"label":"drill","family":"Drill","diameter_mm":4},
     {"label":"tap","family":"Tap","diameter_mm":5},
     {"label":"mill","family":"EndMill","diameter_mm":5,"flute_mm":10},
@@ -26,12 +28,47 @@ fn job() -> Job {
     }))
     .unwrap()
 }
+// All unspecified assembly evidence in these synthetic controls is explicit.
+fn complete(mut j: Job) -> Job {
+    for t in &mut j.tools {
+        t.available.get_or_insert(true);
+        t.unit_mm = Some(0.001);
+        t.flute_mm.get_or_insert(10.);
+        t.stickout_mm.get_or_insert(12.);
+        t.holder = Some("test collet".into());
+    }
+    for q in &mut j.quotes {
+        q.clearance_mm.get_or_insert(2.);
+    }
+    for s in 0..j.sides.len() {
+        for f in 0..j.features.len() {
+            for t in 0..j.tools.len() {
+                if !j
+                    .quotes
+                    .iter()
+                    .any(|q| (q.side, q.feature, q.tool) == (s, f, t))
+                {
+                    j.quotes.push(crate::Quote {
+                        side: s,
+                        feature: f,
+                        tool: t,
+                        minutes: None,
+                        clearance_mm: Some(2.),
+                        source: "synthetic".into(),
+                        load_pct: None,
+                    });
+                }
+            }
+        }
+    }
+    j
+}
 fn follow(g: &Graph, path: &[Pick]) -> State {
     path.iter()
         .fold(State::default(), |s, &p| g.pick(s, p).unwrap())
 }
 fn refused(job: Job, path: &[Pick], bad: Pick, key: &str) {
-    let g = Graph::build(job, policy()).unwrap();
+    let g = Graph::build(complete(job), policy()).unwrap();
     let s = follow(&g, path);
     assert_eq!(g.why_not(s, bad).unwrap()["rule"], key);
     assert!(g.pick(s, bad).is_err());
@@ -51,8 +88,9 @@ fn tap_before_pilot() {
 #[test]
 fn covered_by_jaws() {
     let mut j = job();
-    j.sides
-        .push(serde_json::from_value(json!({"label":"alternate","axis":[0,0,1]})).unwrap());
+    j.sides.push(
+        serde_json::from_value(json!({"label":"alternate","axis":[0,0,1],"grip":"rear"})).unwrap(),
+    );
     // A second grip can finish the otherwise blocked piece.
     j.features[2].axis = [0., 0., 1.];
     j.sides[0].jaws = vec![2];
@@ -63,7 +101,7 @@ fn stock_lost_before_flip() {
     let mut j = job();
     j.sides[1].loses_grip_after.push(0);
     // Ask on the observed prefix even though the look-ahead already rejects it.
-    let g = Graph::build(j, policy()).unwrap();
+    let g = Graph::build(complete(j), policy()).unwrap();
     let s = State::default();
     assert_eq!(g.why_not(s, Side(0)).unwrap()["rule"], "future");
     assert!(g.pick(s, Side(0)).is_err());
@@ -108,13 +146,17 @@ fn wrong_side() {
 #[test]
 fn wrong_role() {
     let mut j = job();
-    j.tools[1].diameter_mm = 4.;
-    refused(j, &[Side(0), Feature(0)], Tool(1), "family")
+    // Keep a full-size tap for the valid finish while testing a same-size impostor.
+    j.tools.push(
+        serde_json::from_value(json!({"label":"wrong role","family":"Tap","diameter_mm":4}))
+            .unwrap(),
+    );
+    refused(j, &[Side(0), Feature(0)], Tool(4), "family")
 }
 #[test]
 fn holder_touch() {
     let mut j = job();
-    j.features[2].corner_mm = None;
+    j.features[2].corner_mm = Some(5.);
     j.quotes[0].clearance_mm = Some(0.);
     refused(j, &[Side(1), Feature(2)], Tool(2), "collision")
 }
@@ -141,7 +183,7 @@ fn two_equivalent_tools_and_known_total() {
             .unwrap(),
         );
     }
-    let g = Graph::build(j, policy()).unwrap();
+    let g = Graph::build(complete(j), policy()).unwrap();
     assert_eq!(
         g.options(follow(&g, &[Side(0), Feature(0)]))["class"],
         "equal time"
@@ -152,10 +194,10 @@ fn two_equivalent_tools_and_known_total() {
 fn budget_is_not_a_refusal() {
     let mut p = policy();
     p.max_states = 1;
-    let g = Graph::build(job(), p).unwrap();
+    let g = Graph::build(complete(job()), p).unwrap();
     assert_eq!(
         g.options(State::default())["options"][0]["status"],
-        "not proven"
+        "not known"
     );
     assert_eq!(g.best(State::default())["best_total_minutes"], "not known");
 }
@@ -163,7 +205,7 @@ fn budget_is_not_a_refusal() {
 fn order_and_replay_are_separate() {
     let mut j = job();
     j.trace = vec![Side(0), Feature(1)];
-    let mut g = Graph::build(j, policy()).unwrap();
+    let mut g = Graph::build(complete(j), policy()).unwrap();
     assert_eq!(g.replay().unwrap()["steps"][1]["miss"], "pilot");
     let s = follow(&g, &[Side(0), Feature(0), Tool(0)]);
     assert!(g.pick(s, Feature(1)).is_ok());
@@ -211,7 +253,7 @@ fn a_size_limit_is_not_a_hint() {
 fn a_protected_floor_can_prevent_the_entire_plan() {
     let mut j = job();
     j.features[0].through_clearance_mm = Some(-0.01);
-    let g = Graph::build(j, policy()).unwrap();
+    let g = Graph::build(complete(j), policy()).unwrap();
     let s = State::default();
     assert_eq!(g.best(s)["status"], "dead end");
     assert_eq!(
@@ -224,7 +266,7 @@ fn a_protected_floor_can_prevent_the_entire_plan() {
 fn missing_price_is_not_a_tie() {
     let mut j = job();
     j.features[2].corner_mm = None;
-    let g = Graph::build(j, policy()).unwrap();
+    let g = Graph::build(complete(j), policy()).unwrap();
     let s = follow(&g, &[Side(1), Feature(2)]);
     let list = g.options(s);
     assert_eq!(list["class"], "choice");
@@ -245,7 +287,7 @@ fn report_the_cheapest_when_costs_cover_every_finish() {
         )
         .unwrap(),
     );
-    let g = Graph::build(j, policy()).unwrap();
+    let g = Graph::build(complete(j), policy()).unwrap();
     let root = State::default();
     assert_eq!(g.best(root)["best_total_minutes"], 4.);
     let s = follow(&g, &[Side(1), Feature(0)]);
@@ -253,7 +295,7 @@ fn report_the_cheapest_when_costs_cover_every_finish() {
 }
 #[test]
 fn earlier_flip_strands_the_thread_in_the_last_loading() {
-    let g = Graph::build(job(), policy()).unwrap();
+    let g = Graph::build(complete(job()), policy()).unwrap();
     let s = follow(&g, &[Side(0), Feature(0), Tool(0)]);
     assert_eq!(g.why_not(s, Side(1)).unwrap()["rule"], "future");
     assert_eq!(g.options(s)["class"], "forced");
@@ -265,10 +307,10 @@ fn earlier_flip_strands_the_thread_in_the_last_loading() {
 fn reject_incomplete_policy_and_missing_fact_links() {
     let mut p = policy();
     p.rules.remove("reach");
-    assert!(Graph::build(job(), p).is_err());
+    assert!(Graph::build(complete(job()), p).is_err());
     let mut j = job();
     j.features[1].needs = vec![100];
-    assert!(Graph::build(j, policy()).is_err());
+    assert!(Graph::build(complete(j), policy()).is_err());
 }
 
 #[test]
@@ -286,17 +328,17 @@ fn policy_prices_each_change_once() {
     }
     let mut p = policy();
     p.change_minutes = Some(0.5);
-    let g = Graph::build(j, p).unwrap();
+    let g = Graph::build(complete(j), p).unwrap();
     assert_eq!(g.best(State::default())["best_total_minutes"], 4.5);
 }
 #[test]
 fn rejects_foreign_side_index() {
-    let g = Graph::build(job(), policy()).unwrap();
+    let g = Graph::build(complete(job()), policy()).unwrap();
     let s = follow(&g, &[Side(1)]);
     let mut j = job();
     j.sides.pop();
     j.quotes.clear();
-    let other = Graph::build(j, policy()).unwrap();
+    let other = Graph::build(complete(j), policy()).unwrap();
     assert!(other.options(s)["error"].is_string());
     assert!(other.pick(s, Feature(2)).is_err());
 }
@@ -304,10 +346,12 @@ fn rejects_foreign_side_index() {
 fn future_explains_no_available_diameter() {
     let mut j = job();
     j.features[0].max_diameter_mm = Some(3.);
-    let g = Graph::build(j, policy()).unwrap();
+    let g = Graph::build(complete(j), policy()).unwrap();
     let reason = g.why_not(State::default(), Side(0)).unwrap();
     assert_eq!(reason["rule"], "future");
     let causes = &reason["features_without_a_fit"];
     assert_eq!(causes[0]["name"], "pilot");
     assert_eq!(causes[0]["unusable_assemblies"][0]["rule"], "width");
 }
+#[path = "review.rs"]
+mod review;

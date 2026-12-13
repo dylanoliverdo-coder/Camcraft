@@ -18,7 +18,7 @@ impl Graph {
     fn available(&self, s: State) -> Vec<Pick> {
         self.candidates(s)
             .into_iter()
-            .filter(|&p| self.pick(s, p).is_ok())
+            .filter(|&p| self.block(s, p).is_none() && self.outcome(s, p).found)
             .collect()
     }
     // Only claim an unavoidable size or reach failure if no facing setup has
@@ -26,18 +26,24 @@ impl Graph {
     fn no_fit(&self, s: State) -> Vec<Value> {
         let mut out = Vec::new();
         for (i, f) in self.job.features.iter().enumerate() {
-            if s.gone & (1 << i) != 0 {
+            if s.cut(i) {
                 continue;
             }
-            let faces = self.tables.iter().filter(|r| r[i].aligned);
-            if faces
-                .clone()
-                .any(|r| r[i].cells.iter().any(|c| c.block.is_none()))
-            {
+            if self.tables.iter().enumerate().any(|(a, r)| {
+                r[i].aligned
+                    && !self.job.sides[a].jaws.contains(&i)
+                    && r[i].cells.iter().any(|c| c.block.is_none())
+            }) {
                 continue;
             }
             let mut reasons = Vec::new();
             for (side, row) in self.tables.iter().enumerate().filter(|(_, r)| r[i].aligned) {
+                if self.job.sides[side].jaws.contains(&i) {
+                    reasons.push(
+                        json!({"side":side,"rule":"jaws","reading":self.job.sides[side].label}),
+                    );
+                    continue;
+                }
                 for (tool, cell) in row[i].cells.iter().enumerate() {
                     if let Some(Block(rule, reading)) = &cell.block {
                         reasons
@@ -45,7 +51,27 @@ impl Graph {
                     }
                 }
             }
+            if reasons.is_empty() {
+                reasons.push(json!({"rule":"axis","reading":f.axis}));
+            }
             out.push(json!({"feature":i,"name":f.label,"unusable_assemblies":reasons}));
+        }
+        if out.is_empty() {
+            // A concrete stranded descendant is more useful than an empty certificate.
+            let mut state = s;
+            while let Some(next) = self.candidates(state).into_iter().find(|&p| {
+                self.block(state, p).is_none() && self.outcome(state, p).status() == "dead end"
+            }) {
+                state = state.advance(next);
+            }
+            for p in self.candidates(state) {
+                if let Some(Block(rule, reading)) = self.block(state, p) {
+                    out.push(json!({"at":state,"pick":p,"rule":rule,"reading":reading}));
+                }
+            }
+            if out.is_empty() {
+                out.push(json!({"rule":"future","reading":"all reachable successor states exhausted without a finish"}));
+            }
         }
         out
     }
@@ -54,8 +80,14 @@ impl Graph {
         let block = self.block(s, p).or_else(|| {
             (child.status() == "dead end").then(|| Block("future", "0 finishing paths".into()))
         });
+        if let Some(Block("unknown", missing)) = block {
+            return json!({"pick":p,"name":self.label(p),"status":"not known","missing":missing,"count_train":self.frequency(s,p),"minutes_now":number(self.cost(s,p)),"source":self.job.source, "tool_source":match p{Pick::Tool(t)=>self.job.tools[t].source.as_deref(),_=>None},"opens":"not known","closes":"not known"});
+        }
         if let Some(Block(k, actual)) = block {
             return json!({"pick":p,"name":self.label(p),"status":"dead end","rule":k,"reason":self.policy.rules[k],"reading":actual});
+        }
+        if !child.found {
+            return json!({"pick":p,"name":self.label(p),"status":"not known","count_train":self.frequency(s,p),"missing":"downstream facts missing or state budget reached","minutes_now":number(self.cost(s,p)),"opens":"not known","closes":"not known","source":self.job.source});
         }
         let next = s.advance(p);
         let after = self.available(next);
@@ -88,14 +120,15 @@ impl Graph {
         };
         json!({
             "pick":p, "name":self.label(p), "status":child.status(),
+            "count_train":self.frequency(s,p), "missing":if child.found {None}else{Some("downstream facts missing or state budget reached")},
             "minutes_now":number(self.cost(s,p)),
             "best_total_minutes":number(child.best()),
-            "best_priced_finish_minutes":number(child.minutes),
+            "priced_witness_minutes":number(child.minutes),
             "behind_best_minutes":number(delta),
             "opens":difference(&after,previous),
             "closes":difference(previous,&after),
             "facts":evidence, "source":self.job.source, "cost_source":self.policy.cost_source,
-            "proof":"discrete finish only; missing facts, grip and physical clearance not proven"
+            "proof":"discrete finish only. Verify physical clearance separately."
         })
     }
     pub fn options(&self, s: State) -> Value {
@@ -109,8 +142,15 @@ impl Graph {
             .into_iter()
             .map(|p| self.row(s, p, &available))
             .collect();
-        let (blocked, listed): (Vec<_>, Vec<_>) =
+        let (blocked, mut listed): (Vec<_>, Vec<_>) =
             rows.into_iter().partition(|r| r["status"] == "dead end");
+        listed.sort_by_key(|r| {
+            (
+                r["status"] != "open",
+                std::cmp::Reverse(r["count_train"].as_u64().unwrap_or_default()),
+            )
+        });
+        let unknown = listed.len() - available.len();
         let complete = self.memo.get(&s).is_some_and(|r| r.complete);
         let equal = available
             .first()
@@ -121,13 +161,14 @@ impl Graph {
                     .all(|&k| self.outcome(s, k).best() == Some(v))
             });
         let choice = match available.len() {
+            0 if unknown != 0 => "not known",
             0 => "none",
-            _ if !complete => "not proven",
+            _ if !complete => "not known",
             1 => "forced",
             _ if equal => "equal time",
             _ => "choice",
         };
-        let mut result = json!({"options":listed,"blocked":blocked,"count":available.len(),"class":choice,"state":s});
+        let mut result = json!({"options":listed,"blocked":blocked,"count":available.len(),"unknown":unknown,"class":choice,"state":s});
         result["seconds"] = json!(start.elapsed().as_secs_f64());
         result
     }
@@ -149,10 +190,10 @@ impl Graph {
             s = s.advance(p);
         }
         json!({"status":r.status(),"exhaustive":r.complete,"minimum_certified":r.best().is_some(),
- "best_total_minutes":number(r.best()),"best_priced_finish_minutes":number(r.minutes),"plan":path})
+ "best_total_minutes":number(r.best()),"priced_witness_minutes":number(r.minutes),"tied_minimum":r.best().is_some()&&r.tie,"witness":path})
     }
     pub fn stats(&self) -> Value {
-        json!({"tables_s":self.table_s,"graph_s":self.graph_s,"states":self.memo.len(),"links":self.links,
+        json!({"exhaustive":self.memo.get(&State::default()).is_some_and(|n|n.complete),"tables_s":self.table_s,"graph_s":self.graph_s,"states":self.memo.len(),"links":self.links,
  "cells":self.job.sides.len()*self.job.features.len()*self.job.tools.len()})
     }
     /// Advance on the observed action even after a miss; never use this to validate a plan.
@@ -160,6 +201,7 @@ impl Graph {
         let mut steps = Vec::new();
         let mut s = State::default();
         let initial = self.stats();
+        let mut legal = true;
         for p in self.job.trace.clone() {
             if !self.candidates(s).contains(&p) {
                 return Err(format!("invalid stage or index {p:?}"));
@@ -178,6 +220,9 @@ impl Graph {
             list["features_without_a_fit"] = answer["features_without_a_fit"].clone();
             list["local_block"] = json!(self.block(s, p).is_some());
             list["reading"] = answer["reading"].clone();
+            list["missing"] = answer["missing"].clone();
+            list["legal_prefix"] = json!(legal);
+            legal &= answer["status"] == "open";
             steps.push(list);
             s = s.advance(p);
         }

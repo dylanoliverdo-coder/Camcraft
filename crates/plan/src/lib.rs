@@ -1,5 +1,10 @@
 //! Offline options for fixed-axis operations. Provenance: fork process-plan graph, proof step zero.
 //! Reachability is conditional on the supplied facts. No list is machine clearance.
+mod compare;
+mod fit;
+pub use compare::Observation;
+pub mod recognition;
+pub use fit::HoleRules;
 mod graph;
 mod list;
 mod table;
@@ -27,6 +32,8 @@ pub struct Job {
 pub struct Side {
     pub label: String,
     pub axis: [f64; 3],
+    #[serde(default)]
+    pub uses: u64,
     pub grip: Option<String>,
     #[serde(default)]
     pub jaws: Vec<usize>,
@@ -44,6 +51,17 @@ pub struct Feature {
     pub axis: [f64; 3],
     #[serde(default)]
     pub needs: Vec<usize>,
+    pub center_mm: Option<[f64; 3]>,
+    pub nominal_mm: Option<f64>,
+    pub limits_mm: Option<[f64; 2]>,
+    pub general_mm: Option<f64>,
+    pub pilot_mm: Option<[f64; 2]>,
+    pub slot_height_mm: Option<f64>,
+    pub neck_space_mm: Option<f64>,
+    #[serde(default)]
+    pub other_axes: Vec<[f64; 3]>,
+    #[serde(default)]
+    pub uses: u64,
     pub depth_mm: Option<f64>,
     pub corner_mm: Option<f64>,
     pub max_diameter_mm: Option<f64>,
@@ -58,6 +76,14 @@ pub struct Assembly {
     pub diameter_mm: f64,
     pub flute_mm: Option<f64>,
     pub stickout_mm: Option<f64>,
+    pub thickness_mm: Option<f64>,
+    pub neck_diameter_mm: Option<f64>,
+    pub neck_mm: Option<f64>,
+    pub shoulder_mm: Option<f64>,
+    pub unit_mm: Option<f64>,
+    pub source: Option<String>,
+    #[serde(default)]
+    pub uses: BTreeMap<String, u64>,
     pub available: Option<bool>,
     pub buyable: Option<bool>,
 }
@@ -77,6 +103,9 @@ pub struct Quote {
 pub struct Policy {
     pub rules: BTreeMap<String, Rule>,
     pub roles: BTreeMap<String, Vec<String>>,
+    pub shared: Option<HoleRules>,
+    pub holes: Vec<String>,
+    pub corner_roles: Vec<String>,
     pub pilots: Vec<String>,
     pub pilot_kinds: Vec<String>,
     pub max_setups: usize,

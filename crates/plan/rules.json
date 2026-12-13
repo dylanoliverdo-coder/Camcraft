@@ -6,12 +6,15 @@
   "cost_source": "No setup or tool-change measurement supplied. Use quoted cycle minutes only on their exact combination.",
   "pilots": [
     "tap",
+    "ream",
     "bore"
   ],
   "pilot_kinds": [
-    "pilot"
+    "pilot",
+    "drill"
   ],
   "roles": {
+    "interpolate": ["EndMill"],
     "face": [
       "EndMill",
       "BullNose",
@@ -19,10 +22,7 @@
     ],
     "contour": [
       "EndMill",
-      "BullNose",
-      "Taper",
-      "Spot",
-      "Keyseat"
+      "BullNose"
     ],
     "rough": [
       "EndMill",
@@ -38,9 +38,7 @@
       "Spot"
     ],
     "drill": [
-      "Drill",
-      "Spot",
-      "Taper"
+      "Drill"
     ],
     "pilot": [
       "Drill"
@@ -49,8 +47,35 @@
       "Tap"
     ],
     "bore": [
-      "Reamer",
       "Bore"
+    ],
+    "outline": [
+      "EndMill",
+      "BullNose"
+    ],
+    "step": [
+      "EndMill",
+      "BullNose",
+      "BallNose"
+    ],
+    "deburr": [
+      "Taper",
+      "Spot"
+    ],
+    "slot": [
+      "Keyseat",
+      "EndMill"
+    ],
+    "pocket": [
+      "EndMill",
+      "BullNose"
+    ],
+    "ream": [
+      "Reamer"
+    ],
+    "spot": [
+      "Spot",
+      "Taper"
     ]
   },
   "rules": {
@@ -181,6 +206,28 @@
       "blocks": "a branch with no complete continuation",
       "why": "Every continuation fails at least one rule.",
       "source": "Process-plan options graph 2026-12-12 / 18. Step-zero state constraints."
+    },
+    "unknown": {
+      "name": "unknown",
+      "blocks": "selection",
+      "why": "Required evidence is missing. Do not count this as legal.",
+      "source": "Process planning step one, hole-rules/1 and evidence contract."
+    },
+    "size": {
+      "name": "size",
+      "blocks": "selection",
+      "why": "The tool interval misses the specified hole limits.",
+      "source": "Process planning step one, hole-rules/1 and evidence contract."
     }
-  }
+  },
+  "holes": [
+    "pilot",
+    "tap",
+    "ream",
+    "drill",
+    "bore"
+  ],
+  "corner_roles": [
+    "pocket"
+  ]
 }

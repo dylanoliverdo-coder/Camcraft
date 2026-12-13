@@ -33,3 +33,24 @@ with the move-length calculation, rapid rate, feed fallback, cycle dwells
 and finite-value handling. The app can then supply `secs() / 60.0` for the
 exact assembly, side and feature. Preserve `None` for unavailable estimates
 and charge tool changes separately.
+
+### Step one, measured facts and candidate coverage
+
+* Add a dependency on `camcraft-motion` to reuse its axial and cross-hole
+  recognizers alongside geometry's facet grouping. They consume a local
+  triangle array once. No app dependency, mesh or path search belongs
+  in a list request. Exact face and print extraction remains external.
+* Keep availability, dimensions, grip and clearance as evidence. The
+  absence of a disqualifying measurement cannot establish fit. Reject
+  definite failures and show uncertain choices separately. Only selectable
+  transitions with complete fit evidence can witness a finish. Separate
+  incomplete pricing from incomplete reachability.
+* Compare a frozen inventory with observations through a second input.
+  This prevents a missing tool or feature from being silently added by
+  the replay. Training counts order alternatives within their status.
+  A geometric association alone cannot establish a particular finishing
+  method. A site with multiple possible methods still needs resolution.
+* A fixed 16-word bit set keeps the copyable state and gives the inventory
+  room for 1,024 pieces. Skip allocating tool cells for unreachable
+  orientations. The compact ranked list and expanded explanations use
+  the same local blocks and memoized successors.

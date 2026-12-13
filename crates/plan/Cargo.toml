@@ -11,3 +11,4 @@ camcraft-tools.workspace = true
 camcraft-sim.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+camcraft-motion.workspace = true
