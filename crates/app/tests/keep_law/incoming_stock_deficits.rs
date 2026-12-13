@@ -219,6 +219,7 @@ fn add_probe_named(world: &World, h: &mut History, name: &str) {
         dir_y: ProbeDir::YPos,
         target: [0.0, -15.0, MOUTH],
         radius: 10.0,
+        size: [0.0, 0.0],
         approach: 5.0,
         overtravel: 1.0,
         backoff: 1.0,

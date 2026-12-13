@@ -333,13 +333,15 @@ fn cached(cell: &'static Cell, kind: &'static str, file: AssetFile) -> Result<&'
     cell.get_or_init(|| read(kind, file)).as_deref().map_err(Clone::clone)
 }
 
-/// The text of a shipped post script by its registry name, read once. A
-/// name not in the registry, a missing directory or a missing file is a
-/// refusal by name.
+/// Read a shipped post by registry name. Refuse an unknown name or missing asset.
 pub fn builtin_post_text(name: &str) -> Result<&'static str, String> {
-    let i = BUILTINS
-        .iter()
-        .position(|(n, _)| *n == name)
+    #[cfg(test)]
+    if let Some(script) = crate::posting_readback::fixture_builtin_post(name) { return Ok(script); }
+    registered_post_text(name)
+}
+
+fn registered_post_text(name: &str) -> Result<&'static str, String> {
+    let i = BUILTINS.iter().position(|(n, _)| *n == name)
         .ok_or_else(|| format!("built-in post {name} is not in the registry"))?;
     let (cell, (_, file)) = POST_TEXT.get(i).zip(BUILTINS.get(i)).ok_or_else(|| format!("built-in post {name}: no slot"))?;
     cached(cell, "posts", *file).map_err(|why| format!("built-in post {name}: {why}"))
@@ -375,12 +377,10 @@ pub fn default_mch_text() -> Result<String, String> {
     read("machines", DEFAULT_MCH_FILE).map_err(|why| format!("default machine: {why}"))
 }
 
-/// Every shipped post as (registry name, text), in registry order - or
-/// the first that does not read. For tools and tests that walk the
-/// registry; held in static storage, built once.
+/// Cache the shipped posts in registry order. Return the first read error.
 pub fn shipped_posts() -> Result<&'static [(&'static str, &'static str)], String> {
     static ALL: OnceLock<Result<Vec<(&'static str, &'static str)>, String>> = OnceLock::new();
-    ALL.get_or_init(|| BUILTINS.iter().map(|(n, _)| builtin_post_text(n).map(|t| (*n, t))).collect())
+    ALL.get_or_init(|| BUILTINS.iter().map(|(n, _)| registered_post_text(n).map(|t| (*n, t))).collect())
         .as_deref()
         .map_err(Clone::clone)
 }

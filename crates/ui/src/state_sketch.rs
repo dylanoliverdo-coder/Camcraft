@@ -1,19 +1,21 @@
-//! DXF profiles from the UI (#1863): the Stock page's "Add DXF profile…"
-//! door and a viewport drop place a drawing on the active setup's stock
-//! through one undoable `ImportDxf`; a drawing that states no unit opens
-//! the units prompt and lands only on the user's answer; a placement edit
-//! is one `MoveSketch`. Nothing here guesses a unit or writes the world
-//! outside the history.
+//! DXF and SVG profiles from the UI (#1863, #5148): the Stock page's "Add
+//! DXF profile…" door and a viewport drop place a drawing on the active
+//! setup's stock through one undoable `ImportDxf`, or `ImportSvg` for a
+//! `.svg` file; a drawing that states no unit (a DXF without `$INSUNITS`,
+//! an SVG without a physical size) opens the units prompt and lands only
+//! on the user's answer; a placement edit is one
+//! `MoveSketch`. Nothing here guesses a unit or writes the world outside
+//! the history.
 //!
-//! Provenance: our own UI state over this repo's #1862 commands
-//! (`ImportDxf`, `MoveSketch`); no vendor material consulted.
+//! Provenance: our own UI state over this repo's #1862 and #1880 commands
+//! (`ImportDxf`, `ImportSvg`, `MoveSketch`); no vendor material consulted.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use camcraft_app::commands::{
-    AddQuickOp, CommandError, DxfOptions, EditSketchRecipe, ImportDxf, InsertText, MoveChainsToLayer,
+    AddQuickOp, CommandError, DxfOptions, EditSketchRecipe, ImportDxf, ImportSvg, InsertText, MoveChainsToLayer,
     MoveSketch, RecipePlacement, SplitSketch, TextOptions,
 };
 use camcraft_app::geometry::{Point3, transform_inverse_point};
@@ -47,6 +49,30 @@ impl DxfSource {
             DxfSource::Bytes { name, .. } => name.clone(),
         }
     }
+
+    /// #5148: is the drawing an SVG by its file name's extension (any
+    /// case)? Every other drawing is read as DXF, whose reader refuses a
+    /// file that is not one.
+    #[must_use]
+    pub fn is_svg(&self) -> bool {
+        let path = match self {
+            DxfSource::Path(p) => p.as_path(),
+            DxfSource::Bytes { name, .. } => std::path::Path::new(name),
+        };
+        path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("svg"))
+    }
+
+    /// The drawing format the user sees in a status line: `SVG` or `DXF`.
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        if self.is_svg() { "SVG" } else { "DXF" }
+    }
+}
+
+/// #5148: the one undoable import that places a drawing, by its format.
+enum PlaceDrawing {
+    Dxf(ImportDxf),
+    Svg(ImportSvg),
 }
 
 /// A drawing that states no unit, held until the user answers.
@@ -144,20 +170,25 @@ impl State {
         }
     }
 
-    /// "Add DXF profile…": a native `.dxf` picker, then the import.
+    /// "Add DXF profile…": a native `.dxf` / `.svg` picker (#5148), then
+    /// the import.
     pub fn add_dxf_profile_dialog(&mut self) {
         if self.refuse_in_browser(crate::browser_files::NEEDS_PICKER) {
             return;
         }
-        let Some(path) = FileDialog::new().set_title("Add DXF profile").add_filter("DXF", &["dxf"]).pick_file()
+        let Some(path) = FileDialog::new()
+            .set_title("Add DXF or SVG profile")
+            .add_filter("DXF or SVG drawing", &["dxf", "svg"])
+            .pick_file()
         else {
             return;
         };
         self.import_dxf(DxfSource::Path(path), None);
     }
 
-    /// Place `source` on the active setup's stock: one `ImportDxf`. A
-    /// drawing with no unit and no `units` opens the units prompt.
+    /// Place `source` on the active setup's stock: one `ImportDxf`, or one
+    /// `ImportSvg` for a `.svg` file (#5148). A drawing with no unit and
+    /// no `units` opens the units prompt.
     pub fn import_dxf(&mut self, source: DxfSource, units: Option<Unit>) {
         let setup = camcraft_app::setup::active(&self.world);
         self.import_dxf_in(source, setup, units);
@@ -165,24 +196,37 @@ impl State {
 
     fn import_dxf_in(&mut self, source: DxfSource, setup: Option<String>, units: Option<Unit>) {
         let options = DxfOptions { units, ..DxfOptions::default() };
-        let built = match &source {
-            DxfSource::Path(p) => ImportDxf::new(&self.world, setup.as_deref(), p, &options),
-            DxfSource::Bytes { name, data } => ImportDxf::from_bytes(&self.world, setup.as_deref(), name, data, &options),
+        let (world, at) = (&self.world, setup.as_deref());
+        let built = match (&source, source.is_svg()) {
+            (DxfSource::Path(p), false) => ImportDxf::new(world, at, p, &options).map(PlaceDrawing::Dxf),
+            (DxfSource::Bytes { name, data }, false) => {
+                ImportDxf::from_bytes(world, at, name, data, &options).map(PlaceDrawing::Dxf)
+            }
+            (DxfSource::Path(p), true) => ImportSvg::new(world, at, p, &options).map(PlaceDrawing::Svg),
+            (DxfSource::Bytes { name, data }, true) => {
+                ImportSvg::from_bytes(world, at, name, data, &options).map(PlaceDrawing::Svg)
+            }
         };
+        let kind = source.kind();
         match built {
             Ok(cmd) => {
-                let name = cmd.name().to_owned();
-                let line = summary_line(&name, cmd.setup(), cmd.data());
-                self.history.execute(&self.world, cmd);
+                let (name, line) = match &cmd {
+                    PlaceDrawing::Dxf(c) => (c.name().to_owned(), summary_line(kind, c.name(), c.setup(), c.data())),
+                    PlaceDrawing::Svg(c) => (c.name().to_owned(), summary_line(kind, c.name(), c.setup(), c.data())),
+                };
+                match cmd {
+                    PlaceDrawing::Dxf(c) => self.history.execute(&self.world, c),
+                    PlaceDrawing::Svg(c) => self.history.execute(&self.world, c),
+                }
                 self.doc_version += 1;
                 let warning = off_stock_warning(&self.world, self.units(), &name);
                 *self.status = super::locate_ui::with_warning(line, warning);
             }
-            Err(CommandError::DxfUnitsMissing { width, height }) => {
+            Err(CommandError::DxfUnitsMissing { width, height } | CommandError::SvgUnitsMissing { width, height }) => {
                 *self.status = format!("{}: the drawing states no units - choose Millimeters or Inches", source.label());
                 self.dxf_units_prompt = Some(DxfUnitsPrompt { source, setup, width, height });
             }
-            Err(err) => self.refuse(ErrorScope::Setup, format!("DXF profile not placed: {err}")),
+            Err(err) => self.refuse(ErrorScope::Setup, format!("{kind} profile not placed: {err}")),
         }
     }
 
@@ -296,9 +340,10 @@ impl State {
 }
 
 /// The import summary for the status line: units, layers, chains, and
-/// what the reader skipped, by entity type.
+/// what the reader skipped, by entity type. `kind` is the drawing format
+/// (`DXF` or `SVG`, #5148).
 #[must_use]
-pub fn summary_line(name: &str, setup: Option<&str>, data: &SketchData) -> String {
+pub fn summary_line(kind: &str, name: &str, setup: Option<&str>, data: &SketchData) -> String {
     let units = data.units();
     let unit_note = if units.overridden() { "as chosen" } else { "from the file" };
     let chains = data.chains();
@@ -309,7 +354,7 @@ pub fn summary_line(name: &str, setup: Option<&str>, data: &SketchData) -> Strin
     let rejected = if chains.rejected.is_empty() { String::new() } else { format!(", {} not chained", chains.rejected.len()) };
     let layers = data.layers().len();
     format!(
-        "placed DXF profile {name} on the stock of {}: {:?} {unit_note}, {layers} layer{}, {} closed and {} open chains{rejected}, {skipped_text}",
+        "placed {kind} profile {name} on the stock of {}: {:?} {unit_note}, {layers} layer{}, {} closed and {} open chains{rejected}, {skipped_text}",
         setup.map_or_else(|| "the document".to_owned(), |s| format!("setup {s}")),
         units.applied,
         if layers == 1 { "" } else { "s" },

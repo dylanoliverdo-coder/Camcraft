@@ -68,6 +68,7 @@ pub(super) fn patched(base: &OpParams, patch: &Value) -> Result<OpParams, String
     let mut patch_owned = patch.clone();
     project::migrate_legacy_patch(&key, &mut patch_owned);
     let patch = &patch_owned;
+    params::prepare_links_patch(base, patch, &mut fields)?;
     if patch.contains_key("pass_start") {
         let reason = match base {
             OpParams::Face { .. } => Some("Face has no pass order: its rows run edge to edge across the face, so there is no inside or outside to start from"),
@@ -85,6 +86,7 @@ pub(super) fn patched(base: &OpParams, patch: &Value) -> Result<OpParams, String
             fields.remove(k);
         }
     }
+    params::finalize_links_fields(base, patch, &mut fields)?;
     let mut tagged = Map::new();
     tagged.insert(key.clone(), Value::Object(fields));
     let tagged = Value::Object(tagged);
@@ -106,6 +108,10 @@ pub(super) fn patched(base: &OpParams, patch: &Value) -> Result<OpParams, String
     // checking the patch so an explicit return to vertical is accepted.
     if let OpParams::WireContour(wire) = &next {
         back.insert("taper_deg".into(), json!(wire.taper_deg));
+    }
+    // #6144: so is a probe's zero size - the command door names it.
+    if let OpParams::Probe { size, .. } = &next {
+        back.insert("size".into(), json!(size));
     }
     params::restore_override_defaults(&next, &mut back);
     // Opt-in fields (`blend_turns`, `minimum_cone_radius`) are omitted at

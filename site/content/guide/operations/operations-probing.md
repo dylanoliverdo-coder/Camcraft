@@ -50,9 +50,10 @@ centre is found on a vertical round wall".
 
 | Tab | Setting | Default |
 |---|---|---|
-| Geometry | Find | Face (Edge, Outside corner, Bore centre, Boss centre) |
+| Geometry | Find | Face (Edge, Outside corner, Bore centre, Boss centre, Rectangular boss / web, Rectangular pocket / slot) |
 | Geometry | Touch toward | -Z (a corner: X and Y touch directions, +Y for Y) |
 | Geometry | Radius (bore / boss) | 10 |
+| Geometry | Length in X / Width in Y (rectangle) | 0 / 0 (0 skips that axis) |
 | Geometry | Expected contact X / Y / Z | 0, 0, 0 (the pick sets it) |
 | Heights | Clearance (safe plane) | 25 above the stock top |
 | Passes | Approach clearance | 5 |
@@ -64,7 +65,15 @@ centre is found on a vertical round wall".
 | Machine | Tolerance | 0.5 |
 
 Each touch is a fast seek, a back-off and a slow measuring re-probe; a
-centre is the mean of opposite wall touches. The **Probe distance** is a
+centre is the mean of opposite wall touches. A **rectangular boss** (or a
+web) is touched inward from outside, two touches across X and two across
+Y; a **rectangular pocket** (or a slot) is entered at its centre and
+touched outward. A size of 0 skips its axis, so a web or a slot is
+probed in one axis only. A rectangle also gives the size error on each
+probed axis: the distance between the two trips less the nominal
+distance (the stylus ball cancels out). A positive value is a larger
+feature. The size error is reported only; **Tolerance** applies to the
+centre. The **Probe distance** is a
 search limit past the expected contact, not a destination: the probe
 stops where it touches, and alarms if nothing trips by then.
 
@@ -84,20 +93,26 @@ program does not stop for it.
 | Parameter | Find | Value |
 |---|---|---|
 | `#190`, `#191` | every mode | the deviation of each found axis, in the order X, Y, Z: the found position minus the expected position. A bore or boss gives the centre error in X (`#190`) and in Y (`#191`) |
-| `#192` | Bore centre, Boss centre | the X diameter error: the measured diameter across the X touches minus twice the **Radius** |
-| `#193` | Bore centre, Boss centre | the Y diameter error, the same across the Y touches |
+| `#192` | Bore centre, Boss centre, a rectangle probed in X and Y | the X diameter (or size) error: the measured diameter across the X touches minus twice the **Radius**, or for a rectangle the measured length minus **Length in X** |
+| `#193` | Bore centre, Boss centre, a rectangle probed in X and Y | the Y diameter (or size) error, the same across the Y touches |
 
 A positive diameter error is a bore or a boss that is larger than its
 nominal size. The diameter is the distance between the two opposite trips
 plus the stylus ball diameter (bore) or minus it (boss). The ball diameter
 is the diameter of the probe tool. The diameter error is reported only: no
-tolerance applies to it, and it never changes a work offset.
+tolerance applies to it, and it never changes a work offset. A rectangle's
+size error is the same value across its two opposite touches, and its
+`DEBUG` line reads `DIA ERROR` too. A rectangle probed in one axis only (a
+web or a slot) has one found axis: its deviation is `#190` and its size
+error is `#191`.
 
 The Fanuc, Haas, Sinumerik, Mazak, Doosan DNM and Tormach posts write
 probing. The Heidenhain and Carvera posts refuse probing. A post script
 that cannot write a probing move is refused by name
 ("probing: this post script does not define onProbeMove - it cannot write
 a probing (skip) move, so the probe operation is refused").
+The Tormach post reports the size errors of a bore, a boss and a
+rectangle. The other posts set or check the centre only.
 
 **The guards.**
 
@@ -113,7 +128,9 @@ a probing (skip) move, so the probe operation is refused").
 clearance"; "probe feeds must be positive and the measuring feed no
 faster than the seek"; "an edge is probed along X or Y, not Z"; "a corner
 takes one X touch and one Y touch"; "a bore of radius ... mm has no room
-for a ... mm stylus ball and its back-off"; "the safe plane Z ... does not
+for a ... mm stylus ball and its back-off"; "a rectangular boss or
+pocket needs a size in X or in Y (0 skips an axis)"; "a pocket ... mm
+wide in X has no room for a ... mm stylus ball and its back-off"; "the safe plane Z ... does not
 clear the probed feature (top ...) by the stylus ball and the approach";
 "the probe tolerance must be positive"; "the work offset to set must be
 one of G54..G59".

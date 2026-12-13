@@ -82,6 +82,7 @@ mod kit_rows_surfaces;
 mod stock_size;
 mod dxf_profile;
 mod dxf_profile_off_stock_frame;
+mod svg_profile;
 mod stock_text;
 mod stock_sketch_edit;
 mod stock_quick_op;
@@ -415,6 +416,8 @@ mod highlight_perf;
 mod pocket_no_adaptive;
 // #1864: 2D Contour on DXF sketches layer picker & per-chain overrides UI test.
 mod contour_dxf_sketch;
+// #6771: Bake-mode warning on WCS page and Post dialog for Z-turned WCS.
+mod wcs_bake_warning;
 
 /// What the per-frame state of `Shell` is, minus the GPU half: the fields
 /// `shell_layout` touches, so the harness exercises the window's real body.

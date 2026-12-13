@@ -311,8 +311,8 @@ fn four(pairing: WirePairingRule, sync: &[(Pt, Pt)], tolerance: f64) -> WireCont
 /// and again for the v4 salt (#2901), and again for the #3704
 /// generator-output term (that term moves every stamp once), and again
 /// for the #2443 bump of GENERATOR_OUTPUT_VERSION (1 -> 2), and again
-/// for the #4798 bump (2 -> 3), and again for the #5781 bump (3 -> 4), and again for the #5640 bump (4 -> 5), and again for the #6048 bump (5 -> 6).
-const ONE_PROFILE_STAMP: u64 = 10_221_245_449_126_877_812;
+/// for the #4798 bump (2 -> 3), and again for the #5781 bump (3 -> 4), and again for the #5640 bump (4 -> 5), and again for the #6048 bump (5 -> 6), and again for the #6138 bump (6 -> 7).
+const ONE_PROFILE_STAMP: u64 = 5_895_808_579_687_265_340;
 
 /// Done means (M3, PR #1181 item 2): the pairing rule, each sync point
 /// on each side of each pair, and the tolerance each move the stamp, so

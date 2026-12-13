@@ -137,14 +137,20 @@ role. A review counts by its evidence and by the independence of its agent
    time**). Find the author's quick gate record of this head and decide
    by that rule if it counts (read `author`, `editor` and `lastEditedAt`
    of its comment). An outside PR has no record that counts.
-   - With a green record that counts: do not start `pr-test.yml` (skip
-     step 2b) and do not run the touched test binaries again. Go to step
-     3. In step 4 run only the pinning tests of the PR, one by one, each
-     step of the quick plan for a binary of `SLOW_BINARIES`
-     (`xtask/src/plan.rs`), and clippy on the touched crates. Name the
-     record in your table.
-   - With no record that counts, or a record with a red or missing step:
-     steps 2b to 4 as written. A red or missing step is a finding.
+   - With a green record that counts (on the head, or on a head that this
+     head follows in class SAME, MECHANICAL or DELTA): do not start
+     `pr-test.yml` (skip step 2b) and do not run the touched test binaries
+     again. Go to step 3. In step 4 run the pinning tests of the PR
+     themselves (one by one), each step of the quick plan for a binary of
+     `SLOW_BINARIES` (`xtask/src/plan.rs`), and clippy on the touched
+     crates; then run the other rows of your level (step 5 and AGENTS.md
+     **Review tier**, including under the safety floor a named mutation or
+     probe and the example catalog suites). Name the record in your table.
+   - With no record that counts on the head (or on a head that it follows
+     in class SAME, MECHANICAL or DELTA; each outside PR), or a record
+     with a red or missing step: steps 2b to 4 as written (run the quick
+     plan), then step 5 and the rows of your level. A red or missing step
+     is a finding.
    - A delta review (DELTA) runs what AGENTS.md **Heavy lanes at review**
      gives class DELTA.
    - A train PR (`train/<n>`) gets the train check of AGENTS.md **Train
@@ -237,7 +243,12 @@ role. A review counts by its evidence and by the independence of its agent
    return here. Do not repeat the local quick tests in step 4.
    - Example catalog: if the diff changes a post or a toolpath, run the
      example catalog suites (`example_catalog*` of `camcraft-app`) by test
-     name, for the cases that the diff touches.
+     name, for the cases that the diff touches. Under the safety floor
+     (AGENTS.md **Review tier**), run the example catalog suites in each
+     case, and run one or more named mutations or probes: break the changed
+     safety logic or give it a bad input in your own worktree, show that a
+     named test goes red or that the code refuses, name the mutation in the
+     review, and remove it.
    - Light lane: do not run it, at each level (AGENTS.md **The light
      lane**, #6194).
    - `P1` under the safety floor (wrong output): one targeted heavy step.

@@ -98,7 +98,7 @@ pub fn recognize_cross(tris: &[Triangle]) -> Vec<CrossHole> {
     analyze(tris).1
 }
 
-/// Three candidate readings of one mesh: (Z holes, radial holes).
+/// Three candidate readings of one mesh: `(Z holes, radial holes, counterbores)`.
 /// The Z output is the law `recognize` shipped since M5.0.1 - the
 /// same wall filter, the same fit, the same vote - with the weld
 /// moved from bare vertex-sharing to shared-edge-plus-angle, which
@@ -106,7 +106,8 @@ pub fn recognize_cross(tris: &[Triangle]) -> Vec<CrossHole> {
 /// a through-slot's wall fitted no circle and dropped before too.
 /// A slot still drops (a racetrack fits no circle in any plane); a
 /// boss still votes away; a chamfer ring still folds into its hole.
-pub(super) fn analyze(tris: &[Triangle]) -> (Vec<Hole>, Vec<CrossHole>, Vec<super::counterbore::Counterbore>) {
+#[must_use]
+pub fn analyze(tris: &[Triangle]) -> (Vec<Hole>, Vec<CrossHole>, Vec<super::counterbore::Counterbore>) {
     // Mesh extents: what makes a Z hole "through".
     let mut mins = [f64::INFINITY; 3];
     for t in tris {

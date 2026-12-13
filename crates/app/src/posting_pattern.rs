@@ -165,7 +165,7 @@ pub(super) fn pattern_problems(world: &World) -> Vec<String> {
         return Vec::new(); // the program's own refusal speaks first
     };
     let mut out = Vec::new();
-    // #5817: the setups (`op.setup`, the key of the program's own span
+    // #5817: the effective setups (the key of the program's own span
     // clause) that post a copy, each with the extent of its copies.
     let mut spans: Vec<(Option<String>, Extent)> = Vec::new();
     let active = active(world, &ops);
@@ -198,8 +198,9 @@ pub(super) fn pattern_problems(world: &World) -> Vec<String> {
                     let source = Some(crate::machine::SourceLocation::Operation(&at));
                     check.check_path(machine, source, &path, origin, [false; 3], true);
                     out.extend(check.problems);
-                    let at = spans.iter().position(|(s, _)| *s == op.setup).unwrap_or_else(|| {
-                        spans.push((op.setup.clone(), Extent::new()));
+                    let setup = crate::setup::effective(world, op.setup.as_deref());
+                    let at = spans.iter().position(|(s, _)| *s == setup).unwrap_or_else(|| {
+                        spans.push((setup.clone(), Extent::new()));
                         spans.len() - 1
                     });
                     if let Some((_, extent)) = spans.get_mut(at) {
@@ -238,7 +239,7 @@ fn copy_spans(world: &World, ops: &[(String, Entity)], spans: Vec<(Option<String
         }
         for (_, e) in ops {
             let (Some(op), Some(cache)) = (model::operation_of(world, e), model::toolpath_of(world, e)) else { continue };
-            if op.setup == setup {
+            if crate::setup::effective(world, op.setup.as_deref()) == setup {
                 extent.add_path(&cache.path, &op.tool, tool_length(world, &op.tool));
             }
         }

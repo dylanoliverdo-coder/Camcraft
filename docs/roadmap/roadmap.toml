@@ -34,7 +34,7 @@ issues = [4555, 4615, 4636, 4556, 4557, 4629, 4648, 4652, 4800, 4619, 4679, 4745
 id = "pathkernel-2d-m2"
 name = "2D safety defects"
 goal = "No open 2D defect can post a gouge, a plunge into solid or a wrong depth."
-issues = [5640, 5730, 5784, 5821, 3323, 5619, 5613, 3926, 2032, 4559, 4570, 4272, 4300, 3292, 1929, 2269, 6233, 6234, 6382]
+issues = [5640, 5730, 5784, 5821, 3323, 5619, 5613, 3926, 2032, 4559, 4570, 4272, 4300, 3292, 1929, 2269, 6233, 6234, 6382, 6780]
 
 [[area.milestone]]
 id = "pathkernel-2d-m3"

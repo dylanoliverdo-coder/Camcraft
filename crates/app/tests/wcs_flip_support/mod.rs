@@ -56,6 +56,7 @@ pub fn add_probe(world: &World, h: &mut History) {
         dir_y: ProbeDir::YPos,
         target: [(b.min.x + b.max.x) * 0.5, (b.min.y + b.max.y) * 0.5, b.max.z],
         radius: 0.0,
+        size: [0.0, 0.0],
         approach: 5.0,
         overtravel: 1.0,
         backoff: 1.0,

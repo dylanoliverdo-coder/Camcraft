@@ -27,6 +27,7 @@ use super::contour_entry::Engage;
 use super::contour_step::Step;
 use super::lead_ext::{arc_sweep, length};
 use super::ring::dist;
+use super::start_plane::{lifted_from, lifted_or_fed, lifted_ramp_top};
 
 #[derive(Clone, Copy)]
 enum ZigPiece {
@@ -255,11 +256,18 @@ pub(super) fn wall_ramp(b: &mut PathBuilder, eng: &Engage, s: &Step, tz: f64, le
     let p = eng.p;
     let a = &p.links.approach;
     // The bore side's heights, read the same way: the plane above, or the
-    // top of the cut on the first engagement.
+    // top of the cut on the first engagement. #6138: a lower level lifted
+    // to `tz` first, so its ramp starts the plunge height over the floor
+    // above (capped at `tz`), never on that floor.
     let fresh_top = s.first || s.prev_z >= p.clearance_z;
-    let top = if fresh_top { p.entry_top().min(s.prev_z) } else { s.prev_z };
-    let from = if fresh_top { (top + a.plunge_height).min(s.prev_z) } else { s.prev_z };
-    let zf = if a.ramp_to_depth { (p.entry_top() + a.plunge_height).min(s.prev_z) } else { from };
+    let (from, zf) = if fresh_top {
+        let top = p.entry_top().min(s.prev_z);
+        let from = (top + a.plunge_height).min(s.prev_z);
+        (from, if a.ramp_to_depth { (p.entry_top() + a.plunge_height).min(s.prev_z) } else { from })
+    } else {
+        let from = lifted_from(s.prev_z, tz, a.plunge_height);
+        (from, if a.ramp_to_depth { lifted_ramp_top(p.entry_top(), a.plunge_height, s.prev_z, tz) } else { from })
+    };
     let angle = if a.ramp_zigs() {
         a.ramp_angle
     } else if !s.first && p.links.transition == Some(Entry3D::Ramp) {
@@ -268,5 +276,16 @@ pub(super) fn wall_ramp(b: &mut PathBuilder, eng: &Engage, s: &Step, tz: f64, le
         DEFAULT_RAMP_ANGLE
     };
     let cur = b.at();
-    zig_segs_onto(b, s.e2, lead, walk, Point2::new(cur.x, cur.y), tz, zf, s.z, angle, a.ramp_max_len, p.tolerance, a.descent_feed(p.feed))
+    let leg = Point2::new(cur.x, cur.y);
+    let fd = a.descent_feed(p.feed);
+    let go = |b: &mut PathBuilder, leg: Point2, zf: f64| {
+        zig_segs_onto(b, s.e2, lead, walk, leg, tz, zf, s.z, angle, a.ramp_max_len, p.tolerance, fd).then_some((s.e2, ()))
+    };
+    if fresh_top {
+        return go(b, leg, zf).is_some();
+    }
+    // #6138: the lifted ramp runs through the cut band over the floor
+    // above, where it can cross the ramp of the level above (the verifier's
+    // Crossing law) or no longer fit: the shared stand-in then.
+    lifted_or_fed(b, leg, tz, from, zf, s.prev_z, a.plunge(p.plunge_feed), go).is_some()
 }

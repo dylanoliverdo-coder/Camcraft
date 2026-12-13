@@ -379,6 +379,7 @@ fn a_probe_clearance_inside_raw_stock_is_named_when_it_is_made() {
         dir_y: ProbeDir::YPos,
         target: [0.0, 0.0, STOCK_TOP],
         radius: 0.0,
+        size: [0.0, 0.0],
         approach: 5.0,
         overtravel: 5.0,
         backoff: 1.0,

@@ -15,6 +15,7 @@ use solidcraft_ui_kit::prefs_window::Button;
 
 use super::snapshot::pick;
 use super::*;
+use crate::egui_app::issues_card::rows;
 use crate::egui_app::theme_files;
 
 /// A shell with both per-user files in `dir` that wears `theme` and
@@ -258,4 +259,38 @@ fn cancel_leaves_a_cadmpeg_path_written_from_outside() {
         Some("/written/by/another/writer"),
         "Cancel of an unchanged window leaves the outside write"
     );
+}
+
+/// #6303: a held preferences write that fails at Apply stands as one
+/// failed row in the Issues card, until a write lands.
+#[test]
+fn a_refused_held_preferences_write_is_a_row_until_the_write_lands() {
+    let dir = temp_dir("held-prefs-row");
+    // The preferences file's folder is a plain file: no write can make it.
+    let blocker = dir.join("blocker");
+    std::fs::write(&blocker, b"not a folder").expect("write the blocker");
+    let mut h = shell_harness();
+    h.state_mut().state.load_prefs_from(blocker.join(prefs::FILE_NAME));
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, SETTINGS).click();
+    h.run_steps(4);
+    tab(&mut h, Section::Appearance);
+    pick(&mut h, settings::THEME, "Light");
+    press(&mut h, settings::APPLY);
+    assert!(window_open(&h), "a refused Apply keeps the window open");
+    let said = h.state().state.status.clone();
+    assert!(said.contains("settings not kept") && said.contains("preferences file"), "named: {said}");
+    let row = rows::collect(&h.state().state)
+        .into_iter()
+        .find(|r| r.fix == rows::Fix::OpenSettings)
+        .expect("the refused write is a row of the card");
+    assert_eq!(row.level, rows::Level::Failed);
+    assert!(row.cause.starts_with("Preferences not saved:"), "{}", row.cause);
+    // A folder that can be written takes the held write on the next OK.
+    h.state_mut().state.prefs_store = Some(dir.join(prefs::FILE_NAME));
+    press(&mut h, settings::OK);
+    assert!(!window_open(&h), "OK closes once the file is written");
+    let rows_after = rows::collect(&h.state().state);
+    assert!(rows_after.iter().all(|r| r.fix != rows::Fix::OpenSettings), "the row goes with the landed write");
+    assert_eq!(prefs::load(&dir.join(prefs::FILE_NAME)).0.theme, ThemeRef::Named("light".into()), "the held pick lands");
 }

@@ -277,7 +277,7 @@ fn a_shallow_hole_serves_only_the_levels_it_reaches() {
     );
     assert!(!first_entry_is_plunge(&t, FLOOR), "the floor level is entered by its helix");
     assert!(helix_moves(&t) > 0);
-    assert!(t.moves.iter().filter(|m| m.arc.is_some() && m.to.z < m.from.z).all(|m| m.from.z <= 16.0 + 1e-9));
+    assert!(t.moves.iter().filter(|m| m.arc.is_some() && m.to.z < m.from.z).all(|m| m.from.z <= 16.0 + Approach::DEFAULT.plunge_height + 1e-9)); // #6138
     assert!(noted(&t, "above this level at Z 12.000"), "{:?}", t.notes);
 }
 

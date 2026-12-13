@@ -118,13 +118,21 @@ fn number(text: &str) -> (Option<u64>, &str) {
 pub fn preview(world: &World, req: PreviewRequest<'_>) -> Result<ScriptPreview, String> {
     let file = req.path.map(|p| PostRef::File(p.to_owned()));
     let document = req.sample.is_none();
-    let (stream, id, post, mch, setup, not_judged) = match req.sample {
+    let (stream, id, post, mch, setup, setups, not_judged) = match req.sample {
         Some(s) => {
             let mch = match req.machine {
                 Some(m) => m,
                 None => serde_json::from_str(DEFAULT_VMC_JSON).map_err(|e| format!("machine file: {e}"))?,
             };
-            (s.stream().map_err(|e| format!("sample {}: {e}", s.name))?, Default::default(), None, mch, setup::active(world), None)
+            (
+                s.stream().map_err(|e| format!("sample {}: {e}", s.name))?,
+                Default::default(),
+                None,
+                mch,
+                setup::active(world),
+                Vec::new(),
+                None,
+            )
         }
         None => {
             // The post takes no machine, so a document preview takes none
@@ -134,8 +142,13 @@ pub fn preview(world: &World, req: PreviewRequest<'_>) -> Result<ScriptPreview, 
             }
             let context = posting::program_context(world, req.cps, req.path)?;
             let stream = cnc::serialize(&context.records);
-            let id = posting::document_program_id(world, 1)?;
-            (stream, id, file.as_ref(), context.machine, context.setup, context.not_judged)
+            let setups = crate::setup_mount::program_mounts(world, file.is_none())
+                .into_iter()
+                .next()
+                .map(|m| m.setups)
+                .unwrap_or_else(|| vec![context.setup.clone().unwrap_or_default()]);
+            let id = posting::document_program_id_for_setups(world, 1, &setups)?;
+            (stream, id, file.as_ref(), context.machine, context.setup, setups, context.not_judged)
         }
     };
     let opts = match posting::program_options_for_script(world, req.cps, post, setup.as_deref(), req.options) {
@@ -156,6 +169,12 @@ pub fn preview(world: &World, req: PreviewRequest<'_>) -> Result<ScriptPreview, 
             program: None,
         },
         Ok(mut out) => {
+            out.warnings.extend(posting::bake_yaw_warnings_for_setups(
+                world,
+                &setups,
+                post,
+                Some(req.cps),
+            ));
             out.warnings.extend(not_judged);
             ScriptPreview { program: Some(out.program), warnings: out.warnings, swallowed: out.swallowed, errors: Vec::new() }
         }

@@ -370,7 +370,8 @@ fn corner_loops_and_the_overcut_edit_undo_generate_and_round_trip() {
 /// nothing to the stamp, so a project saved before the plan opens with
 /// its cached path current. Re-record only with a change that is meant to
 /// stale every waterjet path (a `GENERATOR_OUTPUT_VERSION` bump).
-const WATERJET_STAMP_BEFORE_5107: u64 = 8_140_225_639_045_174_187;
+/// Re-recorded at `GENERATOR_OUTPUT_VERSION` 7 (#6138).
+const WATERJET_STAMP_BEFORE_5107: u64 = 12_620_912_522_874_122_599;
 
 #[test]
 fn a_default_lead_plan_keeps_the_stamp_of_each_earlier_waterjet_op() {

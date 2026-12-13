@@ -161,6 +161,7 @@ impl OpParams {
                 dir_y,
                 target,
                 radius,
+                size,
                 approach,
                 overtravel,
                 backoff,
@@ -180,6 +181,12 @@ impl OpParams {
                     *fast_feed, *slow_feed, *depth, *inset, *tolerance,
                 ] {
                     w(h, v);
+                }
+                // #6144: only a rectangle reads its size, so only a
+                // rectangle digests it - the older modes keep their digest.
+                if mode.is_rect() {
+                    w(h, size[0]);
+                    w(h, size[1]);
                 }
                 h.write_u8(set_wcs.unwrap_or(0xff));
             }

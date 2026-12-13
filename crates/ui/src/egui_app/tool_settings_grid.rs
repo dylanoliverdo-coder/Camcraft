@@ -121,12 +121,12 @@ pub(super) fn type_row_with(
     prop_row(ui, "Type", |ui| {
         combo_with_missing(ui, "tool_kind", &mut sel, &choices.labels, missing_label)
     });
-    let Some(&chosen) = choices.indices.get(sel) else {
-        return false;
-    };
+    let Some(&chosen) = choices.indices.get(sel) else { return false };
     if chosen != before {
+        let rpm0 = state.tool_ui.rpm;
         state.tool_ui.kind = chosen;
         super::tool_settings::seed_kind(state, before);
+        super::tool_library_dialog::recipes_held::kind_switched(ui, &state.tool_ui, rpm0);
     }
     true
 }

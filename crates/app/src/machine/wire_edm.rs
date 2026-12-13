@@ -7,7 +7,8 @@
 //! `assets/machines/AGENTS.md`. No vendor manual consulted.
 //!
 //! What is judged: the X/Y travel of every move against the stated
-//! strokes, and the refusals by name - an op that is not wire EDM work,
+//! travel bands, the X/Y span of each set-up against the stated slide
+//! `stroke` (#5817, the lower guide's positions), and the refusals by name - an op that is not wire EDM work,
 //! and for a tapered cut (#536) every pose: its lean against the stated
 //! maximum, and the upper guide's offset from the lower one (U/V,
 //! from the stated guide planes) against the U and V strokes - no
@@ -30,13 +31,15 @@ use crate::operation::Family;
 pub(super) fn check_wire_ops(world: &World, machine: &Machine, ops: &[(String, Entity)]) -> Result<MachineCheck, String> {
     let mut out = MachineCheck::default();
     out.notes.push(format!(
-        "{}: a wire EDM - only the X/Y travel is judged here; the wire's sweep against the part, the slug and the start hole are judged at the post by the wire laws (#534)",
+        "{}: a wire EDM - only the X/Y travel and stroke are judged here; the wire's sweep against the part, the slug and the start hole are judged at the post by the wire laws (#534)",
         machine.model
     ));
     out.notes.push(format!(
         "{}: a wire EDM has no spindle and no tool changer - rpm, feed and tool numbers are not judged (the control's generator sets the rate from the condition)",
         machine.model
     ));
+    // #5817: the lower guide's X/Y of each set-up, for the span of its slides.
+    let mut spans: Vec<(Option<String>, camcraft_post::machine::Extent)> = Vec::new();
     for (name, e) in ops {
         let op = model::operation_of(world, e).ok_or_else(|| format!("{name}: lost its operation"))?;
         let kind = op.params.kind();
@@ -50,6 +53,13 @@ pub(super) fn check_wire_ops(world: &World, machine: &Machine, ops: &[(String, E
         }
         let cache = model::toolpath_of(world, e).ok_or_else(|| format!("{name}: lost its toolpath"))?;
         let (_, origin) = crate::posting::wcs_context(world, op.setup.as_deref());
+        // Keyed by the effective setup: an op with no setup and an op of
+        // the materialized first setup share one clamping and post together.
+        let setup = crate::setup::effective(world, op.setup.as_deref());
+        let at = spans.iter().position(|(s, _)| *s == setup).unwrap_or_else(|| {
+            spans.push((setup.clone(), camcraft_post::machine::Extent::new()));
+            spans.len() - 1
+        });
         for (i, mv) in cache.path.moves.iter().enumerate() {
             if mv.rotary.is_some() {
                 say(&mut out, format!("{name}: move {i} turns a rotary axis - a wire EDM cut has none"));
@@ -63,6 +73,9 @@ pub(super) fn check_wire_ops(world: &World, machine: &Machine, ops: &[(String, E
                 }
             }
             for p in reach {
+                if let Some((_, extent)) = spans.get_mut(at) {
+                    extent.add_xy(p.x, p.y);
+                }
                 for (k, w) in [p.x, p.y].iter().enumerate() {
                     let Some(ax) = machine.axis(k) else { continue };
                     let Some((lo, hi)) = ax.travel else { continue };
@@ -76,6 +89,10 @@ pub(super) fn check_wire_ops(world: &World, machine: &Machine, ops: &[(String, E
                 }
             }
         }
+    }
+    for (setup, extent) in &spans {
+        let label = setup.as_ref().map_or_else(|| "the program".to_owned(), |n| format!("setup {n}"));
+        out.check_span(machine, &label, extent);
     }
     Ok(out)
 }

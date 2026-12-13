@@ -166,6 +166,36 @@ function dialectCheck(controller) {
   }
   dialect = d;
 }
+// #6544: a turned or flipped setup states its part turn (PartTurn: the nine
+// numbers of the rotation row by row; PartShift: its translation, document
+// frame to setup frame). The stream's X Y Z are already in that turned frame,
+// and the preset (cycle 247) sits at the setup's origin there, so this
+// 3-axis post writes the same coordinates as for an upright part. It reads
+// the turn only to refuse an unreadable one by name and to tell the operator
+// that the part is clamped turned. Public basis: a rotation matrix is
+// orthonormal with determinant +1 (linear algebra).
+function turnNumbers(name, value, count) {
+  var words = String(value === null || value === undefined ? "" : value).trim().split(/\s+/), out = [];
+  if (words.length !== count) refuse(name + " must be " + count + " finite numbers (" + value + ")");
+  for (var i = 0; i < count; i++) {
+    var x = Number(words[i]);
+    if (words[i] === "" || !isFinite(x)) refuse(name + " must be " + count + " finite numbers (" + value + ")");
+    out.push(x);
+  }
+  return out;
+}
+function turnIsRotation(m) {
+  var tol = 1e-6;
+  for (var i = 0; i < 3; i++) {
+    for (var j = 0; j < 3; j++) {
+      var dot = m[3 * i] * m[3 * j] + m[3 * i + 1] * m[3 * j + 1] + m[3 * i + 2] * m[3 * j + 2];
+      if (Math.abs(dot - (i === j ? 1 : 0)) > tol) return false;
+    }
+  }
+  var det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) +
+    m[2] * (m[3] * m[7] - m[4] * m[6]);
+  return Math.abs(det - 1) <= tol;
+}
 function onParameter(name, value) {
   if (inSection) refuse("unexpected parameter inside a section: " + name);
   // A positive list prevents a newly introduced motion or controller request
@@ -184,6 +214,15 @@ function onParameter(name, value) {
         refuse("conflicting " + name + " declarations in one section");
       }
       section[name] = value;
+      return;
+    case "PartTurn":
+      section.PartTurn = turnNumbers(name, value, 9);
+      if (!turnIsRotation(section.PartTurn)) {
+        refuse("PartTurn must be a rotation (orthonormal rows, determinant +1); a scale, shear or reflection would move every posted point (" + value + ")");
+      }
+      return;
+    case "PartShift":
+      section.PartShift = turnNumbers(name, value, 3);
       return;
     // #3372: a flat or ball tipped chamfer mill or a form mill - this
     // post's TOOL DEF states one diameter and corner radius, not a tip.
@@ -276,8 +315,11 @@ function writeSetup() {
     if (size < 0.05 || size > 99999.999) refuse("BLK FORM stock size outside graphical range on " + axis);
   }
   if (!workOffsetName(section.WorkOffset)) refuse("missing or unsupported preset (WorkOffset)");
+  if ((section.PartTurn === undefined) !== (section.PartShift === undefined)) {
+    refuse("a turned setup states PartTurn and PartShift together; one is missing");
+  }
   var signature = JSON.stringify([section.SetupName, section.WorkOffset, lo, hi,
-    section.OriginX, section.OriginY, section.OriginZ]);
+    section.OriginX, section.OriginY, section.OriginZ, section.PartTurn, section.PartShift]);
   if (setupSignature !== null) {
     if (signature !== setupSignature) refuse("one program requires one setup, blank and preset");
     return;
@@ -286,6 +328,7 @@ function writeSetup() {
   block("BLK FORM 0.1 Z " + xyz(lo[0], lo[1], lo[2]));
   block("BLK FORM 0.2 " + xyz(hi[0], hi[1], hi[2]));
   if (program.comment) block("; " + cleanText(program.comment));
+  if (section.PartTurn !== undefined) block("; PART TURNED IN THIS SETUP - CLAMP IT AS THE SETUP STATES");
   block("; CONFIRM XYZ MODE - QUILL COUPLED - W FIXED");
   block("; CONFIRM SPINDLE STOPPED - NO TILT");
   block("; CANCEL ACTIVE COORDINATE TRANSFORMATIONS");

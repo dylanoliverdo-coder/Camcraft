@@ -201,6 +201,7 @@ pub(super) fn post(
     };
     Ok(Posted {
         bundle_files: bundle.files,
+        readback_source: Err("a native multi-file post has no program text to read back".into()),
         controller_review: Some(bundle.controller_review),
         ops: works,
         lines: 0,

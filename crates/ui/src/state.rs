@@ -2157,6 +2157,10 @@ pub struct State {
     /// Where the theme and colour-vision preferences (#877) are written
     /// back; `None` (every headless State) keeps them in memory only.
     pub prefs_store: Option<PathBuf>,
+    /// #6303: the reason of the last preferences write that failed, `Some`
+    /// until a write lands. Its row stands in the Issues card; the status
+    /// line names the refusal at the pick and at Apply.
+    pub prefs_save_failure: Option<String>,
     /// #889: the Tool library page's "Import tool holders" - a per-user
     /// preference (kept beside the theme), the `holders` parameter of
     /// the `ImportTools` command an import runs. On by default.
@@ -2709,6 +2713,7 @@ impl State {
             recent_store: None,
             view_store: None,
             prefs_store: None,
+            prefs_save_failure: None,
             import_tool_holders: true,
             check_for_updates: true,
             regenerate_linked: false,

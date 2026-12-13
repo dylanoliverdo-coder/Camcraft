@@ -111,9 +111,18 @@ fn outside_box(p: Point3, (lo, hi): (Point3, Point3)) -> f64 {
 
 /// Distance from `pt` to the part's projected outline, in XY.
 fn to_part(world: &World, name: &str, pt: Point3) -> f64 {
+    to_outline(&part_outline(world, name), pt)
+}
+
+/// The part's projected outline, in XY.
+fn part_outline(world: &World, name: &str) -> camcraft_app::geo2d::Region {
     let e = model::find_by_name(world, name).expect("part");
     let facets = model::world_facets(world, &e).expect("facets");
-    let reg = camcraft_app::geometry::slice::project(&facets, 64).expect("part outline");
+    camcraft_app::geometry::slice::project(&facets, 64).expect("part outline")
+}
+
+/// Distance from `pt` to `reg`'s loops, in XY.
+fn to_outline(reg: &camcraft_app::geo2d::Region, pt: Point3) -> f64 {
     let mut best = f64::INFINITY;
     for l in reg.loops() {
         let pts = l.points();
@@ -179,6 +188,63 @@ fn fig8_inside_adaptive_starts_on_the_part_wall_and_cuts_out_to_the_edge() {
         .collect();
     assert!(edges.iter().any(|p| p.x < 0.0), "no stock-edge cut on the left ({} edge cut(s))", edges.len());
     assert!(edges.iter().any(|p| p.x > 0.0), "no stock-edge cut on the right ({} edge cut(s))", edges.len());
+}
+
+/// #6572 pin: a stock box flush with the part on one side (+Y touches
+/// the round end of fig8) makes the part a notch of the stock outline,
+/// not a hole in it. The Outside containment's reach past the stock edge
+/// then flooded the part: the Offset rings cut rows across it, and the
+/// verifier convicted them ("move N cuts past the finish surface"). The
+/// part stays out of the area under each pass start, and no cut comes
+/// nearer the part than the tool radius below its top.
+/// 80 s in debug (two adaptive plans), over the 60 s budget, so the
+/// heavy lane runs it.
+#[test]
+#[ignore = "heavy lane: app heavy: adaptive_pass_start (80 s in debug, #6572) - run with --release -- --ignored"]
+fn fig8_stock_flush_with_the_part_never_floods_it() {
+    let world = new_world();
+    let mut h = History::default();
+    let imp = ImportModel::new(&fig8_path()).expect("fig8.step imports");
+    let name = imp.name.clone();
+    h.execute(&world, imp);
+    let e = model::find_by_name(&world, &name).expect("part");
+    let b = model::entity_world_aabb(&world, &e).expect("part aabb");
+    let tool = catalog().into_iter().find(|(n, _)| *n == EM8).map(|(_, t)| t).expect("catalog tool");
+    h.execute(&world, AddTool::new(&world, EM8, tool).expect("tool"));
+    h.execute(&world, camcraft_app::commands::CreateSetup::new(&world, None, None).expect("setup"));
+    // 5 mm past the part on -X, +X and -Y; flush on +Y.
+    let (x0, x1, y0, y1) = (b.min.x - 5.0, b.max.x + 5.0, b.min.y - 5.0, b.max.y);
+    let loc = Location { pos: Point3::new(0.5 * (x0 + x1), 0.5 * (y0 + y1), b.min.z), ..Default::default() };
+    let stock = StockShape::Box { dx: x1 - x0, dy: y1 - y0, dz: b.max.z - b.min.z + 2.0 };
+    h.execute(&world, SetStock::new(&world, stock, loc).expect("stock"));
+    let outline = part_outline(&world, &name);
+    for start in [PassStart::Outside, PassStart::Auto] {
+        let mut p = operation::retype_params(&pocket(b.max.z, b.min.z + 5.0), OpType::Adaptive2D.ordinal());
+        if let OpParams::Adaptive2D { top_z, bottom_z, stepdown, entry, helix_radius, pass_start, method, .. } = &mut p {
+            *top_z = Height { reference: HeightReference::TopOfStock, offset: 0.0 };
+            *bottom_z = Height::fixed(b.min.z + 5.0);
+            *stepdown = 20.0;
+            *entry = Entry3D::Helix;
+            *helix_radius = 1.0;
+            *pass_start = start;
+            *method = AdaptiveMethod::Spiral;
+        }
+        let area = AreaControls { containment: Some(Containment::Outside), ..Default::default() };
+        let mut o = op(SrcRef::Entity(name.clone()), p, area);
+        o.tool = EM8.into();
+        let (path, warnings) = operation::generate(&world, &o, "").expect("generates");
+        let texts: Vec<String> = warnings.iter().map(ToString::to_string).collect();
+        let gouges: Vec<&String> = texts.iter().filter(|w| w.contains("cuts past the finish surface")).collect();
+        assert!(gouges.is_empty(), "{start:?}: the part is cut: {} gouge(s), first {:?}", gouges.len(), gouges.first());
+        assert!(warnings.iter().all(|w| !w.blocks_post()), "{start:?}: a warning holds the post: {texts:?}");
+        let near = path
+            .moves
+            .iter()
+            .filter(|m| m.kind == MoveKind::Feed && m.to.z < b.max.z)
+            .map(|m| to_outline(&outline, m.to))
+            .fold(f64::INFINITY, f64::min);
+        assert!(near >= R8 - 0.05, "{start:?}: a cut ends {near:.3} mm from the part, inside the tool radius");
+    }
 }
 
 /// The Trochoidal method has no ring order: it refuses Inside and

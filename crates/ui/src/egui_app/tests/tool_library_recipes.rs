@@ -189,7 +189,7 @@ fn the_document_material_row_is_marked() {
 /// Click the menu button `menu` in the window, then its entry `entry`
 /// (#5959: the kit's menu opens under or over its button, where there is
 /// room; the nearest twin is the entry).
-fn pick_from_menu(h: &mut H, menu: &str, entry: &str) {
+pub(super) fn pick_from_menu(h: &mut H, menu: &str, entry: &str) {
     let at = library_window(h).get_by_role_and_label(Role::Button, menu).rect();
     library_window(h).get_by_role_and_label(Role::Button, menu).click();
     h.run_steps(3);

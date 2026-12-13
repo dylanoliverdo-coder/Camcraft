@@ -112,7 +112,7 @@ fn suggest_button(ui: &mut Ui, state: &mut State, stock: Option<WorkMaterial>) {
     };
     let machine = camcraft_app::machine::of_setup(&state.world, None).1;
     *state.status = match suggest(&mut state.tool_ui, m, machine.as_ref()) {
-        Ok(()) => format!("{} row suggested - Apply writes it to the tool", m.label()),
+        Ok(()) => format!("{} row suggested (rpm and feed set) - Apply writes it to the tool", m.label()),
         Err(why) => format!("No suggestion: {why}"),
     };
 }

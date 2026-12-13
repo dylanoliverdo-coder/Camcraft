@@ -292,7 +292,7 @@ time. The current, authoritative tool list is whatever the client's
 | Hole patterns from numbers (no model) | `add_hole_pattern` |
 | One picked hole in or out of a hole list | `add_picked_hole`, `remove_picked_hole` |
 | Picking geometry | `list_features`, `get_operation_geometry`, `set_operation_geometry`, `set_operation_area`, `get_operation_do_not_touch`, `set_operation_do_not_touch`, `detect_holes`, `detect_pockets`, `pick_in_box`, `measure` |
-| Generate, verify, post | `generate`, `verify`, `get_sheet_report`, `render_stock`, `get_post_options`, `set_post_options`, `list_posts`, `select_post`, `preview_post`, `save_post_script`, `post` |
+| Generate, verify, post | `generate`, `verify`, `get_sheet_report`, `render_stock`, `get_post_options`, `set_post_options`, `list_posts`, `select_post`, `preview_post`, `save_post_script`, `post`, `get_readback` |
 | Agie nominal inspection | `create_agie_inspection`, `export_agie_inspection` |
 
 A shared geometry is a named pick list that operations will be able to
@@ -412,27 +412,27 @@ operation. A refused Bore is not silently replaced by Drill.
 
 ### Post scripts
 
-`list_posts {}` lists the built-in posts and the `.cps` files in your user
-posts folder. Each row gives the machine kinds that the post serves, its
-program units, its file extension and its declared options.
-`select_post {"post":"Haas"}` selects the document's post as one undo
-step. Give a `.cps` path for a script of your own, or `null` for the
-default post.
+`list_posts {}` lists built-in posts and user `.cps` files. Each row gives the supported
+machine kinds, program units, file extension and declared options. `select_post {"post":"Haas"}`
+selects the document's post in one undo step. Give a `.cps` path for a custom script or `null` for the default.
 
-`preview_post` runs a script and returns the program text. It writes no
-file. Give the script as `source` or `path`, and a `sample` (`Facing`,
-`Contour`, `Pocket`, `Drilling`) or no sample for the document's
-operations. A `machine` name applies to a sample only. The document
-preview uses the machine of its mount, as `post` does, and refuses a
-`machine` name. A script that fails returns `ok: false` and the 1-based line
-of the error. `save_post_script {"file":"my-post","source":"..."}` saves
-the script in the user posts folder (`CAMCRAFT_POSTS`, or the per-user
-data folder `camcraft/posts`). The file name must be a plain name. An
-existing file is replaced only with `"overwrite": true`. In a live app
-session, the app asks you before `save_post_script` and `select_post`.
-A headless server (`camcraft-cli mcp`) refuses `save_post_script` unless
-you start it with `--allow-post-save`. A post script decides the G-code,
-and no check reads its text.
+`preview_post` runs a script and returns program text without writing a file. Give `source`
+or `path`, and a `sample` (`Facing`, `Contour`, `Pocket`, `Drilling`). Omit `sample` to use
+the document's operations and their mounted machines. Give `machine` for a sample only.
+A script error returns `ok: false` and the error line, counted from one.
+
+`save_post_script {"file":"my-post","source":"..."}` saves under `CAMCRAFT_POSTS`, or under
+`camcraft/posts` in the user data folder. Give a plain file name. Use `"overwrite": true`
+to replace an existing file. The live app asks before saving or selecting a post. Start
+the headless server (`camcraft-cli mcp`) with `--allow-post-save` to enable saving.
+
+`get_readback {}` runs the document's mounted post without writing a file. It can check one
+program from the built-in Heidenhain Klartext post in a supported frame. The advisory report
+gives `verdict`, `blocks_post`, `findings` and the number of omitted findings (`more`). Each
+finding gives a rule, severity, program line or `null`, and message. For unsupported output,
+the verdict is `not-checked` and the report gives the reason. If the post refuses the program,
+the tool returns that refusal. The `post` response includes a `readback` report for the
+program it wrote, including when a post override is used.
 
 ### Agie nominal inspection
 

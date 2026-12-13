@@ -256,6 +256,7 @@ impl OpParams {
                 clearance_z,
                 target,
                 radius,
+                size,
                 approach,
                 overtravel,
                 backoff,
@@ -270,6 +271,7 @@ impl OpParams {
                 clearance_z.is_sane()
                     && target.iter().all(|v| v.is_finite())
                     && nneg(*radius)
+                    && size.iter().all(|v| nneg(*v))
                     && pos(*approach)
                     && pos(*overtravel)
                     && pos(*backoff)

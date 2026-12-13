@@ -83,6 +83,20 @@ impl Extent {
         path.moves.iter().for_each(|mv| self.add_move(mv, lift));
     }
 
+    /// Add one X/Y position that carries no tool length (#5817): the lower
+    /// guide of a wire EDM, whose program reaches no Z slide. Z is not
+    /// counted; a position that is not a finite number is recorded.
+    pub fn add_xy(&mut self, x: f64, y: f64) {
+        for (k, v) in [x, y].into_iter().enumerate() {
+            if v.is_finite() {
+                self.min[k] = self.min[k].min(v);
+                self.max[k] = self.max[k].max(v);
+            } else {
+                self.bad = true;
+            }
+        }
+    }
+
     /// The length that the program reaches along axis `k`, `None` for
     /// an axis that it never reached.
     #[must_use]
@@ -212,6 +226,27 @@ mod tests {
     fn a_machine_that_states_no_stroke_judges_no_span() {
         let out = judged(&machine(None), vec![line([-300.0, 0.0, 0.0], [300.0, 0.0, 0.0])]);
         assert!(out.problems.is_empty() && out.notes.is_empty(), "{:?} {:?}", out.problems, out.notes);
+    }
+
+    #[test]
+    fn xy_positions_without_a_tool_are_judged_and_leave_z_out() {
+        // #5817: a wire EDM's lower guide. X spans 400 on a 350 mm slide;
+        // a stated Z stroke is not judged, because no Z was reached.
+        let mut m = machine(None);
+        m.axes[0].stroke = Some(350.0);
+        m.axes[2].stroke = Some(256.0);
+        let mut e = Extent::new();
+        e.add_xy(-200.0, 0.0);
+        e.add_xy(200.0, 10.0);
+        let mut out = MachineCheck::default();
+        out.check_span(&m, "setup 1", &e);
+        assert!(out.problems.len() == 1 && out.problems[0].contains("spans 400.000 mm in X"), "{:?}", out.problems);
+        assert!(!out.problems.iter().chain(&out.notes).any(|s| s.contains(" Z")), "{:?} {:?}", out.problems, out.notes);
+        let mut bad = Extent::new();
+        bad.add_xy(f64::NAN, 0.0);
+        let mut out = MachineCheck::default();
+        out.check_span(&m, "setup 1", &bad);
+        assert!(out.problems.iter().any(|p| p.contains("not a finite number")), "{:?}", out.problems);
     }
 
     #[test]

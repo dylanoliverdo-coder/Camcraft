@@ -26,6 +26,7 @@ use super::descent::{Lvl, dive_link, feed_down, substituted_dive};
 use super::descent_dive::dive_point;
 use super::descent_pass_room::{along_pass, links_to};
 use super::slots::chord_clears;
+use super::start_plane::{lifted_from, lifted_or_fed, lifted_ramp_top};
 
 /// One bore-side descent's level facts.
 pub(super) struct BoreStep {
@@ -70,12 +71,20 @@ pub(super) fn bore_entry(b: &mut PathBuilder, eng: &Engage, s: &BoreStep, lead: 
     } else {
         prev_z
     };
-    let from = if s.first || prev_z >= p.clearance_z {
-        (mat_top + a.plunge_height).min(prev_z)
-    } else if fresh {
-        (mat_top + a.plunge_height).min(tz)
+    // #6138: an opened column's lower level lifted to `tz` first, so its
+    // ramp, arc and helix start the plunge height over the floor above
+    // (capped at `tz`), never on that floor - the start plane the pocket
+    // ladder and the wall ramp take (`start_plane`).
+    let lower = !(s.first || prev_z >= p.clearance_z || fresh);
+    let from = if lower {
+        lifted_from(prev_z, tz, a.plunge_height)
     } else {
-        prev_z
+        (mat_top + a.plunge_height).min(if fresh { tz } else { prev_z })
+    };
+    let ramp_zf = match (a.ramp_to_depth, lower) {
+        (true, true) => lifted_ramp_top(p.entry_top(), a.plunge_height, prev_z, tz),
+        (true, false) => (p.entry_top() + a.plunge_height).min(prev_z),
+        (false, _) => from,
     };
     // The level's first cut, as the pocket ladders read theirs: the
     // lead-in and the ring from the lead-in's start - where an entry that
@@ -88,6 +97,13 @@ pub(super) fn bore_entry(b: &mut PathBuilder, eng: &Engage, s: &BoreStep, lead: 
     let pf = a.plunge(p.plunge_feed);
     let cur = b.at();
     let leg = Point2::new(cur.x, cur.y);
+    // A lower level's arm from its start plane, or the shared stand-in
+    // where it crosses an earlier move or no longer fits; elsewhere the arm
+    // as it is. `None`: nothing fits.
+    type Go<'g> = &'g dyn Fn(&mut PathBuilder, Point2, f64) -> Option<(Point2, Option<Point2>)>;
+    let lifted = |b: &mut PathBuilder, zf: f64, go: Go| {
+        if lower { lifted_or_fed(b, leg, tz, from, zf, prev_z, pf, go) } else { go(b, leg, zf).map(|(_, r)| r) }
+    };
     // #2301: the material's top over an axial dive at `d` (the plane
     // above only where that column was opened, else the uncut core's).
     let top_at = |b: &PathBuilder, d: Point2| {
@@ -126,11 +142,12 @@ pub(super) fn bore_entry(b: &mut PathBuilder, eng: &Engage, s: &BoreStep, lead: 
         Entry3D::Ramp if a.ramp_zigs() => {
             // M11.3 B: zig-zag at the angle along the lead-in and the
             // ring - every point on a path the room law proved.
-            let zf = if a.ramp_to_depth { (p.entry_top() + a.plunge_height).min(prev_z) } else { from };
-            if zig_segs_onto(b, e2, lead, walk, leg, tz, zf, z, a.ramp_angle, a.ramp_max_len, p.tolerance, fd) {
-                None
-            } else {
-                sub(b, "the lead-in and ring are too short for the entry ramp's angle and length")
+            let go = |b: &mut PathBuilder, leg: Point2, zf: f64| {
+                zig_segs_onto(b, e2, lead, walk, leg, tz, zf, z, a.ramp_angle, a.ramp_max_len, p.tolerance, fd).then_some((e2, None))
+            };
+            match lifted(b, ramp_zf, &go) {
+                Some(link) => link,
+                None => sub(b, "the lead-in and ring are too short for the entry ramp's angle and length"),
             }
         }
         Entry3D::Ramp => {
@@ -144,7 +161,6 @@ pub(super) fn bore_entry(b: &mut PathBuilder, eng: &Engage, s: &BoreStep, lead: 
             // angle instead, and where they are too short the dive is
             // named and flown at the plunge feed - never a straight-down
             // feed at the cutting feed.
-            let zf = if a.ramp_to_depth { (p.entry_top() + a.plunge_height).min(prev_z) } else { from };
             let angle = if !s.first && p.links.transition == Some(Entry3D::Ramp) {
                 level_angle(p.links.ramp_angle)
             } else {
@@ -155,41 +171,47 @@ pub(super) fn bore_entry(b: &mut PathBuilder, eng: &Engage, s: &BoreStep, lead: 
             }
             let st = a.ramp_start(leg, e2);
             let st = if chord_clears(center, st, e2) { st } else { leg };
-            if within_angle(st, e2, zf - z, angle) {
-                if st.x != leg.x || st.y != leg.y {
-                    b.push(MoveKind::Rapid, Point3::new(st.x, st.y, cur.z), None);
+            let go = |b: &mut PathBuilder, leg: Point2, zf: f64| {
+                if within_angle(st, e2, zf - z, angle) {
+                    let cz = b.at().z;
+                    if st.x != leg.x || st.y != leg.y {
+                        b.push(MoveKind::Rapid, Point3::new(st.x, st.y, cz), None);
+                    }
+                    b.push(MoveKind::Rapid, Point3::new(st.x, st.y, zf), None);
+                    b.push(MoveKind::Feed, Point3::new(e2.x, e2.y, z), Some(fd));
+                    Some((st, None))
+                } else {
+                    zig_segs_onto(b, e2, lead, walk, leg, tz, zf, z, angle, a.ramp_max_len, p.tolerance, fd).then_some((e2, None))
                 }
-                b.push(MoveKind::Rapid, Point3::new(st.x, st.y, zf), None);
-                b.push(MoveKind::Feed, Point3::new(e2.x, e2.y, z), Some(fd));
-                None
-            } else if zig_segs_onto(b, e2, lead, walk, leg, tz, zf, z, angle, a.ramp_max_len, p.tolerance, fd) {
-                None
-            } else {
-                sub(b, "the lead-in and ring are too short to ramp at the angle")
+            };
+            match lifted(b, ramp_zf, &go) {
+                Some(link) => link,
+                None => sub(b, "the lead-in and ring are too short to ramp at the angle"),
             }
         }
         Entry3D::Arc => {
             // The circular ramp onto the lead-in's own first move,
             // certified by the ramp's chord law (see `entry_arc`).
             let first = lead.first().or(walk.first());
-            let lead_arc = first
-                .and_then(|s| seg_dir(e2, s))
-                .ok_or("the first cut has no direction to be tangent to")
-                .and_then(|d| {
+            let lead_arc = |zf: f64| {
+                first.and_then(|s| seg_dir(e2, s)).ok_or("the first cut has no direction to be tangent to").and_then(|d| {
                     let ok = |s, q| chord_clears(center, s, q);
                     let r = a.arc_nominal(p.tool_diameter);
-                    arc_lead_swept(e2, d, from, z, r, a.arc_sweep_rad(), p.tolerance, ok)
-                });
-            match lead_arc {
-                Ok(l) => {
-                    if l.top < from {
-                        // The sweep cap's axial drop: the one plunge law.
-                        super::contour_link::guard(b, p, l.start, l.top, mat_top, "the arc entry's axial drop");
-                    }
-                    push_arc_lead(b, &l, tz, from, fd, pf);
-                    None
+                    arc_lead_swept(e2, d, zf, z, r, a.arc_sweep_rad(), p.tolerance, ok)
+                })
+            };
+            let go = |b: &mut PathBuilder, _: Point2, zf: f64| {
+                let l = lead_arc(zf).ok()?;
+                if l.top < zf {
+                    // The sweep cap's axial drop: the one plunge law.
+                    super::contour_link::guard(b, p, l.start, l.top, mat_top, "the arc entry's axial drop");
                 }
-                Err(why) => sub(b, why),
+                push_arc_lead(b, &l, tz, zf, fd, pf);
+                Some((l.start, None))
+            };
+            match lifted(b, from, &go) {
+                Some(link) => link,
+                None => sub(b, lead_arc(from).err().unwrap_or("the arc entry does not fit")),
             }
         }
         Entry3D::Helix => {
@@ -199,43 +221,68 @@ pub(super) fn bore_entry(b: &mut PathBuilder, eng: &Engage, s: &BoreStep, lead: 
             // cut's own line), else the floor's widest room with a link;
             // radii down to the minimum.
             let pitch_of = |r: f64| if s.pitch > 0.0 { s.pitch } else { a.entry_pitch(r) };
-            let mut why = "the widened disc fits nowhere at this level";
             let along: Vec<Point2> = along_pass(&lvl, m).into_iter().filter(|&q| links_to(&lvl, q, e2)).collect();
-            for r in a.helix_radii(p.helix_radius) {
-                let Some(t) = helix_turns(from - z, r, pitch_of(r)) else {
-                    why = "the helix pitch asks too many turns";
-                    continue;
-                };
-                let at_e = std::iter::once(e2).chain(along.iter().copied()).find_map(|q| {
-                    (0..8).find_map(|k| {
-                        let (sn, cs) = (f64::from(k) * std::f64::consts::FRAC_PI_4).sin_cos();
-                        let c = Point2::new(lattice(q.x + r * cs), lattice(q.y + r * sn));
-                        disc_clears(center, c, r + 1e-3).then_some((q, c))
-                    })
-                });
-                let placed = at_e.or_else(|| {
-                    dive_room(center, r + 1e-3).map(|c| {
-                        let d = Point2::new(c.x - r, c.y);
-                        (d, Point2::new(lattice(d.x + r), lattice(d.y)))
-                    })
-                });
-                if let Some((d, c)) = placed {
-                    if leg.x != d.x || leg.y != d.y {
-                        b.push(MoveKind::Rapid, Point3::new(d.x, d.y, tz), None);
-                    }
-                    if r < p.helix_radius {
-                        b.note_once(&format!(
-                            "entry: the helix fits only under its radius - flown at {r:.3} mm, within the minimum radius"
-                        ));
-                    }
-                    b.push(MoveKind::Rapid, Point3::new(d.x, d.y, from), None);
-                    helix_about(b, d, c, from, z, t, fd, !a.helix_cw);
-                    return dive_link(b, &lvl, d, e2, z, m);
+            let go = |b: &mut PathBuilder, leg: Point2, from: f64| helix_onto(b, eng, s, &lvl, &along, &pitch_of, leg, from);
+            match lifted(b, from, &go) {
+                Some(link) => link,
+                None => {
+                    let turns_ok = a.helix_radii(p.helix_radius).into_iter().any(|r| helix_turns(from - z, r, pitch_of(r)).is_some());
+                    sub(b, if turns_ok { "the widened disc fits nowhere at this level" } else { "the helix pitch asks too many turns" })
                 }
             }
-            sub(b, why)
         }
     }
+}
+
+/// The bore side's helix from `from` (M11.3): the orbit placed to close
+/// ON the lead-in's start where a center a radius off it has the room, else
+/// on the first cut a little along it, else the floor's widest room with a
+/// link; radii down to the minimum. `None` (nothing posted) where none fits.
+#[allow(clippy::too_many_arguments)]
+fn helix_onto(
+    b: &mut PathBuilder,
+    eng: &Engage,
+    s: &BoreStep,
+    lvl: &Lvl,
+    along: &[Point2],
+    pitch_of: &dyn Fn(f64) -> f64,
+    leg: Point2,
+    from: f64,
+) -> Option<(Point2, Option<Point2>)> {
+    let Engage { p, center, m, .. } = *eng;
+    let a = &p.links.approach;
+    let BoreStep { e2, z, tz, .. } = *s;
+    let fd = a.descent_feed(p.feed);
+    for r in a.helix_radii(p.helix_radius) {
+        let Some(t) = helix_turns(from - z, r, pitch_of(r)) else {
+            continue;
+        };
+        let at_e = std::iter::once(e2).chain(along.iter().copied()).find_map(|q| {
+            (0..8).find_map(|k| {
+                let (sn, cs) = (f64::from(k) * std::f64::consts::FRAC_PI_4).sin_cos();
+                let c = Point2::new(lattice(q.x + r * cs), lattice(q.y + r * sn));
+                disc_clears(center, c, r + 1e-3).then_some((q, c))
+            })
+        });
+        let placed = at_e.or_else(|| {
+            dive_room(center, r + 1e-3).map(|c| {
+                let d = Point2::new(c.x - r, c.y);
+                (d, Point2::new(lattice(d.x + r), lattice(d.y)))
+            })
+        });
+        if let Some((d, c)) = placed {
+            if leg.x != d.x || leg.y != d.y {
+                b.push(MoveKind::Rapid, Point3::new(d.x, d.y, tz), None);
+            }
+            if r < p.helix_radius {
+                b.note_once(&format!("entry: the helix fits only under its radius - flown at {r:.3} mm, within the minimum radius"));
+            }
+            b.push(MoveKind::Rapid, Point3::new(d.x, d.y, from), None);
+            helix_about(b, d, c, from, z, t, fd, !a.helix_cw);
+            return Some((d, dive_link(b, lvl, d, e2, z, m)));
+        }
+    }
+    None
 }
 
 /// The material's top over an axial dive at `d` on a later level

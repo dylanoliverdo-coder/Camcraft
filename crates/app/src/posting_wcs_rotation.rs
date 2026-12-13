@@ -1,12 +1,11 @@
-//! The rotated-work-offset clause of the verification gate (#315). A
+//! The rotated-work-offset clause of the verification gate (#315, #6771). A
 //! work offset may carry a rotation (`SetWcsOrigin`, the 3-2-1
-//! alignment of #187), but the post speaks translation only: the
-//! stream carries `OriginX/Y/Z` and every shipped script subtracts that
-//! origin from world coordinates. A rotated offset would therefore post
-//! a program turned against the part. Until the rotation is carried
-//! (baked into the coordinates or a control cycle - #315 step 3), the
-//! post refuses it by name; an offset within [`ROT_TOL_RAD`] of the
-//! identity posts exactly as before.
+//! alignment of #187): a tilted offset refuses by name, while a yaw-only
+//! offset (WCS +Z aligned with machine +Z) posts either in `Bake` mode
+//! (table XY coordinates, emitting a non-blocking warning and a short
+//! header note) or in `Control` mode (`G68` / `ROT` on capable machines
+//! and post scripts). An offset within [`ROT_TOL_RAD`] of the identity
+//! stays unrotated (`OffsetFrame::Square`) and posts with no note or warning.
 //!
 //! Provenance: our own design notes (the G54 register is translation
 //! only - public RS-274 / ISO 6983 work-offset semantics); no vendor
@@ -15,8 +14,9 @@
 use flecs_ecs::prelude::World;
 
 use crate::model;
-use crate::schema::Location;
+use crate::schema::{Location, WcsRotationOutput};
 
+use super::wcs_rotation_bake::{ControlSupport, control_support};
 use super::wcs_slot::wcs_slot;
 
 /// Rotation angle below which an offset counts as unrotated: 1e-9 rad
@@ -152,43 +152,24 @@ fn control_refusal(
     owner: &str,
     explicit_cps: Option<&str>,
 ) -> Option<String> {
-    if crate::setup_post_options::of(world, setup).wcs_rotation != crate::schema::WcsRotationOutput::Control {
+    if crate::setup_post_options::of(world, setup).wcs_rotation != WcsRotationOutput::Control {
         return None;
     }
-    let (_, mch) = crate::machine::of_setup(world, setup);
-    match mch.as_ref() {
-        Some(m) if m.coordinate_rotation == Some(true) => {
-            if !m.inverted_axes().is_empty() {
-                return Some(format!(
-                    "{owner}: Control rotation (G68 / ROT) is not supported with inverted machine axes - choose Bake into XY"
-                ));
-            }
-        }
-        Some(m) => {
-            return Some(format!(
-                "{owner}: WcsRotation is Control (G68 / ROT), but mounted machine '{}' does not state controller.coordinate_rotation: true - choose Bake into XY or declare coordinate_rotation",
-                m.model
-            ));
-        }
-        None => {
-            return Some(format!(
-                "{owner}: WcsRotation is Control (G68 / ROT), which requires a mounted machine declaring controller.coordinate_rotation: true - choose Bake into XY"
-            ));
-        }
-    }
-    let cps_ok = match explicit_cps {
-        Some(cps) => crate::post::dialect::voices_wcs_rotation(cps),
-        None => match super::script_of(&crate::setup_mount::post_of(world, setup)) {
-            Ok((_, text)) => crate::post::dialect::voices_wcs_rotation(&text),
-            Err(_) => return None,
-        },
-    };
-    if matches!(cps_ok, Ok(false)) {
-        return Some(format!(
+    match control_support(world, setup, None, explicit_cps)? {
+        ControlSupport::Supported => None,
+        ControlSupport::InvertedAxes => Some(format!(
+            "{owner}: Control rotation (G68 / ROT) is not supported with inverted machine axes - choose Bake into XY"
+        )),
+        ControlSupport::MissingMachine(model) => Some(format!(
+            "{owner}: WcsRotation is Control (G68 / ROT), but mounted machine '{model}' does not state controller.coordinate_rotation: true - choose Bake into XY or declare coordinate_rotation"
+        )),
+        ControlSupport::NoMachine => Some(format!(
+            "{owner}: WcsRotation is Control (G68 / ROT), which requires a mounted machine declaring controller.coordinate_rotation: true - choose Bake into XY"
+        )),
+        ControlSupport::ScriptUnsupported => Some(format!(
             "{owner}: WcsRotation is Control (G68 / ROT), but the post script does not declare wcsRotation = true - choose Bake into XY or use Fanuc, Haas, Mazak, Doosan DNM, or Sinumerik"
-        ));
+        )),
     }
-    None
 }
 
 /// One line per blocked rotated (or non-finite, #327) work-offset entity

@@ -14,6 +14,8 @@
 //! motion::probing, post::probe_rec, cl::touch.
 
 mod common;
+#[path = "probe_op/rect.rs"]
+mod rect; // #6144: the rectangular boss and pocket modes
 
 use flecs_ecs::prelude::World;
 
@@ -41,6 +43,7 @@ fn cycle(mode: ProbeMode, dir: ProbeDir, dir_y: ProbeDir, target: Point3, radius
         dir_y,
         target,
         radius,
+        size: [0.0, 0.0],
         ball_diameter: 4.0,
         approach: 5.0,
         overtravel: 5.0,
@@ -203,6 +206,7 @@ fn face_params(_top: Height) -> OpParams {
             dir_y: ProbeDir::YPos,
             target: [0.0; 3],
             radius: 0.0,
+            size: [0.0, 0.0],
             approach: 5.0,
             overtravel: 5.0,
             backoff: 1.0,

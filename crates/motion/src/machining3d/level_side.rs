@@ -33,6 +33,7 @@ pub(super) fn start_side(
     p: &Pocket3DParams,
     (rest, shell, on_wrap): (bool, bool, bool),
     stock: Option<&Region>,
+    band: Option<&Region>,
 ) -> StartSide {
     let forced = p.pass_start != PassStart::Auto;
     if forced && matches!(p.strategy, PocketStrategy::Zigzag | PocketStrategy::Auto) {
@@ -42,10 +43,11 @@ pub(super) fn start_side(
     } else if forced && p.strategy == PocketStrategy::Adaptive && !shell {
         b.note_once(PASS_START_ADAPTIVE_NOTE);
     }
+    let start = if rest || on_wrap { PassStart::Auto } else { p.pass_start };
     StartSide {
-        start: if rest || on_wrap { PassStart::Auto } else { p.pass_start },
+        start,
         stock: if forced { stock.cloned() } else { None },
-        around_part: false,
+        around_part: !rest && !shell && !on_wrap && band.is_some() && start != PassStart::Auto,
     }
 }
 

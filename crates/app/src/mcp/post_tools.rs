@@ -46,6 +46,12 @@ const TOOLS: &[Tool] = &[
         run: preview_post,
     },
     Tool {
+        name: "get_readback",
+        description: "Post the document's program with its mounted post in memory and read it back. Returns verdict (passed, partial, not-checked or failed), blocks_post, findings and more. Each finding has rule, severity (error or not-checked), line (1-based program line, or null for the whole program) and message. Read-back can judge a single built-in Heidenhain Klartext program in a supported frame. The post answer checks the writer's actual output, including an explicit post override. The report is advisory. If the program does not post, this tool returns the refusal.",
+        schema: s_empty,
+        run: get_readback,
+    },
+    Tool {
         name: "save_post_script",
         description: "Save a post script as a .cps file in the user posts folder (CAMCRAFT_POSTS, else the per-user data folder camcraft/posts). file is a plain file name, never a path. The script must load and run before it is saved. An existing file is replaced only with overwrite: true. The write is atomic. Returns the path, which select_post and preview_post take. A headless server saves only when it was started with --allow-post-save; a live app asks the user first.",
         schema: s_save_post_script,
@@ -221,6 +227,11 @@ fn save_post_script(env: &mut Env, a: &Map<String, Value>) -> Result<Value, Stri
     let dir = user_folder(env).ok_or_else(|| format!("no user posts folder (set {} or a home folder)", post_store::ENV_VAR))?;
     let (path, replaced) = post_store::save(&dir, file, source, overwrite)?;
     Ok(json!({ "path": path.display().to_string(), "replaced": replaced, "bytes": source.len() }))
+}
+
+/// The `get_readback` tool (#5859): the read-back of the document's posted program.
+fn get_readback(env: &mut Env, _a: &Map<String, Value>) -> Result<Value, String> {
+    crate::posting_readback::readback_document(&env.world).map(|v| v.to_json())
 }
 
 /// The `post` tool: write the program to an NC file.

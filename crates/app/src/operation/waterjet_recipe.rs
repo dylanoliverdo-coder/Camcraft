@@ -34,6 +34,26 @@ pub(super) fn resolved(world: &World, op: &Operation, tool: &Tool, hs: &Resolved
     }
 }
 
+/// The cut data a Waterjet Profile cuts at, for a reader that shows it
+/// (#6520): with the recipe option on and a nozzle, the recipe's numbers
+/// through the same lookup as [`resolved`], or its refusal word for word;
+/// `None` when the stated numbers are the ones that cut. The sheet's
+/// heights resolve as generation resolves an untilted op.
+#[must_use]
+pub fn in_use(world: &World, setup: Option<&str>, src: &super::SrcRef, params: &OpParams, tool_name: &str, tool: &Tool) -> Option<Result<WaterjetOp, String>> {
+    let OpParams::WaterjetProfile(p) = params else { return None };
+    if !(p.use_recipe && tool.kind == ToolKind::Waterjet) {
+        return None;
+    }
+    let read = super::resolve_params(world, setup, Some(src), params).and_then(|hs| {
+        apply(p, tool_name, tool, crate::stock_material::in_force(world, setup), &hs).map_err(|e| match e {
+            GenError::Invalid(why) => why,
+            other => other.to_string(),
+        })
+    });
+    Some(read)
+}
+
 /// [`resolved`]'s world-free half: `op` with the recipe's numbers.
 pub(super) fn apply(op: &WaterjetOp, tool_name: &str, tool: &Tool, material: Option<WorkMaterial>, hs: &ResolvedHeights) -> Result<WaterjetOp, GenError> {
     let Some(material) = material else {

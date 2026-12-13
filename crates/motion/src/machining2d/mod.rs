@@ -171,6 +171,7 @@ mod slot_room;
 mod slot_predrilled;
 mod slot_round;
 mod slot_turns;
+mod start_plane;
 mod undercut;
 mod unreached;
 mod vcarve;

@@ -28,6 +28,7 @@ use super::super::fields::combo;
 use super::super::layout::{prop_row, prop_row_hint};
 use super::super::tool_cutting_rows::{Extra, cutting_rows, cutting_rows_with};
 use super::recipes_derived::derived_line;
+use super::recipes_held::{self as held, flutes_after, held_edit};
 use crate::state::DerivedKey;
 use super::recipes_fill::{is_marked, names_material, rotating};
 use crate::state::{State, ToolUi};
@@ -45,7 +46,13 @@ const FLUTES: [u32; 7] = [1, 2, 3, 4, 5, 6, 8];
 pub(super) fn draw(ui: &mut Ui, state: &mut State) {
     rows(ui, state);
     ui.separator();
+    // #6137: the base row's rpm keeps the held value too, as a table row does.
+    let (before, u) = ((state.tool_ui.rpm, state.tool_ui.feed), state.units());
     super::super::tool_settings_grid::cutting_base(ui, state);
+    // The choice is drawn for a rotating tool only: a lathe tool's rpm is never held.
+    if rotating(state.tool_ui.tool_kind()) {
+        held::held_base(ui, before, &mut state.tool_ui, u);
+    }
 }
 
 /// The per-material rows, with the derived line and the buttons for a
@@ -77,9 +84,27 @@ fn rows(ui: &mut Ui, state: &mut State) {
     };
     let lines = derived(state, u);
     let (diameter, flutes) = (state.tool_ui.diameter, state.tool_ui.flutes);
+    // #6137: the held value; the row as it stands before this frame's edit.
+    held::strip(ui, &state.tool_ui);
+    let choice = held::held(ui);
+    let who = held::owner(ui, &state.tool_ui);
+    let mut local = Vec::new();
+    let before: &Vec<(f64, f64)> = match state.tool_library.as_mut() {
+        Some(v) => {
+            held::sync_rows(&mut v.recipes.held_rows, &state.tool_ui);
+            &v.recipes.held_rows
+        }
+        None => {
+            held::sync_rows(&mut local, &state.tool_ui);
+            &local
+        }
+    };
     let under = |ui: &mut Ui, n: usize, row: &mut CuttingRow| {
         let line = lines.get(n).map_or("", String::as_str);
         super::recipes_speeds::cells(ui, row, diameter, flutes, u, line);
+        if let Some(&(rpm, feed)) = before.get(n) {
+            held_edit(ui, &who, choice, (rpm, feed, flutes), row, u);
+        }
     };
     // #4456: the Unknown row stays out of the table while the stock
     // material has its own row; each row has its Vc and fz line under it.
@@ -87,7 +112,7 @@ fn rows(ui: &mut Ui, state: &mut State) {
     cutting_rows_with(ui, &mut state.tool_ui, u, false, Some(&extra));
     super::recipes_actions::buttons(ui, state, stock);
     note(ui, &units_note(u));
-    edge_rows(ui, &mut state.tool_ui);
+    edge_rows(ui, &mut state.tool_ui, u);
 }
 
 /// The tab's first line: what a recipe is, and which row operations take.
@@ -158,9 +183,9 @@ fn note(ui: &mut Ui, text: &str) {
 
 /// The tool's edge material and flute count: the inputs of the feed per
 /// tooth and of "Suggest". Draft fields; Apply lands them.
-fn edge_rows(ui: &mut Ui, t: &mut ToolUi) {
+fn edge_rows(ui: &mut Ui, t: &mut ToolUi, u: Unit) {
     tool_material_row(ui, t);
-    flutes_row(ui, t);
+    flutes_row(ui, t, u);
 }
 
 /// The edge material combo. #4336: the Tool tab's CUTTER group draws it too.
@@ -174,7 +199,8 @@ pub(super) fn tool_material_row(ui: &mut Ui, t: &mut ToolUi) {
 }
 
 /// The flute count combo. #4336: the Tool tab's CUTTER group draws it too.
-pub(super) fn flutes_row(ui: &mut Ui, t: &mut ToolUi) {
+/// #6137: a new count keeps the held value on every row, on both tabs.
+pub(super) fn flutes_row(ui: &mut Ui, t: &mut ToolUi, u: Unit) {
     let odd = t.flutes.filter(|z| !FLUTES.contains(z));
     let names: Vec<String> = std::iter::once("Not stated".to_owned())
         .chain(FLUTES.iter().chain(odd.iter()).map(u32::to_string))
@@ -186,5 +212,7 @@ pub(super) fn flutes_row(ui: &mut Ui, t: &mut ToolUi) {
         (None, None) => 0,
     };
     prop_row(ui, "Flutes", |ui| combo(ui, "tool_recipes_flutes", &mut z, &refs));
+    let z0 = t.flutes;
     t.flutes = names.get(z).and_then(|n| n.parse::<u32>().ok());
+    flutes_after(ui, t, z0, u);
 }

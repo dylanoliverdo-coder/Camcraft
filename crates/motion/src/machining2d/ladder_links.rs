@@ -14,7 +14,9 @@ use crate::geometry::Point3;
 use crate::links::{CLEARANCE_PLANE, Link, LinkTally, Links, NOT_PROVED, TOO_LONG};
 
 use super::arcs::Seg;
-use super::descent::{Cuts, Lvl, entry_restart, feed_down, plan, push, restart, start};
+use super::descent::{Cuts, Descent, Lvl, entry_restart, feed_down, plan, push, restart, start};
+use super::descent_dive::moves_clear;
+use super::start_plane::{feed_to_floor, lifted_from, rapids_under};
 use crate::plunge_law;
 use super::levels::{Cert, Motion};
 use super::slots::chord_clears;
@@ -71,8 +73,7 @@ pub(super) fn descend(
     match cert {
         Some(cen) => {
             let l = Lvl { cen, passes: lv.passes, pass: lv.pass, walk: lv.walk, mat_top: lv.mat_top, lift_mat_top: lv.lift_mat_top };
-            let d = plan(arm, zig, &l, leg, lv.z, lv.prev_z, m);
-            push(b, &d, &l, lv.z, tz, m)
+            push_lifted(b, arm, zig, &l, leg, lv, tz, m)
         }
         None => {
             let Some(e) = lv.pass.first() else {
@@ -98,6 +99,73 @@ pub(super) fn descend(
             feed_down(b, *e, lv.z, lv.mat_top, m, m.links.approach.plunge(m.plunge_feed));
             Vec::new()
         }
+    }
+}
+
+/// Plan and post a lower level's descent from [`lifted_from`] after a lift
+/// to `tz` (#6138). The band between the floor above and the plunge height
+/// over it is cut air, but an arm that runs through it can cross an earlier
+/// entry of a different shape there (the verifier's Crossing law), or no
+/// longer fit where the arm from the floor did. Then the arm starts on the
+/// floor above as before, and the band over its start is fed straight down
+/// at the plunge feed, named: never a rapid to the floor.
+#[allow(clippy::too_many_arguments)]
+fn push_lifted(b: &mut PathBuilder, arm: Entry3D, zig: bool, l: &Lvl, leg: Point2, lv: &LevelWalk, tz: f64, m: &Motion) -> Cuts {
+    let from = lifted_from(lv.prev_z, tz, m.links.approach.plunge_height);
+    let d = plan(arm, zig, l, leg, lv.z, from, m);
+    if from <= lv.prev_z {
+        return push(b, &d, l, lv.z, tz, m);
+    }
+    let clear = moves_clear(b, &d, l, lv.z, tz, m);
+    if clear && stand_down(&d) == StandDown::None {
+        return push(b, &d, l, lv.z, tz, m);
+    }
+    // Only where the lift made the crossing or a worse stand-in (a ramp to
+    // depth, say, starts over the top on both plans): the floor plan where
+    // it is clear, and where the lifted one crosses or the floor one stands
+    // down less. A short ramp along the first cut that fits from the
+    // floor but not from the plunge height over it stays a ramp: the lift
+    // never turns it into an axial dive into the uncut stock of the level.
+    let d0 = plan(arm, zig, l, leg, lv.z, lv.prev_z, m);
+    if (clear && stand_down(&d0) >= stand_down(&d)) || !moves_clear(b, &d0, l, lv.z, tz, m) {
+        return push(b, &d, l, lv.z, tz, m);
+    }
+    let n0 = b.moves_len();
+    let mut fed = b.clone();
+    feed_to_floor(&mut fed, start(&d0, l, leg, m), tz, from, lv.prev_z, m.links.approach.plunge(m.plunge_feed));
+    let cuts = push(&mut fed, &d0, l, lv.z, lv.prev_z, m);
+    if rapids_under(&fed, n0, from) {
+        // The floor plan re-routed (a helix that crosses, say) and would
+        // rapid down to the floor again: the lifted plan stands, and the
+        // verifier names any crossing it makes.
+        return push(b, &d, l, lv.z, tz, m);
+    }
+    *b = fed;
+    cuts
+}
+
+/// How far the asked arm stood down, least first: not at all, to a named
+/// fallback arm, to an axial dive into the stock (a substituted dive, or a
+/// named plunge into material), or to a refusal.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum StandDown {
+    None,
+    Fallback,
+    Dive,
+    Refused,
+}
+
+/// The [`StandDown`] of a planned descent.
+fn stand_down(d: &Descent) -> StandDown {
+    match d {
+        Descent::Refused(_) => StandDown::Refused,
+        Descent::Sub(_) => StandDown::Dive,
+        Descent::Named(inner, _) => match **inner {
+            Descent::Plunge(_) => StandDown::Dive,
+            _ => stand_down(inner).max(StandDown::Fallback),
+        },
+        Descent::XyArc(inner, _) => stand_down(inner),
+        _ => StandDown::None,
     }
 }
 
@@ -148,7 +216,9 @@ pub(super) fn level_link(
                 Err(why) => {
                     st.tally.lift(why, at, lv.prev_z);
                     lift(b, m.hop_z);
-                    push(b, &d, &l, lv.z, m.hop_z, m)
+                    // #6138: the stay-down plan started on the floor; after
+                    // the lift it starts at the plunge height over it.
+                    push_lifted(b, arm, zig, &l, at, lv, m.hop_z, m)
                 }
             }
         }

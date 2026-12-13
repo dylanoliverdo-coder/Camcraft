@@ -10,15 +10,35 @@
 //! abrasive-waterjet practice, RS-274 / ISO 6983); no vendor text.
 
 use super::fields::*;
-use camcraft_app::operation::{JetLead, JetSide, WaterjetOp};
+use camcraft_app::operation::{JetLead, JetSide, WaterjetOp, waterjet_recipe};
 
 const COMPS: [&str; 2] = ["In computer (offset path)", "In control"];
 const DIRS: [&str; 2] = ["Outer CW, holes CCW", "Reversed: outer CCW, holes CW"];
 const SIDES: [&str; 3] = ["On the centre line", "Left of travel", "Right of travel"];
 const LEADS: [&str; 2] = ["Arc", "Straight"];
 
+/// One line of the recipe's cut data, in the document's units (#6520).
+pub(super) fn recipe_readout(r: &WaterjetOp, u: Unit) -> String {
+    let kerf = r.kerf.map_or_else(|| "-".to_owned(), |k| format!("{} {}", units::len(k, u, 3), u.suffix()));
+    format!(
+        "feed {} {} · kerf {kerf} · pierce {:.2} s · abrasive delay {:.2} s",
+        units::feed(r.feed, u),
+        u.feed_suffix(),
+        r.pierce_time,
+        r.abrasive_delay
+    )
+}
+
 pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut Cx<'_>) {
     let (u, tab, op_ctx) = (cx.u, cx.tab, cx.op_ctx);
+    // #6520: the cut data the toolpath and the post use, read through the
+    // generator's own recipe lookup - never a page-side guess.
+    let recipe = if tab == SEC_FEEDS {
+        let _s = crate::frame_cost::span("ui/properties.op.fields.waterjet_recipe");
+        cx.tool.and_then(|t| waterjet_recipe::in_use(world, op_ctx.as_deref(), cx.op_src, params, cx.tool_name, t))
+    } else {
+        None
+    };
     let OpParams::WaterjetProfile(p) = params else {
         return;
     };
@@ -101,6 +121,17 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
         prop_row(ui, "Abrasive delay", |ui| num_unit(ui, abrasive_delay, "s"));
         if *use_recipe {
             hint(ui, "the kerf, the cut feed and both dwells come from the nozzle's recipe for the stock material and the sheet thickness; these numbers apply when the recipe is off");
+            match recipe {
+                Some(Ok(r)) => {
+                    prop_row(ui, "Cuts at (recipe)", |ui| {
+                        super::layout::list_row_wrapped(ui, recipe_readout(&r, u));
+                    });
+                }
+                Some(Err(why)) => {
+                    consequence(ui, &why);
+                }
+                None => {}
+            }
         } else {
             hint(ui, "state the cut data for the material and the sheet thickness from the nozzle's recipe");
         }

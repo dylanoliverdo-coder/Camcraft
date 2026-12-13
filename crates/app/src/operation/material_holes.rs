@@ -105,50 +105,62 @@ pub fn detect_holes_filtered(
         OpParams::Drill { holes, .. } | OpParams::Bore { holes, .. } | OpParams::Thread { holes, .. } => holes,
         _ => return Err(format!("'{name}' is not a drilling operation")),
     };
-    let mut axial = holes_of(world, setup, src).map_err(|e| e.to_string())?;
+    let mat = material_of(world, setup, src).map_err(|e| e.to_string())?;
+    let (mut axial, mut found_cross, rings) = crate::drilling::analyze(&mat.facets);
     if !filter.is_empty() {
         let tap_dias = super::document_tap_diameters(world);
         axial.retain(|h| filter.matches(h, &tap_dias));
+        found_cross.retain(|h| filter.matches_cross(h));
     }
-    // #2601: directed mouths are read on every machine. #3448: a mill
-    // has no turret, so each one is named in `skipped`, never stored.
-    let mut radial = if !is_drill {
-        Vec::new()
-    } else {
-        cross_holes_of(world, setup, src).map_err(|e| e.to_string())?
-    };
-    if !filter.is_empty() {
-        radial.retain(|h| filter.matches_cross(h));
-    }
+    // #2601: directed mouths are read on every machine. #6780: a bore
+    // whose mouth is a hole in the bottom face is named, never stored
+    // as a top hole. A side hole turned mouth-down has no such face
+    // and stays in the radial list. #3448: a mill has no turret, so
+    // each other one is named in `skipped`. Only a Drill stores it.
+    let mut bottom_notes = Vec::new();
+    found_cross.retain(|h| match crate::drilling::bottom_opening_note(&mat.facets, h) {
+        Some(note) => {
+            bottom_notes.push(note);
+            false
+        }
+        None => true,
+    });
+    let radial = if is_drill { found_cross } else { Vec::new() };
     let (radial, side) = super::cross_reach::keep_reachable(world, setup, radial);
     if axial.is_empty() && radial.is_empty() {
-        return Err(if !side.is_empty() {
-            format!("no hole this Drill op can make along Z: {}", side.join("; "))
-        } else {
-            let (place, hint) = (super::detect_source::searched(src), super::detect_source::stock_hint(world, name, src));
-            let what = if is_drill { "drilled holes" } else { "Z-axis holes" };
-            let note = if is_drill { "Z or radial" } else { "this ride reads only those" };
-            format!("no {what} found in {place} - {note}{hint}")
-        });
+        if !bottom_notes.is_empty() || !side.is_empty() {
+            let mut notes = bottom_notes.clone();
+            notes.extend(side.iter().cloned());
+            let lead = if is_drill {
+                "no hole this Drill op can make along Z"
+            } else {
+                "no Z-axis hole this op can make"
+            };
+            return Err(format!("{lead}: {}", notes.join("; ")));
+        }
+        let (place, hint) = (super::detect_source::searched(src), super::detect_source::stock_hint(world, name, src));
+        let what = if is_drill { "drilled holes" } else { "Z-axis holes" };
+        let note = if is_drill { "Z or radial" } else { "this ride reads only those" };
+        return Err(format!("no {what} found in {place} - {note}{hint}"));
     }
     *holes = axial;
     // #6535: a Bore op bores the counterbore ring that opens at the
     // mouth; a ring it cannot reach is named, never stored.
     let mut ring_notes = Vec::new();
     let mut skipped_rings = Vec::new();
-    if matches!(params, OpParams::Bore { .. }) {
-        let rings = counterbores_of(world, setup, src).map_err(|e| e.to_string())?;
-        if let OpParams::Bore { holes, .. } = &mut params {
-            (ring_notes, skipped_rings) = super::bore_rings::take_rings(holes, &rings);
-            if holes.is_empty() {
-                return Err(format!("no hole this Bore op can make: {}", skipped_rings.join("; ")));
-            }
+    if let OpParams::Bore { holes, .. } = &mut params {
+        (ring_notes, skipped_rings) = super::bore_rings::take_rings(holes, &rings);
+        if holes.is_empty() {
+            let mut why = skipped_rings;
+            why.extend(bottom_notes.iter().cloned());
+            return Err(format!("no hole this Bore op can make: {}", why.join("; ")));
         }
     }
     // #1556: a Bore op's ride is one ring; a hole wider than that ring
     // clears would leave a core - left out here, named, never stored.
     let mut skipped = super::bore_reach::skip_unborable(world, name, &mut params)?;
     skipped.extend(skipped_rings);
+    skipped.extend(bottom_notes);
     skipped.extend(side);
     if let OpParams::Drill { cross, .. } = &mut params {
         *cross = radial;

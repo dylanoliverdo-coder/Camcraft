@@ -42,6 +42,7 @@ pub struct PostDialogState {
     pub baseline: BTreeMap<String, OptionValue>,
     pub values: BTreeMap<String, OptionValue>,
     pub reset_script: bool,
+    pub wcs_bake_warnings: Vec<String>,
     pub error: Option<String>,
 }
 
@@ -65,6 +66,34 @@ impl PostDialogState {
         if posting::agie::is_native(&post) && !posting::agie::valid_name(&target.file_name) {
             target.file_name = "WIREJOB".into();
         }
+        let mounts = camcraft_app::setup_mount::program_mounts(&state.world, true);
+        let mut wcs_bake_warnings = Vec::new();
+        for mount in &mounts {
+            for s in &mount.setups {
+                let ctx = (!s.is_empty()).then_some(s.as_str());
+                if let Some(msg) = posting::bake_yaw_setup_warning(
+                    &state.world,
+                    ctx,
+                    None,
+                    Some(&mount.post),
+                    None,
+                ) && !wcs_bake_warnings.contains(&msg)
+                {
+                    wcs_bake_warnings.push(msg);
+                }
+            }
+        }
+        if mounts.is_empty()
+            && let Some(msg) = posting::bake_yaw_setup_warning(
+                &state.world,
+                setup_target.as_deref(),
+                Some(options.wcs_rotation),
+                Some(&post),
+                None,
+            )
+        {
+            wcs_bake_warnings.push(msg);
+        }
         Self {
             tab: PostDialogTab::Settings,
             setup_target,
@@ -82,6 +111,7 @@ impl PostDialogState {
             baseline,
             values,
             reset_script: false,
+            wcs_bake_warnings,
             error: None,
         }
     }
@@ -319,6 +349,12 @@ fn body(ui: &mut egui::Ui, state: &mut State, dlg: &mut PostDialogState) {
         });
     });
     ui.separator();
+    if !dlg.wcs_bake_warnings.is_empty() {
+        let warn = super::colorvision::text_inks(ui, &state.world).warn;
+        for w in &dlg.wcs_bake_warnings {
+            ui.label(RichText::new(w).small().color(warn));
+        }
+    }
 
     // #3384: the floating scroll bar lies over the right edge of the
     // content. Keep a gutter, so that a right-aligned checkbox stays

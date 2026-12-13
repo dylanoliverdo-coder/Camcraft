@@ -381,18 +381,18 @@ fn script_post_reports_the_required_control_review_and_zero_working_steps() {
     let temp = tempfile::tempdir().unwrap();
     let example = temp.path().join("examples/agie");
     fs::create_dir_all(&example).unwrap();
-    fs::write(
-        example.join("punch.obj"),
-        include_bytes!("../../../examples/agie/punch.obj"),
-    )
-    .unwrap();
+    let model = include_bytes!("../../../examples/agie/punch.obj");
+    fs::write(example.join("punch.obj"), model).unwrap();
     let mut script = include_str!("../../../examples/agie/punch.camscript")
         .replace("cam.post(", "const receipt = cam.post(");
     script.push_str(
         r#"if (receipt.working_steps_generated !== false ||
               !receipt.controller_review.includes("CCB030") ||
               !receipt.controller_review.includes("245, 155, 140 and 134") ||
-              receipt.files.length !== 3) {
+              receipt.files.length !== 3 ||
+              receipt.readback.verdict !== "not-checked" ||
+              receipt.readback.findings[0].rule !== "read-back" ||
+              !receipt.readback.findings[0].message.includes("native multi-file post")) {
             throw new Error("Expected a setup-only job and the effective work checks");
         }"#,
     );

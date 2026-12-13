@@ -197,8 +197,13 @@ fn a_full_height_pass_after_the_rough_feeds_through_the_skin_its_levels_skipped(
 #[test]
 fn a_low_retract_plane_leaves_the_lifts_for_verify_to_convict_by_name() {
     let mut floor = floor_pass(false);
-    if let OpParams::Pocket3D { retract_z, .. } = &mut floor {
+    // Single-level Offset rings now wrap continuously around the tower (#5445)
+    // with no mid-level split lifts beside the skin; two levels retracting to
+    // the retract plane lift from the tower wall ring through the skin at Z20.
+    if let OpParams::Pocket3D { stepdown, retract_z, links, .. } = &mut floor {
+        *stepdown = 0.5;
         *retract_z = Some(Height::fixed(20.0));
+        links.level = camcraft_app::links::Link::Retract;
     }
     let (_world, path, warns) = rough_then_floor(0.3, 15.3, floor);
     let lifts: Vec<usize> = warns

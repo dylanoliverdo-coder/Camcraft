@@ -6,7 +6,7 @@
 //!
 //! Gate map (#163): covers app::logging, app::project (save/load),
 //! app::posting (post_script), app::operation (generate), app::commands
-//! (History dispatch).
+//! (History dispatch), app::prefs (save refusal, #6303).
 //! Lane shape (M4.4): all tests here run in seconds.
 
 use std::io::Write;
@@ -19,7 +19,7 @@ use camcraft_app::schema::Location;
 use camcraft_app::stock::StockShape;
 use camcraft_app::tools::catalog;
 use camcraft_app::world::new_world;
-use camcraft_app::{posting, project};
+use camcraft_app::{posting, prefs, project};
 
 /// Everything the subscriber writes, kept for the assertions.
 #[derive(Clone, Default)]
@@ -194,4 +194,23 @@ fn browser_subscriber_omits_timestamps_and_ansi_escapes() {
         text.trim_start().starts_with("WARN "),
         "browser subscriber must omit SystemTime timestamps (which panic on wasm32): {text:?}"
     );
+}
+
+/// #6303: a preferences write that fails is logged at warn, with its
+/// reason. The UI names the refusal; this line is its log. This test is
+/// the only writer to the callsite in this binary: tracing caches a
+/// callsite's interest per process (#2595).
+#[test]
+fn a_failed_preferences_save_is_logged_at_warn_with_its_reason() {
+    let blocker = tmp("prefs-blocker", "txt");
+    std::fs::write(&blocker, b"not a folder").expect("write the blocker");
+    let path = blocker.join(prefs::FILE_NAME);
+    let mut why = String::new();
+    let text = logged(|| {
+        why = prefs::save(&path, &prefs::ViewPrefs::default()).expect_err("a write into a plain file fails");
+    });
+    let _ = std::fs::remove_file(&blocker);
+    let line = text.lines().find(|l| l.contains("preferences")).unwrap_or_default();
+    assert!(line.contains("WARN"), "the refusal is a warning:\n{text}");
+    assert!(line.contains(&why), "names the reason {why:?}:\n{text}");
 }

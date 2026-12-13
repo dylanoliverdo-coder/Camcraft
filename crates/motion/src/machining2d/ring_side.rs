@@ -12,12 +12,13 @@
 //! Springer LNCS 500, 1991); the mirror and the Auto rule are ours. No
 //! vendor material consulted.
 
-use crate::geo2d::{Loop, Point2, Region};
+use crate::geo2d::{ARC_TOL, Loop, Point2, Region, RingClip};
 
 use super::face::GenError;
 use super::level_order::{Piece, WALL, on_wall_loop};
 use super::pass_start::{PassStart, StartSide};
-use super::ring_fill::RING;
+use super::ring_fill::{RING, clean_walk};
+use super::level_rings::push;
 use super::ring::dist;
 use super::pocket_strategy::PocketStrategy;
 
@@ -199,6 +200,80 @@ fn foot(e: Point2, a: Point2, b: Point2) -> (f64, f64) {
     let dd = dx * dx + dy * dy;
     let t = if dd > 0.0 && dd.is_finite() { (((e.x - a.x) * dx + (e.y - a.y) * dy) / dd).clamp(0.0, 1.0) } else { 0.0 };
     (t, dist(e, Point2::new(a.x + t * dx, a.y + t * dy)))
+}
+
+/// #5445: splits a zero-offset area (`c == part`) into ring 0 on its CW holes
+/// and `WALL` on its CCW outer boundaries without slicing hairline corridors
+/// (`<= SIDE_EPS`, e.g. `wall_reach`) into alternating wall fragments.
+pub(super) fn sides_exact(c: &Region, climb: bool, out: &mut Vec<Piece>) {
+    for l in c.loops() {
+        let rev = if l.is_ccw() { !climb } else { climb };
+        let pts: Vec<Point2> = if rev { l.points().iter().rev().copied().collect() } else { l.points().to_vec() };
+        push(out, if l.is_ccw() { WALL } else { 0 }, &pts, RingClip::Whole);
+    }
+}
+
+/// #5445: the cutter-centre area whose disc reaches the stock of an
+/// `around_part` plan, keeping the `2 * ARC_TOL` air-entry skin.
+fn stock_reach(side: &StartSide, tool_r: f64) -> Result<Option<Region>, GenError> {
+    let Some(stock) = side.stock.as_ref().filter(|s| side.around_part && !s.is_empty()) else {
+        return Ok(None);
+    };
+    Ok(Some(stock.offset(tool_r + 2.0 * ARC_TOL)?))
+}
+
+/// #5445: returns the intersection of `center` with `stock_reach` when
+/// `center` extends past it (`unswept` then checks only what reaches stock).
+pub(super) fn reach_check_area(center: &Region, side: &StartSide, tool_r: f64) -> Result<Region, GenError> {
+    match stock_reach(side, tool_r)? {
+        Some(reach) if !center.difference(&reach.offset(ARC_TOL)?)?.is_empty() => Ok(center.intersect(&reach)?),
+        _ => Ok(center.clone()),
+    }
+}
+
+/// #5445: trims pieces in `out[first..]` whose tool disc leaves `stock_reach`
+/// before joining, when `c` extends past `stock_reach`.
+pub(super) fn trim_outside_stock(
+    out: &mut Vec<Piece>,
+    first: usize,
+    c: &Region,
+    side: &StartSide,
+    tool_r: f64,
+    min_piece: f64,
+) -> Result<(), GenError> {
+    let Some(reach) = stock_reach(side, tool_r)? else {
+        return Ok(());
+    };
+    if c.difference(&reach.offset(ARC_TOL)?)?.is_empty() {
+        return Ok(());
+    }
+    let mut kept = Vec::new();
+    for p in out.drain(first..) {
+        if p.core {
+            kept.push(p);
+            continue;
+        }
+        let pieces = if p.closed {
+            match reach.clip_ring(&p.pts, true)? {
+                RingClip::Whole => {
+                    kept.push(p);
+                    continue;
+                }
+                RingClip::Pieces(ps) => ps,
+            }
+        } else {
+            reach.clip_polyline(&p.pts, true)?
+        };
+        for pts in pieces {
+            let pts = clean_walk(pts, false);
+            let len: f64 = pts.windows(2).map(|w| dist(w[0], w[1])).sum();
+            if pts.len() >= 2 && len >= min_piece {
+                kept.push(Piece { level: p.level, pts, closed: false, core: false });
+            }
+        }
+    }
+    out.extend(kept);
+    Ok(())
 }
 
 /// A ring piece as a set of points: open pieces from the smaller end,

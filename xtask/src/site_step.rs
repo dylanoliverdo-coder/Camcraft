@@ -35,6 +35,7 @@ pub const INPUTS: &[&str] = &[
     "crates/app/src/operation/types/sel.rs",
     "crates/app/src/operation/types/height.rs",
     "crates/app/src/operation/kinds.rs",
+    "crates/app/src/operation/kinds/",
     "crates/app/src/operation/job.rs",
     "crates/app/src/cli.rs",
     "crates/app/src/posting_files.rs",

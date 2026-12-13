@@ -2,7 +2,7 @@
 //! radius 12 at X -15 and X 15, joined by a neck 8 mm wide) in a stock
 //! box of 80 x 50, a tool of radius 4 and a step of 2.
 
-use super::{mirror, normal, resolve, share_ends};
+use super::{mirror, normal, resolve, share_ends, sides_exact, trim_outside_stock};
 use crate::geo2d::{Loop, Point2, Region};
 use crate::machining2d::level_order::{Piece, WALL};
 use crate::machining2d::level_rings::level_pieces;
@@ -343,4 +343,46 @@ fn closed_loop_wall_classification_is_independent_of_start_vertex() {
         on_wall_loop(&ring, Some(&stock), R, 0.25 * R),
         "the same vertices in a Loop include the closing cut"
     );
+}
+
+#[test]
+fn sides_exact_keeps_a_hairline_corridor_as_whole_wall_and_hole() {
+    let outer = Loop::new(rect(-10.02, -10.02, 10.02, 10.02)).unwrap_or_else(|e| panic!("outer: {e:?}"));
+    let mut inner_pts = rect(-10.0, -10.0, 10.0, 10.0);
+    inner_pts.reverse();
+    let inner = Loop::new(inner_pts).unwrap_or_else(|e| panic!("inner: {e:?}"));
+    let band = Region::new(vec![outer, inner]).unwrap_or_else(|e| panic!("band: {e:?}"));
+
+    let mut pieces = Vec::new();
+    sides_exact(&band, true, &mut pieces);
+    assert_eq!(pieces.len(), 2, "0.02 mm corridor must stay two closed loops, got {}", pieces.len());
+    assert!(pieces.iter().all(|p| p.closed), "zero-offset wall and hole loops stay closed");
+    assert_eq!(pieces.iter().filter(|p| p.level == WALL).count(), 1);
+    assert_eq!(pieces.iter().filter(|p| p.level == 0).count(), 1);
+}
+
+#[test]
+fn trim_outside_stock_drops_air_loops_and_clips_straddling_rings_to_stock_reach() {
+    let stock = region(vec![rect(-20.0, -20.0, 20.0, 20.0)]);
+    let side = StartSide { start: PassStart::Outside, stock: Some(stock), around_part: true };
+    let wide = region(vec![rect(-100.0, -100.0, 100.0, 100.0)]);
+    let mut far = rect(-60.0, -60.0, 60.0, 60.0);
+    far.push(far[0]);
+    let mut straddle = rect(-45.0, -10.0, 45.0, 10.0);
+    straddle.push(straddle[0]);
+    let mut out = vec![
+        Piece { level: 1, pts: far, closed: true, core: false },
+        Piece { level: 2, pts: straddle, closed: true, core: false },
+    ];
+
+    trim_outside_stock(&mut out, 0, &wide, &side, 10.0, 1e-2).unwrap_or_else(|e| panic!("trim: {e:?}"));
+    assert!(out.iter().all(|p| p.level != 1), "ring wholly outside stock reach must be dropped");
+    let kept: Vec<&Piece> = out.iter().filter(|p| p.level == 2).collect();
+    assert_eq!(kept.len(), 2, "straddling rectangle trims to top and bottom segments across stock reach");
+    for p in kept {
+        assert!(!p.closed);
+        for pt in &p.pts {
+            assert!(pt.x.abs() <= 30.02, "trimmed piece escaped stock reach at x={}", pt.x);
+        }
+    }
 }

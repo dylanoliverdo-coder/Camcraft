@@ -8,8 +8,8 @@
   "kinematics": { "default": {
     "units": { "length": "mm", "angle": "degrees" },
     "parts": [
-      { "id": "x", "name": "X", "type": "linear", "parts": [
-        { "id": "y", "name": "Y", "type": "linear", "parts": [
+      { "id": "x", "name": "X", "type": "linear", "stroke": 350.0, "parts": [
+        { "id": "y", "name": "Y", "type": "linear", "stroke": 250.0, "parts": [
           { "id": "table", "name": "table", "type": "table" }
         ] }
       ] },

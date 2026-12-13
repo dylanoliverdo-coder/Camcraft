@@ -41,6 +41,7 @@ fn probe_only(stock: Option<StockShape>) -> World {
         dir_y: ProbeDir::YPos,
         target: [0.0, 0.0, 0.0],
         radius: 10.0,
+        size: [0.0, 0.0],
         approach: 5.0,
         overtravel: 1.0,
         backoff: 1.0,

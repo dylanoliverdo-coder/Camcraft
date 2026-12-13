@@ -41,7 +41,7 @@
 //! and leave the rest: both laws refuse that by name instead
 //! (`refuse_narrow_notch`).
 
-use super::boundary::connected_to;
+use super::boundary_reach::connected_to;
 use super::*;
 
 /// Below this (mm^2) the growth is tessellation noise along a wall.

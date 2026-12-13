@@ -158,7 +158,7 @@ impl egui::DroppedFile for Fake {
     }
 }
 
-fn drop_file(h: &mut Harness<'static, ShellUi>, path: &Path) {
+pub(super) fn drop_file(h: &mut Harness<'static, ShellUi>, path: &Path) {
     h.input_mut().dropped_files.push(std::sync::Arc::new(Fake(path.to_path_buf())));
     h.run_steps(2);
     h.run();

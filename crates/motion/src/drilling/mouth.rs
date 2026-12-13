@@ -1,7 +1,7 @@
 //! Provenance: original floor and mouth classification by segment-triangle intersections, for #2601.
 
 use super::cylinder::{coord, hypot, ray_hit, vkey};
-use super::recognize::{FIT_TOL, Found, set};
+use super::recognize::{set, Found, FIT_TOL};
 use crate::geometry::{Point3, Triangle};
 use std::collections::{HashMap, HashSet};
 
@@ -45,7 +45,11 @@ pub(super) fn caps(
         let edges = |t: &Triangle| {
             [(t.a, t.b), (t.b, t.c), (t.c, t.a)].map(|(a, b)| {
                 let (a, b) = (vkey(&a), vkey(&b));
-                if a <= b { (a, b) } else { (b, a) }
+                if a <= b {
+                    (a, b)
+                } else {
+                    (b, a)
+                }
             })
         };
         let mut by_edge: HashMap<_, Vec<usize>> = HashMap::new();
@@ -79,9 +83,83 @@ pub(super) fn caps(
                 }
             }
         }
-        false
+        // A drill point is not a planar patch: its facets leave the
+        // end plane and stay inside the bore. An open mouth and a
+        // countersink that flares outward do not.
+        point_closes(tris, (along, u, v), f, end, sign)
     };
     (capped(f.smin, -1.0), capped(f.smax, 1.0))
+}
+
+/// Bearings of the cap probes, as fractions of the radius. All sit
+/// half a radius off the axis, where the planar floor probe sits, on
+/// the 3-4-5 bearing and its quarter turns. None is a rational
+/// fraction of the turn, so no probe rides a fan seam.
+const CAP_PROBES: [(f64, f64); 4] = [(0.4, 0.3), (-0.3, 0.4), (-0.4, -0.3), (0.3, -0.4)];
+
+/// One cap rule for a floor that leaves the end plane: a drill
+/// point, a dome, a frustum. It reads the surface, not the mesh. A
+/// probe along the axis from inside the bore meets, past this end, a
+/// facet that lies wholly inside the bore's own cylinder. How the
+/// surface is cut into facets, and which facets touch the rim, does
+/// not change the verdict. One probe that hits is enough: an uneven
+/// or partial cap reads closed, the side that never drills through
+/// it. There is no axial limit (#6789 rework 4): a point of any
+/// included angle is closed however far its tip lies, and a facet
+/// wholly inside the cylinder far past the end stands in the drill's
+/// path, so closed is the safe verdict for it too.
+/// A facet with a vertex outside the cylinder is a surface that
+/// crosses the bore or flares out of it, as before.
+fn point_closes(
+    tris: &[Triangle],
+    (along, u, v): (usize, usize, usize),
+    f: Found,
+    end: f64,
+    sign: f64,
+) -> bool {
+    let past = |p: Point3| (coord(p, along) - end) * sign;
+    // A cap starts at the rim, and the rim of a leaning bore lies behind `end`.
+    let back = FIT_TOL + rim_spread(f.smax - f.smin, f.rad);
+    let in_cap = |p: Point3| {
+        let radial = hypot(coord(p, u) - f.cu, coord(p, v) - f.cv);
+        past(p) >= -back && radial <= f.rad + FIT_TOL
+    };
+    let cap: Vec<&Triangle> = tris
+        .iter()
+        .filter(|t| {
+            let vs = [t.a, t.b, t.c];
+            vs.into_iter().all(in_cap) && vs.into_iter().any(|p| past(p) > 1e-6)
+        })
+        .collect();
+    let mut dir = Point3::new(0.0, 0.0, 0.0);
+    set(&mut dir, along, sign);
+    CAP_PROBES.iter().any(|&(pu, pv)| {
+        let mut o = Point3::new(0.0, 0.0, 0.0);
+        set(&mut o, along, (f.smin + f.smax) * 0.5);
+        set(&mut o, u, f.cu + f.rad * pu);
+        set(&mut o, v, f.cv + f.rad * pv);
+        cap.iter().any(|t| ray_hit(o, dir, t))
+    })
+}
+
+/// How far (mm) behind a wall end the end's own rim can lie, for a
+/// wall of axial `span` and radius `rad` that `classify` accepted.
+/// The fit takes a lean of `sin <= 2 * FIT_TOL / H` over a wall of
+/// length `H`. The rim then spreads `s = 2 * rad * sin` along the
+/// axis, and `H = span - s`, so `s * (span - s) <= 4 * FIT_TOL * rad`:
+/// `s` is under the low root, or the wall is thin and `s` is over the
+/// high root. The leaning rim is an ellipse the same fit holds to
+/// `s <= e = 4 * sqrt(FIT_TOL * rad)`, and the high root is under `e`
+/// only while `span <= 1.25 * e`. There the whole span is the answer.
+fn rim_spread(span: f64, rad: f64) -> f64 {
+    let e2 = 16.0 * FIT_TOL * rad;
+    let disc = span * span - e2;
+    let spread = if e2 >= 0.0 && disc.is_finite() && span * span > 1.5625 * e2 {
+        (span - disc.sqrt()) * 0.5
+    } else {
+        span
+    };
+    spread.max(0.0)
 }
 
 /// Parity ray for the radial through-law: from a point halfway

@@ -80,16 +80,42 @@ pub fn links_to_dto(l: &Links, def: &Links) -> Option<LinksDto> {
     if l == def {
         return None;
     }
-    let num = |v: f64, d: f64| (v.to_bits() != d.to_bits()).then_some(v);
-    Some(LinksDto {
-        transition: if l.transition == def.transition { None } else { l.transition.map(entry_dto) },
-        ramp_angle: num(l.ramp_angle, def.ramp_angle),
-        helix_pitch: num(l.helix_pitch, def.helix_pitch),
-        level: (l.level != def.level).then(|| link_dto(l.level)),
-        pass: (l.pass != def.pass).then(|| link_dto(l.pass)),
-        max_stay_down: num(l.max_stay_down, def.max_stay_down),
-        approach: approach_to_dto(&l.approach),
-    })
+    Some(build_links_dto(l, Some(def)))
+}
+
+/// Every listed field of `l`, including defaults, for MCP patch verification.
+#[must_use]
+pub fn links_full_dto(l: &Links) -> LinksDto {
+    build_links_dto(l, None)
+}
+
+fn build_links_dto(l: &Links, diff_against: Option<&Links>) -> LinksDto {
+    let num = |v: f64, w: Option<f64>| match w {
+        Some(d) if v.to_bits() == d.to_bits() => None,
+        _ => Some(v),
+    };
+    LinksDto {
+        transition: match diff_against {
+            Some(d) if l.transition == d.transition => None,
+            _ => l.transition.map(entry_dto),
+        },
+        ramp_angle: num(l.ramp_angle, diff_against.map(|d| d.ramp_angle)),
+        helix_pitch: num(l.helix_pitch, diff_against.map(|d| d.helix_pitch)),
+        level: match diff_against {
+            Some(d) if l.level == d.level => None,
+            _ => Some(link_dto(l.level)),
+        },
+        pass: match diff_against {
+            Some(d) if l.pass == d.pass => None,
+            _ => Some(link_dto(l.pass)),
+        },
+        max_stay_down: num(l.max_stay_down, diff_against.map(|d| d.max_stay_down)),
+        approach: if diff_against.is_some() {
+            approach_to_dto(&l.approach)
+        } else {
+            Some(approach_full_dto(&l.approach))
+        },
+    }
 }
 
 /// The op's links from the file: the kind default `def` with every

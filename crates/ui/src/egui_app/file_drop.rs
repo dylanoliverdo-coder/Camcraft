@@ -60,9 +60,9 @@ pub(super) fn take_drop(ui: &Ui, state: &mut State) {
     if files.is_empty() {
         return;
     }
-    // #1863: one `.dxf` is a profile for the active setup's stock.
+    // #1863, #5148: one `.dxf` or `.svg` is a profile for the active setup's stock.
     if let [file] = files.as_slice()
-        && super::dxf_drop::is_dxf(file.path())
+        && super::dxf_drop::is_drawing(file.path())
     {
         super::dxf_drop::take(state, file);
         return;

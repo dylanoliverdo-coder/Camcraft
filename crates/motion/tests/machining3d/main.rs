@@ -12,6 +12,7 @@ mod islands_model_fault;
 mod machining3d;
 mod offset_shells;
 mod one_descent;
+mod pocket3d_around_part;
 mod pocket3d_ball_fit;
 mod pocket3d_carried_top;
 mod pocket3d_hsm;

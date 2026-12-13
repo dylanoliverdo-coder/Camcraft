@@ -244,6 +244,7 @@ fn a_probe_ahead_of_a_drill_keeps_the_cycle_at_its_hole() {
         dir_y: camcraft_app::probing::ProbeDir::YPos,
         target: [0.0, 0.0, 20.0],
         radius: 0.0,
+        size: [0.0, 0.0],
         approach: 5.0,
         overtravel: 1.0,
         backoff: 1.0,

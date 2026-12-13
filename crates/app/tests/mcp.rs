@@ -130,6 +130,9 @@ mod sheet_report;
 // #4303: the 2D Contour finish sequence and finish feed.
 #[path = "mcp/contour_finish.rs"]
 mod contour_finish;
+// #6822: 2D Contour links stay-down ramp and omitted links defaults.
+#[path = "mcp/contour_links.rs"]
+mod contour_links;
 // #3568: the Multi-Axis Deburr's Axis4 reads the machine's tilting rotary.
 #[path = "mcp/multiaxis_deburr_rotary.rs"]
 mod multiaxis_deburr_rotary;
@@ -156,6 +159,8 @@ mod set_stock_placement;
 // #6108: get_job carries each operation's estimated time.
 #[path = "mcp/op_time.rs"]
 mod op_time;
+#[path = "mcp/probe_rect.rs"]
+mod probe_rect;
 
 use camcraft_app::mcp::{self, Server};
 

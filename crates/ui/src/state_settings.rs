@@ -131,17 +131,23 @@ impl State {
     }
 
     /// Write what the hold kept back; `keep` holds again after (Apply,
-    /// OK). A refused write is named in the Issues card and returned; with
-    /// `keep` it stays held, so the next Apply or OK tries it again.
+    /// OK). A refused preferences write is named in the Issues card and on
+    /// the status line; a refused view write is named on the status line.
+    /// Both are returned; with `keep` they stay held, so the next Apply or
+    /// OK tries them again.
     pub(crate) fn write_held_prefs(&mut self, keep: bool) -> Result<(), String> {
         self.prefs_hold.on = false;
         let mut failed = Vec::new();
         self.write_held_cadmpeg(keep, &mut failed);
-        if self.prefs_hold.prefs.swap(false, Ordering::Relaxed)
-            && let Err(why) = self.save_prefs()
-        {
-            self.prefs_hold.prefs.store(keep, Ordering::Relaxed);
-            failed.push(format!("settings not kept: the preferences file cannot be written: {why}"));
+        if self.prefs_hold.prefs.swap(false, Ordering::Relaxed) {
+            match self.save_prefs() {
+                Ok(()) => self.prefs_save_failure = None,
+                Err(why) => {
+                    self.prefs_save_failure = Some(why.clone());
+                    self.prefs_hold.prefs.store(keep, Ordering::Relaxed);
+                    failed.push(format!("settings not kept: the preferences file cannot be written: {why}"));
+                }
+            }
         }
         if self.prefs_hold.view.swap(false, Ordering::Relaxed)
             && let Err(why) = self.save_view()

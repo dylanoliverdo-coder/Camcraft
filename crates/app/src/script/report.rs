@@ -112,6 +112,8 @@ pub(crate) fn posted_view(
     let items: Vec<_> = files.iter().map(|f| (f.path.as_path(), &f.posted)).collect();
     let mut out = posted_header(env, &items);
     append_warning(&mut out, warning);
+    // #5859: the read-back of what was written, as structured findings.
+    out["readback"] = crate::posting_readback::readback_of_files(&env.world, &files).to_json();
     if let [file] = files.as_slice()
         && !file.posted.bundle_files.is_empty()
     {
@@ -165,6 +167,7 @@ pub(crate) fn posted_per_op_view(
     let mut out = posted_header(env, &items);
     append_warning(&mut out, warning);
     out["files"] = json!(files.iter().map(|f| f.path.display().to_string()).collect::<Vec<_>>());
+    out["readback"] = crate::posting_readback::ReadbackView::not_checked("one program is written for each operation; read-back reads one whole program").to_json();
     if !leftover.is_empty() {
         out["leftover_files"] = json!(leftover.iter().map(|p| p.display().to_string()).collect::<Vec<_>>());
     }

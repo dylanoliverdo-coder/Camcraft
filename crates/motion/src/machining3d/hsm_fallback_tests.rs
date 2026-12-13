@@ -47,7 +47,7 @@ fn params(z: f64) -> Pocket3DParams {
 /// The level's notes and whether the HSM plan planned it.
 fn plan(z: f64, seam: Option<&Seam>) -> (Vec<String>, bool, usize) {
     let mut b = PathBuilder::new(Point3::new(0.0, 0.0, z + 5.0));
-    let lp = match plan_level(&mut b, &channel(), &params(z), z, z + 1.0, false, false, seam, None) {
+    let lp = match plan_level(&mut b, &channel(), &params(z), z, z + 1.0, false, false, seam, None, None) {
         Ok(lp) => lp,
         Err(e) => panic!("the level is cut: {e}"),
     };
@@ -108,7 +108,7 @@ fn air_entry_note_matches_center_cutting_tool() {
         let mut p = params(-2.0);
         p.links.approach.center_cutting = center_cutting;
         let mut b = PathBuilder::approached(Point3::new(0.0, 0.0, p.clearance_z));
-        let lp = plan_level(&mut b, &center, &p, -2.0, 1.0, false, false, None, Some(&stock))
+        let lp = plan_level(&mut b, &center, &p, -2.0, 1.0, false, false, None, Some(&stock), Some(&stock))
             .expect("air-side HSM plan");
         assert!(lp.hsm && lp.air_entry, "fixture must plan an air entry");
         assert!(air_at(&mut b, lp.air_entry, Some(&stock), lp.passes[0][0], p.tool_diameter * 0.5), "the plan's own start is in the air");
@@ -148,7 +148,7 @@ fn fallen(start: PassStart) -> (Vec<Vec<Point2>>, Vec<String>) {
     let z = -2.0;
     let p = Pocket3DParams { pass_start: start, ..params(z) };
     let mut b = PathBuilder::new(Point3::new(0.0, 0.0, z + 5.0));
-    let lp = match plan_level(&mut b, &channel(), &p, z, z + 1.0, false, false, None, None) {
+    let lp = match plan_level(&mut b, &channel(), &p, z, z + 1.0, false, false, None, None, None) {
         Ok(lp) => lp,
         Err(e) => panic!("{start:?}: the level is cut: {e}"),
     };

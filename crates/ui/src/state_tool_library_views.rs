@@ -7,10 +7,12 @@ use super::ToolLibraryView;
 /// #4337: the Recipes tab's derived lines (surface speed and chip load of
 /// each row), kept with their input: a still frame computes nothing (the
 /// frame-cost rule, #2238); `computes` counts the misses.
+/// #6137: `held_rows` is the rows' (rpm, feed) at the frame start, rebuilt only on a change.
 #[derive(Clone, Debug, Default)]
 pub struct RecipesView {
     pub derived: Option<(Vec<DerivedKey>, Vec<String>)>,
     pub computes: u64,
+    pub held_rows: Vec<(f64, f64)>,
 }
 
 /// #4337: the input of the Recipes tab's derived line: the row (by its

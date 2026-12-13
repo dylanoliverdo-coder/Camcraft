@@ -1131,6 +1131,9 @@ fn seed_probe(c: &Carried) -> OpParams {
         dir_y: ProbeDir::YPos,
         target: [0.0, 0.0, 0.0],
         radius: 10.0,
+        // #6144: no rectangle until one is named - a rectangular mode
+        // with no size is refused by name.
+        size: [0.0, 0.0],
         approach: 5.0,
         // #570: a search limit, not a destination - twice the 0.5 mm
         // tolerance below, so a face inside tolerance always trips well

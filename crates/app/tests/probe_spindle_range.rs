@@ -49,6 +49,7 @@ fn probe_doc() -> (World, History) {
         dir_y: ProbeDir::YPos,
         target: [0.0, 0.0, 25.0],
         radius: 10.0,
+        size: [0.0, 0.0],
         approach: 5.0,
         overtravel: 5.0,
         backoff: 1.0,

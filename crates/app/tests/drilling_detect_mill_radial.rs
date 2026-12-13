@@ -11,6 +11,9 @@
 //! part (a plate with two D6 Z holes beside a bar with one blind D6
 //! radial hole); no vendor material consulted.
 
+/// #6780: a bottom-opening 118° blind bore in a 4-corner rectangular plate.
+#[path = "drilling_detect_mill_radial/bottom_bore.rs"]
+mod bottom_bore;
 mod punched_bar;
 /// #6535: counterbores on a flipped setup.
 #[path = "drilling_detect_mill_radial/plate_flip.rs"]

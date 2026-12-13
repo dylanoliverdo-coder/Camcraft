@@ -88,6 +88,7 @@ pub(super) fn wcs_page(ui: &mut Ui, state: &mut State) {
             .color(ui.visuals().warn_fg_color),
         );
     }
+    super::wcs_footer::bake_yaw_warning(ui, state, active.as_deref());
     group(ui, "Origin and orientation", None, |ui| origin_fields(ui, state, u, is_mill));
     group(ui, "Quarter turns", None, |ui| quarter_turns(ui, state, is_mill));
     group(ui, "Anchor on", None, |ui| anchor_section(ui, state));

@@ -3,8 +3,30 @@
 //! and every live tool is documented in the generated reference and the
 //! guide.
 //!
-//! Gate map: covers app::mcp::tools, app::mcp::catalog,
-//! app::mcp::provider, app::mcp::fallback.
+//! Gate map: covers app::mcp::accessory_tools, app::mcp::agie_inspection,
+//! app::mcp::align_tools, app::mcp::assembly_tools, app::mcp::body_tools, app::mcp::box_pick,
+//! app::mcp::catalog, app::mcp::component_library_tools, app::mcp::component_mesh_tools,
+//! app::mcp::component_tools, app::mcp::convert_tools, app::mcp::coolant_tools,
+//! app::mcp::cutter_tools, app::mcp::cutting_tools, app::mcp::face_to_size_tools,
+//! app::mcp::fallback, app::mcp::fixture_profile_tools, app::mcp::fixture_tools,
+//! app::mcp::fixture_turn_tools, app::mcp::holder_dxf_tools, app::mcp::holder_file_tools,
+//! app::mcp::holder_shape_tools, app::mcp::hole_pattern_tools, app::mcp::hole_pick_tools,
+//! app::mcp::machine_tools, app::mcp::model_align_tools, app::mcp::model_group_tools,
+//! app::mcp::model_group_tools::shared_geometry_tools, app::mcp::model_link_tools,
+//! app::mcp::model_tools, app::mcp::modvise_tools, app::mcp::order_tools,
+//! app::mcp::outline_text_tools, app::mcp::part_in_spindle_tools, app::mcp::pattern_tools,
+//! app::mcp::plate_tools, app::mcp::post_options_tools, app::mcp::post_tools,
+//! app::mcp::program_entry_tools, app::mcp::provider, app::mcp::recipe_tools,
+//! app::mcp::rotary_tools, app::mcp::setup_guide_tools, app::mcp::setup_sheet_pdf_tools,
+//! app::mcp::setup_stock_tools, app::mcp::setup_tools, app::mcp::sheet_job_tools,
+//! app::mcp::sheet_report_tools, app::mcp::sinker_tools, app::mcp::sketch_recipe_tools,
+//! app::mcp::sketch_tools, app::mcp::stock_fit_tools, app::mcp::svg_tools,
+//! app::mcp::thread_infeed_tools, app::mcp::tips, app::mcp::tool_duplicate,
+//! app::mcp::tool_number_tools, app::mcp::tool_rename, app::mcp::tools,
+//! app::mcp::trunnion_tools, app::mcp::units_tools, app::mcp::vise_tools,
+//! app::mcp::vouch_tools, app::mcp::wcs_circle, app::mcp::wcs_flip_tools, app::mcp::wcs_tools,
+//! app::mcp::workholding_tools.
+//!
 
 use camcraft_app::mcp::catalog;
 use std::path::PathBuf;
@@ -30,13 +52,44 @@ fn the_drift_suite_maps_the_tool_table_catalog_and_prompt_context() {
         .copied()
         .collect::<Vec<_>>()
         .join(" ");
-    for module in ["tools", "catalog", "provider", "fallback"] {
-        let module = format!("app::mcp::{module}");
-        assert!(
-            map.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != ':')
-                .any(|name| name == module),
-            "the drift suite Gate map must cover {module}"
-        );
+    let map: Vec<_> = path_tokens(&map).collect();
+    for module in ["app::mcp::catalog", "app::mcp::provider", "app::mcp::fallback"] {
+        assert_mapped(module, &map);
+    }
+    assert_tool_table_is_mapped("app::mcp::tools", &map);
+}
+
+fn path_tokens(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != ':')
+}
+
+fn assert_mapped(module: &str, map: &[&str]) {
+    assert!(map.contains(&module), "the drift suite Gate map must cover {module}");
+}
+
+/// Follow the module paths in `all()`, including tool tables that chain other tables.
+fn assert_tool_table_is_mapped(module: &str, map: &[&str]) {
+    assert_mapped(module, map);
+    let path = module.strip_prefix("app::").expect("MCP tool table is in app").replace("::", "/");
+    let source = read(&format!("crates/app/src/{path}.rs"));
+    let (_, body) = source.split_once("fn all()").expect("an aggregated tool table has all()");
+    let (body, _) = body.split_once("\n}").expect("all() has a closing brace");
+    for (child, item) in path_tokens(body).filter_map(|path| path.rsplit_once("::")) {
+        if !matches!(item, "TOOLS" | "all") {
+            continue;
+        }
+        let child = if let Some(sibling) = child.strip_prefix("super::") {
+            let (parent, _) = module.rsplit_once("::").expect("MCP module has a parent");
+            format!("{parent}::{sibling}")
+        } else {
+            let child = child.strip_prefix("self::").unwrap_or(child);
+            format!("{module}::{child}")
+        };
+        if item == "all" {
+            assert_tool_table_is_mapped(&child, map);
+        } else {
+            assert_mapped(&child, map);
+        }
     }
 }
 

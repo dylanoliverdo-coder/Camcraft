@@ -13,7 +13,7 @@
 use crate::cl::Toolpath;
 use crate::geometry::{Point3, Triangle};
 use crate::machining2d::GenError;
-use crate::probing::{probe_cycle, ProbeParams};
+use crate::probing::{probe_cycle, rect_refusal, ProbeParams};
 use crate::tools::{Tool, ToolGeom, ToolKind};
 use crate::verify::{solid_hits, BodyBands, Cutter, SolidLaw, Warning};
 use camcraft_tools::holder_profile::{HolderBand, HolderStack};
@@ -58,6 +58,7 @@ pub(super) fn probe_params(params: &OpParams, tool: &Tool, clearance_z: f64) -> 
         dir_y,
         target,
         radius,
+        size,
         approach,
         overtravel,
         backoff,
@@ -90,6 +91,7 @@ pub(super) fn probe_params(params: &OpParams, tool: &Tool, clearance_z: f64) -> 
         dir_y: *dir_y,
         target: Point3::new(target[0], target[1], target[2]),
         radius: *radius,
+        size: *size,
         ball_diameter: tool.diameter,
         approach: *approach,
         overtravel: *overtravel,
@@ -100,6 +102,28 @@ pub(super) fn probe_params(params: &OpParams, tool: &Tool, clearance_z: f64) -> 
         inset: *inset,
         clearance_z,
     })
+}
+
+/// The rectangle door (#6144): a rectangular boss or pocket with no size,
+/// a negative size, or a pocket with no room for the mounted probe's ball
+/// and its back-off is refused by the cycle's own rule
+/// (`probing::rect_refusal`) when the operation is made, edited, pasted
+/// or re-tooled, never first in generation. A tool that does not resolve
+/// or is no touch probe is the tool door's to name: the room is then
+/// judged for the back-off alone, which no ball can better. Open for
+/// every other kind and mode.
+pub fn rect_gate(world: &flecs_ecs::prelude::World, params: &OpParams, tool: &str) -> Result<(), String> {
+    let OpParams::Probe { mode, size, backoff, .. } = params else {
+        return Ok(());
+    };
+    if !mode.is_rect() {
+        return Ok(());
+    }
+    let ball = crate::model::find_by_name(world, tool)
+        .and_then(|e| crate::model::tool_of(world, &e))
+        .filter(|t| t.kind == ToolKind::Probe)
+        .map_or(0.0, |t| t.diameter);
+    rect_refusal(*mode, *size, ball, *backoff).map_or(Ok(()), Err)
 }
 
 /// Generate a probe op's path and judge it against `facets` (the model),

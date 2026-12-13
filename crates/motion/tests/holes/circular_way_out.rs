@@ -7,7 +7,7 @@
 //! Provenance: general machining practice (a cutter leaves a wall at feed before it retracts; a tool with no
 //! room to leave sideways is withdrawn at feed) over RS-274 G1; our own tests, no vendor material.
 //!
-//! Gate map: covers camcraft_motion::machining2d (circular, circular_flat).
+//! Gate map: covers camcraft_motion::machining2d (circular, circular_flat, circular_exit).
 
 use camcraft_motion::cl::{MoveKind, Toolpath};
 use camcraft_motion::entry::Entry3D;
@@ -158,7 +158,8 @@ fn levels_linked_at_depth_lead_out_in_the_plane_and_never_lift_from_the_wall() {
     p.links.level = Link::KeepDown;
     let t = path(&p);
     let ups = t.moves.iter().filter(|m| m.kind == MoveKind::Feed && m.to.z > m.from.z + 1e-9).count();
-    assert!(ups <= 1, "{ups} fed lifts");
+    assert_eq!(ups, 1, "one fed lift, after the last level");
+    assert!(lifts(&t, 0.3).is_empty(), "no rapid climbs from inside the hole");
 }
 
 #[test]

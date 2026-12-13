@@ -7,6 +7,12 @@
 //! Provenance: our own structural tests over the AccessKit tree and the
 //! command history; no HSMWorks material involved.
 
+// #6137: the held value (feed or chip load).
+mod held_entries;
+mod held_flutes;
+mod held_value;
+mod tab_scroll;
+
 use super::tool_library_editor::{H, click_window_button, draft, library_window, open_in_window, tool};
 use super::tool_library_recipes::mill;
 use super::*;

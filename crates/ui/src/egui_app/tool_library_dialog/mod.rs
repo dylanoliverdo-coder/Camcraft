@@ -72,6 +72,7 @@ pub(crate) mod rail;
 pub(crate) mod recipes_actions;
 pub(crate) mod recipes_derived;
 pub(crate) mod recipes_fill;
+pub(crate) mod recipes_held;
 pub(crate) mod recipes_speeds;
 pub(crate) mod recipes_tab;
 pub(crate) mod search;
@@ -322,8 +323,15 @@ fn tabs(ui: &mut Ui, state: &mut State, tab: &mut ToolEditorTab, col_h: f32, not
     });
     ui.separator();
     help::show(ui, note);
+    // Each tab keeps its own scroll offset: the taller Recipes rows (#6137)
+    // do not inherit the Tool tab's offset, and a tab shows where it was left.
+    let salt = match *tab {
+        ToolEditorTab::Tool => 0_u8,
+        ToolEditorTab::Recipes => 1,
+        ToolEditorTab::Details => 2,
+    };
     egui::ScrollArea::vertical()
-        .id_salt("tool_library_editor")
+        .id_salt(("tool_library_editor", salt))
         .auto_shrink([false, false])
         .max_height((col_h - 44.0).max(80.0))
         .show(ui, |ui| {

@@ -33,7 +33,7 @@ use crate::geo2d::{Point2, Region};
 use crate::geometry::Point3;
 use crate::entry::Entry3D;
 use crate::machining2d::{
-    ARC_FIT_TOL, GenError, PocketParams, PocketStrategy, ProofTally, Return, Seg, adaptive_passes, choose_entry,
+    ARC_FIT_TOL, GenError, PassStart, PocketParams, PocketStrategy, ProofTally, Return, Seg, adaptive_passes, choose_entry,
     crossing_free, in_air, fit_proved, microlift_link, plan_passes, push_segs, zigzag_ringed_passes,
     SeamWrap,
 };
@@ -135,10 +135,11 @@ pub(super) fn plan_level(
     shell: bool,
     seam: Option<&Seam>,
     stock: Option<&Region>,
+    band: Option<&Region>,
 ) -> Result<LevelPlan, GenError> {
     let step = p.tiling_step();
     // #3361: Pass starts at (Waterline and Offset rings only).
-    let side = start_side(b, p, (rest, shell, seam.is_some()), stock);
+    let side = start_side(b, p, (rest, shell, seam.is_some()), stock, band);
     if matches!(p.strategy, PocketStrategy::Zigzag | PocketStrategy::Auto) {
         // #3129: the level's rows close with a ring on each boundary loop,
         // so no cusp stands between row ends on a wall or an island.
@@ -216,7 +217,7 @@ pub(super) fn plan_level(
     }
     if fell {
         let passes = fallback_rings(b, center, p, &side, z, passes)?;
-        let air_entry = air_start(side.stock.as_ref(), seam, &passes, p.tool_diameter * 0.5); // #3616; Auto has no stock here
+        let air_entry = air_start(stock.filter(|_| side.start != PassStart::Auto), seam, &passes, p.tool_diameter * 0.5); // #3616; Auto has no stock here
         return Ok(LevelPlan { air_entry, ..LevelPlan::rings(passes, p.helix_radius) });
     }
     let helix_r = room.as_ref().map_or(p.helix_radius, |e| e.helix_r);

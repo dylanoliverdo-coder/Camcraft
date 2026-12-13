@@ -48,7 +48,8 @@ from memory.
   `tormach-xstech-pro.mch`, `tormach-xstech.mch` (their
   `tooling.mount_source` names the page of the spindle mount, not of the
   travel).
-- `tormach-770mx-microarc4.mch`: its sources are for the A axis only.
+- `tormach-770mx-microarc4.mch` and `tormach-770mx-microarc4-right.mch`:
+  their sources are for the A axis only.
 - `haas-vf2-hrt210.mch`: its X, Y and Z are "the Haas VF-2 file's", which
   names no source; the layout drawing it cites is for the nose height.
 - Invented or typical values, not a maker's sheet: `ac-trunnion-mach4.mch`
@@ -61,7 +62,8 @@ from memory.
   also says to check the travels), and `agiecut-classic-2s.mch` (X and Y
   are not stated as axes; U and V name no source). A stroke there would be
   the full length, which differs from the travel max that the pinning test
-  holds; and the wire EDM check does not judge a span today.
+  holds; and the wire EDM check does not judge a span today. Later
+  decided in `5817-wire-edm-strokes.md`: these three files now state it.
 
 **Dropped.** Stating a stroke from the travel numbers of the files without
 a named source: the numbers may be typical values, and a stroke claims a

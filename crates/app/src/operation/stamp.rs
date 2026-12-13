@@ -30,7 +30,10 @@ use super::*;
 /// the 4 law (#5781 only) reads Stale and the post refuses it.
 /// 6 (#6048): a 2D Pocket step below the 1 um posting lattice is refused
 /// by name; a cache with the old zero-word moves reads Stale.
-pub const GENERATOR_OUTPUT_VERSION: u64 = 6;
+/// 7 (#6138): a lower level's entry rapid of a 2D Contour, Bore, Circular,
+/// Pocket or Adaptive stops at the plunge height over the floor above; a
+/// cache with the old low entry rapid reads Stale.
+pub const GENERATOR_OUTPUT_VERSION: u64 = 7;
 
 #[must_use]
 /// `setup` is the operation's declared setup (M3.2 A): the stock entity,

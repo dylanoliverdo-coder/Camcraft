@@ -17,6 +17,9 @@ mod axis_top_traverse;
 #[path = "klartext_builtin/readback.rs"]
 mod readback;
 
+#[path = "klartext_builtin/flipped_setup.rs"]
+mod flipped_setup;
+
 const POST: &str = "Heidenhain Klartext";
 const MILL: &str = "Fehlmann Picomax 55 (iTNC 530)";
 

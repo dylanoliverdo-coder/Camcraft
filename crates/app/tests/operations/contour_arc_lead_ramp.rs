@@ -109,6 +109,7 @@ fn arc_lead_ramp_posts_helical_arcs_in_fanuc_and_grbl_without_tiny_g1_chords() {
             lines.len()
         );
         let mut cur_z: Option<f64> = None;
+        let mut cur_xy: (Option<f64>, Option<f64>) = (None, None);
         let mut helical_arcs = 0usize;
         let mut linear_z_ramps = 0usize;
         for line in &lines {
@@ -119,7 +120,14 @@ fn arc_lead_ramp_posts_helical_arcs_in_fanuc_and_grbl_without_tiny_g1_chords() {
             let z_val = trimmed
                 .split_whitespace()
                 .find_map(|tok| tok.strip_prefix('Z').and_then(|s| s.parse::<f64>().ok()));
-            let has_xy = trimmed.split_whitespace().any(|t| t.starts_with('X') || t.starts_with('Y'));
+            // #6138: a lower level's straight feed down from the plunge
+            // height (same X and Y) is not a ramp chord.
+            let word = |c: char| trimmed.split_whitespace().find_map(|t| t.strip_prefix(c).and_then(|s| s.parse::<f64>().ok()));
+            let xy = (word('X'), word('Y'));
+            let has_xy = (xy.0.is_some() || xy.1.is_some()) && xy != cur_xy;
+            if xy.0.is_some() || xy.1.is_some() {
+                cur_xy = xy;
+            }
             let z_changed = match (cur_z, z_val) {
                 (Some(prev), Some(next)) => (prev - next).abs() > 1e-6,
                 _ => false,

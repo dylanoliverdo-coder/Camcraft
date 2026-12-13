@@ -278,6 +278,9 @@ fn leftover_files_lists_earlier_matching_nc_files_without_removing_them() {
     call(&mut server, 5, "generate", json!({}));
     let target = dir.join("job.nc");
     let out = call(&mut server, 6, "post", json!({ "output": target.display().to_string() }));
+    assert_eq!(out["readback"]["verdict"], json!("not-checked"), "{out}");
+    assert_eq!(out["readback"]["findings"][0]["rule"], json!("read-back"), "{out}");
+    assert!(out["readback"]["findings"][0]["message"].as_str().is_some_and(|m| m.contains("each operation")), "{out}");
     let mcp_leftovers: Vec<String> = out["leftover_files"]
         .as_array()
         .expect("leftover_files array")

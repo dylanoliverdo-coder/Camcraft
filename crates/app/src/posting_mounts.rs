@@ -350,7 +350,11 @@ fn post_each(
             extra,
         )?;
         let mch = posted_machine_for(&mount.machine).map_err(|why| format!("{}: {why}", mount.label()))?;
-        let out = engine::run_program_with(&cps, &mch, &cnc::serialize(&records), &options, &id)
+        let mut mount_id = id.clone();
+        mount_id
+            .notes
+            .extend(super::wcs_rotation_bake::bake_yaw_header_notes(world, &mount.setups));
+        let out = engine::run_program_with(&cps, &mch, &cnc::serialize(&records), &options, &mount_id)
             .map_err(|e| format!("{}: post engine: {e}", mount.label()))?;
         if !out.warnings.is_empty() {
             return Err(format!(
@@ -363,14 +367,21 @@ fn post_each(
         let path = dir.join(format!("{}.{ext}", file_stem(program, k + 1, &mount.setups.join("_"))));
         let ops = records.iter().filter(|r| matches!(r, cnc::Record::Section { begin: true })).count();
         let line_pos = viewer_map(&records, &out);
-        let warnings: Vec<String> = super::post_mismatch_warning(&mount.machine.1, mount_post, &cps)
+        let mut warnings: Vec<String> = super::post_mismatch_warning(&mount.machine.1, mount_post, &cps)
             .into_iter()
             .collect();
+        warnings.extend(super::wcs_rotation_bake::bake_yaw_warnings_for_setups(
+            world,
+            &mount.setups,
+            mount_post,
+            Some(&cps),
+        ));
         files.push(PostedMount {
             path,
             mount,
             posted: Posted {
                 bundle_files: Vec::new(),
+                readback_source: Err("a split program has no whole-program read-back".into()),
                 controller_review: None,
                 ops,
                 lines: out.program.lines().count(),

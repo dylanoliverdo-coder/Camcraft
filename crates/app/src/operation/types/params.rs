@@ -1613,11 +1613,12 @@ pub enum OpParams {
         picks: crate::path_picks::PathPicks,
     },
     /// Probing (#108): a spindle touch probe finds a face, an edge, an
-    /// outside corner or a bore / boss centre, then sets a work offset
-    /// or stops for the operator (see [`crate::probing`]). It cuts
-    /// nothing: every move is a protected probe move. `target` is the
-    /// expected contact (face), the picked edge point / vertex (edge /
-    /// corner) or the circle centre at its rim (bore / boss).
+    /// outside corner, a bore / boss centre or a rectangular boss /
+    /// pocket centre and size (#6144), then sets a work offset or stops
+    /// for the operator (see [`crate::probing`]). It cuts nothing: every
+    /// move is a protected probe move. `target` is the expected contact
+    /// (face), the picked edge point / vertex (edge / corner) or the
+    /// feature centre at its top (bore / boss / rectangle).
     Probe {
         clearance_z: Height,
         mode: crate::probing::ProbeMode,
@@ -1625,6 +1626,9 @@ pub enum OpParams {
         dir_y: crate::probing::ProbeDir,
         target: [f64; 3],
         radius: f64,
+        /// Rectangular boss / pocket (#6144): the nominal size in X and
+        /// in Y, mm; 0 skips that axis (a web or a slot).
+        size: [f64; 2],
         approach: f64,
         overtravel: f64,
         backoff: f64,

@@ -148,7 +148,7 @@ pub mod plasma_op;
 // #1883: the Waterjet Profile's seed and generation glue.
 pub mod waterjet_op;
 // #3047: the Waterjet Profile's cut data from the nozzle's recipe.
-mod waterjet_recipe;
+pub mod waterjet_recipe;
 // #4081: the laser profile's seed and generation glue.
 pub mod laser_op;
 // #5858: the waterjet and laser profiles' prepared geometry.
@@ -238,6 +238,7 @@ pub use boundary::AreaCtx;
 use boundary::AreaApplied;
 mod boundary_include;
 pub use boundary_include::INCLUDE_ADDS_NOTHING;
+mod boundary_reach;
 mod boundary_turn;
 use camcraft_geometry::boundary_chains;
 

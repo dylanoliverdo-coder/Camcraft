@@ -255,8 +255,11 @@ pub fn check_ops(world: &World, machine: &Machine, program: &[(String, flecs_ecs
             origin, flip, !lathe_judged,
         );
         if !lathe_judged {
-            let at = spans.iter().position(|(setup, _)| *setup == op.setup).unwrap_or_else(|| {
-                spans.push((op.setup.clone(), camcraft_post::machine::Extent::new()));
+            // Keyed by the effective setup: no setup and the materialized
+            // first setup are one clamping (#5817).
+            let setup = crate::setup::effective(world, op.setup.as_deref());
+            let at = spans.iter().position(|(s, _)| *s == setup).unwrap_or_else(|| {
+                spans.push((setup.clone(), camcraft_post::machine::Extent::new()));
                 spans.len() - 1
             });
             // #5903: the Z slide reaches the gauge line, tip plus this length.

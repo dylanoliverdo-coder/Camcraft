@@ -171,42 +171,65 @@ fn lead_of(d: LeadDto) -> Lead {
 /// `a` as written: `None` when every saved field is the default.
 #[must_use]
 pub fn approach_to_dto(a: &Approach) -> Option<ApproachDto> {
-    let d = Approach::DEFAULT;
-    let num = |v: f64, w: f64| (v.to_bits() != w.to_bits()).then_some(v);
-    let flag = |v: bool, w: bool| (v != w).then_some(v);
-    let dto = ApproachDto {
-        ramp_angle: num(a.ramp_angle, d.ramp_angle),
-        ramp_max_len: num(a.ramp_max_len, d.ramp_max_len),
-        ramp_to_depth: flag(a.ramp_to_depth, d.ramp_to_depth),
-        helix_min_radius: num(a.helix_min_radius, d.helix_min_radius),
-        helix_pitch: num(a.helix_pitch, d.helix_pitch),
-        helix_angle: num(a.helix_angle, d.helix_angle),
-        helix_cw: flag(a.helix_cw, d.helix_cw),
-        arc_radius: num(a.arc_radius, d.arc_radius),
-        arc_sweep: num(a.arc_sweep, d.arc_sweep),
-        plunge_height: num(a.plunge_height, d.plunge_height),
+    let dto = build_approach_dto(a, Some(&Approach::DEFAULT));
+    (dto != ApproachDto::default()).then_some(dto)
+}
+
+/// Every listed field of `a`, including defaults, for MCP patch verification.
+#[must_use]
+pub fn approach_full_dto(a: &Approach) -> ApproachDto {
+    build_approach_dto(a, None)
+}
+
+fn build_approach_dto(a: &Approach, diff_against: Option<&Approach>) -> ApproachDto {
+    let num = |v: f64, w: Option<f64>| match w {
+        Some(d) if v.to_bits() == d.to_bits() => None,
+        _ => Some(v),
+    };
+    let flag = |v: bool, w: Option<bool>| match w {
+        Some(d) if v == d => None,
+        _ => Some(v),
+    };
+    let comp = |target: Compensation| {
+        if diff_against.is_some() {
+            (a.compensation == target).then_some(true)
+        } else {
+            Some(a.compensation == target)
+        }
+    };
+    ApproachDto {
+        ramp_angle: num(a.ramp_angle, diff_against.map(|d| d.ramp_angle)),
+        ramp_max_len: num(a.ramp_max_len, diff_against.map(|d| d.ramp_max_len)),
+        ramp_to_depth: flag(a.ramp_to_depth, diff_against.map(|d| d.ramp_to_depth)),
+        helix_min_radius: num(a.helix_min_radius, diff_against.map(|d| d.helix_min_radius)),
+        helix_pitch: num(a.helix_pitch, diff_against.map(|d| d.helix_pitch)),
+        helix_angle: num(a.helix_angle, diff_against.map(|d| d.helix_angle)),
+        helix_cw: flag(a.helix_cw, diff_against.map(|d| d.helix_cw)),
+        arc_radius: num(a.arc_radius, diff_against.map(|d| d.arc_radius)),
+        arc_sweep: num(a.arc_sweep, diff_against.map(|d| d.arc_sweep)),
+        plunge_height: num(a.plunge_height, diff_against.map(|d| d.plunge_height)),
         feed_start: feed_start_dto(a.feed_start),
-        approach_distance: num(a.approach_distance, d.approach_distance),
-        ramp_feed: num(a.ramp_feed, d.ramp_feed),
-        plunge_feed: num(a.plunge_feed, d.plunge_feed),
+        approach_distance: num(a.approach_distance, diff_against.map(|d| d.approach_distance)),
+        ramp_feed: num(a.ramp_feed, diff_against.map(|d| d.ramp_feed)),
+        plunge_feed: num(a.plunge_feed, diff_against.map(|d| d.plunge_feed)),
         retract_feed: a.retract_feed,
-        lead_feed_pct: num(a.lead_feed_pct, d.lead_feed_pct),
-        max_engagement: num(a.max_engagement, d.max_engagement),
+        lead_feed_pct: num(a.lead_feed_pct, diff_against.map(|d| d.lead_feed_pct)),
+        max_engagement: num(a.max_engagement, diff_against.map(|d| d.max_engagement)),
         lead_out: a.lead_out.map(lead_dto),
-        ext_in: num(a.ext_in, d.ext_in),
-        ext_out: num(a.ext_out, d.ext_out),
-        lead_height: num(a.lead_height, d.lead_height),
-        overlap: num(a.overlap, d.overlap),
-        axis_start: flag(a.axis_start, d.axis_start),
-        axis_tol: num(a.axis_tol, d.axis_tol),
-        arc_xy: flag(a.arc_xy, d.arc_xy),
-        predrilled: flag(a.predrilled, d.predrilled),
-        predrilled_only: flag(a.predrilled_only, d.predrilled_only),
-        control_comp: (a.compensation == Compensation::Control).then_some(true),
-        wear_comp: (a.compensation == Compensation::Wear).then_some(true),
+        ext_in: num(a.ext_in, diff_against.map(|d| d.ext_in)),
+        ext_out: num(a.ext_out, diff_against.map(|d| d.ext_out)),
+        lead_height: num(a.lead_height, diff_against.map(|d| d.lead_height)),
+        overlap: num(a.overlap, diff_against.map(|d| d.overlap)),
+        axis_start: flag(a.axis_start, diff_against.map(|d| d.axis_start)),
+        axis_tol: num(a.axis_tol, diff_against.map(|d| d.axis_tol)),
+        arc_xy: flag(a.arc_xy, diff_against.map(|d| d.arc_xy)),
+        predrilled: flag(a.predrilled, diff_against.map(|d| d.predrilled)),
+        predrilled_only: flag(a.predrilled_only, diff_against.map(|d| d.predrilled_only)),
+        control_comp: comp(Compensation::Control),
+        wear_comp: comp(Compensation::Wear),
         start_point: None,
         exit_point: None,
-        equal_steps: flag(a.equal_steps, d.equal_steps),
+        equal_steps: flag(a.equal_steps, diff_against.map(|d| d.equal_steps)),
         predrilled_point: a.typed_hole.map(|h| TypedHoleDto {
             x: h.x,
             y: h.y,
@@ -214,8 +237,7 @@ pub fn approach_to_dto(a: &Approach) -> Option<ApproachDto> {
             bottom_z: h.bottom_z,
             hole_exists: h.exists,
         }),
-    };
-    (dto != ApproachDto::default()).then_some(dto)
+    }
 }
 
 /// The op's approach from the file: the default with every stated field

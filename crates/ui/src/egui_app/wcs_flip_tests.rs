@@ -64,7 +64,7 @@ fn a_probe_paints_the_refusal_and_operation_edits_and_undo_refresh_it() {
         name: "Probe1".into(), tool: "PROBE-4".into(), src: SrcRef::Stock,
         params: OpParams::Probe {
             clearance_z: Height::fixed(35.0), mode: ProbeMode::Face, dir: ProbeDir::ZNeg, dir_y: ProbeDir::YPos,
-            target: [0.0, 0.0, 10.0], radius: 0.0, approach: 5.0, overtravel: 1.0, backoff: 1.0,
+            target: [0.0, 0.0, 10.0], radius: 0.0, size: [0.0, 0.0], approach: 5.0, overtravel: 1.0, backoff: 1.0,
             fast_feed: 300.0, slow_feed: 30.0, depth: 3.0, inset: 5.0, set_wcs: Some(0), tolerance: 0.5,
         },
     });

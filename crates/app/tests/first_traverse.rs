@@ -340,6 +340,7 @@ fn the_probe_in_its_own_section_still_reads_the_first_traverse() {
         dir_y: ProbeDir::YPos,
         target: [60.0, 40.0, 10.0],
         radius: 0.0,
+        size: [0.0, 0.0],
         approach: 5.0,
         overtravel: 2.0,
         backoff: 1.0,

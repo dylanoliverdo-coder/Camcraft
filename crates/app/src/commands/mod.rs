@@ -248,6 +248,13 @@ pub enum CommandError {
         "the DXF file states no units ($INSUNITS is absent or 0) - state \"mm\" or \"in\"; the drawing is {width} x {height} drawing units"
     )]
     DxfUnitsMissing { width: f64, height: f64 },
+    /// #5148: the SVG file states no physical size and the caller stated
+    /// no unit. As for `DxfUnitsMissing`, the extents are in drawing units
+    /// so a caller can show them in each candidate unit before it asks.
+    #[error(
+        "the SVG file states no physical size (width and height in mm, cm, in, pt, pc or px) - state \"mm\" or \"in\" for one drawing unit; the drawing is {width} x {height} drawing units"
+    )]
+    SvgUnitsMissing { width: f64, height: f64 },
     /// #1862: every other refusal of a DXF import, in the reader's words.
     #[error("DXF import: {0}")]
     Dxf(String),

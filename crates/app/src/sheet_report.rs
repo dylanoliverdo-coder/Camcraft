@@ -10,9 +10,10 @@
 //! ([`crate::tool_list::tally`]): each move's length over its feed,
 //! rapids at the rapid rate, plus the cycle dwells. The pierce delay is
 //! the operation's own: a plasma path's recorded pierce delay (else the
-//! operation's), a waterjet's pierce time plus its abrasive delay, a
-//! laser's pierce time; other kinds state none. The document holds no
-//! nest yet (#2160), so the nest section is absent.
+//! operation's), a waterjet's pierce time plus its abrasive delay (the
+//! nozzle recipe's when the operation cuts at it, #6520), a laser's
+//! pierce time; other kinds state none. The document holds no nest yet
+//! (#2160), so the nest section is absent.
 //!
 //! A suppressed operation is not in the program, so it is not in the
 //! report: the post's law (#110). A stale path is still counted, as the
@@ -31,7 +32,7 @@ use crate::cl::sheet_report::{pierce_count, SheetOp, SheetReport, SheetStock};
 use crate::cl::sheet_report_write;
 use crate::cl::Toolpath;
 use crate::model;
-use crate::operation::OpParams;
+use crate::operation::{waterjet_recipe, OpParams};
 use crate::schema::{Operation, StockMaterial};
 use crate::setup;
 
@@ -88,11 +89,23 @@ pub fn for_setup(world: &World, setup_name: Option<&str>) -> SheetReport {
 
 fn row_of(world: &World, name: &str, e: &flecs_ecs::prelude::Entity, op: &Operation) -> SheetOp {
     let kind = op.params.kind().info().label;
-    let delay = pierce_delay_of(&op.params);
+    let delay = cut_delay(world, op);
     let mut row = model::with_toolpath(world, e, |cache| op_row(name, kind, &op.tool, Some(&cache.path), delay))
         .unwrap_or_else(|| op_row(name, kind, &op.tool, None, delay));
     row.stale = row.generated && crate::operation::status_of(world, e) == crate::operation::OpStatus::Stale;
     row
+}
+
+/// The delay at each pierce of `op`, seconds: the nozzle recipe's when a
+/// Waterjet Profile cuts at it (#6520, the generation's own lookup), else
+/// the stated one. A recipe that cannot be read generates no path, so the
+/// stated delay then stands on a row with no pierces or a stale one.
+fn cut_delay(world: &World, op: &Operation) -> f64 {
+    model::find_by_name(world, &op.tool)
+        .and_then(|t| model::tool_of(world, &t))
+        .and_then(|t| waterjet_recipe::in_use(world, op.setup.as_deref(), &op.src, &op.params, &op.tool, &t))
+        .and_then(Result::ok)
+        .map_or_else(|| pierce_delay_of(&op.params), |w| pierce_delay_of(&OpParams::WaterjetProfile(w)))
 }
 
 /// The sheet: the setup's sheet job record when it has one, else the

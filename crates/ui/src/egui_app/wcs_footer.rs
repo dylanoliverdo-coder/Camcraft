@@ -67,3 +67,14 @@ pub(super) fn footer(ui: &mut Ui, state: &mut State) -> bool {
     });
     close
 }
+
+/// Non-blocking Bake-mode warning when the active setup's WCS is turned about Z (#6771).
+pub(super) fn bake_yaw_warning(ui: &mut Ui, state: &State, active: Option<&str>) {
+    let _span = crate::frame_cost::span("ui/properties.wcs.bake_warning");
+    if let Some(msg) =
+        camcraft_app::posting::bake_yaw_setup_warning(&state.world, active, None, None, None)
+    {
+        let warn = super::colorvision::text_inks(ui, &state.world).warn;
+        ui.label(RichText::new(msg).small().color(warn));
+    }
+}

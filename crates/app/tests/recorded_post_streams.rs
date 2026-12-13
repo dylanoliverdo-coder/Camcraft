@@ -55,6 +55,7 @@ fn probe() -> String {
         dir_y: ProbeDir::YPos,
         target: Point3::new(30.0, 30.0, 20.0),
         radius: 10.0,
+        size: [0.0, 0.0],
         ball_diameter: 4.0,
         approach: 5.0,
         overtravel: 5.0,
@@ -143,7 +144,7 @@ const fn pr(
 }
 
 use ProbeDir::{XNeg, XPos, YNeg, YPos, ZNeg};
-use ProbeMode::{Boss, Bore, Corner, Edge, Face};
+use ProbeMode::{Boss, Bore, Corner, Edge, Face, RectBoss, RectPocket};
 
 const BORE: [f64; 3] = [30.0, 30.0, 20.0];
 const FACE: [f64; 3] = [10.0, 5.0, 20.0];
@@ -187,6 +188,16 @@ const PROBES: [Probe; 28] = [
     pr("inverted_probe_boss.cnc", Boss, ZNeg, YPos, BORE, 8.0, 7, Some(1), INV),
 ];
 
+/// #6144: the rectangular modes for probe_rect (tool 99, at `BORE`) with
+/// their X and Y size: the 0.750 x 0.700 in boss of the 770MX run, a
+/// pocket, a slot probed in Y only, and the boss measured only.
+const RECTS: [(Probe, [f64; 2]); 4] = [
+    (pr("probe_t99_rect_boss_g55.cnc", RectBoss, ZNeg, YPos, BORE, 0.0, 99, Some(1), O), [19.05, 17.78]),
+    (pr("probe_t99_rect_boss_none.cnc", RectBoss, ZNeg, YPos, BORE, 0.0, 99, None, O), [19.05, 17.78]),
+    (pr("probe_t99_rect_pocket_g55.cnc", RectPocket, ZNeg, YPos, BORE, 0.0, 99, Some(1), O), [20.0, 12.0]),
+    (pr("probe_t99_slot_y_g55.cnc", RectPocket, ZNeg, YPos, BORE, 0.0, 99, Some(1), O), [0.0, 12.0]),
+];
+
 /// The probe paths themselves (`cl::text`), for probe_guard's law that
 /// every GUARD is one of the path's positioning feeds: the five modes.
 const PATHS: [(&str, ProbeMode, ProbeDir, [f64; 3], f64); 5] = [
@@ -210,6 +221,7 @@ fn params(mode: ProbeMode, dir: ProbeDir, dir_y: ProbeDir, t: [f64; 3], radius: 
         dir_y,
         target: Point3::new(t[0], t[1], t[2]),
         radius,
+        size: [0.0, 0.0],
         ball_diameter: 4.0,
         approach: 5.0,
         overtravel: 5.0,
@@ -223,7 +235,11 @@ fn params(mode: ProbeMode, dir: ProbeDir, dir_y: ProbeDir, t: [f64; 3], radius: 
 }
 
 fn probe_stream(p: &Probe) -> String {
-    let t = probe_cycle(&params(p.mode, p.dir, p.dir_y, p.target, p.radius)).expect("probe cycle");
+    probe_stream_sized(p, [0.0, 0.0])
+}
+
+fn probe_stream_sized(p: &Probe, size: [f64; 2]) -> String {
+    let t = probe_cycle(&ProbeParams { size, ..params(p.mode, p.dir, p.dir_y, p.target, p.radius) }).expect("probe cycle");
     let d = Dump {
         op_name: "Probe1",
         tool_number: p.tool,
@@ -244,7 +260,11 @@ fn probe_stream(p: &Probe) -> String {
 
 #[test]
 fn every_recorded_probe_stream_is_current() {
-    let stale: Vec<String> = PROBES.iter().filter_map(|p| guard_input(p.name, &probe_stream(p))).collect();
+    let stale: Vec<String> = PROBES
+        .iter()
+        .filter_map(|p| guard_input(p.name, &probe_stream(p)))
+        .chain(RECTS.iter().filter_map(|(p, s)| guard_input(p.name, &probe_stream_sized(p, *s))))
+        .collect();
     assert!(
         stale.is_empty(),
         "recorded probe streams are stale: {stale:?} - their generator writes something else now; regenerate with WRITE_GOLDEN=1, then re-read every post golden they feed"
@@ -273,7 +293,14 @@ fn every_recorded_input_has_a_generator() {
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
         .collect();
     on_disk.sort();
-    let mut known: Vec<String> = PROBES.iter().map(|p| p.name).chain(PATHS.iter().map(|p| p.0)).chain(GUARDED_ELSEWHERE).map(String::from).collect();
+    let mut known: Vec<String> = PROBES
+        .iter()
+        .map(|p| p.name)
+        .chain(RECTS.iter().map(|r| r.0.name))
+        .chain(PATHS.iter().map(|p| p.0))
+        .chain(GUARDED_ELSEWHERE)
+        .map(String::from)
+        .collect();
     known.sort();
     assert_eq!(on_disk, known, "recorded/inputs holds exactly the guarded recordings");
 }

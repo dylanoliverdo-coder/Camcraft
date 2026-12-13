@@ -76,9 +76,14 @@ impl State {
         }
         // #6303: the refusal is logged where it happens (app::prefs::save)
         // and named here; the choice in force stays right for this session
-        // either way, and the next pick writes again.
-        if let Err(why) = self.save_prefs() {
-            self.refuse(ErrorScope::Setup, format!("preferences not saved: {why}"));
+        // either way, and the next pick writes again. The failed reason
+        // stands as one Issues-card row until a write lands (#6303).
+        match self.save_prefs() {
+            Ok(()) => self.prefs_save_failure = None,
+            Err(why) => {
+                self.refuse(ErrorScope::Setup, format!("preferences not saved: {why}"));
+                self.prefs_save_failure = Some(why);
+            }
         }
     }
 
