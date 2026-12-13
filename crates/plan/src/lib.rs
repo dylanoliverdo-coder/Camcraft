@@ -1,5 +1,6 @@
 //! Offline options for fixed-axis operations. Provenance: fork process-plan graph, proof step zero.
 //! Reachability is conditional on the supplied facts. No list is machine clearance.
+pub mod axial;
 pub mod floor;
 mod compare;
 pub mod coverage;

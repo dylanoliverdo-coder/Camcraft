@@ -63,6 +63,7 @@ const TOOLS: &[Tool] = &[
 pub(super) fn all() -> impl Iterator<Item = &'static Tool> {
     TOOLS
         .iter()
+        .chain(super::axial::TOOLS)
         .chain(super::setup_tools::TOOLS)
         .chain(super::fixture_tools::TOOLS)
         .chain(super::fixture_turn_tools::TOOLS)
@@ -196,7 +197,7 @@ fn import_model(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> 
     let units = opt_str(a, "units")?.map_or(Value::Null, |u| json!(u));
     // #3915: an update answers with what moved (`changes`).
     let before = super::reimport_changes::before(env);
-    let mut out = api::v_import(env, vec![json!(req_str(a, "path")?), name, budget, units])?;
+    let mut out = camcraft_plan::floor::with_probe(|| api::v_import(env, vec![json!(req_str(a, "path")?), name, budget, units]))?;
     super::reimport_changes::add(env, &before, &mut out);
     Ok(out)
 }

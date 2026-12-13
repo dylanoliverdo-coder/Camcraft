@@ -7,6 +7,7 @@ use solidcore::topology::Brep;
 use solidcore::topology::brep::{mirror::transform_matrix, p3::brep_copy};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+pub mod capture;
 pub struct ProbeBody {
     kernel: SolidcoreKernel,
     body: Brep,
@@ -16,13 +17,20 @@ pub struct ProbeBody {
 impl ProbeBody {
     /// Basis vectors are rows, followed by the translation. Right-handed rigid poses only.
     pub fn placed(step: &[u8], rows: [P3; 4]) -> Result<Self, String> {
-        let mut kernel = SolidcoreKernel::default();
-        let read = solidcore_step::import_step(&mut kernel, step, &CancelToken::new())
-            .map_err(|e| e.to_string())?;
-        if read.solids.len() != 1 {
-            return Err("need one solid".into());
-        }
-        let mut body = read.solids.into_iter().next().ok_or("no solid")?.brep;
+        let (mut kernel, mut body) = if let Some(pair) = capture::take(step) {
+            pair
+        } else {
+            let mut kernel = SolidcoreKernel::default();
+            let read = solidcore_step::import_step(&mut kernel, step, &CancelToken::new())
+                .map_err(|e| e.to_string())?;
+            if read.solids.len() != 1 {
+                return Err("need one solid".into());
+            }
+            (
+                kernel,
+                read.solids.into_iter().next().ok_or("no solid")?.brep,
+            )
+        };
         let [u, v, w, _] = rows;
         let dot = |x: P3, y: P3| x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
         let cross = [

@@ -6,7 +6,7 @@ use crate::{
     script::Env,
     setup, step_source,
 };
-use camcraft_plan::floor::Floors;
+mod memo;
 use serde_json::{Map, Value, json};
 
 #[derive(serde::Deserialize)]
@@ -49,6 +49,7 @@ pub(super) fn floors(env: &mut Env, args: &Map<String, Value>) -> Result<Value, 
         .into_iter()
         .flat_map(|g| g.holes)
         .collect::<Vec<_>>();
+    let mut mouths = Vec::new();
     if detected.iter().any(|h| h.stepped) {
         let rings =
             operation::counterbores_of(world, Some(&setup), &src).map_err(|e| e.to_string())?;
@@ -78,6 +79,7 @@ pub(super) fn floors(env: &mut Env, args: &Map<String, Value>) -> Result<Value, 
                 h.entry_z = r.floor_z;
             }
         }
+        mouths = shoulders.clone();
         detected.extend(shoulders);
     }
     let holes = if let Some(rows) = args.get("sections") {
@@ -99,12 +101,9 @@ pub(super) fn floors(env: &mut Env, args: &Map<String, Value>) -> Result<Value, 
     } else {
         detected.clone()
     };
-    let mut probe = None;
     let mut rows = Vec::new();
-    for h in &holes {
-        let mut read = probe
-            .get_or_insert_with(|| Floors::placed(step.as_bytes(), pose.pos, pose.rot))
-            .read(h);
+    let readings = memo::read(step, pose.pos, pose.rot, &holes);
+    for (h, mut read) in holes.iter().zip(readings) {
         // A supplied flag alone cannot prove that a bore exists here.
         let confirmed = detected.iter().any(|d| {
             d.through == h.through
@@ -123,7 +122,7 @@ pub(super) fn floors(env: &mut Env, args: &Map<String, Value>) -> Result<Value, 
             read.reason = "empty section only; no matching through bore in this pose".into();
         }
         rows.push(
-            json!({"recognized":confirmed,"xy":[h.xy.x,h.xy.y],"radius":h.radius,"entry_z":h.entry_z,
+            json!({"mouth":confirmed && mouths.iter().any(|m|m.xy==h.xy && m.radius==h.radius && m.entry_z==h.entry_z && m.floor_z==h.floor_z),"recognized":confirmed,"xy":[h.xy.x,h.xy.y],"radius":h.radius,"entry_z":h.entry_z,
             "floor_z":h.floor_z,"through":h.through,"stepped":h.stepped,
             "floor":read.floor,"reason":read.reason}),
         );

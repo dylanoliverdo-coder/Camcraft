@@ -10,7 +10,8 @@ const SLICE: f64 = 0.02;
 
 pub struct Floors(Result<ProbeBody, String>);
 
-#[derive(Debug, Serialize, PartialEq)]
+pub use camcraft_kernel::floor_probe::capture::with_probe;
+#[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Reading {
     pub floor: &'static str,
     pub reason: String,

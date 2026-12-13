@@ -120,8 +120,7 @@ pub fn parse_open_assuming(data: &[u8], budget: usize, chord_cap: f64, assume_mm
 fn read(data: &[u8], budget: usize, chord_cap: f64, keep_open: bool, assume_mm: Option<f64>) -> Result<StepMesh, StepError> {
     use camcraft_kernel::machining_mesh::{MachiningMesh, MeshRefusal, machining_mesh};
     use camcraft_kernel::machining_mesh_open::{partial_mesh, sheet_mesh};
-    use camcraft_kernel::solidcore_impl::SolidcoreKernel;
-    use camcraft_kernel::solidcore_step::import_step_model_assuming;
+    use camcraft_kernel::floor_probe::capture::Loaded;
 
     // #4632: the chord cap is checked before any pass and any loosening, so
     // no later rule (the edge-gap chord, the budget coarsening) can turn a
@@ -135,8 +134,9 @@ fn read(data: &[u8], budget: usize, chord_cap: f64, keep_open: bool, assume_mm: 
     let stop = camcraft_kernel::CancelToken::new();
     let _watch = crate::kernel_import::Watchdog::start(stop.clone(), "STEP import");
     let t_import = std::time::Instant::now();
-    let import = import_step_model_assuming(&mut SolidcoreKernel::default(), data, &stop, assume_mm)
+    let loaded = Loaded::read(data, &stop, assume_mm)
         .map_err(|e| StepError::Refused(locate::locate(data, e.to_string())))?;
+    let import = loaded.model();
     tracing::debug!(ms = t_import.elapsed().as_millis() as u64, "kernel read done: solids={} sheets={}", import.solids.len(), import.sheets.len());
     // #1874: a file that states no length unit is never read in a guessed
     // one; the caller states the unit, or the file is refused.
@@ -211,7 +211,11 @@ fn read(data: &[u8], budget: usize, chord_cap: f64, keep_open: bool, assume_mm: 
         }
         if total <= budget {
             let gap_note = loosened.then(|| import.edge_gap.loose_note(chord));
-            return finish(&import, &meshes, chord, &holes, gap_note, loosened && !budget_coarsened);
+            let mesh = finish(import, &meshes, chord, &holes, gap_note, loosened && !budget_coarsened)?;
+            if mesh.open.is_none() {
+                loaded.retain();
+            }
+            return Ok(mesh);
         }
         // Facets fall about as the chord rises; `total` may be a lower bound
         // (the count stops at the budget), so the chord at least doubles.
