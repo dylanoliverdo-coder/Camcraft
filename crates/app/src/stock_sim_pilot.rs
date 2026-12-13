@@ -43,8 +43,11 @@ pub(super) fn judge(
         }
         // If the pilot itself is modelled at size there is no basic-minor
         // discrepancy. Any gouge, including one by another cutter, stands.
-        if operation::holes_of(world, setup, &op.src)
-            .is_ok_and(|m| plan::matching_pilots(holes, &m, p.radius))
+        let Ok(model) = operation::holes_of(world, setup, &op.src) else {
+            continue;
+        };
+        if plan::matching_pilots(holes, &model, p.radius)
+            || !operation::tap_pair::basic_minor_walls(world, &p.name, setup, holes, &model)
         {
             continue;
         }

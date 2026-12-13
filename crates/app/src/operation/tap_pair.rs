@@ -83,6 +83,46 @@ fn threads_of(tool: &Tool, params: &OpParams) -> Vec<Thread> {
     }
 }
 
+fn setup_threads(world: &World, op_name: &str, setup: Option<&str>) -> Vec<Thread> {
+    let here = crate::setup::effective(world, setup);
+    crate::setup::operation_order(world)
+        .into_iter()
+        .filter(|(name, _)| name != op_name)
+        .filter_map(|(_, e)| model::operation_of(world, &e))
+        // A suppressed thread is not posted: it cuts no thread, so it
+        // pairs nothing (and its suppression moves the drill's stamp).
+        .filter(|op| !op.suppressed && crate::setup::effective(world, op.setup.as_deref()) == here)
+        .flat_map(|op| match model::find_by_name(world, &op.tool).and_then(|t| model::tool_of(world, &t)) {
+            Some(t) => threads_of(&t, &op.params),
+            None => Vec::new(),
+        })
+        .collect()
+}
+
+/// A stock verdict can only apply the basic-minor modelling convention to
+/// a wall at D1. An explicitly sized pilot keeps its own diameter, even
+/// when a larger drill would still meet the generic thread class.
+pub(crate) fn basic_minor_walls(
+    world: &World,
+    name: &str,
+    setup: Option<&str>,
+    holes: &[crate::drilling::Hole],
+    model: &[crate::drilling::Hole],
+) -> bool {
+    let threads = setup_threads(world, name, setup);
+    holes.iter().all(|h| {
+        let same = |p: Point2| (p.x - h.xy.x).hypot(p.y - h.xy.y) <= 1e-6;
+        let mut walls = model.iter().filter(|m| same(m.xy));
+        let Some(wall) = walls.next() else { return false };
+        if walls.next().is_some() || wall.stepped || !wall.through && h.floor_z < wall.floor_z - 1e-6 {
+            return false;
+        }
+        let mut on_axis = threads.iter().filter(|t| same(t.xy)).peekable();
+        // D1 is tabulated to three places in mm.
+        on_axis.peek().is_some() && on_axis.all(|t| (t.minor() - 2. * wall.radius).abs() <= 0.000501)
+    })
+}
+
 /// What the unsuppressed Tap and Thread operations of its setup make of a
 /// plain Drill operation (`op_name`, mounting `tool_name`, with `params`,
 /// in `setup`), or `None` - the full verdict, nothing said.
@@ -101,19 +141,7 @@ pub fn pair_of(world: &World, op_name: &str, tool_name: &str, params: &OpParams,
         return None;
     }
     let d = tool.diameter;
-    let here = crate::setup::effective(world, setup);
-    let threads: Vec<Thread> = crate::setup::operation_order(world)
-        .into_iter()
-        .filter(|(name, _)| name != op_name)
-        .filter_map(|(_, e)| model::operation_of(world, &e))
-        // A suppressed thread is not posted: it cuts no thread, so it
-        // pairs nothing (and its suppression moves the drill's stamp).
-        .filter(|op| !op.suppressed && crate::setup::effective(world, op.setup.as_deref()) == here)
-        .flat_map(|op| match model::find_by_name(world, &op.tool).and_then(|t| model::tool_of(world, &t)) {
-            Some(t) => threads_of(&t, &op.params),
-            None => Vec::new(),
-        })
-        .collect();
+    let threads = setup_threads(world, op_name, setup);
     let mut allow: Option<f64> = Some(f64::INFINITY);
     for h in holes {
         let on_axis: Vec<&Thread> = threads.iter().filter(|t| (t.xy.x - h.xy.x).hypot(t.xy.y - h.xy.y) <= PAIR_AXIS_TOL).collect();

@@ -45,7 +45,11 @@ fn regenerate(world: &World, history: &mut History, name: &str) {
 /// and "Drill1": a drill of `diameter` at `xy`, its point to
 /// `DRILL_FLOOR`, generated (no thread op yet).
 fn drilled(diameter: f64, xy: Point2) -> (World, History) {
-    let (world, mut history) = bare_world(R_M8, &[(MULTI, catalog_tool(MULTI))]);
+    drilled_model(diameter, xy, R_M8)
+}
+
+fn drilled_model(diameter: f64, xy: Point2, radius: f64) -> (World, History) {
+    let (world, mut history) = bare_world(radius, &[(MULTI, catalog_tool(MULTI))]);
     history.execute(&world, AddTool::new(&world, DRILL, tap_drill(diameter)).expect("drill"));
     let mut params = drill(diameter * 0.5, DRILL_FLOOR);
     if let OpParams::Drill { holes, .. } = &mut params {
@@ -285,4 +289,17 @@ fn a_tenth_above_the_minor_band_stays_a_gouge() {
     regenerate(&world, &mut history, "Drill1");
     assert!(gouges(&blocking_of(&world, "Drill1")));
     assert!(matches!(pair(&world), Some(TapPair::Over(_))));
+}
+
+#[test]
+fn in_band_does_not_enlarge_a_modelled_pilot_in_the_stock_verdict() {
+    // Still in the thread's generic 6H band. This solid already specifies
+    // a real 6.8 pilot instead of the 6.647 basic minor.
+    let (world, mut history) = drilled_model(6.9, Point2::new(0., 0.), 3.4);
+    add_thread(&world, &mut history);
+    regenerate(&world, &mut history, "Drill1");
+    regenerate(&world, &mut history, "Thread1");
+    assert!(matches!(pair(&world), Some(TapPair::Band { .. })));
+    let sim = camcraft_app::stock_sim::simulate_document(&world).expect("both cuts generated");
+    assert!(sim.dev.gouge_cells > 0);
 }
