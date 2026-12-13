@@ -13,7 +13,8 @@ const BOUND_LIMIT: f64 = 1e9;
 
 /// [`super::ladder`] of rings the user PICKED (#3443): a ring clear of the
 /// model's XY hull keeps every level without a section. Whole-model
-/// rings never take this: their unread planes must still refuse.
+/// rings never skip the plane reads: their unread planes must still
+/// refuse (`ladder` reads them, without a clearance test, #6534).
 #[allow(clippy::too_many_arguments)]
 pub(in crate::machining2d) fn ladder_picked(
     rings: &[Vec<Point2>],
@@ -26,7 +27,7 @@ pub(in crate::machining2d) fn ladder_picked(
     notes: &mut Vec<String>,
 ) -> Ladder {
     let hull = bound(facets);
-    super::ladder_in(rings, facets, bodies, zs, top, r, leave, notes, hull)
+    super::ladder_in(rings, facets, bodies, zs, top, r, leave, notes, hull, false)
 }
 
 /// The XY hull contains every triangle at every height. An unavailable

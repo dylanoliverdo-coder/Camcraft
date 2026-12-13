@@ -13,6 +13,7 @@ use crate::geometry::Triangle;
 
 use super::contour_finish::{BandKind, ContourFinish, append_band, finish_feed_refusal, finish_schedule, in_band};
 use super::contour_params::{ContourParams, Side};
+use super::contour_depth::PlaneScope;
 use super::contour_whole::plan_whole;
 use super::contour_whole_fence::room;
 use super::contour_whole_gap::say_gap;
@@ -38,6 +39,7 @@ pub fn contour_finish_whole(
     finish_feed: Option<f64>,
     area_at: &mut dyn FnMut(Region) -> Result<Region, GenError>,
 ) -> Result<(Toolpath, Vec<Region>), GenError> {
+    let _plane_budget = PlaneScope::enter(); // the radial bands share one plane budget (#6534)
     p.validate()?;
     if p.side == Side::Inside {
         return Err(GenError::Invalid(

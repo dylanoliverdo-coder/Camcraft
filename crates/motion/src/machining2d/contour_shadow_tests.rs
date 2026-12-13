@@ -8,7 +8,8 @@
 //! Provenance: synthetic geometric test fixtures only; no external data.
 
 use super::*;
-use crate::geometry::slice::shadow_above;
+use crate::geometry::slice::{material_above_of, shadow_above};
+use super::super::section_index::IndexedSection;
 
 fn tri(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> Triangle {
     Triangle {
@@ -210,9 +211,9 @@ fn dense_filleted_overhang_ladder_is_fast_and_stops_at_overhang_floor() {
     );
     // Directly confirm that below the shelf (z = 10, y = 48) the section is
     // clear (stem stops at y = 40) and ShadowIndex alone vetoes the overhang.
-    let sec_at_10 = super::super::material_above_of(&facets, &[], 10.0).expect("section at z=10");
+    let sec_at_10 = material_above_of(&facets, &[], 10.0).expect("section at z=10");
     let under_shelf = [Point2::new(30.0, 48.0)];
-    assert!(super::super::IndexedSection::new(sec_at_10).clear(&under_shelf, 3.0));
+    assert!(IndexedSection::new(sec_at_10).clear(&under_shelf, 3.0));
     assert!(!ShadowIndex::new(&facets).clear(&under_shelf, 10.0, 3.0));
 
     assert!(
@@ -250,7 +251,7 @@ fn indexed_section_matches_clear_of_on_dense_holed_region() {
         circle(8.0, 120, true),
     ])
     .expect("dense holed region");
-    let indexed = super::super::IndexedSection::new(region.clone());
+    let indexed = IndexedSection::new(region.clone());
     assert!(indexed.large_len() > 0, "full-span hypotenuse must exercise SegGrid.large");
 
     for &need in &[0.0, 2.0, 5.0] {
@@ -279,7 +280,7 @@ fn indexed_section_flat_bounds_empty_and_unread_precedence() {
     ])
     .expect("rect");
     let region = Region::new(vec![rect]).expect("flat region");
-    let flat = super::super::IndexedSection::new(region.clone());
+    let flat = IndexedSection::new(region.clone());
     let probes = [
         Point2::new(5.0, 0.0),   // exact gy0 horizontal bottom edge
         Point2::new(5.0, 10.0),  // exact gy1 horizontal top edge
@@ -298,7 +299,7 @@ fn indexed_section_flat_bounds_empty_and_unread_precedence() {
     assert!(!flat.clear(&[Point2::new(12.0, 5.0)], f64::INFINITY));
 
     // Empty section still fails closed on non-finite inputs.
-    let empty = super::super::IndexedSection::new(Region::empty());
+    let empty = IndexedSection::new(Region::empty());
     assert!(empty.clear(&[Point2::new(0.0, 0.0)], 1.0));
     assert!(!empty.clear(&[Point2::new(f64::NAN, 0.0)], 1.0));
     assert!(!empty.clear(&[Point2::new(0.0, 0.0)], f64::NAN));

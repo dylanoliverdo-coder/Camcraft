@@ -17,7 +17,7 @@ use crate::geometry::{Point3, Triangle};
 
 use super::contour::{PreparedBand, prepare_band};
 use super::contour_comp;
-use super::contour_depth::{Ladder, ladder, unread_error};
+use super::contour_depth::{Ladder, PlaneScope, ladder, unread_error};
 use super::contour_entry::say;
 use super::contour_params::{ContourParams, Side};
 use super::contour_start::{self, Picked};
@@ -197,6 +197,7 @@ pub(super) fn plan_whole(
     floor_leave: f64,
     area_at: &mut dyn FnMut(Region) -> Result<Region, GenError>,
 ) -> Result<WholePlan, GenError> {
+    let _plane_budget = PlaneScope::enter(); // one plane budget for the whole generate (#6534)
     let fp = &ContourParams { stock_to_leave: floor_leave, ..p.clone() };
     fp.validate()?;
     p.validate()?;

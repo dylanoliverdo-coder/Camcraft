@@ -35,6 +35,7 @@ struct DownTri {
 pub(super) struct ShadowIndex {
     tris: Vec<DownTri>,
     global_max_z: f64,
+    unread_above: f64,
     gx0: f64,
     gy0: f64,
     gx1: f64,
@@ -167,20 +168,28 @@ impl ShadowIndex {
     pub(super) fn new(facets: &[Triangle]) -> Self {
         let mut tris = Vec::new();
         let mut global_max_z = f64::NEG_INFINITY;
+        let mut unread_above = f64::NEG_INFINITY;
         let (mut gx0, mut gy0) = (f64::INFINITY, f64::INFINITY);
         let (mut gx1, mut gy1) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
 
         for t in facets {
-            let n = (t.b - t.a).cross(t.c - t.a);
-            if n.z.is_nan() || n.z >= 0.0 {
+            let v = [t.a, t.b, t.c];
+            if v.iter().any(|p| !p.is_finite()) {
+                unread_above = f64::INFINITY;
                 continue;
             }
-            let v = [t.a, t.b, t.c];
-            if v.iter().any(|p| !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite())) {
+            let n = (t.b - t.a).cross(t.c - t.a);
+            let max_z = t.a.z.max(t.b.z).max(t.c.z);
+            if !n.z.is_finite() || (n.z < 0.0 && v.iter().any(|p| {
+                p.x.abs() >= COORD_LIMIT || p.y.abs() >= COORD_LIMIT || p.z.abs() >= COORD_LIMIT
+            })) {
+                unread_above = unread_above.max(max_z);
+                continue;
+            }
+            if n.z >= 0.0 {
                 continue;
             }
             let min_z = t.a.z.min(t.b.z).min(t.c.z);
-            let max_z = t.a.z.max(t.b.z).max(t.c.z);
             let bounds = [
                 t.a.x.min(t.b.x).min(t.c.x) - SHADOW_EPS,
                 t.a.y.min(t.b.y).min(t.c.y) - SHADOW_EPS,
@@ -206,6 +215,7 @@ impl ShadowIndex {
             return Self {
                 tris,
                 global_max_z,
+                unread_above,
                 gx0: 0.0,
                 gy0: 0.0,
                 gx1: 0.0,
@@ -288,6 +298,7 @@ impl ShadowIndex {
         Self {
             tris,
             global_max_z,
+            unread_above,
             gx0,
             gy0,
             gx1,
@@ -305,8 +316,18 @@ impl ShadowIndex {
         }
     }
 
+    pub(super) fn validate_plane(&self, z: f64) -> Result<(), &'static str> {
+        if !z.is_finite() {
+            return Err("overhead shadow has a non-finite level plane");
+        }
+        if self.unread_above > z + SHADOW_EPS {
+            return Err("overhead shadow has a facet outside the supported coordinate range");
+        }
+        Ok(())
+    }
+
     pub(super) fn clear(&mut self, pts: &[Point2], z: f64, need: f64) -> bool {
-        if !z.is_finite()
+        if self.validate_plane(z).is_err()
             || !need.is_finite()
             || pts.iter().any(|p| !(p.x.is_finite() && p.y.is_finite()))
         {

@@ -13,7 +13,7 @@ use super::contour::prepare_band;
 use super::contour_avoid::{contour_on_bodies_avoid, finish_avoid_contour};
 use super::contour_avoid_emit::{AvoidSink, emit_band_avoid};
 use super::contour_comp;
-use super::contour_depth::ladder;
+use super::contour_depth::{PlaneScope, ladder};
 use super::contour_entry::say;
 use super::contour_params::{ContourParams, Side};
 use super::contour_start;
@@ -58,6 +58,7 @@ pub fn contour_whole_bodies_with_avoid(
         let path = contour_on_bodies_avoid(top_region, part, bodies, p, avoid)?;
         return Ok((path, vec![top_region.clone()]));
     }
+    let _plane_budget = PlaneScope::enter(); // one plane budget for the whole generate (#6534)
     p.validate()?;
     contour_comp::door(p)?;
     if top_region.is_empty() {
