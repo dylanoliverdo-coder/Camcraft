@@ -948,6 +948,7 @@ dependencies = [
  "camcraft-gcode",
  "camcraft-geometry",
  "camcraft-motion",
+ "camcraft-plan",
  "camcraft-post",
  "camcraft-sim",
  "camcraft-tools",
@@ -1063,6 +1064,7 @@ name = "camcraft-plan"
 version = "0.31.0"
 dependencies = [
  "camcraft-geometry",
+ "camcraft-kernel",
  "camcraft-motion",
  "camcraft-sim",
  "camcraft-tools",

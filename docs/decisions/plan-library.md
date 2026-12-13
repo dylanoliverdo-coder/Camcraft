@@ -54,3 +54,43 @@ and charge tool changes separately.
   room for 1,024 pieces. Skip allocating tool cells for unreachable
   orientations. The compact ranked list and expanded explanations use
   the same local blocks and memoized successors.
+
+### Placed hole floors through MCP
+
+2026-12-13. Add the read-only tool `plan_hole_floors`. The dependency
+direction is `camcraft-app` -> `camcraft-plan` -> `camcraft-kernel`. The app
+owns the active setup, model transform, STEP source and tool protocol.
+The planner owns the section dimensions and interpretation. The kernel
+tests for both material and void in the placed solid. This keeps document
+state out of the library and avoids writing a mesh for another process.
+
+Supply `model` in the first unindexed setup. By default the app uses
+the same axial groups as `detect_holes`. Supply `sections` instead to
+repeat an earlier census, up to 512 rows. Each row contains `xy` as
+a pair, `radius`, `entry_z`, `floor_z`, `through` and optionally `stepped`.
+Coordinates are world millimetres. The response identifies the source
+as `detected` or `requested sections`. In the latter case the caller
+supplies the through flag. The tool also reports whether recognition
+agrees in this placement. An unmatched request cannot establish through.
+
+Each row in `holes` includes a `floor` and `reason`. The test covers a
+0.02 mm thick cylinder starting 0.0001 mm below the floor, inset
+0.0001 mm from the radial wall. Solid throughout means `really blind`.
+Both solid and void mean `opens partly`. An empty section means `through`
+if the through flag is set and `opens below` otherwise. A failed solid
+query or an inconsistent partition volume gives `cannot tell`. Even an empty section gives no clearance
+evidence farther down the axis or against a fixture.
+
+A through flag alone misses local openings and partial floors. Replacing
+the solid query later requires checking the same sections in the same
+pose and preserving indeterminate results. Adding indexed setups would
+also require mapping both the solid and section into the new frame.
+
+For a unique top counterbore, the detector's merged hole has lost
+the local floor of the ring. Report the ring as a separate section
+and start the narrow bore at that shoulder. Retain the stepped flag.
+Never construct a top shoulder from a far-end or internal ring.
+
+If the entire probe is strictly below the kernel's placed enclosing box,
+including zone tolerances, it is disjoint. Otherwise use both booleans.
+An empty list does not need a second STEP import.

@@ -29,6 +29,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod floor_probe;
 pub mod brep_view;
 mod error;
 pub mod machining_mesh;

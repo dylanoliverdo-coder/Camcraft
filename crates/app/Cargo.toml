@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 flecs_ecs = { workspace = true }
+camcraft-plan = { path = "../plan" }
 camcraft-geometry = { workspace = true }
 camcraft-cl = { workspace = true }
 # #2218: external NC programs are parsed by camcraft-gcode and simulated here
