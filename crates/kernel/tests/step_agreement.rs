@@ -50,6 +50,17 @@ const OTHER_BENCH_DIRS: &[&str] = &["edge_gap", "sheet_gap", "plate", "step_asse
 
 #[test]
 fn floor_reader_fixtures_all_have_refusal_tests() {
+    let source = include_str!("../src/floor_probe.rs").replace("\r\n", "\n");
+    for (test, fixture) in [
+        ("sheet_and_solid", "sheet"),
+        ("unstated_unit", "unitless"),
+        ("two_solids", "two"),
+    ] {
+        let signature = format!("#[test]\n    fn {test}()");
+        let (_, body) = source.split_once(&signature).unwrap_or_else(|| panic!("missing {test}"));
+        let body = body.split_once('}').unwrap().0;
+        assert!(body.contains("refuses(") && body.contains(&format!("floor-probe/{fixture}.step")));
+    }
     let mut names = step_files_in("floor-probe");
     names.sort();
     assert_eq!(

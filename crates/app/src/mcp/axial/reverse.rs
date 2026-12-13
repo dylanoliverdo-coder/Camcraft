@@ -72,7 +72,19 @@ pub(super) fn run(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String
     }
     // The program simulation, rather than an independent back-only rest read,
     // walks through CarriedStock and preserves front-side findings.
-    let d = stock_sim::simulate_document(&env.world)?.dev;
+    let (d, grid, _) = stock_sim::simulate_program(&env.world, false)?;
+    // Signed differences at cell centres in the final setup. Preserve
+    // the simulator's counts even if a pair of sides share a column.
+    let mut rest = d
+        .dev
+        .iter()
+        .enumerate()
+        .filter(|(_, z)| **z > d.tol)
+        .map(|(i, z)| {
+            let p = grid.center(i % d.cells_x, i / d.cells_x);
+            [p.x, p.y, *z]
+        });
+    let cells: Vec<_> = rest.by_ref().take(2048).collect();
     let judged = d.dev.iter().filter(|v| v.is_finite()).count();
     if judged == 0 {
         return Err("no stock columns judged".into());
@@ -82,6 +94,7 @@ pub(super) fn run(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String
       "source":"from_previous","turn_deg":[180,0,0],
       "translation_mm":[loc.pos.x,loc.pos.y,loc.pos.z],"judged":judged,
       "cell_mm":d.cell,"tolerance_mm":d.tol,"gouge_cells":d.gouge_cells,
+      "rest_xy_depth_mm":cells, "more_columns":rest.next().is_some(),
       "rest_cells":d.rest_cells,"rest_mm3":d.rest_volume,"clean":d.is_clean(),
       "scope":"program simulation only, check individual features and grip separately"}),
     )

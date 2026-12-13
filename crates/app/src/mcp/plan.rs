@@ -136,3 +136,10 @@ pub(super) fn floors(env: &mut Env, args: &Map<String, Value>) -> Result<Value, 
         "solid":measures.map(|(area,volume)| json!({"area_estimate_mm2":area,"volume_mm3":volume}))}),
     )
 }
+
+// The stdio server owns one session. There is no separate close_project verb.
+impl Drop for super::Server {
+    fn drop(&mut self) {
+        clear_document();
+    }
+}

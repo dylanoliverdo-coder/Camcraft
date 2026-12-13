@@ -67,3 +67,73 @@ fn unified_hand_examples() {
         }
     }
 }
+
+#[test]
+fn every_table_band_from_pitch_and_nominal() {
+    for r in STD_METRIC {
+        let (major, pitch) = r.name[1..].split_once('x').unwrap();
+        let d: f64 = major.parse().unwrap();
+        let p: f64 = pitch.parse().unwrap();
+        assert_eq!((r.major, r.pitch), (d, p));
+        let (lo, hi) = StdName::Metric(r).band().unwrap();
+        let basic = d - 5. * 3_f64.sqrt() * p / 8.;
+        // The native coefficient is given to four places.
+        assert!((lo - basic).abs() <= 0.00005 * p, "{}", r.name);
+        let td = if p < 1. {
+            433. * p - 190. * p.powf(1.22)
+        } else {
+            230. * p.powf(0.7)
+        };
+        // Smallest pitch in this series uses the finer grade (0.8).
+        // The discrete preferred widths differ from the continuous law.
+        let width = if p == 0.25 { td * 0.8 } else { td };
+        assert!(
+            ((hi - lo) * 1000. - width).abs() <= width * 0.05,
+            "{}",
+            r.name
+        );
+    }
+    for r in &STD_UN {
+        let (size, suffix) = r.name.split_once('-').unwrap();
+        let d = if let Some(n) = size.strip_prefix("No.") {
+            0.06 + 0.013 * n.parse::<f64>().unwrap()
+        } else if let Some((a, b)) = size.split_once('/') {
+            let (whole, n) = a.split_once(' ').unwrap_or(("0", a));
+            whole.parse::<f64>().unwrap() + n.parse::<f64>().unwrap() / b.parse::<f64>().unwrap()
+        } else {
+            size.parse::<f64>().unwrap()
+        };
+        let p = 1.
+            / suffix
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .parse::<f64>()
+                .unwrap();
+        let row = StdName::Un(r);
+        assert!((row.major_mm() - d * 25.4).abs() < 1e-10);
+        assert!((row.pitch_mm() - p * 25.4).abs() < 1e-10);
+        let basic = d - 5. * 3_f64.sqrt() * p / 8.;
+        let lower = 0.25 * p - 0.4 * p * p;
+        let width = if d < 0.25 {
+            (0.05 * p.powf(2. / 3.) + 0.03 * p / d - 0.002)
+                .max(lower)
+                .min(0.394 * p)
+        } else {
+            lower
+        };
+        let scale = if d < 0.138 { 10000. } else { 1000. };
+        let (lo, hi) = row.band().unwrap();
+        let rounded = |x: f64| (x * scale).round() / scale;
+        let four = |x: f64| (x * 10000.).round() / 10000.;
+        // Four upper limits use intermediate rounding in inch units.
+        let upper = match r.name {
+            "No.1-64 UNC" | "No.1-72 UNF" | "No.10-24 UNC" | "7/8-14 UNF" => {
+                four(basic) + four(width)
+            }
+            _ => basic + width,
+        };
+        assert!((lo / 25.4 - rounded(basic)).abs() < 1e-10, "{}", r.name);
+        assert!((hi / 25.4 - rounded(upper)).abs() < 1e-10, "{}", r.name);
+    }
+}

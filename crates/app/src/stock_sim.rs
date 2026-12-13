@@ -85,7 +85,7 @@ pub(crate) fn simulate_for_post(
     Ok((dev, inherited))
 }
 
-fn simulate_program(
+pub(crate) fn simulate_program(
     world: &flecs_ecs::prelude::World,
     for_post: bool,
 ) -> Result<(Deviation, Dexel, Option<String>), String> {

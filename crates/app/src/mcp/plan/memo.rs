@@ -9,6 +9,7 @@ struct Last {
     pos: Point3,
     rot: [f64; 4],
     probe: Floors,
+    misses: usize,
     holes: Vec<Hole>,
     rows: Vec<Reading>,
 }
@@ -34,6 +35,15 @@ impl Last {
         if let Some(index) = self.holes.iter().position(|h| h == hole) {
             return self.rows[index].clone();
         }
+        // Bound kernel allocations as well as the memo. A new boolean may
+        // retain operands even after the caller has dropped their handles.
+        if self.misses == MAX_ROWS {
+            self.probe = Floors::placed(self.step.as_bytes(), self.pos, self.rot);
+            self.misses = 0;
+            #[cfg(test)]
+            PLACEMENTS.set(PLACEMENTS.get() + 1);
+        }
+        self.misses += 1;
         let row = self.probe.read(hole);
         if row.floor != "cannot tell" && self.rows.len() < MAX_ROWS {
             self.holes.push(*hole);
@@ -58,6 +68,7 @@ pub(super) fn read(
             #[cfg(test)]
             PLACEMENTS.set(PLACEMENTS.get() + 1);
             Last {
+                misses: 0,
                 probe: Floors::placed(step.as_bytes(), pos, rot),
                 step,
                 pos,

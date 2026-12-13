@@ -178,15 +178,22 @@ fn standard(s: &str) -> Result<StdName, String> {
     row.ok_or_else(|| format!("no {class} row for {name}"))
 }
 impl Thread {
-    /// Preserve the real wall radius so the solid law can follow the mouth.
-    /// Reduce radial infeed by exactly the excess over the basic minor:
-    /// pilot radius + form depth - allowance = specified major radius.
+    /// Use the larger of the actual pilot and basic minor for the helix
+    /// reference. Subtract only the excess over basic from the form depth
+    /// to reach the specified major. The drill keeps its measured size.
     pub fn recipe(&self, holes: &[&Bore], drill: &Tool, mill: &Tool) -> Result<Value, String> {
         let row = standard(&self.callout)?;
         let pitch = row.pitch_mm();
         let (lo, hi) = row.band()?;
         let [min, max] = self.pilot_limits;
-        let d = drill.diameter;
+        // A centre-cutting end mill selects a native Bore, never a drill
+        // with the mill diameter. A single circuit must sweep the centre.
+        let boring = drill.kind == ToolKind::EndMill;
+        let d = if boring {
+            2. * holes.first().ok_or("no blind targets")?.radius
+        } else {
+            drill.diameter
+        };
         if !crate::fit::finite_range([min, max]) || !(lo.max(min) <= d && d <= hi.min(max)) {
             return Err(format!(
                 "pilot {d} must fit both print {min}..{max} and class minor {lo}..{hi} mm"
@@ -203,10 +210,19 @@ impl Thread {
         if !(extra > 0. && self.drill_depth.is_finite()) {
             return Err("need positive pilot relief below thread".into());
         }
-        if drill.kind != ToolKind::Drill {
-            return Err("pilot tool is not a drill".into());
-        }
-        if drill.tip_angle != 180. {
+        if boring {
+            if !drill.center_cutting || drill.corner_r != 0. {
+                return Err("pilot boring needs a square, centre-cutting end mill".into());
+            }
+            if drill.diameter <= d / 2. || drill.diameter >= d {
+                return Err(format!(
+                    "pilot mill diameter must exceed {} and be below {d} mm to sweep centre",
+                    d / 2.
+                ));
+            }
+        } else if drill.kind != ToolKind::Drill {
+            return Err("pilot needs a drill or a centre-cutting end mill".into());
+        } else if drill.tip_angle != 180. {
             return Err(format!(
                 "pilot point is {} degrees, need a flat bottom",
                 drill.tip_angle
@@ -214,7 +230,7 @@ impl Thread {
         }
         if drill.flute_len < self.drill_depth {
             return Err(format!(
-                "drill flute {} mm shorter than {} mm pilot",
+                "pilot flute {} mm shorter than {} mm pilot",
                 drill.flute_len, self.drill_depth
             ));
         }
@@ -267,7 +283,10 @@ impl Thread {
         if !mill.is_sane() {
             return reject("invalid mill record");
         }
-        let allowance = d * 0.5 - basic;
+        // A class minimum rounded below the basic minor needs the same
+        // finishing circle. Keep the actual drill for the pilot and fit checks.
+        let thread_radius = (d * 0.5).max(basic);
+        let allowance = thread_radius - basic;
         let hand = split_hand(&self.callout).1;
         let infeed = self.infeed.unwrap_or(h);
         if !(infeed > 0. && infeed <= h) {
@@ -296,6 +315,10 @@ impl Thread {
                 Some("stepped cylinder")
             } else if b.floor != "really blind" {
                 Some("floor not closed")
+            } else if boring && !(lo.max(min)..=hi.min(max)).contains(&(2. * b.radius)) {
+                Some("bored pilot outside print or class limits")
+            } else if boring && !(b.radius < drill.diameter && drill.diameter < 2. * b.radius) {
+                Some("pilot mill must fit and sweep the centre of every bore")
             } else if (2. * b.radius - d).abs() > EPS {
                 Some("pilot diameter mismatch")
             } else if (b.entry_z - b.floor_z - self.drill_depth).abs() > EPS {
@@ -308,12 +331,14 @@ impl Thread {
             }
             let at = |radius: f64, floor: f64| json!({"xy":b.xy,"entry_z":b.entry_z,"floor_z":floor,"radius":radius,"through":false,"stepped":false});
             pilots.push(at(b.radius, b.floor_z));
-            threads.push(at(d / 2., b.entry_z - depth - lead));
+            threads.push(at(thread_radius, b.entry_z - depth - lead));
         }
         Ok(
             json!({"choice":1,"strategy":"thread_mill","callout":self.callout,"major_mm":row.major_mm(),"pitch_mm":pitch,
+ "warning":"not checked: pitch diameter, flank, wear, spring; gauge the first one",
  "class_minor_mm":[lo,hi],"relief_mm":extra,"lead_in_mm":lead,
  "controls":{"climb":{"default":true,"choices":[true,false],"reason":"climb follows the stated hand, reverse travel for conventional"},"infeed":{"default":h,"max":h,"min_exclusive":0,"reason":"radial depth of the thread form"},"order":["pilot","thread"],"cutter_limit":request},
+ "pilot_kind":if boring { "bore" } else { "drill" },
  "pilot":{"holes":pilots},"finish":{"holes":threads,"pitch":pitch,"hand":hand,"depth_allowance":allowance,"climb":self.climb.unwrap_or(true),"infeed":infeed}}),
         )
     }

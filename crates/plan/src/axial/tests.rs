@@ -180,3 +180,91 @@ fn no_thread_grant_without_an_internal_print_row() {
         assert!(q.recipe(&[&target()], &d, &m).is_err());
     }
 }
+
+#[test]
+fn rounded_class_minimum_keeps_drill_and_reaches_major() {
+    for (callout, diameter, pitch) in [
+        ("10-32 UNF-2B", 3.9624, 25.4 / 32.),
+        ("3/8-16 UNC-2B", 0.307 * 25.4, 25.4 / 16.),
+        ("3/8-16 UNC-2B", 7.7982, 25.4 / 16.),
+    ] {
+        let mut req = request();
+        req.callout = callout.into();
+        req.pilot_limits = [diameter - 0.02, diameter + 0.02];
+        let mut b = target();
+        b.radius = diameter / 2.;
+        let (mut drill, _) = pair();
+        drill.diameter = diameter;
+        drill.shank_d = diameter;
+        let cutter = thread_mill::thread_mill(3., pitch, 0., 12.5);
+        let j = req.recipe(&[&b], &drill, &cutter).unwrap();
+        assert_eq!(j["pilot"]["holes"][0]["radius"], b.radius);
+        assert_eq!(j["finish"]["depth_allowance"], 0.);
+        let r = j["finish"]["holes"][0]["radius"].as_f64().unwrap();
+        let h = ThreadForm::Iso60.depth(pitch, false);
+        assert!((2. * (r + h) - j["major_mm"].as_f64().unwrap()).abs() < EPS);
+        assert!(
+            j["warning"]
+                .as_str()
+                .unwrap()
+                .contains("gauge the first one")
+        );
+        drill.diameter -= 0.001;
+        b.radius = drill.diameter / 2.;
+        assert!(req.recipe(&[&b], &drill, &cutter).is_err());
+    }
+}
+
+#[test]
+fn a_bored_pilot_needs_full_coverage_and_the_same_print_fit() {
+    let (mut pilot, form) = pair();
+    let b = target();
+    let recipe = |p: &Tool| request().recipe(&[&b], p, &form);
+    assert_eq!(recipe(&pilot).unwrap()["pilot_kind"], "drill");
+    pilot.kind = ToolKind::EndMill;
+    pilot.tip_angle = 0.;
+    pilot.diameter = 5.;
+    pilot.shank_d = 5.;
+    let j = recipe(&pilot).unwrap();
+    assert_eq!(j["pilot_kind"], "bore");
+    assert_eq!(j["pilot"]["holes"][0]["radius"], 3.4);
+    assert!(
+        recipe(&Tool {
+            center_cutting: false,
+            ..pilot.clone()
+        })
+        .is_err()
+    );
+    assert!(
+        recipe(&Tool {
+            corner_r: 0.2,
+            ..pilot.clone()
+        })
+        .is_err()
+    );
+    assert!(
+        recipe(&Tool {
+            flute_len: 10.,
+            ..pilot.clone()
+        })
+        .is_err()
+    );
+    for diameter in [3.4, 6.8, 8.] {
+        assert!(
+            recipe(&Tool {
+                diameter,
+                ..pilot.clone()
+            })
+            .is_err()
+        );
+    }
+    // The matching epsilon may not admit a second target beyond the print.
+    let mut narrow = request();
+    narrow.pilot_limits = [6.8, 6.9];
+    let mut small = b.clone();
+    small.radius -= EPS / 4.;
+    assert!(narrow.recipe(&[&b, &small], &pilot, &form).is_err());
+    let mut outside = b.clone();
+    outside.radius = 3.6;
+    assert!(request().recipe(&[&outside], &pilot, &form).is_err());
+}

@@ -38,7 +38,7 @@ fn guard_schema() -> Value {
 fn thread_schema() -> Value {
     json!({"type":"object","required":["model","holes","pilot_tool","cutter","print"],"properties":{
  "model":{"type":"string"},"holes":{"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"integer","minimum":0}},
- "pilot_tool":{"type":"string"},"cutter":{"type":"string"},"print":{"type":"object","required":["callout","thread_depth","drill_depth","pilot_limits"],
+ "pilot_tool":{"type":"string","description":"Flat drill or square centre-cutting end mill for a bore. Mill diameter must be above half and below the pilot diameter."},"cutter":{"type":"string"},"print":{"type":"object","required":["callout","thread_depth","drill_depth","pilot_limits"],
  "properties":{"callout":{"type":"string"},"thread_depth":{"type":"number"},"drill_depth":{"type":"number"},"pilot_limits":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2},
  "climb":{"type":"boolean","default":true},"tap_lead":{"type":"number"},"infeed":{"type":"number"}}}}})
 }
@@ -101,7 +101,7 @@ fn thread(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> {
     let t = req_str(a, "cutter")?;
     let recipe = spec.recipe(&selected, &find(d)?, &find(t)?)?;
     Ok(json!({"recipe":recipe,"operations":[
- {"kind":"drill","tool":d,"source":model,"params":recipe["pilot"]},
+ {"kind":recipe["pilot_kind"],"tool":d,"source":model,"params":recipe["pilot"]},
  {"kind":"thread","tool":t,"source":model,"params":recipe["finish"]}]}))
 }
 
