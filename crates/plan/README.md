@@ -151,7 +151,9 @@ Each contains cutter radius, flute, tolerance, disjoint feed segments
 floors, straight wall strips or one axial stroke per cycle station. Pre-group
 passes of the same work before replay. Preserve discontinuities between
 feeds. A high pass below stock top counts as contact. It cannot complete a
-floor. Include all required floor and wall patches for a compound removal.
+floor. Direct wall segments so the outward normal points to the left
+in the work XY plane. A feed may run in either direction on that side.
+Include all required floor and wall patches for a compound removal.
 The check measures geometric coverage, not compliance with a print or
 safety of a machine operation. Curved walls and changing tool axes are
 outside this proof.

@@ -62,7 +62,10 @@ impl Body {
         if self.source.trim().is_empty()
             || !valid(b)
             || (0..3).any(|i| b[0][i] >= b[1][i])
-            || self.removals.iter().any(|r| !valid(*r))
+            || self
+                .removals
+                .iter()
+                .any(|r| !valid(*r) || (0..3).any(|i| r[0][i] == r[1][i]))
         {
             return Err("need body and work extents with source".into());
         }

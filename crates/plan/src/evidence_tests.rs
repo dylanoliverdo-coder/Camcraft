@@ -278,3 +278,28 @@ fn explicit_absence_differs_from_a_missing_dimension() {
     let g = Graph::build(j, policy()).unwrap();
     assert!(g.pick(State::default(), Side(0)).is_err());
 }
+
+#[test]
+fn tangent_on_material_side_is_not_a_finished_wall() {
+    let mut w = Work {
+        pieces: vec![Wall {
+            start: [0., 0.],
+            end: [10., 0.],
+            bottom: 0.,
+            top: 4.,
+        }],
+        feeds: vec![[[0., -1., 0.], [10., -1., 0.]]],
+        radius: 1.,
+        flute: 4.,
+        tolerance: 0.001,
+    };
+    assert!(!w.measure().unwrap().covered);
+    w.feeds[0] = [[10., 1., 0.], [0., 1., 0.]];
+    assert!(w.measure().unwrap().covered);
+}
+#[test]
+fn zero_volume_does_not_define_a_removal() {
+    let mut b = block();
+    b.removals = vec![[[1., 1., 1.], [1., 1., 1.]]];
+    assert!(b.loads(&policy().vise).is_err());
+}

@@ -21,6 +21,7 @@ pub enum Surface {
         loops: Vec<Vec<[f64; 2]>>,
         stock_top: Option<f64>,
     },
+    /// Orient along the face with the outward XY normal on the left.
     Wall {
         start: [f64; 2],
         end: [f64; 2],
@@ -174,10 +175,7 @@ impl Work {
                     };
                     for [a, b] in &self.feeds {
                         let ((s, d), (t, e)) = (project(*a), project(*b));
-                        if d.signum() != e.signum()
-                            || (d.abs() - self.radius).abs() > tol
-                            || (e.abs() - self.radius).abs() > tol
-                        {
+                        if (d - self.radius).abs() > tol || (e - self.radius).abs() > tol {
                             continue;
                         }
                         let (lo, hi) = (a[2].max(b[2]), a[2].min(b[2]) + self.flute);
