@@ -1,0 +1,13 @@
+[package]
+name = "camcraft-plan"
+description = "Offline process options over discrete stock and setup facts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+camcraft-geometry.workspace = true
+camcraft-tools.workspace = true
+camcraft-sim.workspace = true
+serde.workspace = true
+serde_json.workspace = true

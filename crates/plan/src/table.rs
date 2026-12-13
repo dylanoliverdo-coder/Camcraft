@@ -1,0 +1,211 @@
+//! Provenance: fixed-axis feature facts and CamCraft's rotating tool taxonomy.
+//! Only this layer touches dimensions. Indices in a job are zero based.
+use crate::{Job, Policy};
+use camcraft_geometry::geometry::Point3;
+use camcraft_tools::tools::ToolKind;
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug)]
+pub(crate) struct Block(pub &'static str, pub String);
+pub(crate) struct Cell {
+    pub block: Option<Block>,
+    pub quote: Option<usize>,
+}
+pub(crate) struct Site {
+    pub aligned: bool,
+    pub cells: Vec<Cell>,
+}
+pub(crate) type Tables = Vec<Vec<Site>>;
+
+fn axis([x, y, z]: [f64; 3]) -> Result<Point3, String> {
+    let v = Point3::new(x, y, z);
+    if (v.dot(v) - 1.).abs() <= 1e-10 {
+        Ok(v)
+    } else {
+        Err("expected a unit work direction".into())
+    }
+}
+
+fn kind(name: &str) -> Option<(ToolKind, bool)> {
+    use ToolKind::*;
+    Some((
+        match name {
+            "EndMill" => EndMill,
+            "BullNose" => BullNose,
+            "BallNose" => BallNose,
+            "Taper" => Taper,
+            "Drill" => Drill,
+            "Tap" => Tap,
+            "Reamer" => Reamer,
+            "Keyseat" => Keyseat,
+            "Bore" => Bore,
+            // Face and spot are distinct process roles within the native kinds.
+            "Spot" => Drill,
+            "FaceMill" => EndMill,
+            _ => return None,
+        },
+        matches!(name, "FaceMill" | "Spot"),
+    ))
+}
+
+impl Policy {
+    // Numeric fails are comparisons of a demand against a capacity plus the row's margin.
+    pub(crate) fn check(
+        &self,
+        k: &'static str,
+        x: Option<f64>,
+        base: Option<f64>,
+    ) -> Option<Block> {
+        let (a, b) = x.zip(base)?;
+        let limit = self.rules[k].limit.as_ref()?;
+        let bound = b + limit.margin_mm;
+        let op = match limit.comparison {
+            crate::Comparison::Above if a > bound => ">",
+            crate::Comparison::Touch if a <= bound => "<=",
+            crate::Comparison::Below if a < bound => "<",
+            _ => return None,
+        };
+        Some(Block(k, format!("{a} {op} {bound} mm")))
+    }
+}
+
+impl Job {
+    pub(crate) fn validate(&self, p: &Policy) -> Result<(), String> {
+        let n = self.features.len();
+        if !(1..=63).contains(&n)
+            || !(1..=16).contains(&self.sides.len())
+            || !(1..=128).contains(&self.tools.len())
+            || !(1..=16).contains(&p.max_setups)
+            || !(1..=1_000_000).contains(&p.max_states)
+            || self.source.trim().is_empty()
+            || p.cost_source.trim().is_empty()
+        {
+            return Err("need sources, 1..63 pieces, 1..16 sides and setups, 1..128 assemblies, 1..1000000 states".into());
+        }
+        for key in [
+            "limit",
+            "repeat",
+            "grip",
+            "seat",
+            "empty",
+            "done",
+            "axis",
+            "jaws",
+            "prior",
+            "pilot",
+            "family",
+            "reach",
+            "corner",
+            "width",
+            "stock",
+            "collision",
+            "supply",
+            "future",
+        ] {
+            if !p.rules.get(key).is_some_and(|r| {
+                matches!(key, "width" | "reach" | "corner" | "stock" | "collision")
+                    == r.limit.is_some()
+                    && [&r.name, &r.source, &r.blocks, &r.why]
+                        .iter()
+                        .all(|s| !s.trim().is_empty())
+            }) {
+                return Err(format!("missing rule or evidence: {key}"));
+            }
+        }
+        if p.rules.len() != 18
+            || p.roles.values().flatten().any(|f| kind(f).is_none())
+            || p.change_minutes.is_some_and(|v| v < 0.)
+        {
+            return Err("unknown rule, cutter family or negative change time".into());
+        }
+        for s in &self.sides {
+            if s.needs
+                .iter()
+                .chain(&s.loses_grip_after)
+                .chain(&s.jaws)
+                .any(|&i| i >= n)
+                || s.setup_minutes.is_some_and(|v| v < 0.)
+            {
+                return Err(format!("bad piece or cost on {}", s.label));
+            }
+        }
+        for f in &self.features {
+            if !p.roles.contains_key(&f.kind)
+                || f.needs.iter().any(|&i| i >= n)
+                || [f.depth_mm, f.corner_mm, f.max_diameter_mm]
+                    .into_iter()
+                    .flatten()
+                    .any(|v| v < 0.)
+            {
+                return Err(format!(
+                    "bad role, dimension or prerequisite on {}",
+                    f.label
+                ));
+            }
+        }
+        for t in &self.tools {
+            if kind(&t.family).is_none()
+                || t.diameter_mm <= 0.
+                || [t.flute_mm, t.stickout_mm]
+                    .into_iter()
+                    .flatten()
+                    .any(|v| v <= 0.)
+            {
+                return Err(format!("unknown cutter or invalid size on {}", t.label));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn tables(&self, p: &Policy) -> Result<Tables, String> {
+        self.validate(p)?;
+        let mut prices = BTreeMap::new();
+        for (i, q) in self.quotes.iter().enumerate() {
+            if q.side >= self.sides.len()
+                || q.feature >= self.features.len()
+                || q.tool >= self.tools.len()
+                || q.minutes.is_some_and(|v| v < 0.)
+                || q.source.trim().is_empty()
+                || prices.insert((q.side, q.feature, q.tool), i).is_some()
+            {
+                return Err(format!("invalid or duplicate quote {i}"));
+            }
+        }
+        let mut tables = vec![];
+        for (s, side) in self.sides.iter().enumerate() {
+            let up = axis(side.axis)?;
+            let mut row = vec![];
+            for (i, f) in self.features.iter().enumerate() {
+                let aligned = axis(f.axis)?.dot(up) > 1. - 1e-10;
+                let mut cells = vec![];
+                for (j, t) in self.tools.iter().enumerate() {
+                    let quote = prices.get(&(s, i, j)).copied();
+                    let clearance = quote.and_then(|q| self.quotes[q].clearance_mm);
+                    let d = t.diameter_mm;
+                    let reach = [t.flute_mm, t.stickout_mm]
+                        .into_iter()
+                        .flatten()
+                        .reduce(f64::min);
+                    let match_role = p.roles[&f.kind].iter().any(|k| kind(k) == kind(&t.family));
+                    let block = if !match_role {
+                        Some(Block("family", format!("{} on {}", t.family, f.kind)))
+                    } else if t.available == Some(false) && t.buyable == Some(false) {
+                        Some(Block(
+                            "supply",
+                            format!("{}: 0 available, 0 obtainable", t.label),
+                        ))
+                    } else {
+                        p.check("reach", f.depth_mm, reach)
+                            .or_else(|| p.check("corner", Some(d / 2.), f.corner_mm))
+                            .or_else(|| p.check("width", Some(d), f.max_diameter_mm))
+                            .or_else(|| p.check("collision", clearance, Some(0.)))
+                    };
+                    cells.push(Cell { block, quote });
+                }
+                row.push(Site { aligned, cells });
+            }
+            tables.push(row);
+        }
+        Ok(tables)
+    }
+}

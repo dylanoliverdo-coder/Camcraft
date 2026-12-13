@@ -1,0 +1,111 @@
+//! Offline options for fixed-axis operations. Provenance: fork process-plan graph, proof step zero.
+//! Reachability is conditional on the supplied facts. No list is machine clearance.
+mod graph;
+mod list;
+mod table;
+#[cfg(test)]
+mod tests;
+pub mod verify;
+pub use graph::{Graph, Pick, State};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Job {
+    pub source: String,
+    pub sides: Vec<Side>,
+    pub features: Vec<Feature>,
+    pub tools: Vec<Assembly>,
+    #[serde(default)]
+    pub quotes: Vec<Quote>,
+    #[serde(default)]
+    pub trace: Vec<Pick>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Side {
+    pub label: String,
+    pub axis: [f64; 3],
+    pub grip: Option<String>,
+    #[serde(default)]
+    pub jaws: Vec<usize>,
+    #[serde(default)]
+    pub loses_grip_after: Vec<usize>,
+    #[serde(default)]
+    pub needs: Vec<usize>,
+    pub setup_minutes: Option<f64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Feature {
+    pub label: String,
+    pub kind: String,
+    pub axis: [f64; 3],
+    #[serde(default)]
+    pub needs: Vec<usize>,
+    pub depth_mm: Option<f64>,
+    pub corner_mm: Option<f64>,
+    pub max_diameter_mm: Option<f64>,
+    pub through_clearance_mm: Option<f64>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Assembly {
+    pub label: String,
+    pub family: String,
+    pub holder: Option<String>,
+    pub diameter_mm: f64,
+    pub flute_mm: Option<f64>,
+    pub stickout_mm: Option<f64>,
+    pub available: Option<bool>,
+    pub buyable: Option<bool>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Quote {
+    pub side: usize,
+    pub feature: usize,
+    pub tool: usize,
+    pub minutes: Option<f64>,
+    pub load_pct: Option<f64>,
+    pub clearance_mm: Option<f64>,
+    pub source: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Policy {
+    pub rules: BTreeMap<String, Rule>,
+    pub roles: BTreeMap<String, Vec<String>>,
+    pub pilots: Vec<String>,
+    pub pilot_kinds: Vec<String>,
+    pub max_setups: usize,
+    pub max_states: usize,
+    pub max_ms: u64,
+    pub change_minutes: Option<f64>,
+    pub cost_source: String,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    pub name: String,
+    pub blocks: String,
+    pub why: String,
+    pub limit: Option<Limit>,
+    pub source: String,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Limit {
+    pub comparison: Comparison,
+    pub margin_mm: f64,
+}
+#[derive(Deserialize, Serialize)]
+pub enum Comparison {
+    #[serde(rename = "<")]
+    Below,
+    #[serde(rename = "<=")]
+    Touch,
+    #[serde(rename = ">")]
+    Above,
+}

@@ -1,0 +1,186 @@
+{
+  "max_states": 300000,
+  "max_ms": 12000,
+  "max_setups": 2,
+  "change_minutes": null,
+  "cost_source": "No setup or tool-change measurement supplied. Use quoted cycle minutes only on their exact combination.",
+  "pilots": [
+    "tap",
+    "bore"
+  ],
+  "pilot_kinds": [
+    "pilot"
+  ],
+  "roles": {
+    "face": [
+      "EndMill",
+      "BullNose",
+      "FaceMill"
+    ],
+    "contour": [
+      "EndMill",
+      "BullNose",
+      "Taper",
+      "Spot",
+      "Keyseat"
+    ],
+    "rough": [
+      "EndMill",
+      "BullNose"
+    ],
+    "finish": [
+      "EndMill",
+      "BullNose",
+      "BallNose"
+    ],
+    "chamfer": [
+      "Taper",
+      "Spot"
+    ],
+    "drill": [
+      "Drill",
+      "Spot",
+      "Taper"
+    ],
+    "pilot": [
+      "Drill"
+    ],
+    "tap": [
+      "Tap"
+    ],
+    "bore": [
+      "Reamer",
+      "Bore"
+    ]
+  },
+  "rules": {
+    "limit": {
+      "name": "Setup limit",
+      "blocks": "a further loading",
+      "why": "The allowed number of loadings is used up.",
+      "source": "Process-plan options graph 2026-12-12 / 1. Step-zero state constraints."
+    },
+    "repeat": {
+      "name": "Already clamped",
+      "blocks": "choosing the current setup",
+      "why": "Choose work or a different grip.",
+      "source": "Process-plan options graph 2026-12-12 / 2. Step-zero state constraints."
+    },
+    "grip": {
+      "name": "Lost grip",
+      "blocks": "holding on removed stock",
+      "why": "The grip needs material already cut away.",
+      "source": "Process-plan options graph 2026-12-12 / 3. Step-zero state constraints."
+    },
+    "seat": {
+      "name": "No seat",
+      "blocks": "loading before its locating surfaces exist",
+      "why": "Cut the seat first.",
+      "source": "Process-plan options graph 2026-12-12 / 4. Step-zero state constraints."
+    },
+    "empty": {
+      "name": "No work",
+      "blocks": "loading a side with no remaining work facing it",
+      "why": "No remaining feature uses this direction.",
+      "source": "Process-plan options graph 2026-12-12 / 5. Step-zero state constraints."
+    },
+    "done": {
+      "name": "Already cut",
+      "blocks": "removing the same stock twice",
+      "why": "This piece is already gone.",
+      "source": "Process-plan options graph 2026-12-12 / 6. Step-zero state constraints."
+    },
+    "axis": {
+      "name": "Wrong side",
+      "blocks": "cutting from another direction",
+      "why": "The feature faces a different way.",
+      "source": "Process-plan options graph 2026-12-12 / 7. Step-zero state constraints."
+    },
+    "jaws": {
+      "name": "In jaws",
+      "blocks": "cutting a clamped feature",
+      "why": "The jaws cover the cut.",
+      "source": "Process-plan options graph 2026-12-12 / 8. Step-zero state constraints."
+    },
+    "prior": {
+      "name": "Before prerequisite",
+      "blocks": "cutting before a required piece is removed",
+      "why": "Finish the prerequisite first.",
+      "source": "Process-plan options graph 2026-12-12 / 9. Step-zero state constraints."
+    },
+    "pilot": {
+      "name": "No pilot",
+      "blocks": "secondary hole work without a pilot",
+      "why": "Drill the matching hole first.",
+      "source": "Process-plan options graph 2026-12-12, tapped hole prerequisite. Reaming also requires a pilot."
+    },
+    "family": {
+      "name": "Wrong cutter",
+      "blocks": "an incompatible cutter family",
+      "why": "This family cannot perform the requested operation.",
+      "source": "Operation families, step-zero hypothesis. Fixed-axis drilling can include spot work; pilot uses a twist drill."
+    },
+    "reach": {
+      "name": "Short tool",
+      "blocks": "reaching past a known cutting or projection limit",
+      "why": "Required reach exceeds the supplied length.",
+      "source": "Process-plan options graph 2026-12-12 / 12. Step-zero state constraints.",
+      "limit": {
+        "comparison": ">",
+        "margin_mm": 0
+      }
+    },
+    "corner": {
+      "name": "Corner fit",
+      "blocks": "a larger cutter radius than the internal corner",
+      "why": "This tool leaves the corner.",
+      "source": "Process-plan options graph 2026-12-12 / 13. Step-zero state constraints.",
+      "limit": {
+        "comparison": ">",
+        "margin_mm": 0
+      }
+    },
+    "width": {
+      "name": "Opening fit",
+      "blocks": "a tool wider than the available opening",
+      "why": "Tool diameter exceeds the opening.",
+      "source": "Process-plan options graph 2026-12-12 / 14. Step-zero state constraints.",
+      "limit": {
+        "comparison": ">",
+        "margin_mm": 0
+      }
+    },
+    "stock": {
+      "name": "Past floor",
+      "blocks": "negative floor allowance",
+      "why": "This cut extends into protected material.",
+      "source": "Process-plan options graph 2026-12-12 / 15. Step-zero state constraints.",
+      "limit": {
+        "comparison": "<",
+        "margin_mm": 0
+      }
+    },
+    "collision": {
+      "name": "Holder contact",
+      "blocks": "nonpositive assembly clearance",
+      "why": "The assembly touches or crosses the keep surface.",
+      "source": "Process-plan options graph 2026-12-12 / 16. Step-zero state constraints.",
+      "limit": {
+        "comparison": "<=",
+        "margin_mm": 0
+      }
+    },
+    "supply": {
+      "name": "Unavailable",
+      "blocks": "an assembly neither available nor obtainable",
+      "why": "There is no source for this assembly.",
+      "source": "Process-plan options graph 2026-12-12 / 17. Step-zero state constraints."
+    },
+    "future": {
+      "name": "No finish",
+      "blocks": "a branch with no complete continuation",
+      "why": "Every continuation fails at least one rule.",
+      "source": "Process-plan options graph 2026-12-12 / 18. Step-zero state constraints."
+    }
+  }
+}
