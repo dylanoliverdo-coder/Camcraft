@@ -25,15 +25,37 @@ pub struct Bore {
     pub mouth: bool,
 }
 
+/// Planning screen on diametral stock, not a reamer maker limit.
+/// Source: shared hole policy v1, upper quartile of reaming stock.
+pub const REAM_STOCK_MM: f64 = 0.30;
+
 pub fn pilot(d: f64, limits: [f64; 2]) -> Result<(), String> {
-    if !d.is_finite() || d <= 0. || !crate::fit::finite_range(limits) {
-        return Err("need pilot diameter and finished limits".into());
+    check_pilot(d, limits, Some(REAM_STOCK_MM))
+}
+
+pub fn check_pilot(d: f64, limits: [f64; 2], ream_max: Option<f64>) -> Result<(), String> {
+    if !d.is_finite() || d <= 0. {
+        return Err("need positive pilot diameter".into());
+    }
+    if !crate::fit::finite_range(limits) {
+        return Err("need positive ordered finish limits".into());
     }
     if d >= limits[0] {
         return Err(format!(
             "pilot {d} leaves no finishing stock at minimum {} mm",
             limits[0]
         ));
+    }
+    if let Some(max) = ream_max {
+        if !max.is_finite() || max <= 0. {
+            return Err("need positive maximum reaming stock".into());
+        }
+        if d < limits[1] - max {
+            return Err(format!(
+                "diametral stock {} mm at maximum finish exceeds reamer limit {max} mm",
+                limits[1] - d
+            ));
+        }
     }
     Ok(())
 }
@@ -48,31 +70,48 @@ pub struct Seat {
 }
 impl Seat {
     pub fn check(&self, holes: &[Bore]) -> Result<(), String> {
-        let matched = holes
+        if !self.depth.is_finite() || self.depth <= 0. {
+            return Err("need positive seat depth".into());
+        }
+        if !self.diameter.is_finite() || self.diameter <= 0. {
+            return Err("need positive seat diameter".into());
+        }
+        let mut rows: Vec<_> = holes
             .iter()
-            .filter(|h| {
-                h.recognized
-                    && h.mouth
-                    && h.stepped
-                    && !h.through
-                    && h.floor == "opens partly"
-                    && self.depth > 0.
-                    && self.diameter > 0.
-                    && [
-                        self.xy[0] - h.xy[0],
-                        self.xy[1] - h.xy[1],
-                        self.entry_z - h.entry_z,
-                        self.depth - (h.entry_z - h.floor_z),
-                        self.diameter - 2. * h.radius,
-                    ]
-                    .iter()
-                    .all(|d| d.abs() <= EPS)
-            })
-            .count();
-        if matched != 1 {
-            return Err(
-                "no unique wide seat opening on this side at requested size and depth".into(),
-            );
+            .filter(|h| (self.xy[0] - h.xy[0]).abs() <= EPS && (self.xy[1] - h.xy[1]).abs() <= EPS)
+            .collect();
+        if rows.is_empty() {
+            return Err(format!("no bore at {:?}", self.xy));
+        }
+        let mut keep = |test: &dyn Fn(&Bore) -> bool, reason: &str| -> Result<(), String> {
+            rows.retain(|h| test(h));
+            if rows.is_empty() {
+                return Err(reason.to_owned());
+            }
+            Ok(())
+        };
+        keep(&|h| h.recognized, "bore not recognized")?;
+        keep(&|h| h.mouth, "no wide mouth on this side")?;
+        keep(&|h| h.stepped, "no shoulder")?;
+        keep(&|h| !h.through, "wide cylinder goes through")?;
+        keep(
+            &|h| h.floor == "opens partly",
+            "partial opening at shoulder not established",
+        )?;
+        keep(
+            &|h| (h.entry_z - self.entry_z).abs() <= EPS,
+            "entry height differs",
+        )?;
+        keep(
+            &|h| (h.radius * 2. - self.diameter).abs() <= EPS,
+            "seat diameter differs",
+        )?;
+        keep(
+            &|h| (h.entry_z - h.floor_z - self.depth).abs() <= EPS,
+            "seat depth differs",
+        )?;
+        if rows.len() != 1 {
+            return Err(format!("{} coincident seats", rows.len()));
         }
         Ok(())
     }
@@ -90,29 +129,58 @@ pub struct Thread {
     pub climb: Option<bool>,
 }
 
+fn split_hand(text: &str) -> (&str, &str) {
+    let s = text.trim();
+    for (suffix, hand) in [
+        ("-LH", "left"),
+        (" LH", "left"),
+        ("-RH", "right"),
+        (" RH", "right"),
+    ] {
+        if s.to_ascii_uppercase().ends_with(suffix) {
+            return (s[..s.len() - suffix.len()].trim_end(), hand);
+        }
+    }
+    (s, "right")
+}
+
 fn standard(s: &str) -> Result<StdName, String> {
-    let (name, class) = s
-        .trim()
+    let (name, class) = split_hand(s)
+        .0
         .rsplit_once('-')
         .ok_or("need thread callout with class")?;
-    let row = match class {
+    if class == "6h" {
+        return Err("6h denotes an external thread, need internal class 6H".into());
+    }
+    let n = name.trim().to_ascii_uppercase().replace('×', "X");
+    let row = match class.to_ascii_uppercase().as_str() {
         "6H" => STD_METRIC
             .iter()
             .find(|r| {
-                r.name == name || name.strip_suffix(".0") == Some(r.name) && !r.name.contains('.')
+                let label = r.name.to_ascii_uppercase();
+                // Native metric table is coarse-first. Match the entire nominal,
+                // never a prefix or a missing fine pitch.
+                if !n.contains('X') {
+                    return label.split_once('X').is_some_and(|(d, _)| d == n);
+                }
+                n == label || (n.strip_suffix(".0") == Some(&*label) && !label.contains('.'))
             })
             .map(StdName::Metric),
         "2B" => STD_UN
             .iter()
-            .find(|r| r.name == name || r.name.strip_prefix("No.") == Some(name))
+            .find(|r| {
+                let label = r.name.to_ascii_uppercase();
+                n == label || label.strip_prefix("NO.") == Some(n.strip_prefix('#').unwrap_or(&n))
+            })
             .map(StdName::Un),
-        _ => None,
+        _ => return Err(format!("unsupported internal thread class {class}")),
     };
-    row.ok_or_else(|| format!("unsupported print callout or class {s}"))
+    row.ok_or_else(|| format!("no {class} row for {name}"))
 }
 impl Thread {
-    /// Use the **basic** minor radius for the helix centre, independently
-    /// of measured drill diameter. Using the latter moves the major circle.
+    /// Preserve the real wall radius so the solid law can follow the mouth.
+    /// Reduce radial infeed by exactly the excess over the basic minor:
+    /// pilot radius + form depth - allowance = specified major radius.
     pub fn recipe(&self, holes: &[&Bore], drill: &Tool, mill: &Tool) -> Result<Value, String> {
         let row = standard(&self.callout)?;
         let pitch = row.pitch_mm();
@@ -126,18 +194,32 @@ impl Thread {
         }
         let depth = self.thread_depth;
         let extra = self.drill_depth - depth;
-        if !(depth > 0. && extra > 0. && self.drill_depth.is_finite()) || holes.is_empty() {
-            return Err("need blind targets and positive pilot relief below thread".into());
+        if holes.is_empty() {
+            return Err("no blind targets".into());
         }
-        if drill.kind != ToolKind::Drill
-            || !drill.is_sane()
-            || drill.tip_angle != 180.
-            || drill.flute_len < self.drill_depth
-        {
+        if !depth.is_finite() || depth <= 0. {
+            return Err("need positive thread depth".into());
+        }
+        if !(extra > 0. && self.drill_depth.is_finite()) {
+            return Err("need positive pilot relief below thread".into());
+        }
+        if drill.kind != ToolKind::Drill {
+            return Err("pilot tool is not a drill".into());
+        }
+        if drill.tip_angle != 180. {
             return Err(format!(
-                "need flat-bottom drill {d} with {} mm flute or more for full diameter at the model floor",
-                self.drill_depth
+                "pilot point is {} degrees, need a flat bottom",
+                drill.tip_angle
             ));
+        }
+        if drill.flute_len < self.drill_depth {
+            return Err(format!(
+                "drill flute {} mm shorter than {} mm pilot",
+                drill.flute_len, self.drill_depth
+            ));
+        }
+        if !drill.is_sane() {
+            return Err("invalid pilot tool record".into());
         }
         let lead = pitch / 4.;
         let h = ThreadForm::Iso60.depth(pitch, false);
@@ -156,52 +238,89 @@ impl Thread {
             };
             return Err(format!("{why} ({extra} mm below thread); {request}"));
         }
-        if !thread_mill::is_thread_mill(mill.kind)
-            || !mill.is_sane()
-            || mill.thread_form != ThreadForm::Iso60
-            || thread_mill::resolve_pitch(mill, Some(pitch)).is_err()
-            || mill.diameter >= d.min(2. * basic)
-            || mill.diameter <= 2. * h
-            || lead > extra
-            || mill.flute_len + mill.shank_len < depth + lead
-            || (mill.flute_len < depth + lead && mill.shank_d + 2. * h > mill.diameter)
-        {
-            return Err(request);
+        let reject = |fact: &str| Err(format!("{fact}; {request}"));
+        if !thread_mill::is_thread_mill(mill.kind) {
+            return reject("tool is not a thread mill");
         }
+        if mill.thread_form != ThreadForm::Iso60 {
+            return reject("thread form differs");
+        }
+        if let Err(why) = thread_mill::resolve_pitch(mill, Some(pitch)) {
+            return reject(&why);
+        }
+        if mill.diameter >= d.min(2. * basic) {
+            return reject("mill too wide for minor circle");
+        }
+        if mill.diameter <= 2. * h {
+            return reject("mill too narrow for form depth");
+        }
+        if lead > extra {
+            return reject("quarter-pitch lead exceeds bottom relief");
+        }
+        let reach = mill.flute_len + mill.shank_len;
+        if reach < depth + lead {
+            return reject(&format!("reach is {reach} mm"));
+        }
+        if mill.flute_len < depth + lead && mill.shank_d + 2. * h > mill.diameter {
+            return reject("shank enters pilot wall");
+        }
+        if !mill.is_sane() {
+            return reject("invalid mill record");
+        }
+        let allowance = d * 0.5 - basic;
+        let hand = split_hand(&self.callout).1;
         let infeed = self.infeed.unwrap_or(h);
         if !(infeed > 0. && infeed <= h) {
             return Err(format!("radial step must be positive and at most {h} mm"));
         }
+        let passes = camcraft_motion::machining2d::ThreadPasses {
+            allowance,
+            ..Default::default()
+        };
+        if let Some(reason) = passes.refusal(Some(h), infeed) {
+            return Err(reason);
+        }
         let mut pilots = Vec::new();
         let mut threads = Vec::new();
         for b in holes {
-            if ![b.entry_z, b.floor_z, b.radius, b.xy[0], b.xy[1]]
+            let fact = if ![b.entry_z, b.floor_z, b.radius, b.xy[0], b.xy[1]]
                 .iter()
                 .all(|v| v.is_finite())
-                || !b.recognized
-                || b.through
-                || b.stepped
-                || b.floor != "really blind"
-                || (2. * b.radius - d).abs() > EPS
-                || (b.entry_z - b.floor_z - self.drill_depth).abs() > EPS
             {
-                return Err(format!(
-                    "{} at {:?} needs a matching solid blind pilot {d} x {} mm",
-                    self.callout, b.xy, self.drill_depth
-                ));
+                Some("non-finite bore geometry")
+            } else if !b.recognized {
+                Some("unrecognized pilot")
+            } else if b.through {
+                Some("through hole")
+            } else if b.stepped {
+                Some("stepped cylinder")
+            } else if b.floor != "really blind" {
+                Some("floor not closed")
+            } else if (2. * b.radius - d).abs() > EPS {
+                Some("pilot diameter mismatch")
+            } else if (b.entry_z - b.floor_z - self.drill_depth).abs() > EPS {
+                Some("pilot depth mismatch")
+            } else {
+                None
+            };
+            if let Some(why) = fact {
+                return Err(format!("{} at {:?}: {why}", self.callout, b.xy));
             }
             let at = |radius: f64, floor: f64| json!({"xy":b.xy,"entry_z":b.entry_z,"floor_z":floor,"radius":radius,"through":false,"stepped":false});
             pilots.push(at(b.radius, b.floor_z));
-            threads.push(at(basic, b.entry_z - depth - lead));
+            threads.push(at(d / 2., b.entry_z - depth - lead));
         }
         Ok(
             json!({"choice":1,"strategy":"thread_mill","callout":self.callout,"major_mm":row.major_mm(),"pitch_mm":pitch,
  "class_minor_mm":[lo,hi],"relief_mm":extra,"lead_in_mm":lead,
- "controls":{"climb":{"default":true,"choices":[true,false],"reason":"climb for the standard right hand helix, reverse travel for conventional"},"infeed":{"default":h,"max":h,"min_exclusive":0,"reason":"radial depth of the thread form"},"order":["pilot","thread"],"cutter_limit":request},
- "pilot":{"holes":pilots},"finish":{"holes":threads,"pitch":pitch,"hand":"right","climb":self.climb.unwrap_or(true),"infeed":infeed}}),
+ "controls":{"climb":{"default":true,"choices":[true,false],"reason":"climb follows the stated hand, reverse travel for conventional"},"infeed":{"default":h,"max":h,"min_exclusive":0,"reason":"radial depth of the thread form"},"order":["pilot","thread"],"cutter_limit":request},
+ "pilot":{"holes":pilots},"finish":{"holes":threads,"pitch":pitch,"hand":hand,"depth_allowance":allowance,"climb":self.climb.unwrap_or(true),"infeed":infeed}}),
         )
     }
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod independent;

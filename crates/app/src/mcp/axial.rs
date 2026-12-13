@@ -1,7 +1,7 @@
 //! Provenance: read-only planning over the active CamCraft model, tools and STEP census.
 use super::tools::{Tool, req_str};
 use crate::{model, script::Env};
-use camcraft_plan::axial::{Bore, Seat, Thread, pilot};
+use camcraft_plan::axial::{Bore, REAM_STOCK_MM, Seat, Thread, check_pilot};
 use serde_json::{Map, Value, json};
 
 pub(super) const TOOLS: &[Tool] = &[
@@ -33,7 +33,7 @@ pub(super) const TOOLS: &[Tool] = &[
 fn guard_schema() -> Value {
     json!({"type":"object","required":["model","seats","pilots"],"properties":{
  "model":{"type":"string"},"seats":{"type":"array","items":{"type":"object","required":["xy","diameter","entry_z","depth"]}},
- "pilots":{"type":"array","items":{"type":"object","required":["diameter","finished_limits"]}}}})
+ "pilots":{"type":"array","items":{"type":"object","required":["diameter","finished_limits"],"properties":{"diameter":{"type":"number"},"finished_limits":{"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2},"max_ream_stock_mm":{"type":"number","exclusiveMinimum":0,"default":REAM_STOCK_MM,"description":"Maximum diametral stock at largest finish. Use a supported reamer limit."}}}}}})
 }
 fn thread_schema() -> Value {
     json!({"type":"object","required":["model","holes","pilot_tool","cutter","print"],"properties":{
@@ -53,6 +53,11 @@ fn census(env: &mut Env, name: &str) -> Result<Vec<Bore>, String> {
 struct Pilot {
     diameter: f64,
     finished_limits: [f64; 2],
+    #[serde(default = "ream_default")]
+    max_ream_stock_mm: f64,
+}
+fn ream_default() -> f64 {
+    REAM_STOCK_MM
 }
 fn field<T: serde::de::DeserializeOwned>(a: &Map<String, Value>, key: &str) -> Result<T, String> {
     serde_json::from_value(a.get(key).ok_or_else(|| format!("missing {key}"))?.clone())
@@ -68,7 +73,7 @@ fn guard(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> {
     let report = |r: Result<(), String>| json!({"offered":r.is_ok(),"reason":r.err()});
     Ok(
         json!({"seats":seats.iter().map(|s|report(s.check(&holes))).collect::<Vec<_>>(),
- "pilots":pilots.iter().map(|p|report(pilot(p.diameter,p.finished_limits))).collect::<Vec<_>>()}),
+ "pilots":pilots.iter().map(|p|report(check_pilot(p.diameter,p.finished_limits,Some(p.max_ream_stock_mm)))).collect::<Vec<_>>()}),
     )
 }
 fn thread(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> {

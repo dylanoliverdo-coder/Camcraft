@@ -14,6 +14,26 @@ thread_local! {
  static REQUEST:Cell<bool>=const{Cell::new(false)};
  static LAST:RefCell<Option<Pending>>=const{RefCell::new(None)};
 }
+/// Drop the previous model on document replacement on this MCP thread.
+pub fn clear_probe() {
+    LAST.take();
+}
+
+pub(super) fn eligible(model: &StepModel) -> Result<(), String> {
+    if !model.sheets.is_empty() {
+        return Err(format!("STEP includes {} sheet(s)", model.sheets.len()));
+    }
+    if model.solids.len() != 1 {
+        return Err(format!("need one solid, found {}", model.solids.len()));
+    }
+    if model.assumed_mm.is_some() {
+        return Err("assumed length unit".into());
+    }
+    if model.length_units_mm.is_empty() {
+        return Err("STEP has no declared length unit".into());
+    }
+    Ok(())
+}
 struct Scope(bool);
 impl Drop for Scope {
     fn drop(&mut self) {
@@ -65,10 +85,7 @@ impl<'a> Loaded<'a> {
             mut model,
         } = self;
         if REQUEST.get()
-            && model.solids.len() == 1
-            && model.sheets.is_empty()
-            && model.assumed_mm.is_none()
-            && !model.length_units_mm.is_empty()
+            && eligible(&model).is_ok()
             && let Some(solid) = model.solids.pop()
         {
             LAST.set(Some(Pending {
@@ -106,6 +123,13 @@ mod tests {
         assert!(take(b"fixture").is_some());
         assert!(take(b"fixture").is_none());
     }
+    #[test]
+    fn new_document_drops_pending() {
+        seed();
+        clear_probe();
+        assert!(take(b"fixture").is_none());
+    }
+
     #[test]
     fn failed_import_drops_pending() {
         let x: Result<(), String> = with_probe(|| {

@@ -104,3 +104,79 @@ fn class_must_match_series() {
         assert!(standard(s).is_err());
     }
 }
+
+#[test]
+fn real_rim_with_same_major() {
+    let (d, m) = pair();
+    let b = target();
+    let j = request().recipe(&[&b], &d, &m).unwrap();
+    let radius = j["finish"]["holes"][0]["radius"].as_f64().unwrap();
+    assert_eq!(radius, b.radius);
+    let correction = j["finish"]["depth_allowance"].as_f64().unwrap();
+    assert!((correction - 0.076625).abs() < 1e-9);
+    assert!((radius + ThreadForm::Iso60.depth(1.25, false) - correction - 4.).abs() < 1e-9);
+}
+#[test]
+fn reamer_excess_stock() {
+    assert!(pilot(1., [8., 8.013]).unwrap_err().contains("stock"));
+    assert!(pilot(7.71, [8., 8.013]).is_err());
+}
+#[test]
+fn left_and_coarse() {
+    let (d, m) = pair();
+    let b = target();
+    for s in ["M8-6H-LH", "m8x1.25-6H lh"] {
+        let q = Thread {
+            callout: s.to_owned(),
+            ..request()
+        };
+        let j = q.recipe(&[&b], &d, &m).unwrap();
+        assert_eq!(j["finish"]["hand"], "left");
+        assert_eq!(j["pitch_mm"], 1.25);
+    }
+    assert!(standard("10-32 unf-2b-lh").is_ok());
+    assert!(standard("M8x1-6H").is_ok());
+    assert!(standard("M8x-6H").is_err());
+    assert!(standard("M8-6h").is_err());
+    assert!(standard("M8-6H-RH-LH").is_err());
+}
+#[test]
+fn exact_failed_fact() {
+    let (d, mut m) = pair();
+    let b = target();
+    m.shank_len = 0.5;
+    m.flute_len = 2.;
+    assert!(
+        request()
+            .recipe(&[&b], &d, &m)
+            .unwrap_err()
+            .contains("reach is")
+    );
+    let seat = Seat {
+        xy: b.xy,
+        diameter: 6.8,
+        entry_z: 15.,
+        depth: 12.5,
+    };
+    assert!(seat.check(&[b]).unwrap_err().contains("side"));
+}
+
+#[test]
+fn reaming_ceiling_is_explicit_and_boring_is_distinct() {
+    assert!(check_pilot(7.69, [8., 8.02], Some(0.34)).is_ok());
+    assert!(check_pilot(7.69, [8., 8.02], Some(f64::NAN)).is_err());
+    assert!(check_pilot(1., [8., 8.02], None).is_ok());
+    assert!(check_pilot(8., [8., 8.02], None).is_err());
+}
+
+#[test]
+fn no_thread_grant_without_an_internal_print_row() {
+    let (d, m) = pair();
+    for text in ["", "M8", "M8-6g", "M8x1.25-6h", "M8-2B"] {
+        let q = Thread {
+            callout: text.into(),
+            ..request()
+        };
+        assert!(q.recipe(&[&target()], &d, &m).is_err());
+    }
+}

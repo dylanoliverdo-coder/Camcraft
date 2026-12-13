@@ -13,6 +13,11 @@ struct Last {
 }
 thread_local! { static LAST:RefCell<Option<Last>>=const{RefCell::new(None)}; }
 
+pub(super) fn clear() {
+    LAST.take();
+    camcraft_plan::floor::clear_probe();
+}
+
 pub(super) fn read(step: String, pos: Point3, rot: [f64; 4], holes: &[Hole]) -> Vec<Reading> {
     if holes.is_empty() {
         return vec![];

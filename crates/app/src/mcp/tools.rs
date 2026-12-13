@@ -174,6 +174,7 @@ fn open_project(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> 
     let path = req_str(a, "path")?;
     let read_only = super::compact::flag(a, "read_only")?;
     let mut out = api::v_load(env, vec![json!(path)])?;
+    super::plan::clear_document();
     // #3609: `api::v_save` refuses a save over this file while read-only.
     env.doc_read_only = read_only;
     if read_only {

@@ -21,11 +21,9 @@ impl ProbeBody {
             pair
         } else {
             let mut kernel = SolidcoreKernel::default();
-            let read = solidcore_step::import_step(&mut kernel, step, &CancelToken::new())
+            let read = solidcore_step::import_step_model(&mut kernel, step, &CancelToken::new())
                 .map_err(|e| e.to_string())?;
-            if read.solids.len() != 1 {
-                return Err("need one solid".into());
-            }
+            capture::eligible(&read)?;
             (
                 kernel,
                 read.solids.into_iter().next().ok_or("no solid")?.brep,
@@ -158,5 +156,46 @@ mod tests {
         ] {
             assert_eq!(p.cylinder([x, 5., 2.], 0.9999, 0.02), Ok(expected));
         }
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+    const ID: [P3; 4] = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [0.; 3]];
+    fn refuses(bytes: &[u8], reason: &str) {
+        let fresh = ProbeBody::placed(bytes, ID)
+            .err()
+            .expect("second import should refuse");
+        assert!(fresh.contains(reason), "{fresh}");
+        capture::with_probe(|| {
+            let load = capture::Loaded::read(bytes, &CancelToken::new(), None)
+                .map_err(|e| e.to_string())?;
+            load.retain();
+            Ok(())
+        })
+        .unwrap();
+        assert!(capture::take(bytes).is_none());
+    }
+    #[test]
+    fn sheet_and_solid() {
+        refuses(
+            include_bytes!("../../../testdata/models/floor-probe/sheet.step"),
+            "sheet",
+        );
+    }
+    #[test]
+    fn unstated_unit() {
+        refuses(
+            include_bytes!("../../../testdata/models/floor-probe/unitless.step"),
+            "unit",
+        );
+    }
+    #[test]
+    fn two_solids() {
+        refuses(
+            include_bytes!("../../../testdata/models/floor-probe/two.step"),
+            "one solid",
+        );
     }
 }

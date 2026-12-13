@@ -7,6 +7,10 @@ use crate::{
     setup, step_source,
 };
 mod memo;
+
+pub(super) fn clear_document() {
+    memo::clear();
+}
 use serde_json::{Map, Value, json};
 
 #[derive(serde::Deserialize)]

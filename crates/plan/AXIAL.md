@@ -4,13 +4,14 @@ These planning calls read the first upright setup in millimetres. Keep the same 
 
 * `plan_hole_floors` returns a zero-based list. A wide seat needs a unique top ring from the model in this pose and a section of both solid and air just below. An input section alone cannot establish a mouth.
 * `plan_hole_guard` takes model and two arrays. A seat states xy, entry_z, depth and diameter. A pilot before a finishing pass states diameter and finished_limits as lower and upper size. If any member is refused, withhold its operation and revisit dependants before regenerating. Do not pass thread pilots as reamer pilots.
-* `plan_thread` reads model, holes (indices in the native census), pilot_tool and cutter (document names) and print. Submit each returned operation to add_operation in order, then generate and verify. The print object requires callout including class, thread_depth, drill_depth at full diameter, pilot_limits. Optional tap_lead states axial length in mm. A missing or excessive tap lead requires a suitable thread mill. Only mill recipes are implemented. The pilot is a flat-bottom drill to the drawn floor. The thread helix uses the basic minor radius so the actual pitch depth lands at nominal major diameter. The axial quarter-pitch entry is below the first complete turn. A drawing with insufficient relief requires a different strategy.
-* The only supported thread families are the right-hand metric 6H and Unified 2B rows in the native tables. The class constrains pilot diameter. A geometric replay cannot certify thread fit, pitch diameter, spring, runout or a gauge result.
+* `plan_thread` reads model, holes (indices in the native census), pilot_tool and cutter (document names) and print. Submit each returned operation to add_operation in order, then generate and verify. The print object requires callout including class, thread_depth, drill_depth at full diameter, pilot_limits. Optional tap_lead states axial length in mm. A missing or excessive tap lead requires a suitable thread mill. Only mill recipes are implemented. The pilot is a flat-bottom drill to the drawn floor. The generator starts from the real pilot radius and subtracts its excess over the basic minor as radial depth allowance. This preserves the nominal major and keeps the mouth on the modelled wall. Keep the returned hole radius and depth_allowance together. A negative or excessive allowance is refused. The axial quarter-pitch entry is below the first complete turn. A drawing with insufficient relief requires a different strategy.
+* Internal metric 6H and Unified 2B rows use the native tables. A missing metric pitch selects the native coarse series. Append -LH for a left-hand thread. The default hand is right. An external class such as 6h cannot establish an internal callout. The class constrains pilot diameter. A geometric replay cannot certify thread fit, pitch diameter, spring, runout or a gauge result.
 
 ## Choices
 
 |Control|Default|Limit and reason|
 |---|---|---|
+|pilots[].max_ream_stock_mm|0.30 mm diametral|Positive. Limit at the largest permitted finished diameter. The default is the upper quartile of the shared pilot policy, not a tool rating. Use a limit supported by the actual reamer and work material. The smallest finished diameter must still leave stock.|
 |side|active first setup|An indexed or later setup needs its own transformed evidence.|
 |target and grouping|one supplied group in list order|Distinct recognized holes sharing the same callout and depths. No automatic targeting of an unrelated hole.|
 |cutter|caller supplies both document tools|Check drill, pitch, flank, shank and reach. A missing tool is a hold.|
@@ -19,7 +20,7 @@ These planning calls read the first upright setup in millimetres. Keep the same 
 |print.climb|true|Boolean. Controls helix travel, independent of the thread hand.|
 |feed and spindle|document and machine settings|Use CamCraft's tool and operation controls and verify again after changes.|
 
-The floor probe can consume one closed, explicitly dimensioned STEP import from the same thread. Any byte difference or a missing handoff triggers ordinary import. Only complete floor readings for exactly the same STEP bytes, pose and hole vector can be reused. Mouth recognition is always fresh.
+The floor probe can consume one closed, explicitly dimensioned STEP import from the same thread. Any byte difference or a missing handoff triggers ordinary import. Only complete floor readings for exactly the same STEP bytes, pose and hole vector can be reused. Mouth recognition is always fresh. Opening a project drops both the saved model and the numerical readings. Both import routes require a single solid with explicit units and no sheet. A local reading does not test the stock or fixture below the hole.
 
 ## Conical seats
 
@@ -54,3 +55,22 @@ and strategies through ordinary CamCraft commands. There are no implicit
 fixtures or targets. Only the front-as-modelled and X half-turn alignment
 pair is accepted by this reader. A different hold order, absent operation
 or fresh second block would check a different workpiece.
+
+## Independent checks
+
+Seven metric and five inch examples check pitch, nominal diameter and both
+minor limits without reading the table for their expected inputs. See
+`src/axial/independent.rs`. The hand calculation uses the equilateral
+triangle height for a 60-degree form. Subtract five eighths of the square
+root of three times pitch from nominal diameter.
+
+* [RoyMech, metric tolerances](https://www.roymech.co.uk/Useful_Tables/Screws/iso-metric-thread-tolerances/)
+  gives the continuous grade calculation. Check the selected preferred
+  grade widths separately, including the rounding step. The basic metric
+  diameter is compared to the nearest micrometre.
+* [C&W Manufacturing, internal threads](https://cw-mfg.com/resources/thread-engagement-calculator)
+  gives the small and regular diameter formulas. Compute both limits before
+  rounding each to the nearest thousandth of an inch for these sizes.
+
+These are independent numerical checks on the selected rows. A modelled
+minor and correct helix cannot establish class fit on a machined part.

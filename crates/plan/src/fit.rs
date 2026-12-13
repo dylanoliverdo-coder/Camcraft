@@ -112,7 +112,11 @@ impl Policy {
                     if self.pilots.contains(&next.kind) && next.needs.contains(&i) {
                         if matches!(next.kind.as_str(), "ream" | "bore") {
                             if let Some(limits) = next.band() {
-                                if let Err(why) = crate::axial::pilot(d, limits) {
+                                if let Err(why) = crate::axial::check_pilot(
+                                    d,
+                                    limits,
+                                    (next.kind == "ream").then_some(crate::axial::REAM_STOCK_MM),
+                                ) {
                                     return Some(Block("size", why));
                                 }
                             } else {
