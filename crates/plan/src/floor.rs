@@ -33,6 +33,11 @@ impl Floors {
         Self(ProbeBody::placed(bytes, rows))
     }
 
+    /// Imported area estimate and volume, only for a checked placement.
+    pub fn area_volume(&self) -> Option<(f64, f64)> {
+        self.0.as_ref().ok().map(ProbeBody::area_volume)
+    }
+
     pub fn read(&mut self, h: &Hole) -> Reading {
         let result = self.section(h);
         match result {

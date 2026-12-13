@@ -9,6 +9,7 @@ struct Pending {
     bytes: Vec<u8>,
     kernel: SolidcoreKernel,
     body: Brep,
+    area_volume: (f64, f64),
 }
 thread_local! {
  static REQUEST:Cell<bool>=const{Cell::new(false)};
@@ -92,14 +93,15 @@ impl<'a> Loaded<'a> {
                 bytes: bytes.to_vec(),
                 kernel,
                 body: solid.brep,
+                area_volume: (solid.area, solid.measure.volume),
             }));
         }
     }
 }
-pub(super) fn take(bytes: &[u8]) -> Option<(SolidcoreKernel, Brep)> {
+pub(super) fn take(bytes: &[u8]) -> Option<(SolidcoreKernel, Brep, (f64, f64))> {
     LAST.take()
         .filter(|v| v.bytes == bytes)
-        .map(|v| (v.kernel, v.body))
+        .map(|v| (v.kernel, v.body, v.area_volume))
 }
 
 #[cfg(test)]
@@ -113,6 +115,7 @@ mod tests {
             kernel,
             body,
             bytes: b"fixture".to_vec(),
+            area_volume: (6., 1.),
         }));
     }
     #[test]

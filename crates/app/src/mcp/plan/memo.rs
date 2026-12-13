@@ -1,4 +1,4 @@
-//! Provenance: one completed solid query per MCP thread. Fresh recognition
+//! Provenance: one checked placement per MCP thread. Fresh recognition
 //! and matching still run on every call, including after an edit.
 use crate::drilling::Hole;
 use crate::geometry::Point3;
@@ -8,6 +8,7 @@ struct Last {
     step: String,
     pos: Point3,
     rot: [f64; 4],
+    probe: Floors,
     holes: Vec<Hole>,
     rows: Vec<Reading>,
 }
@@ -18,27 +19,57 @@ pub(super) fn clear() {
     camcraft_plan::floor::clear_probe();
 }
 
-pub(super) fn read(step: String, pos: Point3, rot: [f64; 4], holes: &[Hole]) -> Vec<Reading> {
-    if holes.is_empty() {
-        return vec![];
+#[cfg(test)]
+thread_local! {
+    static PLACEMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+#[cfg(test)]
+mod tests;
+
+// Bound the number of retained sections independently of the number of
+// calls. As before, recognition and through-bore confirmation stay outside.
+const MAX_ROWS: usize = 512;
+impl Last {
+    fn section(&mut self, hole: &Hole) -> Reading {
+        if let Some(index) = self.holes.iter().position(|h| h == hole) {
+            return self.rows[index].clone();
+        }
+        let row = self.probe.read(hole);
+        if row.floor != "cannot tell" && self.rows.len() < MAX_ROWS {
+            self.holes.push(*hole);
+            self.rows.push(row.clone());
+        }
+        row
     }
-    if let Some(rows) = LAST.with_borrow(|m| {
-        m.as_ref()
-            .filter(|v| v.step == step && v.pos == pos && v.rot == rot && v.holes == holes)
-            .map(|v| v.rows.clone())
-    }) {
-        return rows;
+}
+
+pub(super) fn read(
+    step: String,
+    pos: Point3,
+    rot: [f64; 4],
+    holes: &[Hole],
+) -> (Vec<Reading>, Option<(f64, f64)>) {
+    // Take ownership before entering the kernel. A panic or failed boolean
+    // must never leave the same kernel available for the next request.
+    let mut last = LAST
+        .take()
+        .filter(|v| v.step == step && v.pos == pos && v.rot == rot)
+        .unwrap_or_else(|| {
+            #[cfg(test)]
+            PLACEMENTS.set(PLACEMENTS.get() + 1);
+            Last {
+                probe: Floors::placed(step.as_bytes(), pos, rot),
+                step,
+                pos,
+                rot,
+                holes: Vec::new(),
+                rows: Vec::new(),
+            }
+        });
+    let measures = last.probe.area_volume();
+    let rows: Vec<_> = holes.iter().map(|h| last.section(h)).collect();
+    if measures.is_some() && rows.iter().all(|v| v.floor != "cannot tell") {
+        LAST.set(Some(last));
     }
-    let mut probe = Floors::placed(step.as_bytes(), pos, rot);
-    let rows: Vec<_> = holes.iter().map(|h| probe.read(h)).collect();
-    if rows.iter().all(|v| v.floor != "cannot tell") {
-        LAST.set(Some(Last {
-            step,
-            pos,
-            rot,
-            holes: holes.to_vec(),
-            rows: rows.clone(),
-        }));
-    }
-    rows
+    (rows, measures)
 }

@@ -106,7 +106,7 @@ pub(super) fn floors(env: &mut Env, args: &Map<String, Value>) -> Result<Value, 
         detected.clone()
     };
     let mut rows = Vec::new();
-    let readings = memo::read(step, pose.pos, pose.rot, &holes);
+    let (readings, measures) = memo::read(step, pose.pos, pose.rot, &holes);
     for (h, mut read) in holes.iter().zip(readings) {
         // A supplied flag alone cannot prove that a bore exists here.
         let confirmed = detected.iter().any(|d| {
@@ -132,6 +132,7 @@ pub(super) fn floors(env: &mut Env, args: &Map<String, Value>) -> Result<Value, 
         );
     }
     Ok(
-        json!({"model":name,"source":if args.contains_key("sections"){"requested sections"}else{"detected"},"frame":"world","units":"mm","holes":rows}),
+        json!({"model":name,"source":if args.contains_key("sections"){"requested sections"}else{"detected"},"frame":"world","units":"mm","holes":rows,
+        "solid":measures.map(|(area,volume)| json!({"area_estimate_mm2":area,"volume_mm3":volume}))}),
     )
 }

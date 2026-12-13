@@ -45,7 +45,19 @@ const BENCH_DIRS: &[&str] = &["edm", "hole_over_opening"];
 /// (a surface model with a crack between two faces, #2909); plate is
 /// `feature_pick`'s (the planar-top pick fixture, #6366); step_assembly is
 /// `step_placement`'s (bodies that an assembly places, #6707).
-const OTHER_BENCH_DIRS: &[&str] = &["edge_gap", "sheet_gap", "plate", "step_assembly"];
+/// The floor reader's three input refusals are pinned in floor_probe::input_tests.
+const OTHER_BENCH_DIRS: &[&str] = &["edge_gap", "sheet_gap", "plate", "step_assembly", "floor-probe"];
+
+#[test]
+fn floor_reader_fixtures_all_have_refusal_tests() {
+    let mut names = step_files_in("floor-probe");
+    names.sort();
+    assert_eq!(
+        names,
+        ["floor-probe/sheet.step", "floor-probe/two.step", "floor-probe/unitless.step"]
+    );
+}
+
 /// Single files of another bench's folder that this bench reads as well,
 /// named by their path in ROWS (#5175 review: a new STEP fixture has its
 /// row here; its tolerance law stays in `step_edge_gap`).

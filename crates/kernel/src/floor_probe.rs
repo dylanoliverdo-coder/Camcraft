@@ -12,22 +12,21 @@ pub struct ProbeBody {
     kernel: SolidcoreKernel,
     body: Brep,
     lower_bound: Option<f64>,
+    area_volume: (f64, f64),
 }
 
 impl ProbeBody {
     /// Basis vectors are rows, followed by the translation. Right-handed rigid poses only.
     pub fn placed(step: &[u8], rows: [P3; 4]) -> Result<Self, String> {
-        let (mut kernel, mut body) = if let Some(pair) = capture::take(step) {
+        let (mut kernel, mut body, area_volume) = if let Some(pair) = capture::take(step) {
             pair
         } else {
             let mut kernel = SolidcoreKernel::default();
             let read = solidcore_step::import_step_model(&mut kernel, step, &CancelToken::new())
                 .map_err(|e| e.to_string())?;
             capture::eligible(&read)?;
-            (
-                kernel,
-                read.solids.into_iter().next().ok_or("no solid")?.brep,
-            )
+            let solid = read.solids.into_iter().next().ok_or("no solid")?;
+            (kernel, solid.brep, (solid.area, solid.measure.volume))
         };
         let [u, v, w, _] = rows;
         let dot = |x: P3, y: P3| x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
@@ -64,7 +63,14 @@ impl ProbeBody {
             kernel,
             body,
             lower_bound,
+            area_volume,
         })
+    }
+
+    /// Imported surface area estimate (mm²) and volume (mm³) are invariant
+    /// under the checked rigid placement. Neither measures stock removed.
+    pub fn area_volume(&self) -> (f64, f64) {
+        self.area_volume
     }
 
     /// (material present, void present) in the cylinder. A boolean failure is
@@ -135,6 +141,7 @@ mod tests {
                 kernel,
                 body,
                 lower_bound: None,
+                area_volume: (f64::NAN, f64::NAN),
             };
             assert_eq!(p.cylinder([0., 0., 0.9799], 2.9999, 0.02), Ok(expected));
         }
@@ -148,6 +155,7 @@ mod tests {
             kernel,
             body,
             lower_bound: None,
+            area_volume: (f64::NAN, f64::NAN),
         };
         for (x, expected) in [
             (5., (true, false)),
