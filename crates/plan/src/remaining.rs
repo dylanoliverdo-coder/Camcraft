@@ -13,10 +13,10 @@ use std::collections::BTreeMap;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Prefix {
-    low: [f64; 3],
-    high: [f64; 3],
+    pub(crate) low: [f64; 3],
+    pub(crate) high: [f64; 3],
     /// Null for box, otherwise cylinder axis 0, 1 or 2.
-    cylinder: Option<usize>,
+    pub(crate) cylinder: Option<usize>,
     cell: f64,
     probes: Vec<Probe>,
     operations: Vec<Operation>,
@@ -85,7 +85,14 @@ impl Prefix {
     /// can establish absence of material. Use the enclosing box even for bar
     /// so cylinder rim sampling can never make a station look through.
     pub fn replay(&self) -> Result<Vec<Snapshot>, String> {
+        Ok(self.walk(|_| {})?.0)
+    }
+    pub(crate) fn walk(
+        &self,
+        mut visit: impl FnMut(&Dexel),
+    ) -> Result<(Vec<Snapshot>, Dexel), String> {
         let mut d = self.blank()?;
+        visit(&d);
         let [x, y, bottom] = self.low;
         let [u, v, w] = self.high;
         let mut upper = Dexel::block(x, y, u, v, w, self.cell).map_err(|e| e.to_string())?;
@@ -133,8 +140,9 @@ impl Prefix {
                 }
             }
             rows.push(next);
+            visit(&d);
         }
-        Ok(rows)
+        Ok((rows, d))
     }
     fn read(&self, d: &Dexel, upper: &Dexel, bottom: f64) -> Result<Snapshot, String> {
         let mut row = Snapshot::new();

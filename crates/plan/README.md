@@ -285,3 +285,22 @@ CamCraft sure cut bounds residual height over the full final disk from
 above, starting from the enclosing box. Only that upper bound at or below
 the stock bottom establishes breakthrough. False means unconfirmed.
 Neither a sampled centre nor a diameter in a tool record can close a hole.
+
+## Compare the last stock state
+
+Run `camcraft-plan RULES JOB compare-stock REFERENCE` with a JSON job containing
+a `prefix` (the box version of the remaining-stock input above) and a nullable
+`tolerance_mm`. The reference is a binary STL in mm. Register the stock, mesh
+and motion in the same upright setup frame before calling. Use the stock
+comparison limit from the source, never a mesh simplification parameter.
+
+Station zero is the blank. Later stations include sampled heights, counts of
+lowered columns and sampled volume change. The last grid is compared against
+the top projection of all reference triangles. Heights below the stock bottom
+are clipped to the bottom for this difference. Empty reference columns are
+counted as air. The result records the maximum gap, a witness, mean absolute
+gap, reference heights at the probes and the largest excursion of any
+reference vertex past the box. A missing limit gives a null verdict.
+An out-of-box excursion beyond the supplied limit also fails the comparison.
+Agreement only covers the sampled top grid. It cannot establish unseen
+pocket walls, voids, gouge clearance, or zero removal between samples.

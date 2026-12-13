@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::{env, fs};
 fn main() -> Result<(), String> {
     let mut args = env::args().skip(1);
-    let usage = "plan RULES JOB options|pick|why-not|best|replay|recognize|compare|coverage|expand|profiles|next|moves|audit-moves|remaining|recesses|loads [observations.json or side:0 feature:1 tool:2 ...]";
+    let usage = "plan RULES JOB options|pick|why-not|best|replay|recognize|compare|coverage|expand|profiles|next|moves|audit-moves|remaining|compare-stock|recesses|loads [observations.json or side:0 feature:1 tool:2 ...]";
     let mut read = || fs::read(args.next().ok_or(usage)?).map_err(|e| e.to_string());
     let data = read()?;
     let mut rules: camcraft_plan::Policy =
@@ -35,6 +35,15 @@ fn main() -> Result<(), String> {
         let views: Vec<camcraft_plan::operations::View> =
             serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
         println!("{}", camcraft_plan::operations::expand(&views)?);
+        return Ok(());
+    }
+    if cmd == "compare-stock" {
+        let job: camcraft_plan::stock_compare::Check =
+            serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+        let source = std::fs::File::open(args.next().ok_or("missing reference mesh")?)
+            .map_err(|e| e.to_string())?;
+        let size = source.metadata().map_err(|e| e.to_string())?.len();
+        println!("{}", job.run(std::io::BufReader::new(source), size)?);
         return Ok(());
     }
     if cmd == "remaining" {

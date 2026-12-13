@@ -14,6 +14,7 @@ mod graph;
 mod list;
 pub mod moves;
 pub mod remaining;
+pub mod stock_compare;
 pub mod next;
 pub mod operations;
 pub mod profiles;
