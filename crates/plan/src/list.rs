@@ -76,6 +76,32 @@ impl Graph {
         out
     }
     fn row(&self, s: State, p: Pick, previous: &[Pick]) -> Value {
+        let mut row = self.evidence(s, p, previous);
+        let status = match row["status"].as_str() {
+            Some("dead end") => "forbidden",
+            Some("open") if !s.conditional => "confirmed",
+            _ => "open",
+        };
+        let mut checks = vec![];
+        if status == "open" {
+            if s.conditional {
+                checks.push("prior choices still need checks".to_string());
+            }
+            if let Some(text) = row["missing"].as_str() {
+                checks.extend(text.split(", ").map(str::to_owned));
+            }
+        }
+        if let Pick::Feature(i) = p {
+            let f = &self.job.features[i];
+            row["requires"] = json!(f.requires);
+            row["leaves"] = json!(f.leaves);
+            row["pass"] = json!(f.pass);
+        }
+        row["to_check"] = json!(checks);
+        row["status"] = json!(status);
+        row
+    }
+    fn evidence(&self, s: State, p: Pick, previous: &[Pick]) -> Value {
         let child = self.outcome(s, p);
         let block = self.block(s, p).or_else(|| {
             (child.status() == "dead end").then(|| Block("future", "0 finishing paths".into()))
@@ -131,6 +157,19 @@ impl Graph {
             "proof":"discrete finish only. Verify physical clearance separately."
         })
     }
+    /// Walk a tentative plan without losing unresolved evidence along its prefix.
+    pub fn plan(&self, picks: &[Pick]) -> Result<(State, Vec<Value>), String> {
+        let mut state = State::default();
+        let mut checks = vec![];
+        for &p in picks {
+            let row = self.why_not(state, p)?;
+            if row["status"] == "open" {
+                checks.push(json!({"pick":p,"name":row["name"],"to_check":row["to_check"]}));
+            }
+            state = self.pick(state, p)?;
+        }
+        Ok((state, checks))
+    }
     pub fn options(&self, s: State) -> Value {
         if !self.compatible(s) {
             return json!({"error":"state indices outside this job"});
@@ -143,14 +182,15 @@ impl Graph {
             .map(|p| self.row(s, p, &available))
             .collect();
         let (blocked, mut listed): (Vec<_>, Vec<_>) =
-            rows.into_iter().partition(|r| r["status"] == "dead end");
+            rows.into_iter().partition(|r| r["status"] == "forbidden");
         listed.sort_by_key(|r| {
             (
-                r["status"] != "open",
+                r["status"] != "confirmed",
                 std::cmp::Reverse(r["count_train"].as_u64().unwrap_or_default()),
             )
         });
-        let unknown = listed.len() - available.len();
+        let confirmed = listed.iter().filter(|r| r["status"] == "confirmed").count();
+        let unknown = listed.len() - confirmed;
         let complete = self.memo.get(&s).is_some_and(|r| r.complete);
         let equal = available
             .first()
@@ -160,15 +200,15 @@ impl Graph {
                     .iter()
                     .all(|&k| self.outcome(s, k).best() == Some(v))
             });
-        let choice = match available.len() {
-            0 if unknown != 0 => "not known",
+        let choice = match listed.len() {
+            _ if unknown != 0 => "not known",
             0 => "none",
             _ if !complete => "not known",
             1 => "forced",
             _ if equal => "equal time",
             _ => "choice",
         };
-        let mut result = json!({"options":listed,"blocked":blocked,"count":available.len(),"unknown":unknown,"class":choice,"state":s});
+        let mut result = json!({"options":listed,"blocked":blocked,"count":listed.len(),"confirmed":confirmed,"open":unknown,"class":choice,"state":s});
         result["seconds"] = json!(start.elapsed().as_secs_f64());
         result
     }
@@ -222,7 +262,8 @@ impl Graph {
             list["reading"] = answer["reading"].clone();
             list["missing"] = answer["missing"].clone();
             list["legal_prefix"] = json!(legal);
-            legal &= answer["status"] == "open";
+            legal &= answer["status"] == "confirmed";
+            s.conditional |= !legal;
             steps.push(list);
             s = s.advance(p);
         }

@@ -172,9 +172,10 @@ impl Graph {
             if !s.cut(a) || !self.policy.pilot_kinds.contains(&p.kind) {
                 continue;
             }
-            if !crate::table::aligned(p.axis, f.axis)
-                || s.side
-                    .is_none_or(|side| !crate::table::aligned(p.axis, self.job.sides[side].axis))
+            // The primary axis is only the first possible opening. With
+            // multiple openings the entry still needs checking below.
+            if s.side
+                .is_none_or(|side| !self.tables[side][a].aligned || !self.tables[side][i].aligned)
             {
                 issue = "pilot on wrong side";
                 continue;

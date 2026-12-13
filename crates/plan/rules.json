@@ -99,9 +99,9 @@
       "source": "Process-plan options graph 2026-12-12 / 2. Step-zero state constraints."
     },
     "grip": {
-      "name": "Lost grip",
-      "blocks": "holding on removed stock",
-      "why": "The grip needs material already cut away.",
+      "name": "Grip conflict",
+      "blocks": "holding on removed stock or outside the vise limits",
+      "why": "The proposed grip conflicts with remaining stock or vise dimensions.",
       "source": "Process-plan options graph 2026-12-12 / 3. Step-zero state constraints."
     },
     "seat": {
@@ -216,13 +216,13 @@
     },
     "unknown": {
       "name": "unknown",
-      "blocks": "selection",
-      "why": "Required evidence is missing. Do not count this as legal.",
+      "blocks": "confirmation",
+      "why": "Check the missing evidence before relying on this choice.",
       "source": "Process planning step one, hole-rules/1 and evidence contract."
     },
     "size": {
       "name": "size",
-      "blocks": "selection",
+      "blocks": "confirmation",
       "why": "The tool interval misses the specified hole limits.",
       "source": "Process planning step one, hole-rules/1 and evidence contract."
     }

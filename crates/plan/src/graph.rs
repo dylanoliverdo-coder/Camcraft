@@ -21,6 +21,7 @@ pub struct State {
     pub(crate) pending: Option<usize>,
     pub(crate) spindle: Option<usize>,
     loads: usize,
+    pub(crate) conditional: bool,
 }
 impl State {
     pub(crate) fn cut(self, i: usize) -> bool {
@@ -166,6 +167,9 @@ impl Graph {
                 if side.axis.get(grip.jaw_axis).is_none_or(|x| *x != 0.) {
                     return Some(Block("unknown", "clamp axis not across the load".into()));
                 }
+                if let Some(why) = grip.conflict(&self.policy.vise) {
+                    return Some(Block("grip", why));
+                }
                 if let Some(why) = grip.issue(&self.policy.vise) {
                     return Some(Block("unknown", why));
                 }
@@ -189,21 +193,39 @@ impl Graph {
                 if let Some(b) = self.policy.check("stock", f.through_clearance_mm, Some(0.)) {
                     return Some(b);
                 }
+                let pilot = self
+                    .policy
+                    .pilots
+                    .contains(&f.kind)
+                    .then(|| self.pilot(s, i))
+                    .flatten();
+                if pilot.as_ref().is_some_and(|b| b.0 != "unknown") {
+                    return pilot;
+                }
+                if let Some(x) = f.needs.iter().find(|&&x| !s.cut(x)) {
+                    return Some(Block("prior", format!("need piece {x}")));
+                }
+                if pilot.is_some() {
+                    return pilot;
+                }
+                if f.kind == "spot"
+                    && f.center_mm.is_some()
+                    && j.features.iter().enumerate().any(|(k, h)| {
+                        s.cut(k)
+                            && self.policy.pilot_kinds.contains(&h.kind)
+                            && h.center_mm == f.center_mm
+                            && self.tables[side][k].aligned
+                    })
+                {
+                    return Some(Block("done", "station already drilled".into()));
+                }
                 if f.through_clearance_mm.is_none() && !f.blind {
                     return Some(Block(
                         "unknown",
                         "exit clearance or blind termination".into(),
                     ));
                 }
-                if self.policy.pilots.contains(&f.kind)
-                    && let Some(reason) = self.pilot(s, i)
-                {
-                    return Some(reason);
-                }
-                f.needs
-                    .iter()
-                    .find(|&&x| !s.cut(x))
-                    .map(|x| Block("prior", format!("need piece {x}")))
+                None
             }
             Pick::Tool(t) => self.tables[s.side?][s.pending?].cells.get(t).map_or_else(
                 || Some(Block("axis", "wrong entry side".into())),
@@ -289,15 +311,18 @@ impl Graph {
         if !self.candidates(s).contains(&p) {
             return Err("pick absent at this stage".into());
         }
+        let mut next = s.advance(p);
         if let Some(b) = self.block(s, p) {
+            if b.0 == "unknown" {
+                next.conditional = true;
+                return Ok(next);
+            }
             return Err(format!("{}: {}", self.policy.rules[b.0].why, b.1));
         }
         if self.outcome(s, p).status() == "dead end" {
             return Err(self.policy.rules["future"].why.clone());
         }
-        if !self.outcome(s, p).found {
-            return Err("not known: downstream fit or search incomplete".into());
-        }
-        Ok(s.advance(p))
+        next.conditional |= !self.outcome(s, p).found;
+        Ok(next)
     }
 }

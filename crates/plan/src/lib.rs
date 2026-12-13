@@ -7,11 +7,13 @@ pub mod holding;
 pub mod load;
 pub use compare::Observation;
 use holding::{Evidence, Grip, Holder, Vise};
-pub mod recognition;
 pub mod recess;
+pub mod recognition;
 pub use fit::HoleRules;
 mod graph;
 mod list;
+pub mod next;
+pub mod operations;
 mod table;
 #[cfg(test)]
 mod tests;
@@ -51,6 +53,9 @@ pub struct Side {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Feature {
+    pub requires: Option<String>,
+    pub leaves: Option<String>,
+    pub pass: Option<String>,
     /// Distinct donor programs by tool for this piece. Omit for kind-only ranks.
     pub programs_by_tool: Option<Vec<u64>>,
     pub label: String,

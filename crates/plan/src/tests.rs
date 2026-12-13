@@ -210,10 +210,7 @@ fn budget_is_not_a_refusal() {
     let mut p = policy();
     p.max_states = 1;
     let g = Graph::build(complete(job()), p).unwrap();
-    assert_eq!(
-        g.options(State::default())["options"][0]["status"],
-        "not known"
-    );
+    assert_eq!(g.options(State::default())["options"][0]["status"], "open");
     assert_eq!(g.best(State::default())["best_total_minutes"], "not known");
 }
 #[test]
@@ -373,3 +370,6 @@ mod review;
 
 #[path = "evidence_tests.rs"]
 mod evidence_tests;
+
+#[path = "planning_tests.rs"]
+mod planning_tests;

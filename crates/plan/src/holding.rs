@@ -100,6 +100,25 @@ impl Vise {
     }
 }
 impl Grip {
+    /// Compare declared measurements even if some other grip facts are absent.
+    pub(crate) fn conflict(&self, v: &Vise) -> Option<String> {
+        if self.source.trim().is_empty() {
+            return None;
+        }
+        if positive(self.opening) && self.opening > v.opening {
+            return Some(format!("opening {} exceeds {} mm", self.opening, v.opening));
+        }
+        if positive(self.pad_width)
+            && (self.pad_width > v.width || self.pad_width < v.min_pad_width)
+        {
+            return Some(format!(
+                "pad {} outside {}..{} mm",
+                self.pad_width, v.min_pad_width, v.width
+            ));
+        }
+        None
+    }
+
     pub fn issue(&self, v: &Vise) -> Option<String> {
         let h = v.height - self.parallel;
         if self.source.trim().is_empty()

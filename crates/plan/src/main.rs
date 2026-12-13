@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::{env, fs};
 fn main() -> Result<(), String> {
     let mut args = env::args().skip(1);
-    let usage = "plan RULES JOB options|pick|why-not|best|replay|recognize|compare|coverage|recesses|loads [observations.json or side:0 feature:1 tool:2 ...]";
+    let usage = "plan RULES JOB options|pick|why-not|best|replay|recognize|compare|coverage|expand|next|recesses|loads [observations.json or side:0 feature:1 tool:2 ...]";
     let mut read = || fs::read(args.next().ok_or(usage)?).map_err(|e| e.to_string());
     let data = read()?;
     let mut rules: camcraft_plan::Policy =
@@ -29,6 +29,12 @@ fn main() -> Result<(), String> {
             "{}",
             serde_json::to_value(q.pairs()?).map_err(|e| e.to_string())?
         );
+        return Ok(());
+    }
+    if cmd == "expand" {
+        let views: Vec<camcraft_plan::operations::View> =
+            serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+        println!("{}", camcraft_plan::operations::expand(&views)?);
         return Ok(());
     }
     if cmd == "loads" {
@@ -57,6 +63,12 @@ fn main() -> Result<(), String> {
     }
     let job = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
     let mut g = Graph::build(job, rules)?;
+    if cmd == "next" {
+        let data = fs::read(args.next().ok_or(usage)?).map_err(|e| e.to_string())?;
+        let request = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+        println!("{}", g.next_steps(request)?);
+        return Ok(());
+    }
     if cmd == "compare" {
         let observed = fs::read(args.next().ok_or(usage)?).map_err(|e| e.to_string())?;
         let rows: Vec<camcraft_plan::Observation> =
@@ -81,17 +93,15 @@ fn main() -> Result<(), String> {
         None
     };
 
-    let mut state = State::default();
-    for p in picks {
-        state = g.pick(state, p)?
-    }
-    let value: Value = match cmd.as_str() {
+    let (state, checks) = g.plan(&picks)?;
+    let mut value: Value = match cmd.as_str() {
         "options" | "pick" => g.options(state),
         "why-not" => g.why_not(state, question.ok_or(usage)?)?,
         "best" => g.best(state),
         "replay" if state == State::default() => g.replay()?,
         _ => return Err(usage.into()),
     };
+    value["plan_checks"] = serde_json::json!(checks);
     println!("{value}");
     Ok(())
 }

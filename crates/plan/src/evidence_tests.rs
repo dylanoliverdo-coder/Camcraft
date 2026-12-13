@@ -8,7 +8,7 @@ fn names_alone_never_authorize_a_load() {
     let g = Graph::build(j, policy()).unwrap();
     assert_eq!(
         g.why_not(State::default(), Side(0)).unwrap()["status"],
-        "not known"
+        "open"
     );
 }
 #[test]
@@ -17,7 +17,7 @@ fn holder_names_are_not_geometry() {
     j.tools[2].holder = Some("none".into());
     let g = Graph::build(j, policy()).unwrap();
     let s = State::default().advance(Side(1)).advance(Feature(2));
-    assert_eq!(g.why_not(s, Tool(2)).unwrap()["status"], "not known");
+    assert_eq!(g.why_not(s, Tool(2)).unwrap()["status"], "open");
 }
 #[test]
 fn absent_outline_corner_cannot_fit() {
@@ -26,7 +26,7 @@ fn absent_outline_corner_cannot_fit() {
     j.features[2].corner_mm = None;
     let g = Graph::build(j, policy()).unwrap();
     let s = State::default().advance(Side(1)).advance(Feature(2));
-    assert_eq!(g.why_not(s, Tool(3)).unwrap()["status"], "not known");
+    assert_eq!(g.why_not(s, Tool(3)).unwrap()["status"], "open");
 }
 #[test]
 fn missing_exit_clearance_cannot_fit() {
@@ -37,7 +37,7 @@ fn missing_exit_clearance_cannot_fit() {
     assert_eq!(
         g.why_not(State::default().advance(Side(0)), Feature(0))
             .unwrap()["status"],
-        "not known"
+        "open"
     );
 }
 #[test]
@@ -276,7 +276,7 @@ fn explicit_absence_differs_from_a_missing_dimension() {
     let mut j = complete(job());
     j.sides[0].grip = Some(serde_json::from_value(json!({"source":"synthetic only"})).unwrap());
     let g = Graph::build(j, policy()).unwrap();
-    assert!(g.pick(State::default(), Side(0)).is_err());
+    assert!(g.pick(State::default(), Side(0)).unwrap().conditional);
 }
 
 #[test]

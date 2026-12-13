@@ -2,14 +2,14 @@
 use super::*;
 
 #[test]
-fn missing_grip_is_not_a_legal_pick() {
+fn missing_grip_is_a_conditional_pick() {
     let mut j = complete(job());
     j.sides[0].grip = None;
     let g = Graph::build(j, policy()).unwrap();
-    assert!(g.pick(State::default(), Side(0)).is_err());
+    assert!(g.pick(State::default(), Side(0)).unwrap().conditional);
     assert_eq!(
         g.why_not(State::default(), Side(0)).unwrap()["status"],
-        "not known"
+        "open"
     );
 }
 #[test]
@@ -19,12 +19,12 @@ fn nonfinite_tool_cannot_pass() {
     assert!(Graph::build(j, policy()).is_err());
 }
 #[test]
-fn missing_tool_facts_cannot_be_picked() {
+fn missing_tool_facts_require_review_when_picked() {
     let mut j = complete(job());
     j.tools[2].flute_mm = None;
     let g = Graph::build(j, policy()).unwrap();
     let s = State::default().advance(Side(1)).advance(Feature(2));
-    assert!(g.pick(s, Tool(2)).is_err());
+    assert!(g.pick(s, Tool(2)).unwrap().conditional);
 }
 #[test]
 fn rounded_direction_is_normalized() {
@@ -57,10 +57,10 @@ fn each_missing_input_is_excluded_from_legal_count() {
         }
         let g = Graph::build(j, policy()).unwrap();
         let row = g.why_not(pending(), Tool(2)).unwrap();
-        assert_eq!(row["status"], "not known", "case {n}");
+        assert_eq!(row["status"], "open", "case {n}");
         assert!(!row["missing"].as_str().unwrap().is_empty());
-        assert_eq!(g.options(pending())["count"], 0);
-        assert!(g.pick(pending(), Tool(2)).is_err());
+        assert_eq!(g.options(pending())["confirmed"], 0);
+        assert!(g.pick(pending(), Tool(2)).unwrap().conditional);
         assert_eq!(g.best(State::default())["exhaustive"], false);
     }
 }
@@ -83,7 +83,7 @@ fn tap_and_reamer_recheck_the_pilot() {
                 .advance(Tool(0));
             let row = g.why_not(s, Feature(1)).unwrap();
             if n == 3 {
-                assert_eq!(row["status"], "not known")
+                assert_eq!(row["status"], "open")
             } else {
                 assert_eq!(row["rule"], "pilot")
             }
@@ -114,7 +114,7 @@ fn slot_reach_is_neck_and_shoulder_not_disc() {
         let g = Graph::build(j, policy()).unwrap();
         let row = g.why_not(pending(), Tool(2)).unwrap();
         if n == 0 {
-            assert_eq!(row["status"], "open")
+            assert_eq!(row["status"], "confirmed")
         } else {
             assert_eq!(row["rule"], if n == 3 { "width" } else { "reach" })
         }
@@ -123,10 +123,10 @@ fn slot_reach_is_neck_and_shoulder_not_disc() {
 #[test]
 fn hole_limits_beat_general_which_beats_nominal() {
     for (d, band, want) in [
-        (4.01, None, "open"),
-        (4.03, None, "dead end"),
-        (4.01, Some([3.99, 4.]), "dead end"),
-        (4.0004, Some([3.99, 4.]), "not known"),
+        (4.01, None, "confirmed"),
+        (4.03, None, "forbidden"),
+        (4.01, Some([3.99, 4.]), "forbidden"),
+        (4.0004, Some([3.99, 4.]), "open"),
     ] {
         let mut j = job();
         j.features.truncate(1);
@@ -264,7 +264,7 @@ fn spot_is_for_the_edge_not_the_outline() {
         let g = Graph::build(j, policy()).unwrap();
         let row = g.why_not(pending(), Tool(2)).unwrap();
         if matches!(kind, "chamfer" | "deburr") {
-            assert_eq!(row["status"], "open")
+            assert_eq!(row["status"], "confirmed")
         } else {
             assert_eq!(row["rule"], "family")
         }
@@ -283,8 +283,8 @@ fn ranking_uses_role_counts_and_keeps_an_unknown_out_of_the_legal_total() {
     j.tools[3].holder = None;
     let g = Graph::build(j, policy()).unwrap();
     let row = g.options(pending());
-    assert_eq!(row["count"], 1);
-    assert_eq!(row["unknown"], 1);
+    assert_eq!(row["confirmed"], 1);
+    assert_eq!(row["open"], 1);
 }
 #[test]
 fn no_print_oversize_keeps_the_note_and_stays_unknown() {
@@ -322,7 +322,7 @@ fn a_zero_time_budget_is_not_exhaustive() {
     p.max_ms = 0;
     let g = Graph::build(one(), p).unwrap();
     assert_eq!(g.stats()["exhaustive"], false);
-    assert_eq!(g.options(State::default())["count"], 0);
+    assert_eq!(g.options(State::default())["confirmed"], 0);
 }
 #[test]
 fn machine_counts_do_not_make_a_bad_choice_legal() {

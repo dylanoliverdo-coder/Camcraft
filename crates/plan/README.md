@@ -39,7 +39,7 @@ camcraft-plan crates/plan/rules.json demo.json replay
 Each invocation starts fresh. Supply the full sequence of picks, using
 zero-based array indices. `pick` lists the options after those picks.
 `why-not` explains the last argument without applying it. In this example
-the first setup is unknown because the example omits assembly and size evidence. `pick` refuses it. `replay` can diagnose a recorded sequence despite such a refusal. The CLI prints
+the first setup stays open because grip, assembly and size evidence is missing. `pick` carries the outstanding questions in `plan_checks`. The CLI prints
 JSON on success and exits with an error for a refused pick.
 
 ## Describe the job
@@ -74,10 +74,35 @@ separately from the options search.
 
 ## Read the result
 
-`open` means the search found a finish under the supplied constraints.
-`dead end` means a rule blocks the pick or the search ruled out every
-finish. `not known` identifies absent evidence or an incomplete search. The legal count and `pick` exclude these rows.
-`opens` and `closes` compare selectable choices before and after a pick.
+Choices have three states. `confirmed` means a discrete finish exists under
+the stated constraints. These choices appear first. `open` choices can be
+picked and carry `to_check` items. Their descendants stay conditional.
+`forbidden` choices have a rule violation or an exhausted search with no
+continuation. They appear only under `blocked`. No status clears a machine.
+`opens` and `closes` compare witnessed continuations, excluding conditional ones.
+The older `best` search and footprint `compare` retain their strict semantics.
+They report witnesses only, even when a conditional pick is available.
+
+`expand` consumes an array of part views in mm (axis, top, bottom, stock_top,
+outer, edge_count, stations). It returns possible work, including alternatives
+for the outside wall. Choose the required operations and supply `needs`
+indices before searching. Spotting after drilling the same station is blocked.
+
+`next` reads a job and a separate object with `donors` (one sequence of
+operation kinds per independent program) and `cuts` in observation order.
+Supply the setup `side`, recorded `kind`, matched feature indices in
+`pieces` and a tool index only when represented. Use `unlinked_setup` for
+a group whose stock identity is unknown. It carries an explicit stock check
+instead of crediting removal across that boundary. Use distinct `stock_group`
+indices for independent work offsets. Set `center_cleared` on an interpolation
+only with feed evidence of a complete centre-clearing orbit. It can establish
+order, never pilot size or depth. A geometric association
+is partial, so this replay can only find open choices, never confirm them.
+It ranks kinds for the given side before testing the recorded sites and tool.
+Each donor votes once per kind following the last kind. The context rank
+prefers matches on the last two and set of prior kinds, then on the last
+two, then the single-kind baseline. Ties use lexical order in both lists.
+A missing association is unmatched, distinct from a rule against a choice.
 
 Each loading counts toward `max_setups` and costs `setup_minutes`, including
 the first. A feature pick reserves work at no cost. The tool pick completes
