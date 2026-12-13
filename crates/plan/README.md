@@ -245,17 +245,43 @@ on a physical site under a stable ID. Pass an array to
   partial or unknown), optional signed `left_mm` and optional `drill_mm`.
   Supply only observed earlier actions for this load and side. A partial
   contact is not a finish. A drilled opening can still require a thread.
-- `spot_required` with station IDs for the independent order check.
-  At prediction time use an empty array when the method is unknown.
+- Each feature may declare `requires` from its actual route (`spot_if_used`,
+  `pilot`, `hole`, `wall`, `rough`). These are prerequisites, never inferred
+  from future operations. A missing required predecessor removes the move.
+  Without a required method a single operation can rough and finish, a
+  cone can prepare an entry, or the previous setup can have cut the edge.
+  The rule table then attaches checks to the move. A recorded drill
+  establishes an order event only. The graph still checks pilot axis,
+  side and size.
+- Optional `stock` contains the registered prefix below. Match a probe to
+  a feature by ID, `xy_mm` and final diameter. A confirmed full through
+  disk removes that station before grouping. Keep threading or other
+  outstanding requirements distinct from a pilot diameter.
+- `spot_required` is the old retrospective label. Only `audit-moves` reads
+  it. Never send audit output to the picker. The list from `next` is
+  preliminary work kinds, not the concrete move menu.
 
-The output groups like sites with the same working state and alternatives.
-The before field is the most recent associated pass. An empty field means
-no such evidence. After describes intent. Show the setup, dimensions,
-remaining stock, grip, reach and drawing checks with the choices. Unknown
-amounts remain unknown. Never include the evaluation field `violation` or
-the required-spot labels in a prediction prompt.
+The command `moves` groups equal sites with matching states, requirements
+and alternatives. Empty groups disappear. Each group includes the latest
+associated action and simulation readings by site if available. The
+after field describes intent. Check stock, grip, reach, tool and drawing
+requirements separately. No planning move authorizes machining.
 
-The order checks in `rules.json` grade the first choice on the indicated
-sites. Any failing member fails a grouped move. A null result means no
-listed precedence conflict. It gives no assurance of physical coverage,
-tool suitability, setup continuity or clearance.
+## Inspecting stock
+
+`camcraft-plan RULES INPUT remaining` reads one stock group in mm.
+Provide XYZ `low` and `high`, optional cylinder axis (0, 1 or 2), `cell`
+pitch, `probes` with `id`, `xy` and optional final `through_mm` diameter,
+and `operations` in order. Each operation has `axis` [0,0,1], `radius`,
+`ball` flag, optional `corner` radius or `cone` cotangent and `segments`,
+each a pair of world XYZ feed endpoints. Cone endpoints are virtual tips.
+Supply only complete registered posted motion for a planning decision.
+Stop on unsupported geometry, offsets, motion or tool definitions.
+Native trajectory diagnostics do not qualify.
+
+The initial snapshot and one per operation report centre-cell heights,
+not face coverage. Null can mean air or an unmeasured point. A separate
+CamCraft sure cut bounds residual height over the full final disk from
+above, starting from the enclosing box. Only that upper bound at or below
+the stock bottom establishes breakthrough. False means unconfirmed.
+Neither a sampled centre nor a diameter in a tool record can close a hole.

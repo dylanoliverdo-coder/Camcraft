@@ -69,7 +69,13 @@ impl Graph {
     /// A mode may be repeated for different depths and locations. Only the
     /// pilot/spot order is advanced by station here, not the physical footprint.
     fn next_block(&self, state: State, i: usize, tool: Option<usize>) -> Option<Block> {
-        if let Some(b) = self.block(state, Pick::Feature(i)).filter(hard) {
+        // A prior drill event supplies pilot evidence. Its diameter and name do
+        // not prove through stock. Only the downstream simulator can close it.
+        let mut offered = state;
+        if matches!(self.job.features[i].kind.as_str(), "drill" | "pilot") {
+            offered.gone[i / 64] &= !(1 << (i % 64));
+        }
+        if let Some(b) = self.block(offered, Pick::Feature(i)).filter(hard) {
             return Some(b);
         }
         let cells = &self.tables[state.side?][i].cells;

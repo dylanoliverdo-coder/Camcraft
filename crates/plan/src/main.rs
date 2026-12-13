@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::{env, fs};
 fn main() -> Result<(), String> {
     let mut args = env::args().skip(1);
-    let usage = "plan RULES JOB options|pick|why-not|best|replay|recognize|compare|coverage|expand|profiles|next|moves|recesses|loads [observations.json or side:0 feature:1 tool:2 ...]";
+    let usage = "plan RULES JOB options|pick|why-not|best|replay|recognize|compare|coverage|expand|profiles|next|moves|audit-moves|remaining|recesses|loads [observations.json or side:0 feature:1 tool:2 ...]";
     let mut read = || fs::read(args.next().ok_or(usage)?).map_err(|e| e.to_string());
     let data = read()?;
     let mut rules: camcraft_plan::Policy =
@@ -37,12 +37,24 @@ fn main() -> Result<(), String> {
         println!("{}", camcraft_plan::operations::expand(&views)?);
         return Ok(());
     }
-    if cmd == "moves" {
+    if cmd == "remaining" {
+        let program: camcraft_plan::remaining::Prefix =
+            serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+        println!("{}", serde_json::json!(program.replay()?));
+        return Ok(());
+    }
+    if cmd == "moves" || cmd == "audit-moves" {
         let queries: Vec<camcraft_plan::moves::Question> =
             serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
         let menus = queries
             .iter()
-            .map(|q| q.menu(&rules.order_checks))
+            .map(|q| {
+                if cmd == "moves" {
+                    q.menu(&rules.order_checks)
+                } else {
+                    q.audit(&rules.order_checks)
+                }
+            })
             .collect::<Result<Vec<_>, _>>()?;
         println!("{}", serde_json::json!(menus));
         return Ok(());

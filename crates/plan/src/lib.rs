@@ -13,6 +13,7 @@ pub use fit::HoleRules;
 mod graph;
 mod list;
 pub mod moves;
+pub mod remaining;
 pub mod next;
 pub mod operations;
 pub mod profiles;

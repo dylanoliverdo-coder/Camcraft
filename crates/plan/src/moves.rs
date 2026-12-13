@@ -9,9 +9,12 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct Question {
     /// Features already filtered for this setup by the graph.
     features: Vec<Site>,
+    /// Complete registered posted prefix only. Never fill from native diagnostics.
+    stock: Option<crate::remaining::Prefix>,
     /// Only earlier actions in this stock group and approach.
     prior: Vec<Action>,
     /// Program-level requirement for scoring ONLY, never used to select or group.
+    #[serde(default)]
     spot_required: BTreeSet<String>,
 }
 #[derive(Deserialize)]
@@ -20,6 +23,10 @@ struct Site {
     id: String,
     size: String,
     kinds: BTreeSet<String>,
+    /// Independent route requirements. Never learn these from later moves.
+    #[serde(default)]
+    requires: BTreeSet<Prior>,
+    xy_mm: Option<[f64; 2]>,
     /// If this break is on a specified exterior wall.
     wall: Option<String>,
     /// Model hole diameter, if a single diameter is known.
@@ -37,6 +44,7 @@ struct Action {
 }
 #[derive(Default)]
 struct Stage {
+    done: bool,
     final_hole: bool,
     spot: bool,
     pilot: bool,
@@ -46,7 +54,7 @@ struct Stage {
     detail: String,
 }
 impl Stage {
-    fn observe(&mut self, a: &Action, site: &Site) {
+    fn observe(&mut self, a: &Action) {
         let after = a
             .left_mm
             .map(|d| format!(" leave {d:.4}"))
@@ -56,10 +64,6 @@ impl Stage {
             "spot" => self.spot = true,
             "drill" | "interpolate" => {
                 self.pilot = true;
-                self.finished |= a
-                    .drill_mm
-                    .zip(site.diameter_mm)
-                    .is_some_and(|(d, b)| d >= b);
                 self.detail = match (a.kind.as_str(), a.drill_mm) {
                     ("drill", Some(d)) => format!("drilled {d:.4}"),
                     ("drill", None) => "drilled, size not known".into(),
@@ -81,7 +85,7 @@ impl Stage {
         match kind {
             "spot" => self.spot || self.pilot || self.finished,
             "chamfer" | "deburr" => self.edge,
-            "drill" | "interpolate" => self.pilot || self.finished,
+            "drill" | "interpolate" => self.finished,
             // A pilot at the nominal cylinder size may still need a thread.
             "tap" => self.final_hole,
             _ => self.finished,
@@ -89,18 +93,25 @@ impl Stage {
     }
 }
 
-/// Order is graded independently. In particular, a selectable finish can be
-/// premature. Stock, fixtures and the need for optional work remain open.
+/// A mandatory predecessor blocks. A conventional order with known exceptions
+/// produces an attention point when the route does not require it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OrderCheck {
     name: String,
     kinds: BTreeSet<String>,
     needs: Prior,
+    policy: Missing,
     pub why: String,
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Missing {
+    Ban,
+    NoteUnlessRequired,
+}
+#[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
 enum Prior {
     SpotIfUsed,
@@ -143,13 +154,31 @@ fn effect(kind: &str, pass: &str) -> &'static str {
 
 impl Question {
     pub fn menu(&self, checks: &[OrderCheck]) -> Result<Value, String> {
+        self.build(checks, false)
+    }
+    /// Retrospective order test only. Includes moves withheld from the menu.
+    pub fn audit(&self, checks: &[OrderCheck]) -> Result<Value, String> {
+        self.build(checks, true)
+    }
+    fn build(&self, checks: &[OrderCheck], audit: bool) -> Result<Value, String> {
         if checks.is_empty() {
             return Err("missing order checks".into());
         }
+        let snapshot = self
+            .stock
+            .as_ref()
+            .map(|p| p.replay())
+            .transpose()?
+            .and_then(|mut r| r.pop())
+            .unwrap_or_default();
         let mut states = BTreeMap::new();
         for f in &self.features {
             if f.id.is_empty()
                 || f.diameter_mm.is_some_and(|d| !d.is_finite() || d <= 0.)
+                || f.requires
+                    .iter()
+                    .any(|r| !checks.iter().any(|c| c.needs == *r))
+                || f.xy_mm.is_some_and(|q| q.iter().any(|x| !x.is_finite()))
                 || states.contains_key(&f.id)
             {
                 return Err("invalid or repeated feature".into());
@@ -162,7 +191,17 @@ impl Question {
                     {
                         return Err("invalid prior size".into());
                     }
-                    stage.observe(action, f);
+                    stage.observe(action);
+                }
+            }
+            if let Some(read) = snapshot.get(&f.id) {
+                if Some(read.xy) != f.xy_mm
+                    || (read.through_mm.is_some() && read.through_mm != f.diameter_mm)
+                {
+                    return Err(format!("stock station mismatch at {}", f.id));
+                }
+                if read.through {
+                    stage.done = true;
                 }
             }
             states.insert(f.id.clone(), stage);
@@ -170,6 +209,9 @@ impl Question {
         let mut groups = BTreeMap::<_, Vec<&Site>>::new();
         for f in &self.features {
             let st = &states[&f.id];
+            if st.done {
+                continue;
+            }
             let wall = f
                 .wall
                 .as_ref()
@@ -186,6 +228,7 @@ impl Question {
             groups
                 .entry((
                     &f.size,
+                    &f.requires,
                     &st.detail,
                     kinds,
                     st.rough,
@@ -198,7 +241,7 @@ impl Question {
                 .push(f);
         }
         let mut menu = vec![];
-        for ((size, before, kinds, rough, _, _, _, wall), sites) in groups {
+        for ((size, requires, before, kinds, rough, _, _, _, wall), sites) in groups {
             let ids = sites.iter().map(|s| &s.id).collect::<Vec<_>>();
             let mut choices = vec![];
             for kind in kinds {
@@ -208,137 +251,56 @@ impl Question {
                     _ => &["finish"],
                 };
                 for pass in passes {
-                    let bad = checks
-                        .iter()
-                        .find(|check| {
-                            sites.iter().any(|s| {
-                                check.fails(
-                                    kind,
-                                    pass,
-                                    &states[&s.id],
-                                    self.spot_required.contains(&s.id),
-                                    wall,
-                                )
-                            })
-                        })
-                        .map(|c| &c.name);
-                    choices.push(
-                        json!({"kind":kind,"pass":pass,"violation":bad,"after":effect(kind,pass)}),
-                    );
+                    let mut blocked = Vec::new();
+                    let mut notes = Vec::new();
+                    let mut violation = None;
+                    for check in checks {
+                        if !sites.iter().any(|s| {
+                            check.fails(
+                                kind,
+                                pass,
+                                &states[&s.id],
+                                requires.contains(&Prior::SpotIfUsed)
+                                    || (audit && self.spot_required.contains(&s.id)),
+                                wall,
+                            )
+                        }) {
+                            continue;
+                        }
+                        violation.get_or_insert(&check.name);
+                        if matches!(check.policy, Missing::Ban) || requires.contains(&check.needs) {
+                            blocked.push(&check.name);
+                        } else {
+                            notes.push(&check.why);
+                        }
+                    }
+                    if !audit && !blocked.is_empty() {
+                        continue;
+                    }
+                    let mut choice =
+                        json!({"kind":kind,"pass":pass,"notes":notes,"after":effect(kind,pass)});
+                    if audit {
+                        choice["violation"] = json!(violation);
+                        choice["blocked"] = json!(blocked);
+                    }
+                    choices.push(choice);
                 }
             }
-            menu.push(json!({"sites":ids,"size":size,"before":before,"choices":choices}));
+            if choices.is_empty() {
+                continue;
+            }
+            let stock = ids
+                .iter()
+                .filter_map(|id| snapshot.get(*id).map(|reading| (*id, reading)))
+                .collect::<BTreeMap<_, _>>();
+            menu.push(
+                json!({"sites":ids,"size":size,"before":before,"stock":stock,"choices":choices}),
+            );
         }
         Ok(json!(menu))
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    fn checks() -> Vec<OrderCheck> {
-        serde_json::from_str::<crate::Policy>(include_str!("../rules.json"))
-            .unwrap()
-            .order_checks
-    }
-    fn grade(prior: Value, required: Value) -> Value {
-        let q:Question=serde_json::from_value(json!({
-        "features":[{"id":"H","size":"D6x8","diameter_mm":6,"kinds":["spot","drill","tap","ream","chamfer"]},
-        {"id":"W","size":"30x40","kinds":["outline"]},{"id":"E","size":"outside","wall":"W","kinds":["deburr"]}],
-        "prior":prior,"spot_required":required
-    })).unwrap();
-        q.menu(&checks())
-            .unwrap()
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|g| g["choices"].as_array().unwrap())
-            .map(|c| {
-                (
-                    format!(
-                        "{} {}",
-                        c["pass"].as_str().unwrap(),
-                        c["kind"].as_str().unwrap()
-                    ),
-                    c["violation"].clone(),
-                )
-            })
-            .collect::<serde_json::Map<String, Value>>()
-            .into()
-    }
-    #[test]
-    fn precedence() {
-        let m = grade(json!([]), json!(["H"]));
-        for k in [
-            "finish outline",
-            "finish deburr",
-            "prepare drill",
-            "finish tap",
-            "finish ream",
-            "finish chamfer",
-        ] {
-            assert!(m[k].is_string());
-        }
-        assert_eq!(grade(json!([]), json!([]))["prepare drill"], Value::Null);
-    }
-    #[test]
-    fn progression() {
-        let a = json!([{"kind":"outline","pass":"rough","sites":["W"],"left_mm":1},{"kind":"spot","pass":"prepare","sites":["H"]}]);
-        let m = grade(a.clone(), json!(["H"]));
-        assert!(m.get("prepare spot").is_none() && m.get("rough outline").is_none());
-        assert_eq!(m.get("prepare drill"), Some(&Value::Null));
-        assert_eq!(m.get("finish outline"), Some(&Value::Null));
-        let m = grade(
-            json!([{"kind":"outline","pass":"finish","sites":["W"]},{"kind":"drill","pass":"prepare","sites":["H"],"drill_mm":5}]),
-            json!([]),
-        );
-        assert!(m.get("finish outline").is_none() && m.get("prepare drill").is_none());
-        for k in [
-            "finish tap",
-            "finish ream",
-            "finish deburr",
-            "finish chamfer",
-        ] {
-            assert_eq!(m.get(k), Some(&Value::Null));
-        }
-    }
-    #[test]
-    fn group_without_using_label() {
-        let mut q:Question=serde_json::from_value(json!({"features":[{"id":"a","size":"D3","kinds":["drill"]},{"id":"b","size":"D3","kinds":["drill"]}],"prior":[],"spot_required":[]})).unwrap();
-        let a = q.menu(&checks()).unwrap();
-        assert_eq!(a[0]["sites"], json!(["a", "b"]));
-        q.spot_required.insert("b".into());
-        let b = q.menu(&checks()).unwrap();
-        assert_eq!(a[0]["sites"], b[0]["sites"]);
-        assert!(b[0]["choices"][0]["violation"].is_string());
-    }
-
-    #[test]
-    fn no_recut_on_finished_face_or_tapped_station() {
-        let q: Question = serde_json::from_value(json!({
-            "features":[{"id":"top","size":"10x10","kinds":["face"]},
-                        {"id":"a","size":"D4","kinds":["tap","drill","spot","ream"]}],
-            "prior":[{"sites":["top"],"kind":"face","pass":"finish","left_mm":0},
-                     {"sites":["a"],"kind":"drill","pass":"prepare","drill_mm":3},
-                     {"sites":["a"],"kind":"tap","pass":"finish"}],
-            "spot_required":[]
-        }))
-        .unwrap();
-        assert_eq!(q.menu(&checks()).unwrap(), json!([]));
-    }
-    #[test]
-    fn pilot_only_at_its_station() {
-        let q: Question = serde_json::from_value(json!({
-            "features":[{"id":"a","size":"D4","kinds":["tap"]},
-                        {"id":"b","size":"D4","kinds":["tap"]}],
-            "prior":[{"sites":["a"],"kind":"drill","pass":"prepare","drill_mm":3}],
-            "spot_required":[]
-        }))
-        .unwrap();
-        let out = q.menu(&checks()).unwrap();
-        assert_eq!(out[0]["sites"], json!(["b"]));
-        assert_eq!(out[0]["choices"][0]["violation"], "pilot before final hole");
-        assert_eq!(out[1]["choices"][0]["violation"], Value::Null);
-        assert!(q.menu(&[]).is_err());
-    }
-}
+#[path = "moves_tests.rs"]
+mod tests;
