@@ -182,6 +182,16 @@
         "margin_mm": 0
       }
     },
+    "face_stock": {
+      "name": "No top allowance",
+      "blocks": "facing a surface with no material above its specified plane",
+      "why": "The declared stock already ends at the requested plane. Check the blank before scheduling a skim.",
+      "source": "Process planning, top stock minus target height in the selected view.",
+      "limit": {
+        "comparison": "<=",
+        "margin_mm": 0
+      }
+    },
     "stock": {
       "name": "Past floor",
       "blocks": "negative floor allowance",

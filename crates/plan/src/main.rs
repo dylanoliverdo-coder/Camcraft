@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::{env, fs};
 fn main() -> Result<(), String> {
     let mut args = env::args().skip(1);
-    let usage = "plan RULES JOB options|pick|why-not|best|replay|recognize|compare|coverage|expand|next|recesses|loads [observations.json or side:0 feature:1 tool:2 ...]";
+    let usage = "plan RULES JOB options|pick|why-not|best|replay|recognize|compare|coverage|expand|profiles|next|recesses|loads [observations.json or side:0 feature:1 tool:2 ...]";
     let mut read = || fs::read(args.next().ok_or(usage)?).map_err(|e| e.to_string());
     let data = read()?;
     let mut rules: camcraft_plan::Policy =
@@ -43,6 +43,16 @@ fn main() -> Result<(), String> {
         println!(
             "{}",
             serde_json::to_value(body.loads(&rules.vise)?).map_err(|e| e.to_string())?
+        );
+        return Ok(());
+    }
+    if cmd == "profiles" {
+        let jobs: Vec<camcraft_plan::profiles::Profile> =
+            serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+        let results: Result<Vec<_>, _> = jobs.iter().map(|p| p.witnesses()).collect();
+        println!(
+            "{}",
+            serde_json::to_value(results?).map_err(|e| e.to_string())?
         );
         return Ok(());
     }

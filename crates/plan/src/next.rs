@@ -174,7 +174,8 @@ impl Graph {
                     .map(|i| i + 1)
             };
             out.push(
-                json!({"menu":similar,"support":menu,"baseline":common,"rank":rank(&similar),
+                json!({"menu":common,"support":menu,"baseline":common,"rank":rank(&common),
+                "similar":similar,"similar_rank":rank(&similar),
                 "base":rank(&common),"status":status,"reason":cut.missing,"blocks":reasons,
                 "to_check":checks}),
             );

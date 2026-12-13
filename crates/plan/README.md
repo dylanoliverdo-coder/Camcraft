@@ -99,7 +99,8 @@ only with feed evidence of a complete centre-clearing orbit. It can establish
 order, never pilot size or depth. A geometric association
 is partial, so this replay can only find open choices, never confirm them.
 It ranks kinds for the given side before testing the recorded sites and tool.
-Each donor votes once per kind following the last kind. The context rank
+The default menu and rank use the most common next move. Each donor votes once
+per kind following the last kind. The optional `similar_rank` diagnostic
 prefers matches on the last two and set of prior kinds, then on the last
 two, then the single-kind baseline. Ties use lexical order in both lists.
 A missing association is unmatched, distinct from a rule against a choice.
@@ -214,3 +215,17 @@ identify entries with a level disc sweep overlapping the projected gap within
 its height. Do not bridge rapids. This is contact evidence only. Tessellation,
 interior obstructions, radial entry, neck, grip and the finished area still
 need separate evidence. An enclosed void may have a pair as well.
+
+## Profile associations and facing
+
+For a facing feature, `depth_mm` is material above the target plane in
+the selected setup. Leave it absent when stock is unknown. A measured
+zero blocks the face even if the part recognizer found a support plane.
+
+The `profiles` command takes a JSON array of feeds, vertical walls, cutter
+radius, signed wall allowance, flute length and association tolerance in
+millimetres. Orient each straight wall with its free side on the left.
+Supply cylinder centres in XY and indicate an internal surface with
+`internal: true`. Check returned witness points against the bounded native
+face before associating the operation. A match can identify a rough pass.
+It never counts as full footprint evidence or changes `coverage`.

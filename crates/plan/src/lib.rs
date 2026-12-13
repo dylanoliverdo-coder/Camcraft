@@ -14,6 +14,7 @@ mod graph;
 mod list;
 pub mod next;
 pub mod operations;
+pub mod profiles;
 mod table;
 #[cfg(test)]
 mod tests;

@@ -190,6 +190,11 @@ impl Graph {
                 if j.sides[side].jaws.contains(&i) {
                     return Some(Block("jaws", format!("setup {side}, piece {i}")));
                 }
+                if f.kind == "face"
+                    && let Some(b) = self.policy.check("face_stock", f.depth_mm, Some(0.))
+                {
+                    return Some(b);
+                }
                 if let Some(b) = self.policy.check("stock", f.through_clearance_mm, Some(0.)) {
                     return Some(b);
                 }

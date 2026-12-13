@@ -166,3 +166,46 @@ fn plan_preserves_checks_on_the_finished_plate() {
     assert!(checks[0]["to_check"].to_string().contains("grip"));
     assert!(checks[2]["to_check"].to_string().contains("holder"));
 }
+
+#[test]
+fn common_next_is_the_default_even_if_the_longer_context_disagrees() {
+    let mut j = job();
+    let extra = plate();
+    j.features
+        .push(serde_json::from_value(extra[0].clone()).unwrap());
+    j.features
+        .push(serde_json::from_value(extra[1].clone()).unwrap());
+    let g = Graph::build(j, policy()).unwrap();
+    let rows=g.next_steps(serde_json::from_value(json!({
+       "donors":[["face","outline","face"],["spot","outline","outline"],["pocket","outline","outline"]],
+       "cuts":[{"side":0,"kind":"face","pieces":[3]},
+          {"side":0,"kind":"outline","pieces":[4]},
+          {"side":0,"kind":"face","pieces":[3]}]})).unwrap()).unwrap();
+    assert_eq!(rows[2]["menu"][0], "outline");
+    assert_eq!(rows[2]["similar"][0], "face");
+    assert_eq!(rows[2]["rank"], 2);
+    assert_eq!(rows[2]["similar_rank"], 1);
+}
+
+#[test]
+fn flush_support_plane_cannot_reintroduce_facing() {
+    for depth in [None, Some(0.5), Some(0.)] {
+        let mut j = job();
+        j.features
+            .push(serde_json::from_value(plate()[0].clone()).unwrap());
+        j.features[3].depth_mm = depth;
+        let g = Graph::build(j, policy()).unwrap();
+        let rows = g
+            .next_steps(sequence(json!([{"side":0,"kind":"face","pieces":[3]}])))
+            .unwrap();
+        let state = g.pick(State::default(), Side(0)).unwrap();
+        if depth == Some(0.) {
+            assert_eq!(g.why_not(state, Feature(3)).unwrap()["rule"], "face_stock");
+            assert!(!rows[0]["menu"].as_array().unwrap().contains(&json!("face")));
+            assert!(g.pick(state, Feature(3)).is_err());
+        } else {
+            assert_eq!(rows[0]["status"], "open");
+            assert!(g.pick(state, Feature(3)).is_ok());
+        }
+    }
+}

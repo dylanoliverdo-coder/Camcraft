@@ -117,6 +117,7 @@ impl Job {
             "corner",
             "width",
             "stock",
+            "face_stock",
             "collision",
             "supply",
             "future",
@@ -124,8 +125,10 @@ impl Job {
             "unknown",
         ] {
             if !p.rules.get(key).is_some_and(|r| {
-                matches!(key, "width" | "reach" | "corner" | "stock" | "collision")
-                    == r.limit.is_some()
+                matches!(
+                    key,
+                    "width" | "reach" | "corner" | "stock" | "face_stock" | "collision"
+                ) == r.limit.is_some()
                     && [&r.name, &r.source, &r.blocks, &r.why]
                         .iter()
                         .all(|s| !s.trim().is_empty())
@@ -133,7 +136,7 @@ impl Job {
                 return Err(format!("missing rule or evidence: {key}"));
             }
         }
-        if p.rules.len() != 20
+        if p.rules.len() != 21
             || !["tap", "ream", "bore"]
                 .iter()
                 .all(|k| p.pilots.iter().any(|v| v.as_str() == *k))
