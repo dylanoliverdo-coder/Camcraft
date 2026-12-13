@@ -8,6 +8,7 @@ pub mod load;
 pub use compare::Observation;
 use holding::{Evidence, Grip, Holder, Vise};
 pub mod recognition;
+pub mod recess;
 pub use fit::HoleRules;
 mod graph;
 mod list;
@@ -50,6 +51,8 @@ pub struct Side {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Feature {
+    /// Distinct donor programs by tool for this piece. Omit for kind-only ranks.
+    pub programs_by_tool: Option<Vec<u64>>,
     pub label: String,
     pub kind: String,
     pub axis: [f64; 3],

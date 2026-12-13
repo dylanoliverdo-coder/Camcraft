@@ -40,6 +40,30 @@ impl Graph {
     fn rank(&self, s: State, wanted: &[Pick]) -> Value {
         let start = Instant::now();
         let ordered = self.ranked(s);
+        let global = |p: Pick| match p {
+            Pick::Tool(t) => self.job.tools[t]
+                .uses
+                .get("all")
+                .copied()
+                .unwrap_or_default(),
+            _ => 0,
+        };
+        let base = if s.pending.is_some() {
+            let mut same = ordered.clone();
+            // Resolve equal-count tools by original inventory order in both lists.
+            same.sort_by_key(|&(p, known, _)| {
+                (
+                    !known,
+                    std::cmp::Reverse(global(p)),
+                    if let Pick::Tool(t) = p { t } else { usize::MAX },
+                )
+            });
+            same.iter()
+                .position(|x| wanted.contains(&x.0))
+                .map(|p| p + 1)
+        } else {
+            None
+        };
         let seconds = start.elapsed().as_secs_f64();
         let first = ordered.iter().position(|x| wanted.contains(&x.0));
         let rank = first.map(|i| i + 1);
@@ -77,7 +101,7 @@ impl Graph {
         } else {
             reason = Some("absent from inventory".into())
         }
-        json!({"choice":pick,"rank":rank,"tied":first.map(|i| ordered.iter().filter(|r|r.1==ordered[i].1&&r.2==ordered[i].2).count()),"open":open,"reason":reason,"note":note,"train_uses":first.map(|i|ordered[i].2),
+        json!({"choice":pick,"rank":rank,"global_rank":base,"tied":first.map(|i| ordered.iter().filter(|r|r.1==ordered[i].1&&r.2==ordered[i].2).count()),"open":open,"reason":reason,"note":note,"train_uses":first.map(|i|ordered[i].2),
  "listed":ordered.len(),"legal":ordered.iter().filter(|r|r.1).count(),"seconds":seconds})
     }
 

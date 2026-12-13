@@ -229,7 +229,13 @@ impl Graph {
             Pick::Feature(i) => self.job.features[i].uses,
             Pick::Tool(t) => s
                 .pending
-                .and_then(|i| self.job.tools[t].uses.get(&self.job.features[i].kind))
+                .and_then(|i| {
+                    let f = &self.job.features[i];
+                    f.programs_by_tool
+                        .as_ref()
+                        .map(|counts| &counts[t])
+                        .or_else(|| self.job.tools[t].uses.get(&f.kind))
+                })
                 .copied()
                 .unwrap_or_default(),
         }

@@ -164,3 +164,28 @@ is the strict count. Each hole and each station must match. Partial work
 does not mark a feature gone or extend the legal prefix. With
 `PLAN_PROFILE` set, `recognize` writes individual facet grouping and
 drill recognition timings to stderr.
+
+## Comparing observed work
+
+For each feature, optional `programs_by_tool` gives one distinct-program
+count per assembly in inventory order. Build it on different parts.
+Omit it to use kind frequencies. Supply each tool's overall program count
+in `uses.all` to compare both orders on the identical menu. In the replay
+`rank` follows the feature evidence and `global_rank` the overall count.
+Break equal counts in inventory order. Neither rank makes a choice legal.
+Check `open`, `legal_prefix`, coverage, and any missing setup or tool facts.
+
+Run `camcraft-plan RULES INPUT recesses` in an orthogonal work frame (mm).
+Supply `planes` from planar faces perpendicular to the work axis. Each has a
+unique numeric `face`, `z`, outward direction flag `up`, and projected XY
+`triangles` of its actual trim. Supply all such faces together. Upward and
+downward patches must overlap in projection. Intervening planar material is
+subtracted. Use the result as possible side work even when a general face
+classifier named each plane an exterior face.
+
+Optional `discs` have radius, axial thickness and disjoint tool-bottom feed
+segments as XYZ endpoint pairs. The returned zero-based `feed_indices`
+identify entries with a level disc sweep overlapping the projected gap within
+its height. Do not bridge rapids. This is contact evidence only. Tessellation,
+interior obstructions, radial entry, neck, grip and the finished area still
+need separate evidence. An enclosed void may have a pair as well.

@@ -157,7 +157,10 @@ impl Job {
             }
         }
         for f in &self.features {
-            if (f.blind && f.through_clearance_mm.is_some())
+            if f.programs_by_tool
+                .as_ref()
+                .is_some_and(|counts| counts.len() != self.tools.len())
+                || (f.blind && f.through_clearance_mm.is_some())
                 || (f.no_inside_corner && f.corner_mm.is_some())
                 || axis(f.axis).is_err()
                 || !p.roles.contains_key(&f.kind)

@@ -303,3 +303,25 @@ fn zero_volume_does_not_define_a_removal() {
     b.removals = vec![[[1., 1., 1.], [1., 1., 1.]]];
     assert!(b.loads(&policy().vise).is_err());
 }
+
+#[test]
+fn local_program_support_reorders_only_eligible_tools() {
+    let mut j = complete(job());
+    j.features[2].corner_mm = Some(4.);
+    j.features[2].programs_by_tool = Some(vec![100, 100, 1, 5]);
+    j.tools[2].uses.insert("all".into(), 12);
+    let g = Graph::build(j, policy()).unwrap();
+    let s = State::default()
+        .advance(Pick::Side(1))
+        .advance(Pick::Feature(2));
+    let list = g.ranked(s);
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0], (Pick::Tool(3), true, 5));
+    assert_eq!(list[1].0, Pick::Tool(2));
+}
+#[test]
+fn counts_cannot_shift_onto_other_tools() {
+    let mut j = complete(job());
+    j.features[2].programs_by_tool = Some(vec![1, 2]);
+    assert!(Graph::build(j, policy()).is_err());
+}
