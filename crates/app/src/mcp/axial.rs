@@ -6,6 +6,18 @@ use serde_json::{Map, Value, json};
 
 pub(super) const TOOLS: &[Tool] = &[
     Tool {
+        name: "plan_reverse",
+        description: "Read back exactly two setups with a verified program, a named second fixture and real carried stock. Explicit prior and targets are ordered operation keys. No clamping or dimensional certification.",
+        schema: reverse::schema,
+        run: reverse::run,
+    },
+    Tool {
+        name: "plan_countersink",
+        description: "Check the included angle and envelope for a through pilot against a print. World mm, zero-based plan_hole_floors index if recognized. No operation or cutting credit.",
+        schema: sink_schema,
+        run: sink,
+    },
+    Tool {
         name: "plan_hole_guard",
         description: "Check wide seats on this side and pilot sizes before finishing. World mm. An empty issue list is not operation verification.",
         schema: guard_schema,
@@ -87,3 +99,34 @@ fn thread(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> {
  {"kind":"drill","tool":d,"source":model,"params":recipe["pilot"]},
  {"kind":"thread","tool":t,"source":model,"params":recipe["finish"]}]}))
 }
+
+fn sink_schema() -> Value {
+    json!({"type":"object","required":["model","print"],"properties":{
+        "model":{"type":"string"},"hole":{"type":"integer","minimum":0},
+        "print":{"type":"object","required":["pilot","mouth","surface_z","included_deg"]},
+        "cutter":{"type":"object","required":["diameter","included_deg"],"properties":{
+            "diameter":{"type":"number"},"included_deg":{"type":"number"},
+            "tip":{"type":"number"},"flute":{"type":"number"},"stickout":{"type":"number"}}}}})
+}
+fn sink(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> {
+    let holes = census(env, req_str(a, "model")?)?;
+    let spec: camcraft_plan::sink::Demand = field(a, "print")?;
+    let hole = if a.contains_key("hole") {
+        let i: usize = field(a, "hole")?;
+        Some(
+            holes
+                .get(i)
+                .ok_or_else(|| format!("no bore {i} in this pose"))?,
+        )
+    } else {
+        None
+    };
+    let cutter = if a.contains_key("cutter") {
+        Some(field(a, "cutter")?)
+    } else {
+        None
+    };
+    spec.check(hole, cutter.as_ref())
+}
+
+mod reverse;

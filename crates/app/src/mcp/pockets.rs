@@ -74,9 +74,15 @@ fn index_of(a: &Map<String, Value>, count: usize) -> Result<Option<usize>, Strin
 pub(super) fn detect_pockets(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> {
     let name = req_str(a, "model")?;
     req_model(env, name)?;
-    let found = recognize::pockets_of(&env.world, name)?;
+    let setup = opt_str(a, "setup")?;
+    if let Some(n) = setup
+        && crate::setup::active(&env.world).as_deref() != Some(n)
+    {
+        return Err(format!("activate setup '{n}' first"));
+    }
+    let found = recognize::pockets_in(&env.world, name, setup)?;
     let rows: Vec<Value> = found.iter().enumerate().map(|(i, p)| pocket_view(&env.world, name, i, p)).collect();
-    let mut out = json!({ "model": name, "frame": "world", "count": found.len(), "features": rows });
+    let mut out = json!({ "model": name, "frame": setup.unwrap_or("world"), "count": found.len(), "features": rows });
     let pick = index_of(a, found.len())?;
     let tool = opt_str(a, "tool")?;
     let op_name = opt_str(a, "name")?;
@@ -99,6 +105,7 @@ pub(super) fn s_detect_pockets() -> Value {
     json!({
         "type": "object",
         "properties": {
+            "setup": { "type":"string", "description":"Name the active setup to recognize and create in its frame. Omit for document coordinates." },
             "model": { "type": "string", "description": "Model name (see get_job)." },
             "create": { "type": "integer", "minimum": 0,
                 "description": "Optional: the index of a listed feature to machine - adds a Pocket (or a Slot for a round- or open-ended slot) with its area and depths from the feature, one undo step." },

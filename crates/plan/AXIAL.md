@@ -20,3 +20,37 @@ These planning calls read the first upright setup in millimetres. Keep the same 
 |feed and spindle|document and machine settings|Use CamCraft's tool and operation controls and verify again after changes.|
 
 The floor probe can consume one closed, explicitly dimensioned STEP import from the same thread. Any byte difference or a missing handoff triggers ordinary import. Only complete floor readings for exactly the same STEP bytes, pose and hole vector can be reused. Mouth recognition is always fresh.
+
+## Conical seats
+
+Use `plan_countersink` with `model`, the zero-based `hole` in that first setup,
+and `print` containing `pilot`, `mouth`, `surface_z` and `included_deg`. All
+lengths are mm. Omitting the hole asks for a tool specification only. The
+`cutter` record takes `diameter`, `included_deg`, `tip` (diameter), `flute`
+and `stickout`. No missing number stands for zero. Target and cutter have
+no implicit choice. Only a through pilot with a matching cone junction,
+a documented sharp point, sufficient projection, and the exact flank can
+return an axis depth. Confirm the model's flank separately. This is a tool
+request, never a cut. A truncated cone is outside native verification.
+
+## Back work
+
+`detect_pockets` takes an optional `setup`. Omission keeps document coordinates.
+Specify the active setup to read and create in its placed frame. New targets
+must come from this frame. Keep the original solid and first operations.
+
+For a two-hold job, generate and verify the front operations first. Use
+`add_setup` with `datum_from`, then `turn_part` about X through 180 degrees
+with pivot `part_centre`. Read the actual placement back. Select
+`from_previous` if it is not already effective. Set the second offset, place
+the second hold, generate and verify again. Then call `plan_reverse` with
+`model`, `prior` and `targets` (complete ordered operation keys on each
+side) and `hold` (second fixture name). It resimulates the job, checking
+the effective stock source. A clean stock result is separate from the
+fixture, gripping force and feature checks.
+
+The caller chooses the fixtures, jaw opening, placement, offset, cutters
+and strategies through ordinary CamCraft commands. There are no implicit
+fixtures or targets. Only the front-as-modelled and X half-turn alignment
+pair is accepted by this reader. A different hold order, absent operation
+or fresh second block would check a different workpiece.

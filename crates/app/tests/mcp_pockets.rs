@@ -354,3 +354,22 @@ fn a_bad_pocket_parameter_is_refused_by_field_name() {
     assert_eq!(ops(&mut c), 1, "the refused add creates nothing");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn pocket_frame_is_explicit_and_reverse_requires_stock_and_fixture() {
+    let mesh = block_with_pocket(30.0, 20.0, &rounded_rect(15.0, 8.0, 4.0, 6), 8.0, 20.0);
+    let (mut c, dir) = job("flip", &mesh);
+    c.ok("add_setup", json!({"name":"Front"}));
+    c.ok("add_setup", json!({"name":"Back","datum_from":"Front"}));
+    c.ok("turn_part", json!({"setup":"Back","deg":[180,0,0],"pivot":"part_centre"}));
+    let world = c.ok("detect_pockets", json!({"model":"part"}));
+    assert_eq!(world["count"], 1);
+    let back = c.ok("detect_pockets", json!({"model":"part","setup":"Back"}));
+    assert_eq!(back["count"], 0);
+    assert!(c.refused("detect_pockets", json!({"model":"part","setup":"Front"})).contains("activate"));
+    let plan = json!({"model":"part","prior":["Rough"],"targets":["Finish"],"hold":"Vise"});
+    assert!(c.refused("plan_reverse", plan.clone()).contains("missing fixture"));
+    c.ok("set_setup_stock_source", json!({"setup":"Back","source":"own"}));
+    assert!(c.refused("plan_reverse", plan).contains("previous stock"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

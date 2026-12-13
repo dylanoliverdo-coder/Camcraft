@@ -102,6 +102,11 @@ pub struct Pocket {
 /// # Errors
 /// A name that is no model, or a model with no usable geometry.
 pub fn pockets_of(world: &World, name: &str) -> Result<Vec<Pocket>, String> {
+    pockets_in(world, name, None)
+}
+
+/// Reuse the same winding and floor recognition in a declared setup frame.
+pub(crate) fn pockets_in(world: &World, name: &str, setup: Option<&str>) -> Result<Vec<Pocket>, String> {
     let e = model::find_by_name(world, name).ok_or_else(|| format!("no model named '{name}'"))?;
     if !model::is_model(world, &e) {
         return Err(format!("'{name}' is not a model"));
@@ -119,7 +124,10 @@ pub fn pockets_of(world: &World, name: &str) -> Result<Vec<Pocket>, String> {
     if let Some(why) = winding_refusal(verdict) {
         return Err(format!("'{name}' {why}"));
     }
-    let loc = model::transform_of(world, &e).unwrap_or_default();
+    let loc = match setup {
+        None => model::transform_of(world, &e).unwrap_or_default(),
+        Some(s) => crate::setup_align::pose_in(world, &e, Some(s)).ok_or("missing part pose")?,
+    };
     let mesh = walls::Mesh::new(&tris, &loc);
     if mesh.usable == 0 {
         return Err(format!("'{name}' has no usable facets (every one degenerate or non-finite)"));
