@@ -1,8 +1,12 @@
 //! Offline options for fixed-axis operations. Provenance: fork process-plan graph, proof step zero.
 //! Reachability is conditional on the supplied facts. No list is machine clearance.
 mod compare;
+pub mod coverage;
 mod fit;
+pub mod holding;
+pub mod load;
 pub use compare::Observation;
+use holding::{Evidence, Grip, Holder, Vise};
 pub mod recognition;
 pub use fit::HoleRules;
 mod graph;
@@ -27,14 +31,14 @@ pub struct Job {
     #[serde(default)]
     pub trace: Vec<Pick>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Side {
     pub label: String,
     pub axis: [f64; 3],
     #[serde(default)]
     pub uses: u64,
-    pub grip: Option<String>,
+    pub grip: Option<Evidence<Grip>>,
     #[serde(default)]
     pub jaws: Vec<usize>,
     #[serde(default)]
@@ -63,6 +67,10 @@ pub struct Feature {
     #[serde(default)]
     pub uses: u64,
     pub depth_mm: Option<f64>,
+    #[serde(default)]
+    pub no_inside_corner: bool,
+    #[serde(default)]
+    pub blind: bool,
     pub corner_mm: Option<f64>,
     pub max_diameter_mm: Option<f64>,
     pub through_clearance_mm: Option<f64>,
@@ -72,7 +80,7 @@ pub struct Feature {
 pub struct Assembly {
     pub label: String,
     pub family: String,
-    pub holder: Option<String>,
+    pub holder: Option<Evidence<Holder>>,
     pub diameter_mm: f64,
     pub flute_mm: Option<f64>,
     pub stickout_mm: Option<f64>,
@@ -101,6 +109,7 @@ pub struct Quote {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
+    pub vise: Vise,
     pub rules: BTreeMap<String, Rule>,
     pub roles: BTreeMap<String, Vec<String>>,
     pub shared: Option<HoleRules>,

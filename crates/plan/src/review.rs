@@ -189,6 +189,7 @@ fn width_reach_equality_and_either_supply() {
 fn unpriced_parallel_finish_has_no_certified_best() {
     let mut j = one();
     j.features[0].corner_mm = None;
+    j.features[0].no_inside_corner = true;
     let g = Graph::build(j, policy()).unwrap();
     let b = g.best(pending());
     assert_eq!(b["priced_witness_minutes"], 3.);
@@ -299,6 +300,7 @@ fn no_print_oversize_keeps_the_note_and_stays_unknown() {
             side: 0,
             pieces: vec![0],
             tool: Some(0),
+            footprint: None,
         }])
         .unwrap();
     assert_eq!(r["steps"][2]["note"], "synthetic");
@@ -354,7 +356,8 @@ fn crossed_setup_and_wrong_group_are_rejected() {
         g.compare(&[crate::Observation {
             side: 0,
             pieces: vec![123],
-            tool: None
+            tool: None,
+            footprint: None,
         }])
         .is_err()
     );

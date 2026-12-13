@@ -47,7 +47,7 @@ JSON on success and exits with an error for a refused pick.
 Give the job a nonempty `source`. Labels describe rows. Indices identify
 them. The following checks use the supplied [rules.json](rules.json).
 
-* **Sides** (1 to 16). Give each side a unit direction `axis` and, if
+* **Sides** (1 to 256, at most eight million side/feature/tool cells). Give each side a unit direction `axis` and, if
   known, a `grip`. Use distinct rows for different grips. List indices in
   `jaws` for cuts the jaws cover, in `needs` for cuts required before
   loading, and in `loses_grip_after` for cuts that prevent any later
@@ -57,7 +57,9 @@ them. The following checks use the supplied [rules.json](rules.json).
   `needs` must be complete. For `tap`, `ream` and `bore`, include the completed pilot. The graph checks `center_mm` projected across the axis, the entry side and the pilot band against `pilot_mm`. Multiple possible pilot entry sides require confirmation. `other_axes` lists other possible directions for a piece.
   `depth_mm` is required reach, `corner_mm` limits cutter radius and
   `max_diameter_mm` limits cutter diameter. Negative `through_clearance_mm`
-  indicates a cut past the protected floor. Zero is allowed.
+  indicates a cut past the protected floor. Zero is allowed. A known
+  non-through cut uses `blind: true`. Report `no_inside_corner: true` only
+  with positive evidence. Omission is unknown, including on outlines.
 * **Tools** (1 to 4096). Each row identifies an assembly by index. Give
   its `family` and `diameter_mm`. Use separate rows for each `holder`.
   The policy maps feature kinds to families. Give both flute and stickout for axial reach. For a disc use neck and shoulder reach, stickout, thickness versus slot height and neck diameter versus neck space. Either a confirmed available assembly or a buyable one suffices. Unknown supply, width, holder, depth or clearance cannot certify fit.
@@ -111,10 +113,52 @@ asking for a finish, since the solver requires every supplied piece.
 `compare observations.json` takes a separate array of objects with side,
 pieces (indices touched by the cut), and tool (index or null). Populate
 these by matching motion to an already frozen inventory. The comparison
-uses the first supplied matching piece as representative and records all
+uses the first supplied matching piece as representative and records only fully covered
 observed pieces gone. It never extends the tool bank. A repeated pass can
 match geometry even when the graph already removed that piece.
 `ranked` returns the compact list, with confirmed picks first and then
 descending TRAIN `uses` within each status. Ties retain index order.
 Tool counts are keyed by role. Replay labels each prefix so that later
 conditional matches cannot count as uninterrupted legal steps.
+
+
+## Load and coverage evidence
+
+Run `camcraft-plan RULES BODY loads` with millimetre `bounds` (low and high
+XYZ), `source`, and a conservative `removals` box per indexed feature.
+Use `"shape":"block"` only for a solid blank, naming its evidence in source.
+Use `"shape":{"part":[{"face":1,"bounds":[[0,0,0],[20,0,10]]}]}`
+with the full list of certified planar rectangles. A pad must be material
+throughout. Never fill a trimmed face's voids with a bounding box.
+The returned side rows include jaw and parallel exclusions and loss of
+support on reloading. A clamping direction spans two opposed flats.
+Both seats must fit on the underside. This conservative version requires
+each contact rectangle on one face. Partial, offset and soft jaws need
+separate evidence. The parallel set in the default policy is unconfirmed.
+All resulting loads need review until the supplied policy records verified
+hardware. At or above the configured height over grip ratio, require review.
+
+Use the returned side as a unit with its jaw exclusions. A text grip or
+holder is only a label. A holder requires a nonempty source and sections
+of positive [height, lower diameter, upper diameter] in mm. Verify assembly
+clearance separately for each combination. The shared hole policy must
+supply consistent axis-line epsilons in both units.
+
+Run `camcraft-plan RULES WORK coverage` on an array of work-frame records.
+Each contains cutter radius, flute, tolerance, disjoint feed segments
+`feeds` as XYZ endpoint pairs, and the required `pieces` as detailed in
+[src/coverage.rs](src/coverage.rs). Supply flat-tool feed on planar
+floors, straight wall strips or one axial stroke per cycle station. Pre-group
+passes of the same work before replay. Preserve discontinuities between
+feeds. A high pass below stock top counts as contact. It cannot complete a
+floor. Include all required floor and wall patches for a compound removal.
+The check measures geometric coverage, not compliance with a print or
+safety of a machine operation. Curved walls and changing tool axes are
+outside this proof.
+
+A `compare` observation can include the same single work record under
+`footprint`. Observations without it are contact evidence only. `covered`
+is the strict count. Each hole and each station must match. Partial work
+does not mark a feature gone or extend the legal prefix. With
+`PLAN_PROFILE` set, `recognize` writes individual facet grouping and
+drill recognition timings to stderr.

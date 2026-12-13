@@ -1,4 +1,11 @@
 {
+  "vise": {
+    "name":"DX6",
+    "source":"workholding b1240ae36c SHOP_DX6, MIN_FLAT_PAD, shop_grip and parallel data. Parallel sizes are an unconfirmed stand-in.",
+    "width":152.4, "height":44.45, "opening":228.6, "min_grip":3.175,
+    "min_pad_width":6.0, "min_pad_height":2.0, "aspect_review":20.0,
+    "parallels":{"thickness":3.175,"length":152.4,"heights":[12.7,15.875,19.05,22.225,25.4,28.575,31.75,34.925,38.1,41.275,44.45],"confirmed":false}
+  },
   "max_states": 300000,
   "max_ms": 12000,
   "max_setups": 2,
@@ -228,6 +235,7 @@
     "bore"
   ],
   "corner_roles": [
+    "outline", "contour", "step", "slot",
     "pocket"
   ]
 }

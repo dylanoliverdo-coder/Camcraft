@@ -9,6 +9,7 @@ pub struct HoleRules {
     pub nominal_is_limit: bool,
     pub tool_rounding_units: f64,
     pub no_print_note: String,
+    pub axis_line_epsilon_in: f64,
     pub axis_line_epsilon_mm: f64,
 }
 impl HoleRules {
@@ -20,6 +21,9 @@ impl HoleRules {
             || self.priority != ["explicit_limits", "general_tolerance", "unknown"]
             || self.tool_rounding_units != 0.5
             || !self.axis_line_epsilon_mm.is_finite()
+            || !self.axis_line_epsilon_in.is_finite()
+            || (self.axis_line_epsilon_in * 25.4 - self.axis_line_epsilon_mm).abs()
+                > 4. * f64::EPSILON * self.axis_line_epsilon_mm
             || self.axis_line_epsilon_mm <= 0.
         {
             return Err("missing or incompatible shared hole rules".into());
@@ -95,7 +99,7 @@ impl Policy {
         {
             return Some(reason);
         }
-        if self.corner_roles.contains(&f.kind) && f.corner_mm.is_none() {
+        if self.corner_roles.contains(&f.kind) && f.corner_mm.is_none() && !f.no_inside_corner {
             missing.push("inside corner")
         }
         if f.max_diameter_mm.is_none() && !self.holes.contains(&f.kind) {
@@ -135,11 +139,12 @@ impl Policy {
                 }
             }
         }
-        if !t.holder.as_ref().is_some_and(|h| {
-            !h.trim().is_empty()
-                && !h.to_lowercase().contains("default")
-                && !h.to_lowercase().contains("unknown")
-        }) {
+        if !t
+            .holder
+            .as_ref()
+            .and_then(|h| h.facts())
+            .is_some_and(|h| h.valid())
+        {
             missing.push("holder")
         }
         if clearance.is_none() {

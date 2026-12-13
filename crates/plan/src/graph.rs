@@ -160,14 +160,14 @@ impl Graph {
                 {
                     return Some(Block("empty", "0 facing pieces".into()));
                 }
-                if side.grip.as_ref().is_none_or(|x| {
-                    x.trim().is_empty()
-                        || matches!(
-                            x.trim().to_ascii_lowercase().as_str(),
-                            "unknown" | "not known" | "none" | "not stated"
-                        )
-                }) {
+                let Some(grip) = side.grip.as_ref().and_then(|x| x.facts()) else {
                     return Some(Block("unknown", "grip not stated".into()));
+                };
+                if side.axis.get(grip.jaw_axis).is_none_or(|x| *x != 0.) {
+                    return Some(Block("unknown", "clamp axis not across the load".into()));
+                }
+                if let Some(why) = grip.issue(&self.policy.vise) {
+                    return Some(Block("unknown", why));
                 }
                 None
             }
@@ -188,6 +188,12 @@ impl Graph {
                 }
                 if let Some(b) = self.policy.check("stock", f.through_clearance_mm, Some(0.)) {
                     return Some(b);
+                }
+                if f.through_clearance_mm.is_none() && !f.blind {
+                    return Some(Block(
+                        "unknown",
+                        "exit clearance or blind termination".into(),
+                    ));
                 }
                 if self.policy.pilots.contains(&f.kind)
                     && let Some(reason) = self.pilot(s, i)

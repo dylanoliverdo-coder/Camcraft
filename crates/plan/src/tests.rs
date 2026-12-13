@@ -8,7 +8,8 @@ use serde_json::json;
 
 fn policy() -> Policy {
     let mut p: Policy = serde_json::from_str(include_str!("../rules.json")).unwrap();
-    p.shared=Some(serde_json::from_value(json!({"schema":"hole-rules/1","source":"synthetic","nominal_is_limit":false,"priority":["explicit_limits","general_tolerance","unknown"],"tool_rounding_units":0.5,"no_print_note":"synthetic","axis_line_epsilon_mm":0.001})).unwrap());
+    p.shared=Some(serde_json::from_value(json!({"schema":"hole-rules/1","source":"synthetic","nominal_is_limit":false,"priority":["explicit_limits","general_tolerance","unknown"],"tool_rounding_units":0.5,"no_print_note":"synthetic","axis_line_epsilon_in":0.00003937007874015748,"axis_line_epsilon_mm":0.001})).unwrap());
+    p.vise.parallels.confirmed = true;
     p
 }
 fn job() -> Job {
@@ -30,12 +31,26 @@ fn job() -> Job {
 }
 // All unspecified assembly evidence in these synthetic controls is explicit.
 fn complete(mut j: Job) -> Job {
+    for s in &mut j.sides {
+        s.grip=Some(serde_json::from_value(json!({"source":"synthetic","faces":[1,2],"jaw_axis":0,"opening":30.,"pad_width":20.,"stock_height":20.,"parallel":38.1,"supported":[true,true]})).unwrap());
+    }
+    for f in &mut j.features {
+        if f.through_clearance_mm.is_none() {
+            f.blind = true;
+        }
+        if f.corner_mm.is_none() && f.kind != "pocket" {
+            f.no_inside_corner = true;
+        }
+    }
     for t in &mut j.tools {
         t.available.get_or_insert(true);
         t.unit_mm = Some(0.001);
         t.flute_mm.get_or_insert(10.);
         t.stickout_mm.get_or_insert(12.);
-        t.holder = Some("test collet".into());
+        t.holder = Some(
+            serde_json::from_value(json!({"source":"synthetic","sections":[[20.,25.,25.]]}))
+                .unwrap(),
+        );
     }
     for q in &mut j.quotes {
         q.clearance_mm.get_or_insert(2.);
@@ -355,3 +370,6 @@ fn future_explains_no_available_diameter() {
 }
 #[path = "review.rs"]
 mod review;
+
+#[path = "evidence_tests.rs"]
+mod evidence_tests;

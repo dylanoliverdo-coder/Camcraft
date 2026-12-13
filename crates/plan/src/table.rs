@@ -76,6 +76,7 @@ impl Policy {
 impl Job {
     pub(crate) fn validate(&self, p: &Policy) -> Result<(), String> {
         let n = self.features.len();
+        p.vise.validate()?;
         if let Some(r) = &p.shared {
             r.validate()?
         }
@@ -87,14 +88,18 @@ impl Job {
             return Err("nonfinite margin".into());
         }
         if !(1..=1024).contains(&n)
-            || !(1..=16).contains(&self.sides.len())
+            || self.sides.is_empty()
+            || self.sides.len() > 256
+            || n.saturating_mul(self.sides.len())
+                .saturating_mul(self.tools.len())
+                > 8_000_000
             || !(1..=4096).contains(&self.tools.len())
             || !(1..=16).contains(&p.max_setups)
             || !(1..=1_000_000).contains(&p.max_states)
             || self.source.trim().is_empty()
             || p.cost_source.trim().is_empty()
         {
-            return Err("need sources, 1..1024 pieces, 1..16 sides and setups, 1..4096 assemblies, 1..1000000 states".into());
+            return Err("need sources, 1..1024 pieces, 1..256 sides, at most 8 million cells, 1..16 setups, 1..4096 assemblies, 1..1000000 states".into());
         }
         for key in [
             "limit",
@@ -152,7 +157,9 @@ impl Job {
             }
         }
         for f in &self.features {
-            if axis(f.axis).is_err()
+            if (f.blind && f.through_clearance_mm.is_some())
+                || (f.no_inside_corner && f.corner_mm.is_some())
+                || axis(f.axis).is_err()
                 || !p.roles.contains_key(&f.kind)
                 || f.other_axes.iter().any(|&a| axis(a).is_err())
                 || f.center_mm

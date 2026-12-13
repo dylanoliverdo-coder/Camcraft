@@ -9,6 +9,7 @@ pub struct Observation {
     pub side: usize,
     pub pieces: Vec<usize>,
     pub tool: Option<usize>,
+    pub footprint: Option<crate::coverage::Work>,
 }
 
 impl Graph {
@@ -86,6 +87,8 @@ impl Graph {
         let mut state = State::default();
         let mut rows = vec![];
         let mut prefix = true;
+        let mut contact = 0;
+        let mut covered = 0;
         for a in obs {
             if a.side >= self.job.sides.len()
                 || a.pieces.iter().any(|&i| i >= self.job.features.len())
@@ -100,6 +103,31 @@ impl Graph {
                 rows.push(row);
                 state = state.advance(Pick::Side(a.side));
             }
+            let proof = a.footprint.as_ref().map(|w| w.measure()).transpose()?;
+            let touches = !a.pieces.is_empty() && proof.as_ref().is_none_or(|x| x.contact);
+            // One compound milling piece may have several required patches.
+            // Keep hole cycles one station group per distinct feature.
+            let cycle = a.footprint.as_ref().is_some_and(|w| {
+                w.pieces
+                    .iter()
+                    .any(|p| matches!(p, crate::coverage::Surface::Hole { .. }))
+            });
+            let distinct = a
+                .pieces
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                == a.pieces.len();
+            let full = touches
+                && distinct
+                && a.pieces
+                    .iter()
+                    .all(|&i| self.policy.holes.contains(&self.job.features[i].kind) == cycle)
+                && proof.as_ref().is_some_and(|x| {
+                    x.covered && (x.required == a.pieces.len() || (!cycle && a.pieces.len() == 1))
+                });
+            contact += usize::from(touches);
+            covered += usize::from(full);
             let choices = a
                 .pieces
                 .first()
@@ -110,6 +138,9 @@ impl Graph {
             let mut row = self.rank(state, &choices);
             row["legal_prefix"] = json!(prefix);
             prefix &= row["open"] == true;
+            row["contact"] = json!(touches);
+            row["covered"] = json!(full);
+            row["measurement"] = json!(proof);
             let picked = serde_json::from_value::<Pick>(row["choice"].clone()).ok();
             rows.push(row);
             if let Some(Pick::Feature(i)) = picked {
@@ -121,14 +152,19 @@ impl Graph {
                 tool["legal_prefix"] = json!(prefix);
                 prefix &= tool["open"] == true;
                 rows.push(tool);
-                for &f in &a.pieces {
-                    state.gone[f / 64] |= 1 << (f % 64)
+                prefix &= full;
+                if full {
+                    for &f in &a.pieces {
+                        state.gone[f / 64] |= 1 << (f % 64)
+                    }
                 }
                 state.spindle = a.tool;
             } else {
                 rows.push(json!({"rank":null,"legal_prefix":false,"open":false,"reason":"no matching work"}));
             }
         }
-        Ok(json!({"stats":self.stats(),"steps":rows}))
+        Ok(
+            json!({"stats":self.stats(),"steps":rows,"covered":covered,"contact":contact,"observations":obs.len()}),
+        )
     }
 }
