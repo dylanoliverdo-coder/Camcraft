@@ -254,3 +254,35 @@ fn the_hole_work_example_keeps_its_stamps() {
     camcraft_app::project::load_noted(&world, &path).expect("hole-work loads");
     assert_eq!(status(&world, "Tap drill"), OpStatus::Ok);
 }
+
+#[test]
+fn the_thread_band_changes_the_judgement_but_never_shrinks_the_physical_drill() {
+    let (world, mut history) = drilled(6.8, Point2::new(0., 0.));
+    add_thread(&world, &mut history);
+    regenerate(&world, &mut history, "Drill1");
+    regenerate(&world, &mut history, "Thread1");
+    let sim = camcraft_app::stock_sim::simulate_document(&world).expect("paired pilot");
+    assert_eq!(sim.dev.gouge_cells, 0, "nominal minor wall in the live band");
+    // The drill alone reaches this annulus below the thread. Use triangle
+    // bounds to recover cell centres rather than the display vertices.
+    let mut seen = 0;
+    for t in sim.surface.verts.chunks_exact(3) {
+        if t.iter().any(|p| p.z != t[0].z) { continue; }
+        let mid = |a: f64, b: f64, c: f64| (a.min(b).min(c) + a.max(b).max(c)) * 0.5;
+        let r = mid(t[0].x,t[1].x,t[2].x).hypot(mid(t[0].y,t[1].y,t[2].y));
+        if (3.33..3.399).contains(&r) {
+            assert!(t[0].z < FLOOR, "pilot stock at {r}: {}", t[0].z);
+            seen += 1;
+        }
+    }
+    assert!(seen > 0, "no samples in the test annulus");
+}
+
+#[test]
+fn a_tenth_above_the_minor_band_stays_a_gouge() {
+    let (world, mut history) = drilled(6.912 + 0.1, Point2::new(0., 0.));
+    add_thread(&world, &mut history);
+    regenerate(&world, &mut history, "Drill1");
+    assert!(gouges(&blocking_of(&world, "Drill1")));
+    assert!(matches!(pair(&world), Some(TapPair::Over(_))));
+}

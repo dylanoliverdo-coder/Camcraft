@@ -21,6 +21,11 @@ impl Input {
     pub(super) fn validate_tools(&self, p: &Plan) -> R<()> {
         let definition = |name: &str| -> R<&Value> {
             let t = one(self.tools.iter().filter(|t| t["name"] == name), name)?;
+            if !matches!(t["source"].as_str(), Some("tool list" | "released table")) {
+                return Err(format!(
+                    "{name}: source not known, need a tool list or released table"
+                ));
+            }
             Ok(&t["definition"])
         };
         for a in p.front.iter().chain(&p.back) {
@@ -36,6 +41,19 @@ impl Input {
             };
             for n in names {
                 let d = definition(n)?;
+                for field in ["flute_len", "feed"] {
+                    if !d[field].as_f64().is_some_and(|v| v.is_finite() && v > 0.) {
+                        return Err(format!("{n}: {field} not known"));
+                    }
+                }
+                let centre = d["center_cutting"]
+                    .as_bool()
+                    .ok_or_else(|| format!("{n}: center_cutting not known"))?;
+                if !centre
+                    && (d["kind"] == "drill" || n == "Slot mill" || a.get("pocket").is_some())
+                {
+                    return Err(format!("{n}: no centre cutting for entry"));
+                }
                 let mm = d["diameter"].as_f64().ok_or("missing cutting diameter")?;
                 let ok = match n {
                     "Slot mill" | "Long outside" | "EM-0800-4FL" => {
@@ -53,7 +71,7 @@ impl Input {
                     _ if a["params"]["cycle"] == "ream" => d["kind"] == "reamer",
                     _ => d["kind"] == "drill" && d["tip_angle"] == 180.,
                 };
-                if !ok || mm <= 0. || !d["flute_len"].as_f64().is_some_and(|x| x > 0.) {
+                if !ok || mm <= 0. {
                     return Err(format!(
                         "Confirm type, diameter, active length and profile for {n}"
                     ));

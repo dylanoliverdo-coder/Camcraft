@@ -215,21 +215,9 @@ fn plan_ops(world: &flecs_ecs::prelude::World, ops: &[(String, flecs_ecs::prelud
             (Some(plan), _) => plan.feature(),
             (None, Some(e)) => e.half[0].min(e.half[1]),
             (None, None) => {
-                let r = crate::operation::thread_op::sim_radius(&tool, &op.params).map_err(|e| format!("{name}: {e}"))?;
-                // #6125 grants a judgement band, not a smaller physical drill.
-                // If the actual solid already has this very pilot, no band
-                // is needed. Widening the sweep here also exposes any gouge.
-                let setup = op.setup.as_deref();
-                let band = crate::operation::tap_pair::paired_allowance(world, name, &op.tool, &op.params, setup);
-                match (&op.params, band) {
-                    (_, None) => r,
-                    (crate::operation::OpParams::Drill { holes, .. }, Some(_))
-                        if tool.kind == crate::tools::ToolKind::Drill
-                            && tool.tip_angle == 180.0
-                            && crate::operation::holes_of(world, setup, &op.src)
-                                .is_ok_and(|model| matching_pilots(holes, &model, r)) => r,
-                    (_, Some(allow)) => r - 0.5 * allow,
-                }
+                // Stock and carry always see the physical radius. The #6125
+                // comparison is a separate, verdict-only read (pilot_band).
+                crate::operation::thread_op::sim_radius(&tool, &op.params).map_err(|e| format!("{name}: {e}"))?
             }
         };
         // #546: a wear-compensated burn is judged as the worn electrode burns it.
@@ -276,7 +264,7 @@ fn plan_ops(world: &flecs_ecs::prelude::World, ops: &[(String, flecs_ecs::prelud
 
 /// Only a one-to-one match to the upright solid at the same size and
 /// depths. A hand-entered radius alone cannot establish the stock wall.
-fn matching_pilots(holes: &[crate::drilling::Hole], model: &[crate::drilling::Hole], r: f64) -> bool {
+pub(super) fn matching_pilots(holes: &[crate::drilling::Hole], model: &[crate::drilling::Hole], r: f64) -> bool {
     let same = |a: f64, b: f64| (a - b).abs() <= 1e-6;
     !holes.is_empty() && holes.iter().all(|h| {
         !h.stepped && !h.through && same(h.radius, r) && model.iter().filter(|m| {

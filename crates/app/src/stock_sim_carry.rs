@@ -252,6 +252,16 @@ pub(crate) fn walk(
     until: Option<&str>,
 ) -> Result<Walked, String> {
     let min_r = planned.iter().map(|p| p.radius).fold(f64::INFINITY, f64::min);
+    walk_at(world, planned, until, min_r)
+}
+
+/// Keep the original lattice for a verdict-only comparison.
+pub(super) fn walk_at(
+    world: &flecs_ecs::prelude::World,
+    planned: &[Planned],
+    until: Option<&str>,
+    min_r: f64,
+) -> Result<Walked, String> {
     let steps = step_setups(world, planned)?;
     // The block the program starts on is the FIRST step's setup stock -
     // the implicit-setup law makes that the legacy `Stock` entity

@@ -57,6 +57,8 @@ pub use grid::{stock_box_xy, stock_grid};
 // The plan both the verdict and the field eye walk (#2528 split).
 #[path = "stock_sim_plan.rs"]
 mod plan;
+#[path = "stock_sim_pilot.rs"]
+mod pilot_band;
 pub(crate) use plan::{bull_corner, plan_program, plan_program_until_ungenerated, Planned};
 
 /// Simulate the whole document's program: the operations in posting
@@ -110,6 +112,9 @@ pub(crate) fn simulate_program(
         part_facets(world)?
     };
     let (mut dev, display) = walked.held.verdict(&model_facets, tol)?;
+    if !walked.spanned && dev.gouge_cells > 0 {
+        pilot_band::judge(world, &model_facets, &display, &mut dev)?;
+    }
     // #303: the op owns its break - a chamfer's or deburr's declared
     // bevel is part of the finished part, judged by its own depth.
     let breaks = breaks::program_breaks(world, &planned, walked.spanned, &walked.frame, &model_facets, tol);

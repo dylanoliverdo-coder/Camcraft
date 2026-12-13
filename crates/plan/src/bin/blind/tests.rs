@@ -12,7 +12,7 @@ fn plate() -> Input {
  drawing:"MILLIMETERS)\nTAG\nSIDE\nCALLOUT / LIMITS\nH1\nTOP\nDIA 6.00 +/-0.05 THRU\nCR\nALL\n4X OUTER CORNER R5.00\nHOLE CENTERS (X FROM DATUM C, Y FROM DATUM B)\nH1 (25.00,20.00)".into(),
  general:".X +/-0.25 .XX +/-0.13".into(),
  controls:Controls{grip:4.0,parallel_width:1.5,overlap:0.2,relief:2.5,ream_stock:0.15,tip_band:0.5,slot_step:3.0,slot_fraction:0.3},
- tools:vec![json!({"name":"pilot","definition":{"kind":"drill","diameter":6.0,"tip_angle":180.0,"flute_len":20.0}}),json!({"name":"Long outside","definition":{"kind":"end_mill","diameter":8.0,"corner_r":0.0,"flute_len":30.0}})]
+ tools:vec![json!({"source":"tool list","name":"pilot","definition":{"kind":"drill","diameter":6.0,"tip_angle":180.0,"flute_len":20.0,"feed":100.,"center_cutting":true}}),json!({"source":"tool list","name":"Long outside","definition":{"kind":"end_mill","diameter":8.0,"corner_r":0.0,"flute_len":30.0,"feed":100.,"center_cutting":true}})]
  }
 }
 #[test]
@@ -67,7 +67,7 @@ fn seat(angle: f64) -> Input {
     t.cones.push([0., 0., z, 15., 12., angle]);
     t.chains
         .push(json!({"bounds":{"min":[-3.,-3.,z],"max":[3.,3.,z]},"closed":true,"id":"loop"}));
-    t.tools.push(json!({"name":"small","definition":{"kind":"taper","tip_angle":90.0,"corner_r":0.0,"diameter":10.0,"flute_len":8.}}));
+    t.tools.push(json!({"source":"tool list","name":"small","definition":{"kind":"taper","tip_angle":90.0,"corner_r":0.0,"diameter":10.0,"flute_len":8.,"feed":100.,"center_cutting":false}}));
     t
 }
 #[test]
@@ -101,4 +101,32 @@ fn name_alone_is_not_a_profile() {
     let mut t = plate();
     t.tools[1]["definition"]["corner_r"] = json!(1.);
     assert!(plan(t).is_err());
+}
+
+#[test]
+fn unknown_cut_data_or_wrong_drill_stops_before_generation() {
+    for field in ["feed", "flute_len", "center_cutting"] {
+        let mut t = plate();
+        t.tools[1]["definition"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        assert!(plan(t).unwrap_err().contains(field));
+    }
+    let mut t = plate();
+    t.tools[0]["definition"]["diameter"] = json!(6.1);
+    assert!(plan(t).unwrap_err().contains("6.0000 mm drill"));
+    let mut t = plate();
+    t.tools.remove(0);
+    assert!(plan(t).unwrap_err().contains("missing 6.0000 mm drill"));
+}
+
+#[test]
+fn a_label_is_not_an_authoritative_cutting_record() {
+    let mut t = plate();
+    t.tools[1]["source"] = json!("benchmark");
+    assert!(plan(t).unwrap_err().contains("source"));
+    let mut t = plate();
+    t.tools[0]["definition"]["center_cutting"] = json!(false);
+    assert!(plan(t).unwrap_err().contains("centre"));
 }

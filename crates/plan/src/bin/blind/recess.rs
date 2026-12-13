@@ -165,18 +165,6 @@ pub(super) fn plan(t: &Input, rows: &[Row], p: &mut Plan) -> R<()> {
             .map(|a| [a[0], if r.back { -a[1] } else { a[1] }])
             .collect();
         p.work.push(json!({"print":line,"tag":r.tag,"side_back":r.back,"corners":centres,"radius":a[2],"depth":depth,"walls":q.iter().map(|(_,a)|&a[..5]).collect::<Vec<_>>()}));
-        if r.back && a[2] > 4. && a[2] < 8. {
-            let rings: Vec<_> = centres
-                .iter()
-                .map(|[x, y]| hole(*x, *y, 2. * a[2], h, h - depth))
-                .collect();
-            ops.push(op(
-                "Corner finish",
-                "bore",
-                "EM-0800-4FL",
-                json!({"holes":rings}),
-            ));
-        }
     }
     for (i, a) in t.faces.iter().enumerate() {
         if close(a[5], FRAC_PI_2) && (!close(a[3], 0.0) || !close(a[4], h)) && !used.contains(&i) {
