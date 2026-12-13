@@ -229,3 +229,33 @@ Supply cylinder centres in XY and indicate an internal surface with
 `internal: true`. Check returned witness points against the bounded native
 face before associating the operation. A match can identify a rough pass.
 It never counts as full footprint evidence or changes `coverage`.
+
+## Concrete move menus
+
+For one stock group and one side, use the zero-based feature indices
+in each `next` row's `available` field. Collapse alternative methods
+on a physical site under a stable ID. Pass an array to
+`camcraft-plan RULES INPUT moves`. Each item contains
+
+- `features` with `id`, `size` (dimension signature including termination),
+  alternative `kinds`, optional single-bore `diameter_mm` and optional
+  `wall` ID for the edge. Include completed supporting walls with no
+  kinds. Keep distinct work requirements separate in the size signature.
+- `prior` in order, with `sites`, `kind`, `pass` (rough, finish, prepare,
+  partial or unknown), optional signed `left_mm` and optional `drill_mm`.
+  Supply only observed earlier actions for this load and side. A partial
+  contact is not a finish. A drilled opening can still require a thread.
+- `spot_required` with station IDs for the independent order check.
+  At prediction time use an empty array when the method is unknown.
+
+The output groups like sites with the same working state and alternatives.
+The before field is the most recent associated pass. An empty field means
+no such evidence. After describes intent. Show the setup, dimensions,
+remaining stock, grip, reach and drawing checks with the choices. Unknown
+amounts remain unknown. Never include the evaluation field `violation` or
+the required-spot labels in a prediction prompt.
+
+The order checks in `rules.json` grade the first choice on the indicated
+sites. Any failing member fails a grouped move. A null result means no
+listed precedence conflict. It gives no assurance of physical coverage,
+tool suitability, setup continuity or clearance.

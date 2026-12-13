@@ -12,6 +12,7 @@ pub mod recognition;
 pub use fit::HoleRules;
 mod graph;
 mod list;
+pub mod moves;
 pub mod next;
 pub mod operations;
 pub mod profiles;
@@ -118,6 +119,7 @@ pub struct Quote {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
+    pub order_checks: Vec<moves::OrderCheck>,
     pub vise: Vise,
     pub rules: BTreeMap<String, Rule>,
     pub roles: BTreeMap<String, Vec<String>>,

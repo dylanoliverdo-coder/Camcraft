@@ -109,12 +109,14 @@ impl Graph {
             let setup = self.block(*gone, Pick::Side(side));
             let state = gone.advance(Pick::Side(side));
             let mut menu = BTreeMap::new();
+            let mut available = Vec::new();
             if !setup.as_ref().is_some_and(hard) {
                 for (i, f) in self.job.features.iter().enumerate() {
                     if !self.tables[side][i].aligned || self.next_block(state, i, None).is_some() {
                         continue;
                     }
                     let kind = if f.kind == "pilot" { "drill" } else { &f.kind };
+                    available.push(i);
                     menu.entry(kind)
                         .or_insert_with(|| support(&request.donors, &history, kind));
                 }
@@ -174,7 +176,7 @@ impl Graph {
                     .map(|i| i + 1)
             };
             out.push(
-                json!({"menu":common,"support":menu,"baseline":common,"rank":rank(&common),
+                json!({"available":available, "menu":common,"support":menu,"baseline":common,"rank":rank(&common),
                 "similar":similar,"similar_rank":rank(&similar),
                 "base":rank(&common),"status":status,"reason":cut.missing,"blocks":reasons,
                 "to_check":checks}),

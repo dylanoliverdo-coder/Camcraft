@@ -11,6 +11,13 @@
   "max_setups": 2,
   "change_minutes": null,
   "cost_source": "No setup or tool-change measurement supplied. Use quoted cycle minutes only on their exact combination.",
+  "order_checks": [
+    {"name":"spot before drill","kinds":["drill"],"needs":"spot_if_used","why":"Centre this entry when its route uses a spot."},
+    {"name":"pilot before final hole","kinds":["tap","ream","bore"],"needs":"pilot","why":"The same site needs an opening."},
+    {"name":"rim before hole","kinds":["chamfer"],"needs":"hole","why":"The circular edge must exist before breaking it."},
+    {"name":"break before wall","kinds":["deburr"],"needs":"wall","why":"The exterior edge must exist before breaking it."},
+    {"name":"finish before rough","kinds":["outline","slot","step","pocket"],"needs":"rough","why":"Roughing must precede the finish pass on this surface."}
+  ],
   "pilots": [
     "tap",
     "ream",
