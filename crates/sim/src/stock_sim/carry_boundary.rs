@@ -5,7 +5,7 @@ use std::f64::consts::FRAC_1_SQRT_2;
 
 use super::carry::Body;
 use super::carry_boundary_prune::{
-    CutRegion, box_through_frame_back, clip_effect, cut_current_bounds, cut_effect, cylinder_check,
+    CutRegion, box_through_frame_back, clip_effect, cut_effect, cylinder_check,
 };
 use super::carry_history::{History, Span};
 use crate::fixture_mesh::{BoxSteel, FixtureMesh};
@@ -141,7 +141,7 @@ impl Body {
     /// Continuous history ray errors or exhausted budgets.
     pub fn continuous_spans_at(&self, x: f64, y: f64) -> Result<Vec<(f64, f64)>, String> {
         if let Some(h) = &self.dex.history {
-            return h.spans(x, y);
+            return h.local_spans(x, y);
         }
         Ok(match self.dex.col(Point2::new(x, y)) {
             Some(k) if !self.empty_at(k) => vec![(self.floor_at(k), self.dex.top_at(k))],
@@ -216,8 +216,7 @@ impl Body {
         let mut spans = vec![(lo.z, hi.z)];
         let (mut max_reach, mut active_z) = span_z_overlap(&spans, z_keep);
         let offsets = stencil(xy_tol);
-        for cut in h.cuts.iter().rev() {
-            let (clo, chi) = cut_current_bounds(cut);
+        for (cut, &(clo, chi)) in h.cuts.iter().zip(h.region_bounds()).rev() {
             if chi.x < x.0 - xy_tol || clo.x > x.1 + xy_tol || chi.y < y.0 - xy_tol || clo.y > y.1 + xy_tol || chi.z <= active_z.0 || clo.z >= active_z.1 {
                 continue;
             }

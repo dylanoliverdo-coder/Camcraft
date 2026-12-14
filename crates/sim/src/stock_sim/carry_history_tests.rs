@@ -128,3 +128,29 @@ fn a_convex_sweep_removes_the_segment_between_surface_endpoints() {
         "the sphere contains its diameter, including both surface endpoints: {kept:?}"
     );
 }
+
+#[test]
+fn indexed_rays_follow_the_cut_frame_and_new_passes() {
+    let mut h = History::block(-5., -5., 5., 5., 2., 0.1);
+    h.lo.z = -4.;
+    let verify = |h: &History| {
+        for x in [-4., -2., 0., 1.5, 3., 4.] {
+            for y in [-3., -1., 0., 1., 2.] {
+                assert_eq!(h.local_spans(x, y), h.spans(x, y));
+            }
+        }
+        let boxes = h.region_bounds();
+        assert_eq!(boxes.len(), h.cuts.len());
+        for (c, b) in h.cuts.iter().zip(boxes) {
+            assert_eq!(*b, super::super::carry_boundary_prune::cut_current_bounds(c));
+        }
+    };
+    verify(&h);
+    for x in [-2., 3.] {
+        let m = Move::new(MoveKind::Feed, Point3::new(x, -3., -1.), Point3::new(x, 3., -1.), Some(20.));
+        h.add_ops(&[SimOp { moves: &[m], radius: 1., ball: false, cone: None, corner: None }]).unwrap();
+        verify(&h);
+        verify(&h.turned(side_frame()));
+        verify(&h);
+    }
+}

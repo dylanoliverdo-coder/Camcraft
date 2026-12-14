@@ -99,6 +99,7 @@ pub(super) fn box_span(frame: Frame, lo: Point3, hi: Point3, x: f64, y: f64) -> 
 impl History {
     pub(super) fn turned(&self, turn: Frame) -> Self {
         let mut out = self.clone();
+        out.invalidate_projection();
         out.frame = out.frame.then(turn);
         for cut in &mut out.cuts {
             cut.frame = cut.frame.then(turn);

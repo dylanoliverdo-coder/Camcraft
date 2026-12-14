@@ -1,7 +1,7 @@
 //! Retained swept solids for side-on stock carry (#1805).
 //! Provenance: interval subtraction and the existing field sweep distance laws.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use super::carry_exact::{Frame, box_span};
 use super::carry_profile::Profile;
@@ -53,8 +53,15 @@ pub(super) struct Clip {
     pub(super) grid: Dexel,
 }
 
+#[derive(Clone, Debug, Default)]
+struct Projection {
+    rays: OnceLock<Arc<(Vec<usize>, Vec<[f64; 4]>)>>,
+    bounds: OnceLock<Arc<[(Point3, Point3)]>>,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct History {
+    projection: Projection,
     pub(super) frame: Frame,
     pub(super) lo: Point3,
     pub(super) hi: Point3,
@@ -79,6 +86,7 @@ impl History {
             cylinder: None,
             mesh: None,
             cell,
+            projection: Projection::default(),
             cuts: Vec::new(),
             clips: Vec::new(),
             active: false,
@@ -95,6 +103,7 @@ impl History {
             cylinder: None,
             mesh: Some(mesh),
             cell,
+            projection: Projection::default(),
             cuts: Vec::new(),
             clips: Vec::new(),
             active: false,
@@ -104,6 +113,7 @@ impl History {
     }
 
     pub(super) fn add_ops(&mut self, ops: &[SimOp]) -> Result<(), String> {
+        self.invalidate_projection();
         let top = if self.lo.z.is_finite() { self.bounds().1.z } else { self.hi.z };
         let chord_tol = (self.cell * 0.25).max(1e-9);
         for op in ops {
@@ -155,6 +165,28 @@ impl History {
         let mut grid = grid.clone();
         grid.history = None;
         self.clips.push(Clip { frame: Frame::IDENTITY, grid });
+    }
+
+    // The retained history is immutable between a turn and an append.
+    // Clip grids are read separately, never folded into a projection.
+    pub(super) fn invalidate_projection(&mut self) {
+        self.projection = Projection::default();
+    }
+
+    pub(super) fn region_bounds(&self) -> &[(Point3, Point3)] {
+        self.projection.bounds.get_or_init(|| {
+            self.cuts.iter().map(super::carry_boundary_prune::cut_current_bounds).collect()
+        })
+    }
+
+    /// Reuse the exact side lattice's inclusive reach and ordered
+    /// subtraction, also for the verifier's off-lattice stencil rays.
+    pub(super) fn local_spans(&self, x: f64, y: f64) -> Result<Vec<Span>, String> {
+        if self.cuts.is_empty() { return self.spans(x, y); }
+        let (ids, reach) = self.projection.rays.get_or_init(|| {
+            Arc::new(((0..self.cuts.len()).collect(), self.cuts.iter().map(Cut::reach).collect()))
+        }).as_ref();
+        self.spans_among(x, y, Some((ids, reach)))
     }
 
     pub(super) fn spans(&self, x: f64, y: f64) -> Result<Vec<Span>, String> {
