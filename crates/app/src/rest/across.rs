@@ -31,6 +31,32 @@ use crate::stock_sim::{Body, CarryTurn, Dexel, SimOp};
 use std::sync::Arc;
 use flecs_ecs::prelude::World;
 
+#[path = "approach.rs"]
+mod approach;
+
+impl super::PriorPlan {
+    /// Upper bound for vertical rapids only. Start from the whole original
+    /// blank in this setup. Never substitute the raster hull or inherit a
+    /// previous setup's cut as evidence of through clearance.
+    pub(crate) fn faced_approach(&self) -> Option<Dexel> {
+        let super::Held::Carried(crate::stock_sim::CarriedStock::Column(base)) = &self.held else {
+            return None;
+        };
+        let (_, ahead) = self.carried.last()?;
+        let tips = super::nose_tips(ahead);
+        let passes: Vec<_> = super::atoms(ahead, &tips)
+            .into_iter()
+            .zip(ahead)
+            .filter(|((op, drill), a)| {
+                a.kind == crate::operation::OpType::Face && a.nose.is_none()
+                    && !*drill && !op.ball && op.cone.is_none() && op.corner.is_none()
+            })
+            .map(|((op, _), _)| op)
+            .collect();
+        approach::faced(base, self.carried.iter().map(|(turn, _)| turn), &passes)
+    }
+}
+
 /// An axis-aligned box, `(min, max)`.
 pub type Bounds = (Point3, Point3);
 

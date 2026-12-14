@@ -97,6 +97,14 @@ impl PriorCell {
         self.centre.read(self.plan.as_ref(), self.yaw, PriorPlan::simulate)
     }
 
+    /// A complete face cut in the current frame. No credit across a yaw.
+    pub(super) fn faced_approach(&self) -> Option<Dexel> {
+        if self.yaw.is_some() {
+            return None;
+        }
+        self.plan.as_ref()?.faced_approach()
+    }
+
     /// #6224: the grid the program ahead SURELY cut, each column an upper
     /// bound of its whole cell ([`PriorPlan::simulate_sure`]); `None`
     /// when nothing ahead has cut, or no sure grid can be read.

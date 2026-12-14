@@ -20,7 +20,24 @@ pub(super) fn acquit_dives(path: &Toolpath, prior: &mut PriorCell, tool_r: f64, 
     if !warns.iter().any(|w| matches!(w, Warning::RapidInStock { .. } | Warning::PlungeTooDeep { .. })) {
         return;
     }
-    let Some(dex) = prior.sure() else { return };
+    let Some(dex) = prior.sure() else {
+        // The turned centre grid cannot prove clearance. A full face
+        // across the *uncut* transformed envelope can still bound a
+        // vertical approach. Keep feed, traverse and reach laws separate.
+        if warns.iter().any(|w| matches!(w, Warning::RapidInStock { .. }))
+            && warns.iter().all(|w| match w {
+                Warning::RapidInStock { at } => path.moves.get(*at).is_some_and(|m| {
+                    m.axis.is_none() && m.rotary.is_none() && m.arc.is_none()
+                        && m.from.x == m.to.x && m.from.y == m.to.y && m.from.z > m.to.z
+                }),
+                _ => true,
+            })
+            && let Some(top) = prior.faced_approach()
+        {
+            verify::acquit_by_prior(path, &Columns::of_grid(&top), tool_r, Z_TOL, warns);
+        }
+        return;
+    };
     let prior = Columns::of_grid(dex);
     verify::acquit_by_prior(path, &prior, tool_r, Z_TOL, warns);
     verify::acquit_plunge_by_prior(path, &prior, tool_r, Z_TOL, warns);
