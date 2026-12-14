@@ -219,6 +219,7 @@ impl Body {
         self.dex.history.as_ref().map(|h| {
             let mut h = h.turned(Frame::side(turn));
             h.active = false;
+            h.side_hull = true;
             h.entry = None;
             Arc::new(h)
         })

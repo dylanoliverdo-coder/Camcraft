@@ -186,3 +186,47 @@ fn the_app_stock_grid_keeps_cut_history_through_placement_and_first_carry() {
         "placed stock wall is {top}, expected 6.2"
     );
 }
+
+#[test]
+fn a_budget_hull_is_not_a_finished_side_wall() {
+    let block = Dexel::block(-3.2, 0., 40., 100., 0., 0.1875).expect("block");
+    let mut stock = CarriedStock::Column(Body::on_floor(block, -10.));
+    let pass = |x, y, end, z| {
+        Move::new(
+            MoveKind::Feed,
+            Point3::new(x, y, z),
+            Point3::new(x, end, z),
+            Some(200.),
+        )
+    };
+    let mut moves = vec![pass(-4., -5., 28., -5.)];
+    // Fill the global broad-phase budget away from the support.
+    moves.extend((0..1200).map(|_| pass(30., 40., 100., -10.)));
+    stock
+        .simulate(&[SimOp {
+            moves: &moves,
+            radius: 4.,
+            ball: false,
+            cone: None,
+            corner: None,
+        }])
+        .expect("mill");
+    let turn =
+        CarryTurn::from_matrix([[0., 1., 0.], [0., 0., 1.], [1., 0., 0.]], [0.; 3]).expect("side");
+    let body = stock
+        .carry_through(&turn)
+        .expect("carry")
+        .into_body()
+        .expect("body");
+    let seat = |z| FixtureBox {
+        min: Point3::new(1., -3., -2.),
+        max: Point3::new(19., -1., z),
+    };
+    let k = body
+        .dex
+        .col(camcraft_sim::geo2d::Point2::new(10., -2.))
+        .expect("column");
+    assert!(body.floor_at(k) < -0.05, "exercise the fallback hull");
+    assert_eq!(penetration(&body, &seat(0.)), None);
+    assert!(penetration(&body, &seat(0.05)).is_some());
+}

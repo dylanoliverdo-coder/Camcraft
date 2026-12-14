@@ -281,7 +281,7 @@ mod tests {
             } else {
                 assert_eq!(answer["regions"][0]["status"], "empty");
             }
-            assert_eq!(q["uses_retained"], false);
+            assert_eq!(q["uses_retained"], true, "the fixture must read the retained side cut, even on a budget hull");
             let floor = q["retained"][0][0].as_f64().expect("retained");
             assert!((floor - edge).abs() < 0.0002, "{floor}");
             floors.push(q["grid"][0][0].as_f64().expect("column"));
