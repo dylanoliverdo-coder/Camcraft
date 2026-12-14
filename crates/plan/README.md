@@ -304,3 +304,31 @@ reference vertex past the box. A missing limit gives a null verdict.
 An out-of-box excursion beyond the supplied limit also fails the comparison.
 Agreement only covers the sampled top grid. It cannot establish unseen
 pocket walls, voids, gouge clearance, or zero removal between samples.
+
+## Diagnose a side fixture against the carried stock
+
+Use the offline `contact-probe` binary with a single JSON object on stdin.
+The result is diagnostic only. It cannot authorize a post. Use the
+checked job and the normal whole-fixture verification for that.
+
+Supply millimetres in the native program frame. `lo` and `hi` are XYZ
+corners of the initial box. `incoming_radius` is the first cutting radius
+in the new setup. `stages` are the previous setups in order and the new
+setup with no cuts. Each has a relative signed quarter-turn `matrix`
+(three rows), `offset` (XYZ), and `cuts`. The first transform must be the
+identity. Never pass absolute transforms as relative ones.
+
+Each cut carries `kind` (square `end_mill` or `drill`), `radius`, the
+included `drill_deg` when drilling, and the native `moves` in that setup.
+Use only straight or XY arc motions with vertical axes. Reject unsupported
+tool profiles, missing operations or stale caches before sending the job.
+No other shapes or partial jobs are represented by this interface.
+
+In the final frame, `points` holds XY queries and `boxes` holds pairs
+of XYZ corners of rectangular supports. Query both rails and both pads
+separately. The point response gives the actual column centre, the grid
+intervals, continuous sweep intervals and any ray error. The region
+response only reports empty if CamCraft classifies the entire box empty,
+possibly in tiles. Material includes a witness box. Mixed or unread
+regions still need investigation. A sample never overrules a region.
+The measurement does not check force, reach or contact stability.
