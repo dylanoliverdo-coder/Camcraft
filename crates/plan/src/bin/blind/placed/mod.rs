@@ -15,6 +15,9 @@ pub(super) struct Input {
     metal: String,
     metal_source: String,
     census: Vec<Bore>,
+    cutters: Vec<cutting::Cutter>,
+    point_room: Vec<Option<f64>>,
+    breakout: f64,
 }
 #[derive(Deserialize)]
 struct Bounds {
@@ -72,9 +75,14 @@ pub(super) fn plan(input: Input) -> Value {
             Err(reason) => missing.push(json!({"index":i,"reason":reason})),
         }
     }
+    let buy: Vec<_> = planned
+        .iter()
+        .filter(|p| p["tool"]["status"] != "at the shop")
+        .map(|p| &p["tool"])
+        .collect();
     let stop = hold
         .or_else(|| missing.first().and_then(|m| m["reason"].as_str()))
         .unwrap_or("verify stock preparation and whole job");
-    json!({"ready":false,"question":stop,"preparation":prep.ok(),"metal":input.metal,
+    json!({"ready":false,"buy":buy,"tool_states":["at the shop","to buy","standard size, maker open","special"],"question":stop,"preparation":prep.ok(),"metal":input.metal,
         "metal_source":input.metal_source,"planned":planned,"missing":missing})
 }
