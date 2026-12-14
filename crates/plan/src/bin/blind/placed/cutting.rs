@@ -139,18 +139,83 @@ struct Motion {
     angle: f64,
     kind: String,
     breakout: f64,
+    sweep_diameter: Option<f64>,
 }
+/// Axis-aligned standard vise and fitted pair only (Setup::limit checked the pose).
+/// CamCraft's spacing is the gap *between inner faces*, not the bar pitch.
+/// Include the full helical bore envelope, not only its end mill.
+fn exit_plane(s: &Setup, h: &Motion, envelope: f64, old: f64) -> Result<f64, &'static str> {
+    if !h.through || h.section != "opens below" {
+        return Ok(old);
+    }
+    let bottom = s.stock.min[2];
+    if s.mode == "carrier" && (h.floor - bottom - 8.).abs() > 1e-5 {
+        return Ok(old);
+    }
+    let mut plane = f64::NEG_INFINITY;
+    let mut deck = None;
+    for e in &s.fixtures {
+        let [x, y, z] = point(&e["translation"])?;
+        let hit = |cy: f64, width: f64, thick: f64| {
+            let a = ((h.xy[0] - x).abs() - width / 2.).max(0.);
+            let b = ((h.xy[1] - cy).abs() - thick / 2.).max(0.);
+            a.hypot(b) <= envelope / 2. + 0.001
+        };
+        let v = &e["fixture"]["vise"];
+        if v.is_object() {
+            if v["jaw_width"].is_null() || v["jaw_thickness"].is_null() {
+                return Ok(old);
+            }
+            let width = positive(&v["jaw_width"])?;
+            let thick = positive(&v["jaw_thickness"])?;
+            let opening = positive(&v["opening"])?;
+            plane = plane.max(z);
+            deck = Some(z);
+            // A declared carrier permits only local breakout. Keep the grip layer intact.
+            if s.mode == "carrier"
+                || hit(y + thick / 2., width, thick)
+                || hit(y - opening - thick / 2., width, thick)
+            {
+                plane = plane.max(z + positive(&v["jaw_height"])?);
+            }
+        } else {
+            let a = &e["fixture"]["accessory"];
+            let thick = positive(&a["thickness"])?;
+            let len = positive(&a["length"])?;
+            let dy = (positive(&a["spacing"])? + thick) / 2.;
+            if hit(y + dy, len, thick) || hit(y - dy, len, thick) {
+                plane = plane.max(bottom);
+            }
+        }
+    }
+    let deck = deck.ok_or("vise floor missing")?;
+    if s.fixtures
+        .iter()
+        .any(|v| (v["translation"][2].as_f64().unwrap_or(f64::INFINITY) - deck).abs() > 1e-5)
+    {
+        return Err("parallel base off vise deck");
+    }
+    Ok(plane)
+}
+
 pub(super) fn travel(s: &Setup, limit: f64, row: &Value) -> Result<Value, &'static str> {
     let h: Motion = serde_json::from_value(row.clone())
         .map_err(|_| "need complete point, exit and tool facts")?;
     let b = &s.stock;
+    let envelope = h.sweep_diameter.unwrap_or(h.diameter);
+    if envelope < h.diameter
+        || (h.kind == "bore" && h.sweep_diameter.is_none())
+        || h.floor < b.min[2] - 1e-5
+    {
+        return Err("missing bore envelope or floor outside stock");
+    }
     if h.entry <= h.floor
         || h.diameter <= 0.
         || h.entry > b.max[2] + 1e-6
         || h.xy
             .iter()
             .enumerate()
-            .any(|(i, v)| *v - h.diameter / 2. <= b.min[i] || *v + h.diameter / 2. >= b.max[i])
+            .any(|(i, v)| *v - envelope / 2. <= b.min[i] || *v + envelope / 2. >= b.max[i])
     {
         return Err("outside blank or unknown hole");
     }
@@ -191,6 +256,7 @@ pub(super) fn travel(s: &Setup, limit: f64, row: &Value) -> Result<Value, &'stat
         _ => return Err("recognition conflicts with floor or floor unknown"),
     };
     let tip = h.floor - run;
+    let limit = exit_plane(s, &h, envelope, limit)?;
     if tip <= limit + 0.001 {
         return Err("jaw, parallel or carrier below hole, use other side or spacer");
     }
@@ -199,6 +265,6 @@ pub(super) fn travel(s: &Setup, limit: f64, row: &Value) -> Result<Value, &'stat
     }
     // The native through cycle already adds its point and breakout once.
     Ok(
-        json!({"tip":tip,"floor_z":if drill&&!h.through{tip}else{h.floor},"reason":reason,"point":point}),
+        json!({"tip":tip,"floor_z":if drill&&!h.through{tip}else{h.floor},"reason":reason,"point":point,"fixture_limit":limit,"clearance":tip-limit}),
     )
 }

@@ -161,3 +161,43 @@ fn flat_seats_only_get_fitting_mills() {
     v["tools"][1]["d"] = json!(4.5);
     assert_eq!(run(v)["planned"], json!([]));
 }
+
+#[test]
+fn through_gap_depends_on_both_bars_and_vise_floor() {
+    let mut j = job();
+    j["setup"]["fixtures"][0]["fixture"]["vise"]["jaw_width"] = json!(25.);
+    j["setup"]["fixtures"][0]["fixture"]["vise"]["jaw_thickness"] = json!(3.);
+    let h = &mut j["rows"][0];
+    h["section"] = json!("opens below");
+    h["through"] = json!(true);
+    h["floor"] = json!(-16.);
+    h["air"] = json!(10.);
+    h["breakout"] = json!(1.);
+    h["flute"] = json!(24.);
+    assert!(run(j.clone())["rows"][0]["tip"].is_number());
+    for y in [5., 15.] {
+        j["rows"][0]["xy"] = json!([10., y]);
+        assert!(run(j.clone())["rows"][0]["tip"].is_null());
+    }
+    j["rows"][0]["xy"] = json!([10., 10.]);
+    j["rows"][0]["angle"] = json!(20.);
+    assert!(run(j)["rows"][0]["tip"].is_null());
+}
+
+#[test]
+fn through_breakout_preserves_carrier_grip() {
+    let mut j = job();
+    j["setup"]["mode"] = json!("carrier");
+    j["setup"]["fixtures"][0]["fixture"]["vise"]["jaw_width"] = json!(25.);
+    j["setup"]["fixtures"][0]["fixture"]["vise"]["jaw_thickness"] = json!(3.);
+    let h = &mut j["rows"][0];
+    h["section"] = json!("opens below");
+    h["through"] = json!(true);
+    h["floor"] = json!(-8.);
+    h["air"] = json!(10.);
+    h["breakout"] = json!(1.);
+    h["flute"] = json!(25.);
+    assert!(run(j.clone())["rows"][0]["tip"].is_number());
+    j["rows"][0]["angle"] = json!(45.);
+    assert!(run(j)["rows"][0]["tip"].is_null());
+}

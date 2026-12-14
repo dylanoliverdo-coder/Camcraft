@@ -153,7 +153,7 @@ impl Setup {
             } else if fix["accessory"]["kind"] == "parallels" {
                 let a = &fix["accessory"];
                 if support.is_some()
-                    || positive(&a["spacing"])? + positive(&a["thickness"])?
+                    || positive(&a["spacing"])? + 2. * positive(&a["thickness"])?
                         > b.max[1] - b.min[1] + 1e-6
                     || (pos[1] - (b.max[1] + b.min[1]) / 2.).abs() > 1e-5
                     || pos[0] < b.min[0]
