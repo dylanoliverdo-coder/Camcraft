@@ -146,3 +146,12 @@ fn the_flag_is_an_undoable_edit_on_the_3d_pocket() {
     h.redo(&world);
     assert_eq!(read(&world), Some(true));
 }
+
+#[test]
+fn forced_pre_drilled_entry_cannot_be_promised_for_a_3d_pocket() {
+    let (w, _h) = world();
+    let err = CreateOperation::new(
+        &w, "R", "EM-0400-2FL", SrcRef::Entity("block".into()), only(rough3d(true)),
+    ).err().expect("a 3D pocket can still fall back to a normal entry");
+    assert!(err.to_string().contains("pre-drilled only is read by the 2D Pocket only"), "{err}");
+}

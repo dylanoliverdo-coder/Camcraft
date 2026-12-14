@@ -36,6 +36,14 @@ pub(super) fn acquit_dives(path: &Toolpath, prior: &mut PriorCell, tool_r: f64, 
         {
             verify::acquit_by_prior(path, &Columns::of_grid(&top), tool_r, Z_TOL, warns);
         }
+        if warns.iter().any(|w| matches!(w, Warning::PlungeTooDeep { .. }))
+            && let Some(grid) = prior.indexed_plunge_grid()
+        {
+            // Visit every cell intersected by the disc, even if its
+            // centre is outside. Never use this proof to clear a rapid.
+            let reach = tool_r + Z_TOL + grid.cell * std::f64::consts::FRAC_1_SQRT_2;
+            verify::acquit_plunge_by_prior(path, &Columns::of_grid(&grid), reach, Z_TOL, warns);
+        }
         return;
     };
     let prior = Columns::of_grid(dex);

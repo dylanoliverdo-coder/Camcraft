@@ -112,6 +112,13 @@ impl PriorCell {
         self.sure.read(self.plan.as_ref(), self.yaw, PriorPlan::simulate_sure)
     }
 
+    pub(super) fn indexed_plunge_grid(&self) -> Option<Dexel> {
+        if self.yaw.is_some() {
+            return None;
+        }
+        self.plan.as_ref()?.indexed_plunge_grid()
+    }
+
     /// A cell whose two grids are already cut - a test reads which of
     /// them a caller takes (#5837, #6260).
     #[cfg(test)]

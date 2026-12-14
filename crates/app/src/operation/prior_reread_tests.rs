@@ -87,3 +87,94 @@ fn an_undercut_plunge_into_a_sub_cell_ridge_is_not_acquitted() {
     acquit_undercut(&descent(-2.6, MoveKind::Plunge), &geom, Cutter::of(&tool), &mut ridge(), &mut w);
     assert!(w.is_empty(), "{w:?}");
 }
+
+mod indexed {
+    use super::*;
+    use flecs_ecs::prelude::World;
+
+    use crate::commands::{
+        AddTool, AlignPartToSetup, CreateOperation, CreateSetup, GenerateOperation, History, ImportModel,
+        SetStock,
+    };
+    use crate::geometry::cube;
+    use crate::operation::{Height, OpParams, SrcRef};
+    use crate::schema::Location;
+    use crate::setup_align::AlignPreset;
+    use crate::stock::StockShape;
+    use crate::tools::catalog;
+    use crate::world::new_world;
+
+    const TOOL: &str = "EM-0400-2FL";
+
+    fn face(cut_z: f64) -> OpParams {
+        OpParams::Face {
+            floor_stock: 0.0,
+            holes: Default::default(),
+            tilt: None,
+            blend_turns: false, blend_radius: None,
+            stepover: 3.0,
+            clearance_z: Height::fixed(30.0),
+            cut_z: Height::fixed(cut_z),
+            top_z: None,
+            stepdown: None,
+            feed: 1200.0,
+            plunge_feed: 300.0,
+            climb: true,
+            picks: Default::default(),
+        }
+    }
+
+    /// A part `2*hx` x `2*hy` x [0, 16] in a stock of the same footprint
+    /// from Z `z0` up `dz`, Setup1 materialized, and Face1 faced to `cut1`.
+    fn document(hx: f64, hy: f64, z0: f64, dz: f64, cut1: f64) -> (World, History) {
+        let world = new_world();
+        let mut h = History::default();
+        h.execute(&world, ImportModel::from_mesh("part", cube(Point3::new(-hx, -hy, 0.0), Point3::new(hx, hy, 16.0))));
+        let at = Location { pos: Point3::new(0.0, 0.0, z0), ..Default::default() };
+        let stock = SetStock::new(&world, StockShape::Box { dx: 2.0 * hx, dy: 2.0 * hy, dz }, at);
+        h.execute(&world, stock.expect("stock"));
+        let tool = catalog().into_iter().find(|(n, _)| *n == TOOL).map(|(_, t)| t).expect("tool");
+        h.execute(&world, AddTool::new(&world, TOOL, tool).expect("add tool"));
+        h.execute(&world, CreateSetup::new(&world, None, None).expect("materialize Setup1"));
+        add_face(&world, &mut h, "Face1", cut1);
+        (world, h)
+    }
+
+    fn add_face(world: &World, h: &mut History, name: &str, cut: f64) {
+        let op = CreateOperation::new(world, name, TOOL, SrcRef::Stock, face(cut)).expect("create");
+        h.execute(world, op);
+        h.execute(world, GenerateOperation::new(world, name).expect("generate"));
+    }
+
+    /// Setup2 from Setup1's datum (it becomes the active setup).
+    fn second_setup(world: &World, h: &mut History) {
+        h.execute(world, CreateSetup::new(world, None, Some("Setup1")).expect("Setup2"));
+    }
+
+    // The first face does not prove the opposite side after a flip.
+    // Only a later face in this frame gives a bound on this end.
+    #[test]
+    fn only_a_proved_face_after_the_flip_reduces_a_plunge() {
+        let (world, mut h) = document(30.0, 30.0, -5.0, 24.0, 16.0);
+        second_setup(&world, &mut h);
+        h.execute(&world, AlignPartToSetup::preset(&world, "Setup2", AlignPreset::FlipX).expect("flip"));
+        add_face(&world, &mut h, "Face2", 16.0);
+        add_face(&world, &mut h, "Face3", 16.0);
+        let check = |name, z, kind| {
+            let plan = crate::rest::prior_plan(&world, name, Some("Setup2"), 2.0).expect("collect");
+            let mut prior = PriorCell::new(plan);
+            let path = Toolpath::new(vec![mv(kind, (0., 0., 25.), (0., 0., z))]);
+            let mut warns = vec![if kind == MoveKind::Rapid {
+                Warning::RapidInStock { at: 0 }
+            } else {
+                Warning::PlungeTooDeep { at: 0, mm: 21.0-z, limit_mm: 1.0 }
+            }];
+            acquit_dives(&path, &mut prior, 2.0, &mut warns);
+            warns.len()
+        };
+        assert_eq!(check("Face2", 15.1, MoveKind::Plunge), 1);
+        assert_eq!(check("Face3", 14.9, MoveKind::Plunge), 1);
+        assert_eq!(check("Face3", 15.1, MoveKind::Rapid), 1);
+        assert_eq!(check("Face3", 15.1, MoveKind::Plunge), 0);
+    }
+}

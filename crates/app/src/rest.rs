@@ -194,7 +194,7 @@ pub struct PriorPlan {
     /// cut - each turn and the cut operations of that setup. Empty for a
     /// same-setup plan.
     carried: Vec<(crate::stock_sim::CarryTurn, Vec<Ahead>)>,
-    /// Same-setup analytic box XY footprint (`None` otherwise).
+    /// Original analytic box XY footprint before any turn (`None` otherwise).
     box_xy: Option<(f64, f64, f64, f64)>,
 }
 
@@ -235,6 +235,61 @@ impl PriorPlan {
         let mut dex = held.into_tops()?;
         self.cap_proved_box(&mut dex);
         Ok(dex)
+    }
+
+    /// A feed plunge after indexing can still use cuts made in its own
+    /// setup. Start with the entire original analytic block, transformed
+    /// through the same turns. No turned grid sample proves removal.
+    /// Earlier frames can only remove metal, so filling them back in is
+    /// conservative. A missing bound leaves the original warning in place.
+    pub(crate) fn indexed_plunge_grid(&self) -> Option<Dexel> {
+        use crate::geometry::Point3;
+        use crate::operation::OpType;
+        let Held::Carried(stock_sim::CarriedStock::Column(raw)) = &self.held else {
+            return None;
+        };
+        let (_, here) = self.carried.last()?;
+        let (x0, x1, y0, y1) = self.box_xy?;
+        let (bottom, top) = (raw.floor_at(0), raw.dex.stock_z);
+        if !(bottom.is_finite() && top.is_finite() && bottom < top) {
+            return None;
+        }
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for x in [x0, x1] {
+            for y in [y0, y1] {
+                for z in [bottom, top] {
+                    let p = self.carried.iter().fold(Point3::new(x, y, z), |p, (turn, _)| turn.apply(p));
+                    if !p.is_finite() {
+                        return None;
+                    }
+                    for (i, v) in [p.x, p.y, p.z].into_iter().enumerate() {
+                        lo[i] = lo[i].min(v);
+                        hi[i] = hi[i].max(v);
+                    }
+                }
+            }
+        }
+        // cells_across snaps near-integral extents. Keep the final
+        // cell even for a transformed edge just past the grid line.
+        let step = raw.dex.cell;
+        let mut dex = Dexel::block(lo[0], lo[1], hi[0] + step, hi[1] + step, hi[2], step).ok()?;
+        // Restrict this extra proof to upright milling sweeps. In
+        // particular no point drill is credited as a flat cylinder.
+        let ops: Vec<_> = here.iter()
+            .filter(|a| matches!(a.kind, OpType::Face | OpType::Contour | OpType::Pocket3D)
+                && !a.drill && a.nose.is_none() && a.cone.is_none())
+            .map(|a| SimOp { moves: &a.moves, radius: a.radius, ball: a.ball, cone: None, corner: a.corner })
+            .collect();
+        if ops.is_empty() {
+            return None;
+        }
+        stock_sim::simulate_sure(&mut dex, &ops).ok()?;
+        let bounds = (lo[0], hi[0], lo[1], hi[1]);
+        if let Some(z) = stock_sim::sure_box_top(&ops, bounds, hi[2]) {
+            stock_sim::cap_finite_top(&mut dex, z);
+        }
+        Some(dex)
     }
 
     /// #6224: the grid the plan's operations SURELY cut, each column an
@@ -358,7 +413,8 @@ pub fn prior_plan(world: &World, name: &str, setup: Option<&str>, tool_r: f64) -
         return Ok(Some(PriorPlan { held, ahead: first, carried, box_xy: stock_sim::stock_box_xy(world, setup) }));
     }
     let held = Held::Carried(stock_sim::carry::first_carried(world, origin.as_deref(), min_r)?);
-    Ok(Some(PriorPlan { held, ahead: first, carried, box_xy: None }))
+    let box_xy = stock_sim::stock_box_xy(world, origin.as_deref());
+    Ok(Some(PriorPlan { held, ahead: first, carried, box_xy }))
 }
 
 /// The staleness story re-machining adds to `stale_reason`'s list of
