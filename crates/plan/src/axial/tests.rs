@@ -44,6 +44,7 @@ fn request() -> Thread {
         thread_depth: 10.,
         drill_depth: 12.5,
         pilot_limits: [6.7, 6.9],
+        point_space_mm: Some(2.5),
         infeed: None,
         tap_lead: None,
         climb: None,
@@ -77,8 +78,19 @@ fn check_the_actual_tools_and_the_hole() {
     let (mut d, mut m) = pair();
     let mut b = target();
     let q = request();
-    d.tip_angle = 118.;
-    assert!(q.recipe(&[&b], &d, &m).is_err());
+    for angle in [118., 135., 140.] {
+        d.tip_angle = angle;
+        let j = q.recipe(&[&b], &d, &m).unwrap();
+        let z = j["pilot"]["holes"][0]["floor_z"].as_f64().unwrap();
+        assert!((z + 3.4 / (angle.to_radians() * 0.5).tan() - b.floor_z).abs() < 1e-9);
+        for space in [Some(0.1), None] {
+            let thin = Thread {
+                point_space_mm: space,
+                ..request()
+            };
+            assert!(thin.recipe(&[&b], &d, &m).unwrap_err().contains("pierce"));
+        }
+    }
     d.tip_angle = 180.;
     b.through = true;
     assert!(q.recipe(&[&b], &d, &m).is_err());

@@ -2,15 +2,21 @@
 use super::{drawing::Row, *};
 
 fn band(row: &Row, word: &str, tol: Option<&str>, size: f64) -> R<[f64; 2]> {
-    row.same(word, size)?;
     let b = row.limits(word, tol)?;
-    if size < b[0] - 1e-6 || size > b[1] + 1e-6 {
+    if size < b[0] - 0.05 || size > b[1] + 0.05 {
         return Err(format!(
             "STEP {size} mm lies outside drawing {:.6}..{:.6} mm. Which governs?",
             b[0], b[1]
         ));
     }
     Ok(b)
+}
+fn aim(size: f64, b: [f64; 2]) -> f64 {
+    if (b[0]..=b[1]).contains(&size) {
+        size
+    } else {
+        (b[0] + b[1]) / 2.
+    }
 }
 fn target(a: &Face, x: f64, y: f64) -> bool {
     close(a[5], TAU) && close(a[0], x) && close(a[1], y)
@@ -64,9 +70,9 @@ pub(super) fn plan(t: &Input, row: &Row, p: &mut Plan) -> R<()> {
                 }) {
                     return Err("confirm which side opens into the wide seat".into());
                 }
-                band(row, b, None, 2. * s[2])?;
+                let wide = band(row, b, None, 2. * s[2])?;
                 row.same(dep, depth)?;
-                next.push((2. * s[2], depth));
+                next.push((aim(2. * s[2], wide), depth));
             }
             ["DIA", d, tol, "THRU"] | ["DIA", d, tol, "REAM", "THRU"]
                 if walls.len() == 1 && close(low, 0.0) && close(high, h) && !row.back =>
@@ -141,9 +147,9 @@ pub(super) fn plan(t: &Input, row: &Row, p: &mut Plan) -> R<()> {
                     if !close(w[4], entry) {
                         return Err("step does not meet preceding ring".into());
                     }
-                    band(row, dia, tol, w[2] * 2.0)?;
+                    let wide = band(row, dia, tol, w[2] * 2.0)?;
                     row.same(dep, h - w[3])?;
-                    next.push((w[2] * 2.0, h - w[3]));
+                    next.push((aim(2. * w[2], wide), h - w[3]));
                     entry = w[3];
                 }
                 if !close(entry, high) {
@@ -177,7 +183,7 @@ pub(super) fn plan(t: &Input, row: &Row, p: &mut Plan) -> R<()> {
                 through = false;
                 values.extend([length, full_depth]);
                 thread = Some(
-                    json!({"callout":label,"thread_depth":full_depth,"drill_depth":length,"pilot_limits":limits}),
+                    json!({"callout":label,"thread_depth":full_depth,"drill_depth":length,"pilot_limits":limits,"point_space_mm":t.point_space_mm}),
                 );
             }
             _ => {
@@ -186,6 +192,11 @@ pub(super) fn plan(t: &Input, row: &Row, p: &mut Plan) -> R<()> {
                     row.text
                 ));
             }
+        }
+        if size < limits[0] || size > limits[1] {
+            let middle = (limits[0] + limits[1]) / 2.;
+            p.work.push(json!({"tag":row.tag,"instruction":"Print governs. Aim at mid-limit.","target_mm":middle,"model_mm":size}));
+            size = middle;
         }
         values.extend(next.iter().flat_map(|(d, z)| [*d, *z]));
         if prior.replace(values.clone()).is_some_and(|v: Vec<f64>| {
@@ -197,10 +208,44 @@ pub(super) fn plan(t: &Input, row: &Row, p: &mut Plan) -> R<()> {
         group.push([x, y]);
         p.work.push(json!({"tag":row.tag,"print":row.text,"back":row.back,"axis":[x,y],"bands":walls.iter().map(|(_,f)|&f[..5]).collect::<Vec<_>>(),"limits":limits,"through":through,"seat":[mouth,angle]}))
     }
-    let drill = if row.text.contains("REAM") {
+    let ordinary = thread.is_none() && !row.text.contains("REAM");
+    let direct = ordinary.then(|| t.through_drill(size, limits)).flatten();
+    let fallback = if ordinary && direct.is_none() {
+        t.tools
+            .iter()
+            .filter(|r| {
+                let d = &r["definition"];
+                t.available(r)
+                    && d["kind"] == "end_mill"
+                    && d["corner_r"] == 0.
+                    && d["center_cutting"] == true
+                    && d["diameter"]
+                        .as_f64()
+                        .is_some_and(|v| v > size / 2. && v < size)
+                    && d["flute_len"]
+                        .as_f64()
+                        .is_some_and(|v| v >= h + camcraft_motion::drilling::THROUGH_CLEAR)
+            })
+            .filter_map(|r| r["name"].as_str())
+            .min()
+    } else {
+        None
+    };
+    let drill = if let Some((name, d)) = direct {
+        if !close(d, size) {
+            p.work
+                .push(json!({"tag":row.tag,"target_mm":size,"drill_mm":d,"limits":limits}));
+        }
+        size = d;
+        name
+    } else if row.text.contains("REAM") {
         ""
     } else {
-        t.tool("drill", size)?
+        if let Some(mill) = fallback {
+            mill
+        } else {
+            t.tool("drill", size)?
+        }
     };
     if let Some(spec) = thread {
         let cutter = if size < 6. {
@@ -234,13 +279,23 @@ pub(super) fn plan(t: &Input, row: &Row, p: &mut Plan) -> R<()> {
         ));
     } else {
         p.front.push(op(
-            &format!("Through {}", row.tag),
-            "drill",
+            &format!(
+                "{} {}",
+                if fallback.is_some() {
+                    "Bore to size, no drill"
+                } else {
+                    "Through"
+                },
+                row.tag
+            ),
+            if fallback.is_some() { "bore" } else { "drill" },
             drill,
             json!({"holes":holes(size,h,false)}),
         ));
     }
     for (i, (d, z)) in steps.into_iter().enumerate() {
+        p.work
+            .push(json!({"tag":row.tag,"ring":i,"target_mm":d,"depth_mm":z}));
         let label = if row.back {
             "Back rings".to_string()
         } else {
@@ -262,7 +317,8 @@ pub(super) fn plan(t: &Input, row: &Row, p: &mut Plan) -> R<()> {
             .iter()
             .find(|a| {
                 let d = &a["definition"];
-                d["kind"] == "taper"
+                t.available(a)
+                    && d["kind"] == "taper"
                     && d["tip_angle"] == 90.0
                     && d["corner_r"] == 0.0
                     && d["diameter"].as_f64().is_some_and(|x| x / 2. > land + tip)

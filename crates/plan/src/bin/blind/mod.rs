@@ -25,13 +25,24 @@ pub struct Input {
     _pockets: Vec<Value>,
     #[serde(default)]
     chains: Vec<Value>,
+    #[serde(default)]
     drawing: String,
+    /// Print reader output independent of the title-block layout. Each group
+    /// points into the same placed B-rep as faces, never drawing coordinates.
+    #[serde(default)]
+    callouts: Vec<drawing::Indexed>,
+    #[serde(default)]
+    point_space_mm: Option<f64>,
     general: String,
     controls: Controls,
     tools: Vec<Value>,
 }
 #[derive(Deserialize, serde::Serialize)]
 struct Controls {
+    #[serde(default)]
+    jaw_span_mm: Option<f64>,
+    #[serde(default)]
+    jaw_opening_mm: Option<f64>,
     grip: f64,
     parallel_width: f64,
     overlap: f64,
@@ -89,6 +100,17 @@ pub fn plan(t: Input) -> R<Value> {
     {
         return Err("Check grip, overlap, depth and cutter settings".into());
     }
+    if !c
+        .jaw_span_mm
+        .is_some_and(|span| span >= l && span.is_finite())
+        || !c
+            .jaw_opening_mm
+            .is_some_and(|span| span >= w && span.is_finite())
+    {
+        return Err(format!(
+            "Confirm jaw span and opening for {l} by {w} mm stock"
+        ));
+    }
     let rows = drawing::rows(&t)?;
     let mut p = Plan::default();
     let outside: Vec<_> = t
@@ -130,9 +152,10 @@ pub fn plan(t: Input) -> R<Value> {
     ));
     // A model-wide contour also runs down the internal walls. Pin the
     // outer boundary on the lower face so a blind slot cannot extend through.
-    let split = rows
+    let opening = rows
         .iter()
-        .any(|r| r.text.starts_with("OPEN SLOT (+X)") && r.text.ends_with("THRU"));
+        .find(|r| r.text.starts_with("OPEN SLOT (") && r.text.ends_with("THRU"));
+    let split = opening.is_some();
     let outer = one(
         t.chains.iter().filter(|edge| {
             let falls = |key: &str, x: f64, y: f64| {
@@ -158,9 +181,20 @@ pub fn plan(t: Input) -> R<Value> {
                     && edge["id"] != outer["id"]
                     && edge["bounds"]["min"][2] == 0.0
                     && edge["bounds"]["max"][2] == 0.0
-                    && edge["bounds"]["max"][0]
-                        .as_f64()
-                        .is_some_and(|x| close(x, l / 2.))
+                    && opening.is_some_and(|row| {
+                        let (key, axis, wall) = if row.text.contains("(-X)") {
+                            ("min", 0, -l / 2.)
+                        } else if row.text.contains("(+Y)") {
+                            ("max", 1, w / 2.)
+                        } else if row.text.contains("(-Y)") {
+                            ("min", 1, -w / 2.)
+                        } else {
+                            ("max", 0, l / 2.)
+                        };
+                        edge["bounds"][key][axis]
+                            .as_f64()
+                            .is_some_and(|v| close(v, wall))
+                    })
             }),
             "open slot return",
         )?;
@@ -184,9 +218,10 @@ pub fn plan(t: Input) -> R<Value> {
             a[0], a[1]
         ));
     }
-    t.validate_tools(&p)?;
+    t.assign_mills(&mut p)?;
+    let buy = t.validate_tools(&p)?;
     Ok(
-        json!({"first":"+Z","why":"Start on the drawing datum side with top work accessible, keep the lower band in plain jaws and overlap the outline after the flip.",
+        json!({"buy":buy,"first":"+Z","why":"Start on the drawing datum side with top work accessible, keep the lower band in plain jaws and overlap the outline after the flip.",
  "fixture":{"size":"6 in","jaws":"standard","grip":c.grip,"parallel_above":h-c.grip,"parallel_width":c.parallel_width,"flip_x":180,"second_offset":2},
  "metal":t.metal,"stock":t.stock,"controls":c,"work":p.work,"front":p.front,"back":p.back,"questions":p.questions}),
     )

@@ -124,6 +124,8 @@ pub struct Thread {
     pub thread_depth: f64,
     pub drill_depth: f64,
     pub pilot_limits: [f64; 2],
+    /// Axial space below the full diameter, measured to the first obstruction.
+    pub point_space_mm: Option<f64>,
     pub infeed: Option<f64>,
     pub tap_lead: Option<f64>,
     pub climb: Option<bool>,
@@ -222,16 +224,14 @@ impl Thread {
             }
         } else if drill.kind != ToolKind::Drill {
             return Err("pilot needs a drill or a centre-cutting end mill".into());
-        } else if drill.tip_angle != 180. {
-            return Err(format!(
-                "pilot point is {} degrees, need a flat bottom",
-                drill.tip_angle
-            ));
         }
-        if drill.flute_len < self.drill_depth {
+        let point = camcraft_motion::drilling::drill_point_length(drill)
+            .map_err(|e| format!("pilot point: {e:?}"))?;
+        let reach = self.drill_depth + point;
+        if drill.flute_len < reach {
             return Err(format!(
-                "pilot flute {} mm shorter than {} mm pilot",
-                drill.flute_len, self.drill_depth
+                "pilot flute {} mm shorter than {reach} mm including its point",
+                drill.flute_len
             ));
         }
         if !drill.is_sane() {
@@ -330,7 +330,16 @@ impl Thread {
                 return Err(format!("{} at {:?}: {why}", self.callout, b.xy));
             }
             let at = |radius: f64, floor: f64| json!({"xy":b.xy,"entry_z":b.entry_z,"floor_z":floor,"radius":radius,"through":false,"stepped":false});
-            pilots.push(at(b.radius, b.floor_z));
+            if point > 0.
+                && !self
+                    .point_space_mm
+                    .is_some_and(|z| z.is_finite() && z > point)
+            {
+                return Err(
+                    "pilot point may pierce the part; confirm free depth under every pilot".into(),
+                );
+            }
+            pilots.push(at(b.radius, b.floor_z - point));
             threads.push(at(thread_radius, b.entry_z - depth - lead));
         }
         Ok(
@@ -338,7 +347,7 @@ impl Thread {
  "warning":"not checked: pitch diameter, flank, wear, spring; gauge the first one",
  "class_minor_mm":[lo,hi],"relief_mm":extra,"lead_in_mm":lead,
  "controls":{"climb":{"default":true,"choices":[true,false],"reason":"climb follows the stated hand, reverse travel for conventional"},"infeed":{"default":h,"max":h,"min_exclusive":0,"reason":"radial depth of the thread form"},"order":["pilot","thread"],"cutter_limit":request},
- "pilot_kind":if boring { "bore" } else { "drill" },
+ "point_mm":point,"pilot_kind":if boring { "bore" } else { "drill" },
  "pilot":{"holes":pilots},"finish":{"holes":threads,"pitch":pitch,"hand":hand,"depth_allowance":allowance,"climb":self.climb.unwrap_or(true),"infeed":infeed}}),
         )
     }

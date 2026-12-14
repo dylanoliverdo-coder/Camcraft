@@ -1,5 +1,16 @@
 //! Provenance: drawing schedule with datum C/B coordinates and decimal limits.
 use super::*;
+#[derive(Deserialize)]
+pub(super) struct Indexed {
+    tag: String,
+    text: String,
+    back: bool,
+    mm_per_unit: f64,
+    quantity: usize,
+    #[serde(default)]
+    cylinders: Vec<usize>,
+    general: Vec<(usize, f64)>,
+}
 pub(super) struct Row {
     pub tag: String,
     pub text: String,
@@ -56,6 +67,46 @@ impl Row {
     }
 }
 pub(super) fn rows(t: &Input) -> R<Vec<Row>> {
+    if !t.callouts.is_empty() {
+        if !t.drawing.is_empty() {
+            return Err("Two sets of print limits supplied".into());
+        }
+        let mut rows = vec![];
+        for r in &t.callouts {
+            if r.tag.trim().is_empty()
+                || r.quantity == 0
+                || !matches!(r.mm_per_unit, 1.0 | 25.4)
+                || rows.iter().any(|a: &Row| a.tag == r.tag)
+                || r.general.iter().any(|(_, v)| !v.is_finite() || *v < 0.)
+            {
+                return Err("Confirm unique callouts, tolerances and drawing units".into());
+            }
+            if (!r.cylinders.is_empty() || r.text.starts_with("DIA") || r.text.contains("THRD"))
+                && r.cylinders.len() != r.quantity
+            {
+                return Err(format!("{}: match the callout to each hole", r.tag));
+            }
+            let mut centres = vec![];
+            for &i in &r.cylinders {
+                let a = t
+                    .faces
+                    .get(i)
+                    .filter(|a| close(a[5], TAU))
+                    .ok_or_else(|| format!("{}: need a full cylinder", r.tag))?;
+                centres.push([a[0], a[1]]);
+            }
+            rows.push(Row {
+                tag: r.tag.clone(),
+                text: r.text.clone(),
+                back: r.back,
+                scale: r.mm_per_unit,
+                count: r.quantity,
+                centres,
+                general: r.general.clone(),
+            })
+        }
+        return Ok(rows);
+    }
     let (head, coords) = t
         .drawing
         .split_once("HOLE CENTERS (X FROM DATUM C, Y FROM DATUM B)")

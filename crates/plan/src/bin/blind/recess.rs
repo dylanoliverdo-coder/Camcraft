@@ -48,24 +48,49 @@ pub(super) fn plan(t: &Input, rows: &[Row], p: &mut Plan) -> R<()> {
             if r.back {
                 return Err("need a back slot setup".into());
             }
-            let open = line.starts_with("OPEN SLOT (+X) ");
+            let dir = line
+                .strip_prefix("OPEN SLOT (")
+                .and_then(|s| s.split_once(") "));
+            let open = dir.is_some();
+            let along = match dir.map(|d| d.0) {
+                Some("+Y" | "-Y") => 1,
+                Some("+X" | "-X") | None => 0,
+                _ => return Err("confirm open slot side".into()),
+            };
+            let across = 1 - along;
             let text = line
                 .strip_prefix("CLOSED SLOT ")
-                .or_else(|| line.strip_prefix("OPEN SLOT (+X) "))
+                .or_else(|| dir.map(|d| d.1))
                 .ok_or("slot direction")?;
             let i = ends
                 .iter()
                 .position(|a| {
-                    ends.iter().filter(|b| close(a[1], b[1])).count() == if open { 1 } else { 2 }
+                    ends.iter().filter(|b| close(a[across], b[across])).count()
+                        == if open { 1 } else { 2 }
                 })
                 .ok_or("missing slot ends")?;
             let a = ends.remove(i);
-            let b = if open { a } else { ends.remove(i) };
+            let b = if open {
+                a
+            } else {
+                let k = ends
+                    .iter()
+                    .position(|b| close(a[across], b[across]))
+                    .ok_or("slot end")?;
+                ends.remove(k)
+            };
             if !close(a[2], b[2]) || !close(a[3], b[3]) || !close(a[4], h) || !close(b[4], h) {
                 return Err("slot walls differ".into());
             }
-            let x = if open { t.bounds[3] + a[2] } else { b[0] };
-            let length = if open { x - a[0] } else { x - a[0] + 2. * a[2] };
+            let mut end = [b[0], b[1]];
+            if let Some((side, _)) = dir {
+                end[along] = if side.starts_with('+') {
+                    t.bounds[3 + along] + a[2]
+                } else {
+                    t.bounds[along] - a[2]
+                };
+            }
+            let length = (end[along] - a[along]).abs() + if open { 0. } else { 2. * a[2] };
             let fields = text.split_whitespace().collect::<Vec<_>>();
             match fields.as_slice() {
                 [l, "x", w, "THRU"] if close(a[3], 0.0) => {
@@ -83,7 +108,7 @@ pub(super) fn plan(t: &Input, rows: &[Row], p: &mut Plan) -> R<()> {
             if a[2] <= 3. {
                 return Err("need smaller slot cutter".into());
             }
-            let params = json!({"a":[a[0],a[1]],"b":[x,a[1]],"width":2.*a[2],"top_z":h,"bottom_z":a[3],"stepdown":c.slot_step,"stepover":6.*c.slot_fraction});
+            let params = json!({"a":[a[0],a[1]],"b":end,"width":2.*a[2],"top_z":h,"bottom_z":a[3],"stepdown":c.slot_step,"stepover":6.*c.slot_fraction});
             p.work
                 .push(json!({"print":line,"tag":r.tag,"open":open,"dimensions":params}));
             p.front.push(op(&r.tag, "slot", "Slot mill", params));
@@ -109,11 +134,8 @@ pub(super) fn plan(t: &Input, rows: &[Row], p: &mut Plan) -> R<()> {
         let corners: Vec<_> = q[..4].iter().map(|(_, a)| *a).collect();
         let a = corners[0];
         let depth = if r.back { a[4] } else { h - a[3] };
-        if corners
-            .iter()
-            .any(|b| !(0..5).all(|i| close(b[i].abs(), a[i].abs())))
-        {
-            return Err("need equal centred pocket corners".into());
+        if corners.iter().any(|b| !(2..5).all(|i| close(b[i], a[i]))) {
+            return Err("confirm each pocket radius and depth".into());
         }
         for (i, _) in &q {
             if used.contains(i) {
@@ -132,8 +154,10 @@ pub(super) fn plan(t: &Input, rows: &[Row], p: &mut Plan) -> R<()> {
             ["BOSS", "DIA", d, "x", z, "H", "DECK", rad] if q.len() == 4 && !r.back => {
                 let (i, b) = one(
                     t.faces.iter().enumerate().filter(|(_, b)| {
-                        close(b[0], 0.0)
-                            && close(b[1], 0.0)
+                        b[0] - b[2] > x
+                            && b[0] + b[2] < x1
+                            && b[1] - b[2] > y
+                            && b[1] + b[2] < y1
                             && close(b[5], TAU)
                             && close(b[3], a[3])
                             && close(b[4], h)
@@ -159,7 +183,8 @@ pub(super) fn plan(t: &Input, rows: &[Row], p: &mut Plan) -> R<()> {
         }
         let ops = if r.back { &mut p.back } else { &mut p.front };
         let label = if r.back { "Back pocket" } else { &r.tag };
-        ops.push(json!({"pocket":[x,y,x1,y1,h-depth],"name":label}));
+        let (ymin, ymax) = if r.back { (-y1, -y) } else { (y, y1) };
+        ops.push(json!({"pocket":[x,ymin,x1,ymax,h-depth],"name":label}));
         let centres: Vec<_> = corners
             .iter()
             .map(|a| [a[0], if r.back { -a[1] } else { a[1] }])
