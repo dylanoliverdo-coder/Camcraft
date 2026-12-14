@@ -1,273 +1,204 @@
-//! Conditional tool requests. No machine settings, holder or contour are inferred.
+//! Operation policy, in mm. The macro still owns the installed cutter definition.
 use super::*;
-use camcraft_geometry::geo2d::Point2;
-use camcraft_motion::cl::{MoveKind, Toolpath};
-use camcraft_motion::drilling::{self, BreakThroughFrom, CycleChoice, CycleParams, Hole};
-use camcraft_tools::{
-    cutting,
-    tools::{Tool, ToolKind},
-};
+use camcraft_motion::drilling::THROUGH_CLEAR;
+use std::collections::BTreeMap;
 
-#[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
-#[serde(rename_all = "snake_case")]
-enum Source {
-    Stock,
-    Product,
-    Standard,
+#[derive(Deserialize)]
+struct Tool {
+    name: String,
+    kind: String,
+    d: f64,
+    flute: Option<f64>,
+    source: String,
+    #[serde(default)]
+    request: bool,
 }
 #[derive(Deserialize)]
-pub(super) struct Cutter {
-    source: Source,
-    name: String,
-    maker: Option<String>,
-    number: Option<String>,
-    inventory_ref: Option<String>,
-    kind: String,
-    diameter: f64,
-    angle: f64,
-    flutes: u32,
-    vc: f64,
-    fz: f64,
-    data: String,
-    flute: Option<f64>,
-    material: String,
-    centre: bool,
+struct Target {
+    d: f64,
+    reach: f64,
+    band: Option<[f64; 2]>,
+    flat: bool,
+    #[serde(default)]
+    pilot: bool,
 }
-fn present(s: &Option<String>) -> bool {
-    s.as_ref().is_some_and(|a| !a.trim().is_empty())
-}
-impl Cutter {
-    fn fits(&self, metal: &str, reach: f64) -> bool {
-        !self.data.trim().is_empty()
-            && !self.name.trim().is_empty()
-            && self.material == metal
-            && self.flutes > 0
-            && self.vc > 0.
-            && self.fz > 0.
-            && self.diameter > 0.
-            && self.centre
-            && reach > 0.
-            && match self.source {
-                Source::Stock => {
-                    present(&self.inventory_ref) && self.flute.is_some_and(|l| l >= reach)
+fn select<'a>(h: &Target, tools: &'a [Tool]) -> Result<(&'a Tool, &'static str), &'static str> {
+    // The 0.05 mm script search band is an assumption, never a print tolerance.
+    let [lo, hi] = h.band.unwrap_or([h.d - 0.05, h.d + 0.05]);
+    if lo <= 0. || lo > hi || h.reach <= 0. || h.d <= 0. || h.flat && h.pilot {
+        return Err("invalid depth or band");
+    }
+    let valid = |t: &&Tool| t.d > 0. && !t.name.is_empty() && !t.source.is_empty();
+    let drills = tools.iter().filter(valid).filter(|t| t.kind == "drill");
+    let fits = |t: &&Tool| {
+        if h.pilot {
+            t.d < lo - 1e-9
+        } else {
+            t.d >= lo - 1e-9 && t.d <= hi + 1e-9
+        }
+    };
+    if !h.flat {
+        let mut matches: Vec<_> = drills.clone().filter(fits).collect();
+        matches.sort_by(|a, b| {
+            let rank = |t: &Tool| (!t.flute.is_some_and(|l| l >= h.reach), t.request);
+            let dist = |t: &Tool| {
+                if h.pilot {
+                    lo - t.d
+                } else {
+                    (t.d - (lo + hi) / 2.).abs()
                 }
-                Source::Product => {
-                    present(&self.maker)
-                        && present(&self.number)
-                        && self.flute.is_some_and(|l| l >= reach)
-                }
-                Source::Standard => self.flute.is_none_or(|l| l >= reach),
+            };
+            let cmp = dist(a).total_cmp(&dist(b));
+            if h.pilot {
+                cmp.then(rank(a).cmp(&rank(b)))
+            } else {
+                rank(a).cmp(&rank(b)).then(cmp)
             }
-    }
-    fn speeds(&self) -> (f64, f64) {
-        let rpm = cutting::rpm_for(self.vc, self.diameter).floor();
-        (rpm, cutting::feed_for(self.fz, self.flutes, rpm))
-    }
-    fn request(&self, reach: f64) -> Value {
-        let (rpm, feed) = self.speeds();
-        let label = match self.source {
-            Source::Stock => "at the shop",
-            Source::Product => "to buy",
-            Source::Standard => "standard size, maker open",
-        };
-        json!({"status":label,"item":self.name,"kind":self.kind,"maker":if self.source==Source::Standard{None}else{self.maker.as_ref()},
-        "number":if self.source==Source::Standard{None}else{self.number.as_ref()},
-        "inventory_ref":self.inventory_ref,"diameter":self.diameter,"point_degrees":self.angle,"minimum_flute_mm":(reach*100.).ceil()/100.,
-        "flutes":self.flutes,"feed_mm_min":feed,"rpm":rpm,"source":self.data,"rates":"calculated, confirm on actual cutter and machine"})
-    }
-    fn drill(&self, reach: f64) -> Tool {
-        // Cycle generation uses the cutting end. An unknown assembly must
-        // never acquire dimensions fit for a holder check or export.
-        let (rpm, feed) = self.speeds();
-        Tool {
-            kind: ToolKind::Drill,
-            diameter: self.diameter,
-            corner_r: 0.,
-            tip_angle: self.angle,
-            flute_len: reach,
-            shank_d: f64::NAN,
-            shank_len: f64::NAN,
-            holder_d: f64::NAN,
-            holder_len: f64::NAN,
-            material_group: self.material.clone(),
-            center_cutting: true,
-            rpm,
-            feed,
-            pitch: 0.,
-            nose_radius: 0.,
-            width: 0.,
-            tool_material: None,
-            flutes: None,
-            orientation: None,
-            pitch_min: 0.,
-            thread_hand: Default::default(),
-            cutter_hand: Default::default(),
-            thread_form: Default::default(),
-            catalog: Default::default(),
-            cutting: vec![],
-            outline: vec![],
-            turning: None,
-            tip_form: Default::default(),
-            tip_diameter: 0.,
-            form: None,
-            indexable: None,
+        });
+        if let Some(t) = matches.first() {
+            return Ok((
+                t,
+                if h.pilot {
+                    "nearest pilot below finish band"
+                } else {
+                    "drill in size band"
+                },
+            ));
+        }
+        if h.pilot {
+            return Err("no pilot below finish band");
         }
     }
-}
-fn record(i: usize, t: &Cutter, reach: f64, path: &Toolpath, kind: &str) -> Value {
-    let moves: Vec<_> = path
-        .moves
+    let why = if h.flat {
+        "flat bottom"
+    } else if drills.clone().all(|t| t.d < lo) {
+        "above listed drill range"
+    } else {
+        "no listed drill in band"
+    };
+    let t = tools
         .iter()
-        .map(|m| {
-            let mode = match m.kind {
-                MoveKind::Rapid => "rapid",
-                MoveKind::Feed => "feed",
-                MoveKind::Plunge => "plunge",
-            };
-            json!({"kind":mode,"to":[m.to.x,m.to.y,m.to.z]})
-        })
-        .collect();
-    json!({"index":i,"tool":t.request(reach),"kind":kind,"moves":moves})
+        .filter(valid)
+        .filter(|t| t.kind == "bore" && t.d <= 0.85 * h.d && t.flute.is_some_and(|l| l >= h.reach))
+        .max_by(|a, b| a.d.total_cmp(&b.d))
+        .ok_or("need a suitable drill or reachable boring tool")?;
+    Ok((t, why))
 }
-pub(super) fn choose(input: &Input, i: usize, h: &Bore) -> Result<Value, &'static str> {
-    let top = input.setup_stock.as_ref().ok_or("need blank")?.max[2];
-    let depth = top - h.floor_z;
-    let point_limit = input.point_room.get(i).copied().flatten();
-    let Some((t, reach)) = input
-        .cutters
-        .iter()
-        .filter_map(|t| {
-            if t.kind != "drill"
-                || !(1.0..180.0).contains(&t.angle)
-                || (t.diameter - 2. * h.radius).abs() > 1e-6
-            {
-                return None;
+pub(super) fn offer(input: &Value) -> Result<Value, &'static str> {
+    let tools: Vec<Tool> =
+        serde_json::from_value(input["tools"].clone()).map_err(|_| "need tool table")?;
+    let targets: Vec<Target> = serde_json::from_value(input["targets"].clone())
+        .map_err(|_| "need placed sizes and depths")?;
+    let mut choices = vec![];
+    let mut ops = vec![];
+    let mut requests = BTreeMap::new();
+    for (i, h) in targets.iter().enumerate() {
+        let (t, why) = match select(h, &tools) {
+            Ok(pair) => pair,
+            Err(reason) => {
+                choices.push(json!({"index":i,"reason":reason}));
+                continue;
             }
-            let point = t.diameter / 2. / (t.angle / 2.).to_radians().tan();
-            let reach = depth + point + input.breakout;
-            if !t.fits(&input.metal, reach)
-                || !point_limit.is_some_and(|l| (l - point).abs() <= 1e-6)
-            {
-                return None;
-            }
-            Some((t, reach))
-        })
-        .min_by_key(|(t, _)| t.source)
-    else {
-        return interpolate(input, i, h, top);
-    };
-    let tool = t.drill(reach);
-    let hole = Hole {
-        xy: Point2::new(h.xy[0], h.xy[1]),
-        radius: h.radius,
-        entry_z: h.entry_z,
-        floor_z: h.floor_z,
-        through: true,
-        stepped: h.stepped,
-    };
-    let r = top + drilling::DEFAULT_R_CLEARANCE;
-    let p = CycleParams {
-        tool: &tool,
-        holes: &[hole],
-        material_top: &[top],
-        through_clear: input.breakout,
-        break_through_from: BreakThroughFrom::FullDiameter,
-        clearance_z: r + drilling::DEFAULT_R_CLEARANCE,
-        r_z: r,
-        hop_z: None,
-        bottom_z: None,
-        cycle: CycleChoice::Auto,
-        peck: 0.,
-        dwell: 0.,
-        feed: tool.feed,
-        plunge_feed: tool.feed,
-    };
-    let path = drilling::drill(&p).map_err(|_| "cycle refused")?;
-    Ok(record(i, t, reach, &path, "drill"))
+        };
+        let short = !t.flute.is_some_and(|l| l >= h.reach);
+        let buy = t.request || short;
+        let name = match t.flute {
+            None => format!("{} (confirm point and flute length)", t.name),
+            Some(_) if short => format!("long series {} (confirm point and flute)", t.name),
+            _ => t.name.clone(),
+        };
+        if buy {
+            let row = requests.entry(name.clone()).or_insert((0, 0_f64));
+            row.0 += 1;
+            row.1 = row.1.max(h.reach);
+        } else if !ops.iter().any(|v: &Value| v["tool"] == t.name) {
+            ops.push(json!({"kind":t.kind,"tool":t.name}));
+        }
+        choices.push(
+            json!({"index":i,"kind":t.kind,"tool":name,"reason":why,"request":buy,"source":t.source,
+        "assumed":h.band.is_none()||buy,"diameter":t.d,"flute":t.flute}),
+        );
+    }
+    let buy:Vec<_>=requests.into_iter().map(|(name,(n,reach))|
+   json!({"tool":name,"holes":n,"minimum_to_floor_mm":reach,"assumed":true,"check":"add point and exit before choosing flute"})).collect();
+    Ok(json!({"planned":ops,"choices":choices,"buy":buy}))
 }
 
-// The standalone bore ring and axial dive mirror operation/kinds.rs.
-// This is a motion-only draft. No access or setup proof follows from it.
-fn interpolate(input: &Input, i: usize, h: &Bore, top: f64) -> Result<Value, &'static str> {
-    use camcraft_motion::{
-        entry::Entry3D,
-        links::Links,
-        machining2d::{BoreHole, BoreParams, BoreStrategy, bore},
-    };
-    use camcraft_tools::cutting::{ToolMaterial, WorkMaterial};
-    if h.stepped {
-        return Err("confirm stepped stack and entry");
+#[derive(Deserialize)]
+struct Motion {
+    xy: [f64; 2],
+    entry: f64,
+    floor: f64,
+    diameter: f64,
+    flute: f64,
+    through: bool,
+    section: String,
+    point_allowed: bool,
+    pad: bool,
+    air: f64,
+    angle: f64,
+    kind: String,
+    breakout: f64,
+}
+pub(super) fn travel(s: &Setup, limit: f64, row: &Value) -> Result<Value, &'static str> {
+    let h: Motion = serde_json::from_value(row.clone())
+        .map_err(|_| "need complete point, exit and tool facts")?;
+    let b = &s.stock;
+    if h.entry <= h.floor
+        || h.diameter <= 0.
+        || h.entry > b.max[2] + 1e-6
+        || h.xy
+            .iter()
+            .enumerate()
+            .any(|(i, v)| *v - h.diameter / 2. <= b.min[i] || *v + h.diameter / 2. >= b.max[i])
+    {
+        return Err("outside blank or unknown hole");
     }
-    if !matches!(
-        h.floor.as_str(),
-        "opens below" | "opens partly" | "really blind"
-    ) {
-        return Err("confirm floor");
+    let drill = h.kind == "drill";
+    if (!drill && h.kind != "bore") || !(1.0..=180.).contains(&h.angle) || h.breakout < 0. {
+        return Err("unknown cycle, angle or breakout");
     }
-    let mat = WorkMaterial::from_word(&input.metal).ok_or("need mill material")?;
-    let win = mat.window(ToolMaterial::Carbide);
-    let run = if h.through {
-        drilling::THROUGH_CLEAR
+    let point = if drill && h.angle < 180. {
+        h.diameter / 2. / (h.angle / 2.).to_radians().tan()
     } else {
         0.
     };
-    let reach = top - h.floor_z + run;
-    // Request a square centre-cutting tool from the metric library size list.
-    // Do not infer ownership or installed projection from a generic tool.
-    let diameter = input
-        .metric_mills
-        .iter()
-        .copied()
-        .filter(|d| d.is_finite() && *d > 0. && *d < 2. * h.radius - 1e-6)
-        .max_by(f64::total_cmp)
-        .ok_or("special: need a smaller centre-cutting mill")?;
-    let t = Cutter {
-        source: Source::Standard,
-        name: "square centre-cutting carbide end mill".into(),
-        maker: None,
-        number: None,
-        inventory_ref: None,
-        kind: "end_mill".into(),
-        diameter,
-        angle: 180.,
-        flutes: 2,
-        vc: win.vc.0,
-        fz: win.fz10.0 * mat.chip_scale(diameter),
-        data: "CamCraft cutting window, low end with diameter scaling. No machine clamp applied."
-            .into(),
-        flute: None,
-        material: input.metal.clone(),
-        centre: true,
+    let (run, reason) = match (h.section.as_str(), h.through) {
+        ("really blind", false) if point == 0. || (h.point_allowed && h.pad) => {
+            (point, "blind full diameter, no breakthrough")
+        }
+        ("really blind", false) => {
+            return Err("blind point needs print permission and supporting metal");
+        }
+        ("opens below", declared) => {
+            if drill && declared && (h.breakout - THROUGH_CLEAR).abs() > 1e-8 {
+                return Err("through cycle travel changed");
+            }
+            let extra = h.breakout;
+            if h.air + 1e-8 < point + extra {
+                return Err("exit sweep not empty");
+            }
+            (
+                point + extra,
+                if declared {
+                    "declared through exit"
+                } else {
+                    "checked local opening"
+                },
+            )
+        }
+        ("opens partly", _) => return Err("partial opening, inspect seat"),
+        _ => return Err("recognition conflicts with floor or floor unknown"),
     };
-    if !t.fits(&input.metal, reach) {
-        return Err("confirm mill reach or rates");
+    let tip = h.floor - run;
+    if tip <= limit + 0.001 {
+        return Err("jaw, parallel or carrier below hole, use other side or spacer");
     }
-    let (_, feed) = t.speeds();
-    let path = bore(&BoreParams {
-        holes: vec![BoreHole {
-            xy: Point2::new(h.xy[0], h.xy[1]),
-            radius: h.radius,
-            top_z: h.entry_z,
-            floor_z: h.floor_z,
-            through: h.through,
-            stepped: h.stepped,
-        }],
-        tool_diameter: diameter,
-        corner_radius: 0.,
-        stock_to_leave: 0.,
-        stepdown: input.bore_step.min(diameter),
-        through_allowance: run,
-        clearance_z: top + drilling::DEFAULT_R_CLEARANCE,
-        retract_z: None,
-        feed,
-        plunge_feed: feed * 0.5,
-        climb: true,
-        tolerance: 0.01,
-        entry: Entry3D::Plunge,
-        helix_radius: 0.,
-        strategy: BoreStrategy::Rings,
-        links: Links::PLANAR,
-    })
-    .map_err(|_| "bore refused by motion generator")?;
-    Ok(record(i, &t, reach, &path, "bore"))
+    if b.max[2] - tip > h.flute {
+        return Err("need long series tool or other side");
+    }
+    // The native through cycle already adds its point and breakout once.
+    Ok(
+        json!({"tip":tip,"floor_z":if drill&&!h.through{tip}else{h.floor},"reason":reason,"point":point}),
+    )
 }

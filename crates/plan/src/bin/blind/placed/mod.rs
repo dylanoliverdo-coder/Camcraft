@@ -1,90 +1,195 @@
-//! Placed, read-only planning from the existing drafter's setup and census.
-//! These requests never post. Stock preparation is separate from access to a hole.
-use camcraft_plan::axial::Bore;
+//! Placed operation choices for the existing job driver. No stand-alone toolpaths.
+//! Provenance: orientation and grouping from script_plan, exit lengths from
+//! camcraft_motion. Only the shared driver may generate and verify a job.
 use serde::Deserialize;
 use serde_json::{Value, json};
 mod cutting;
+#[cfg(test)]
+mod tests;
+pub(super) type Input = Value;
 
-#[derive(Deserialize)]
-pub(super) struct Input {
-    #[serde(rename = "box")]
-    bounds: [f64; 6],
-    stock: [f64; 3],
-    setup_stock: Option<Bounds>,
-    held: bool,
-    metal: String,
-    metal_source: String,
-    census: Vec<Bore>,
-    cutters: Vec<cutting::Cutter>,
-    point_room: Vec<Option<f64>>,
-    breakout: f64,
-    metric_mills: Vec<f64>,
-    bore_step: f64,
+pub(super) fn plan(input: Input) -> Value {
+    let result = match input["action"].as_str() {
+        Some("side") => side(&input),
+        Some("offer") => cutting::offer(&input),
+        Some("travel") => travel(&input),
+        _ => Err("need the active job, pose and fixtures, not a held flag"),
+    };
+    result.unwrap_or_else(|reason| json!({"question":reason,"planned":[]}))
+}
+
+fn side(req: &Value) -> Result<Value, &'static str> {
+    let rows = req["orientations"].as_array().ok_or("need orientations")?;
+    let mut fit = rows.iter().filter(|r| r["dx6_fits"] == true);
+    let first = fit
+        .next()
+        .or_else(|| rows.first())
+        .ok_or("no orientation")?;
+    let tied = std::iter::once(first).chain(fit.filter(|r| {
+        [
+            "height_mm",
+            "xy_mm",
+            "flute_ok",
+            "up_pct",
+            "bot_pct",
+            "round_faces_facing",
+            "recommended_mode",
+        ]
+        .iter()
+        .all(|k| first[*k] == r[*k])
+    }));
+    let i = req["index"].as_u64().ok_or("missing side index")?;
+    let pick = tied
+        .into_iter()
+        .nth(i as usize)
+        .ok_or("not a tied orientation")?;
+    if !matches!(
+        pick["axis"].as_str(),
+        Some("+X" | "-X" | "+Y" | "-Y" | "+Z" | "-Z")
+    ) {
+        return Err("unknown setup side");
+    }
+    Ok(json!({"choice":pick}))
 }
 #[derive(Deserialize)]
-struct Bounds {
+struct Pose {
+    pos: [f64; 3],
+    rot: [f64; 4],
+}
+#[derive(Deserialize)]
+struct Stock {
     min: [f64; 3],
     max: [f64; 3],
 }
-
-fn stock_work(input: &Input) -> Result<Value, &'static str> {
-    let b = input
-        .setup_stock
-        .as_ref()
-        .ok_or("missing setup stock position")?;
-    let mut prep = Vec::new();
-    for i in 0..3 {
-        let (a, z) = (input.bounds[i], input.bounds[i + 3]);
-        let (lo, hi) = (b.min[i], b.max[i]);
-        // Memo stock sizes are displayed to hundredths of a millimetre.
-        if hi <= lo || a >= z || (hi - lo - input.stock[i]).abs() > 0.005001 {
-            return Err("check blank size and placement");
+#[derive(Deserialize)]
+struct Setup {
+    active: String,
+    census: String,
+    name: String,
+    side: String,
+    placed_side: String,
+    held: bool,
+    pose: Pose,
+    snapshot: Pose,
+    stock: Stock,
+    sizes: [f64; 3],
+    mode: String,
+    inside: bool,
+    fixtures: Vec<Value>,
+    faced: bool,
+}
+fn point(v: &Value) -> Result<[f64; 3], &'static str> {
+    serde_json::from_value(v.clone()).map_err(|_| "missing fixture position")
+}
+fn positive(v: &Value) -> Result<f64, &'static str> {
+    v.as_f64()
+        .filter(|x| x.is_finite() && *x > 0.)
+        .ok_or("need positive dimension")
+}
+impl Setup {
+    fn limit(&self) -> Result<f64, &'static str> {
+        let b = &self.stock;
+        if !self.held
+            || !self.inside
+            || self.active != "Setup1"
+            || self.active != self.name
+            || self.census != self.name
+            || self.side != self.placed_side
+            || !matches!(self.side.as_str(), "+X" | "-X" | "+Y" | "-Y" | "+Z" | "-Z")
+        {
+            return Err("stock, side, hold and census must share the active setup");
         }
-        if a < lo - 1e-5 || z > hi + 1e-5 {
-            return Err("part stands outside the declared blank");
+        // The driver displays rounded components. Validate and use the saved quaternion.
+        if !camcraft_geometry::geometry::is_unit_quat(self.snapshot.rot)
+            || self
+                .pose
+                .pos
+                .iter()
+                .chain(&self.pose.rot)
+                .zip(self.snapshot.pos.iter().chain(&self.snapshot.rot))
+                .any(|(a, b)| (a - b).abs() > 1e-9)
+        {
+            return Err("model pose differs from saved setup");
         }
-        for (side, excess) in [("-", a - lo), ("+", hi - z)] {
-            if excess > 1e-5 {
-                prep.push(json!({"side":format!("{side}{}",["X","Y","Z"][i]),
-                       "allowance_mm":excess,"requires":if i==2{"face"}else{"outside"},
-                       "status":"stock to remove, no path yet"}));
+        use camcraft_geometry::geometry::{Point3, transform_point};
+        let sign = if self.side.starts_with('-') { -1. } else { 1. };
+        let axis = match self.side.as_bytes()[1] {
+            b'X' => Point3::new(sign, 0., 0.),
+            b'Y' => Point3::new(0., sign, 0.),
+            _ => Point3::new(0., 0., sign),
+        };
+        let up = transform_point(axis, Point3::new(0., 0., 0.), self.snapshot.rot);
+        if (up.z - 1.).abs() > 1e-9 {
+            return Err("side not aligned to spindle");
+        }
+        if !self.faced {
+            return Err("face the top first in this setup");
+        }
+        if (0..3)
+            .any(|i| b.max[i] <= b.min[i] || (b.max[i] - b.min[i] - self.sizes[i]).abs() > 0.005001)
+        {
+            return Err("check stock bounds");
+        }
+        let mut jaw = None;
+        let mut support = None;
+        for item in &self.fixtures {
+            let fix = &item["fixture"];
+            if fix["setup"] != self.name || item["rotation"] != json!([0.0, 0.0, 0.0, 1.0]) {
+                return Err("unsupported fixture placement");
+            }
+            let pos = point(&item["translation"])?;
+            if let Some(v) = fix.get("vise").filter(|v| v.is_object()) {
+                let opening = positive(&v["opening"])?;
+                if jaw.is_some()
+                    || opening > positive(&v["max_opening"])? + 1e-6
+                    || (pos[1] - b.max[1]).abs() > 1e-5
+                    || (pos[1] - opening - b.min[1]).abs() > 1e-5
+                    || pos[0] < b.min[0]
+                    || pos[0] > b.max[0]
+                {
+                    return Err("jaw placement not proved");
+                }
+                jaw = Some(pos[2] + positive(&v["jaw_height"])?);
+            } else if fix["accessory"]["kind"] == "parallels" {
+                let a = &fix["accessory"];
+                if support.is_some()
+                    || positive(&a["spacing"])? + positive(&a["thickness"])?
+                        > b.max[1] - b.min[1] + 1e-6
+                    || (pos[1] - (b.max[1] + b.min[1]) / 2.).abs() > 1e-5
+                    || pos[0] < b.min[0]
+                    || pos[0] > b.max[0]
+                    || positive(&a["length"])? < positive(&a["thickness"])?
+                {
+                    return Err("check parallel placement");
+                }
+                support = Some(pos[2] + positive(&a["height"])?);
+            } else {
+                return Err("unrecognized fixture");
             }
         }
-    }
-    Ok(json!(prep))
-}
-pub(super) fn plan(input: Input) -> Value {
-    let prep = stock_work(&input);
-    let hold = if !input.held {
-        Some("need a checked vise and parallels")
-    } else {
-        prep.as_ref().err().copied()
-    };
-    let mut planned = Vec::new();
-    let mut missing = Vec::new();
-    for (i, h) in input.census.iter().enumerate() {
-        let op = if h.entry_z <= h.floor_z || h.radius <= 0. {
-            Err("invalid hole dimensions")
-        } else if !h.recognized {
-            Err("census not recognized")
-        } else if let Some(reason) = hold {
-            Err(reason)
-        } else {
-            cutting::choose(&input, i, h)
-        };
-        match op {
-            Ok(row) => planned.push(row),
-            Err(reason) => missing.push(json!({"index":i,"reason":reason})),
+        let jaw = jaw.ok_or("vise missing")?;
+        let base = support.ok_or("parallels missing")?;
+        if (base - b.min[2]).abs() > 1e-5 || jaw <= base || jaw >= b.max[2] {
+            return Err("stock does not sit on parallels inside jaws");
+        }
+        // Bound the entire jaw plane even between the bars. Keep the driver carrier intact.
+        match self.mode.as_str() {
+            "flush" => Ok(jaw),
+            "carrier" => Ok(jaw.max(base + 8.)),
+            _ => Err("unknown holding mode"),
         }
     }
-    let buy: Vec<_> = planned
+}
+
+fn travel(input: &Value) -> Result<Value, &'static str> {
+    let s: Setup = serde_json::from_value(input["setup"].clone())
+        .map_err(|_| "incomplete fixture or stock facts")?;
+    let limit = s.limit()?;
+    let result: Vec<_> = input["rows"]
+        .as_array()
+        .ok_or("missing hole rows")?
         .iter()
-        .filter(|p| p["tool"]["status"] != "at the shop")
-        .map(|p| &p["tool"])
+        .map(|r| cutting::travel(&s, limit, r).unwrap_or_else(|why| json!({"reason":why})))
         .collect();
-    let stop = hold
-        .or_else(|| missing.first().and_then(|m| m["reason"].as_str()))
-        .unwrap_or("verify stock preparation and whole job");
-    json!({"ready":false,"buy":buy,"pending":["blank preparation and feature access","confirm diameters and thread or fit requirements from print","settle catalogue items, assembly projections, rates and machine limits","check each rapid, breakthrough, carrier and fixture in complete job"],"tool_states":["at the shop","to buy","standard size, maker open","special"],"question":stop,"preparation":prep.ok(),"metal":input.metal,
-        "metal_source":input.metal_source,"planned":planned,"missing":missing})
+    Ok(json!({"rows":result,"keep_above":limit}))
 }
