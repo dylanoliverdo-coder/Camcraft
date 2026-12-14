@@ -154,7 +154,7 @@ pub(super) fn choose(input: &Input, i: usize, h: &Bore) -> Result<Value, &'stati
         })
         .min_by_key(|(t, _)| t.source)
     else {
-        return Err("need interpolation or verified point room");
+        return interpolate(input, i, h, top);
     };
     let tool = t.drill(reach);
     let hole = Hole {
@@ -184,4 +184,90 @@ pub(super) fn choose(input: &Input, i: usize, h: &Bore) -> Result<Value, &'stati
     };
     let path = drilling::drill(&p).map_err(|_| "cycle refused")?;
     Ok(record(i, t, reach, &path, "drill"))
+}
+
+// The standalone bore ring and axial dive mirror operation/kinds.rs.
+// This is a motion-only draft. No access or setup proof follows from it.
+fn interpolate(input: &Input, i: usize, h: &Bore, top: f64) -> Result<Value, &'static str> {
+    use camcraft_motion::{
+        entry::Entry3D,
+        links::Links,
+        machining2d::{BoreHole, BoreParams, BoreStrategy, bore},
+    };
+    use camcraft_tools::cutting::{ToolMaterial, WorkMaterial};
+    if h.stepped {
+        return Err("confirm stepped stack and entry");
+    }
+    if !matches!(
+        h.floor.as_str(),
+        "opens below" | "opens partly" | "really blind"
+    ) {
+        return Err("confirm floor");
+    }
+    let mat = WorkMaterial::from_word(&input.metal).ok_or("need mill material")?;
+    let win = mat.window(ToolMaterial::Carbide);
+    let run = if h.through {
+        drilling::THROUGH_CLEAR
+    } else {
+        0.
+    };
+    let reach = top - h.floor_z + run;
+    // Request a square centre-cutting tool from the metric library size list.
+    // Do not infer ownership or installed projection from a generic tool.
+    let diameter = input
+        .metric_mills
+        .iter()
+        .copied()
+        .filter(|d| d.is_finite() && *d > 0. && *d < 2. * h.radius - 1e-6)
+        .max_by(f64::total_cmp)
+        .ok_or("special: need a smaller centre-cutting mill")?;
+    let t = Cutter {
+        source: Source::Standard,
+        name: "square centre-cutting carbide end mill".into(),
+        maker: None,
+        number: None,
+        inventory_ref: None,
+        kind: "end_mill".into(),
+        diameter,
+        angle: 180.,
+        flutes: 2,
+        vc: win.vc.0,
+        fz: win.fz10.0 * mat.chip_scale(diameter),
+        data: "CamCraft cutting window, low end with diameter scaling. No machine clamp applied."
+            .into(),
+        flute: None,
+        material: input.metal.clone(),
+        centre: true,
+    };
+    if !t.fits(&input.metal, reach) {
+        return Err("confirm mill reach or rates");
+    }
+    let (_, feed) = t.speeds();
+    let path = bore(&BoreParams {
+        holes: vec![BoreHole {
+            xy: Point2::new(h.xy[0], h.xy[1]),
+            radius: h.radius,
+            top_z: h.entry_z,
+            floor_z: h.floor_z,
+            through: h.through,
+            stepped: h.stepped,
+        }],
+        tool_diameter: diameter,
+        corner_radius: 0.,
+        stock_to_leave: 0.,
+        stepdown: input.bore_step.min(diameter),
+        through_allowance: run,
+        clearance_z: top + drilling::DEFAULT_R_CLEARANCE,
+        retract_z: None,
+        feed,
+        plunge_feed: feed * 0.5,
+        climb: true,
+        tolerance: 0.01,
+        entry: Entry3D::Plunge,
+        helix_radius: 0.,
+        strategy: BoreStrategy::Rings,
+        links: Links::PLANAR,
+    })
+    .map_err(|_| "bore refused by motion generator")?;
+    Ok(record(i, &t, reach, &path, "bore"))
 }

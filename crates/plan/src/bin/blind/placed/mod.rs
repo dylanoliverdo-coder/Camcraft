@@ -18,6 +18,8 @@ pub(super) struct Input {
     cutters: Vec<cutting::Cutter>,
     point_room: Vec<Option<f64>>,
     breakout: f64,
+    metric_mills: Vec<f64>,
+    bore_step: f64,
 }
 #[derive(Deserialize)]
 struct Bounds {
@@ -83,6 +85,6 @@ pub(super) fn plan(input: Input) -> Value {
     let stop = hold
         .or_else(|| missing.first().and_then(|m| m["reason"].as_str()))
         .unwrap_or("verify stock preparation and whole job");
-    json!({"ready":false,"buy":buy,"tool_states":["at the shop","to buy","standard size, maker open","special"],"question":stop,"preparation":prep.ok(),"metal":input.metal,
+    json!({"ready":false,"buy":buy,"pending":["blank preparation and feature access","confirm diameters and thread or fit requirements from print","settle catalogue items, assembly projections, rates and machine limits","check each rapid, breakthrough, carrier and fixture in complete job"],"tool_states":["at the shop","to buy","standard size, maker open","special"],"question":stop,"preparation":prep.ok(),"metal":input.metal,
         "metal_source":input.metal_source,"planned":planned,"missing":missing})
 }
