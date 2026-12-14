@@ -183,6 +183,19 @@ pub(super) fn cut_effect(
         }
         return CutRegion::Straddles;
     }
+    // A side turn maps the stock query into the arc's original frame.
+    // Only prove air when the entire prism lies above the flat end and
+    // inside the swept annulus. A corner-only test would miss its web.
+    if qz == 0.0 && flat_z
+        && let Some(sw) = m.arc.filter(|a| a.plane.is_xy()).and_then(|a| ArcSweep::of(m, a))
+    {
+        let (lo, hi) = box_through_frame_back(
+            cut.frame, (x.0 - xy_tol, x.1 + xy_tol), (y.0 - xy_tol, y.1 + xy_tol), z_keep,
+        );
+        if lo.z > z_cut && box_in_arc_sweep(&sw, r, (lo.x, hi.x), (lo.y, hi.y)) {
+            return CutRegion::RemovesAll;
+        }
+    }
     if m.arc.is_some() {
         return CutRegion::Straddles;
     }
@@ -233,7 +246,7 @@ fn side_uniform_remove(
     } else {
         (m.from.y, m.to.y, m.from.x, m.to.x)
     };
-    if w_from != w_to {
+    if w_from != w_to && h_from != h_to {
         return None;
     }
     let h_coord = |px: f64, py: f64| {
@@ -246,7 +259,15 @@ fn side_uniform_remove(
         qh_lo = qh_lo.min(qh);
         qh_hi = qh_hi.max(qh);
     }
-    if qh_lo < h_from.min(h_to) || qh_hi > h_from.max(h_to) {
+    // A straight pass parallel to the new Z removes its *travel*
+    // throughout a box contained in the flute's width. Keep each
+    // rounded end outside this proof. Adjacent passes can then
+    // jointly cover a tall region without any new tolerance.
+    let along_height = w_from != w_to;
+    if along_height && (qh_lo < h_from - r || qh_hi > h_from + r) {
+        return None;
+    }
+    if !along_height && (qh_lo < h_from.min(h_to) || qh_hi > h_from.max(h_to)) {
         return None;
     }
     let z_cut = m.from.z;
@@ -259,7 +280,8 @@ fn side_uniform_remove(
         return None;
     }
     let pt = |w: f64| if w_ax == 0 { Point3::new(w, 0.0, 0.0) } else { Point3::new(0.0, w, 0.0) };
-    let (za, zb) = (cut.frame.apply(pt(w_from - r)).z, cut.frame.apply(pt(w_from + r)).z);
+    let (a, b) = if along_height { (w_from, w_to) } else { (w_from - r, w_from + r) };
+    let (za, zb) = (cut.frame.apply(pt(a)).z, cut.frame.apply(pt(b)).z);
     Some((za.min(zb), za.max(zb)))
 }
 

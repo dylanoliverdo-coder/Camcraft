@@ -230,3 +230,100 @@ fn a_budget_hull_is_not_a_finished_side_wall() {
     assert_eq!(penetration(&body, &seat(0.)), None);
     assert!(penetration(&body, &seat(0.05)).is_some());
 }
+
+#[test]
+fn turned_arc_bounds_preserve_the_inner_web_and_floor() {
+    use camcraft_sim::cl::{ArcMove, ArcPlane};
+    use camcraft_sim::geo2d::Point2;
+    use camcraft_sim::stock_sim::RegionStock;
+    let mut stock = CarriedStock::Column(Body::on_floor(
+        Dexel::block(0., 0., 12., 12., 6., 0.5).expect("stock"),
+        0.,
+    ));
+    let mut arc = Move::new(
+        MoveKind::Feed,
+        Point3::new(8., 0., 2.),
+        Point3::new(0., 8., 2.),
+        Some(320.),
+    );
+    arc.arc = Some(ArcMove {
+        center: Point2::new(0., 0.),
+        ccw: true,
+        plane: ArcPlane::Xy,
+    });
+    stock
+        .simulate(&[SimOp {
+            moves: &[arc],
+            radius: 2.,
+            ball: false,
+            cone: None,
+            corner: None,
+        }])
+        .expect("arc");
+    let turn =
+        CarryTurn::from_matrix([[1., 0., 0.], [0., 0., -1.], [0., 1., 0.]], [0.; 3]).expect("turn");
+    let b = stock
+        .carry_through(&turn)
+        .expect("carry")
+        .into_body()
+        .expect("body");
+    let empty = |x, y, z| {
+        let mut budget = 1000;
+        matches!(
+            b.classify_region(x, y, z, 0., 0., &mut budget),
+            RegionStock::Empty
+        )
+    };
+    assert!(!empty((3., 4.), (-5., -3.), (3., 4.)), "inside arc radius");
+    assert!(!empty((5., 6.), (-5., -1.), (5., 6.)), "crosses floor");
+    assert!(!empty((5., 6.), (-5., -3.), (5., 9.)), "outside arc");
+    assert!(
+        empty((5., 6.), (-5., -3.), (5., 6.)),
+        "box in the arc sweep"
+    );
+}
+
+#[test]
+fn a_side_pass_removes_only_its_travel_through_a_tall_box() {
+    use camcraft_sim::stock_sim::RegionStock;
+    let mut stock = CarriedStock::Column(Body::on_floor(
+        Dexel::block(0., 0., 12., 12., 6., 0.5).expect("stock"),
+        0.,
+    ));
+    let pass = |a, b| {
+        Move::new(
+            MoveKind::Feed,
+            Point3::new(6., a, 2.),
+            Point3::new(6., b, 2.),
+            Some(200.),
+        )
+    };
+    stock
+        .simulate(&[SimOp {
+            moves: &[pass(1., 6.), pass(11., 6.)],
+            radius: 2.,
+            ball: false,
+            cone: None,
+            corner: None,
+        }])
+        .expect("mill");
+    let turn =
+        CarryTurn::from_matrix([[1., 0., 0.], [0., 0., -1.], [0., 1., 0.]], [0.; 3]).expect("turn");
+    let b = stock
+        .carry_through(&turn)
+        .expect("carry")
+        .into_body()
+        .expect("body");
+    let air = |x, y, z| {
+        let mut budget = 1000;
+        matches!(
+            b.classify_region(x, y, z, 0., 0., &mut budget),
+            RegionStock::Empty
+        )
+    };
+    // A gap in either dimension or a cut too shallow must remain unresolved.
+    assert!(!air((3.9, 7.9), (-5., -3.), (2., 9.)));
+    assert!(!air((4.1, 7.9), (-5., -1.), (2., 9.)));
+    assert!(!air((4.01, 7.99), (-5., -3.), (0., 9.)));
+    assert!(air((4.1, 7.9), (-5., -3.), (2., 9.)));
+}
