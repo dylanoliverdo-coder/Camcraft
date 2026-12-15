@@ -77,7 +77,8 @@ pub fn stage(world: &World, name: &str, setup: Option<&str>, tool_r: f64) -> Res
         // left, carried (#318) - a mask even when nothing ahead cut.
         let digest = prior_digest(world, name, setup);
         let min_r = chain.ops().filter(|a| a.cut && a.radius > 0.0).map(|a| a.radius).fold(tool_r, f64::min);
-        let grid = carried_grid(world, &chain, min_r, true)
+        let hint = super::layer_hint(world, name, min_r);
+        let grid = carried_grid(world, &chain, hint, true)
             .map_err(|e| GenError::Invalid(format!("rest from previous setups: {e}")))?;
         return Ok(StagedPrior::ready(PriorState { grid: Some(grid), digest }));
     }

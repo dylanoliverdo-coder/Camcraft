@@ -59,6 +59,19 @@ mod ahead;
 mod carried_cache;
 mod pilots;
 mod staged;
+mod resolution;
+
+// Only the carried planning grid, never the cutter or the verifier.
+// The same term in prior_digest invalidates old masks on reopen.
+fn layer_hint(world: &World, name: &str, min_radius: f64) -> f64 {
+    let Some(entity) = crate::model::find_by_name(world, name) else { return min_radius };
+    let Some(op) = crate::model::operation_of(world, &entity) else { return min_radius };
+    if let crate::operation::OpParams::Pocket3D { stepdown, stock_to_leave, .. } = &op.params {
+        resolution::grid_hint(min_radius, *stepdown, *stock_to_leave)
+    } else {
+        min_radius
+    }
+}
 
 pub use pilots::{drills_ahead, turned_ahead, DrillAhead, TurnedAhead};
 pub use staged::{prior_simulations, stage as stage_prior, StagedPrior};
@@ -124,6 +137,11 @@ pub fn prior_digest(world: &World, name: &str, setup: Option<&str>) -> Option<u6
     }
     let mut h = std::hash::DefaultHasher::new();
     chain.term(world, &mut h);
+    let hint = layer_hint(world, name, f64::MAX);
+    if hint < f64::MAX {
+        h.write(b"carried-rest-layer-v1");
+        h.write(&hint.to_bits().to_le_bytes());
+    }
     let ahead: Vec<Ahead> = chain.into_ops();
     h.write_u64(digest_of(&ahead));
     Some(h.finish())
