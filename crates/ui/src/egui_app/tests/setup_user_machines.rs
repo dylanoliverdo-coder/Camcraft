@@ -94,6 +94,25 @@ fn the_library_lists_the_user_machines_first() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #5392: the machine picker filters as the user types and Enter picks.
+#[test]
+fn machine_picker_type_to_search_filters_and_enter_mounts_the_match() {
+    let dir = user_dir("search", &[("my-mill.mch", &mill("MY MILL"))]);
+    let mut h = machine_page_on(&dir);
+    open_library(&mut h);
+    assert!(h.query_by_label("Lathe").is_some(), "an empty filter lists every machine");
+    h.event(egui::Event::Text("my m".into()));
+    h.run_steps(3);
+    let mine = entry(&dir, "my-mill.mch");
+    assert!(h.query_by_label(&library_label(&mine)).is_some(), "the match stays listed");
+    assert!(h.query_by_label("Lathe").is_none(), "the others are filtered out");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    let st = &h.state().state;
+    assert_eq!(camcraft_app::machine::of(&st.world).0, mine.source.mount_path(), "status: {}", st.status);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn picking_a_user_machine_mounts_it_and_undo_restores_the_last() {
     let dir = user_dir("pick", &[("my-mill.mch", &mill("MY MILL"))]);
@@ -121,7 +140,12 @@ fn a_refused_user_machine_is_listed_with_its_reason_and_cannot_be_picked() {
     open_library(&mut h);
     let bad = entry(&dir, "backwards.mch");
     let label = library_label(&bad);
-    assert!(label.contains("refused: X travel: min 10 must be below max 5"), "{label}");
+    // #6185: the row says only the word. Viewing a refused file is not an
+    // issue (UI owner), so the card has no row for it; the machine in use is
+    // reported by `machine_reasons::rows` (#6300).
+    assert!(label.ends_with(" - refused") && !label.contains("X travel"), "{label}");
+    let rows = crate::egui_app::issues_card::rows::collect(&h.state().state);
+    assert!(rows.iter().all(|r| !r.cause.contains("backwards.mch")), "a listed file raises no issue: {rows:?}");
     let node = h.get_by_label(&label);
     assert!(node.accesskit_node().is_disabled(), "a refused machine cannot be picked");
     node.click();
@@ -140,5 +164,49 @@ fn load_other_starts_in_the_user_machines_folder_when_it_exists() {
     let gone = dir.join("not-there");
     assert_eq!(dialog_start(Some(&gone)), None, "a missing folder: the dialog's own default");
     assert_eq!(dialog_start(None), None, "no user folder");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The Properties pane's rectangle (the dock leaf that holds the tab).
+fn properties_pane(h: &H) -> egui::Rect {
+    h.state()
+        .dock
+        .body_of(&Tab::Properties)
+        .expect("the properties leaf")
+}
+
+/// #5000: the Library row and each overview row under it start and end
+/// inside the Properties pane. The labels are the page's own words that
+/// no other pane draws ("Machine" is also a tree node).
+fn assert_rows_in_pane(h: &H, why: &str) {
+    let pane = properties_pane(h);
+    for label in ["Library", "Machine library", "Kind", "Spindle", "Axes", "Coolant", "Source"] {
+        let all: Vec<egui::Rect> = h
+            .query_all_by_label(label)
+            .map(|n| n.rect())
+            .filter(|r| r.center().y >= pane.top() && r.center().y <= pane.bottom())
+            .collect();
+        assert_eq!(all.len(), 1, "{why}: {label:?} drawn once: {all:?}");
+        let r = all[0];
+        assert!(r.left() >= pane.left() - 0.5, "{why}: {label:?} starts left of the pane: {r:?} vs {pane:?}");
+        assert!(r.right() <= pane.right() + 0.5, "{why}: {label:?} ends right of the pane: {r:?} vs {pane:?}");
+    }
+}
+
+#[test]
+fn a_long_library_label_keeps_the_machine_page_rows_inside_the_pane() {
+    let file = "a-user-machine-with-a-very-long-file-name-for-the-library-row.mch";
+    let dir = user_dir("long_label", &[(file, &mill("LONG NAME MILL"))]);
+    let mut h = machine_page_on(&dir);
+    assert_rows_in_pane(&h, "built-in machine");
+    let long = entry(&dir, file);
+    h.state_mut().state.pending.push_back(CommandKind::UseCatalogueMachine(long.source.clone()));
+    h.run_steps(4);
+    assert_eq!(camcraft_app::machine::of(&h.state().state.world).0, long.source.mount_path(), "the long machine is mounted");
+    assert_rows_in_pane(&h, "long library label");
+    // The combo keeps the full label as its value (the pick helpers read it).
+    let full = library_label(&long);
+    let combo = h.get_by_label("Machine library");
+    assert_eq!(combo.value().as_deref(), Some(full.as_str()), "the combo value is the full label");
     let _ = std::fs::remove_dir_all(&dir);
 }

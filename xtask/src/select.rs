@@ -74,7 +74,8 @@ pub fn apply(mut plan: Plan, only: &[String], failed: Option<&[String]>) -> Resu
         let by_only = only.is_empty() || only.iter().any(|w| name_matches(&s.name, w));
         let stem = log_name(0, &s.name);
         let stem = stem.split_once('-').map(|x| x.1).unwrap_or("").trim_end_matches(".log");
-        let by_failed = failed.is_none_or(|f| f.iter().any(|x| x == stem));
+        // A red shard (`<step name> [k/n]`, #3431) selects its whole step: the plan has no shard yet.
+        let by_failed = failed.is_none_or(|f| f.iter().any(|x| x == stem || crate::shard::base_stem(x) == Some(stem)));
         by_only && by_failed
     });
     if plan.steps.is_empty() {

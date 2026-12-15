@@ -19,7 +19,7 @@ use serde_json::{json, Map, Value};
 
 pub(super) const TOOLS: &[Tool] = &[Tool {
     name: "edit_machine",
-    description: "Edit the mounted machine's definition with a JSON merge patch (RFC 7396: an object merges, null removes a key, any other value replaces) - e.g. {\"edm\": {\"max_orbit_radius\": 0.5, \"conditions\": [...]}}. Applies as one undoable mount, like the Machine window's Apply. Keys are those get_job's machine.definition shows; unknown keys and every insane value are refused by name, changing nothing. With setup, edits that setup's own machine (it must have one); without, the document's.",
+    description: "Edit the mounted machine's definition with a JSON merge patch (RFC 7396: an object merges, null removes a key, any other value replaces) - e.g. {\"edm\": {\"max_orbit_radius\": 0.5, \"conditions\": [...]}} or {\"path_tolerance\": 0.01} (mm). Applies as one undoable mount, like the Machine window's Apply. Keys are those get_job's machine.definition shows; unknown keys and every insane value are refused by name, changing nothing. With setup, edits that setup's own machine (it must have one); without, the document's.",
     schema: s_edit_machine,
     run: edit_machine,
 }];
@@ -119,6 +119,14 @@ fn edit_machine(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> 
     if let Some(r) = next.edm.as_ref().and_then(|e| e.refusal()) {
         return Err(format!("patch refused: {r}"));
     }
+    if let Some(r) = camcraft_post::machine::marking_head::refusal(&next) {
+        return Err(format!("patch refused: {r}"));
+    }
+    if let Some(t) = next.path_tolerance
+        && (!t.is_finite() || t <= 0.0)
+    {
+        return Err(format!("patch refused: controller.path_tolerance must be a length above 0, not {t}"));
+    }
     let k = machine::kind(Some(&next));
     // A kind edit cannot establish a work spindle; load its machine definition instead.
     let turning = |kind| matches!(kind, machine::Kind::Lathe | machine::Kind::MillTurn);
@@ -148,7 +156,7 @@ fn edit_machine(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> 
 fn s_edit_machine() -> Value {
     obj(
         json!({
-            "patch": { "type": "object", "description": "JSON merge patch over the machine definition, e.g. {\"edm\": {\"max_orbit_radius\": 0.5}}." },
+            "patch": { "type": "object", "description": "JSON merge patch over the machine definition, e.g. {\"edm\": {\"max_orbit_radius\": 0.5}} or {\"path_tolerance\": 0.01}." },
             "setup": { "type": "string", "description": "A declared setup with its own machine; omitted edits the document's machine." }
         }),
         &["patch"],

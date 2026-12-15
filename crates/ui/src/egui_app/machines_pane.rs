@@ -22,7 +22,7 @@
 
 use std::path::{Path, PathBuf};
 
-use egui::{Label, RichText, ScrollArea, Ui};
+use egui::{RichText, ScrollArea, Ui};
 
 use camcraft_app::machine::draft::MachineDraft;
 use camcraft_app::machine::library::{self, MachineEntry, MachineSource};
@@ -31,7 +31,7 @@ use camcraft_app::machine::{store, Kind};
 use super::machine_file_editor::{self as file_editor, MachineFileEditor};
 
 use super::colorvision::text_inks;
-use super::layout::{group_open, prop_grid};
+use super::layout::{button, button_enabled, button_enabled_fill, group_open, list_row, list_row_wrapped, prop_grid};
 use super::theme::Tokens;
 use crate::state::{CommandKind, State};
 use crate::shortcut_keys::chord;
@@ -56,13 +56,23 @@ pub struct MachinesPane {
     /// `KINDS`. Filters the list and picks the kind New blank starts;
     /// under "All" New blank is disabled.
     pub kind_filter: Option<usize>,
+    /// The last machine file that did not open (#6300): its name and the
+    /// reason. The pane says only "Cannot open"; the reason is a row of
+    /// the Issues card. Dropped on a new pick, a good open and a re-read,
+    /// so it holds one entry at most.
+    pub open_error: Option<(String, String)>,
 }
 
 /// The kinds New blank offers, in the combo's order.
-const KINDS: [Kind; 7] = [
+const KINDS: [Kind; 8] = [
     Kind::Mill, Kind::Lathe, Kind::MillTurn, Kind::Plasma,
-    Kind::Waterjet, Kind::WireEdm, Kind::SinkerEdm,
+    Kind::Waterjet, Kind::Laser, Kind::WireEdm, Kind::SinkerEdm,
 ];
+
+mod order;
+pub(crate) use order::display_order;
+#[cfg(test)]
+pub(crate) use order::natural_cmp;
 
 /// The dropdown's first entry: no filter, New blank shut.
 pub(crate) const ALL_KINDS: &str = "All";
@@ -83,7 +93,15 @@ pub(crate) fn row_label(e: &MachineEntry) -> String {
         axes.push('?');
     }
     let mark = if e.is_valid() { "" } else { "  [refused]" };
-    format!("{}  ({kind}, {axes}, {}){mark}", e.name, e.units)
+    let session = session_suffix(&e.source);
+    format!("{}  ({kind}, {axes}, {}){session}{mark}", e.name, e.units)
+}
+
+pub(super) fn session_suffix(source: &MachineSource) -> &'static str {
+    match source {
+        MachineSource::File(path) if camcraft_app::session_files::has_machine(path) => " (this session)",
+        _ => "",
+    }
 }
 
 /// The validation heading for an entry.
@@ -122,8 +140,19 @@ pub(crate) fn refresh(state: &mut State) {
         }
         p.list = Some(list);
         p.listed_for = path;
+        p.open_error = None;
     }
 }
+
+/// The one word the pane keeps for a machine file that did not open (#6300);
+/// the reason is a row of the Issues card (`issues_card::machine_reasons`).
+pub(crate) const OPEN_FAILED: &str = "Cannot open - see Issues";
+
+/// The words under a refused machine that cannot be assigned (#6300).
+pub(crate) const CANNOT_ASSIGN: &str = "Cannot assign - fails validation";
+
+/// Under a refused machine that is only viewed: its refusals open in the editor.
+pub(crate) const VIEWED_HINT: &str = "Edit machine shows each refusal in Issues";
 
 /// The pane's assign button label (a test finds it by these words).
 pub(crate) const USE_FOR_SETUP: &str = "Use for this setup";
@@ -144,9 +173,8 @@ pub(crate) fn draw(ui: &mut Ui, state: &mut State, pal: &Tokens) {
         } else {
             format!("{} machines", list.len())
         };
-        ui.label(RichText::new(count).color(pal.text_dim));
-        if ui
-            .button("Refresh")
+        list_row(ui, RichText::new(count).color(pal.text_dim));
+        if button(ui, "Refresh")
             .on_hover_text("Read the machine files again")
             .clicked()
         {
@@ -169,13 +197,11 @@ pub(crate) fn draw(ui: &mut Ui, state: &mut State, pal: &Tokens) {
                 });
             super::fields::named(cb.response, "Filter machines by kind");
             // A blank file needs a kind: shut under "All", accent-filled
-            // once a kind is picked.
-            let mut blank = egui::Button::new("New blank");
-            if want.is_some() {
-                blank = blank.fill(pal.accent);
-            }
-            if ui
-                .add_enabled(want.is_some(), blank)
+            // once a kind is picked, its label then in the on-accent ink
+            // (#5546: 4.5:1 on the accent fill; disabled stays plain).
+            let label = RichText::new("New blank");
+            let label = if want.is_some() { label.color(super::theme::on_accent(pal)) } else { label };
+            if button_enabled_fill(ui, want.is_some(), label, want.is_some().then_some(pal.accent_fill()))
                 .on_hover_text("A new machine file with the keys its kind requires")
                 .on_disabled_hover_text("Pick a kind first")
                 .clicked()
@@ -184,8 +210,7 @@ pub(crate) fn draw(ui: &mut Ui, state: &mut State, pal: &Tokens) {
                 open = Some(Ok(MachineDraft::blank(kind)));
             }
             let has = picked.is_some();
-            if ui
-                .add_enabled(has, egui::Button::new("New from template"))
+            if button_enabled(ui, has, "New from template")
                 .on_hover_text("A new machine file copied from the selected machine")
                 .on_disabled_hover_text("Select a machine to copy")
                 .clicked()
@@ -193,8 +218,7 @@ pub(crate) fn draw(ui: &mut Ui, state: &mut State, pal: &Tokens) {
             {
                 open = Some(MachineDraft::from_template(src).map_err(|r| r.to_string()));
             }
-            if ui
-                .add_enabled(has, egui::Button::new("Edit machine"))
+            if button_enabled(ui, has, "Edit machine")
                 .on_hover_text("Edit the selected machine file (a shipped one saves as a copy)")
                 .on_disabled_hover_text("Select a machine to edit")
                 .clicked()
@@ -205,11 +229,18 @@ pub(crate) fn draw(ui: &mut Ui, state: &mut State, pal: &Tokens) {
         });
     }
     match open {
-        Some(Ok(d)) => p.editor = Some(MachineFileEditor::new(d)),
+        Some(Ok(d)) => {
+            p.open_error = None;
+            p.editor = Some(MachineFileEditor::new(d));
+        }
         Some(Err(e)) => {
-            super::error_text::error_text(ui, inks.error, &format!("Cannot open: {e}"));
+            let name = picked.as_ref().map_or_else(String::new, |s| s.label());
+            p.open_error = Some((name, e));
         }
         None => {}
+    }
+    if p.open_error.is_some() {
+        list_row(ui, RichText::new(OPEN_FAILED).color(inks.error));
     }
     ui.separator();
     let mut chose = None;
@@ -219,12 +250,10 @@ pub(crate) fn draw(ui: &mut Ui, state: &mut State, pal: &Tokens) {
         .auto_shrink([false, true])
         .show(ui, |ui| {
             if shown == 0 {
-                ui.label(RichText::new("No machines of this kind.").color(pal.text_dim));
+                list_row(ui, RichText::new("No machines of this kind.").color(pal.text_dim));
             }
-            for (i, e) in list.iter().enumerate() {
-                if !matches_filter(e, want) {
-                    continue;
-                }
+            for i in display_order(list, want) {
+                let Some(e) = list.get(i) else { continue };
                 let r = ui
                     .selectable_label(p.selected == Some(i), row_label(e))
                     .on_hover_text(e.source.label());
@@ -238,6 +267,7 @@ pub(crate) fn draw(ui: &mut Ui, state: &mut State, pal: &Tokens) {
         });
     if let Some(i) = chose {
         p.selected = Some(i);
+        p.open_error = None;
     }
     // A selection the filter hides is dropped, so no hidden row stays
     // the target of Edit / Use for this setup.
@@ -251,12 +281,12 @@ pub(crate) fn draw(ui: &mut Ui, state: &mut State, pal: &Tokens) {
     // including a row selected during this frame, for its refusal reason.
     if let Some(e) = p.selected.and_then(|i| list.get(i)) {
         if e.source.mount_path() != mounted {
-            ui.add(Label::new(RichText::new(format!(
+            list_row_wrapped(ui, RichText::new(format!(
                 "Selected: {} - not yet this setup's machine", e.name
-            )).color(pal.text_dim)).wrap());
+            )).color(pal.text_dim));
         }
         let why = e.assign_block(&state.world);
-        let r = ui.add_enabled(why.is_none(), egui::Button::new(USE_FOR_SETUP));
+        let r = button_enabled(ui, why.is_none(), USE_FOR_SETUP);
         match &why {
             None => {
                 if r.on_hover_text(format!("Make this the setup's machine ({} undoes it)", chord("Z"))).clicked() {
@@ -264,8 +294,13 @@ pub(crate) fn draw(ui: &mut Ui, state: &mut State, pal: &Tokens) {
                 }
             }
             Some(why) => {
-                r.on_disabled_hover_text(format!("Cannot assign: {why}"));
-                ui.add(Label::new(RichText::new(format!("Cannot assign: {why}")).color(pal.text_dim)).wrap());
+                // A refused machine says only that (#6300): its refusals are
+                // rows of the Issues card. "Already the setup's machine" is a
+                // state, not a refusal, and stays in words.
+                let words =
+                    if e.refusals.is_empty() { format!("Cannot assign: {why}") } else { CANNOT_ASSIGN.to_owned() };
+                r.on_disabled_hover_text(&words);
+                list_row_wrapped(ui, RichText::new(words).color(pal.text_dim));
             }
         }
     }
@@ -275,8 +310,11 @@ pub(crate) fn draw(ui: &mut Ui, state: &mut State, pal: &Tokens) {
     ui.separator();
     if let Some(ed) = p.editor.as_mut() {
         let dir = p.user_dir.clone().flatten();
+        // Full width like the list: shrunk to its content, the editor
+        // kept last frame's width and clipped the axis chain's rows.
         let out = ScrollArea::vertical()
             .id_salt("machines-editor")
+            .auto_shrink([false, true])
             .show(ui, |ui| file_editor::draw(ui, ed, dir.as_deref(), pal, inks.error))
             .inner;
         if out.close {
@@ -296,27 +334,30 @@ pub(crate) fn draw(ui: &mut Ui, state: &mut State, pal: &Tokens) {
         return;
     }
     let Some(e) = p.selected.and_then(|i| list.get(i)) else {
-        ui.label(RichText::new("Select a machine to see its properties.").color(pal.text_dim));
+        list_row(ui, RichText::new("Select a machine to see its properties.").color(pal.text_dim));
         if reread {
             p.list = None;
         }
         return;
     };
-    ScrollArea::vertical().id_salt("machines-detail").show(ui, |ui| {
-        ui.add(Label::new(RichText::new(&e.name).strong()).wrap());
-        ui.add(Label::new(RichText::new(e.source.label()).small().color(pal.text_dim)).wrap());
+    ScrollArea::vertical().id_salt("machines-detail").auto_shrink([false, true]).show(ui, |ui| {
+        list_row_wrapped(ui, RichText::new(&e.name).strong());
+        list_row_wrapped(ui, RichText::new(e.source.label()).small().color(pal.text_dim));
         let ink = if e.is_valid() { pal.accent } else { inks.error };
-        ui.label(RichText::new(verdict(e)).color(ink).strong());
-        for r in &e.refusals {
-            super::error_text::error_text(ui, inks.error, &r.to_string());
+        list_row(ui, RichText::new(verdict(e)).color(ink).strong());
+        // The refusals are rows of the Issues card only for the machine in use
+        // or open in the editor (#6300); a machine only viewed raises no issue.
+        if !e.refusals.is_empty() {
+            let hint = if e.source.mount_path() == mounted { "See Issues" } else { VIEWED_HINT };
+            list_row(ui, RichText::new(hint).color(pal.text_dim));
         }
         ui.add_space(4.0);
         for g in &e.groups {
             group_open(ui, &g.title, None, true, |ui| {
                 prop_grid(ui, &format!("machine-{}", g.title), |ui| {
                     for (label, value) in &g.rows {
-                        ui.label(label);
-                        ui.add(Label::new(value).wrap());
+                        list_row(ui, label);
+                        list_row_wrapped(ui, value);
                         ui.end_row();
                     }
                 });

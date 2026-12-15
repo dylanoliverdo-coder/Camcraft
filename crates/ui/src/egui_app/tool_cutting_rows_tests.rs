@@ -74,7 +74,7 @@ fn a_torch_recipe_rides_the_draft_and_is_not_drawn_as_a_material_row() {
     assert_eq!(d.to_tool(), torch, "the draft carries the recipe both ways");
     let count = |d: &ToolUi| {
         let mut d = d.clone();
-        let mut h = egui_kittest::Harness::new_ui(move |ui| {
+        let mut h = crate::egui_app::test_harness::Harness::new_ui(move |ui| {
             super::cutting_rows(ui, &mut d, camcraft_app::units::Unit::Millimeters, true);
         });
         h.run();
@@ -112,7 +112,7 @@ fn torch_material_row_button_counts_plain_rows_only() {
         }
         assert!(torch.is_sane(), "{:?}", torch.why_not_sane());
         let mut d = ToolUi::from_tool("Torch", &torch, true);
-        let mut h = egui_kittest::Harness::new_ui(move |ui| {
+        let mut h = crate::egui_app::test_harness::Harness::new_ui(move |ui| {
             super::cutting_rows(ui, &mut d, camcraft_app::units::Unit::Millimeters, true);
         });
         h.run();
@@ -122,4 +122,50 @@ fn torch_material_row_button_counts_plain_rows_only() {
             "only plain rows for every material disable Add material row"
         );
     }
+}
+
+/// #5392: open the combo named Material, type `text`, press Enter.
+fn search_material(h: &mut crate::egui_app::test_harness::Harness<'static, ToolUi>, text: &str) {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    h.get_by_role_and_label(Role::ComboBox, "Material").click();
+    h.run_steps(3);
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(3);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+}
+
+fn rows_harness(d: ToolUi) -> crate::egui_app::test_harness::Harness<'static, ToolUi> {
+    crate::egui_app::test_harness::Harness::builder().build_ui_state(
+        |ui, d: &mut ToolUi| super::cutting_rows(ui, d, camcraft_app::units::Unit::Millimeters, false),
+        d,
+    )
+}
+
+/// #5392: a speed-and-feed row's material list filters as the user types
+/// and Enter picks the match.
+#[test]
+fn material_list_of_a_row_type_to_search_and_enter_selects() {
+    let mut d = ToolUi { rpm: 9000.0, feed: 1200.0, ..ToolUi::default() };
+    assert!(add_row(&mut d));
+    assert_eq!(d.cutting[0].material, Some(WorkMaterial::Aluminium6061));
+    let mut h = rows_harness(d);
+    h.run();
+    search_material(&mut h, "mild");
+    assert_eq!(h.state().cutting[0].material, Some(WorkMaterial::MildSteel));
+}
+
+/// #5392: a waterjet recipe's material list filters as the user types
+/// and Enter picks the match.
+#[test]
+fn waterjet_material_list_type_to_search_and_enter_selects() {
+    use camcraft_app::waterjet_tools::waterjet_tool;
+    let mut d = ToolUi::from_tool("Nozzle", &waterjet_tool(0.8), true);
+    assert!(add_row(&mut d));
+    d.cutting[0].material = None;
+    let mut h = rows_harness(d);
+    h.run();
+    search_material(&mut h, "mild");
+    assert_eq!(h.state().cutting[0].material, Some(WorkMaterial::MildSteel));
 }

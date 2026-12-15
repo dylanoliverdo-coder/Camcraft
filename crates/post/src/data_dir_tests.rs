@@ -169,6 +169,52 @@ fn a_file_over_the_size_cap_is_refused_by_name() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn bounded_regular_read_checks_type_and_byte_limit() {
+    let dir = tempfile::tempdir().expect("scratch directory");
+    let path = dir.path().join("input.nc");
+    std::fs::write(&path, b"G21").expect("write input");
+    assert_eq!(read_bounded_regular_file(&path, 3).expect("at the limit"), b"G21");
+    assert!(matches!(read_bounded_regular_file(&path, 2), Err(RegularFileReadError::TooLarge)));
+    assert!(matches!(read_bounded_regular_file(dir.path(), 3), Err(RegularFileReadError::NotRegular)));
+}
+
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+#[test]
+fn bounded_regular_read_rejects_a_final_symlink() {
+    let dir = tempfile::tempdir().expect("scratch directory");
+    let path = dir.path().join("input.nc");
+    let link = dir.path().join("link.nc");
+    std::fs::write(&path, b"G21").expect("write input");
+    std::os::unix::fs::symlink(&path, &link).expect("link to a regular file");
+    let err = read_bounded_regular_file(&link, 3).expect_err("final symlink refused at open");
+    let RegularFileReadError::Io(err) = err else { panic!("expected an open error, got {err}") };
+    assert_eq!(err.raw_os_error(), Some(rustix::io::Errno::LOOP.raw_os_error()));
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn bounded_regular_read_opens_nonblocking_and_refuses_a_fifo() {
+    use rustix::fs::{Mode, OFlags, fcntl_getfl, open};
+
+    let dir = tempfile::tempdir().expect("scratch directory");
+    let fifo = dir.path().join("pipe.nc");
+    #[cfg(target_os = "linux")]
+    rustix::fs::mkfifoat(rustix::fs::CWD, &fifo, Mode::RUSR | Mode::WUSR).expect("create FIFO");
+    #[cfg(target_os = "macos")]
+    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().expect("run mkfifo").success());
+
+    // Keep both ends open so an accidental blocking open cannot hang the test.
+    let _reader = open(&fifo, OFlags::RDONLY | OFlags::NONBLOCK, Mode::empty()).expect("FIFO reader");
+    let writer = open(&fifo, OFlags::WRONLY | OFlags::NONBLOCK, Mode::empty()).expect("FIFO writer");
+    let file = open_for_bounded_read(&fifo).expect("open FIFO");
+    assert!(fcntl_getfl(&file).expect("open flags").contains(OFlags::NONBLOCK));
+    // A regression that skips both type checks can reach the read cap.
+    assert_eq!(rustix::io::write(&writer, b"G21\n").expect("write FIFO fixture"), 4);
+    assert!(matches!(read_bounded_regular_file(&fifo, 3), Err(RegularFileReadError::NotRegular)));
+}
+
 /// #3028: an install folder with the exe and `assets/posts`, and a
 /// `bin` folder beside it, for the link and the copy.
 fn install_tree(tag: &str) -> (PathBuf, PathBuf, PathBuf) {

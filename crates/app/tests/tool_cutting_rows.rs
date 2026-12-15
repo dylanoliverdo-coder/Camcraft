@@ -76,6 +76,7 @@ fn slot(feed: f64) -> OpParams {
         tilt: None,
         extend_start: 0.0,
         extend_end: 0.0,
+        floor_radius: 0.0,
         picks: Default::default(),
     }
 }

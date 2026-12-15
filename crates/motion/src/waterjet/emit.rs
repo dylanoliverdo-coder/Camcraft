@@ -11,22 +11,31 @@ use crate::geometry::Point3;
 use crate::machining2d::GenError;
 use crate::sheet::laws::{cover_law, kerf_law};
 use crate::sheet::lead::push_piece;
-use crate::sheet::nest::Contour;
-use crate::sheet::ring::kerf_ring;
+use crate::sheet::nest::{self, Contour};
+use crate::sheet::ring::{dist, kerf_ring};
+use crate::sheet::tabs::{self, Gap};
 use crate::sheet::{Lit, Voice};
 
 use super::plan::{self, Plan};
-use super::tabs::{self, Gap};
+use super::seat::{self, Ground, Seat};
 use super::WaterjetParams;
 
-fn invalid(why: String) -> GenError {
-    Voice::WATERJET.invalid(why)
+fn invalid(v: Voice, why: String) -> GenError {
+    v.invalid(why)
 }
 
-/// Lay the contours down in `order` and certify the result.
-pub(super) fn cut(cs: &[Contour], order: &[usize], part: &Region, p: &WaterjetParams) -> Result<Toolpath, GenError> {
+/// Lay the contours down in `order` and certify the result. `plate` is
+/// the sheet outline that an edge start reads (#5107).
+pub(super) fn cut(cs: &[Contour], order: &[usize], part: &Region, p: &WaterjetParams, plate: Option<&Region>) -> Result<Toolpath, GenError> {
     let r = p.kerf * 0.5;
+    p.leads.check(cs, p.voice)?;
     let tol = p.kerf_tol();
+    // #4802: with no silhouette the part is the closed contours by
+    // nesting parity (the roles' own reading), so each lead and each lit
+    // move is still judged. Only a cut of open runs alone has no part.
+    let nested = if part.is_empty() { nest::part_by_nesting(cs)? } else { Region::empty() };
+    let read_by_nesting = !nested.is_empty();
+    let part = if part.is_empty() { &nested } else { part };
     let forbidden = if part.is_empty() { None } else { Some(part.offset((r - tol).max(0.0))?) };
     // Cut-order ids: contour `order[pos]` is C{pos}.
     let label = |pos: usize| format!("contour C{pos}");
@@ -34,31 +43,53 @@ pub(super) fn cut(cs: &[Contour], order: &[usize], part: &Region, p: &WaterjetPa
     for (pos, &k) in order.iter().enumerate() {
         let Some(c) = cs.get(k) else { continue };
         if c.role != ContourRole::Open {
-            rings[k] = Some(kerf_ring(c, r, &label(pos), Voice::WATERJET)?);
+            rings[k] = Some(kerf_ring(c, r, &label(pos), p.voice)?);
         }
     }
     let gaps: Vec<Vec<Gap>> = match &p.tabs {
-        Some(t) => tabs::lay(t, &rings, r)?,
+        Some(t) => {
+            // A refusal names a contour by its cut-order id.
+            let name = |k: usize| label(order.iter().position(|o| *o == k).unwrap_or(k));
+            tabs::lay(t, cs, &rings, r, &name, p.voice)?
+        }
         None => vec![Vec::new(); cs.len()],
     };
     let mut notes: Vec<String> = Vec::new();
     let mut plans: Vec<(usize, Plan)> = Vec::new();
+    // The bridge law must reach past the longest lead laid: an override,
+    // or the straight lead of an edge start (#5107).
+    let mut longest = p.lead_in.max(p.lead_out);
+    let ground = Ground { forbidden: forbidden.as_ref(), plate };
     for (pos, &k) in order.iter().enumerate() {
         let Some(c) = cs.get(k) else { continue };
         let here = label(pos);
-        match (&rings[k], gaps.get(k).filter(|g| !g.is_empty())) {
-            (None, _) => plans.push((pos, plan::open(c, p, &mut notes, &here)?)),
-            (Some(ring), None) => plans.push((pos, plan::closed(c, ring, p, forbidden.as_ref(), &mut notes, &here)?)),
-            (Some(ring), Some(g)) => {
-                let runs = tabs::stretches(ring, g, plan::ccw_of(c.role, p));
-                for pl in plan::tabbed(c, &runs, p, forbidden.as_ref(), &mut notes, &here)? {
-                    plans.push((pos, pl));
-                }
+        let Some(ring) = &rings[k] else {
+            plans.push((pos, plan::open(c, p, plate, &mut notes, &here)?));
+            continue;
+        };
+        if c.role == ContourRole::Inner && p.leads.edge_start {
+            // #4586: no straight path from the plate edge reaches a hole
+            // without a cut through the part around it.
+            return Err(invalid(p.voice, format!(
+                "{here} is a hole - an edge start cannot reach it from the plate edge without a cut through the part; cut the holes in an operation that pierces, or clear the edge start"
+            )));
+        }
+        let leads = seat::asked(p, k);
+        longest = longest.max(leads.lead_in).max(leads.lead_out);
+        let seat = Seat { c, ring, p, leads, ground, label: &here };
+        let laid = match gaps.get(k).filter(|g| !g.is_empty()) {
+            None => vec![seat.lay(&mut notes)?],
+            Some(g) => plan::tabbed(&seat, &tabs::stretches(ring, g, plan::ccw_of(c.role, p)), &mut notes)?,
+        };
+        for pl in laid {
+            if p.leads.edge_start {
+                longest = longest.max(pl.lit.first().map_or(0.0, |q| dist(pl.pierce, q.to())));
             }
+            plans.push((pos, pl));
         }
     }
     let Some((_, first)) = plans.first() else {
-        return Err(GenError::Empty("waterjet profile: no contour to cut".into()));
+        return Err(GenError::Empty(format!("{}: no contour to cut", p.voice.who)));
     };
     let feed = Some(p.feed);
     let mut b = PathBuilder::new(Point3::new(first.pierce.x, first.pierce.y, p.clearance_z));
@@ -75,7 +106,7 @@ pub(super) fn cut(cs: &[Contour], order: &[usize], part: &Region, p: &WaterjetPa
             push_piece(&mut b, *q, p.cut_z, feed, p.linearize);
         }
         if b.moves_len() == on {
-            return Err(invalid(format!("contour C{pos} lays down no cut")).with_ghost_moves(b.moves()));
+            return Err(invalid(p.voice, format!("contour C{pos} lays down no cut")).with_ghost_moves(b.moves()));
         }
         let off = b.moves_len() - 1;
         if let Some((side, prog)) = &pl.comp {
@@ -86,38 +117,32 @@ pub(super) fn cut(cs: &[Contour], order: &[usize], part: &Region, p: &WaterjetPa
             let programmed: Vec<Move> = pb.finish().moves;
             let span = CompSpan { side: *side, radius: r, wear: false, first: on, last: off, programmed };
             if !span.is_sane(b.moves()) {
-                return Err(invalid(format!(
+                return Err(invalid(p.voice, format!(
                     "contour C{pos}: the G41/G42 span does not chain onto its cut - cut it with the computer's offset"
                 ))
                 .with_ghost_moves(b.moves()));
             }
             b.push_comp(span);
         }
-        let contour = u32::try_from(*pos).map_err(|_| invalid("too many contours".into()))?;
+        let contour = u32::try_from(*pos).map_err(|_| invalid(p.voice, "too many contours".into()))?;
         lit.push(Lit { contour, role: c.role, on, off });
     }
     b.push(MoveKind::Rapid, Point3::new(b.at().x, b.at().y, p.clearance_z), None);
     let mut path = b.finish();
     let bridged = |pos: usize, q| order.get(pos).and_then(|k| gaps.get(*k)).is_some_and(|g| tabs::bridged(g, q));
-    cover_law(&path, &lit, cs, order, (p.kerf, tol), Voice::WATERJET, &bridged).map_err(|e| e.with_ghost(&path))?;
-    if gaps.iter().any(|g| !g.is_empty()) {
-        let chords: Vec<_> = path.moves.iter().filter(|m| m.kind == MoveKind::Feed).flat_map(|m| m.chords(tol)).collect();
-        let reach = tabs::bridge_reach(p.kerf, p.lead_in, p.lead_out);
-        for (pos, &k) in order.iter().enumerate() {
-            let (Some(c), Some(g)) = (cs.get(k), gaps.get(k)) else { continue };
-            if let Err((no, q)) = tabs::bridge_law(g, &c.pts, &chords, r, reach) {
-                return Err(invalid(format!(
-                    "contour C{pos}: tab {no} holds nothing - a lit move cuts through its bridge near X{:.3} Y{:.3}, so the part falls free; move the tab or shorten the leads",
-                    q.x, q.y
-                ))
-                .with_ghost(&path));
-            }
-        }
-    }
+    cover_law(&path, &lit, cs, order, (p.kerf, tol), p.voice, &bridged).map_err(|e| e.with_ghost(&path))?;
+    let reach = tabs::bridge_reach(p.kerf, longest, longest);
+    tabs::bridges_hold(&gaps, cs, order, &path, (r, tol, reach), p.voice).map_err(|e| e.with_ghost(&path))?;
     if let Some(f) = &forbidden {
-        kerf_law(&path, &lit, f, Voice::WATERJET).map_err(|e| e.with_ghost(&path))?;
+        kerf_law(&path, &lit, f, p.voice).map_err(|e| e.with_ghost(&path))?;
+        if read_by_nesting {
+            notes.push(format!(
+                "{}: no part silhouette given - the part is read from the closed contours by nesting, and the leads and the kerf law are judged against it",
+                p.voice.short
+            ));
+        }
     } else {
-        notes.push("waterjet: no part silhouette to judge - roles read by nesting, the kerf law not run".into());
+        notes.push(format!("{}: no part silhouette to judge - roles read by nesting, the kerf law not run", p.voice.short));
     }
     path.notes.extend(head(cs, order, &gaps, plans.len(), p));
     path.notes.extend(notes);
@@ -129,25 +154,47 @@ fn head(cs: &[Contour], order: &[usize], gaps: &[Vec<Gap>], pierces: usize, p: &
     let holes = order.iter().filter(|&&k| cs.get(k).is_some_and(|c| c.role == ContourRole::Inner)).count();
     let tabs: usize = gaps.iter().map(Vec::len).sum();
     let mut out = vec![format!(
-        "waterjet: {} contour(s) cut inner first ({holes} hole(s), {tabs} tab(s)), {pierces} pierce(s), kerf {:.3} mm {}",
+        "{}: {} contour(s) cut inner first ({holes} hole(s), {tabs} tab(s)), {pierces} pierce(s), kerf {:.3} mm {}",
+        p.voice.short,
         order.len(),
         p.kerf,
         if p.control_comp { "compensated in the control (G41/G42)" } else { "offset in the computer" }
     )];
     out.push(if p.reversed {
-        "waterjet: cut direction REVERSED by the operation - outer contours counter-clockwise, holes clockwise".into()
+        format!("{}: cut direction REVERSED by the operation - outer contours counter-clockwise, holes clockwise", p.voice.short)
     } else {
-        "waterjet: outer contours clockwise, holes counter-clockwise".into()
+        format!("{}: outer contours clockwise, holes counter-clockwise", p.voice.short)
     });
-    out.push(format!(
-        "waterjet: requested pierce time {:.2} s and abrasive delay {:.2} s at each pierce; jet and dwell records are not implemented",
-        p.pierce_time, p.abrasive_delay
-    ));
+    out.push(if p.voice == Voice::WATERJET {
+        format!(
+            "{}: requested pierce time {:.2} s and abrasive delay {:.2} s at each pierce; jet and dwell records are not implemented",
+            p.voice.short, p.pierce_time, p.abrasive_delay
+        )
+    } else {
+        // #4081: the laser's power and pierce time ride the section to its post.
+        format!("{}: requested pierce time {:.2} s at each pierce", p.voice.short, p.pierce_time)
+    });
     if p.lead_in == 0.0 {
-        out.push("waterjet: zero lead-in can place a pierce on the kerf ring at the part edge".into());
+        out.push(format!("{}: zero lead-in can place a pierce on the kerf ring at the part edge", p.voice.short));
+    }
+    if p.leads.edge_start {
+        // #5107: said, so no reader takes the edge start for a cut
+        // without a pierce dwell.
+        out.push(format!(
+            "{}: the edge start has no record in the cut data - the post still writes its pierce dwell{} at each start off the plate",
+            p.voice.short,
+            if p.voice == Voice::WATERJET { " (and its valve and abrasive start)" } else { "" }
+        ));
+    }
+    if !p.leads.order.is_empty() {
+        // #5107: the head line's order is the manual one, judged safe.
+        out.push(format!(
+            "{}: the contours are cut in the operation's own sequence - checked: no contour is cut after the contour that frees it",
+            p.voice.short
+        ));
     }
     if let Some(t) = p.linearize {
-        out.push(format!("waterjet: arcs sent as chords within {t:.4} mm - the control reads no G2/G3"));
+        out.push(format!("{}: arcs sent as chords within {t:.4} mm - the control reads no G2/G3", p.voice.short));
     }
     out
 }

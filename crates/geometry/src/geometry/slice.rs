@@ -29,6 +29,9 @@ use thiserror::Error;
 use crate::geo2d::{COORD_LIMIT, GeoError, Loop, Point2, Region};
 use crate::geometry::{Point3, Triangle};
 
+#[path = "slice_overhead.rs"]
+mod slice_overhead;
+pub use slice_overhead::{material_above, material_overhead, shadow_above};
 pub use super::slice_bodies::{material_above_of, material_overhead_of, slice_of};
 
 /// Cap on `project`'s Z samples - a silhouette converges on far fewer.
@@ -137,26 +140,38 @@ fn slice_with(facets: &[Triangle], z: f64, tolerant: bool) -> Result<Region, Sli
     //    arithmetic and it welds exactly; the zero-length guard drops
     //    vertex grazes (a plane touching a triangle at one point encloses
     //    nothing).
+    //    #6536: snap vertices within [1e-10, 1e-8] mm float scatter of `z`
+    //    (e.g. +/-1 ULP from quaternion alignment or STEP import) onto `z` as
+    //    a pure function of vertex Z before the half-open test, so a flat face
+    //    at `z` cannot split and emit phantom chords while staying >=100x
+    //    below `material_above`'s 1e-6 mm probe and the 1e-6 mm weld grid.
+    let z_snap = (z.abs() * 1e-12).clamp(1e-10, 1e-8);
+    let snap_z = |vz: f64| if (vz - z).abs() <= z_snap { z } else { vz };
     let mut welder = super::slice_weld::Welder::new(tolerant);
     let mut segs: Vec<[u32; 2]> = Vec::new();
     for t in facets {
         let mut hits: [Point2; 2] = [Point2::default(); 2];
         let mut n = 0usize;
         for (p, q) in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] {
-            let (lo, hi) = if p.z <= q.z { (p, q) } else { (q, p) };
-            if lo.z < z && hi.z >= z {
+            let (pz, qz) = (snap_z(p.z), snap_z(q.z));
+            let (lo, lo_z, hi, hi_z) = if pz <= qz { (p, pz, q, qz) } else { (q, qz, p, pz) };
+            if lo_z < z && hi_z >= z {
                 if n == 2 {
                     // Three crossings of one triangle boundary with one
                     // plane is impossible for finite input; refuse loudly
                     // rather than index out of bounds.
                     return Err(SliceError::Invalid("triangle meets plane 3x".into()));
                 }
-                // lo.z < z <= hi.z keeps the denominator positive.
-                let s = (z - lo.z) / (hi.z - lo.z);
-                hits[n] = Point2::new(
-                    lo.x + s * (hi.x - lo.x),
-                    lo.y + s * (hi.y - lo.y),
-                );
+                hits[n] = if hi_z == z {
+                    Point2::new(hi.x, hi.y)
+                } else {
+                    // lo_z < z < hi_z keeps the denominator positive.
+                    let s = (z - lo_z) / (hi_z - lo_z);
+                    Point2::new(
+                        lo.x + s * (hi.x - lo.x),
+                        lo.y + s * (hi.y - lo.y),
+                    )
+                };
                 n += 1;
             }
         }
@@ -321,103 +336,4 @@ fn project_uncached(facets: &[Triangle], samples: usize) -> Result<Region, Slice
 
 fn beyond_horizon(p: Point3) -> bool {
     p.x.abs() >= COORD_LIMIT || p.y.abs() >= COORD_LIMIT || p.z.abs() >= COORD_LIMIT
-}
-
-/// The model's cross-section strictly above `z`, nudge-retried when a
-/// plane grazes a tessellated shelf (reading an errored slice as
-/// "no material" would be the silent wrong answer; the retry lands
-/// above the shelf instead, failing safe). Three probes, one
-/// millionth-of-a-millimetre apart, first survivor wins. The plain
-/// section: the verifier's island cache reads it at each move's plane,
-/// and it is the first half of the generators' islands law,
-/// [`material_overhead`] (section plus [`shadow_above`]) - one law at
-/// the layer that owns the mesh (M2.1a, M4.1 R4).
-pub fn material_above(facets: &[Triangle], z: f64) -> Result<Region, SliceError> {
-    const EPS: f64 = 1e-6;
-    let mut err = None;
-    for k in 0..3 {
-        let probe = z + f64::from(k + 1) * EPS;
-        match slice(facets, probe) {
-            Ok(r) => return Ok(r),
-            Err(e) => err = Some(e),
-        }
-    }
-    Err(err.unwrap_or(SliceError::Invalid("cannot section the model".into())))
-}
-
-/// The XY shadow of the model's down-facing faces strictly above `z`
-/// (each clipped to the half-space over the plane). Together with the
-/// cross-section it is the projection of all material standing above
-/// the plane: a column the plane finds in air but material crosses
-/// higher up meets that material first at a face whose outward normal
-/// points down (a blind floor's underside seen from below, an overhang,
-/// an undercut lip). Facet winding is the outward right-hand rule every
-/// importer and primitive keeps (`Triangle::normal`). Provenance: the
-/// projection identity of a closed solid's boundary (computational
-/// geometry textbook material); no vendor source.
-pub fn shadow_above(facets: &[Triangle], z: f64) -> Result<Region, SliceError> {
-    const EPS: f64 = 1e-6;
-    if !z.is_finite() {
-        return Err(SliceError::Invalid("non-finite level plane".into()));
-    }
-    let c = z + EPS;
-    let mut loops = Vec::new();
-    for t in facets {
-        if t.a.z.max(t.b.z).max(t.c.z) <= c {
-            continue; // wholly at or under the plane
-        }
-        let n = (t.b - t.a).cross(t.c - t.a);
-        if n.z.is_nan() || n.z >= 0.0 {
-            continue; // up-facing, vertical, degenerate or non-finite
-        }
-        let poly = clip_above([t.a, t.b, t.c], c);
-        // Down-facing projects clockwise; the union wants material CCW.
-        let pts: Vec<Point2> = poly.iter().rev().map(|p| Point2::new(p.x, p.y)).collect();
-        if pts.len() < 3 {
-            continue;
-        }
-        if let Ok(l) = Loop::new(pts)
-            && l.area() > 0.0
-        {
-            loops.push(l);
-        }
-    }
-    if loops.is_empty() {
-        return Ok(Region::empty());
-    }
-    Ok(Region::union_all(loops)?)
-}
-
-/// ALL the part material standing above `z`, projected to XY: the
-/// cross-section strictly above the plane ([`material_above`]) united
-/// with the shadow of what hangs over it ([`shadow_above`]) - what a
-/// vertical cutter standing at `z` must stay out of, shank included.
-/// The generators' islands law. [`material_above`] keeps its plain
-/// section meaning (the verifier's per-plane reading); the two agree
-/// only for a part solid all the way down to the plane.
-pub fn material_overhead(facets: &[Triangle], z: f64) -> Result<Region, SliceError> {
-    let cut = material_above(facets, z)?;
-    let hang = shadow_above(facets, z)?;
-    if hang.is_empty() {
-        return Ok(cut);
-    }
-    Ok(cut.union(&hang)?)
-}
-
-/// The part of a triangle at or above the plane `c` (Sutherland-Hodgman
-/// against one half-space): 0, 3 or 4 vertices, in the input's order.
-fn clip_above(v: [Point3; 3], c: f64) -> Vec<Point3> {
-    let mut out = Vec::with_capacity(4);
-    for i in 0..3 {
-        let (p, q) = (v[i], v[(i + 1) % 3]);
-        let (pin, qin) = (p.z >= c, q.z >= c);
-        if pin {
-            out.push(p);
-        }
-        if pin != qin {
-            let t = (c - p.z) / (q.z - p.z);
-            out.push(Point3::new(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t, c));
-        }
-    }
-    out
 }

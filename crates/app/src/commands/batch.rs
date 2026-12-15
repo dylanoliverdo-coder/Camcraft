@@ -79,6 +79,10 @@ impl BatchCommand {
 }
 
 impl Command for BatchCommand {
+    fn undo_refusal(&self) -> Option<&'static str> {
+        self.commands.iter().rev().find_map(|cmd| cmd.undo_refusal())
+    }
+
     fn apply(&self, world: &World) {
         for cmd in &self.commands {
             cmd.apply(world);

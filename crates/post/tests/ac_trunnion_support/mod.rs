@@ -52,7 +52,7 @@ pub fn trunnion_mch_json(spec: &TrunnionSpec<'_>) -> String {
                 },
                 { "id": "x", "name": "X", "type": "linear", "travel": { "min": -300.0, "max": 300.0 },
                   "parts": [{ "id": "y", "name": "Y", "type": "linear", "travel": { "min": -200.0, "max": 200.0 } }] },
-                { "id": "z", "name": "Z", "type": "linear", "travel": { "min": -250.0, "max": 0.0 }, "safe_retract": 0.0,
+                { "id": "z", "name": "Z", "type": "linear", "travel": { "min": -250.0, "max": 250.0 }, "safe_retract": 0.0,
                   "parts": [{ "id": "head", "name": "head", "type": "head",
                     "spindle": { "min_speed": 1000.0, "max_speed": 18000.0 },
                     "tool_station": { "coolants": [{ "name": "Flood", "mCode": "M8" }, { "name": "Mist", "mCode": "M7" }] }

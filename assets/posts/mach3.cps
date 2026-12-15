@@ -4,12 +4,12 @@
 // from our own grblhal.cps (#710): its comment, coolant, traverse and
 // lift laws hold here. The Mach3 differences: `T<n> M6` then `G43 H<n>`
 // (Mach3 keeps a tool table; what M6 itself does is the user's M6Start /
-// M6End macro, so the post lifts Z before it), the dwell unit is a Mach3
-// setting (seconds or milliseconds, a post option here), and no Custom
+// M6End macro, so the post lifts Z before it), a cycle dwell P is in
+// seconds whatever the G04 ms setting is (#4693), and no Custom
 // Macro B (no # variables or [ ] expressions are written). No vendor or
 // CAM post script text and no other CAM's output used; original work.
 // The goldens lock this file's decisions.
-description = "Mach3 Mill (3-axis, G20/G21 from the document, G73/G81/G82/G83/G85/G86/G89 with G98, G2/G3, T M6 + G43 H; no G41/G42, no G84, no probing macros)";
+description = "Mach3 Mill (3-axis, G20/G21 from the document, G73/G81/G82/G83/G85/G86/G89 with G99, G2/G3, T M6 + G43 H; no G41/G42, no G84, no probing macros)";
 vendor = "Camcraft";
 legal = "Original clean-room work; public documentation only";
 certificationLevel = 1;
@@ -19,7 +19,7 @@ setCodePage = "utf-8";
 capabilities = 1; // reference contract: integer feature mask (bit 1 = milling)
 axisInversion = true; // verified on the engine's mirrored stream for a flipped WCS X/Y and an inverted machine X/Y (#2475): trace equivalence test + golden
 workOffsetIndex = true; // reads the 1-based WorkOffset number (#1385)
-workOffsetMax = 6;      // G54..G59 (the post writes no G59 P extension)
+workOffsetMax = 254;    // G54..G59 (1-6), G59 P7..P254 (#4149, Using Mach3Mill 10.7.18)
 coolantModes = true; // reads PARAM Coolant (#112/#150)
 afterModes = true;   // reads PARAM AfterOperation (#110)
 programUnits = "mm inch"; // #902: writes the document's unit (postOptions.Units), G21 / G20
@@ -39,7 +39,7 @@ declaredOptions = {
     ],
     default: "off",
   },
-  sequenceNumberStart: { type: "integer", title: "First sequence number", group: "Format", description: "Starting N number", min: 1, max: 999999, default: 10 },
+  sequenceNumberStart: { type: "integer", title: "First sequence number", group: "Format", description: "Starting N number", min: 1, max: 99999, default: 10 },
   sequenceNumberIncrement: { type: "integer", title: "Sequence number increment", group: "Format", description: "Step between sequence numbers", min: 1, max: 10000, default: 10 },
   separateWordsWithSpace: { type: "boolean", title: "Separate words with space", group: "Format", description: "Insert a space between G-code words on a block", default: true },
   writeMachine: { type: "boolean", title: "Write machine header", group: "Header & comments", description: "Emit a comment naming the machine in the header", default: false },
@@ -47,7 +47,7 @@ declaredOptions = {
   writeVersion: { type: "boolean", title: "Write post version", group: "Header & comments", description: "Emit post version metadata comment in the header", default: false },
   optionalStop: { type: "boolean", title: "Optional stop (M1)", group: "Behavior", description: "Write M1 before tool changes after the first operation", default: false },
   useRadiusArcs: { type: "boolean", title: "Use radius (R) arcs", group: "Cycles & arcs", description: "Write R word instead of I/J/K arc centers", default: false },
-  dwellInMilliseconds: { type: "boolean", title: "Dwell P in milliseconds", group: "Cycles & arcs", description: "Set this when Mach3's General Config has \"G04 Dwell param in ms\" on: P is then written in milliseconds, else in seconds", default: false },
+  dwellInMilliseconds: { type: "boolean", title: "Dwell P in milliseconds", group: "Cycles & arcs", description: "No effect: Mach3's \"G04 Dwell param in ms\" setting changes G04 only, and this post writes no G04. A canned-cycle dwell P is always in seconds (#4693)", default: false },
 };
 
 // Determinism law: no timestamps, no randomness - the same stream
@@ -60,8 +60,8 @@ var spindleWait = false;   // TOOL, SECTION - the preamble writes them
 var toolWait = false;      // when the first motion needs them legal
 var tNo = 0;
 var inCycle = false;       // a cycle group is open; its chain is suppressed
-var cycleSig = "";         // g|Z|R|Q of the open group (modal X Y holes)
-var retractSet = false;    // G98 written once per program
+var cycleSig = "";         // cycle words of the open group (modal X Y holes)
+var cycX = 0, cycY = 0, cycR = 0;  // the open group's hole and return plane
 var coolant = "";          // the M-code this section started, if any
 var coolantAsk = "flood";  // the section's PARAM Coolant (#112), flood when unstated
 var afterAsk = "";         // the section's PARAM AfterOperation (#110), none when unstated
@@ -99,6 +99,7 @@ function fw(v) { return has(v) ? "F" + ff(v) : ""; }
 var seqNum = 0;
 var seqNextForce = false;
 var secStarted = 0;
+var nRefused = false;
 function optBool(k, def) {
   return typeof postOptions !== "undefined" && postOptions && typeof postOptions[k] === "boolean" ? postOptions[k] : def;
 }
@@ -111,6 +112,13 @@ function optStr(k, def) {
 function nextSeq() {
   if (seqNum <= 0) seqNum = optInt("sequenceNumberStart", 10);
   else seqNum += optInt("sequenceNumberIncrement", 10);
+  if (seqNum < 1 || seqNum > 99999) {
+    if (!nRefused) {
+      nRefused = true;
+      msg("sequence number N" + seqNum + " exceeds Mach3 5-digit N99999 limit; disable block numbers or lower start/increment");
+    }
+    return "";
+  }
   return "N" + seqNum;
 }
 function isCommentOnly(a) {
@@ -129,7 +137,8 @@ function block(words) {  // join the non-empty words onto one line
     if (!commentOnly) {
       var mode = optStr("showSequenceNumbers", "off");
       if (mode === "every-block" || ((mode === "tool-change" || mode === "op-start") && seqNextForce)) {
-        prefix = nextSeq() + " ";
+        var n = nextSeq();
+        if (n) prefix = n + " ";
         seqNextForce = false;
       }
     }
@@ -268,7 +277,7 @@ function centerWords(p) {
 // mark and ; opens a line comment, so all three become spaces; printable
 // ASCII only, capped at 40 characters.
 var setupName = "", setupSaid = "", opName = "", opKind = "";
-var toolName = "", toolKind = "", toolDia = 0, toolCr = 0;
+var toolName = "", toolKind = "", toolDia = 0, toolCr = 0, toolTip = "", toolTipDia = 0, toolForm = "";
 function clean(s) {
   var t = String(s === null || s === undefined ? "" : s);
   t = t.replace(/[()%;]/g, " ").replace(/[^\x20-\x7E]/g, "?").replace(/\s+/g, " ").trim();
@@ -294,6 +303,9 @@ function commentParam(name, value) {
   else if (name === "ToolKind") { toolKind = clean(value).toUpperCase(); kindProbe = toolKind === "TOUCH PROBE"; }
   else if (name === "ToolDiameter" && has(value)) toolDia = Number(value);
   else if (name === "ToolCornerRadius" && has(value)) toolCr = Number(value);
+  else if (name === "ToolTipForm") toolTip = clean(value).toUpperCase();
+  else if (name === "ToolTipDiameter" && has(value)) toolTipDia = Number(value);
+  else if (name === "ToolFormPreset") toolForm = clean(value).toUpperCase();
 }
 function opNotes() {  // at the section's preamble: the setup once, the op each time
   if (setupName && setupName !== setupSaid) { note("SETUP: " + setupName); setupSaid = setupName; }
@@ -304,9 +316,11 @@ function toolNote() {  // just before the tool change it describes
   var desc = [];
   if (toolKind) desc.push(toolKind);
   if (toolDia > 0) desc.push("D" + fu(toolDia));
+  if (toolTip) desc.push(toolTip + " TIP" + (toolTipDia > 0 ? " D" + fu(toolTipDia) : ""));
   if (toolCr > 0) desc.push("R" + fu(toolCr));
+  if (toolForm) desc.push("FORM " + toolForm);
   note(joinDash(["T" + ni(tNo) + (toolName ? " " + toolName : ""), desc.join(" ")]));
-  toolKind = ""; toolCr = 0;
+  toolKind = ""; toolCr = 0; toolTip = ""; toolTipDia = 0; toolForm = "";
 }
 
 // -------------------------------------------------------------- header
@@ -322,7 +336,7 @@ function onOpen() {
   note(clean(nm) || "CAMCRAFT");
   invertedNotes();
   writeHeaderExtras();
-  block([inch ? "G20" : "G21", "G17", "G90", "G91.1", "G94", "G40", "G49", "G80"]);
+  block([inch ? "G20" : "G21", "G17", "G90", "G91.1", "G94", "G40", "G49", "G80", "G64"]);
 }
 // The machine's inverted linear axes (#375): the engine has mirrored the
 // stream into the controller's frame, and the header says so, one note
@@ -383,8 +397,22 @@ function onRadiusCompensation() {
   msg("control cutter compensation (G41/G42) is not supported by the Mach3 post - choose In computer");
 }
 
-// #1385: the engine validates the offset index before this script receives it.
-function workOffsetName(n) { return "G" + (53 + n); }
+// #1385, #4149: the engine validates the offset index before this script receives it.
+// Mach3 supports G54..G59 for offsets 1..6, and extended offsets G59 P7..P254 (Using Mach3Mill 10.7.18).
+function workOffsetName(n) {
+  if (n !== Math.floor(n) || n < 1 || n > workOffsetMax) return "";
+  if (n <= 6) return "G" + (53 + n);
+  return "G59 P" + n;
+}
+
+function offsetWord(value) {
+  var n = Number(value), w = workOffsetName(n);
+  if (!w) {
+    msg("work offset " + value + " - this post expresses work offsets 1-" + workOffsetMax + " only");
+    return wcsWord;
+  }
+  return w;
+}
 
 function onParameter(name, value) {
   commentParam(name, value);
@@ -394,7 +422,7 @@ function onParameter(name, value) {
   if (name === "SetupChange") { setupNext = clean(value); return; }
   if (name === "Smoothing") { smoothTol = Number(value) || 0; return; }
   if (name === "SmoothingMode") { smoothMode = String(value || ""); return; }
-  if (name === "WorkOffset" && value) wcsWord = workOffsetName(Number(value));
+  if (name === "WorkOffset" && value) wcsWord = offsetWord(value);
   else if (name === "OriginX" && has(value)) orgX = Number(value);
   else if (name === "OriginY" && has(value)) orgY = Number(value);
   else if (name === "OriginZ" && has(value)) orgZ = Number(value);
@@ -449,6 +477,8 @@ function startPreamble() {
   if (wcsFlip) note("WCS " + wcsFlip.split("").join(" AND ") + " FLIPPED - PROGRAM MIRRORED");
   block(["G17", "G90", wcsWord, "G40", "G80"]);
   planeG = 17;              // the preamble states the plane
+  // A touch probe states 0 rpm: no spindle start and no cutting fluid.
+  var touchProbe = spindleWait && !(sRpm > 0);
   if (toolWait) {
     toolNote();
     retract();
@@ -456,11 +486,13 @@ function startPreamble() {
     xyUnknown = true;        // a manual change may have jogged X and Y
     if (optStr("showSequenceNumbers", "off") === "tool-change") seqNextForce = true;
     block(["T" + ni(tNo), "M6"]);
+    // #574 / #6552: a probe states its spindle stopped right after the
+    // change - a user-written M6 macro may leave it turning - before G43
+    // and any move.
+    if (touchProbe) block(["M5"]);
     block(["G43", "H" + ni(tNo)]);
     toolWait = false;
   }
-  // A touch probe states 0 rpm: no spindle start and no cutting fluid.
-  var touchProbe = spindleWait && !(sRpm > 0);
   if (spindleWait && sRpm > 0) { block(["S" + ni(sRpm), "M3"]); spindleOn = true; }
   probeSection = touchProbe && kindProbe;
   spindleWait = false;
@@ -498,8 +530,7 @@ function endPreamble() {
   restorePlane();            // the plane never leaks past its section
   sectionOpen = false;
   smoothOff();
-  if (inCycle) block(["G80"]);
-  inCycle = false;
+  endCycle();
   if (coolant) block(["M9"]);
   coolant = "";
   coolantAsk = "flood";      // the next section states its own ask
@@ -580,19 +611,32 @@ function startXY(p) {  // false: refused (#1682), the caller writes nothing
   return true;
 }
 
-// While a canned-cycle group is open its expanded hole chain is the
-// cycle block's business only.
+// #994: suppress only the expanded chain on the hole, at or below R.
+// Cancel before writing the stream's hop, traverse, or exit.
+function onHole(p) {
+  return Math.abs(p.X - cycX) < 1e-6 && Math.abs(p.Y - cycY) < 1e-6 && p.Z <= cycR + 1e-6;
+}
+function endCycle() {
+  if (inCycle) block(["G80"]);
+  inCycle = false;
+}
 function onRapid() {
   startPreamble();
   seeZ(properties.Z);
-  if (!tiltOk(properties) || inCycle) return;
+  if (!tiltOk(properties)) return;
+  if (inCycle && onHole(properties)) return;
+  endCycle();
   if (!xyFirst(properties.X, properties.Y, properties.Z)) return;  // #1682: refused - the move is not written
   block(["G0"].concat(xyz(properties)));
 }
 function onLinear() {
   startPreamble();
   seeZ(properties.Z); seeZ(properties.StartZ);
-  if (!tiltOk(properties) || inCycle) return;
+  if (!tiltOk(properties)) return;
+  if (inCycle) {
+    if (!onHole(properties)) msg("a cutting move leaves its hole inside a canned-cycle group");
+    return;
+  }
   if (spindleStopped("feed move G1")) return;
   if (!startXY(properties)) return;  // #1682: refused - the move is not written
   block(["G1"].concat(xyz(properties), [fw(properties.FeedRate)]));
@@ -602,7 +646,8 @@ function onCircular() {
   // #3442: an arc whose written ends coincide is no arc block (arcFate, PRELUDE).
   var fate = arcFate(arcWord, arcIncOf(fu));  // #3474: I J K are increments from the start
   if (fate !== "arc") { if (fate === "linear") onLinear(); return; }
-  if (!tiltOk(properties) || inCycle) return;
+  if (!tiltOk(properties)) return;
+  if (inCycle) { msg("an arc cannot be part of a canned-cycle hole chain"); return; }
   if (spindleStopped("arc move " + (properties.CircularDirection === "CW" ? "G2" : "G3"))) return;
   var p = properties;
   seeZ(p.Z); seeZ(p.StartZ);
@@ -690,12 +735,41 @@ function emitArcWithRadius(p, g, fwd) {
 // Mach3 lists G73, G81, G82, G83, G85, G86, G89 with G98/G99; this post
 // writes all of them (G85 for the ream cycle, #1445). One block per hole,
 // holes of an unchanged cycle continuing modally with bare X Y lines.
-// The dwell P is in seconds, or in milliseconds when the user's Mach3 has
-// "G04 Dwell param in ms" on (the dwellInMilliseconds option). Mach3's
+// #4693: a cycle's dwell P is always seconds (Using Mach3Mill, G82 and
+// G89). Mach3's "G04 Dwell param in ms" setting changes G04 only, and
+// this post writes no G04, so the dwellInMilliseconds option never
+// changes a cycle P. Mach3's
 // G84 needs a spindle that follows the feed, which this post cannot
 // know, so a tap is refused by name - a tap cannot be plain moves.
 function secs(s) {
-  return optBool("dwellInMilliseconds", false) ? String(Math.round(Number(s) * 1000)) : trim(Number(s).toFixed(3));
+  return trim(Number(s).toFixed(3));
+}
+// #1028: when the input omits the approach, move over the hole at the
+// section's hop and only then descend to R. An open group has
+// already returned to R, even if the last expanded move was suppressed.
+function cycleSeat(p) {
+  if (xyUnknown) return xyFirst(p.X, p.Y, p.R);
+  var x = inCycle ? cycX : p.StartX, y = inCycle ? cycY : p.StartY;
+  var z = inCycle ? cycR : p.StartZ;
+  var away = Math.abs(x - p.X) >= 1e-6 || Math.abs(y - p.Y) >= 1e-6;
+  if (away) {
+    if (!has(hopZ)) {
+      msg("a canned cycle is read away from its hole with no rapid to it, and the section states no RetractPlane to traverse at");
+      return false;
+    }
+    endCycle();
+    var top = Math.max(hopZ, p.R);
+    if (z < top - 1e-6) {
+      block(["G0", wo("Z", top, orgZ)]);
+      z = top;
+    }
+    block(["G0", wo("X", p.X, orgX), wo("Y", p.Y, orgY)]);
+  }
+  if (Math.abs(z - p.R) >= 1e-6) {
+    endCycle();
+    block(["G0", wo("Z", p.R, orgZ)]);
+  }
+  return true;
 }
 function onCycle() {
   startPreamble();
@@ -746,17 +820,16 @@ function onCycle() {
     return;
   }
   if (spindleStopped("canned cycle " + g)) return;
-  if (!xyFirst(p.X, p.Y)) return;  // a cycle as the first move: its first hole (#1682: refused - not written)
-  var sig = g + "|" + p.Z + "|" + p.R + "|" + p.Q;
+  if (!cycleSeat(p)) return;
+  var sig = g + "|" + p.Z + "|" + p.R + "|" + p.Q + "|" + p.FeedRate;
   // #2360 (as #2350 for Haas): P is sticky in the dwell cycles, so a
   // changed dwell reopens the cycle and each hole posts its own P.
   if (g === "G82" || g === "G86" || g === "G89") sig += "|" + secs(dwell);
   if (inCycle && sig === cycleSig) {
     block([wo("X", p.X, orgX), wo("Y", p.Y, orgY)]);
   } else {
-    if (inCycle) block(["G80"]);
-    // The chain retracts to its initial (clearance) level each hole.
-    if (!retractSet) { block(["G98"]); retractSet = true; }
+    endCycle();
+    block(["G99"]);          // return to R; the stream supplies the hop
     // Q is an increment (peck depth), not a position: no origin shift.
     var words = [g, wo("X", p.X, orgX), wo("Y", p.Y, orgY), wo("Z", p.Z, orgZ), wo("R", p.R, orgZ)];
     if ((p.CycleType === "PECK" || p.CycleType === "DEEP") && has(p.Q) && p.Q > 0) {
@@ -767,6 +840,7 @@ function onCycle() {
     block(words);
     cycleSig = sig;
   }
+  cycX = p.X; cycY = p.Y; cycR = p.R;
   inCycle = true;
 }
 

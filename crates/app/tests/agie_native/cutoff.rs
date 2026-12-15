@@ -1,7 +1,9 @@
-//! The cutoff examples: a native wire EDM open cut through CLI selection and
+//! The cutoff examples: an Agie Wire EDM open cut through CLI selection and
 //! posting (#2962), on original synthetic full-height retained prisms with
 //! straight stock edges.
 use std::{fs, path::Path, process::Command};
+
+mod separation_gap;
 const LOWER: &str = include_str!("../../../../examples/agie/cutoff-lower.camscript");
 const UPPER: &str = include_str!("../../../../examples/agie/cutoff-upper.camscript");
 const LOWER_MESH: &str = include_str!("../../../../examples/agie/cutoff-lower.obj");

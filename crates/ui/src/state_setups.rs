@@ -31,8 +31,9 @@ impl State {
         let (setups, note) = prefs::load_setups(&path);
         self.panel_setups_store = Some(path);
         self.panel_setups = setups;
+        self.clear_reason("Panel setup");
         if let Some(note) = note {
-            self.status = note;
+            self.fail("Panel setup", "panel setups not loaded", note);
         }
     }
 
@@ -65,16 +66,18 @@ impl State {
     /// Remember the arrangement just loaded, so the next start can show it.
     pub(crate) fn remember_setup(&mut self, name: &str) {
         self.panel_setups.last = Some(name.to_owned());
+        self.clear_reason("Panel setup");
         if let Err(why) = self.persist_panel_setups() {
-            self.status = format!("panel setup choice not written: {why}");
+            self.fail("Panel setup", "panel setup choice not written", why);
         }
     }
 
     /// Forget one saved arrangement.
     pub(crate) fn delete_panel_setup(&mut self, name: &str) -> bool {
         let removed = self.panel_setups.remove(name);
+        self.clear_reason("Panel setup");
         if removed && let Err(why) = self.persist_panel_setups() {
-            self.status = format!("panel setup not written: {why}");
+            self.fail("Panel setup", "panel setup not written", why);
         }
         removed
     }
@@ -85,13 +88,14 @@ impl State {
             return;
         }
         self.panel_setups.auto_load = on;
-        self.status = if on {
+        self.clear_reason("Panel setup");
+        *self.status = if on {
             String::from("panel setups: the last one loads at the next start")
         } else {
             String::from("panel setups: the default layout loads at the next start")
         };
         if let Err(why) = self.persist_panel_setups() {
-            self.status = format!("panel setup choice not written: {why}");
+            self.fail("Panel setup", "panel setup choice not written", why);
         }
     }
 }

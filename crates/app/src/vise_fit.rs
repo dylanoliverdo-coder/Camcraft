@@ -56,16 +56,21 @@ pub fn has_stock(world: &World, setup: Option<&str>) -> bool {
     model::stock_world_aabb_for(world, setup).is_some()
 }
 
-/// Fit vise `params` to `setup`'s stock: the vise (opening set) and the
-/// pose of its frame.
-pub fn fit(world: &World, params: &ViseParams, setup: Option<&str>) -> Result<(ViseParams, crate::schema::Location), FitRefusal> {
+/// Fit vise `params` turned by `turn_deg` (0, 90, 180 or 270 degrees about
+/// +Z) to `setup`'s stock: the vise (opening set) and the pose of its frame.
+pub fn fit(
+    world: &World,
+    params: &ViseParams,
+    setup: Option<&str>,
+    turn_deg: f64,
+) -> Result<(ViseParams, crate::schema::Location), FitRefusal> {
     let stock = model::stock_world_aabb_for(world, setup).ok_or_else(|| {
         FitRefusal::NoStock(format!(
             "{} - or place the vise by position instead",
             no_stock_message(setup, "the vise to")
         ))
     })?;
-    vise::fit_to_stock(params, &stock).map_err(FitRefusal::Refused)
+    vise::fit_to_stock_turned(params, &stock, turn_deg).map_err(FitRefusal::Refused)
 }
 
 /// What the dialog says before Place.
@@ -73,8 +78,9 @@ pub fn fit(world: &World, params: &ViseParams, setup: Option<&str>) -> Result<(V
 pub enum VisePreview {
     /// No stock body: Fit cannot be used.
     NoStock,
-    /// The vise would land here with its jaws open this far (mm).
-    Fits { opening: f64, at: Point3, centred: bool },
+    /// The vise would land here with its jaws open this far (mm), turned
+    /// `turn_deg` (0, 90, 180 or 270 degrees about +Z).
+    Fits { opening: f64, at: Point3, centred: bool, turn_deg: i32 },
     /// The stock is there but the fit is refused (named).
     Refused(String),
 }
@@ -82,13 +88,17 @@ pub enum VisePreview {
 /// The preview of [`fit`] for the same arguments - the same call, so the
 /// two cannot disagree.
 #[must_use]
-pub fn preview(world: &World, params: &ViseParams, setup: Option<&str>) -> VisePreview {
-    match fit(world, params, setup) {
-        Ok((fitted, at)) => VisePreview::Fits {
-            opening: fitted.opening,
-            at: at.pos,
-            centred: matches!(fitted.style, ViseStyle::SelfCentering(_)),
-        },
+pub fn preview(world: &World, params: &ViseParams, setup: Option<&str>, turn_deg: f64) -> VisePreview {
+    match fit(world, params, setup, turn_deg) {
+        Ok((fitted, at)) => {
+            let q = vise::quarter_turn(turn_deg).unwrap_or(0);
+            VisePreview::Fits {
+                opening: fitted.opening,
+                at: at.pos,
+                centred: matches!(fitted.style, ViseStyle::SelfCentering(_)),
+                turn_deg: i32::from(q) * 90,
+            }
+        }
         Err(FitRefusal::NoStock(_)) => VisePreview::NoStock,
         Err(FitRefusal::Refused(m)) => VisePreview::Refused(m),
     }

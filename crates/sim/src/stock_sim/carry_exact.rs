@@ -4,11 +4,23 @@
 use std::sync::Arc;
 
 use super::carry::{Body, LatticeTurn};
-use super::carry_history::{History, Span};
+use super::carry_history::{Cut, History, Span};
 use super::carry_side::SideTurn;
 use super::dexel::Dexel;
-use super::kernel::MAX_CELLS_PER_AXIS;
+use super::kernel::{cells_across, MAX_CELLS_PER_AXIS};
 use crate::geometry::Point3;
+
+/// The exact read's refusal past its whole-lattice budget: the side-on
+/// carry falls back to the column hull on it ([`Body::carry_side`]).
+pub(super) const READ_BUDGET: &str =
+    "exact side-on carry exceeds its read budget - use a coarser stock grid";
+
+/// The whole-lattice budget: (column, cut) pairs the read may test.
+const READ_PAIRS: usize = 10_000_000;
+
+/// The broad phase's tile, in columns a side: each cut is listed in the
+/// tiles its reach touches, and a column tests only its tile's cuts.
+const TILE: usize = 8;
 
 /// A signed permutation and translation, from an object's frame to the reader.
 #[derive(Clone, Copy, Debug)]
@@ -110,7 +122,8 @@ impl History {
             return Err("exact side-on carry needs a finite stock floor and bounds".into());
         }
         let count = |span: f64| -> Result<usize, String> {
-            let n = (span / self.cell).ceil().max(1.0);
+            // `Dexel::block`'s own count, so the read keeps the block's columns.
+            let n = cells_across(span, self.cell).max(1) as f64;
             if !n.is_finite() || n > MAX_CELLS_PER_AXIS as f64 {
                 return Err(format!(
                     "exact side-on carry lattice limit: the machined stock is {n} cells tall - at most {MAX_CELLS_PER_AXIS} cells on one axis"
@@ -120,24 +133,53 @@ impl History {
         };
         let (nx, ny) = (count(hi.x - lo.x)?, count(hi.y - lo.y)?);
         let n = nx.checked_mul(ny).ok_or("exact side-on carry lattice is too large")?;
-        if n.saturating_mul(self.cuts.len().saturating_add(self.clips.len()).saturating_add(1)) > 10_000_000 {
-            return Err("exact side-on carry exceeds its read budget - use a coarser stock grid".into());
-        }
         let (x0, y0) = (
             lo.x - (nx as f64 * self.cell - (hi.x - lo.x)) * 0.5,
             lo.y - (ny as f64 * self.cell - (hi.y - lo.y)) * 0.5,
         );
+        // The broad phase: a cut is tested only on the columns of the tiles
+        // its reach touches, and the budget counts those pairs, never more
+        // than every column against every cut.
+        let reach: Vec<[f64; 4]> = self.cuts.iter().map(Cut::reach).collect();
+        let cell = self.cell;
+        let tiles_over = |a: f64, b: f64, o: f64, n: usize| {
+            let first = ((a - o) / cell - 0.5).ceil().max(0.0);
+            let last = ((b - o) / cell - 0.5).floor().min(n as f64 - 1.0);
+            (first <= last).then_some((first as usize / TILE, last as usize / TILE))
+        };
+        let tx = nx.div_ceil(TILE);
+        let mut pairs = n.saturating_mul(self.clips.len().saturating_add(1));
+        let mut tiles: Vec<Vec<usize>> = vec![Vec::new(); tx * ny.div_ceil(TILE)];
+        for (i, b) in reach.iter().enumerate() {
+            let Some(((t0, t1), (s0, s1))) = tiles_over(b[0], b[1], x0, nx).zip(tiles_over(b[2], b[3], y0, ny)) else {
+                continue;
+            };
+            let cols = ((t1 + 1) * TILE).min(nx) - t0 * TILE;
+            let rows = ((s1 + 1) * TILE).min(ny) - s0 * TILE;
+            pairs = pairs.saturating_add(cols * rows);
+            if pairs > READ_PAIRS {
+                return Err(READ_BUDGET.into());
+            }
+            for row in tiles.chunks_mut(tx).take(s1 + 1).skip(s0) {
+                for tile in &mut row[t0..=t1] {
+                    tile.push(i);
+                }
+            }
+        }
         let mut tops = Vec::with_capacity(n);
         let mut floors = Vec::with_capacity(n);
         for iy in 0..ny {
             for ix in 0..nx {
                 let (x, y) = (x0 + (ix as f64 + 0.5) * self.cell, y0 + (iy as f64 + 0.5) * self.cell);
-                let spans = self.spans(x, y)?;
+                let ids = &tiles[(iy / TILE) * tx + ix / TILE];
+                let spans = self.spans_among(x, y, Some((ids, &reach)))?;
                 let entry = if spans.is_empty() {
+                    // Cuts are only ever appended, so the entry's cuts are
+                    // this history's first ones: its tile list is a prefix.
                     self.entry
                         .as_ref()
                         .filter(|h| h.cuts.len() != self.cuts.len() || h.clips.len() != self.clips.len())
-                        .map(|h| h.spans(x, y))
+                        .map(|h| h.spans_among(x, y, Some((&ids[..ids.partition_point(|&i| i < h.cuts.len())], &reach))))
                         .transpose()?
                         .unwrap_or_default()
                 } else {
@@ -170,6 +212,18 @@ impl Body {
         })
     }
 
+    /// The retained cuts seen through a side-on turn, unread: the column
+    /// hull keeps them ([`Body::carry_side`]), so the next turn reads them
+    /// again and a cavity the hull filled comes back.
+    pub(super) fn history_through(&self, turn: &SideTurn) -> Option<Arc<History>> {
+        self.dex.history.as_ref().map(|h| {
+            let mut h = h.turned(Frame::side(turn));
+            h.active = false;
+            h.entry = None;
+            Arc::new(h)
+        })
+    }
+
     pub(super) fn exact_lattice(&self, turn: &LatticeTurn) -> Option<Result<Body, String>> {
         self.dex
             .history
@@ -193,5 +247,112 @@ impl Body {
             return h.spans(c.x, c.y);
         }
         Ok(if self.empty_at(k) { Vec::new() } else { vec![(self.floor_at(k), self.dex.top_at(k))] })
+    }
+}
+
+impl Dexel {
+    /// Highest remaining material Z over the XY disk (`q`, `r`), reading
+    /// retained continuous carried spans when finite bounds exist so an
+    /// undercut air gap or cut-through overhang is seen as air (#5622).
+    ///
+    /// Returns `None` when this grid has no finite continuous history (e.g. a
+    /// plain single-setup block) or invalid disk inputs, `Some(Ok(top))` when
+    /// every covered column was read (`None` if no column is covered, `-inf`
+    /// if every covered column is air), and `Some(Err(_))` when a ray failed
+    /// or hit its budget so callers fail closed to the conservative column top.
+    pub(crate) fn carried_top_in_disk(
+        &self,
+        q: crate::geo2d::Point2,
+        r: f64,
+        z_slack: f64,
+    ) -> Option<Result<Option<f64>, String>> {
+        if !(r.is_finite()
+            && r >= 0.0
+            && self.cell.is_finite()
+            && self.cell > 0.0
+            && q.x.is_finite()
+            && q.y.is_finite()
+            && z_slack.is_finite()
+            && z_slack >= 0.0)
+        {
+            return None;
+        }
+        let h = self.history.as_deref()?;
+        let (lo, hi) = h.bounds();
+        if !(lo.is_finite() && hi.is_finite()) {
+            return None;
+        }
+        let rr = r + self.cell * 0.5;
+        let reach: Vec<[f64; 4]> = h.cuts.iter().map(Cut::reach).collect();
+        let (bx0, bx1, by0, by1) = (q.x - rr, q.x + rr, q.y - rr, q.y + rr);
+        let ids: Vec<usize> = reach
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| !(b[1] < bx0 || b[0] > bx1 || b[3] < by0 || b[2] > by1))
+            .map(|(i, _)| i)
+            .collect();
+        let per_col_pairs = ids.len().saturating_add(h.clips.len()).saturating_add(1);
+        let mut pairs = 0usize;
+        let mut read_col = |ix: usize, iy: usize| -> Result<f64, String> {
+            pairs = pairs.saturating_add(per_col_pairs);
+            if pairs > READ_PAIRS {
+                return Err(READ_BUDGET.into());
+            }
+            let c = self.center(ix, iy);
+            let spans = h.spans_among(c.x, c.y, Some((&ids, &reach)))?;
+            let mut z = f64::NEG_INFINITY;
+            for (a, b) in spans {
+                if !(a.is_finite() && b.is_finite()) {
+                    return Err("carried span is not finite".into());
+                }
+                if b - a > z_slack {
+                    z = z.max(b);
+                }
+            }
+            Ok(z)
+        };
+        let mut top: Option<f64> = match self.col(q) {
+            Some(k) => match read_col(k % self.nx, k / self.nx) {
+                Ok(z) => Some(z),
+                Err(e) => return Some(Err(e)),
+            },
+            None => None,
+        };
+        let lo_i = |v: f64, o: f64| ((v - rr - o) / self.cell).floor().max(0.0);
+        let hi_i = |v: f64, o: f64, n: usize| ((v + rr - o) / self.cell).ceil().min(n as f64);
+        let (ix0, ix1) = (lo_i(q.x, self.x0), hi_i(q.x, self.x0, self.nx));
+        let (iy0, iy1) = (lo_i(q.y, self.y0), hi_i(q.y, self.y0, self.ny));
+        let r2 = r * r;
+        let mut iy = iy0;
+        while iy < iy1 {
+            let mut ix = ix0;
+            while ix < ix1 {
+                let c = self.center(ix as usize, iy as usize);
+                let (ex, ey) = (c.x - q.x, c.y - q.y);
+                if ex * ex + ey * ey <= r2 {
+                    match read_col(ix as usize, iy as usize) {
+                        Ok(z) => top = Some(top.map_or(z, |t| t.max(z))),
+                        Err(e) => return Some(Err(e)),
+                    }
+                }
+                ix += 1.0;
+            }
+            iy += 1.0;
+        }
+        Some(Ok(top))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn force_hull_fallback_for_test(&mut self, fill_top: f64) {
+        if let Some(arc) = &mut self.history {
+            std::sync::Arc::make_mut(arc).active = false;
+        }
+        let keep = self.history.clone();
+        for k in 0..self.cells() {
+            if self.top_at(k).is_finite() {
+                self.set(k, fill_top);
+            }
+        }
+        self.history = keep;
     }
 }

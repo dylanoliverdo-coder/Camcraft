@@ -34,7 +34,7 @@ source-form distributions.
     OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
     USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-## Original artwork (assets/ui/svg/*.svg except heart.svg, home.svg and act-report.svg (the Tabler `banner` glyph, in the Tabler section below), and the PNG rasterised from each: the op-*, tool-*, tree-*, badge-* and act-* glyphs)
+## Original artwork (assets/ui/svg/*.svg except act-report.svg (the Tabler `banner` glyph, in the Tabler section below), and the PNG rasterised from each: the op-*, tool-*, tree-*, badge-* and act-* glyphs)
 
 These glyphs are our own drawings. Each has an SVG master in
 assets/ui/svg/, rasterised to its 32 px PNG by `cargo xtask icons`, drawn
@@ -52,22 +52,17 @@ SolidCraft or any other product's icons. AGENTS.md's "operation-specific
 glyphs are drawn original when no generic set fits"; public-domain
 subjects, our renderings; no license notice owed, and they are not part of
 the Tabler set below. (The exclusion lists here are the only record of
-which pixels are ours, so both headings name the same files.)
+which pixels are ours, so both headings name the same files.) The
+Rotary Flow glyph (`op-rotary-flow`, #2827) joins the same set: drawn
+original for #2826's flow band, on the same 24-unit grid, no vendor
+material. The Rotary Guided glyph (`op-rotary-guided`, #6463) joins it
+too: drawn original for the guided passes, on the same grid, no vendor
+material.
 
-## Tabler Icons (file-plus, folder-open, file-import, device-floppy, arrow-back-up, arrow-forward-up, trash, tools, heart, home PNGs and assets/ui/svg/heart.svg, assets/ui/svg/home.svg, act-report PNG and assets/ui/svg/act-report.svg - loaded by crates/ui/src/egui_app/icons.rs)
+## Tabler Icons (file-plus, folder-open, file-import, device-floppy, arrow-back-up, arrow-forward-up, trash, tools PNGs, act-report PNG and assets/ui/svg/act-report.svg - loaded by crates/ui/src/egui_app/icons.rs; the chevron-down and chevron-right geometry, as SVG source in crates/ui/src/egui_app/layout/kit_icons.rs)
 
 Outline glyphs from Tabler Icons (https://tabler-icons.io), version 3.49.0,
 MIT (below): recolored to white at load; shapes otherwise unmodified.
-
-The heart outline master comes from the Tabler Icons source at
-https://raw.githubusercontent.com/tabler/tabler-icons/main/icons/outline/heart.svg.
-Its PNG is rasterised from that master. The existing MIT notice below
-also covers this icon.
-
-The home outline master (#2384) comes from the Tabler Icons source at
-https://raw.githubusercontent.com/tabler/tabler-icons/v3.49.0/icons/outline/home.svg.
-Its PNG is rasterised from that master. The existing MIT notice below
-also covers this icon.
 
 `assets/ui/svg/act-report.svg` and its PNG are Tabler's too: the `banner`
 glyph, used for the Report door (#1696). Its SVG master sits in
@@ -100,16 +95,11 @@ SOFTWARE.
 
 `egui`, `egui-winit`, `egui-wgpu` (and their `epaint`/`efonts` internals)
 are licensed MIT OR Apache-2.0; we accept the MIT option, text below.
-`egui_dock` is MIT with its own copyright line, also below. Retained as a
-license condition, same posture as the clipper2-rust notice.
+Retained as a license condition, same posture as the clipper2-rust notice.
 
 MIT License (egui core)
 
 Copyright (c) 2018-2021 Emil Ernerfeldt <emil.ernerfeldt@gmail.com>
-
-MIT License (egui_dock)
-
-Copyright (c) 2022 Adam Gąsior
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -128,6 +118,24 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+### Patched egui 0.37 family and winit (#658)
+
+Since #658 the egui crates (`egui`, `egui-winit`, `egui-wgpu`, `eframe`,
+`egui_glow`, `epaint`, `epaint_default_fonts`, `emath`, `ecolor`) are
+0.37.0 from SolidCraft's patched `vendor/egui` tree, and `winit` is 0.30.13
+from its patched `vendor/winit` tree. Cargo takes them as git dependencies
+from SolidCraft (https://github.com/tangency-labs/solidcraft), rev
+feb7a6ceaafe7c436fd439ac3932cfeb60b3b636 (`[patch.crates-io]` in the root
+Cargo.toml), unchanged: no CamCraft commit is on that rev. SolidCraft marks
+each of its changes in the source and lists it in that tree's
+`vendor/README.md`. No source is copied into this repository. Decision:
+`docs/decisions/658-egui-037.md`.
+
+The patched egui crates keep egui's licence: MIT OR Apache-2.0, and the egui
+notice above applies. The dev-only `egui_kittest` is the unchanged
+crates.io 0.37.0 (MIT OR Apache-2.0); it is not in the shipped binary. The patched winit is Apache-2.0, copyright the winit
+contributors; the Apache License 2.0 text is in the solidcore section below.
 
 ## tracing stack (terminal diagnostics, crates/app/src/logging.rs - #163)
 
@@ -194,8 +202,12 @@ the SMLib and SM_API components of NVIDIA's USD BRep, Apache-2.0. Linked as a
 dependency of camcraft-kernel only; no source copied into this repo. Since
 #916 it is taken as a git dependency at one commit of the owner's fork,
 https://github.com/NeoTech/solidcore, rev
-55d0e7638b9e1ebbf91ab8c10657e595c114ecda (the fork's tag
-camcraft-pin-2026-11-11); before that it was the crates.io release 1.0.1.
+3e0426aadbdd391394c86ea70d4c80a27c1cd22c (#6304). That commit is upstream
+tangency-labs/solidcore main of 2026-12-08, the solidcore tree that
+SolidCraft 0.59.0 ships, and the fork's URL serves it from its parent.
+Before #6304 the rev was fa67b3f560b7a8d59e99cb728f72f85e91dee2da (the
+fork's main, fast-forwarded to upstream main on 2026-11-24, #3767); before
+that it was the crates.io release 1.0.1.
 
 The same commit supplies the other crates of that workspace camcraft-kernel
 links: `solidcore-step` (the STEP reader, written from ISO 10303-21 and
@@ -207,13 +219,19 @@ NOTICE file. `solidcore-step` and the Part 21 parser in `solidcore-record`
 say in their sources that they came from the SolidCraft project (MIT OR
 Apache-2.0) with their history, and `solidcore-tess` that its mesher was
 moved from SolidCraft; all are taken here under Apache-2.0, as the
-workspace licenses them.
+workspace licenses them. From #6304 `solidcore` links more crates of the
+same workspace, each Apache-2.0 by the workspace's licence and covered by
+the same LICENSE and NOTICE: `solidcore-kernel`, `solidcore-numerics`,
+`solidcore-sweep`, `solidcore-blend`, `solidcore-offset`,
+`solidcore-deform`, `solidcore-forms`, `solidcore-failure`, `cad-values`,
+`cad-geom`, `cad-mesh`, `cad-refusals` and `cad-nurbs`.
 
 Apache-2.0 section 4 asks that redistributions carry the License and
 the NOTICE file's attribution text: both follow, verbatim. The NOTICE and
 LICENSE files at the pinned commit are byte-identical to those of the
 published 1.0.1 crate (checked with `git diff solidcore-v1.0.1 55d0e763 --
-NOTICE LICENSE`: no difference).
+NOTICE LICENSE`: no difference; the blobs at fa67b3f5 and at 3e0426aa are
+the same as at 55d0e763).
 
 NOTICE (verbatim):
 
@@ -453,6 +471,195 @@ LICENSE (verbatim):
        WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
        See the License for the specific language governing permissions and
        limitations under the License.
+
+## SolidCraft UI kit (crates/ui, crates/ui-kit - #655)
+
+`solidcraft-ui-kit`, `solidcraft-theme` and `solidcraft-look` come from
+SolidCraft (https://github.com/tangency-labs/solidcraft), rev
+feb7a6ceaafe7c436fd439ac3932cfeb60b3b636, unchanged, as a git dependency
+(the same rev as the egui family above, #658). No source is copied into this
+repository. Decision: `RECOMMENDED.md`, entry "#655 - Use the SolidCraft UI kit from a pinned git revision".
+
+Licence. At this rev the SolidCraft workspace `Cargo.toml` states
+`license = "MIT OR Apache-2.0"`, and each SolidCraft crate below takes it from
+the workspace. Copyright (c) 2026 the SolidCraft maintainers; the MIT text is
+the one of the egui stack section above, with that copyright line. Section 1
+of SolidCraft's `LICENSE-BRAND` says the same: the built-in themes, the UI kit
+and the theme's design tokens are not Brand Material and are under MIT OR
+Apache-2.0. The brand licence covers only the SolidCraft name, logo, app icon
+and brand kit, and the interface icon artwork (the SVG masters in
+`crates/look/icons/design/svg`). CamCraft links none of that material and
+does not use the SolidCraft name, logo or app icon.
+
+Recorded fact: the SolidCraft maintainers also gave CamCraft written
+permission to use the kit (request: tangency-labs/solidcraft#15340; grant
+reported by the NeoTech/Camcraft maintainer on 2026-11-29). The licence above
+does not depend on it.
+
+Packages that this kit adds to `Cargo.lock`, with the `license` value that
+each `Cargo.toml` states at the locked version:
+
+| Package(s) | Source | Licence |
+|---|---|---|
+| `solidcraft-ui-kit`, `solidcraft-theme`, `solidcraft-ui-registry`, `solidcraft-ui-intent`, `solidcraft-ui-text`, `solidcraft-color`, `solidcraft-icon-svg`, `solidcraft-panel-layout`, `solidcraft-space-mouse`, `solidcraft-window-gpu`, `solidcraft-viewport`, `solidcraft-viewport-egui`, `solidcraft-viewport-gpu` (0.57.0) | SolidCraft git, rev feb7a6ce | MIT OR Apache-2.0 (workspace) |
+| `cad-mesh`, `cad-values` (0.1.0) | SolidCraft git, rev feb7a6ce (vendored `solidcore/` workspace) | Apache-2.0 (workspace) |
+| `accesskit_atspi_common` 0.21.1, `accesskit_ios` 0.2.2, `accesskit_macos` 0.27.2, `accesskit_unix` 0.24.1, `accesskit_windows` 0.35.2 | crates.io | MIT OR Apache-2.0 |
+| `accesskit_winit` 0.34.2 | crates.io | Apache-2.0 |
+| `atspi` 0.29.0, `atspi-common` 0.13.0, `atspi-proxies` 0.13.0, `muda` 0.21.2 | crates.io | Apache-2.0 OR MIT |
+| `crossbeam-channel` 0.5.17, `dyn-clone` 1.0.20, `keyboard-types` 0.8.3, `ref-cast` / `ref-cast-impl` 1.0.27, `serde_derive_internals` 0.30.0, `sys-locale` 0.3.2, `unicode-bidi` 0.3.18 | crates.io | MIT OR Apache-2.0 |
+| `phf`, `phf_generator`, `phf_macros`, `phf_shared` 0.14.0 | crates.io | MIT (copyright (c) 2014-2022 Steven Fackler, Yuki Okushi) |
+| `schemars` / `schemars_derive` 1.2.3 | crates.io | MIT (copyright (c) 2019 Graham Esau) |
+| `zbus-lockstep` / `zbus-lockstep-macros` 0.5.2, `zbus_xml` 5.2.1 | crates.io | MIT |
+| `tiny-skia` / `tiny-skia-path` 0.12.0 | crates.io | BSD-3-Clause (text below) |
+| `solidcraft-look` 0.57.0 (the IBM Plex faces) | SolidCraft git, rev feb7a6ce | (MIT OR Apache-2.0) AND LicenseRef-SolidCraft-Brand AND OFL-1.1 (text below) |
+| `toml_writer` 1.1.3 (through `solidcraft-look`) | crates.io | MIT OR Apache-2.0 |
+
+The same rev supplies the patched egui 0.37.0 family, `egui_kittest` and
+winit 0.30.13 that the kit builds on: see "Patched egui 0.37 family and
+winit (#658)" above.
+
+solidcore is Apache-2.0 and carries the same NOTICE as the solidcore section
+above (a Rust port of NVIDIA's USD BRep SMLib and SM_API, copyright (c)
+2020-2026 NVIDIA CORPORATION & AFFILIATES); that notice applies to this copy
+too. The Apache-2.0 text is the one of the solidcore section above.
+
+BSD-3-Clause (tiny-skia, tiny-skia-path), verbatim:
+
+Copyright (c) 2011 Google Inc. All rights reserved.
+Copyright (c) 2020 Yevhenii Reizner All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+  * Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+
+  * Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in
+    the documentation and/or other materials provided with the
+    distribution.
+
+  * Neither the name of the copyright holder nor the names of its
+    contributors may be used to endorse or promote products derived
+    from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+`solidcraft-look` (same rev; its `Cargo.toml` states
+`(MIT OR Apache-2.0) AND LicenseRef-SolidCraft-Brand AND OFL-1.1`, with the
+recorded permission above) gives CamCraft its interface faces (#655, decision
+`docs/decisions/659-solidcraft-look.md`): CamCraft calls only its font
+definitions, not its icons or built-in themes. It embeds IBM Plex Sans
+(variable) and IBM Plex Mono Regular, under the SIL Open Font License 1.1.
+The fonts are not sold by themselves; the licence text follows, as the font
+folders of that crate carry it.
+
+```
+Copyright © 2017 IBM Corp. with Reserved Font Name "Plex"
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+
+This license is copied below, and is also available with a FAQ at: http://scripts.sil.org/OFL
+
+
+-----------------------------------------------------------
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+-----------------------------------------------------------
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded, 
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+"Font Software" refers to the set of files released by the Copyright
+Holder(s) under this license and clearly marked as such. This may
+include source files, build scripts and documentation.
+
+"Reserved Font Name" refers to any names specified as such after the
+copyright statement(s).
+
+"Original Version" refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+"Modified Version" refers to any derivative made by adding to, deleting,
+or substituting -- in part or in whole -- any of the components of the
+Original Version, by changing formats or by porting the Font Software to a
+new environment.
+
+"Author" refers to any designer, engineer, programmer, technical
+writer or other person who contributed to the Font Software.
+
+PERMISSION & CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, to use, study, copy, merge, embed, modify,
+redistribute, and sell modified and unmodified copies of the Font
+Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+redistributed and/or sold with any software, provided that each copy
+contains the above copyright notice and this license. These can be
+included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the corresponding
+Copyright Holder. This restriction only applies to the primary font name as
+presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to promote, endorse or advertise any
+Modified Version, except to acknowledge the contribution(s) of the
+Copyright Holder(s) and the Author(s) or with their explicit written
+permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this license, and must not be
+distributed under any other license. The requirement for fonts to
+remain under this license does not apply to any document created
+using the Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE.
+```
 
 ## CamCraft logotype (assets/logo/)
 

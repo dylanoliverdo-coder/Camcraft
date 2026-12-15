@@ -35,6 +35,9 @@ pub enum GcodeError {
     #[error("line {line}: value out of range: {message}")]
     OutOfRange { line: usize, message: String },
 
+    #[error("line {line}: cutter radius compensation: {message}")]
+    CutterComp { line: usize, message: String },
+
     #[error("invalid parse option {field}: {message}")]
     InvalidOptions { field: String, message: String },
 }
@@ -54,7 +57,8 @@ impl GcodeError {
             | GcodeError::InvalidArc { line, .. }
             | GcodeError::InvalidCycle { line, .. }
             | GcodeError::InvalidModal { line, .. }
-            | GcodeError::OutOfRange { line, .. } => *line,
+            | GcodeError::OutOfRange { line, .. }
+            | GcodeError::CutterComp { line, .. } => *line,
         }
     }
 }

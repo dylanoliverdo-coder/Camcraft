@@ -16,6 +16,9 @@
 //! does not know reads as that setting's default (a newer build's file
 //! keeps the rest of its choices).
 //!
+//! #4563 adds the UI scale: a zoom of the whole UI on top of the scale
+//! that the display reports.
+//!
 //! Provenance: our own design, specced from #645's review ask (a
 //! toggle in the view settings, persisted, default on); the folder
 //! resolver is `recent`'s (#662) and the atomic write
@@ -67,6 +70,13 @@ pub struct ViewPrefs {
     /// #2958: the multisample anti-aliasing. Default 4x.
     #[serde(default)]
     pub antialias: Antialias,
+    /// #4563: the zoom of the whole UI on top of the display's own scale.
+    /// Default 100 %.
+    #[serde(default)]
+    pub ui_scale: UiScale,
+    /// #5499: the ribbon is folded to its tab row. Default open.
+    #[serde(default)]
+    pub ribbon_folded: bool,
 }
 
 /// The key of the default display mode: shaded faces with their edges.
@@ -82,7 +92,65 @@ impl Default for ViewPrefs {
             ambient_occlusion: false,
             line_width: LineWidth::default(),
             antialias: Antialias::default(),
+            ui_scale: UiScale::default(),
+            ribbon_folded: false,
         }
+    }
+}
+
+/// The UI scale (#4563): a zoom of the whole UI (text, spacing, icons) on
+/// top of the scale that the display reports. A display that reports 1.0
+/// on a high-DPI screen draws the UI too small; this setting corrects it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UiScale {
+    P75,
+    #[default]
+    P100,
+    P125,
+    P150,
+    P175,
+    P200,
+    P250,
+}
+
+impl UiScale {
+    pub const ALL: [Self; 7] = [Self::P75, Self::P100, Self::P125, Self::P150, Self::P175, Self::P200, Self::P250];
+
+    /// The zoom factor: 1.0 is 100 %.
+    #[must_use]
+    pub const fn factor(self) -> f32 {
+        match self {
+            Self::P75 => 0.75,
+            Self::P100 => 1.0,
+            Self::P125 => 1.25,
+            Self::P150 => 1.5,
+            Self::P175 => 1.75,
+            Self::P200 => 2.0,
+            Self::P250 => 2.5,
+        }
+    }
+
+    /// The file word and the menu text in one.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::P75 => "75 %",
+            Self::P100 => "100 %",
+            Self::P125 => "125 %",
+            Self::P150 => "150 %",
+            Self::P175 => "175 %",
+            Self::P200 => "200 %",
+            Self::P250 => "250 %",
+        }
+    }
+
+    /// `by` steps along `ALL` (up when positive); the ends hold.
+    #[must_use]
+    pub fn step(self, by: isize) -> Self {
+        let at = Self::ALL.iter().position(|s| *s == self).unwrap_or(1);
+        let last = Self::ALL.len().saturating_sub(1);
+        let next = at.saturating_add_signed(by).min(last);
+        Self::ALL.get(next).copied().unwrap_or(self)
     }
 }
 
@@ -194,6 +262,18 @@ impl Serialize for Antialias {
 }
 
 impl<'de> Deserialize<'de> for Antialias {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        take(d, &Self::ALL, Self::word)
+    }
+}
+
+impl Serialize for UiScale {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        put(self.word(), s)
+    }
+}
+
+impl<'de> Deserialize<'de> for UiScale {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         take(d, &Self::ALL, Self::word)
     }

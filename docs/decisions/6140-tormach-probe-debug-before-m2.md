@@ -1,0 +1,9 @@
+## #6140 - Tormach measure-only probe DEBUG line before out-of-tolerance M2
+
+- **What was decided:** In `assets/posts/tormach.cps` (`onProbeResult()`), when `setOffset` is false (measure-only), emit each axis's `(DEBUG, PROBE <axis> ERROR #19n <unit>)` line immediately after computing `#19n` and before its `o<n> if` tolerance test and `M2` stop. Update the measure-only out-of-tolerance message to `(MSG, PROBE <axis> OUT OF TOLERANCE - CHECK DEBUG)`. Keep the `setOffset` (`G10 L20`) path and `assets/posts/linuxcnc.cps` unchanged.
+- **Why:** In PathPilot, `M2` stops the program before any later line executes, so placing `DEBUG` after `o<n> endif` hid the measured deviation whenever `|error| > tolerance`. Moving `DEBUG` before the tolerance test shows the value before `M2`, and `- CHECK DEBUG` points the operator directly to that line without duplicating `DEBUG` output or nesting parentheses inside a LinuxCNC comment. Leaving `setOffset` unchanged preserves the `#4521` `#<_task> EQ 1` guard and ensures no `G10 L20` runs after an out-of-tolerance result.
+- **Considered and dropped:**
+  - Replacing `(MSG, ...)` with a second `(DEBUG, PROBE <axis> OUT OF TOLERANCE ...)` inside `o<n> if`: dropped because it would emit two `DEBUG` lines per out-of-tolerance axis and diverge from the `MSG` alarm convention.
+  - Emitting all axes' `DEBUG` lines before any axis's tolerance check in multi-axis measure-only operations: dropped in favor of keeping each axis's assignment, `DEBUG` report, and tolerance check grouped per axis, matching the issue's requirement that each axis's `DEBUG` line precedes its out-of-tolerance `M2`.
+  - Modifying `assets/posts/linuxcnc.cps` in the same PR: dropped to keep this PR strictly focused on `#6140` (Tormach PathPilot).
+- **Cost to change later:** Trivial — a few lines in `onProbeResult()` in `assets/posts/tormach.cps` and the pinning assertions in `crates/post/tests/script_probe/probe_report.rs`.

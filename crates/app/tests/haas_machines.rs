@@ -18,7 +18,7 @@ struct Spec {
     holder: &'static str,
 }
 
-const SPECS: [Spec; 5] = [
+const SPECS: [Spec; 7] = [
     Spec {
         name: "Haas VF-2",
         travel: [762.0, 406.0, 508.0],
@@ -33,6 +33,17 @@ const SPECS: [Spec; 5] = [
     Spec {
         name: "Haas VF-2SS",
         travel: [762.0, 406.0, 508.0],
+        rpm: 12000.0,
+        kw: 22.4,
+        feed: 21158.0,
+        rapid: 35560.0,
+        slots: 30,
+        mount: "CAT40",
+        holder: "CAT40 ER32",
+    },
+    Spec {
+        name: "Haas VF-2SS YT",
+        travel: [762.0, 508.0, 508.0],
         rpm: 12000.0,
         kw: 22.4,
         feed: 21158.0,
@@ -71,6 +82,18 @@ const SPECS: [Spec; 5] = [
         feed: 30480.0,
         rapid: 60960.0,
         slots: 18,
+        mount: "CAT40",
+        holder: "CAT40 ER32",
+    },
+    // #5083: typical values for a VF-7 with the classic control (docs/decisions/5083-haas-classic-control.md).
+    Spec {
+        name: "Haas VF-7 Classic",
+        travel: [2134.0, 813.0, 762.0],
+        rpm: 7500.0,
+        kw: 14.9,
+        feed: 12700.0,
+        rapid: 15240.0,
+        slots: 20,
         mount: "CAT40",
         holder: "CAT40 ER32",
     },
@@ -181,8 +204,9 @@ fn judged(m: &Machine, to: [f64; 3], feed: f64, rpm: f64) -> machine::MachineChe
             area: Default::default(),
             coolant: Default::default(),
             after: Default::default(),
-            suppressed: false,
+            suppressed: false, spindle_rpm: None,
             params: OpParams::Face {
+                floor_stock: 0.0,
                 holes: Default::default(),
                 tilt: None,
                 blend_turns: false, blend_radius: None,
@@ -253,6 +277,22 @@ fn haas_travel_feed_and_spindle_limits_are_inclusive_and_enforced() {
             "{}: {:?}",
             s.name,
             past.problems
+        );
+    }
+}
+
+#[test]
+fn vf2ss_yt_admits_extended_y_moves_that_vf2ss_refuses() {
+    let vf2ss = shipped("Haas VF-2SS");
+    let vf2ss_yt = shipped("Haas VF-2SS YT");
+    for y in [-508.0, 508.0] {
+        let on_yt = judged(&vf2ss_yt, [0.0, y, 0.0], 21158.0, 12000.0);
+        assert!(on_yt.is_ok(), "VF-2SS YT at Y={y}: {:?}", on_yt.problems);
+        let on_std = judged(&vf2ss, [0.0, y, 0.0], 21158.0, 12000.0);
+        assert!(
+            on_std.problems.iter().any(|p| p.contains("stroke")),
+            "VF-2SS must refuse Y={y}: {:?}",
+            on_std.problems
         );
     }
 }

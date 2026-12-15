@@ -32,7 +32,9 @@ FAMILIES = {
         "Flow5D": "5-Axis Flow", "MultiAxisContour": "Multi-Axis Contour",
         "Swarf": "Swarf", "AdvancedSwarf": "Advanced Swarf",
         "RotaryContour": "Rotary Contour", "RotaryParallel": "Rotary Parallel",
-        "RotaryOffset": "Rotary Offset", "MultiAxisRough": "Multi-Axis Rough",
+        "RotaryOffset": "Rotary Offset", "RotaryFlow": "Rotary Flow",
+        "RotaryGuided": "Rotary Guided",
+        "MultiAxisRough": "Multi-Axis Rough",
         "MultiAxisDeburr": "Multi-Axis Deburr",
     },
     "turning": {
@@ -43,8 +45,9 @@ FAMILIES = {
         "MultiPassTurning": "Multi-Pass", "FormTurning": "Form", "BoringTurning": "Bore",
     },
     "probing": {"Probe": "Probe"},
-    "plasma": {"PlasmaProfile": "Plasma Profile"},
+    "plasma": {"PlasmaProfile": "Plasma Profile", "CenterPunch": "Center Punch"},
     "waterjet": {"WaterjetProfile": "Waterjet Profile"},
+    "laser": {"LaserProfile": "Laser Profile"},
     "edm": {
         "WireContour": "Wire Contour", "SinkerBurn": "Sinker Burn",
         "SinkerSideBurn": "Sinker Side Burn",

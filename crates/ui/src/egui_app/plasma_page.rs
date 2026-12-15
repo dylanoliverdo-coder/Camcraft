@@ -1,7 +1,8 @@
 //! The operation page: the Plasma Profile's fields (#670) - the kerf,
 //! compensation and cut direction on Geometry, the plate and the
-//! controller's heights on Heights, the small-hole rule on Passes, the
-//! leads on Lead in / Lead out, the feed and pierce delay on Feeds.
+//! controller's heights on Heights, the small-hole rule and the holding
+//! tabs (#4585) on Passes, the
+//! leads and the lead plan (#5107) on Lead in / Lead out, the feed and pierce delay on Feeds.
 //! Every value edits the page draft; Apply rides the command history
 //! (EditOperationParams, undoable). A blank (Auto) number is the
 //! controller's: the CL carries none for it.
@@ -36,7 +37,8 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
         feed,
         pierce_height,
         cut_height,
-        pierce_delay, picks: _,
+        pierce_delay, picks: _, rules, tabs, leads, chain_overrides,
+        finish,
     } = p;
     if tab == SEC_GEO {
         auto_opt(ui, "Kerf width", "Torch", kerf, "the torch's diameter", 1.5, |ui, v| num(ui, u, v));
@@ -46,6 +48,7 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
         let mut di = usize::from(*reversed);
         prop_row(ui, "Direction", |ui| combo(ui, "plasma.dir", &mut di, &DIRS));
         *reversed = di == 1;
+        sketch_chain_overrides_closed_ui(ui, world, cx.op_src, chain_overrides);
         hint(ui, "pick the closed contours and open runs to cut; holes are cut before the outline that frees the part");
     }
     if tab == SEC_HEIGHTS {
@@ -68,11 +71,16 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
         }
         prop_row(ui, "Overburn", |ui| num(ui, u, overburn));
         hint(ui, "holes under this diameter (or 1.5x the plate) lead in from the centre, take no lead-out and cut at this share of the feed");
+        super::sheet_tabs_page::tab_fields(ui, u, tabs);
+        super::sheet_tabs_page::finish_fields(ui, u, finish, *comp == PlasmaComp::Control, "plasma");
+        super::plasma_rules_page::pass_rows(ui, u, rules);
     }
     if tab == SEC_LEADS {
         prop_row(ui, "Lead-in length", |ui| num(ui, u, lead_in));
         prop_row(ui, "Lead-out length", |ui| num(ui, u, lead_out));
         hint(ui, "arcs on the scrap side; under G41/G42 straight leads, each longer than half the kerf");
+        super::plasma_rules_page::lead_rows(ui, rules);
+        super::sheet_leads_page::lead_plan_rows(ui, u, "plasma", leads, *lead_in, *lead_out, super::sheet_leads_page::EDGE_TORCH);
     }
     if tab == SEC_FEEDS {
         auto_opt(ui, "Cut feed", "AutoFS", feed, "the material table's", 2500.0, |ui, v| num_feed(ui, u, v));

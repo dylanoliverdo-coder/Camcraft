@@ -213,3 +213,57 @@ fn caps_without_render_attachment_refuse_by_name() {
     let err = surface_config(&c, 1, 1).unwrap_err();
     assert!(err.contains("cannot be rendered to"), "{err}");
 }
+
+// --- the multi-GPU log hint (#6622): it only talks, it never changes the choice.
+
+#[test]
+fn hint_names_the_discrete_gpu_in_use_and_the_other_one() {
+    let list = vec![
+        AdapterDesc { device: 0x3e92, ..a("Intel(R) UHD Graphics 630", 0x8086, DeviceType::IntegratedGpu, Backend::Vulkan, true) },
+        AdapterDesc { device: 0xe212, ..a("Intel(R) Arc(tm) Pro B50", 0x8086, DeviceType::DiscreteGpu, Backend::Vulkan, true) },
+    ];
+    let hint = multi_gpu_hint(&list[1], &list).expect("two GPUs, discrete in use");
+    assert!(hint.contains("discrete \"Intel(R) Arc(tm) Pro B50\""), "{hint}");
+    assert!(hint.contains("--gpu \"Intel(R) UHD Graphics 630\""), "{hint}");
+    assert!(hint.contains("CAMCRAFT_GPU"), "{hint}");
+}
+
+#[test]
+fn no_hint_when_the_integrated_gpu_is_the_one_in_use() {
+    let list = vec![
+        AdapterDesc { device: 0x3e92, ..a("Intel(R) UHD Graphics 630", 0x8086, DeviceType::IntegratedGpu, Backend::Vulkan, true) },
+        AdapterDesc { device: 0xe212, ..a("Intel(R) Arc(tm) Pro B50", 0x8086, DeviceType::DiscreteGpu, Backend::Vulkan, true) },
+    ];
+    assert_eq!(multi_gpu_hint(&list[0], &list), None);
+}
+
+#[test]
+fn no_hint_with_a_single_gpu_or_only_software_renderers() {
+    let single = vec![a("Quadro P3200", 0x10de, DeviceType::DiscreteGpu, Backend::Vulkan, true)];
+    assert_eq!(multi_gpu_hint(&single[0], &single), None);
+    let with_cpu = vec![
+        a("Quadro P3200", 0x10de, DeviceType::DiscreteGpu, Backend::Vulkan, true),
+        a("llvmpipe", 0x10005, DeviceType::Cpu, Backend::Vulkan, true),
+        a("virtio", 0x1af4, DeviceType::VirtualGpu, Backend::Vulkan, true),
+    ];
+    assert_eq!(multi_gpu_hint(&with_cpu[0], &with_cpu), None);
+}
+
+#[test]
+fn the_same_gpu_on_two_backends_is_not_a_second_gpu() {
+    let list = hybrid(); // each GPU appears on Vulkan and DX12
+    let quadro_vulkan = &list[1];
+    // The other adapters are the UHD (Vulkan and DX12): a real second GPU.
+    assert!(multi_gpu_hint(quadro_vulkan, &list).is_some());
+    let only_quadro = vec![list[1].clone(), list[3].clone()];
+    assert_eq!(multi_gpu_hint(&only_quadro[0], &only_quadro), None);
+}
+
+#[test]
+fn an_adapter_that_cannot_present_is_not_offered() {
+    let list = vec![
+        AdapterDesc { device: 0x3e92, ..a("Intel(R) UHD Graphics 630", 0x8086, DeviceType::IntegratedGpu, Backend::Vulkan, false) },
+        AdapterDesc { device: 0xe212, ..a("Intel(R) Arc(tm) Pro B50", 0x8086, DeviceType::DiscreteGpu, Backend::Vulkan, true) },
+    ];
+    assert_eq!(multi_gpu_hint(&list[1], &list), None);
+}

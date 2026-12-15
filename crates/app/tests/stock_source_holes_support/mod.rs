@@ -10,6 +10,12 @@
 
 use crate::common::solid_part::{circle, plate, rect};
 
+// #5180: the tap cases' drill ahead and the lid case.
+mod tap;
+#[allow(unused_imports)] // only the #1631 suite runs the lid case
+pub use tap::{tap_refused_on_a_turned_stock, tap_through_a_lid};
+use tap::tap_drill_ahead;
+
 pub use camcraft_app::commands::{AddTool, CreateOperation, GenerateOperation, History, ImportModel, SetStock};
 pub use camcraft_app::drilling::{CycleChoice, Hole};
 pub use camcraft_app::geo2d::Point2;
@@ -136,42 +142,6 @@ pub fn job(model: Model, half: f64, rotated: bool) -> (World, History) {
     (world, h)
 }
 
-/// The plate (Ø5 tap-drill hole to Z 8) with a 20 x 20 x 4 "lid" part
-/// standing on its top over the hole, in a `2 HALF` square stock 24 mm
-/// tall; then a part-source M6 Tap cycle on "part" from the lid's top
-/// to Z 10 - through the lid, which models no hole. Its cached warnings.
-pub fn tap_through_a_lid(rotated: bool) -> Vec<Warning> {
-    let world = new_world();
-    let mut h = History::default();
-    tools(&world, &mut h);
-    h.execute(&world, ImportModel::from_mesh("part", Model::hole(2.5, 8.0).mesh()));
-    let lid = camcraft_app::geometry::cube(Point3::new(-10.0, -10.0, TOP), Point3::new(10.0, 10.0, TOP + 4.0));
-    h.execute(&world, ImportModel::from_mesh("lid", Mesh::from_facets(lid.facets.to_vec())));
-    let at = Location { pos: Point3::new(0.0, 0.0, 0.0), rot: crate::pocket_support::stock_turn(rotated) };
-    h.execute(&world, SetStock::new(&world, StockShape::Box { dx: 2.0 * HALF, dy: 2.0 * HALF, dz: TOP + 4.0 }, at).expect("stock"));
-    let hole = Hole { xy: Point2::new(0.0, 0.0), radius: 2.5, entry_z: TOP + 4.0, floor_z: 10.0, through: false, stepped: false };
-    let params = OpParams::Drill {
-        break_through: None,
-        break_through_from: Default::default(),
-        clearance_z: Height::fixed(TOP + 14.0),
-        retract_z: None,
-        top_z: Height::fixed(TOP + 4.0),
-        bottom_z: None,
-        cycle: CycleChoice::Tap,
-        peck: 0.0,
-        dwell: 0.0,
-        feed: 600.0,
-        plunge_feed: 600.0,
-        holes: vec![hole],
-        cross: Vec::new(),
-        picks: Default::default(),
-    };
-    h.execute(&world, CreateOperation::new(&world, "S1", TAP, SrcRef::Entity("part".into()), params).expect("create"));
-    h.execute(&world, GenerateOperation::new(&world, "S1").expect("generate"));
-    let e = model::find_by_name(&world, "S1").expect("op");
-    model::toolpath_of(&world, &e).expect("cached path").warnings.clone()
-}
-
 /// The same stock with no part in the setup.
 pub fn job_without_part(half: f64) -> (World, History) {
     let world = new_world();
@@ -202,8 +172,10 @@ fn drill(cut: Cut, cycle: CycleChoice) -> OpParams {
 
 fn bore(cut: Cut) -> OpParams {
     OpParams::Bore {
+        entry: camcraft_app::machining3d::Entry3D::Plunge,
         pass_start: camcraft_app::machining2d::PassStart::Auto,
         break_through: None,
+        strategy: Default::default(),
         links: camcraft_app::links::Links::PLANAR,
         clearance_z: Height::fixed(25.0),
         retract_z: None,
@@ -264,6 +236,7 @@ pub fn chamfer(width: f64) -> OpParams {
 /// warnings.
 pub fn generated(world: &World, h: &mut History, tool: &str, params: OpParams) -> Vec<Warning> {
     h.execute(world, CreateOperation::new(world, "S1", tool, SrcRef::Stock, params).expect("create"));
+    regen_paired(world, h);
     h.execute(world, GenerateOperation::new(world, "S1").expect("generate"));
     let e = model::find_by_name(world, "S1").expect("op");
     let tp = model::toolpath_of(world, &e).expect("cached path");
@@ -278,7 +251,14 @@ pub fn generated(world: &World, h: &mut History, tool: &str, params: OpParams) -
 pub fn hole_op(world: &World, h: &mut History, kind: Kind, cut: Cut) -> Vec<Warning> {
     match kind {
         Kind::Drill => generated(world, h, DRILL, drill(cut, CycleChoice::Drill)),
-        Kind::Tap => generated(world, h, TAP, drill(cut, CycleChoice::Tap)),
+        // #5180 (by design): a tap needs its hole drilled ahead, as the
+        // thread mill below does (#992): a tap drill of the cut's size,
+        // 2 mm deeper (a tap cuts no deeper than its own tip). The
+        // tap's own laws are what each case judges.
+        Kind::Tap => {
+            tap_drill_ahead(world, h, cut);
+            generated(world, h, TAP, drill(cut, CycleChoice::Tap))
+        }
         Kind::Bore => generated(world, h, BAR, bore(cut)),
         Kind::Thread => {
             let d = cut.r * 2.0;
@@ -304,6 +284,7 @@ pub fn thread_refused_on_a_turned_stock(world: &World, h: &mut History, cut: Cut
     h.execute(world, CreateOperation::new(world, "S0", TAP_DRILL, SrcRef::Stock, ahead).expect("create drill"));
     h.execute(world, GenerateOperation::new(world, "S0").expect("generate drill"));
     h.execute(world, CreateOperation::new(world, "S1", THREAD, SrcRef::Stock, thread(cut)).expect("create"));
+    regen_paired(world, h);
     match GenerateOperation::new(world, "S1") {
         Ok(_) => panic!("a thread off a turned stock generated"),
         Err(e) => format!("{e:?}"),
@@ -388,4 +369,15 @@ pub fn op_gouges(ver: &Value) -> usize {
     ver["findings"]
         .as_array()
         .map_or(0, |f| f.iter().filter(|x| x["kind"] == json!("gouge") && x["op"] == json!("S1") && x["blocks_post"] == json!(true)).count())
+}
+
+/// #6125: a tap or thread made on the drill ahead's axis pairs it (an
+/// input of its stamp), so "S0" reads Stale: generate it again, as a user
+/// does before the post.
+pub fn regen_paired(world: &World, h: &mut History) {
+    if let Some(e) = camcraft_app::model::find_by_name(world, "S0")
+        && camcraft_app::operation::status_of(world, &e) == camcraft_app::operation::OpStatus::Stale
+    {
+        h.execute(world, GenerateOperation::new(world, "S0").expect("regenerate the paired drill"));
+    }
 }

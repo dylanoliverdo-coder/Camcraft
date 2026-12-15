@@ -48,7 +48,16 @@ class Release026Guide(unittest.TestCase):
             with self.subTest(fact=fact):
                 self.assertIn(fact, text)
         self.assertRegex(text, r"(stock (page|tab)|\*\*stock\*\* (page|tab))")
-        self.assertIn("generation from", page("operations/operations-2d.md"))
+        ops2d = page("operations/operations-2d.md")
+        # #1867: the profile's picked chains generate for these kinds.
+        self.assertIn("generate from picked chains or layers", ops2d)
+        for kind in ("2d contour", "2d pocket", "2d adaptive", "2d offset"):
+            with self.subTest(kind=kind):
+                self.assertIn(kind, ops2d)
+        self.assertIn("refuse by name and leave no toolpath", ops2d)
+        self.assertIn("a whole profile is refused as the source", ops2d)
+        pocket = section("operations/operations-2d.md", "2D Pocket")
+        self.assertIn("partly overlapping chains are refused by name", pocket)
 
     def test_cutting_data_names_nonmetal_materials_and_control(self):
         text = page("set-up/tools.md")

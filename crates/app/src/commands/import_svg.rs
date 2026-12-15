@@ -10,7 +10,8 @@
 //!   `.svg`, is too large, does not parse, has nothing to place or cannot be chained, an
 //!   unknown setup and a setup without a stock never reach the history.
 //! - **The size is never guessed.** An SVG with no physical size, with no unit from the
-//!   caller, is a `CommandError::Needs` that names the unit. A caller's unit for a file that
+//!   caller, is the typed `CommandError::SvgUnitsMissing` (#5148), which keeps the extents
+//!   so a caller can ask for the unit and names it in its text. A caller's unit for a file that
 //!   states its size is refused, so two sizes never disagree silently.
 //! - **`apply` and `invert` are `ImportDxf`'s**: the placed entity is the same.
 
@@ -61,11 +62,15 @@ impl ImportSvg {
             Some(name) => Some(name.to_owned()),
             None => crate::setup::active(world),
         };
-        if sketch::face_frame(world, setup.as_deref()).is_none() {
-            return Err(CommandError::Invalid(format!(
-                "{} has no stock - make a stock first, then place the SVG profile on it",
-                setup.as_deref().map_or_else(|| "the document".to_owned(), |s| format!("setup '{s}'"))
-            )));
+        match sketch::stock_face(world, setup.as_deref()) {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return Err(CommandError::Invalid(format!(
+                    "{} has no stock - make a stock first, then place the SVG profile on it",
+                    setup.as_deref().map_or_else(|| "the document".to_owned(), |s| format!("setup '{s}'"))
+                )));
+            }
+            Err(why) => return Err(CommandError::Invalid(why.into())),
         }
         let unit = options.units.map(|u| match u {
             Unit::Millimeters => dxf::Unit::Millimeters,
@@ -73,17 +78,14 @@ impl ImportSvg {
         });
         let doc = svg::parse(data, unit).map_err(|e| CommandError::Svg(e.to_string()))?;
         let data = SketchData::from_dxf(doc, unit, options.join_tolerance).map_err(|e| match e {
-            SketchError::MissingUnits { width, height } => CommandError::Needs(format!(
-                "the SVG file states no physical size (width and height in mm, cm, in, pt, pc or px) - state \"mm\" or \
-                 \"in\" for one drawing unit; the drawing is {width} x {height} drawing units"
-            )),
+            SketchError::MissingUnits { width, height } => CommandError::SvgUnitsMissing { width, height },
             SketchError::Empty { skipped } => CommandError::Svg(format!(
                 "the SVG file has nothing to place: no path or shape was drawn ({skipped} skipped)"
             )),
             other => CommandError::Svg(other.to_string()),
         })?;
         let name = profile_name(world, path, options.name.as_deref())?;
-        Ok(ImportSvg(ImportDxf::placed(name, Sketch { setup, data: Arc::new(data) })))
+        Ok(ImportSvg(ImportDxf::placed(world, name, Sketch { setup, data: Arc::new(data), recipe: None })))
     }
 
     /// The name the profile lands under.
@@ -102,6 +104,12 @@ impl ImportSvg {
     #[must_use]
     pub fn data(&self) -> &SketchData {
         self.0.data()
+    }
+
+    /// Warning when the imported profile extends off the top face of its stock.
+    #[must_use]
+    pub fn warning(&self) -> Option<&str> {
+        self.0.warning()
     }
 }
 

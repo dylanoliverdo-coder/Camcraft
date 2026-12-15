@@ -1,5 +1,11 @@
 //! Document-open regressions for #978, through the real MCP/script doors.
-//! Provenance: the documented replacement contract and our own box/Face fixture.
+//! Gate map (#4691): covers app::project, app::operation and app::posting.
+//! Provenance: the documented replacement contract and our own fixtures.
+
+#[path = "../undercut_support/mod.rs"]
+mod undercut_support;
+
+mod new_document;
 
 use super::{Client, tmp_dir, write_box_stl};
 use serde_json::{Value, json};
@@ -30,7 +36,7 @@ fn post(c: &mut Client, path: &Path) -> String {
     assert_eq!(posted["ops"], json!(1));
     let text = std::fs::read_to_string(path).expect("posted NC");
     // Fanuc's onSection emits this preamble exactly once per section.
-    assert_eq!(text.matches("G90 G54 G40 G49 G80").count(), 1, "{text}");
+    assert_eq!(text.matches("G90 G17 G94 G54 G40 G49 G80").count(), 1, "{text}");
     text
 }
 
@@ -153,5 +159,106 @@ fn script_load_replaces_the_document_and_forgets_the_previous_post() {
     assert_eq!(out.result["report"]["posted"], Value::Null);
     assert_eq!(out.result["report"]["document"], json!(path));
     assert_eq!(out.result["report"]["operations"].as_array().expect("script operations").len(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_saved_dovetail_with_an_impossible_corner_opens_without_changing_its_dimensions() {
+    let dir = tmp_dir("open-legacy-dovetail");
+    let path = dir.join("job.camproj");
+    let stl = dir.join("dove.stl");
+    undercut_support::write_dovetail_slot_stl(&stl);
+    let mut c = Client::new();
+    c.ok("import_model", json!({ "path": stl }));
+    c.ok("set_stock", json!({ "box": { "dx": 60.0, "dy": 40.0, "dz": 20.0 } }));
+    c.ok("add_tool", json!({ "catalog": "EM-0600-4FL" }));
+    let job = c.ok("get_job", json!({}));
+    let mut definition = job["tools"][0]["definition"].clone();
+    for (key, value) in [
+        ("kind", json!("dovetail")),
+        ("diameter", json!(19.05)),
+        ("corner_r", json!(0.0)),
+        ("tip_angle", json!(60.0)),
+        ("flute_len", json!(9.525)),
+        ("shank_d", json!(8.0)),
+        ("shank_len", json!(30.0)),
+        ("rpm", json!(1500.0)),
+        ("feed", json!(120.0)),
+    ] {
+        definition[key] = value;
+    }
+    definition.as_object_mut().expect("tool definition").remove("cutting_data");
+    c.ok("add_tool", json!({ "name": "DT-1905", "definition": definition, "holder": "none" }));
+    c.ok("add_operation", json!({
+        "kind": "Slot", "tool": "EM-0600-4FL", "source": "dove", "name": "Neck",
+        "params": {
+            "a": [-30.0, 0.0], "b": [30.0, 0.0], "width": 13.6, "clearance_z": 30.0,
+            "top_z": 20.0, "bottom_z": 14.0, "stepdown": 3.0, "stepover": 2.0
+        }
+    }));
+    c.ok("add_operation", json!({
+        "kind": "Slot Undercut", "tool": "DT-1905", "source": "dove", "name": "Undercut",
+        "params": {
+            "a": [-30.0, 0.0], "b": [30.0, 0.0], "width": 24.0, "run_in": 15.0, "neck_slot": 13.6,
+            "clearance_z": 30.0, "retract_z": 25.0, "top_z": 20.0, "bottom_z": 5.0,
+            "stepover": 2.0, "feed": 120.0, "plunge_feed": 60.0
+        }
+    }));
+    c.ok("generate", json!({}));
+    assert_eq!(c.ok("verify", json!({}))["ok"], json!(true));
+    c.ok("save_project", json!({ "path": path }));
+
+    let mut saved = read_project(&path);
+    let entities = saved["entities"].as_array_mut().expect("entities");
+    assert_eq!(
+        entities.iter().filter(|entity| entity["operation"]["cache"].is_object()).count(),
+        2,
+        "both generated paths are saved"
+    );
+    // Recreate a saved tool from before the corner-fit check, with the cached paths intact.
+    let tool = entities.iter_mut().find(|entity| entity["name"] == "DT-1905").expect("saved dovetail");
+    tool["tool"]["flute_len"] = json!(2.0);
+    tool["tool"]["corner_r"] = json!(2.0);
+    std::fs::write(&path, saved.to_string()).expect("legacy project");
+
+    let names_corner = |text: &str| {
+        text.contains("DT-1905") && text.contains("2 mm corner radius") && text.contains("over its 2 mm head height")
+    };
+    let mut c = Client::new();
+    let loaded = c.ok("open_project", json!({ "path": path }));
+    assert!(
+        loaded["notes"].as_array().expect("open notes").iter()
+            .filter_map(Value::as_str).any(names_corner),
+        "{loaded}"
+    );
+    let opened = c.ok("get_job", json!({}));
+    let operations = opened["operations"].as_array().expect("operations");
+    assert_eq!(operations[0]["name"], json!("Neck"));
+    assert_eq!(operations[0]["status"], json!("ok"), "the unrelated path stays current");
+    assert_eq!(operations[1]["name"], json!("Undercut"));
+    assert_eq!(operations[1]["status"], json!("never"), "the held tool's saved path is discarded");
+    let tool = opened["tools"].as_array().expect("tools").iter()
+        .find(|tool| tool["name"] == "DT-1905").expect("opened dovetail");
+    let definition = &tool["definition"];
+    assert_eq!(definition["kind"], json!("dovetail"));
+    assert_eq!(definition["diameter"], json!(19.05));
+    assert_eq!(definition["tip_angle"], json!(60.0));
+    assert_eq!(definition["flute_len"], json!(2.0));
+    assert_eq!(definition["corner_r"], json!(2.0));
+
+    let nc = dir.join("job.nc");
+    let posted = c.refused("post", json!({ "output": nc, "post": "Fanuc" }));
+    assert!(!nc.exists(), "the held tool prevents writing the program");
+    let generated = c.refused("generate", json!({ "name": "Undercut" }));
+    for refusal in [posted, generated] {
+        assert!(refusal.contains("Undercut") && names_corner(&refusal), "{refusal}");
+    }
+
+    c.ok("edit_tool", json!({ "name": "DT-1905", "patch": { "corner_r": 0.0, "flute_len": 9.525 } }));
+    let repaired = c.ok("generate", json!({ "name": "Undercut" }));
+    assert_eq!(repaired["generated"][0]["status"], json!("ok"), "{repaired}");
+    assert_eq!(c.ok("verify", json!({}))["ok"], json!(true));
+    c.ok("post", json!({ "output": nc, "post": "Fanuc" }));
+    assert!(nc.is_file());
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -42,9 +42,7 @@ fn fixtures_page() -> Harness<'static, ShellUi> {
 }
 
 fn pane(h: &Harness<'static, ShellUi>) -> egui::Rect {
-    let dock = &h.state().dock;
-    let path = dock.find_tab(&Tab::Properties).expect("properties open");
-    dock[path.node_path()].rect().expect("properties laid out")
+    h.state().dock.rect_of(&Tab::Properties).expect("properties laid out")
 }
 
 /// Every node labelled `label` that the properties pane drew (the
@@ -213,7 +211,12 @@ fn the_place_draft_turns_a_fixture_by_a_quarter_about_each_axis() {
     let mut h = fixtures_page();
     h.get_by_label("Place…").click();
     h.run_steps(2);
+    h.run_steps(6);
     let rect = pane(&h);
+    // The pane shows its scroll bar once the pointer is over it, which
+    // narrows the rows: settle in that state before a rect is read.
+    h.hover_at(rect.center());
+    h.run_steps(20);
     assert_inside(&h, rect, "Quarter-turns about world axes");
     for label in TURN_BUTTONS {
         let node = h.get_by_label(label);

@@ -14,16 +14,30 @@
 //!   lattice lies inside the f64 cut region, `field_batch::region_of`
 //!   pads further). The work list is integer data, so it is made in
 //!   f64 on the CPU and only the cell kernel runs in f32.
-//! - **Refuse by name, never cut another way.** Only the ball and the
-//!   flat end mill, upright, on linear moves have a twin. Any other
-//!   tool, an arc, a tilted pose, a zero-length move, a non-finite
-//!   value or a non-positive tool size refuses before any output.
-//!   Rapids touch nothing (RS-274 G0, the f64 law).
+//! - **Refuse by name, never cut another way.** Only upright ball,
+//!   flat, taper, drill, bull nose and shanked ball tools on straight
+//!   moves and XY arcs have a twin.
+//!   Any other tool, an XZ or YZ arc, a degenerate arc, a tilted pose,
+//!   a zero-length move, a non-finite value or a non-positive tool size
+//!   refuses before any output. Rapids touch nothing (RS-274 G0, the
+//!   f64 law).
+//! - **An XY arc is its chords, claimed short (#2628).** The arc is cut
+//!   into the pieces of the f64 engine's circle and helix law
+//!   (`field_arc::arc_twin_chords`) at [`ARC_TWIN_SAG_CELLS`] of a cell,
+//!   and each piece is cut as its chord with the claim shrunk by the
+//!   bound of `arc_twin_chords` (the sagitta plus `R (b - sin b)`). Every
+//!   pose of the true arc lies within that of a chord pose, so the twin
+//!   never removes more than the f64 cut of the arc, and lags it by at
+//!   most twice that margin. The
+//!   margin rides each chord to the kernel (`TileChord::margin`), so the
+//!   GPU kernel needs no change.
 //! - **Deterministic order.** Items are sorted brick-major, then by
 //!   chord; the max law makes the result independent of that order.
 
 use super::cut_twin::{cell_cut, from_ordered_bits, ordered_bits, TileChord, TwinChord, TwinTool};
 use super::field::{brick_of, BRICK};
+use super::dexel_arc::ArcSweep;
+use super::field_arc::arc_twin_chords;
 use super::field_cut::{chord_sweep, SdfTool};
 use super::field_solid::{tool_kind, ToolKind};
 use super::kernel::StockError;
@@ -34,6 +48,11 @@ use crate::cl::{Move, MoveKind};
 /// Refusal ceiling of one chord's clipped window, in cells: the f64
 /// walk's `MAX_CELLS_PER_MOVE`, the same value.
 pub const TWIN_MAX_CELLS_PER_CHORD: u64 = 1 << 22;
+
+/// The chord sagitta of an XY arc on the twin, in cells (#2628): each
+/// chord's claim is shrunk by its sagitta (plus its Z change), so this
+/// trades the chord count against the lag under the true arc.
+pub const ARC_TWIN_SAG_CELLS: f64 = 0.1;
 
 /// One unit of kernel work: chord `chord` against brick `brick`, on
 /// the cells `lo..=hi` (world cell keys, inside the brick and the
@@ -60,24 +79,30 @@ fn invalid(msg: String) -> StockError {
 /// The tool's twin, or its refusal by name.
 fn twin_tool(tool: &SdfTool) -> Result<TwinTool, StockError> {
     let name = match tool {
-        SdfTool::Ball { .. } | SdfTool::Flat { .. } => None,
-        SdfTool::Shanked { .. } => Some("shanked ball"),
-        SdfTool::Taper { .. } => Some("taper"),
+        SdfTool::Ball { .. }
+        | SdfTool::Flat { .. }
+        | SdfTool::Shanked { .. }
+        | SdfTool::Taper { .. }
+        | SdfTool::Drill { .. }
+        | SdfTool::BullNose { .. } => None,
+        // (an undercut: the level move's XY foot is not its nearest pose)
         SdfTool::FlatTaper { .. } => Some("flat-tip taper"),
-        SdfTool::Drill { .. } => Some("drill"),
-        SdfTool::BullNose { .. } => Some("bull nose"),
         SdfTool::Dovetail { .. } => Some("dovetail"),
         SdfTool::Lathe { .. } => Some("lathe"),
     };
     if let Some(n) = name {
         return Err(invalid(format!(
-            "the {n} tool has no f32 twin; only the ball and the flat end mill cut here"
+            "the {n} tool has no f32 twin; the ball, flat, shanked ball, taper, drill and bull nose cut here"
         )));
     }
     // The f64 gate checks the sizes (positive, finite) by name.
     match tool_kind(tool)? {
         ToolKind::Ball(r) => Ok(TwinTool::Ball { r }),
         ToolKind::Flat { r, flank } => Ok(TwinTool::Flat { r, flank }),
+        ToolKind::Shanked { r, shank } => Ok(TwinTool::Shanked { r, shank }),
+        ToolKind::Taper { r, cot } => Ok(TwinTool::Taper { r, cot }),
+        ToolKind::Drill { r, cone, flank } if cone.tip_radius == 0.0 => Ok(TwinTool::Drill { r, cot: cone.cot, flank }),
+        ToolKind::Bull { r, corner, flank } => Ok(TwinTool::Bull { r, corner, flank }),
         _ => Err(invalid("the tool has no f32 twin".into())),
     }
 }
@@ -114,8 +139,13 @@ fn twin_move(m: &Move) -> Result<bool, StockError> {
     if m.kind == MoveKind::Rapid {
         return Ok(false);
     }
-    if m.arc.is_some() {
-        return Err(invalid("an arc move has no twin; only linear moves cut here".into()));
+    if let Some(arc) = m.arc {
+        if !arc.plane.is_xy() {
+            return Err(invalid("an XZ or YZ arc has no twin; only straight moves and XY arcs cut here".into()));
+        }
+        if ArcSweep::of(m, arc).is_none() {
+            return Err(invalid("a degenerate arc (no radius or no sweep) has no twin".into()));
+        }
     }
     if let Some(a) = m.axis
         && !(a[0] == 0.0 && a[1] == 0.0 && a[2].is_finite() && a[2] > 0.0)
@@ -148,40 +178,56 @@ pub fn twin_work(moves: &[Move], tool: &SdfTool, meta: &LatticeMeta) -> Result<T
     let up = [0.0, 0.0, 1.0];
     let mut chords = Vec::new();
     let mut items = Vec::new();
+    // #2628: an XY arc is cut as the chords of its pieces at this
+    // sagitta, each claim shrunk by its chord's bound (`extra`).
+    let arc_tol = ARC_TWIN_SAG_CELLS * meta.cell;
+    let mut pieces = Vec::new();
     for m in moves {
         if !twin_move(m)? {
             continue;
         }
-        let sw = chord_sweep(&kind, up, m.from, m.to)?;
-        let (a, b) = match tt {
-            TwinTool::Ball { r } => ([m.from.x, m.from.y, m.from.z + r], [m.to.x, m.to.y, m.to.z + r]),
-            TwinTool::Flat { .. } => ([m.from.x, m.from.y, m.from.z], [m.to.x, m.to.y, m.to.z]),
-        };
-        let n = u32::try_from(chords.len()).map_err(|_| invalid("too many chords in one batch".into()))?;
-        chords.push(TwinChord { a, b, tool: tt });
-        let w = sw.window(meta.cell, meta.cap, up);
-        let c: [(i32, i32); 3] = std::array::from_fn(|i| (w[i].0.max(bx[i].0), w[i].1.min(bx[i].1)));
-        if c.iter().any(|s| s.0 > s.1) {
-            continue; // the whole reach lies outside the lattice
+        pieces.clear();
+        match m.arc {
+            None => pieces.push((m.from, m.to, 0.0)),
+            Some(arc) => pieces.extend(
+                arc_twin_chords(m, arc, arc_tol)
+                    .ok_or_else(|| invalid("a degenerate arc (no radius or no sweep) has no twin".into()))?,
+            ),
         }
-        let cells = c
-            .iter()
-            .fold(1u64, |acc, s| acc.saturating_mul((i64::from(s.1) - i64::from(s.0) + 1) as u64));
-        if cells > TWIN_MAX_CELLS_PER_CHORD {
-            return Err(invalid(format!(
-                "a chord's window spans more than {TWIN_MAX_CELLS_PER_CHORD} cells at cell size {}; segment the move",
-                meta.cell
-            )));
-        }
-        let (blo, bhi) = (brick_of([c[0].0, c[1].0, c[2].0]), brick_of([c[0].1, c[1].1, c[2].1]));
-        for kz in blo[2]..=bhi[2] {
-            for ky in blo[1]..=bhi[1] {
-                for kx in blo[0]..=bhi[0] {
-                    let bk = [kx, ky, kz];
-                    let lo: [i32; 3] = std::array::from_fn(|i| bk[i].saturating_mul(BRICK).max(c[i].0));
-                    let hi: [i32; 3] =
-                        std::array::from_fn(|i| bk[i].saturating_mul(BRICK).saturating_add(BRICK - 1).min(c[i].1));
-                    items.push(WorkItem { brick: bk, chord: n, lo, hi });
+        for &(p, q, extra) in &pieces {
+            let sw = chord_sweep(&kind, up, p, q)?;
+            // the ball's and the shanked ball's chord is the CENTER path,
+            // every other tool's the TIP path (as `chord_sweep`)
+            let (a, b) = match tt {
+                TwinTool::Ball { r } | TwinTool::Shanked { r, .. } => ([p.x, p.y, p.z + r], [q.x, q.y, q.z + r]),
+                _ => ([p.x, p.y, p.z], [q.x, q.y, q.z]),
+            };
+            let n = u32::try_from(chords.len()).map_err(|_| invalid("too many chords in one batch".into()))?;
+            chords.push(TwinChord { a, b, tool: tt, extra });
+            let w = sw.window(meta.cell, meta.cap, up);
+            let c: [(i32, i32); 3] = std::array::from_fn(|i| (w[i].0.max(bx[i].0), w[i].1.min(bx[i].1)));
+            if c.iter().any(|s| s.0 > s.1) {
+                continue; // the whole reach lies outside the lattice
+            }
+            let cells = c
+                .iter()
+                .fold(1u64, |acc, s| acc.saturating_mul((i64::from(s.1) - i64::from(s.0) + 1) as u64));
+            if cells > TWIN_MAX_CELLS_PER_CHORD {
+                return Err(invalid(format!(
+                    "a chord's window spans more than {TWIN_MAX_CELLS_PER_CHORD} cells at cell size {}; segment the move",
+                    meta.cell
+                )));
+            }
+            let (blo, bhi) = (brick_of([c[0].0, c[1].0, c[2].0]), brick_of([c[0].1, c[1].1, c[2].1]));
+            for kz in blo[2]..=bhi[2] {
+                for ky in blo[1]..=bhi[1] {
+                    for kx in blo[0]..=bhi[0] {
+                        let bk = [kx, ky, kz];
+                        let lo: [i32; 3] = std::array::from_fn(|i| bk[i].saturating_mul(BRICK).max(c[i].0));
+                        let hi: [i32; 3] =
+                            std::array::from_fn(|i| bk[i].saturating_mul(BRICK).saturating_add(BRICK - 1).min(c[i].1));
+                        items.push(WorkItem { brick: bk, chord: n, lo, hi });
+                    }
                 }
             }
         }

@@ -109,10 +109,11 @@ const MILL: &[(&str, [&str; 3], &str)] = &[
         "T3 M6",
     ),
     (
+        // #4531: the Mazak ISO tape code has upper case letters only.
         "mazak",
         [
-            "(SETUP: Setup1)",
-            "(OPERATION: Contour1 - 2D CONTOUR - G54)",
+            "(SETUP: SETUP1)",
+            "(OPERATION: CONTOUR1 - 2D CONTOUR - G54)",
             "(T3 EM-0600 - BULL-NOSE D6 R0.5)",
         ],
         "T3 M6",
@@ -133,7 +134,7 @@ const MILL: &[(&str, [&str; 3], &str)] = &[
             "; OPERATION: Contour1 - 2D CONTOUR - G54",
             "; T3 EM-0600 - BULL-NOSE D6 R0.5",
         ],
-        "T3 D3 M6",
+        "T3 D1 M6", // #4143: the first cutting edge, not D = T
     ),
     (
         "heidenhain",
@@ -230,12 +231,14 @@ fn user_text_never_breaks_a_comment() {
             }
         }
         // Capped: the operation's name is cut at 40 characters.
+        // #4531: Mazak writes the same text in upper case.
+        let iso = |s: &str| if *stem == "mazak" { s.to_uppercase() } else { s.to_string() };
         assert!(
-            nc.contains("OPERATION: Pocket rough 50 ?t? and a very long name"),
+            nc.contains(&iso("OPERATION: Pocket rough 50 ?t? and a very long name")),
             "{stem}:\n{nc}"
         );
         assert!(
-            !nc.contains("goes on and on"),
+            !nc.contains(&iso("goes on and on")),
             "{stem}: the cap holds:\n{nc}"
         );
     }
@@ -285,6 +288,7 @@ fn a_document_posts_its_setup_operation_kind_and_tool_kind() {
         CreateSetup::new(&world, None, None).expect("materialize Setup1"),
     );
     let face = OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         blend_turns: false, blend_radius: None,
         tilt: None,

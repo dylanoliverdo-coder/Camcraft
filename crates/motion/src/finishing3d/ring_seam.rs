@@ -217,6 +217,24 @@ pub fn waterline(facets: &[Triangle], p: &Finish3DParams) -> Result<Toolpath, Ge
 /// start pick and carried on to the exit pick. An empty `seam` is the
 /// waterline itself, byte for byte.
 pub fn waterline_seamed(facets: &[Triangle], p: &Finish3DParams, seam: &RingSeam) -> Result<Toolpath, GenError> {
+    ladder(facets, p, seam, None)
+}
+
+/// [`waterline_seamed`] for a kind that rides the outside of the model
+/// only and says so (#5643): a level whose band meets an inside wall
+/// open from above (a through window, a pocket) is refused by name in
+/// `kind`'s words, never left uncut under a plain `ok`
+/// (`ring_holes::outer_loops`).
+pub fn waterline_outside_seamed(
+    facets: &[Triangle],
+    p: &Finish3DParams,
+    seam: &RingSeam,
+    kind: &str,
+) -> Result<Toolpath, GenError> {
+    ladder(facets, p, seam, Some(kind))
+}
+
+fn ladder(facets: &[Triangle], p: &Finish3DParams, seam: &RingSeam, inside: Option<&str>) -> Result<Toolpath, GenError> {
     validate(p, facets)?;
     if !p.waterlines {
         return Err(GenError::Invalid(
@@ -230,7 +248,7 @@ pub fn waterline_seamed(facets: &[Triangle], p: &Finish3DParams, seam: &RingSeam
     let mut last: Option<f64> = None;
     let mut run = (!seam.is_empty()).then(|| SeamRun::new(seam));
     // #1015: a level refused part-way hands back the rings above it.
-    let any = super::rings::emit_rings_seamed(&mut b, p, facets, &zs, &ds, &mut last, true, run.as_mut())
+    let any = super::rings::emit_rings_seamed(&mut b, p, facets, &zs, &ds, &mut last, true, run.as_mut(), inside)
         .map_err(|e| e.with_ghost_moves(b.moves()))?;
     if !any {
         return Err(GenError::Empty(

@@ -109,7 +109,7 @@ fn cut(kind: Kind, top: f64, bottom: f64) -> OpParams {
         },
         Kind::Trace => OpParams::Trace {
             clearance_z, retract_z: None, top_z, bottom_z, stepdown: 10.0, feed: 800.0, plunge_feed: 200.0, climb: true, tilt: None,
-            picks: Default::default(),
+            picks: Default::default(), edge: None,
         },
     }
 }
@@ -231,6 +231,7 @@ fn a_flat_tip_engrave_keeps_the_physical_datum_and_the_post_gate() {
             use camcraft_app::post::cnc::Record::Param;
             assert!(records.contains(&Param { name: "ToolKind".into(), value: json!(tool_kind) }), "canonical tool kind");
             assert!(records.contains(&Param { name: "ToolTipDiameter".into(), value: json!(1.0) }), "physical tip diameter");
+            assert!(records.contains(&Param { name: "ToolTipAngle".into(), value: json!(90.0) }), "included angle");
             assert!(program.program.contains("FLAT TIP D"), "the post must describe the tip: {}", program.program);
         } else {
             assert!(gouges(&cache.warnings) > 0, "{:?}", cache.warnings);

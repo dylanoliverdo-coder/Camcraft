@@ -156,8 +156,10 @@ fn verdict(model_hole: &[P2], kind: Kind, radius: f64) -> Vec<Warning> {
             picks: Default::default(),
         },
         Kind::Bore => OpParams::Bore {
+            entry: camcraft_app::machining3d::Entry3D::Plunge,
             pass_start: camcraft_app::machining2d::PassStart::Auto,
             break_through: None,
+            strategy: Default::default(),
             links: camcraft_app::links::Links::PLANAR,
             clearance_z: Height::fixed(25.0),
             retract_z: None,
@@ -219,6 +221,7 @@ fn thread_solid(model_hole: &[P2], minor: f64) -> usize {
         through_run: None,
         holes: vec![ThreadHole { xy: Point2::new(0.0, 0.0), radius: minor, top_z: 20.0, floor_z: 10.0, stepped: false, through: false }],
         pitch: 1.0,
+        form: Default::default(),
         tool_diameter: 6.0,
         // #894: a 25 mm multi-form mill of pitch 1 carries 25 rows.
         rows: 25,

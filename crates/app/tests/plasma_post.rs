@@ -12,7 +12,10 @@
 //! Gate map (#671): covers post::cnc (PLASMA/TORCH records), post::
 //! cnc_torch, post::engine (the torch law), post::dump (torch records),
 //! post::machine (kind), app::posting (PLASMA_POSTS), the
-//! tormach-plasma.cps script.
+//! tormach-plasma.cps script. Module `dxf_sketch` (#1870) also covers
+//! app::operation (plasma_op chain overrides), app::commands (ImportDxf,
+//! SetOperationGeometry, generate), app::sketch, app::posting (fixture
+//! gate), app::project (plasma_dto), motion::plasma, cl torch records.
 
 mod common;
 
@@ -93,6 +96,10 @@ pub fn plate(control: bool) -> Toolpath {
         pierce_delay: Some(0.5),
         model_excess: 0.0,
         file_tolerance: false,
+        rules: Default::default(),
+        tabs: None,
+        leads: Default::default(),
+        finish: Default::default(),
     };
     plasma_profile(&loops, &[], &part, &p).unwrap()
 }
@@ -288,18 +295,24 @@ fn a_plasma_document_posts_through_the_app_gate() {
         cut_height: None,
         pierce_delay: None,
         picks: Default::default(),
+        rules: Default::default(),
+        tabs: None,
+        leads: Default::default(),
+        chain_overrides: Vec::new(),
+        finish: Default::default(),
     };
     let src = SrcRef::Entity("plate".into());
     h.execute(&world, CreateOperation::new(&world, "Plasma1", "PT-KERF-150", src, OpParams::PlasmaProfile(op)).expect("op"));
     h.execute(&world, GenerateOperation::new(&world, "Plasma1").expect("generates"));
-    // #1232: the default (Fanuc, a milling post) does not serve the
-    // table - refused by name before a line is written.
+    // #1232: a milling post the user picks (#6542: the mount selected the
+    // plasma post) does not serve the table - refused by name before a line is written.
+    h.execute(&world, SelectPost::new(&world, PostRef::Builtin).expect("the user picks Fanuc"));
     let file = std::env::temp_dir().join(format!("camcraft_plasma_unserved_{}.nc", std::process::id()));
     let why = camcraft_app::posting::post_setup(&world, &file).expect_err("a milling post on a plasma table");
     assert!(why.contains("Plasma1") && why.contains("post Fanuc does not serve") && why.contains("plasma cutting"), "{why}");
     assert!(!file.exists(), "nothing written");
-    // The mount offers the plasma post; the user takes it.
-    // #2374: the 1300PL's file names the plasma post, so that is why.
+    // #2374: the 1300PL's file names the plasma post, so that is why. The
+    // user's pick stays, so the offer is shown; the user takes it.
     let offer = camcraft_app::posting::post_offer(&world).expect("a mill post on a plasma table is offered the plasma post");
     assert_eq!((&offer.post, offer.why), (&PostRef::Named(PLASMA.into()), camcraft_app::posting::OfferWhy::Machine));
     h.execute(&world, SelectPost::new(&world, offer.post).expect("select"));
@@ -311,5 +324,11 @@ fn a_plasma_document_posts_through_the_app_gate() {
     laws(&nc, 2);
     // AutoFS owns the feed: no F word at all, and the small hole says so.
     assert!(!nc.lines().filter(|l| !l.starts_with('(')).flat_map(str::split_whitespace).any(|w| w.starts_with('F')), "{nc}");
-    assert!(nc.contains("(C0 INNER IN C1 - SMALL HOLE AT THE AUTOFS FEED)"), "{nc}");
+    assert!(nc.contains("(CUT 1 - C0 INNER IN C1 - SMALL HOLE AT THE AUTOFS FEED)"), "{nc}");
 }
+
+#[path = "plasma_post/path_rules.rs"]
+mod path_rules;
+
+#[path = "plasma_post/dxf_sketch.rs"]
+mod dxf_sketch;

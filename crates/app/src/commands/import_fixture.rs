@@ -16,6 +16,7 @@ use flecs_ecs::prelude::World;
 use crate::commands::{Command, CommandError, ImportModel, UpdateModel};
 use crate::fixture::{self, MACHINE_TABLE};
 use crate::model;
+use crate::model_group;
 use crate::schema::FixtureDef;
 use crate::setup;
 
@@ -53,6 +54,14 @@ impl ImportFixture {
             return Err(CommandError::NotFound(s.to_string()));
         }
         let existing = model::find_by_name(world, &name);
+        if existing.is_none() && !model::name_is_free(world, &name) {
+            return Err(CommandError::NameConflict(name));
+        }
+        if let Some((group, _)) = model_group::group_of_model(world, &name) {
+            return Err(CommandError::Invalid(format!(
+                "'{name}' belongs to model group '{group}'; remove it from the group before re-importing it as a fixture"
+            )));
+        }
         let prev = existing.as_ref().and_then(|e| fixture::def_of(world, e));
         // #819: a re-import drops a plate's grid, so its riders leave it.
         let riders = if prev.as_ref().is_some_and(|d| d.plate.plate.is_some()) {
@@ -65,10 +74,13 @@ impl ImportFixture {
                 UpdateModel::new(world, &name, import.mesh)?
                     .with_fidelity(import.coarse_mm)
                     .with_file_tolerance(import.file_tolerance)
+                    .with_coarse_cause(import.coarse_cause)
                     .with_hole(import.hole.clone())
                     .with_budget(import.facet_budget)
                     .with_step_source(import.step_source.clone())
-                    .with_source(import.source.clone()),
+                    .with_source(import.source.clone())
+                    .with_source_faces(import.source_faces.clone())
+                    .with_brep_faces(import.brep_faces.clone()),
             )),
             None => Landing::Fresh(Box::new(import)),
         };
@@ -99,12 +111,13 @@ impl ImportFixture {
         &self.name
     }
 
-    /// What an update changed (`None` for a fresh import).
+    /// What an update changed (`None` for a fresh import), with the picks
+    /// that followed their SolidCraft names and each that could not (#3915).
     #[must_use]
     pub fn update_summary(&self) -> Option<String> {
         match &self.landing {
             Landing::Fresh(_) => None,
-            Landing::Update(u) => Some(u.changes().describe()),
+            Landing::Update(u) => Some(u.summary()),
         }
     }
 }

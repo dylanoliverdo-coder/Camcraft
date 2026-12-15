@@ -30,12 +30,51 @@ fn stations(p: &ThreadParams, x: &ThreadHole, q: &Pass) -> (Point2, Point2, Poin
     (Point2::new(cx, x.xy.y - side), Point2::new(cx, x.xy.y + side), Point2::new(cx, x.xy.y))
 }
 
+/// A turn about a feature's axis (#4740): start `k` of `n` is the ride
+/// turned by `360 k / n` degrees. Start 0 is no turn at all - the very
+/// points every single-start thread posts.
+#[derive(Clone, Copy)]
+struct Turn {
+    cos: f64,
+    sin: f64,
+}
+
+impl Turn {
+    fn of(k: u8, n: u8) -> Self {
+        // Whole quarter turns exactly, so a 2- or 4-start ride lands on
+        // the same lattice points as start 0.
+        let quarters = 4 * u32::from(k);
+        let n = u32::from(n.max(1));
+        if quarters.is_multiple_of(n) {
+            let (cos, sin) = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)][((quarters / n) % 4) as usize];
+            return Self { cos, sin };
+        }
+        let a = std::f64::consts::TAU * f64::from(k) / f64::from(n);
+        Self { cos: a.cos(), sin: a.sin() }
+    }
+
+    fn is_none(self) -> bool {
+        self.cos == 1.0 && self.sin == 0.0
+    }
+
+    /// `q` turned about `c`.
+    fn about(self, c: Point2, q: Point2) -> Point2 {
+        if self.is_none() {
+            return q;
+        }
+        let (dx, dy) = (q.x - c.x, q.y - c.y);
+        Point2::new(c.x + dx * self.cos - dy * self.sin, c.y + dx * self.sin + dy * self.cos)
+    }
+}
+
 /// One level of one pass: station, lead-in, `turns` helical turns in
-/// half-arcs, lead-out, station. `low` is the level's lowest tip height.
-fn ride(b: &mut PathBuilder, p: &ThreadParams, x: &ThreadHole, plan: &HolePlan, q: &Pass, low: f64) {
+/// half-arcs, lead-out, station. `low` is the level's lowest tip height;
+/// `turn` is the start's angle about the axis.
+fn ride(b: &mut PathBuilder, p: &ThreadParams, x: &ThreadHole, plan: &HolePlan, q: &Pass, low: f64, turn: Turn) {
     let (s_in, s_out, lead_c) = stations(p, x, q);
+    let (s_in, s_out, lead_c) = (turn.about(x.xy, s_in), turn.about(x.xy, s_out), turn.about(x.xy, lead_c));
     let zs = low + plan.lead_max;
-    let ze = zs + f64::from(plan.turns) * p.pitch;
+    let ze = zs + f64::from(plan.turns) * p.lead();
     let (z0, z1, z2, z3) =
         if p.rising() { (zs - q.lead_z, zs, ze, ze + q.lead_z) } else { (ze + q.lead_z, ze, zs, zs - q.lead_z) };
     let ccw = p.ccw();
@@ -48,15 +87,32 @@ fn ride(b: &mut PathBuilder, p: &ThreadParams, x: &ThreadHole, plan: &HolePlan, 
     let here = b.at();
     b.push(MoveKind::Feed, pt(s_in.x, s_in.y, here.z), Some(p.feed));
     b.push(MoveKind::Feed, pt(s_in.x, s_in.y, z0), Some(p.plunge_feed));
-    let (ex, wx) = (x.xy.x + q.rho, x.xy.x - q.rho);
-    b.push_arc(MoveKind::Feed, pt(ex, x.xy.y, z1), Some(q.feed), lead_c, lead_ccw);
+    let east = turn.about(x.xy, Point2::new(x.xy.x + q.rho, x.xy.y));
+    let west = turn.about(x.xy, Point2::new(x.xy.x - q.rho, x.xy.y));
+    b.push_arc(MoveKind::Feed, pt(east.x, east.y, z1), Some(q.feed), lead_c, lead_ccw);
     let halves = 2 * plan.turns;
     for j in 1..=halves {
         let z = z1 + (z2 - z1) * f64::from(j) / f64::from(halves);
-        let px = if j % 2 == 1 { wx } else { ex };
-        b.push_arc(MoveKind::Feed, pt(px, x.xy.y, z), Some(q.feed), x.xy, ccw);
+        let to = if j % 2 == 1 { west } else { east };
+        b.push_arc(MoveKind::Feed, pt(to.x, to.y, z), Some(q.feed), x.xy, ccw);
     }
     b.push_arc(MoveKind::Feed, pt(s_out.x, s_out.y, z3), Some(q.feed), lead_c, lead_ccw);
+}
+
+/// From the last station of one start to the first station of the next
+/// beside a boss (#4740): out along the radius to the next station's
+/// circle, then round the axis on it, at the height the tool holds. A
+/// straight line between the two stations would cross the boss.
+fn transfer(b: &mut PathBuilder, p: &ThreadParams, x: &ThreadHole, to: Point2) {
+    let here = b.at();
+    let (dx, dy) = (here.x - x.xy.x, here.y - x.xy.y);
+    let (from_r, to_r) = (dx.hypot(dy), (to.x - x.xy.x).hypot(to.y - x.xy.y));
+    if !(from_r > 0.0 && from_r.is_finite() && to_r.is_finite()) {
+        return;
+    }
+    let s = to_r / from_r;
+    b.push(MoveKind::Feed, pt(x.xy.x + dx * s, x.xy.y + dy * s, here.z), Some(p.feed));
+    b.push_arc(MoveKind::Feed, pt(to.x, to.y, here.z), Some(p.feed), x.xy, p.ccw());
 }
 
 /// Helical thread milling over a feature list. Per feature: rapid above
@@ -76,13 +132,23 @@ pub fn thread_mill(p: &ThreadParams) -> Result<Toolpath, GenError> {
         let travel = if i == 0 { p.clearance_z } else { p.link_z() };
         b.push(MoveKind::Rapid, pt(start.x, start.y, travel), None);
         b.push(MoveKind::Rapid, pt(start.x, start.y, plan.rapid_z), None);
-        for q in &plan.passes {
-            // A rising helix works its levels bottom-up, a falling one
-            // top-down, so the tool never passes an uncut level.
-            let levels: Box<dyn Iterator<Item = &f64>> =
-                if rising { Box::new(plan.lows.iter()) } else { Box::new(plan.lows.iter().rev()) };
-            for low in levels {
-                ride(&mut b, p, x, &plan, q, *low);
+        // #4740: each start is the whole pass ladder, turned about the
+        // axis; start 0 is every single-start thread's ride.
+        let starts = p.passes.starts.max(1);
+        for k in 0..starts {
+            let turn = Turn::of(k, starts);
+            if k > 0 && p.external {
+                let (s_in, _, _) = stations(p, x, first);
+                transfer(&mut b, p, x, turn.about(x.xy, s_in));
+            }
+            for q in &plan.passes {
+                // A rising helix works its levels bottom-up, a falling one
+                // top-down, so the tool never passes an uncut level.
+                let levels: Box<dyn Iterator<Item = &f64>> =
+                    if rising { Box::new(plan.lows.iter()) } else { Box::new(plan.lows.iter().rev()) };
+                for low in levels {
+                    ride(&mut b, p, x, &plan, q, *low, turn);
+                }
             }
         }
         let end = b.at();

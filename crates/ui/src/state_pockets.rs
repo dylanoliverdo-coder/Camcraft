@@ -30,7 +30,7 @@ impl State {
     pub(crate) fn detect_pockets(&mut self, model: &str) {
         match recognize::pockets_of(&self.world, model) {
             Ok(found) => {
-                self.status = match found.len() {
+                *self.status = match found.len() {
                     0 => format!("{model}: no pockets or slots found"),
                     n => format!("{model}: {n} pocket(s) / slot(s) found"),
                 };

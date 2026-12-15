@@ -124,7 +124,7 @@ pub fn lib_path(first: &[PathBuf], current: Option<OsString>, home: Option<OsStr
 /// The line the gate prints for a direct step.
 pub fn describe(d: &Direct, root: &Path) -> String {
     let exes: Vec<String> = d.exes.iter().map(|e| shown(&e.exe, root)).collect();
-    format!("{} {} (direct, from the build's cargo JSON artifacts)", exes.join(" + "), d.args.join(" "))
+    format!("{} {} (direct, from the build's cargo JSON artifacts)", exes.join(" + "), crate::shard::shown(&d.args))
 }
 
 fn shown(p: &Path, root: &Path) -> String {
@@ -191,6 +191,9 @@ pub fn cargo(cargo: &str, env: Vec<(&'static str, String)>, args: &[String], dir
     let fail = |e: std::io::Error| format!("cargo {}: {e}", args.join(" "));
     let mut cmd = Command::new(cargo);
     crate::unit_env::apply(&mut cmd);
+    // The step log is read as plain text (`select::log_failed`, #6702): a caller's
+    // `CARGO_TERM_COLOR=always` (CI) put ANSI codes before `error:` and the status words.
+    cmd.env("CARGO_TERM_COLOR", "never");
     cmd.envs(env).args(args).current_dir(dir).stdin(Stdio::null());
     let err = log.try_clone().map_err(fail)?;
     let Some(path) = capture else {

@@ -3,6 +3,10 @@
 //! app::mcp::tool_edit, app::mcp::setup_tools, app::posting_plasma.
 //! Provenance: our own MCP tests; the holed plate follows plasma_gate.rs.
 
+// #4587: the Center Punch through MCP.
+#[path = "mcp_plasma/center_punch.rs"]
+mod center_punch;
+mod common;
 mod pocket_support;
 
 use camcraft_app::cl::{ContourRole, MoveKind, PathBuilder, TorchSpan};
@@ -163,6 +167,37 @@ fn plasma_mcp_refuses_a_non_torch_nonzero_rpm_and_a_milling_post() {
 
 /// Corrupt only the saved path cache: keep sane torch spans, but lay the
 /// outline before its hole. This is a post-gate backstop, not an MCP edit.
+/// #3334: `edit_operation` sets the start and the exit pick of a Plasma
+/// Profile, the generation holds them, and a pick that no profile is near
+/// is refused by name.
+#[test]
+fn plasma_mcp_edit_operation_sets_the_start_and_exit_picks() {
+    let dir = tmp_dir("picks");
+    let mut c = plasma_job(&dir);
+    let kinds = c.ok("list_operation_types", json!({}));
+    let rows = kinds["kinds"].as_array().expect("the kinds");
+    let row = rows.iter().find(|k| k.to_string().contains("Plasma Profile")).expect("the plasma row").clone();
+    assert_eq!(row["start_exit"], json!({ "start": true, "exit": true, "field": "picks" }), "{row}");
+    let before = c.params();
+    let picks = json!({ "start": [[20.0, -8.0]], "exit": [[20.0, -14.0]] });
+    c.ok("edit_operation", json!({ "name": "Plasma1", "params": { "picks": picks } }));
+    assert_eq!(c.params()["picks"], picks, "the edited params carry the picks");
+    let generated = c.ok("generate", json!({ "name": "Plasma1" }));
+    assert_eq!(generated["generated"][0]["status"], json!("ok"), "{generated}");
+    let notes = generated.to_string();
+    assert!(notes.contains("start point (20.000, -8.000)") && notes.contains("exit point (20.000, -14.000)"), "{generated}");
+    // Undo the generation and the edit: no pick.
+    c.ok("undo", json!({}));
+    c.ok("undo", json!({}));
+    assert_eq!(c.params(), before);
+    // A pick far from each profile is refused by name, never moved.
+    c.ok("edit_operation", json!({ "name": "Plasma1", "params": { "picks": { "start": [[60.0, 0.0]] } } }));
+    let (_, far) = c.call("generate", json!({ "name": "Plasma1" }));
+    let far = far.to_string();
+    assert!(far.contains("start point (60.000, 0.000)") && far.contains("from the nearest closed profile"), "{far}");
+    std::fs::remove_dir_all(dir).expect("clean temporary files");
+}
+
 fn save_bad_cut_order(path: &Path) {
     let world = camcraft_app::world::new_world();
     project::load(&world, path).expect("load generated document");
@@ -245,7 +280,7 @@ fn save_tip_up(path: &Path) {
         for &(x, y) in &pts[1..] {
             b.push(MoveKind::Feed, Point3::new(x, y, 0.0), Some(2500.0));
         }
-        torches.push(TorchSpan { contour, role: ContourRole::Outer, parent: None, on, off: b.moves_len() - 1, small: None });
+        torches.push(TorchSpan { contour, role: ContourRole::Outer, parent: None, on, off: b.moves_len() - 1, small: None, tabbed: false });
     }
     b.push(MoveKind::Rapid, Point3::new(b.at().x, b.at().y, 25.0), None);
     let mut t = b.finish();
@@ -283,3 +318,14 @@ fn plasma_mcp_verify_lists_a_tip_up_as_a_finding_and_an_operation_warning() {
     assert_eq!(verified["ok"], json!(true), "{verified}");
     std::fs::remove_dir_all(dir).expect("clean temporary files");
 }
+
+#[path = "mcp_plasma/path_rules.rs"]
+mod path_rules;
+
+#[path = "mcp_plasma/tabs.rs"]
+mod tabs;
+#[path = "mcp_plasma/lead_plan.rs"]
+mod lead_plan;
+// #3042: an SVG plate posted to a pinned program.
+#[path = "mcp_plasma/svg_profile.rs"]
+mod svg_profile;

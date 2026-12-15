@@ -6,7 +6,7 @@
 //!
 //! Provenance: our own rule (#669, #2374); no vendor material.
 
-use super::{default_post_for, post_name, post_serves, LATHE_POSTS, PLASMA_POSTS, SINKER_POSTS, WIRE_POSTS, BUILTINS};
+use super::{default_post_for, post_name, post_serves, LASER_POSTS, LATHE_POSTS, PLASMA_POSTS, SINKER_POSTS, WIRE_POSTS, BUILTINS};
 use crate::schema::PostRef;
 use flecs_ecs::prelude::*;
 
@@ -44,7 +44,7 @@ pub fn post_offer_for(world: &World, declared: Option<&str>) -> Option<PostOffer
     let current = crate::setup_mount::post_of(world, declared);
     let name = post_name(&current)?;
     let named = crate::machine::of_setup(world, declared).1.and_then(|m| m.post)
-        .map(|n| super::agie::current_name(&n).to_owned());
+        .map(|n| super::aliases::current_name(&n).to_owned());
     if let Some(named) = named.filter(|n| BUILTINS.iter().any(|(b, _)| b == n) && post_serves(n, kind)) {
         let why = OfferWhy::Machine;
         return (named != name).then_some(PostOffer { post: PostRef::Named(named), why });
@@ -60,6 +60,8 @@ pub fn post_offer_for(world: &World, declared: Option<&str>) -> Option<PostOffer
         "wire EDM"
     } else if SINKER_POSTS.contains(&name) {
         "sinker EDM"
+    } else if LASER_POSTS.contains(&name) {
+        "laser"
     } else {
         "mill"
     };
@@ -68,4 +70,64 @@ pub fn post_offer_for(world: &World, declared: Option<&str>) -> Option<PostOffer
     let offer = default_post_for(kind);
     let serves_mount = post_name(&offer).is_some_and(|n| post_serves(n, kind));
     serves_mount.then_some(PostOffer { post: offer, why: OfferWhy::Kind(serves) })
+}
+
+/// Explain a missing rotary letter from the default post of a setup-free document (#4422).
+pub(super) fn document_rotary_hint(
+    world: &World,
+    post: Option<&PostRef>,
+    setup: Option<&str>,
+    warnings: &[String],
+) -> Option<String> {
+    let post = post?;
+    if post != &PostRef::Builtin
+        || setup.is_some_and(|name| !name.is_empty())
+        || !warnings.iter().any(|warning| warning.starts_with("tilted move commands "))
+    {
+        return None;
+    }
+    let PostOffer { post: PostRef::Named(offered), why: OfferWhy::Machine } =
+        post_offer_for(world, None)?
+    else {
+        return None;
+    };
+    let selected = post_name(post)?;
+    Some(format!(
+        ". This document uses the default {selected} post. The machine names {offered}. You can select it as the document post."
+    ))
+}
+
+/// Non-blocking warning at post time when the mounted machine names a
+/// built-in post that differs from the built-in post being run (#6132).
+/// Preserves #2374: a mount never changes the post by itself, and a user
+/// `.cps` file post is never second-guessed.
+#[must_use]
+pub fn post_mismatch_warning(
+    machine: &Option<crate::machine::Machine>,
+    post: Option<&PostRef>,
+    cps: &str,
+) -> Option<String> {
+    let m = machine.as_ref()?;
+    let wanted_raw = m.post.as_deref()?;
+    let wanted = super::aliases::current_name(wanted_raw);
+    let kind = crate::machine::kind(machine.as_ref());
+    if !BUILTINS.iter().any(|(b, _)| *b == wanted) || !post_serves(wanted, kind) {
+        return None;
+    }
+    let used_raw = match post {
+        Some(PostRef::File(_)) => return None,
+        Some(p) => post_name(p)?,
+        None => BUILTINS
+            .iter()
+            .find(|(n, _)| super::builtin_post_text(n).is_ok_and(|t| t == cps))
+            .map(|(n, _)| *n)?,
+    };
+    let used = super::aliases::current_name(used_raw);
+    if used == wanted {
+        return None;
+    }
+    Some(format!(
+        "post {used} does not match machine {}, which names post {wanted} - select {wanted} or verify the dialect before running on the control",
+        m.model
+    ))
 }

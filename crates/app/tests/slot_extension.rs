@@ -56,6 +56,7 @@ fn slot(start: f64, end: f64) -> OpParams {
         tilt: None,
         extend_start: start,
         extend_end: end,
+        floor_radius: 0.0,
         picks: Default::default(),
     }
 }

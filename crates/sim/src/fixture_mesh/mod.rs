@@ -274,6 +274,12 @@ impl MeshedFixture {
         Self { name: name.into(), aabb, tris, mesh: OnceLock::new() }
     }
 
+    /// The raw triangles defining this fixture mesh.
+    #[must_use]
+    pub fn triangles(&self) -> &[Triangle] {
+        &self.tris
+    }
+
     /// The indexed mesh, built on first call.
     pub fn mesh(&self) -> Result<&FixtureMesh, MeshError> {
         self.mesh.get_or_init(|| FixtureMesh::build(&self.tris)).as_ref().map_err(|e| *e)

@@ -2,7 +2,10 @@
 //! program number & comment, built-in post switches, grouped per-post
 //! `declaredOptions`, and an Operations summary tab.
 //!
-//! Provenance: our own design over `SetPostSettings` and `layout::form`.
+//! #5958: the frame is SolidCraft's kit `Window` (title row, close, footer).
+//!
+//! Provenance: our own design over `SetPostSettings` and `layout::form`, and
+//! the kit's public `Window`.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -11,14 +14,11 @@ use camcraft_app::commands::PostSettingsEdit;
 use camcraft_app::post::options::{DeclaredOption, OptionValue};
 use camcraft_app::schema::{PostOptions, PostRef, ProgramInfo};
 use camcraft_app::{posting, setup_post_options};
-use egui::{RichText, ScrollArea, Window};
+use egui::RichText;
+use solidcraft_ui_kit::Action;
 
-use super::colorvision::text_inks;
-use super::contrast;
-use super::layout::{Action, ActionKind, BarInks, action_bar};
 use super::post_dialog_tabs::{draw_operations_tab, draw_output_section, draw_program_section};
 use super::post_script_options;
-use super::theme;
 use crate::state::{CommandKind, State};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +42,7 @@ pub struct PostDialogState {
     pub baseline: BTreeMap<String, OptionValue>,
     pub values: BTreeMap<String, OptionValue>,
     pub reset_script: bool,
+    pub wcs_bake_warnings: Vec<String>,
     pub error: Option<String>,
 }
 
@@ -65,6 +66,34 @@ impl PostDialogState {
         if posting::agie::is_native(&post) && !posting::agie::valid_name(&target.file_name) {
             target.file_name = "WIREJOB".into();
         }
+        let mounts = camcraft_app::setup_mount::program_mounts(&state.world, true);
+        let mut wcs_bake_warnings = Vec::new();
+        for mount in &mounts {
+            for s in &mount.setups {
+                let ctx = (!s.is_empty()).then_some(s.as_str());
+                if let Some(msg) = posting::bake_yaw_setup_warning(
+                    &state.world,
+                    ctx,
+                    None,
+                    Some(&mount.post),
+                    None,
+                ) && !wcs_bake_warnings.contains(&msg)
+                {
+                    wcs_bake_warnings.push(msg);
+                }
+            }
+        }
+        if mounts.is_empty()
+            && let Some(msg) = posting::bake_yaw_setup_warning(
+                &state.world,
+                setup_target.as_deref(),
+                Some(options.wcs_rotation),
+                Some(&post),
+                None,
+            )
+        {
+            wcs_bake_warnings.push(msg);
+        }
         Self {
             tab: PostDialogTab::Settings,
             setup_target,
@@ -82,6 +111,7 @@ impl PostDialogState {
             baseline,
             values,
             reset_script: false,
+            wcs_bake_warnings,
             error: None,
         }
     }
@@ -123,109 +153,41 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut State) {
     let Some(mut dlg) = state.post_dialog.take() else {
         return;
     };
-    let mut open = true;
-    let mut clicked_action: Option<usize> = None;
-    let pal = theme::current();
+    super::icons::ensure_kit_icons();
+    // The kit window is a fixed-width card: its width in kit card units.
+    let card = solidcraft_theme::Tokens::get().form_card_width.max(1.0);
+    let cards = (640.0 / card).max(1.0);
+    // A refusal stays visible whatever the body's scroll: it stands in the
+    // footer's left slot, which the kit pins under the scrolled body.
+    let error = dlg.error.clone();
+    let error_ink = super::colorvision::palette_of(&state.world).text_on(ctx.global_style().visuals.panel_fill).error;
+    // `fields`: Enter belongs to the text fields and never picks Post or
+    // Apply. Escape and the header's close are Cancel. `Id::unique` hashes its
+    // source, so the id is the same every frame and the body keeps its scroll
+    // offset (pinned by a test).
+    let (closed, answer) = solidcraft_ui_kit::Window::new(egui::Id::unique("post-dialog"), "settings", "Post")
+        .fields()
+        .cards(cards)
+        .actions("Post…", "Cancel", Some("Apply"))
+        .show_with_left(
+            ctx,
+            true,
+            |ui| body(ui, state, &mut dlg),
+            |ui| {
+                if let Some(err) = &error {
+                    ui.add(egui::Label::new(RichText::new(err).small().color(error_ink)).wrap());
+                }
+            },
+        );
 
-    Window::new("Post")
-        .id(egui::Id::new("post-dialog"))
-        .open(&mut open)
-        .default_size([560.0, 660.0])
-        .show(ctx, |ui| {
-            let inks = text_inks(ui, &state.world);
-            let bar_inks = BarInks {
-                accent: pal.accent,
-                on_accent: contrast::on_fill(pal.accent),
-                danger: inks.error,
-            };
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut dlg.tab, PostDialogTab::Settings, "Settings");
-                ui.selectable_value(&mut dlg.tab, PostDialogTab::Operations, "Operations");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // #2292: show the shipped post script's name in the scope
-                    // line, with its full path on hover. The header row must
-                    // stay narrow so long install paths do not push the tab
-                    // buttons off-screen (the path varies per checkout).
-                    let post_label = posting::post_ref_label(&dlg.post);
-                    let hover_path = posting::post_path(&dlg.post);
-                    let scope = match &dlg.setup_target {
-                        Some(s) => format!("Setup: {s} ({post_label})"),
-                        None => post_label.to_string(),
-                    };
-                    let response = ui.label(RichText::new(scope).weak().small());
-                    if let Some(path) = hover_path {
-                        response.on_hover_text(path);
-                    }
-                });
-            });
-            ui.separator();
-
-            if let Some(err) = &dlg.error {
-                ui.colored_label(inks.error, err);
-                ui.add_space(4.0);
-            }
-
-            let max_h = (ctx.content_rect().height() * 0.78).max(240.0);
-            ScrollArea::vertical()
-                .max_height(max_h)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    // #3384: the floating scroll bar lies over the right edge of
-                    // the content. Keep a gutter, so that a right-aligned
-                    // checkbox stays clickable when the options overflow.
-                    super::layout::keep_scroll_gutter(ui, 0.0);
-                    match dlg.tab {
-                        PostDialogTab::Settings => {
-                            draw_output_section(ui, &mut dlg);
-                            draw_program_section(ui, &mut dlg);
-                            let changed = post_script_options::render_draft(
-                                ui,
-                                "post_dlg_script",
-                                &dlg.schema,
-                                &mut dlg.values,
-                                !dlg.baseline.is_empty(),
-                                true,
-                                &mut dlg.reset_script,
-                            );
-                            if changed && !dlg.values.iter().all(|(k, v)| {
-                                dlg.schema.iter().find(|d| &d.key == k).is_some_and(|d| &d.default == v)
-                            }) {
-                                dlg.reset_script = false;
-                            }
-                        }
-                        PostDialogTab::Operations => draw_operations_tab(ui, state),
-                    }
-                });
-
-            let bar = [
-                Action {
-                    label: "Post…",
-                    kind: ActionKind::Primary,
-                    enabled: true,
-                    hint: Some("Apply settings and write the NC program"),
-                    why_not: None,
-                },
-                Action {
-                    label: "Apply",
-                    kind: ActionKind::Secondary,
-                    enabled: true,
-                    hint: Some("Save post settings to this document as one undo step"),
-                    why_not: None,
-                },
-                Action {
-                    label: "Cancel",
-                    kind: ActionKind::Secondary,
-                    enabled: true,
-                    hint: None,
-                    why_not: None,
-                },
-            ];
-            clicked_action = action_bar(ui, &bar, &bar_inks);
-        });
-
-    if !open || clicked_action == Some(2) {
+    if closed || answer == Action::Cancel {
         return;
     }
+    let clicked_action = match answer {
+        Action::Ok => Some(0),
+        Action::Apply => Some(1),
+        _ => None,
+    };
 
     if let Some(action @ (0 | 1)) = clicked_action {
         let edit = match dlg.build_edit() {
@@ -279,12 +241,12 @@ fn queue_post_after_apply(
             return;
         }
         if dlg.options.per_op {
-            dlg.error = Some("Choose One program to create a native wire EDM job directory".into());
+            dlg.error = Some("Choose One program to create an Agie Wire EDM job directory".into());
             state.post_dialog = Some(dlg);
             return;
         }
         let parent = if dir_trim.is_empty() {
-            crate::file_dialog::FileDialog::new().set_title("Choose a parent folder for the native wire EDM job").pick_folder()
+            crate::file_dialog::FileDialog::new().set_title("Choose a parent folder for the Agie Wire EDM job").pick_folder()
         } else {
             Some(PathBuf::from(dir_trim))
         };
@@ -360,5 +322,63 @@ fn queue_post_after_apply(
         });
     } else {
         state.post_dialog = Some(dlg);
+    }
+}
+
+/// The window's content: the tabs and the scope line, then the active tab
+/// (the error stands in the footer). The kit window scrolls it and keeps its footer in place.
+fn body(ui: &mut egui::Ui, state: &mut State, dlg: &mut PostDialogState) {
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut dlg.tab, PostDialogTab::Settings, "Settings");
+        ui.selectable_value(&mut dlg.tab, PostDialogTab::Operations, "Operations");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // #2292: show the shipped post script's name in the scope
+            // line, with its full path on hover. The header row must
+            // stay narrow so long install paths do not push the tab
+            // buttons off-screen (the path varies per checkout).
+            let post_label = posting::post_ref_label(&dlg.post);
+            let hover_path = posting::post_path(&dlg.post);
+            let scope = match &dlg.setup_target {
+                Some(s) => format!("Setup: {s} ({post_label})"),
+                None => post_label.to_string(),
+            };
+            let response = ui.label(RichText::new(scope).weak().small());
+            if let Some(path) = hover_path {
+                response.on_hover_text(path);
+            }
+        });
+    });
+    ui.separator();
+    if !dlg.wcs_bake_warnings.is_empty() {
+        let warn = super::colorvision::text_inks(ui, &state.world).warn;
+        for w in &dlg.wcs_bake_warnings {
+            ui.label(RichText::new(w).small().color(warn));
+        }
+    }
+
+    // #3384: the floating scroll bar lies over the right edge of the
+    // content. Keep a gutter, so that a right-aligned checkbox stays
+    // clickable when the options overflow.
+    super::layout::keep_scroll_gutter(ui, 0.0);
+    match dlg.tab {
+        PostDialogTab::Settings => {
+            draw_output_section(ui, dlg);
+            draw_program_section(ui, dlg);
+            let changed = post_script_options::render_draft(
+                ui,
+                "post_dlg_script",
+                &dlg.schema,
+                &mut dlg.values,
+                !dlg.baseline.is_empty(),
+                true,
+                &mut dlg.reset_script,
+            );
+            if changed && !dlg.values.iter().all(|(k, v)| {
+                dlg.schema.iter().find(|d| &d.key == k).is_some_and(|d| &d.default == v)
+            }) {
+                dlg.reset_script = false;
+            }
+        }
+        PostDialogTab::Operations => draw_operations_tab(ui, state),
     }
 }

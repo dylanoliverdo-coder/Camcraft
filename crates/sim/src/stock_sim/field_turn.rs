@@ -46,7 +46,7 @@ use std::sync::Arc;
 
 use super::carry::LatticeTurn;
 use super::field::{CutLayer, SdfField, BRICK, BRICK3};
-use super::field_box::AnalyticBox;
+use super::field_box::{Analytic, AnalyticBox};
 use crate::geometry::{Point3, Triangle};
 
 /// The band layer: brick key -> 512 cell values.
@@ -127,12 +127,15 @@ impl SdfField {
         let flips = turn.flips();
         let mesh: Vec<Triangle> =
             self.mesh.iter().map(|t| Triangle::new(ax.point(t.a), ax.point(t.b), ax.point(t.c))).collect();
-        let analytic = self.analytic.map(|b| {
-            let (a, c) = (ax.point(b.lo), ax.point(b.hi));
-            AnalyticBox {
-                lo: Point3::new(a.x.min(c.x), a.y.min(c.y), a.z.min(c.z)),
-                hi: Point3::new(a.x.max(c.x), a.y.max(c.y), a.z.max(c.z)),
+        let analytic = self.analytic.as_ref().map(|an| match an {
+            Analytic::Box(b) => {
+                let (a, c) = (ax.point(b.lo), ax.point(b.hi));
+                Analytic::Box(AnalyticBox {
+                    lo: Point3::new(a.x.min(c.x), a.y.min(c.y), a.z.min(c.z)),
+                    hi: Point3::new(a.x.max(c.x), a.y.max(c.y), a.z.max(c.z)),
+                })
             }
+            Analytic::Prism(p) => Analytic::Prism(p.mapped(|q| ax.point(q))),
         });
         let (ups, downs) = if flips { (&self.cut_downs, &self.cut_ups) } else { (&self.cut_ups, &self.cut_downs) };
         let mut g = SdfField {

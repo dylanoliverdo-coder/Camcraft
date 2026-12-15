@@ -81,6 +81,58 @@ impl Dexel {
         }
     }
 
+    /// Highest finite column top in the half-open cell rectangle, and
+    /// whether any column there is non-finite. An empty rectangle
+    /// answers `(f64::NEG_INFINITY, false)`. Untouched and uniform
+    /// tiles answer in one step (#6030).
+    #[must_use]
+    pub fn rect_top(&self, ix0: usize, ix1: usize, iy0: usize, iy1: usize) -> (f64, bool) {
+        fn consider(max: &mut f64, non_finite: &mut bool, z: f64) {
+            if z.is_finite() {
+                if z > *max {
+                    *max = z;
+                }
+            } else {
+                *non_finite = true;
+            }
+        }
+        let ix1 = ix1.min(self.nx);
+        let iy1 = iy1.min(self.ny);
+        if self.nx == 0 || self.ny == 0 || ix0 >= ix1 || iy0 >= iy1 {
+            return (f64::NEG_INFINITY, false);
+        }
+        let mut max = f64::NEG_INFINITY;
+        let mut non_finite = false;
+        let tiles_x = self.tx();
+        for ty in (iy0 / TILE)..=((iy1 - 1) / TILE) {
+            for txi in (ix0 / TILE)..=((ix1 - 1) / TILE) {
+                let x_lo = ix0.max(txi * TILE);
+                let x_hi = ix1.min((txi + 1) * TILE);
+                let y_lo = iy0.max(ty * TILE);
+                let y_hi = iy1.min((ty + 1) * TILE);
+                if x_lo >= x_hi || y_lo >= y_hi {
+                    continue;
+                }
+                let Some(tile) = self.tiles.get(txi + ty * tiles_x) else {
+                    non_finite = true;
+                    continue;
+                };
+                match tile {
+                    None => consider(&mut max, &mut non_finite, self.stock_z),
+                    Some(Tile::Uniform(z)) => consider(&mut max, &mut non_finite, *z),
+                    Some(Tile::Cut(b)) => {
+                        for iy in y_lo..y_hi {
+                            for ix in x_lo..x_hi {
+                                consider(&mut max, &mut non_finite, b[(iy % TILE) * TILE + ix % TILE]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (max, non_finite)
+    }
+
     /// `top[k] = min(top[k], z)` - the cut law. A cell that does not
     /// drop never touches (never even allocates) its tile.
     pub fn lower(&mut self, k: usize, z: f64) {

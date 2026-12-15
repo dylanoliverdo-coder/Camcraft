@@ -21,7 +21,7 @@ pub(crate) fn arm(state: &mut State, on: bool) {
     // One pick at a time (#2834): the plane pick gives way.
     state.look_at_plane_armed = false;
     state.look_at_armed = on;
-    state.status = if on { ARMED } else { OFF }.to_owned();
+    *state.status = if on { ARMED } else { OFF }.to_owned();
 }
 
 /// The outward direction of the face under the logical-px point `p`: the
@@ -57,8 +57,8 @@ pub(crate) fn click(state: &mut State, p: [f32; 2]) {
     match face_direction(state, p) {
         Some(d) => {
             crate::actions::orient_view(state, d);
-            state.status = DONE.to_owned();
+            *state.status = DONE.to_owned();
         }
-        None => state.status = MISS.to_owned(),
+        None => *state.status = MISS.to_owned(),
     }
 }

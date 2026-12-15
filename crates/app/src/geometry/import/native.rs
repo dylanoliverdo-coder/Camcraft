@@ -58,3 +58,25 @@ pub fn route_in(table: &[&str], path: &Path) -> Route {
 pub fn extension(path: &Path) -> String {
     path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default()
 }
+
+/// The browser's refusal of a qualified native file (#1876): a browser
+/// cannot start cadmpeg, so the way out is the desktop app or a STEP
+/// export. `ext` is the file's extension in lower case.
+#[must_use]
+pub fn browser_refusal_text(ext: &str) -> String {
+    format!("Not available in the browser: importing .{ext} requires the desktop app with cadmpeg. Export to STEP first.")
+}
+
+/// [`browser_refusal_in`] over [`QUALIFIED`].
+#[must_use]
+pub fn browser_refusal(path: &Path) -> Option<String> {
+    browser_refusal_in(QUALIFIED, path)
+}
+
+/// The browser's refusal of `path` when `table` qualifies its extension;
+/// `None` for each other file (an unqualified native file keeps its own
+/// refusal by name, and a mesh or STEP file is read as it is).
+#[must_use]
+pub fn browser_refusal_in(table: &[&str], path: &Path) -> Option<String> {
+    (route_in(table, path) == Route::Converted).then(|| browser_refusal_text(&extension(path)))
+}

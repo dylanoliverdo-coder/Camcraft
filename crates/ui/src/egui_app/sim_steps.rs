@@ -1,4 +1,4 @@
-//! The transport bar's operation steps (#2608): "Previous op" and
+//! The playback card's operation steps (#2608, #5506): "Previous op" and
 //! "Next op" buttons, and Page Up / Page Down for them. A step
 //! moves the playhead to an operation's start (`OpStarts::next`,
 //! `OpStarts::prev`) and pauses there, so the user can check that
@@ -17,6 +17,8 @@ use egui::{Key, Ui};
 use camcraft_app::sim::{OpStarts, Script};
 
 use crate::state::{Sim, State};
+
+use super::playback_card::glyphs::{self, Glyph};
 
 /// The button labels (and AccessKit names).
 pub(crate) const PREV_OP: &str = "Previous op";
@@ -42,32 +44,21 @@ pub(crate) fn step_tip(next: bool, target: Option<&str>, held: bool) -> String {
     }
 }
 
-/// Draw the two step buttons and read their keys. `held` is true while
-/// the stock removal is calculated before playback: the scrub is held,
-/// and so are the steps. The keys work only while no text field has the
-/// focus.
-pub(crate) fn op_step_buttons(ui: &mut Ui, sim: &mut Sim, sc: &Script, starts: &OpStarts, held: bool) {
-    let prev = starts.prev(sim.t);
-    let next = starts.next(sim.t);
+/// One step button (`next` or previous) and its key, as a glyph button
+/// of the playback card (#5506): the card puts Play between the two.
+pub(crate) fn op_step(ui: &mut Ui, sim: &mut Sim, sc: &Script, starts: &OpStarts, held: bool, next: bool) {
+    let target = if next { starts.next(sim.t) } else { starts.prev(sim.t) };
     let typing = ui.memory(|m| m.focused().is_some());
-    let (key_prev, key_next) = if typing {
-        (false, false)
-    } else {
-        ui.input(|i| (i.key_pressed(Key::PageUp), i.key_pressed(Key::PageDown)))
-    };
-    let mut go = None;
-    for (is_next, target, label, key) in [(false, prev, PREV_OP, key_prev), (true, next, NEXT_OP, key_next)] {
-        let name = target.and_then(|t| starts.op_at(t)).and_then(|op| sc.op_name(op));
-        let live = !held && target.is_some();
-        let tip = step_tip(is_next, name, held);
-        let resp = ui.add_enabled(live, egui::Button::new(label));
-        ui.ctx().accesskit_node_builder(resp.id, |b| b.set_description(tip.as_str()));
-        let clicked = resp.on_hover_text(tip.as_str()).on_disabled_hover_text(tip.as_str()).clicked();
-        if live && (clicked || key) {
-            go = target;
-        }
-    }
-    if let Some(t) = go {
+    let key = !typing && ui.input(|i| i.key_pressed(if next { Key::PageDown } else { Key::PageUp }));
+    let (label, glyph) = if next { (NEXT_OP, Glyph::Forward) } else { (PREV_OP, Glyph::Back) };
+    let name = target.and_then(|t| starts.op_at(t)).and_then(|op| sc.op_name(op));
+    let live = !held && target.is_some();
+    let tip = step_tip(next, name, held);
+    let clicked = glyphs::button(ui, glyph, label, &tip, live, false).clicked();
+    if live
+        && (clicked || key)
+        && let Some(t) = target
+    {
         sim.t = t;
         sim.playing = false;
     }

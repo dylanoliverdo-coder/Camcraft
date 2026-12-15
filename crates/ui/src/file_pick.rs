@@ -144,13 +144,23 @@ pub fn is_setup_file(name: &str) -> bool {
 /// Why a file of `size` bytes is not read, or `None` when it may be.
 #[must_use]
 pub fn too_big(name: &str, size: f64) -> Option<String> {
-    // 256 MiB is exact in an f64.
-    let limit = BROWSER_READ_LIMIT as f64;
-    (!size.is_finite() || size < 0.0 || size > limit).then(|| {
+    too_big_with_limit(name, size, BROWSER_READ_LIMIT)
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn too_big_for_pick(purpose: PickFor, name: &str, size: f64) -> Option<String> {
+    match purpose {
+        PickFor::Machine | PickFor::Post => too_big_with_limit(name, size, budget::BATCH_READ_LIMIT),
+        PickFor::Model | PickFor::Project | PickFor::Folder => too_big(name, size),
+    }
+}
+
+fn too_big_with_limit(name: &str, size: f64, limit: u64) -> Option<String> {
+    (!size.is_finite() || size < 0.0 || size > limit as f64).then(|| {
         format!(
             "{name} is {:.0} MiB, over the browser build's {} MiB read limit - open it in the desktop app",
             size / 1_048_576.0,
-            BROWSER_READ_LIMIT >> 20
+            limit >> 20
         )
     })
 }
@@ -166,7 +176,7 @@ mod web {
     use wasm_bindgen::closure::Closure;
     use wasm_bindgen::{JsCast as _, JsValue};
 
-    use super::{PickFor, PickedFile, ReadBudget, accept_attr, deliver, is_setup_file, too_big};
+    use super::{PickFor, PickedFile, ReadBudget, accept_attr, deliver, is_setup_file, too_big_for_pick};
     use crate::file_dialog::FileDialog;
 
     /// The open picker: its input and the change handler the input calls.
@@ -311,7 +321,7 @@ mod web {
 
     async fn read_one(file: web_sys::File, purpose: PickFor) -> PickedFile {
         let name = file.name();
-        let bytes = match too_big(&name, file.size()) {
+        let bytes = match too_big_for_pick(purpose, &name, file.size()) {
             Some(why) => Err(why),
             None => wasm_bindgen_futures::JsFuture::from(file.array_buffer())
                 .await

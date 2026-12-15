@@ -1,7 +1,7 @@
 //! The MCP cut recipe tools (#3073): save an operation's settings as a
-//! named recipe in the user's recipe library, list the library, and
-//! apply a recipe to new geometry through the app's undoable
-//! `ApplyCutRecipe` - one History step, so `undo` removes the operation.
+//! named recipe in the user's recipe library, list, rename and delete
+//! (#6301) the recipes of the library, and apply a recipe to new
+//! geometry through the app's undoable `ApplyCutRecipe` - one History step, so `undo` removes the operation.
 //!
 //! Provenance: our own tool surface over this repo's cut_recipe module
 //! and ApplyCutRecipe command.
@@ -37,6 +37,18 @@ pub(super) const TOOLS: &[Tool] = &[
         description: "Add an operation from a saved cut recipe, on the stock, a model or a placed DXF profile, in the active setup. One undo step removes it. Refused by the recipe's name: a recipe not in the library, a tool no longer in the document, a material the table no longer has or one other than the material in force. Every add_operation check applies. Not generated until generate runs.",
         schema: s_apply,
         run: apply_cut_recipe,
+    },
+    Tool {
+        name: "rename_cut_recipe",
+        description: "Rename a cut recipe in the user's recipe library. Not a document change: no undo step. Refused by name: a recipe not in the library, an empty new name, or a new name that another recipe has (a rename never replaces).",
+        schema: s_rename,
+        run: rename_cut_recipe,
+    },
+    Tool {
+        name: "delete_cut_recipe",
+        description: "Delete a cut recipe from the user's recipe library. Not a document change: no undo step, and operations made from it stay. Refused by name when the recipe is not in the library.",
+        schema: s_delete,
+        run: delete_cut_recipe,
     },
 ];
 
@@ -85,12 +97,26 @@ fn apply_cut_recipe(env: &mut Env, a: &Map<String, Value>) -> Result<Value, Stri
         Some(n) => n.to_owned(),
         None => (1..)
             .map(|n| format!("{label}{n}"))
-            .find(|c| model::find_by_name(&env.world, c).is_none())
+            .find(|c| model::name_is_free(&env.world, c))
             .unwrap_or_else(|| label.to_owned()),
     };
     let cmd = ApplyCutRecipe::new(&env.world, &recipe, &name, src).map_err(cmd_err)?;
     env.history.execute(&env.world, cmd);
     Ok(json!({ "operation": name, "recipe": recipe.name, "kind": label, "status": "never" }))
+}
+
+fn rename_cut_recipe(_env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> {
+    let (from, to) = (req_str(a, "recipe")?, req_str(a, "name")?);
+    let path = library(a)?;
+    cut_recipe::rename(&path, from, to).map_err(|e| e.to_string())?;
+    Ok(json!({ "recipe": to.trim(), "was": from, "library": path.display().to_string() }))
+}
+
+fn delete_cut_recipe(_env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> {
+    let name = req_str(a, "recipe")?;
+    let path = library(a)?;
+    cut_recipe::remove(&path, name).map_err(|e| e.to_string())?;
+    Ok(json!({ "deleted": name, "library": path.display().to_string() }))
 }
 
 fn lib_prop() -> Value {
@@ -123,4 +149,19 @@ fn s_apply() -> Value {
         }),
         &["recipe"],
     )
+}
+
+fn s_rename() -> Value {
+    obj(
+        json!({
+            "recipe": { "type": "string", "description": "The recipe to rename (list_cut_recipes)." },
+            "name": { "type": "string", "description": "The new name." },
+            "library": lib_prop()
+        }),
+        &["recipe", "name"],
+    )
+}
+
+fn s_delete() -> Value {
+    obj(json!({ "recipe": { "type": "string", "description": "The recipe to delete (list_cut_recipes)." }, "library": lib_prop() }), &["recipe"])
 }

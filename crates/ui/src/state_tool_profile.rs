@@ -180,7 +180,7 @@ impl State {
             Ok(command) => {
                 self.history.execute(&self.world, command);
                 self.doc_version += 1;
-                self.status = if clearing {
+                *self.status = if clearing {
                     format!("tool {name}: holder back to its parametric cylinder")
                 } else {
                     format!("tool {name}: holder profile set")
@@ -261,7 +261,7 @@ impl State {
             Ok(command) => {
                 self.history.execute(&self.world, command);
                 self.doc_version += 1;
-                self.status = format!("tool {name}: holder {entry} set");
+                *self.status = format!("tool {name}: holder {entry} set");
             }
             Err(err) => self.refuse(ErrorScope::Tool, format!("holder not set: {err}")),
         }
@@ -284,7 +284,7 @@ impl State {
         if let Some((_, msg)) = self.feedback.take()
             && self.status == msg
         {
-            self.status = String::from("ready");
+            *self.status = String::from("ready");
         }
         self.feedback_ctx = None;
     }
@@ -296,7 +296,7 @@ impl State {
             if let Some((_, msg)) = self.feedback.take()
                 && self.status == msg
             {
-                self.status = String::from("ready");
+                *self.status = String::from("ready");
             }
             self.feedback_ctx = None;
         }
@@ -320,7 +320,7 @@ impl State {
         self.tool_profile_ui.custom = true;
         self.tool_profile_ui.refused = None;
         self.clear_tool_scope_refusal();
-        self.status = format!("tool {}: loaded half-profile from {label}; edit or Apply profile", self.tool_ui.name);
+        *self.status = format!("tool {}: loaded half-profile from {label}; edit or Apply profile", self.tool_ui.name);
     }
 
     /// "Import DXF…": pick an ASCII DXF file and load its half-profile.
@@ -434,7 +434,7 @@ impl State {
                 self.clear_tool_scope_refusal();
                 self.sync_tool_profile_ui();
                 self.tool_profile_ui.column = ToolColumn::Profile;
-                self.status = format!("tool {name}: converted body to half-profile");
+                *self.status = format!("tool {name}: converted body to half-profile");
             }
             Err(err) => self.refuse(ErrorScope::Tool, format!("holder profile not converted: {err}")),
         }

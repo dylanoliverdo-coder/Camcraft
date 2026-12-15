@@ -28,15 +28,10 @@ use std::path::{Path, PathBuf};
 use crate::geometry::Mesh;
 use crate::units::Unit;
 
-/// Hard cap on facets per model. 30M facets is the M5.3 E door: the
-/// roadmap's 10M+ models walk through with room for the mesh to ride the
-/// undo history as an Arc (one allocation, not one per revision) - at
-/// 72-byte facets, 30M is a 2.16 GiB peak, under the 128 GiB machine's
-/// comfort and under the file cap below (a 30M-facet binary STL is
-/// ~1.5 GiB of disk).
-pub const MAX_FACETS: usize = 30_000_000;
-/// Hard cap on OBJ vertex definitions.
-pub const MAX_VERTICES: usize = 5_000_000;
+/// The facet cap and the OBJ vertex cap (#3639: they are with the mesh
+/// readers, in `camcraft-geometry`). A 30M-facet binary STL is ~1.5 GiB of
+/// disk, under the file cap below.
+pub use camcraft_geometry::mesh_read::{MAX_FACETS, MAX_VERTICES};
 /// Cap on the size of any file we are willing to read into memory
 /// (buffered formats) or declare from disk (the STL streaming law's
 /// pre-allocation check).
@@ -56,6 +51,12 @@ pub enum ImportError {
     Obj(String),
     #[error("corrupt STEP: {0}")]
     Step(String),
+    /// #5792: the STEP file was read, and the mesher refused a body of it
+    /// (a bound of the mesher, a tolerance it cannot hold, a mesh that does
+    /// not close). The reason names the body and what to change. Not a
+    /// fault that the reader found in the file.
+    #[error("STEP model not meshed: {0}")]
+    StepNotMeshed(String),
     /// #1874: the STEP file states no length unit and the caller stated
     /// none. The model is never read in a guessed unit: the caller states
     /// millimetres or inches and imports it again.
@@ -71,6 +72,21 @@ pub enum ImportError {
     AmbiguousShells,
     #[error("unsupported file type: {0}")]
     Unsupported(String),
+}
+
+/// #3639: a refusal of the STL or OBJ reader in `camcraft-geometry`, as the
+/// same variant of the facade's error. The texts are the same.
+impl From<camcraft_geometry::mesh_read::MeshReadError> for ImportError {
+    fn from(error: camcraft_geometry::mesh_read::MeshReadError) -> Self {
+        use camcraft_geometry::mesh_read::MeshReadError as Read;
+        match error {
+            Read::Io(error) => ImportError::Io(error),
+            Read::Empty => ImportError::Empty,
+            Read::TooLarge => ImportError::TooLarge,
+            Read::Stl(reason) => ImportError::Stl(reason),
+            Read::Obj(reason) => ImportError::Obj(reason),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +134,14 @@ pub struct Graded {
     pub open: Option<String>,
     /// Raw STEP text preserved for library/project persistence (#744).
     pub step_source: Option<String>,
+    /// SolidCraft's name of each face of a `.sc` design's body over the
+    /// facets it became (#3915); `None` for every other format, and for a
+    /// design whose cache holds no names that fit.
+    pub source_faces: Option<std::sync::Arc<crate::geometry::source_faces::SourceFaces>>,
+    /// The B-rep faces and edges behind a STEP model's facets, in the
+    /// facets' own order (#6594); `None` for every other format, and for a
+    /// STEP file whose table could not be built (its note says why).
+    pub brep_faces: Option<std::sync::Arc<crate::geometry::brep_faces::BrepFaces>>,
 }
 
 impl Graded {
@@ -168,7 +192,7 @@ pub fn load_model_open_in(path: &Path, budget: usize, units: Option<Unit>) -> Re
     if format == Format::Stl {
         let mut mesh = gate(stl::parse_file(path)?)?;
         let notes = mesh_outward::turn_outward(&mut mesh)?.into_iter().collect();
-        return Ok(Graded { mesh, coarse_mm: None, file_tolerance: false, notes, open: None, step_source: None });
+        return Ok(Graded { mesh, coarse_mm: None, file_tolerance: false, notes, open: None, step_source: None, source_faces: None, brep_faces: None });
     }
     let data = std::fs::read(path)?;
     parse_model_open_in(&data, format, budget, units)
@@ -195,14 +219,18 @@ pub fn parse_model_open_within(data: &[u8], format: Format, budget: usize) -> Re
 /// file that states none (#1874). A STEP file that states no unit, with no
 /// unit from the caller, is [`ImportError::StepUnitsMissing`].
 pub fn parse_model_open_in(data: &[u8], format: Format, budget: usize, units: Option<Unit>) -> Result<Graded, ImportError> {
+    let mut source_faces = None;
+    let mut brep_faces = None;
     let (mesh, coarse_mm, notes, open, file_tolerance) = match format {
         // #1456: the machining mesh is watertight and outward, at the chord cap.
         Format::Solidcraft => {
-            let (mesh, notes) = camcraft_geometry::solidcraft::parse(data, budget, step::CHORD_CAP)
+            let (mesh, notes, faces) = camcraft_geometry::solidcraft::parse(data, budget, step::CHORD_CAP)
                 .map_err(|error| match error {
                     camcraft_geometry::solidcraft::SolidcraftError::TooLarge => ImportError::TooLarge,
                     camcraft_geometry::solidcraft::SolidcraftError::Refused(reason) => ImportError::Solidcraft(reason),
                 })?;
+            // #3915: the facets land as parsed, so the record stays theirs.
+            source_faces = faces.map(std::sync::Arc::new);
             (mesh, None, notes, None, false)
         }
         Format::Stl | Format::Obj => {
@@ -216,14 +244,15 @@ pub fn parse_model_open_in(data: &[u8], format: Format, budget: usize, units: Op
         // #917: solidcore's machining mesh is watertight and outward; a
         // solid with faces the mesher leaves out keeps its hole named.
         Format::Step => {
-            let (mesh, chord, notes, open, cause) = step::parse_with_cause_in(data, budget, units)?;
+            let (mesh, chord, notes, open, cause, faces) = step::parse_with_cause_in(data, budget, units)?;
+            brep_faces = faces;
             (mesh, step::coarse(chord), notes, open, cause)
         }
     };
     let step_source = (format == Format::Step)
         .then(|| std::str::from_utf8(data).ok().map(str::to_owned))
         .flatten();
-    Ok(Graded { mesh: gate(mesh)?, coarse_mm, file_tolerance, notes, open, step_source })
+    Ok(Graded { mesh: gate(mesh)?, coarse_mm, file_tolerance, notes, open, step_source, source_faces, brep_faces })
 }
 
 /// Belt-and-gate: each importer checks finiteness at the parse site, and

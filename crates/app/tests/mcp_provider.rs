@@ -1,18 +1,33 @@
 //! Provider schemas, calls, and local fallbacks for the live MCP surface.
 //! Provenance: public provider API formats and the issue #1943 contract.
 //! Gate map: covers app::mcp::provider, app::mcp::provider_calls,
-//! app::mcp::fallback, app::mcp::schema_validation, app::mcp::tools.
+//! app::mcp::fallback, app::mcp::schema_validation, app::mcp::tools,
+//! app::mcp::external_tools, app::mcp::external_client, app::mcp::external_child (#3812),
+//! app::mcp::native_system and app::ai::wire (split_payload, build) (#3425).
 
-use camcraft_app::mcp::Server;
+#[path = "mcp_provider/external_client.rs"]
+mod external_client;
+#[path = "mcp_provider/external_tools.rs"]
+mod external_tools;
+#[path = "mcp_provider/native_system.rs"]
+mod native_system;
+
+use camcraft_app::commands::History;
+use camcraft_app::mcp::answer_live;
 use camcraft_app::mcp::provider::{
-    FallbackMode, Provider, parse_calls, parse_prompt, prompt_context, qa_context, tool_result, tools,
+    FallbackMode, Provider, ToolSet, parse_calls, parse_prompt, prompt_context, qa_context,
+    tool_result, tools, tools_in,
 };
+use camcraft_app::world::new_world;
 use serde_json::{Value, json};
 
 fn live_tools() -> Vec<Value> {
-    let reply = Server::new()
-        .handle(&json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
-        .expect("tools/list response");
+    let world = new_world();
+    let mut history = History::default();
+    let request = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+    let answer = answer_live(&world, &mut history, None, &request.to_string());
+    let reply: Value =
+        serde_json::from_str(&answer.reply.expect("tools/list response")).expect("JSON reply");
     reply["result"]["tools"].as_array().expect("live tools").clone()
 }
 
@@ -52,30 +67,53 @@ fn every_live_tool_maps_without_schema_loss() {
         Provider::OpenAiResponses,
         Provider::Gemini,
     ] {
-        let mapped = tools(provider);
-        let rows = if provider == Provider::Gemini {
-            mapped[0]["functionDeclarations"]
-                .as_array()
-                .expect("Gemini declarations")
-        } else {
-            &mapped
-        };
-        assert_eq!(rows.len(), live.len(), "{provider:?}");
-        for (source, mapped) in live.iter().zip(rows) {
-            let row = if provider == Provider::OpenAiChat {
-                &mapped["function"]
+        for set in [ToolSet::Full, ToolSet::Core] {
+            let live: Vec<_> = live
+                .iter()
+                .filter(|tool| {
+                    set == ToolSet::Full
+                        || camcraft_app::mcp::provider::CORE_TOOLS
+                            .contains(&tool["name"].as_str().expect("name"))
+                })
+                .collect();
+            for name in ["rename_operation", "edit_tool", "set_work_material", "set_model_link"] {
+                assert!(
+                    live.iter().any(|tool| tool["name"] == name),
+                    "{set:?} lacks {name}"
+                );
+            }
+            let mapped = if set == ToolSet::Full {
+                tools(provider)
             } else {
-                mapped
+                tools_in(provider, set)
             };
-            assert_eq!(row["name"], source["name"], "{provider:?}");
-            assert_eq!(row["description"], source["description"], "{provider:?}");
-            match provider {
-                Provider::Anthropic => assert_eq!(row["input_schema"], source["inputSchema"]),
-                Provider::Gemini => assert_eq!(row["parametersJsonSchema"], gemini_schema(&source["inputSchema"])),
-                Provider::OpenAiChat | Provider::OpenAiResponses => {
-                    assert_eq!(mapped["type"], "function");
-                    assert_eq!(row["strict"], false);
-                    assert_eq!(row["parameters"], source["inputSchema"]);
+            let rows = if provider == Provider::Gemini {
+                mapped[0]["functionDeclarations"]
+                    .as_array()
+                    .expect("Gemini declarations")
+            } else {
+                &mapped
+            };
+            assert_eq!(rows.len(), live.len(), "{provider:?}");
+            for (source, mapped) in live.iter().zip(rows) {
+                let row = if provider == Provider::OpenAiChat {
+                    &mapped["function"]
+                } else {
+                    mapped
+                };
+                assert_eq!(row["name"], source["name"], "{provider:?}");
+                assert_eq!(row["description"], source["description"], "{provider:?}");
+                match provider {
+                    Provider::Anthropic => assert_eq!(row["input_schema"], source["inputSchema"]),
+                    Provider::Gemini => assert_eq!(
+                        row["parametersJsonSchema"],
+                        gemini_schema(&source["inputSchema"])
+                    ),
+                    Provider::OpenAiChat | Provider::OpenAiResponses => {
+                        assert_eq!(mapped["type"], "function");
+                        assert_eq!(row["strict"], false);
+                        assert_eq!(row["parameters"], source["inputSchema"]);
+                    }
                 }
             }
         }

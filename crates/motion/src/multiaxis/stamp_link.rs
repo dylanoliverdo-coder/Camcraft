@@ -49,6 +49,8 @@ use crate::finishing3d::closest_pt_tri;
 use crate::geometry::{Point3, Triangle};
 use crate::machining2d::GenError;
 
+use super::stamp_flank::{column_proved, nearest_capped, unit_axis};
+
 use super::retip::{along, UP};
 
 /// The widest turn two consecutive cutting moves may state between
@@ -172,6 +174,8 @@ pub fn link_swings(
             let mut retract = Move::new(MoveKind::Rapid, m.from, tip_out, None);
             retract.axis = held;
             out.push(retract);
+            // #6264: a swing the rapid model does not prove here is lifted
+            // over the part by `stamp_rapid::lift_turns`.
             let mut swing = Move::new(MoveKind::Rapid, tip_out, tip_swung, None);
             swing.axis = m.axis;
             out.push(swing);
@@ -199,7 +203,7 @@ pub fn link_swings(
 /// nearest surface point (the stamp's own read), and the distance to
 /// it. A centre with no surface to read (no facets, or ON a facet)
 /// takes world up, the only direction left that is away from nothing.
-fn contact_normal(c: Point3, facets: &[Triangle], boxes: &[[f64; 6]]) -> ([f64; 3], f64) {
+pub(super) fn contact_normal(c: Point3, facets: &[Triangle], boxes: &[[f64; 6]]) -> ([f64; 3], f64) {
     let mut best: Option<(f64, Point3)> = None;
     for (f, bx) in facets.iter().zip(boxes) {
         if best.is_some_and(|(bd, _)| box_gap(c, bx) > bd) {
@@ -285,12 +289,11 @@ fn retract_length(
 
 /// The flank proof of a pose (the swarf stamp's fallback law,
 /// `stamp_pose`): the flute's column from the ball centre `c` along
-/// `a`, sampled every half radius until the ray leaves the part's
-/// shell (`bounds`, the facets' box, grown by `r`), stands at least
-/// `r - tol` from every facet - in air to the plan's own tolerance.
-/// The centre itself is the ball's contact and is not a sample; a
-/// ray standing outside the shell and leaving it is clear; a pose
-/// that frames no exit (a non-unit garbage axis) fails closed.
+/// `a`, from the centre until the ray leaves the part's shell
+/// (`bounds`, the facets' box, grown by `r`), stands at least
+/// `r - tol` from every facet at every point (`stamp_flank`, #6021) -
+/// in air to the plan's own tolerance. A ray standing outside the
+/// shell and leaving it is clear; a non-unit or NaN axis fails closed.
 pub(super) fn flank_clear(
     c: Point3,
     a: [f64; 3],
@@ -300,8 +303,10 @@ pub(super) fn flank_clear(
     boxes: &[[f64; 6]],
     bounds: &[f64; 6],
 ) -> bool {
+    if !unit_axis(a) {
+        return false;
+    }
     let min = (r - tol.max(0.0)).max(1e-6);
-    let step = (r * 0.5).max(1e-3);
     let p = [c.x, c.y, c.z];
     let mut exit = f64::INFINITY;
     for i in 0..3 {
@@ -320,11 +325,9 @@ pub(super) fn flank_clear(
     if exit <= 1e-9 {
         return true;
     }
-    let k = ((exit / step).ceil() as usize).clamp(1, 4096);
-    (1..=k).all(|j| {
-        let s = exit * j as f64 / k as f64;
-        nearest_within(along(c, a, s), facets, boxes, min) >= min
-    })
+    // #6021: every point of the column, not only its samples (a facet
+    // between two clear half-radius samples can stand deeper than tol).
+    column_proved(c, a, min, exit, |s, cap| nearest_capped(s, facets, boxes, cap))
 }
 
 /// The distance from `s` to the nearest facet, or `min` when no

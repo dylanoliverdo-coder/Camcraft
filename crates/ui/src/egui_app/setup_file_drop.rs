@@ -35,11 +35,12 @@ pub(super) fn take(ui: &Ui, state: &mut State) -> bool {
     if !files.iter().any(|f| file_pick::is_setup_file(&name_of(f.path()))) {
         return false;
     }
+    state.clear_reason("Drop");
     #[cfg(not(target_arch = "wasm32"))]
     if files.iter().all(|f| f.path().is_file()) {
         let [one] = files.as_slice() else {
-            state.refuse_drop(format!(
-                "drop refused: {} files were dropped; on the desktop drop one machine or post file at a time",
+            state.fail("Drop", "drop refused", format!(
+                "{} files were dropped; on the desktop drop one machine or post file at a time",
                 files.len()
             ));
             return true;
@@ -56,7 +57,7 @@ pub(super) fn take(ui: &Ui, state: &mut State) -> bool {
         [one] => purpose_of(&name_of(one.path())),
         _ => PickFor::Folder,
     };
-    state.status = format!("reading {} dropped file{}…", files.len(), if files.len() == 1 { "" } else { "s" });
+    *state.status = format!("reading {} dropped file{}…", files.len(), if files.len() == 1 { "" } else { "s" });
     #[cfg(not(target_arch = "wasm32"))]
     {
         let mut budget = file_pick::ReadBudget::default();

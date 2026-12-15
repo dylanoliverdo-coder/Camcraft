@@ -8,7 +8,7 @@ use camcraft_app::setup_post_options;
 use egui::accesskit::Role;
 use egui::Vec2;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 
 use crate::state::{CommandKind, SetupPage, State, UiTarget};
 

@@ -13,7 +13,7 @@ use camcraft_app::commands::{AddTool, CreateOperation, GenerateOperation, Histor
 use camcraft_app::geometry::{quat_from_axis_angle, Mesh, Point3, Triangle};
 use camcraft_app::model;
 use camcraft_app::operation::{self, Height, OpParams, OpStatus, SrcRef};
-use camcraft_app::schema::Location;
+use camcraft_app::schema::{Location, Toolpath};
 use camcraft_app::stock::StockShape;
 use camcraft_app::tools::catalog;
 use camcraft_app::verify::Warning;
@@ -53,8 +53,7 @@ fn keyway_bar() -> Vec<Triangle> {
     t
 }
 
-#[test]
-fn a_keyed_bar_cut_all_the_way_round_leaves_only_the_corner_rest() {
+fn keyed_bar_toolpath() -> Toolpath {
     let world = new_world();
     let mut h = History::default();
     let tool = catalog().into_iter().find(|(n, _)| *n == "BN-0600").map(|(_, t)| t).expect("catalog ball");
@@ -65,11 +64,16 @@ fn a_keyed_bar_cut_all_the_way_round_leaves_only_the_corner_rest() {
     h.execute(&world, ImportModel::from_mesh("key", Mesh::from_facets(keyway_bar())));
     let op = OpParams::RotaryParallel {
         tolerance: 0.1,
+        chord_tolerance: None,
         stepover: Some(1.5),
         clearance_z: Height::fixed(25.0),
         retract_z: None,
         top_z: Height::fixed(10.2),
         bottom_z: Height::fixed(-10.2),
+        clearance_r: None,
+        retract_r: None,
+        top_r: None,
+        bottom_r: None,
         feed: 500.0,
         plunge_feed: 100.0,
         climb: true,
@@ -83,7 +87,38 @@ fn a_keyed_bar_cut_all_the_way_round_leaves_only_the_corner_rest() {
     h.execute(&world, GenerateOperation::new(&world, "OP").expect("generate"));
     let e = model::find_by_name(&world, "OP").expect("op");
     assert_eq!(operation::status_of(&world, &e), OpStatus::Ok);
-    let c = model::toolpath_of(&world, &e).expect("cached");
+    model::toolpath_of(&world, &e).expect("cached")
+}
+
+#[test]
+fn rotary_parallel_keyway_a_band_precedes_b_band() {
+    let c = keyed_bar_toolpath();
+    let r = 3.0;
+    let centre_z = |m: &camcraft_app::cl::Move| m.to.z + r * m.axis.map_or(1.0, |a| a[2]);
+    let a: Vec<_> = c
+        .path
+        .moves
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.kind == MoveKind::Feed && centre_z(m) > 5.0)
+        .map(|(index, _)| index)
+        .collect();
+    let b: Vec<_> = c
+        .path
+        .moves
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.kind == MoveKind::Feed && centre_z(m) < -5.0)
+        .map(|(index, _)| index)
+        .collect();
+    assert!(!a.is_empty() && !b.is_empty(), "both rotary bands must cut: A={a:?}, B={b:?}");
+    assert!(a.last() < b.first(), "A's band must wholly precede B's band: A={a:?}, B={b:?}");
+}
+
+#[test]
+fn a_keyed_bar_cut_all_the_way_round_leaves_only_the_corner_rest() {
+    let c = keyed_bar_toolpath();
+    const REST_MAX_MM: f64 = 2.0;
     // The keyway's inner corners are rest a 6 mm ball cannot reach: the
     // envelope verdict reports them (rest about 2 mm), on the single-frame
     // path as on this one (measured: gouge 0.020 / rest 1.99 there, 0.020
@@ -101,17 +136,24 @@ fn a_keyed_bar_cut_all_the_way_round_leaves_only_the_corner_rest() {
     let in_keyway = |at: usize| {
         c.path.moves.get(at).map(centre).is_some_and(|p| (20.0 - r..=40.0 + r).contains(&p.x) && p.y > 0.0)
     };
+    let is_corner_rest = |w: &Warning| {
+        matches!(w, Warning::Envelope { at, gouge_mm, rest_mm }
+            if *gouge_mm <= 0.05 && *rest_mm <= REST_MAX_MM && in_keyway(*at))
+    };
+    let accepted = c.warnings.iter().find(|w| is_corner_rest(w)).copied().expect("keyway corner rest warning");
+    let (at, gouge_mm) = match accepted {
+        Warning::Envelope { at, gouge_mm, .. } => (at, gouge_mm),
+        _ => unreachable!("accepted keyway warning must be an envelope"),
+    };
+    let oversized = Warning::Envelope { at, gouge_mm, rest_mm: REST_MAX_MM + 1.0 };
+    assert!(!is_corner_rest(&oversized), "a large-rest keyway verdict must not be exempt: {oversized:?}");
     let blocking: Vec<_> = c
         .warnings
         .iter()
         .filter(|w| w.blocks_post())
-        .filter(|w| !matches!(w, Warning::Envelope { at, gouge_mm, .. } if *gouge_mm <= 0.05 && in_keyway(*at)))
+        .filter(|w| !is_corner_rest(w))
         .collect();
     assert!(blocking.is_empty(), "the keyed bar leaves no blocking finding but the keyway corner rest: {blocking:?}");
-    // The passes go round: cuts stand over and under the axis plane.
-    let centre_z = |m: &camcraft_app::cl::Move| m.to.z + r * m.axis.map_or(1.0, |a| a[2]);
-    let feeds: Vec<_> = c.path.moves.iter().filter(|m| m.kind == MoveKind::Feed).collect();
-    assert!(feeds.iter().any(|m| centre_z(m) > 5.0) && feeds.iter().any(|m| centre_z(m) < -5.0), "both halves cut");
     // Links: every rapid that ends inside the clearance cylinder (25)
     // is none - the relink retracts along the radius onto it first.
     for m in c.path.moves.iter().filter(|m| m.kind == MoveKind::Rapid) {

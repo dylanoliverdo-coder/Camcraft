@@ -7,6 +7,7 @@
 fn the_incoming_part_sorts_after_the_stock_the_traced_view_replaces() {
     use crate::viewport::{draw_order, is_overlay, GpuPart};
     let part = |stock: bool, fill: bool, cls: f32| GpuPart {
+        source: None,
         verts: vec![[0.0, 0.0, 0.0]; 3],
         selected: false,
         stock,

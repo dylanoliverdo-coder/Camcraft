@@ -30,6 +30,7 @@ fn params() -> ContourParams {
         blend_turns: false, blend_radius: None,
         links: crate::links::Links::PLANAR,
         picks: crate::path_picks::PathPicks::default(),
+        stock_footprint: None,
     }
 }
 
@@ -77,6 +78,33 @@ fn each_side_stands_the_tool_one_radius_off_the_line() {
             assert!((lo - 3.0).abs() < 1e-3 && (hi - 3.0).abs() < 1e-3, "{side:?}: min {lo} max {hi}");
             assert!(feeds(&path).iter().all(|q| (q.y > 35.0) == above), "{side:?}");
             assert!(path.notes.iter().any(|n| n.contains("open run on the stock")), "{:?}", path.notes);
+        }
+    }
+}
+
+#[test]
+fn an_offset_stock_run_takes_a_start_pick_on_its_natural_source_end() {
+    for side in [Side::Outside, Side::Inside, Side::Auto] {
+        for climb in [true, false] {
+            let mut p = params();
+            p.climb = climb;
+            let automatic = contour_open_run_sided(&north(), &p, side, &stock, &part).expect("offset run");
+            let cutter = automatic.moves.iter().find(|m| m.kind == MoveKind::Plunge).expect("plunge").to;
+            // The natural end is the source end that the cutter start stands beside.
+            let ends = north();
+            let (natural, other) = if (cutter.x - ends[0].x).abs() < 1e-6 { (ends[0], ends[1]) } else { (ends[1], ends[0]) };
+            assert!((cutter.x - natural.x).abs() < 1e-6 && ((cutter.y - natural.y).abs() - 3.0).abs() < 1e-6, "{cutter:?}");
+            p.picks.start = vec![crate::path_picks::PathPick::xy(natural)];
+            let picked = contour_open_run_sided(&north(), &p, side, &stock, &part).expect("the natural source end is a proved start");
+            assert_eq!(picked.moves, automatic.moves, "{side:?}: the pick keeps the natural cut and climb");
+            assert!(picked.notes.iter().any(|n| n.starts_with("start point") && n.contains("3.000 mm")), "{:?}", picked.notes);
+            for q in [other, Point2::new(0.0, 35.0), Point2::new(cutter.x, cutter.y)] {
+                p.picks.start = vec![crate::path_picks::PathPick::xy(q)];
+                let e = contour_open_run_sided(&north(), &p, side, &stock, &part)
+                    .expect_err("no reverse, no projection, no cutter frame");
+                let msg = e.to_string();
+                assert!(msg.contains("start point") && msg.contains("pick that end or clear the start point"), "{msg}");
+            }
         }
     }
 }

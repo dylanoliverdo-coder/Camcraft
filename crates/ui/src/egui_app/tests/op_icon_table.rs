@@ -104,18 +104,24 @@ fn tree_rows_badges_and_actions_are_svg_mastered() {
     }
 }
 
-/// #661 section 7: the badge says what the row's text says - refused or
-/// warned wears the warning, otherwise the cache status; no new state.
+/// #661 section 7, on the kit row since #5952: the row's mark says what
+/// its state word says - a refusal wears the error mark, a stale or review
+/// path the warning, a current or never-run path none; no new state.
 #[test]
 fn status_badge_follows_the_row_status() {
-    use camcraft_app::operation::OpStatus;
-    use crate::egui_app::tree_badges::status_badge;
-    assert_eq!(status_badge(OpStatus::Never, false, 0), Icon::BadgeNever);
-    assert_eq!(status_badge(OpStatus::Ok, false, 0), Icon::BadgeOk);
-    assert_eq!(status_badge(OpStatus::Stale, false, 0), Icon::BadgeStale);
-    assert_eq!(status_badge(OpStatus::Ok, false, 2), Icon::BadgeWarning);
-    assert_eq!(status_badge(OpStatus::Stale, false, 2), Icon::BadgeStale, "a stale path's warnings are old news");
-    for s in [OpStatus::Never, OpStatus::Ok, OpStatus::Stale] {
-        assert_eq!(status_badge(s, true, 0), Icon::BadgeWarning, "a BLOCKED row is refused");
+    use crate::egui_app::browser_kit::status_of;
+    use crate::egui_app::tree_state::row_tone;
+    use crate::operation_state::Word;
+    use solidcraft_ui_kit::Status;
+    for (word, mark) in [
+        (Word::Never, None),
+        (Word::UpToDate, None),
+        (Word::Stale, Some(Status::Warning)),
+        (Word::Review, Some(Status::Warning)),
+        (Word::Failed, Some(Status::Error)),
+        (Word::PostRefused, Some(Status::Error)),
+        (Word::Blocked, Some(Status::Error)),
+    ] {
+        assert_eq!(status_of(row_tone(word)), mark, "{word:?}");
     }
 }

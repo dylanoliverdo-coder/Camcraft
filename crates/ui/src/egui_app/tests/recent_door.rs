@@ -3,7 +3,7 @@
 //! button opens a list (AccessKit-labelled rows: the files by name,
 //! then "Clear recent" and "Browse…"); a click on an entry opens it
 //! through Open's own path (the unsaved prompt included); a missing
-//! file is greyed and refused by name; Clear recent empties the list;
+//! file says "(missing)" and is refused by name; Clear recent empties the list;
 //! with no entries the button is the dialog, as before. The lists
 //! survive a restart through the per-user file.
 //! Provenance: our own tests over our own shell; no HSMWorks material.
@@ -17,6 +17,20 @@ use camcraft_app::recent::{RecentFiles, RecentKind};
 use super::super::recent_drop::{BROWSE, CLEAR};
 use super::*;
 use crate::unsaved::UnsavedChoice;
+
+/// The rows of the open list, top to bottom (#5959): the kit's popup rows
+/// all have the width and the left edge of its Clear recent row.
+fn list_labels(h: &Harness<'static, ShellUi>) -> Vec<String> {
+    use egui_kittest::kittest::NodeT;
+    let clear = h.get_by_role_and_label(egui::accesskit::Role::Button, CLEAR).rect();
+    let mut rows: Vec<(f32, String)> = h
+        .query_all_by_role(egui::accesskit::Role::Button)
+        .filter(|n| (n.rect().left() - clear.left()).abs() < 0.5 && (n.rect().width() - clear.width()).abs() < 0.5)
+        .filter_map(|n| n.accesskit_node().label().map(|l| (n.rect().top(), l)))
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    rows.into_iter().map(|(_, l)| l).collect()
+}
 
 /// A fresh folder for one test, canonical (macOS temp is a symlink).
 fn temp_dir(tag: &str) -> PathBuf {
@@ -41,7 +55,6 @@ fn saved_project(path: &std::path::Path) {
 
 #[test]
 fn the_door_lists_entries_then_clear_and_browse_with_accesskit_labels() {
-    use egui_kittest::kittest::NodeT;
     let d = temp_dir("structural");
     let (a, b) = (d.join("a.camproj"), d.join("b.camproj"));
     saved_project(&a);
@@ -58,13 +71,10 @@ fn the_door_lists_entries_then_clear_and_browse_with_accesskit_labels() {
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Open").click();
     h.run_steps(2);
     assert_eq!(h.state().state.ribbon_recent_open, Some(RecentKind::Project));
-    let labels: Vec<String> = h
-        .query_all_by_role(egui::accesskit::Role::MenuItem)
-        .filter_map(|n| n.accesskit_node().label())
-        .collect();
+    let labels: Vec<String> = list_labels(&h);
     assert_eq!(labels, ["gone.camproj (missing)", "b.camproj", "a.camproj", CLEAR, BROWSE], "newest first");
     for label in &labels {
-        h.get_by_role_and_label(egui::accesskit::Role::MenuItem, label);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, label);
     }
     // The Model list is its own, and empty.
     assert!(h.state().state.recent.list(RecentKind::Model).is_empty());
@@ -85,7 +95,7 @@ fn a_click_on_an_entry_opens_it_through_open() {
     assert_eq!(h.state().state.project_path, None);
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Open").click();
     h.run_steps(2);
-    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "job.camproj").click();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "job.camproj").click();
     h.run_steps(2);
     let st = &h.state().state;
     assert_eq!(st.ribbon_recent_open, None, "a choice closes the list");
@@ -105,8 +115,10 @@ fn a_recent_project_over_unsaved_changes_takes_opens_prompt() {
     h.run();
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Open").click();
     h.run_steps(2);
-    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "other.camproj").click();
-    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "other.camproj").click();
+    // egui 0.37 needs more than two frames before the new modal is in the
+    // AccessKit tree: let the frames settle, as the unsaved.rs tests do.
+    h.run();
     assert!(h.state().state.unsaved_prompt.is_some(), "the open is held for the prompt");
     h.get_by_label("Unsaved changes");
     crate::actions::resolve_unsaved(&mut h.state_mut().state, UnsavedChoice::DontSave);
@@ -116,7 +128,6 @@ fn a_recent_project_over_unsaved_changes_takes_opens_prompt() {
 
 #[test]
 fn a_missing_entry_is_refused_by_name() {
-    use egui_kittest::kittest::NodeT;
     let d = temp_dir("missing");
     let gone = d.join("gone.camproj");
     let mut h = shell_harness();
@@ -125,12 +136,12 @@ fn a_missing_entry_is_refused_by_name() {
     h.run();
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Open").click();
     h.run_steps(2);
-    let missing = h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "gone.camproj (missing)");
-    assert!(missing.accesskit_node().is_disabled());
-    missing.click();
+    // #5959: the kit row of a gone file stays pickable; the pick refuses
+    // it by name.
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "gone.camproj (missing)").click();
     h.run_steps(2);
     let st = &h.state().state;
-    assert!(st.status.contains("gone.camproj is missing"), "refused by name: {}", st.status);
+    assert!(st.reason_only_in_card("gone.camproj is missing"), "refused by name: {}", st.issues_view.reasons.text());
     assert!(st.unsaved_prompt.is_none(), "a missing file asks nothing");
     assert_eq!(st.project_path, None, "nothing opened");
     assert_eq!(st.history.is_dirty(), dirty, "the document is untouched");
@@ -139,7 +150,7 @@ fn a_missing_entry_is_refused_by_name() {
     // between the frame that drew it and the click).
     h.state_mut().state.pending.push_back(CommandKind::OpenRecent(RecentKind::Model, d.join("gone.stl")));
     h.run_steps(2);
-    assert!(h.state().state.status.contains("gone.stl is missing"), "{}", h.state().state.status);
+    assert!(h.state().state.reason_only_in_card("gone.stl is missing"), "{}", h.state().state.issues_view.reasons.text());
 }
 
 #[test]
@@ -150,7 +161,7 @@ fn clear_recent_empties_the_list() {
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Model").click();
     h.run_steps(2);
     assert_eq!(h.state().state.ribbon_recent_open, Some(RecentKind::Model));
-    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, CLEAR).click();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, CLEAR).click();
     h.run_steps(2);
     let st = &h.state().state;
     assert!(st.recent.list(RecentKind::Model).is_empty(), "Clear recent empties it");
@@ -169,7 +180,7 @@ fn a_recent_model_imports_through_the_worker_and_is_noted() {
     h.run();
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Model").click();
     h.run_steps(2);
-    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "bracket.stl").click();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "bracket.stl").click();
     h.run_steps(2);
     h.state_mut().state.settle();
     h.run_steps(2);
@@ -196,7 +207,7 @@ fn an_empty_list_and_browse_open_todays_dialog() {
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Open").click();
     h.run_steps(2);
     assert!(!queued(&h), "with recents the button opens its list");
-    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, BROWSE).click();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, BROWSE).click();
     h.run_steps(2);
     assert!(queued(&h), "Browse… opens the dialog");
     h.state_mut().state.pending.clear();
@@ -220,4 +231,31 @@ fn the_lists_survive_a_restart_and_a_corrupt_file_starts_empty() {
     third.load_recent_from(file);
     assert_eq!(third.recent, RecentFiles::default(), "a corrupt file starts empty");
     assert!(third.status.contains("starting empty"), "and says so: {}", third.status);
+}
+
+/// #1876: the Model list's dialog row says "Import…", the Model door's
+/// own verb, and opens the import dialog; the Project list keeps "Browse…".
+#[test]
+fn the_model_list_offers_import_in_place_of_browse() {
+    // Undrained: the queued dialog command is read, never run.
+    let mut h = Harness::builder()
+        .with_size(Vec2::new(1280.0, 720.0))
+        .build_ui_state(frame_undrained, ShellUi::seeded());
+    h.state_mut().state.recent.add(RecentKind::Model, &cube_path());
+    h.state_mut().state.recent.add(RecentKind::Project, &cube_path());
+    h.run();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Model").click();
+    h.run_steps(2);
+    let labels: Vec<String> = list_labels(&h);
+    assert_eq!(labels.last().map(String::as_str), Some("Import…"), "{labels:?}");
+    assert!(!labels.iter().any(|l| l == BROWSE), "{labels:?}");
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Import…").click();
+    h.run_steps(2);
+    let st = &h.state().state;
+    assert!(st.pending.iter().any(|c| matches!(c, CommandKind::OpenModelDialog)), "Import… opens the model dialog");
+    h.state_mut().state.pending.clear();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Open").click();
+    h.run_steps(2);
+    let labels: Vec<String> = list_labels(&h);
+    assert_eq!(labels.last().map(String::as_str), Some(BROWSE), "the Project list keeps Browse…: {labels:?}");
 }

@@ -3,12 +3,13 @@
 //! Gate map (M4.4): covers ui::egui_app::wire_page.
 
 use egui::accesskit::Role;
-use egui_kittest::{Harness, kittest::{Queryable, NodeT}};
+use crate::egui_app::test_harness::Harness;
+use egui_kittest::kittest::{Queryable, NodeT};
 use camcraft_app::{model, operation::{OpParams, WireContourOp}};
 use crate::state::{CommandKind, State};
 use super::super::dialog_tests::page;
 
-fn wire_page() -> Harness<'static, State> {
+pub(in crate::egui_app) fn wire_page() -> Harness<'static, State> {
     let mut st = super::super::dialog_tests::opened(super::super::dialog_tests::face());
     let machine = camcraft_app::machine::parse_mch(include_str!("../../../app/tests/edm/wire-iso-fixture.mch")).expect("fixture");
     st.pending.push_back(CommandKind::EditMachineApply { path: "wire-test.mch".into(), machine: Box::new(machine) });
@@ -28,7 +29,7 @@ fn wire_page() -> Harness<'static, State> {
     h
 }
 
-fn draft<'a>(h: &'a Harness<'static, State>) -> &'a WireContourOp {
+pub(in crate::egui_app) fn draft<'a>(h: &'a Harness<'static, State>) -> &'a WireContourOp {
     let OpParams::WireContour(w) = &h.state().op_ui.params else { panic!("wire draft") };
     w
 }
@@ -48,8 +49,15 @@ fn press(h: &mut Harness<'static, State>, label: &str) {
     h.run_steps(3);
 }
 
+/// Scroll a row's label into view. A click on the label would land on
+/// the row's control, which carries the same name (#1119).
+fn show_row(h: &mut Harness<'static, State>, row: &str) {
+    h.get_by_role_and_label(Role::Label, row).scroll_to_me();
+    h.run_steps(3);
+}
+
 fn choose(h: &mut Harness<'static, State>, row: &str, choice: &str) {
-    let r = h.get_by_label(row).rect();
+    let r = h.get_by_role_and_label(Role::Label, row).rect();
     h.query_all_by_role(Role::ComboBox)
         .find(|n| (n.rect().center().y - r.center().y).abs() < 12.0)
         .expect("condition combo on row").click();
@@ -179,7 +187,7 @@ fn wire_sync_pick_button_arms_and_says_the_next_click() {
     h.state_mut().op_tab = super::super::op_tabs::SEC_GEO;
     h.run_steps(3);
     press(&mut h, "4-axis (upper and lower profiles)");
-    press(&mut h, "Pairing");
+    show_row(&mut h, "Pairing");
     choose(&mut h, "Pairing", "By sync points");
     assert!(h.query_by_label("Pick sync points in the viewport").is_some(), "the pick button shows");
     press(&mut h, "Pick sync points in the viewport");
@@ -204,7 +212,7 @@ fn wire_four_axis_states_the_stand_off_choice_and_the_verify_tolerance() {
     assert_eq!((four.widening, four.verify_tolerance), (WireWidening::PerRuling, 0.0));
     assert!(h.query_by_label("Verify tolerance").is_some(), "the verify tolerance row shows");
     assert!(h.query_all_by_role(Role::ComboBox).any(|n| n.value().as_deref() == Some("Only where the surface twists")));
-    press(&mut h, "Stand off");
+    show_row(&mut h, "Stand off");
     choose(&mut h, "Stand off", "The same all round");
     assert_eq!(draft(&h).four_axis.as_ref().expect("the block").widening, WireWidening::Uniform);
 }
@@ -248,6 +256,29 @@ fn wire_sharp_inside_corners_toggle_applies_and_undoes() {
     assert!(st.history.undo(&st.world));
     assert!(!live(&h).sharp_corners, "one undo restores the default");
 }
+
+/// #3216: the closing overlap edits the draft and Apply stores it as
+/// one undoable edit, and the side combo offers the centre slit.
+#[test]
+fn wire_closing_overlap_and_centre_side_apply_and_undo() {
+    let mut h = wire_page();
+    h.state_mut().op_tab = super::super::op_tabs::SEC_GEO;
+    h.run_steps(3);
+    assert_eq!(draft(&h).overlap, 0.0, "the plain lap by default");
+    assert!(h.query_by_label("Closing overlap").is_some(), "the overlap row shows");
+    if let OpParams::WireContour(w) = &mut h.state_mut().op_ui.params {
+        w.overlap = 1.5;
+    }
+    h.run_steps(3);
+    press(&mut h, "Apply");
+    h.state_mut().drain_actions();
+    assert_eq!(live(&h).overlap, 1.5);
+    let st = h.state_mut();
+    assert!(st.history.undo(&st.world));
+    assert_eq!(live(&h).overlap, 0.0, "one undo restores the plain lap");
+    assert!(super::SIDES.iter().any(|s| s.contains("Centre")), "the centre slit is offered as a side");
+}
+
 
 /// #3991: the tangent arc lead is off by default (the straight lead), its
 /// row is on the geometry tab, turning it on seeds the default radius,
@@ -298,5 +329,64 @@ fn open_cut_hides_the_agie_statements_for_another_wire_post() {
     open_cut(&mut h);
     for row in rows {
         assert!(h.query_by_label(row).is_some(), "{row} is missing for the Agie post");
+    }
+}
+
+/// #4243: the compensation mode is a choice on the geometry tab; the
+/// default is computer, and Apply stores the choice as one undoable edit.
+#[test]
+fn wire_compensation_mode_applies_and_undoes() {
+    use camcraft_app::links::Compensation;
+    let mut h = wire_page();
+    h.state_mut().op_tab = super::super::op_tabs::SEC_GEO;
+    h.run_steps(3);
+    assert_eq!(draft(&h).compensation, Compensation::Computer, "computer by default");
+    show_row(&mut h, "Compensation");
+    choose(&mut h, "Compensation", "In control (G41/G42)");
+    assert_eq!(draft(&h).compensation, Compensation::Control);
+    assert_eq!(live(&h).compensation, Compensation::Computer, "edits wait for Apply");
+    press(&mut h, "Apply");
+    h.state_mut().drain_actions();
+    assert_eq!(live(&h).compensation, Compensation::Control, "{}", h.state().status);
+    let st = h.state_mut();
+    assert!(st.history.undo(&st.world));
+    assert_eq!(live(&h).compensation, Compensation::Computer, "one undo restores the computer mode");
+}
+
+/// #4243: a control mode on an open run shows the command door's own
+/// refusal on the page, and Apply refuses it and changes nothing.
+#[test]
+fn wire_compensation_shows_the_door_refusal() {
+    use camcraft_app::links::Compensation;
+    let mut h = wire_page();
+    h.state_mut().op_tab = super::super::op_tabs::SEC_GEO;
+    if let OpParams::WireContour(w) = &mut h.state_mut().op_ui.params {
+        w.side = camcraft_app::operation::WireSide::Left;
+        w.compensation = Compensation::Wear;
+    }
+    h.run_steps(3);
+    let why = "wear compensation is stated with an open run";
+    assert!(h.query_by_label_contains(why).is_some(), "the page shows the refusal before Apply");
+    press(&mut h, "Apply");
+    h.state_mut().drain_actions();
+    h.run_steps(3);
+    assert_eq!(live(&h).compensation, Compensation::Computer, "a refused edit changes no live parameters");
+    assert!(h.state().status.contains(why), "the status names the refusal: {}", h.state().status);
+}
+
+/// #1953 page law for the wire geometry tab (#4243): the compensation
+/// row stands under the side and over the run-out clearance.
+#[test]
+fn layout_page_wire() {
+    let mut h = wire_page();
+    h.state_mut().op_tab = super::super::op_tabs::SEC_GEO;
+    h.run_steps(3);
+    let mut last: Option<(&str, f32)> = None;
+    for row in ["Side", "Compensation", "Run-out clearance"] {
+        let top = h.get_by_role_and_label(Role::Label, row).rect().top();
+        if let Some((prev, y)) = last {
+            assert!(top > y, "wire page: {row:?} (top {top}) must be under {prev:?} (top {y})");
+        }
+        last = Some((row, top));
     }
 }

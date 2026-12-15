@@ -16,7 +16,7 @@ const RED: [f32; 3] = [1.0, 0.0, 0.0];
 /// A flat opaque sheet at z = 0, counter-clockwise from above.
 fn floor(h: f32) -> GpuPart {
     let q = [[-h, -h, 0.0], [h, -h, 0.0], [h, h, 0.0], [-h, -h, 0.0], [h, h, 0.0], [-h, h, 0.0]];
-    GpuPart { verts: q.to_vec(), selected: false, stock: false, fill: false, classes: Vec::new() }
+    GpuPart { source: None, verts: q.to_vec(), selected: false, stock: false, fill: false, classes: Vec::new() }
 }
 
 fn seg(a: [f32; 3], b: [f32; 3]) -> [[f32; 6]; 2] {

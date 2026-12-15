@@ -66,6 +66,36 @@ pub fn disc_with_hole(radius: f64) -> Mesh {
     Mesh::from_facets(f)
 }
 
+/// #6125: the disc with a revolved hole whose wall follows `profile`,
+/// (r, z) pairs from the mouth in the top face down to the floor of the
+/// narrow bore (a counterbore, a countersink, a step). Outward-wound.
+pub fn disc_with_profile(profile: &[(f64, f64)]) -> Mesh {
+    let n = 96;
+    let at = |r: f64, k: usize, z: f64| {
+        let a = std::f64::consts::TAU * (k % n) as f64 / n as f64;
+        Point3::new(r * a.cos(), r * a.sin(), z)
+    };
+    let quad = |a: Point3, b: Point3, c: Point3, d: Point3, f: &mut Vec<Triangle>| {
+        f.push(Triangle::new(a, b, c));
+        f.push(Triangle::new(a, c, d));
+    };
+    let (Some(&(r_top, _)), Some(&(r_bot, z_bot))) = (profile.first(), profile.last()) else {
+        return Mesh::from_facets(Vec::new());
+    };
+    let mut f = Vec::new();
+    for k in 0..n {
+        quad(at(18.0, k, BOTTOM), at(18.0, k + 1, BOTTOM), at(18.0, k + 1, TOP), at(18.0, k, TOP), &mut f);
+        quad(at(18.0, k, TOP), at(18.0, k + 1, TOP), at(r_top, k + 1, TOP), at(r_top, k, TOP), &mut f);
+        for w in profile.windows(2) {
+            let ((r0, z0), (r1, z1)) = (w[0], w[1]);
+            quad(at(r1, k + 1, z1), at(r1, k, z1), at(r0, k, z0), at(r0, k + 1, z0), &mut f);
+        }
+        f.push(Triangle::new(Point3::new(0.0, 0.0, z_bot), at(r_bot, k, z_bot), at(r_bot, k + 1, z_bot)));
+        f.push(Triangle::new(Point3::new(0.0, 0.0, BOTTOM), at(18.0, k + 1, BOTTOM), at(18.0, k, BOTTOM)));
+    }
+    Mesh::from_facets(f)
+}
+
 /// The thread's hole: the minor wall of `radius`, threaded down to `FLOOR`.
 pub fn hole(radius: f64) -> Hole {
     Hole { xy: Point2::new(0.0, 0.0), radius, entry_z: TOP, floor_z: FLOOR, through: false, stepped: false }
@@ -131,6 +161,11 @@ pub fn drill(radius: f64, floor: f64) -> OpParams {
 /// A world holding the disc (hole of `model_radius`), a box stock
 /// around it and the named tools; nothing machined yet.
 pub fn bare_world(model_radius: f64, tools: &[(&str, Tool)]) -> (World, History) {
+    bare_world_of(disc_with_hole(model_radius), tools)
+}
+
+/// [`bare_world`] around any disc `mesh` (#6125: a stepped hole).
+pub fn bare_world_of(mesh: Mesh, tools: &[(&str, Tool)]) -> (World, History) {
     let world = new_world();
     let mut history = History::default();
     let stock_at = Location { pos: Point3::new(0.0, 0.0, BOTTOM), ..Location::default() };
@@ -139,7 +174,7 @@ pub fn bare_world(model_radius: f64, tools: &[(&str, Tool)]) -> (World, History)
     for (name, tool) in tools {
         history.execute(&world, AddTool::new(&world, name, tool.clone()).expect("tool"));
     }
-    history.execute(&world, ImportModel::from_mesh("disc", disc_with_hole(model_radius)));
+    history.execute(&world, ImportModel::from_mesh("disc", mesh));
     (world, history)
 }
 
@@ -163,6 +198,7 @@ pub fn world_with(model_radius: f64, tools: &[(&str, Tool)]) -> (World, History)
 pub fn make(world: &World, history: &mut History, tool: &str, params: OpParams) -> Toolpath {
     let op = CreateOperation::new(world, "Thread1", tool, SrcRef::Entity("disc".into()), params);
     history.execute(world, op.expect("create op"));
+    regen_paired(world, history, "Drill1");
     history.execute(world, GenerateOperation::new(world, "Thread1").expect("generate op"));
     let e = model::find_by_name(world, "Thread1").expect("op");
     model::toolpath_of(world, &e).expect("cached path").path
@@ -179,4 +215,50 @@ pub fn assert_clean(world: &World) {
     assert_eq!(posting::verification_gate(world), Vec::<String>::new(), "the post gate");
     let sim = simulate_document(world).expect("the thread program simulates");
     assert_eq!(sim.dev.gouge_cells, 0, "worst {:.3} mm at {:?}", sim.dev.max_gouge, sim.dev.max_gouge_at);
+}
+
+/// #6125: a Tap or Thread op made on a tap drill's axis pairs that drill
+/// (an input of its stamp), so the drill `name` reads Stale: generate it
+/// again, as a user does before the post.
+pub fn regen_paired(world: &World, history: &mut History, name: &str) {
+    if let Some(d) = model::find_by_name(world, name)
+        && camcraft_app::operation::status_of(world, &d) == camcraft_app::operation::OpStatus::Stale
+    {
+        history.execute(world, GenerateOperation::new(world, name).expect("regenerate the paired drill"));
+    }
+}
+
+/// #6125: an M8 hole modelled at its minor wall under the step `profile`
+/// draws, its record as recognition reads it, tap-drilled under the
+/// minor ahead (to `DRILL_FLOOR`) and threaded to `FLOOR`: the thread
+/// generate's result.
+pub fn stepped_thread(profile: &[(f64, f64)]) -> (World, Result<Toolpath, String>) {
+    let mesh = disc_with_profile(profile);
+    let rec = camcraft_app::drilling::recognize(&mesh.facets).first().cloned().expect("the hole is recognised");
+    thread_on(mesh, Hole { floor_z: FLOOR, ..rec })
+}
+
+/// #6125: [`stepped_thread`] with the hand-entered record `hole` on the
+/// disc `mesh`.
+pub fn thread_on(mesh: Mesh, hole: Hole) -> (World, Result<Toolpath, String>) {
+    let (world, mut history) = bare_world_of(mesh, &[(MULTI, catalog_tool(MULTI))]);
+    drill_ahead(&world, &mut history, tap_drill_for(R_M8), DRILL_FLOOR);
+    let mut params = thread(R_M8, None, ThreadHand::Right, true);
+    if let OpParams::Thread { holes, .. } = &mut params {
+        *holes = vec![hole];
+    }
+    let op = CreateOperation::new(&world, "Thread1", MULTI, SrcRef::Entity("disc".into()), params).expect("create op");
+    history.execute(&world, op);
+    let made = GenerateOperation::new(&world, "Thread1").map_err(|e| e.to_string()).map(|c| {
+        history.execute(&world, c);
+        let e = model::find_by_name(&world, "Thread1").expect("op");
+        model::toolpath_of(&world, &e).expect("cached path").path
+    });
+    (world, made)
+}
+
+/// #6125: the M8 record a hand enters for a stepped hole: the minor wall,
+/// its mouth at `entry_z`, threaded to `FLOOR`.
+pub fn stepped_hole(entry_z: f64) -> Hole {
+    Hole { xy: Point2::new(0.0, 0.0), radius: R_M8, entry_z, floor_z: FLOOR, through: false, stepped: true }
 }

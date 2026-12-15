@@ -16,7 +16,7 @@
 //! read back from the stored alignment (plain rigid-body math); ISO 965-1
 //! metric thread sizes; no vendor material consulted.
 //!
-//! Gate map (#2276): covers app::setup_align, app::operation::material
+//! Gate map (#2276): covers app::setup_align, app::operation::material_holes
 //! (detect_holes), app::operation::job, app::posting, app::stock_sim.
 //! Lane shape (M4.4): every test here runs in seconds.
 
@@ -140,6 +140,7 @@ fn document(case: Case, tool: &str) -> (World, History) {
 
 fn contour_params() -> OpParams {
     OpParams::Contour {
+        floor_stock: 0.0,
         stock_to_leave: 0.0,
         clearance_z: Height::fixed(30.0),
         retract_z: Height::fixed(24.0),
@@ -161,6 +162,8 @@ fn contour_params() -> OpParams {
         tilt: None,
         links: camcraft_app::links::Links::PLANAR,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: Default::default(),
     }
 }

@@ -23,6 +23,20 @@ pub(super) fn height_fields(params: &OpParams) -> [(&'static str, &'static str, 
             ("TOP", "Top of Plate Z", Some(p.top_z)),
             ("BOT", "Bottom of Plate Z", Some(p.bottom_z)),
         ],
+        // The laser cut (#4081): the same three planes.
+        OpParams::LaserProfile(p) => [
+            ("CLR", "Clearance Z", Some(p.clearance_z)),
+            ("RET", "Retract Z", None),
+            ("TOP", "Top of Plate Z", Some(p.top_z)),
+            ("BOT", "Bottom of Plate Z", Some(p.bottom_z)),
+        ],
+        // The center punch (#4587): the travel plane and the plate's top.
+        OpParams::CenterPunch(p) => [
+            ("CLR", "Clearance Z", Some(p.clearance_z)),
+            ("RET", "Retract Z", None),
+            ("TOP", "Top of Plate Z", Some(p.top_z)),
+            ("BOT", "Bottom of Plate Z", None),
+        ],
         // The wire cut (#532): the two programmed planes; no rapids
         // plane, no hop.
         OpParams::WireContour(p) => [
@@ -239,6 +253,12 @@ pub(super) fn height_fields(params: &OpParams) -> [(&'static str, &'static str, 
         // cylinder its moves ride, a ball-center distance from the
         // axis the sheet says plainly.
         OpParams::RotaryFlow {
+            clearance_z,
+            retract_z,
+            ..
+        }
+        // #6462: the guided passes state the same two radii.
+        | OpParams::RotaryGuided {
             clearance_z,
             retract_z,
             ..

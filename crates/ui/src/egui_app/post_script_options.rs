@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use camcraft_app::post::options::{DeclaredOption, OptionKind, OptionValue};
 use camcraft_app::{posting, setup_post_options};
-use egui::{ComboBox, DragValue, TextEdit, Ui, WidgetInfo, WidgetType};
+use egui::{ComboBox, Role, TextEdit, Ui, WidgetInfo};
 
 use super::fields;
 use super::layout::{check_row, group, hint, prop_row_hint};
@@ -60,7 +60,7 @@ fn draw_option_row(
             let mut b = matches!(*val, OptionValue::Bool(true));
             let r = check_row(ui, &opt.title, &mut b);
             r.widget_info(|| {
-                WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), b, &opt.title)
+                WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), b, &opt.title)
             });
             if !opt.description.is_empty() {
                 hint(ui, &opt.description);
@@ -79,7 +79,8 @@ fn draw_option_row(
             let lo = min.unwrap_or(i64::MIN / 2);
             let hi = max.unwrap_or(i64::MAX / 2);
             let changed = prop_row_hint(ui, &opt.title, &opt.description, |ui| {
-                let r = fields::named(ui.add(DragValue::new(&mut i).range(lo..=hi)), &opt.title);
+                // #5038: the seam's commit policy - focus without typing writes nothing.
+                let r = fields::named(fields::numeric::add(ui, &mut i, lo..=hi, fields::numeric::Field::new(1.0)), &opt.title);
                 r.changed()
             });
             if changed {
@@ -96,10 +97,7 @@ fn draw_option_row(
             let lo = min.unwrap_or(-1e9);
             let hi = max.unwrap_or(1e9);
             let changed = prop_row_hint(ui, &opt.title, &opt.description, |ui| {
-                let r = fields::named(
-                    ui.add(DragValue::new(&mut f).speed(0.1).range(lo..=hi)),
-                    &opt.title,
-                );
+                let r = fields::named(fields::numeric::add(ui, &mut f, lo..=hi, fields::numeric::Field::new(0.1)), &opt.title);
                 r.changed()
             });
             if changed {
@@ -126,7 +124,7 @@ fn draw_option_row(
                 }
                 return changed;
             }
-            let id = ui.id().with((id_prefix, &opt.key));
+            let id = ui.scope_id().with((id_prefix, &opt.key));
             let mut draft: String = ui
                 .data_mut(|d| d.get_temp::<String>(id))
                 .unwrap_or_else(|| shown.clone());

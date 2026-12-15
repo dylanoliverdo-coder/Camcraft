@@ -9,6 +9,11 @@
 //! whose top face is a bilinear B-spline tilted by the gap along x while
 //! its top edges stay flat, so its edges at the far side lie the gap off
 //! the top surface.
+//! #6304 (the proved reading of a raised edge): `rim_0p009_inside_wall.step`
+//! and `rim_0p030_far_side.step` are the same made-up cylinder with its top
+//! rim, in its 3D curve and its pcurve on the top plane, drawn off the wall:
+//! 0.009 mm inside it all round, and, through the seam vertex on the wall,
+//! 0.030 mm inside it on the far side (centre (0.015, 0), radius 9.985 mm).
 //! Provenance: our own fixtures, written from ISO 10303-21/-42.
 //!
 //! Gate map (#2976): covers camcraft_kernel::step_edge_gap,
@@ -74,6 +79,39 @@ fn a_gap_just_under_twice_the_stated_tolerance_reads_with_a_note() {
     assert!(matches!(at_chord, Err(MeshRefusal::FaceCapped { .. })), "{at_chord:?}");
     let loose = machining_mesh(&i.solids[0], EDGE_GAP_LIMIT_MM, &stop).expect("meshes at 0.02 mm");
     assert!(loose.report.deviation.largest() <= EDGE_GAP_LIMIT_MM, "{:?}", loose.report.deviation);
+}
+
+/// #5175: a CURVED edge that lies off its surface adds its gap to the sag of
+/// its own chords. Fixture (our own, made up; no part of any real model): a
+/// plain cylinder of radius 10 mm and height 15 mm as a STEP translator
+/// writes it, with one number edited twice and the stated tolerance set -
+/// the top rim circle, in its 3D curve and in its pcurve on the top plane,
+/// is drawn at radius 9.991 mm, 0.009 mm inside the wall, and the file
+/// states 0.01 mm. At the loose chord of 0.02 mm the rim's chords sag
+/// 0.013 mm more: 0.022 mm off the wall. One finer plan leaves room for the
+/// gap, and the mesh is handed out measured inside 0.02 mm.
+#[test]
+fn a_curved_edge_off_its_surface_meshes_at_the_loose_chord_on_one_finer_plan() {
+    let i = import("edge_gap/rim_0p009_inside_wall.step").expect("the gap is under the 0.02 mm cap");
+    assert_eq!(i.solids.len(), 1);
+    assert_eq!(i.edge_gap.cap.stated_mm, Some(0.01));
+    assert_eq!(i.edge_gap.loose_chord_mm(CHORD), Some(EDGE_GAP_LIMIT_MM));
+    let stop = solidcore::kernel::CancelToken::new();
+    // At the chord the gap alone is over it, however fine the plan.
+    let at_chord = machining_mesh(&i.solids[0], CHORD, &stop);
+    assert!(matches!(at_chord, Err(MeshRefusal::FaceCapped { .. })), "{at_chord:?}");
+    let loose = machining_mesh(&i.solids[0], EDGE_GAP_LIMIT_MM, &stop).expect("meshes at 0.02 mm on one finer plan");
+    assert!(loose.report.deviation.largest() <= EDGE_GAP_LIMIT_MM, "{:?}", loose.report.deviation);
+    assert!(
+        loose.report.notes.iter().any(|n| n == "replanned at 1e-2 mm chord to meet the requested 2e-2 mm measured tolerance"),
+        "the finer plan is said: {:?}",
+        loose.report.notes
+    );
+    assert!(
+        loose.report.notes.iter().any(|n| n.starts_with("face 0: ") && n.ends_with("within the 2e-2 mm asked")),
+        "the face over its finer plan is named: {:?}",
+        loose.report.notes
+    );
 }
 
 #[test]
@@ -146,4 +184,148 @@ fn the_tracked_fixtures_keep_a_tight_gap_and_no_looser_mesh() {
         assert_eq!(i.edge_gap.loose_chord_mm(CHORD), None, "{file}");
         assert!(!i.notes.iter().any(|n| n.contains("an edge lies")), "{file}: {:?}", i.notes);
     }
+}
+
+/// #6304: the proved reading of a raised edge is never under the edge's
+/// true gap. Each fixture's gap is known by construction: the two rims are
+/// drawn 0.009 mm and 0.030 mm inside the wall with the file's own pcurves,
+/// and the two boxes tilt their top by 0.018 mm and 0.009 mm with no pcurve
+/// in the file, so the kernel makes the trims.
+#[test]
+fn the_proved_reading_is_never_under_the_true_gap() {
+    use camcraft_kernel::step_edge_gap::proved_raised_edge_gap;
+    for (file, gap) in [
+        ("edge_gap/rim_0p009_inside_wall.step", 0.009),
+        ("edge_gap/rim_0p030_far_side.step", 0.030),
+        ("edge_gap/edge_gap_018_stated_010.step", 0.018),
+        ("edge_gap/edge_gap_009_unstated.step", 0.009),
+    ] {
+        let i = import(file).unwrap_or_else(|e| panic!("{file} reads: {e}"));
+        let stop = solidcore::kernel::CancelToken::new();
+        let proved = i
+            .solids
+            .iter()
+            .map(|s| proved_raised_edge_gap(&s.record, 0.0, &stop))
+            .fold(0.0, f64::max);
+        assert!(proved >= gap - 1e-6, "{file}: proved {proved} mm, under the true gap of {gap} mm");
+        assert!(
+            i.edge_gap.widest_mm >= gap - 1e-6,
+            "{file}: read {} mm, under the true gap of {gap} mm",
+            i.edge_gap.widest_mm
+        );
+    }
+}
+
+/// #6304: a rim edge with its own pcurves that lies 0.030 mm inside the
+/// wall, over the 0.02 mm cap, reads (its vertex is on the wall), and its
+/// reading is over the cap. The machining mesh refuses its face at the
+/// chord and again at the looser chord: no reading of the gap lets the
+/// model pass.
+#[test]
+fn a_trimmed_edge_over_the_cap_is_refused_by_the_mesh_at_each_chord() {
+    let i = import("edge_gap/rim_0p030_far_side.step").expect("the rim's vertex is on the wall, so the file reads");
+    assert_eq!(i.solids.len(), 1);
+    assert!(i.edge_gap.widest_mm > EDGE_GAP_LIMIT_MM, "read {} mm", i.edge_gap.widest_mm);
+    assert_eq!(i.edge_gap.loose_chord_mm(CHORD), Some(EDGE_GAP_LIMIT_MM));
+    let stop = solidcore::kernel::CancelToken::new();
+    for chord in [CHORD, EDGE_GAP_LIMIT_MM] {
+        match machining_mesh(&i.solids[0], chord, &stop) {
+            Err(MeshRefusal::FaceCapped { face: 0, sag, tol }) => {
+                assert!(sag > EDGE_GAP_LIMIT_MM, "chord {chord}: sag {sag} mm");
+                assert!(near(tol, chord), "chord {chord}: tolerance {tol} mm");
+            }
+            Err(e) => panic!("chord {chord}: the rim face must be refused as capped, got {e}"),
+            Ok(_) => panic!("chord {chord}: the rim must not mesh"),
+        }
+    }
+}
+
+/// #2903 item 4: the bowed seam of the #5175 fixture past the cap is never
+/// meshed. The same cylinder with its top rim circle drawn at radius 9.979
+/// mm (3D curve and pcurve): 0.021 mm inside the wall, past twice the
+/// stated 0.01 mm and past the 0.02 mm cap.
+#[test]
+fn a_curved_edge_bowed_past_twice_the_stated_tolerance_is_never_meshed() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/models/edge_gap/rim_0p009_inside_wall.step");
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    assert_eq!(text.matches(",9.991);").count(), 2, "fixture layout changed");
+    let bytes = text.replace(",9.991);", ",9.979);").into_bytes();
+    let read = bounded_cancel("rim 0.021 mm inside", CASE_TIMEOUT, move |stop| {
+        import_step(&mut SolidcoreKernel::default(), &bytes, stop)
+    });
+    // Observed (#2903): refused at the read. The rim's vertex stays on the
+    // wall (radius 10), so it sits the bow off its own edges, over the
+    // vertex limit the file's tolerance gives.
+    match read {
+        Ok(i) => panic!("a rim bowed 0.021 mm off its wall must be refused, read {} solid(s)", i.solids.len()),
+        Err(e) => {
+            let s = e.to_string();
+            assert!(s.contains("first #15 at check: a vertex sits 2.100e-2 mm off its edges"), "refusal: {s}");
+            assert!(s.contains("(limit 0.01 mm; the file states a tolerance of 0.01 mm)"), "refusal: {s}");
+        }
+    }
+}
+
+/// #6594 (owner decision O4): the import measures each edge of a solid, and
+/// a measured gap is never under the true gap of the fixture.
+#[test]
+fn each_edge_gap_the_import_measures_is_never_under_the_true_gap() {
+    for (file, gap) in [
+        ("edge_gap/rim_0p009_inside_wall.step", 0.009),
+        ("edge_gap/rim_0p030_far_side.step", 0.030),
+        ("edge_gap/edge_gap_018_stated_010.step", 0.018),
+        ("edge_gap/edge_gap_009_unstated.step", 0.009),
+    ] {
+        let i = import(file).unwrap_or_else(|e| panic!("{file} reads: {e}"));
+        let mut widest = 0.0_f64;
+        for s in &i.solids {
+            assert_eq!(s.edge_gaps.len(), s.record.edges.len(), "{file}: one entry for each edge");
+            for g in s.edge_gaps.iter().flatten() {
+                assert!(g.is_finite() && *g >= 0.0, "{file}: {g}");
+                widest = widest.max(*g);
+            }
+        }
+        assert!(widest >= gap - 1e-6, "{file}: measured {widest} mm, under the true gap of {gap} mm");
+    }
+}
+
+/// #6594: each arm that marks an edge "not measured", on a clean box whose
+/// twelve edges all measure; and the floor is a least value.
+#[test]
+fn an_edge_that_cannot_be_measured_is_marked_not_guessed() {
+    use camcraft_kernel::step_edge_gap::{MEASURED_EDGES_MAX, measured_edge_gaps, measured_edge_gaps_upto};
+    let i = import("box.step").unwrap_or_else(|e| panic!("box reads: {e}"));
+    let record = &i.solids[0].record;
+    let n = record.edges.len();
+    assert_eq!(n, 12);
+    let stop = solidcore::kernel::CancelToken::new();
+    let all = measured_edge_gaps(record, 0.0, &stop);
+    assert!(all.iter().all(|g| g.is_some_and(|g| (0.0..1e-3).contains(&g))), "{all:?}");
+    assert_eq!(i.solids[0].edge_gaps, all, "the import keeps the same reading");
+    assert!(n <= MEASURED_EDGES_MAX);
+    // The edge limit: at it, every edge; one under it, none.
+    assert!(measured_edge_gaps_upto(record, 0.0, &stop, n).iter().all(Option::is_some));
+    assert!(measured_edge_gaps_upto(record, 0.0, &stop, n - 1).iter().all(Option::is_none));
+    // The floor is the least gap of each edge; a floor that is not a length measures nothing.
+    let floored = measured_edge_gaps(record, 0.5, &stop);
+    assert!(floored.iter().all(|g| *g == Some(0.5)), "{floored:?}");
+    for bad in [f64::NAN, f64::INFINITY, -1e-9] {
+        assert!(measured_edge_gaps(record, bad, &stop).iter().all(Option::is_none), "floor {bad}");
+    }
+    // An edge whose tolerance is not a finite positive number is not measured.
+    for bad in [0.0, -0.01, f64::NAN] {
+        let mut r = record.clone();
+        r.edges[3].tolerance = bad;
+        let gaps = measured_edge_gaps(&r, 0.0, &stop);
+        assert_eq!(gaps.len(), n);
+        assert_eq!(gaps[3], None, "tolerance {bad}");
+    }
+    // A set stop measures nothing.
+    let stopped = solidcore::kernel::CancelToken::new();
+    stopped.cancel();
+    assert!(measured_edge_gaps(record, 0.0, &stopped).iter().all(Option::is_none));
+    // A record with no edges gives an empty list.
+    let mut empty = record.clone();
+    empty.edges.clear();
+    assert!(measured_edge_gaps(&empty, 0.0, &stop).is_empty());
 }

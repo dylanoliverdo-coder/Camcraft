@@ -65,7 +65,7 @@ fn toggle(state: &mut State, pick: GeoSel) {
     };
     let what = camcraft_app::pick::geo_label(&state.world, &pick);
     items.remove(i);
-    state.status = format!("{what} removed from {name}");
+    *state.status = format!("{what} removed from {name}");
     if items.is_empty() {
         state.pending.push_back(CommandKind::EditOperationLinks { name, tool: None, src: Some(SrcRef::Stock) });
     } else {
@@ -100,7 +100,7 @@ fn take_loop(state: &mut State, pick: GeoSel) {
             // No face loop through it: say so and keep the edge as a
             // plain addition, so the click is never lost in silence.
             queue_feature_pick(state, pick, true);
-            state.status = format!("{} - {why}", state.status);
+            *state.status = format!("{} - {why}", state.status);
             return;
         }
     };
@@ -121,6 +121,6 @@ fn take_loop(state: &mut State, pick: GeoSel) {
             items.push(r);
         }
     }
-    state.status = format!("{what} closed around its loop ({n} runs) in {name}");
+    *state.status = format!("{what} closed around its loop ({n} runs) in {name}");
     state.pending.push_back(CommandKind::SetOperationGeometry { name, items });
 }

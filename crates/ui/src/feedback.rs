@@ -84,7 +84,7 @@ impl State {
         if let Some((_, msg)) = self.feedback.take()
             && self.status == msg
         {
-            self.status = String::from("ready");
+            *self.status = String::from("ready");
         }
         self.feedback_ctx = None;
         self.feedback_at = None;

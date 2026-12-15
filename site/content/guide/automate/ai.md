@@ -13,8 +13,8 @@ before you accept a program.
 ## Set up the in-app panel
 
 Use the native desktop app. Open **View > Panels > AI Chat**.
-Choose **Provider**, enter a **Model** that your provider or local runtime
-can serve, and type in **Prompt**. Select **Send** to start a turn.
+Choose **Provider**, pick a model from **Choose model** or type its name in
+**Model**, and type in **Prompt**. Select **Send** to start a turn.
 **Cancel** stops further work; inspect the completed tool cards afterward.
 
 ### Cloud providers
@@ -24,23 +24,28 @@ Keep it secret, like a password. Do not put it in a chat prompt or a
 project file. Cloud use can cost money, separate from a chat subscription.
 
 Choose a cloud **Provider**, then select **Set API key...**. Paste the key
-into the password field and save it. CamCraft stores it in the OS keychain.
+into the password field and select **Save key** (or **Cancel key entry** to
+close without saving). CamCraft stores the key in the OS keychain.
 The field clears after save, cancel, or a provider change. CamCraft never
 shows the stored key. To replace it, use **Set API key...** again.
 
 The status appears when you choose a provider. **Ready (key from keychain)**
-or **Ready (key from environment)** means that CamCraft found a key.
+or **Ready (key from environment; overrides the keychain)** means that CamCraft
+found a key.
 It does not prove that the key works or that the account has credits.
 **No key - Set API key...** means that you must add a key. **Test** stays
 disabled until CamCraft finds a key.
 Select **Test** to check access with a small request to the selected model.
 CamCraft removes spaces around the **Model** text. An empty **Model** uses the
-provider's default model. The result names the model that was tested.
+provider's default model and shows that ID as the field hint. The result names
+the model that was tested. If you edit **Model** after a test, the status reads
+`Model changed. Click Test to test this model.`. Open **API key help** in the
+panel for provider key, billing and spend-limit links.
 A failed test shows the cause (for example a rejected key, an unknown model,
 billing, a rate limit or the network), the model and host, what to try, and
 the provider's error text. The key is never shown. The app log gets the same
 text, so you can add it to a bug report.
-The provider can bill this request. Clear **Offline only** before a cloud test.
+The provider can bill this request. Clear **Offline only** in **Settings > AI** before a cloud test.
 **Remove** deletes the keychain entry only. It does not revoke the key at
 the provider or remove an environment variable.
 
@@ -61,7 +66,7 @@ See Anthropic's [API key instructions](https://platform.claude.com/docs/en/get-a
 1. Sign in to the [OpenAI API keys page](https://platform.openai.com/api-keys).
 2. Create a secret key. Name it, for example, **CamCraft on my Mac**.
 3. Copy it at once. Save the secret when the page shows it.
-4. Paste it into **Set API key...** in CamCraft and save it. Both OpenAI presets use the same key.
+4. Paste it into **Set API key...** in CamCraft and save it.
 5. Keep it secret. Delete it on the same API keys page to revoke it.
 6. Check [API billing](https://platform.openai.com/settings/organization/billing/overview) and [limits](https://platform.openai.com/settings/organization/limits) before use. A ChatGPT subscription does not supply API credits.
 
@@ -79,14 +84,13 @@ Google AI Studio with your Google account.
 
 #### Environment keys and model selection
 
-| Provider choice | Credential | Setup |
-|---|---|---|
-| Anthropic (Cloud) | ANTHROPIC_API_KEY | Select this preset and enter an available Claude model ID in **Model**. |
-| OpenAI Responses (Cloud) | OPENAI_API_KEY | Select this preset for the Responses API. Enter an available GPT or Codex model ID. |
-| OpenAI Chat (Cloud) | OPENAI_API_KEY | Select this preset for the Chat Completions API. Enter a model ID supported by that API. |
-| Gemini (Cloud) | GEMINI_API_KEY | Select this preset and enter an available Google Gemini model ID. |
+| Provider choice | Credential | Default model | Setup |
+|---|---|---|---|
+| Anthropic (Cloud) | ANTHROPIC_API_KEY | `claude-sonnet-5-5` | Select this preset to use the default, or pick or type another Claude model ID in **Model**. |
+| OpenAI (ChatGPT models) | OPENAI_API_KEY | `gpt-6.2-sol` | Uses the Responses API. A model that supports only Chat Completions cannot be used. |
+| Gemini (Cloud) | GEMINI_API_KEY | `gemini-4-hydrogen` | Select this preset to use the default, or pick or type another Google Gemini model ID. |
 
-Clear **Offline only** to use a cloud provider. Send a read-only request:
+Clear **Offline only** in **Settings > AI** to use a cloud provider. Send a read-only request:
 “Read the current job and tell me which setup is active. Change nothing.”
 Check that the returned setup matches the Browser.
 
@@ -125,7 +129,7 @@ Service is available, CamCraft reports that storage is unavailable.
 
 Install Ollama from the [download page](https://ollama.com/download), then
 start it. Follow the [quickstart](https://docs.ollama.com/quickstart) to
-install a model. For example, run `ollama pull qwen2.5:14b` in Terminal.
+install a model. For example, run `ollama pull ornith-1.5:35b` in Terminal.
 Choose a model that fits your computer's memory.
 
 Ollama runs on http://localhost:11434. The panel uses its OpenAI-compatible endpoint
@@ -140,10 +144,24 @@ send a prompt. While the server is unavailable, CamCraft checks it again
 every 5 seconds. **Test** shows **Testing...** and then a passed or failed result. Start Ollama if the server is unavailable. Install the exact
 model named in **Model** if it is missing, then select **Test** again.
 
-1. Choose **Offline local (Ollama)**.
-2. Enter the exact installed model name in **Model**.
-3. Tick **Offline only**.
+1. Choose **Offline local (Ollama)** (or **Local Prompt-JSON** or **Local Q&A (Read-Only)**).
+2. Leave **Model** empty (`Automatic: installed tool-capable model`), or pick an installed model from **Choose model**, or type its exact name in **Model**. Select **Get Ollama models** to browse the Ollama library, or open **Ollama setup** for download and install links.
+3. Tick **Offline only** in **Settings > AI**. The AI Chat has a link to it.
 4. Send the read-only request above.
+
+When **Model** is empty on a local preset, **Send** calls `GET /api/tags` and
+checks each installed model in server order with `POST /api/show`. CamCraft
+selects the first installed model that supports tools, while keeping the
+selected preset's confirmation mode. An explicit name in **Model** stays as
+entered and is never replaced automatically. If one model's capability probe
+fails, CamCraft checks the remaining installed models. Discovery stops at 5 s
+per request and 20 s total. When discovery checks all installed models
+without finding a tool-capable model, CamCraft reports why and suggests
+`ollama pull ornith-1.5:35b`. If the total budget expires, it asks you to
+enter a model name in **Model**. If the model list request fails, it asks
+you to start Ollama and send again. If a chat request fails
+after automatic selection, the error names the `automatic model` that was
+chosen.
 
 Set these environment variables before `ollama serve`:
 
@@ -154,13 +172,19 @@ Set these environment variables before `ollama serve`:
 | `OLLAMA_CONTEXT_LENGTH=32768` | Gives the tool list more context space. Use it if the computer has enough memory. A small context can truncate the tools. |
 | `OLLAMA_KEEP_ALIVE=30m` | Keeps the model loaded between messages. This avoids a reload on each Send. |
 
-In native-tools mode, CamCraft first asks Ollama whether the model supports
-tools. If it does not, choose **Local Prompt-JSON** for proposed tool calls,
-or **Local Q&A (Read-Only)** for text answers. Both presets use Ollama too.
-Prompt-JSON asks for confirmation before each document edit. Read-only Q&A
-runs no tools and displays a banner.
+With **Offline local (Ollama)**, CamCraft asks Ollama on each **Send** what
+the named model can do. A model with tools changes the project. A model
+without tools proposes changes, and you confirm each one. A model that cannot
+chat is refused by name. **Local Prompt-JSON** always asks before each document
+edit. **Local Q&A (Read-Only)** runs no tools and displays a banner. These two
+keep their mode for each Ollama model.
 
-**Offline only** is saved in the app preferences. It blocks cloud presets
+The local tool set includes `rename_operation`, `edit_tool` and
+`set_work_material`. A local model can therefore rename an operation,
+edit a tool and set the work material. These tools keep their usual
+checks, confirmation and undo.
+
+**Offline only** is in **Settings > AI** and is saved in the app preferences. It blocks cloud presets
 before a request leaves the app. The HTTP client also restricts the
 connection to loopback endpoints. It does not configure an external agent:
 set that agent's model and network policy separately.
@@ -182,46 +206,61 @@ in this version. Use a compatible external MCP agent if it supports your
 runtime. Configure that connection in the external agent. The **--jinja**
 flag belongs to llama-server, not to CamCraft.
 
+### What a Native chat turn sends
+
+In Native mode each turn sends the tool list and a short system prompt of
+three parts: the shared MCP rules (the text that `camcraft-cli mcp prompt`
+prints), the rules of the chat, and one line about the open document. The
+chat rules say that `params` is one flat object that is never wrapped in the
+kind name, that `source` is `"stock"` or a model or profile name from the
+document, to use `edit_operation` instead of delete and add, and to ask you
+before a delete. The document line names the units, models, profiles, tools
+and operations (the operations with their kinds), at most twenty names in each list and then
+"and N more (see get_job)". The prompt is capped at 4,000 characters because
+it rides on every request. With these names a model guesses fewer names and
+parameter shapes. The Prompt-JSON and Read-Only modes are not changed.
+
+On **Offline local (Ollama)** the mode of a turn follows the model. Before
+it builds the tools payload, and while the preset does not pin a mode,
+the worker asks Ollama about the model once for each turn: a model with
+tools gets Native, and a chat model without tools gets Prompt-JSON. A probe error stops the turn, and a model that
+cannot chat is refused by name. **Local Prompt-JSON** and **Local Q&A
+(Read-Only)** keep their own mode, and the probe never selects read-only.
+The provider list has one OpenAI row, **OpenAI (ChatGPT models)**.
+
+### External MCP servers in the preferences
+
+The preferences file can list external MCP servers in `externalMcpServers`.
+Each entry has an `id` (the namespace of its tools, which then read
+`<id>__<tool>`), a `command` that is started directly with no shell, its
+`args`, and `enabled`, which is off by default; CamCraft starts only an
+entry with `enabled: true`. CamCraft has a stdio client for them, but there
+is no settings page for them and the chat panel does not use them yet. The
+child gets a cleared environment: only a short list of names passes (PATH,
+HOME, USER, LANG, the temporary folder and the display, with their Windows
+equivalents), plus the names that the entry lists in `passEnv`. `passEnv`
+holds variable names only, never values. A command line that seems to carry a
+secret is refused. An entry may also hold `trustedHash`, `allowCloudData` and
+`allowReadOnlyAuto`; CamCraft stores them and does not act on them yet. An
+entry that CamCraft refuses is left out of the list that CamCraft uses, with
+a note when the preferences load. The file keeps the entry's text, unchanged,
+until you edit the list yourself.
+
 ## Connect an external agent
 
-Install the chosen agent and make **camcraft-cli** available on its PATH,
-or use the full executable path in its server configuration.
-For a job you can watch and inspect, start the app:
+Follow [Setting up an MCP client](@/guide/automate/mcp.md#setting-up-an-mcp-client)
+for installed executable paths and complete headless or attached examples
+for Claude Code, Claude Desktop, Codex CLI and Cursor. That page also explains
+configuration files, quoting, restarts and connection failures.
+Other clients, such as Gemini CLI or Antigravity CLI, need local stdio MCP
+support; use their current configuration instructions with the same bridge.
 
-```text
-camcraft-ui --mcp-port 7777
-```
-
-Add an MCP server named **camcraft** in the external client's stdio server
-settings. The server entry needs this command and these arguments:
-
-```json
-{
-  "command": "camcraft-cli",
-  "args": ["mcp", "--connect", "127.0.0.1:7777"]
-}
-```
-
-| External client | Setup steps |
-|---|---|
-| Claude Code | Add the stdio server entry above in the client's MCP settings. Restart or reconnect the client, then enable its CamCraft tools. |
-| Codex CLI | Add the same command and argument array as a stdio MCP server in the client's MCP configuration. Reconnect and enable the server. |
-| Gemini CLI | Register the same stdio MCP server in the client's settings. Reconnect and enable its tools. |
-| Antigravity CLI | Use its MCP server settings to register the same command and arguments. Reconnect and enable the server. |
-
-The client owns its configuration format and tool permissions. The JSON
-above shows the server entry, not a complete client configuration file.
-Use the client's current instructions for the surrounding file format.
-If a client version has no stdio MCP support, it cannot use this bridge.
-
-The process that the client starts is equivalent to:
-
-```text
-camcraft-cli mcp --connect 127.0.0.1:7777
-```
-
-Ask the agent to list tools, call `get_job`, and describe the active setup.
-Confirm that it sees the open document before asking for an edit.
+Choose **attached** mode for a job you can watch. The setup starts
+`camcraft-ui --mcp-port 7777`, then the client starts
+`camcraft-cli mcp --connect 127.0.0.1:7777` with the installed paths.
+The agent shares the open document and its undo history. Headless mode
+holds a separate document, not the one in the window.
+Confirm the connection with the [first check](#first-check) before an edit.
 The app listens on loopback only and serves one client at a time.
 Disconnect the first client before attaching another. An idle client is
 disconnected after five minutes without a complete request.
@@ -449,7 +488,7 @@ transport, not other programs or their network activity.
 
 | Symptom | What to check |
 |---|---|
-| A model cannot call tools | Ollama native mode refuses models without a tools capability. Select Local Prompt-JSON or Local Q&A. Q&A cannot edit the document. |
+| A model cannot call tools | CamCraft uses proposed changes for an Ollama model without tools, and you confirm each one. Pick a model with tools to run them directly. |
 | A small context window loses earlier details | Work in short turns with one task. Ask for the current job again and inspect the tool replies. Do not treat an incomplete answer as a completed edit. |
 | A connection refused error or “could not be reached” | Start the local runtime or the app listener first. Check the exact host and port. The panel's local presets need Ollama at port 11434. The MCP bridge uses the app's separate port, 7777 in this guide. |
 | HTTP 401 or 403, or a rejected key | Check the named environment variable or keychain account, provider access and model ID. A stale environment key overrides the keychain. Restart after changing the launch environment. Do not paste the key into the conversation. |
@@ -457,6 +496,25 @@ transport, not other programs or their network activity.
 | A tool is refused | Read its named reason and inspect the current document. A failed tool call is not a successful edit. |
 | A live agent cannot open a project | Open it yourself with File > Open. Live sessions refuse replacing the document through `open_project`. |
 
-Compact read modes and context budgets remain coming work in #1944.
-Single-source agent skills remain coming work in #1947.
+Some read tools, such as `list_features`, take `compact` to keep replies
+small, and local models get a smaller core tool set.
 This guide describes the controls, flags and tools that have shipped.
+
+## First check
+
+For an external client, inspect its CamCraft server status and tool list
+first. Tool listing (`tools/list`) needs no model request or paid provider
+call. If you use an agent prompt, its provider can bill that conversation:
+
+> Use only the CamCraft server. List its tools, then call
+> `list_operation_types` with `{}`. Report the available operation kinds.
+> Do not import, edit, generate, save or post anything.
+
+Success means a nonempty tool list and a result with operation kinds,
+parameters and defaults, not just the model saying it connected.
+In attached mode, also call `get_job` and compare its setup with the open
+window. This is read-only. In headless mode, an empty independent job is
+normal. Neither check proves that a machining program is safe.
+For failures, use [Connection diagnostics](@/guide/automate/mcp.md#connection-diagnostics).
+For the in-app panel, use the read-only current-job prompt in its provider
+setup above; the external-client configuration does not configure AI Chat.

@@ -13,8 +13,14 @@
 //! rule of published machining practice. No vendor material consulted.
 
 mod common;
+#[path = "contour_auto_level/floor_stock.rs"]
+mod floor_stock;
+#[path = "contour_auto_level/floor_stock_preview.rs"]
+mod floor_stock_preview;
+#[path = "contour_auto_level/chamfer.rs"]
+mod chamfer;
 
-use common::solid_part::{P2, cap, circle, plate, rect, walls};
+use common::solid_part::{P2, cap, circle, plate, plate_cell, rect, walls};
 use flecs_ecs::prelude::World;
 
 use camcraft_app::cl::{MoveKind, Toolpath};
@@ -110,6 +116,7 @@ fn top_face(world: &World, z: f64) -> Vec<GeoSel> {
 /// Side Auto, model top to model bottom.
 fn auto() -> OpParams {
     OpParams::Contour {
+        floor_stock: 0.0,
         tilt: None,
         stock_to_leave: 0.0,
         clearance_z: Height::fixed(30.0),
@@ -131,6 +138,8 @@ fn auto() -> OpParams {
         blend_turns: false, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: Default::default(),
     }
 }
@@ -220,4 +229,96 @@ fn auto_on_a_boss_and_on_an_outer_wall_cuts_outside() {
     assert_eq!(gouges(&w), 0, "{w:?}");
     let lo = rides_the_wall("outer wall", &t, &rect(-20.0, -20.0, 20.0, 20.0), false);
     assert!(lo.abs() < EPS, "the block is cut to its bottom ({lo})");
+}
+
+/// A 80 x 60 x [0, 10] block with a 10 x 10 island (boss) at [-30..-20, -5..5]
+/// and a larger 28 x 28 bore at [2..30, -14..14], both sharing the floor at Z 5.
+fn island_and_larger_bore() -> Vec<Triangle> {
+    let outer = rect(-40.0, -30.0, 40.0, 30.0);
+    let island = rect(-30.0, -5.0, -20.0, 5.0);
+    let bore = circle((16.0, 0.0), 14.0, 32);
+    let pad = rect(-5.0, -20.0, 35.0, 20.0);
+    let mut f = Vec::new();
+    walls(&outer, 0.0, 5.0, true, &mut f);
+    cap(&outer, None, 0.0, false, &mut f);
+    cap(&outer, None, 5.0, true, &mut f);
+    walls(&island, 5.0, 10.0, true, &mut f);
+    cap(&island, None, 10.0, true, &mut f);
+    walls(&pad, 5.0, 10.0, true, &mut f);
+    cap(&pad, Some(&bore), 10.0, true, &mut f);
+    walls(&bore, 5.0, 10.0, false, &mut f);
+    f
+}
+
+fn face_at_x(world: &World, z: f64, x_lo: f64, x_hi: f64) -> GeoSel {
+    let e = model::find_by_name(world, "part").expect("part");
+    let f = model::features_of(world, &e).expect("features");
+    let id = f
+        .faces
+        .iter()
+        .find(|face| {
+            face.normal[2] > 0.99
+                && !face.loops.is_empty()
+                && face.loops.iter().flat_map(|l| &l.verts).all(|&vi| {
+                    let p = f.verts[vi as usize];
+                    (p[2] - z).abs() < 1e-9 && p[0] >= x_lo - 1e-6 && p[0] <= x_hi + 1e-6
+                })
+        })
+        .map(|face| face.id)
+        .expect("planar face in X/Z range");
+    GeoSel { entity: "part".into(), feature: FeatureSel::Face(id) }
+}
+
+fn closed_chain_at_x(world: &World, z: f64, x_lo: f64, x_hi: f64) -> GeoSel {
+    let e = model::find_by_name(world, "part").expect("part");
+    let f = model::features_of(world, &e).expect("features");
+    let id = feature::chains(&f)
+        .into_iter()
+        .find(|c| {
+            let pts = feature::chain_points(&f, c);
+            c.closed
+                && !pts.is_empty()
+                && pts.iter().all(|p| (p[2] - z).abs() < 1e-9 && p[0] >= x_lo - 1e-6 && p[0] <= x_hi + 1e-6)
+        })
+        .map(|c| c.id)
+        .expect("closed chain in X/Z range");
+    GeoSel { entity: "part".into(), feature: FeatureSel::Chain(id) }
+}
+
+#[test]
+fn auto_refuses_mixed_island_and_larger_bore_rims_at_same_z() {
+    let (world, mut h) = world_with(island_and_larger_bore());
+    let island_rim = face_at_x(&world, 10.0, -30.0, -20.0);
+    let bore_rim = closed_chain_at_x(&world, 10.0, 2.0, 30.0);
+    let items = vec![island_rim, bore_rim];
+    let params = auto();
+    assert_eq!(
+        camcraft_app::operation::contour_auto_side(&world, None, &SrcRef::Selection(items.clone()), &params),
+        None,
+        "mixed island + larger bore must not resolve to Inside before Generate"
+    );
+    let err = generate(&world, &mut h, items).expect_err("mixed sides must be refused");
+    assert!(
+        err.contains("different sides"),
+        "expected named refusal for mixed sides, got: {err}"
+    );
+}
+
+#[test]
+fn legacy_zero_floor_path_and_stamp() {
+    let (world, mut history) = world_with(block());
+    let picks = top_face(&world, 10.0);
+    let (_, warnings) = generate(&world, &mut history, picks).expect("legacy contour");
+    assert_eq!(gouges(&warnings), 0, "{warnings:?}");
+    let op = camcraft_app::project::collect(&world).entities.into_iter()
+        .find(|entity| entity.name == "C").and_then(|entity| entity.operation).expect("saved contour");
+    // These records are from the generated cache on base e3e8b30d4.
+    let expected: Vec<camcraft_app::project::MoveDto> =
+        serde_json::from_str(include_str!("contour_auto_level/legacy_zero_moves.json")).expect("base moves");
+    assert_eq!(op.cache.expect("saved cache").moves, expected, "zero floor stock changed the moves");
+    // GenStamp includes machine-width hash inputs and GENERATOR_OUTPUT_VERSION
+    // (moved 3 -> 6 on main, 6 -> 7 in #6138). The pin is from 64-bit
+    // little-endian Rust. The move comparison runs on all targets.
+    #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+    assert_eq!(op.stamp, Some(10_679_054_585_461_418_614), "zero floor stock changed the stamp");
 }

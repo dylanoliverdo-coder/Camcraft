@@ -123,6 +123,69 @@ pub fn block_with_pocket(big_a: f64, big_b: f64, ring: &[(f64, f64)], floor: f64
     Mesh::from_facets(f)
 }
 
+/// Fan `poly` (convex, or star-shaped about its first vertex) facing `n`.
+fn fan(out: &mut Vec<Triangle>, poly: &[Point3], n: [f64; 3]) {
+    for k in 1..poly.len().saturating_sub(1) {
+        tri(out, poly[0], poly[k], poly[k + 1], n);
+    }
+}
+
+/// #5181: the 30 x 20 x `top` block on [-15, 15] x [-10, 10] with a U
+/// notch cut into its +Y edge: `w` wide, a round end of radius `w / 2`
+/// (`seg` chords), reaching `reach` into the block from the edge, its
+/// floor at `floor`. Watertight, outward-wound, no T-junction.
+pub fn open_notch_block(w: f64, reach: f64, floor: f64, top: f64, seg: usize) -> Mesh {
+    let (h, cy) = (w * 0.5, 10.0 - reach + w * 0.5);
+    let arc: Vec<(f64, f64)> = (1..seg)
+        .map(|k| {
+            let t = std::f64::consts::PI * (1.0 + k as f64 / seg as f64);
+            (h * t.cos(), cy + h * t.sin())
+        })
+        .collect();
+    // The notch ring, counter-clockwise: mouth corner, wall, arc, wall.
+    let mut ring = vec![(-h, 10.0), (-h, cy)];
+    ring.extend(arc.iter().copied());
+    ring.extend([(h, cy), (h, 10.0)]);
+    let (up, down) = ([0.0, 0.0, 1.0], [0.0, 0.0, -1.0]);
+    let mut f = Vec::new();
+    fan(&mut f, &[p3((-15.0, -10.0), 0.0), p3((-15.0, 10.0), 0.0), p3((15.0, 10.0), 0.0), p3((15.0, -10.0), 0.0)], down);
+    for x in [-15.0, 15.0] {
+        let wall = [p3((x, -10.0), 0.0), p3((x, 10.0), 0.0), p3((x, 10.0), floor), p3((x, 10.0), top), p3((x, -10.0), top)];
+        fan(&mut f, &wall, [x.signum(), 0.0, 0.0]);
+    }
+    let south = [
+        p3((-15.0, -10.0), 0.0),
+        p3((15.0, -10.0), 0.0),
+        p3((15.0, -10.0), top),
+        p3((h, -10.0), top),
+        p3((0.0, -10.0), top),
+        p3((-h, -10.0), top),
+        p3((-15.0, -10.0), top),
+    ];
+    fan(&mut f, &south, [0.0, -1.0, 0.0]);
+    let north = [0.0, 1.0, 0.0];
+    let low = [p3((-15.0, 10.0), 0.0), p3((15.0, 10.0), 0.0), p3((15.0, 10.0), floor), p3((h, 10.0), floor), p3((-h, 10.0), floor), p3((-15.0, 10.0), floor)];
+    fan(&mut f, &low, north);
+    for (a, b) in [(-15.0, -h), (h, 15.0)] {
+        quad(&mut f, [p3((a, 10.0), floor), p3((b, 10.0), floor), p3((b, 10.0), top), p3((a, 10.0), top)], north);
+    }
+    // The notch floor and its walls (no wall on the mouth, the last span).
+    let floor_fan: Vec<Point3> = std::iter::once(p3((0.0, cy), floor)).chain(ring.iter().map(|p| p3(*p, floor))).chain([p3(ring[0], floor)]).collect();
+    fan(&mut f, &floor_fan, up);
+    for i in 0..ring.len() - 1 {
+        let (a, b) = (ring[i], ring[i + 1]);
+        quad(&mut f, [p3(a, floor), p3(b, floor), p3(b, top), p3(a, top)], [a.1 - b.1, b.0 - a.0, 0.0]);
+    }
+    // The top: left and right of the notch, and the strip under its arc.
+    fan(&mut f, &[p3((-15.0, -10.0), top), p3((-h, -10.0), top), p3((-h, cy), top), p3((-h, 10.0), top), p3((-15.0, 10.0), top)], up);
+    fan(&mut f, &[p3((15.0, -10.0), top), p3((15.0, 10.0), top), p3((h, 10.0), top), p3((h, cy), top), p3((h, -10.0), top)], up);
+    let mut mid = vec![p3((0.0, -10.0), top), p3((h, -10.0), top), p3((h, cy), top)];
+    mid.extend(arc.iter().rev().map(|p| p3(*p, top)));
+    mid.extend([p3((-h, cy), top), p3((-h, -10.0), top)]);
+    fan(&mut f, &mid, up);
+    Mesh::from_facets(f)
+}
+
 /// The 40 x 40 x `top` block on [-20, 20]^2 with a radius-`rp` round
 /// pocket (128 chords) sunk to `floor` - the #1585 / #1593 / #1595
 /// fixture.
@@ -137,7 +200,8 @@ pub fn round_pocket_block(rp: f64, floor: f64, top: f64) -> Mesh {
 }
 
 /// An axis-aligned height field: cell `(i, j)` spans `xs[i]..xs[i+1]` x
-/// `ys[j]..ys[j+1]` and stands `h(i, j)` tall (> 0). Every vertical wall
+/// `ys[j]..ys[j+1]` and stands `h(i, j)` tall; a cell of height 0 is
+/// empty, a hole through the part (#5182). Every vertical wall
 /// is split at every height in the field so no edge ends mid-edge
 /// (watertight without T-junctions).
 pub fn height_field(xs: &[f64], ys: &[f64], h: impl Fn(usize, usize) -> f64) -> Mesh {
@@ -157,6 +221,9 @@ pub fn height_field(xs: &[f64], ys: &[f64], h: impl Fn(usize, usize) -> f64) -> 
     for i in 0..nx {
         for j in 0..ny {
             let (x0, x1, y0, y1, z) = (xs[i], xs[i + 1], ys[j], ys[j + 1], h(i, j));
+            if z <= 0.0 {
+                continue;
+            }
             quad(&mut f, [p3((x0, y0), z), p3((x1, y0), z), p3((x1, y1), z), p3((x0, y1), z)], [0.0, 0.0, 1.0]);
             quad(&mut f, [p3((x0, y0), 0.0), p3((x1, y0), 0.0), p3((x1, y1), 0.0), p3((x0, y1), 0.0)], [0.0, 0.0, -1.0]);
         }

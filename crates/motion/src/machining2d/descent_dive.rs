@@ -6,7 +6,7 @@
 //! are this crate's (M8.1's plan law, M11.3's one-entry law). No vendor
 //! material consulted.
 
-use crate::approach::{CENTER_CUT_REFUSAL, NOT_CENTER_CUTTING};
+use crate::approach::{CENTER_CUT_REFUSAL, NOT_CENTER_CUTTING, RAMP_ENTRY_REFUSAL};
 use crate::cl::{Move, MoveKind, PathBuilder, lattice};
 use crate::entry::Entry3D;
 use crate::plunge_law;
@@ -15,7 +15,9 @@ use crate::geo2d::Point2;
 use crate::geometry::Point3;
 use crate::links::helix_turns;
 
-use super::descent::{Cuts, Descent, Lvl, helix_parts, make_helix, plan_arm, push, ramp_fallback};
+use super::axial_entry::rapid_to_feed_start;
+use super::descent::{Cuts, Descent, Lvl, helix_link_arc, helix_parts, make_helix, no_angle_ramp, plan_arm, push, ramp_fallback};
+use super::descent_pass_room::{along_pass, links_to};
 use super::levels::{Cert, Motion};
 
 /// The axial feed down onto `(xy, z)` from where the tool stands over
@@ -25,15 +27,31 @@ use super::levels::{Cert, Motion};
 /// under the retract plane, then the feed. A zero plunge height feeds
 /// the whole way, as every pre-M11.3 path did.
 pub(super) fn feed_down(b: &mut PathBuilder, xy: Point2, z: f64, mat_top: f64, m: &Motion, feed: f64) {
-    let h = m.links.approach.plunge_height;
-    let hz = (mat_top + h).min(m.hop_z.max(mat_top));
-    if h > 0.0 && hz.is_finite() && hz < b.at().z && hz > z {
-        b.push(MoveKind::Rapid, Point3::new(xy.x, xy.y, hz), None);
-    }
+    feed_down_over(b, xy, z, mat_top, m, feed, m.over_stock(xy));
+}
+
+/// [`feed_down`] with an explicit `over_stock` signal (#5438): callers that
+/// proved the dive's tool disc clears the setup's stock pass `false`, so a
+/// non-centre-cutting plunge into air is allowed while an overlap still hits
+/// `plunge_law::guard`.
+pub(super) fn feed_down_over(
+    b: &mut PathBuilder,
+    xy: Point2,
+    z: f64,
+    mat_top: f64,
+    m: &Motion,
+    feed: f64,
+    over_stock: bool,
+) {
+    // #4720: the feed-start choice; under the material it refuses the op.
+    let a = &m.links.approach;
+    rapid_to_feed_start(b, xy, z, a.feed_start.rapid_stop(a.plunge_height, mat_top, m.hop_z));
     // The centre-cutting law's backstop (`plunge_law`): every planar
     // plunge asks it; a site that can stand a helix or ramp in asked
     // first.
-    plunge_law::guard(b, m.links.approach.center_cutting, m.tool_r(), xy, z, mat_top, "a plunge");
+    if over_stock {
+        plunge_law::guard(b, m.links.approach.center_cutting, m.tool_r(), xy, z, mat_top, "a plunge");
+    }
     b.push(MoveKind::Plunge, Point3::new(xy.x, xy.y, z), Some(feed));
 }
 
@@ -69,15 +87,18 @@ pub(super) fn link_at_depth(
         // A second dive into solid refuses a tool that is not
         // centre-cutting, by the one plunge law.
         let cc = m.links.approach.center_cutting;
-        plunge_law::guard(b, cc, m.tool_r(), e, z, mat_top, "the second dive at the pass start");
+        let over_stock = m.over_stock(e);
+        if over_stock {
+            plunge_law::guard(b, cc, m.tool_r(), e, z, mat_top, "the second dive at the pass start");
+        }
         b.note(format!(
             "entry: a second dive at the pass start ({:.3}, {:.3}) - the link from the entry at ({:.3}, {:.3}) \
              is not proved clear at depth",
             e.x, e.y, d.x, d.y
         ));
-        b.push(MoveKind::Rapid, Point3::new(d.x, d.y, m.hop_z), None);
+        crate::fed_retract::lift_approach(b, m.hop_z, mat_top, m.hop_z, &m.links.approach);
         b.push(MoveKind::Rapid, Point3::new(e.x, e.y, m.hop_z), None);
-        feed_down(b, e, z, mat_top, m, m.plunge_feed);
+        feed_down_over(b, e, z, mat_top, m, m.links.approach.plunge(m.plunge_feed), over_stock);
     }
 }
 
@@ -165,8 +186,7 @@ pub(super) fn find_clear_helix_raw(
 
 pub(super) fn helix_cross_fallback(b: &mut PathBuilder, l: &Lvl, e: Point2, z: f64, from: f64, tz: f64, m: &Motion) -> Cuts {
     let safe_tz = if tz < m.hop_z - 1e-9 {
-        let cur = b.at();
-        b.push(MoveKind::Rapid, Point3::new(cur.x, cur.y, m.hop_z), None);
+        crate::fed_retract::lift_approach(b, m.hop_z, l.lift_mat_top, m.hop_z, &m.links.approach);
         m.hop_z
     } else {
         tz
@@ -175,8 +195,13 @@ pub(super) fn helix_cross_fallback(b: &mut PathBuilder, l: &Lvl, e: Point2, z: f
         b.note_once("entry: the helix crosses an earlier cut - ramp along the pass instead");
         return push(b, &r, l, z, safe_tz, m);
     }
-    if !m.links.approach.center_cutting {
+    if !m.links.approach.center_cutting && m.over_stock(dive_point(l, e, m).unwrap_or(e)) {
         b.note_once(&format!("{CENTER_CUT_REFUSAL} - any helix or ramp crosses an earlier cut at Z {z:.3}"));
+        return Vec::new();
+    }
+    // #5612: a no-angle Ramp's helix stand-in has no dive behind it.
+    if no_angle_ramp(m.entry, false, m) && m.links.transition != Some(Entry3D::Helix) {
+        b.note_once(&format!("{RAMP_ENTRY_REFUSAL} - any helix or ramp crosses an earlier cut at Z {z:.3}"));
         return Vec::new();
     }
     substituted_dive(b, l, e, z, m, "any helix crosses an earlier cut", safe_tz)
@@ -193,8 +218,13 @@ pub(super) fn moves_clear(b: &PathBuilder, d: &Descent, l: &Lvl, z: f64, plane: 
         .is_some_and(|moves| !super::arc_cross::moves_cross_prior(moves, b.moves()))
 }
 
-fn helix_is_clear(prior: &[Move], l: &Lvl, d: &Descent, z: f64, m: &Motion) -> bool {
+pub(super) fn helix_is_clear(prior: &[Move], l: &Lvl, d: &Descent, z: f64, m: &Motion) -> bool {
     let Some((s, c, from, turns, _)) = helix_parts(d) else { return true };
+    if let Some((arc_c, arc_ccw)) = helix_link_arc(d) {
+        return super::circular::circular_flat::helix_link_clears_prior(
+            prior, s, c, from, turns, l.pass.first().copied(), arc_c, arc_ccw, z, m,
+        );
+    }
     helix_clears_prior(prior, l, s, c, from, z, turns, m)
 }
 
@@ -234,7 +264,8 @@ pub(super) fn restart(b: &PathBuilder, l: &Lvl, leg: Point2, z: f64, from: f64, 
 /// (#2265: a second piece of the area, a ring its neighbours have not
 /// cleared): entered by the asked arm onto it - a helix only where it
 /// closes on the start or links to it at depth, and crossing no prior cut -
-/// else the ramp along the pass, else the plunge. Each stand-in is
+/// else the ramp along the pass, else the plunge (#5612: a no-angle Ramp
+/// takes the helix, else is refused - never the plunge). Each stand-in is
 /// named with the site, the level and the reason; a plunge into material
 /// is never silent.
 pub(super) fn entry_restart(b: &PathBuilder, l: &Lvl, leg: Point2, z: f64, from: f64, plane: f64, m: &Motion) -> Descent {
@@ -285,6 +316,11 @@ pub(super) fn entry_restart(b: &PathBuilder, l: &Lvl, leg: Point2, z: f64, from:
         {
             Descent::Named(Box::new(h), format!("entry: {site} - helix entry instead"))
         }
+        // #5612: a no-angle Ramp takes the level entry's rule: helix, else refused.
+        None if no_angle_ramp(m.entry, false, m) => match find_clear_helix_for(b.moves(), l, from, z, m, true).filter(|h| clear(h)) {
+            Some(h) => Descent::Named(Box::new(h), format!("entry: {site} - helix entry instead")),
+            None => Descent::Refused(format!("{RAMP_ENTRY_REFUSAL} - {site}, and no ramp or helix fits clear of prior cuts")),
+        },
         None => Descent::Named(
             Box::new(Descent::Plunge(e)),
             format!("entry: {site}, and no ramp fits clear of prior cuts - plunged into material at the plunge feed"),
@@ -296,9 +332,8 @@ pub(super) fn entry_restart(b: &PathBuilder, l: &Lvl, leg: Point2, z: f64, from:
 /// could not be honored at this level for `why`, so the ladder
 /// substitutes the axial dive - at the pass start where it stands off
 /// the wall (M11.3), else at the floor's own room - and says so on the
-/// status line with where it dived. A floor with no room either falls
-/// back to the wall dive the pocket used to post, still loud. `tz` is
-/// the traverse plane.
+/// status line with where it dived, marked for a warning (#5730). A floor
+/// with no room either dives at the pass start, still loud. `tz`: traverse.
 pub(super) fn substituted_dive(
     b: &mut PathBuilder,
     l: &Lvl,
@@ -309,6 +344,7 @@ pub(super) fn substituted_dive(
     tz: f64,
 ) -> Option<Point2> {
     let pf = m.links.approach.plunge(m.plunge_feed);
+    super::entry_warn::mark_dive(b, m, why);
     match dive_point(l, e, m) {
         Some(d) => {
             b.note(format!("entry: {why} - axial dive on the floor instead at ({:.3}, {:.3})", d.x, d.y));
@@ -337,50 +373,6 @@ pub(super) fn wall_margin(m: &Motion) -> f64 {
     (m.arc_radius * 0.05).max(0.01)
 }
 
-/// Points along the first pass past its start, every half millimetre up
-/// to four tool diameters (or the pass's end): where an entry may land
-/// when the start itself sits on the wall, joined back to it by a feed
-/// along the pass's own line.
-pub(super) fn along_pass(l: &Lvl, m: &Motion) -> Vec<Point2> {
-    const STEP: f64 = 0.5;
-    let reach = (m.arc_radius * 4.0).max(4.0);
-    let mut out = Vec::new();
-    let mut run = 0.0;
-    for w in l.pass.windows(2) {
-        let d = (w[1].x - w[0].x).hypot(w[1].y - w[0].y);
-        if !(d.is_finite() && d > 0.0) {
-            continue;
-        }
-        let mut t = (STEP - run % STEP) % STEP;
-        if t == 0.0 {
-            t = STEP;
-        }
-        // The pass point, then the points a wall margin to either side of
-        // it - a row that runs ON the wall still has room just inside.
-        let off = wall_margin(m) * 1.5;
-        let (nx, ny) = (-(w[1].y - w[0].y) / d * off, (w[1].x - w[0].x) / d * off);
-        while t <= d && run + t <= reach && out.len() < 1200 {
-            let f = t / d;
-            let (px, py) = (w[0].x + (w[1].x - w[0].x) * f, w[0].y + (w[1].y - w[0].y) * f);
-            for (dx, dy) in [(0.0, 0.0), (nx, ny), (-nx, -ny)] {
-                out.push(Point2::new(lattice(px + dx), lattice(py + dy)));
-            }
-            t += STEP;
-        }
-        run += d;
-        if run > reach {
-            break;
-        }
-    }
-    out
-}
-
-/// May a dive at `q` link to the pass start `e` at depth - inside the
-/// certified area, crossing no planned pass (the dive link's own law)?
-pub(super) fn links_to(l: &Lvl, q: Point2, e: Point2) -> bool {
-    l.cen.chord_ok(q, e) && !chord_hits_plan(q, e, l.passes)
-}
-
 /// Where an axial dive lands (M11.3, one entry per level): the pass start
 /// when it stands off the wall; else the first point along the first pass
 /// that does and links back to the start at depth; else the floor's room
@@ -400,3 +392,7 @@ pub(super) fn dive_point(l: &Lvl, e: Point2, m: &Motion) -> Option<Point2> {
         .find(|&q| disc_clears(l.cen.room(), q, margin) && links_to(l, q, e))
         .or_else(|| dive_room(l.cen.room(), 0.0))
 }
+
+#[cfg(test)]
+#[path = "descent_dive_tests.rs"]
+mod tests;

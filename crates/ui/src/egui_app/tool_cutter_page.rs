@@ -14,7 +14,8 @@ use egui::Ui;
 use camcraft_app::cutter_profile;
 use camcraft_app::units::{self, Unit};
 
-use super::tool_profile_page::{BAD, points_grid};
+use super::tool_profile_page::{bad_ink, points};
+use crate::state::ErrorScope;
 use crate::state::State;
 
 pub(super) fn cutter_section(ui: &mut Ui, state: &mut State, exists: bool, u: Unit) {
@@ -74,14 +75,21 @@ fn cutter_controls(ui: &mut Ui, state: &mut State, u: Unit) {
         })
         .clicked()
     {
-        state.queue_apply_tool_cutter();
+        // #5960: a value still being typed lands as Enter would; text
+        // that is no length refuses the apply by the cell's name.
+        let settled = if custom { points::settle(ui.ctx(), points::CUTTER, &mut state.tool_cutter_ui.points, u) } else { Ok(()) };
+        match settled {
+            Ok(()) => state.queue_apply_tool_cutter(),
+            Err(why) => state.refuse(ErrorScope::Tool, format!("cutter not changed: {why}")),
+        }
     }
 }
 
 /// The points table and the flat side view, with the live refusal.
 fn cutter_view(ui: &mut Ui, state: &mut State, u: Unit) {
     let custom = state.tool_cutter_ui.custom;
-    let (insert, remove) = points_grid(ui, u, &mut state.tool_cutter_ui.points, custom, "tool_cutter_points");
+    let ink = super::colorvision::text_inks(ui, &state.world).error;
+    let (insert, remove) = points::show(ui, points::CUTTER, &mut state.tool_cutter_ui.points, u, custom, ink);
     if let Some(i) = insert {
         state.insert_cutter_point(i);
     }
@@ -106,7 +114,7 @@ fn cutter_view(ui: &mut Ui, state: &mut State, u: Unit) {
             ));
         }
         Err(e) => {
-            ui.colored_label(BAD, e.to_string());
+            ui.colored_label(bad_ink(), e.to_string());
         }
     }
 }

@@ -23,13 +23,16 @@ describe the block, {{ <icon name="tree-wcs" /> }} **Origin** to place the work 
 ## Face the stock top
 
 1. On the **Stock** page pick Box, and use **Fit to Models** so the block
-   covers the part. Each face of the box has its own allowance: give the top
+   covers the part. Fit to Models first applies the stock axis, shape,
+   place and turn that you drafted on the page, so you need not click Apply
+   before it. Each face of the box has its own allowance: give the top
    the extra material you want faced off.
 2. Make a flat or face mill under **Tools** > **New tool…**, larger than the
    pass width you want.
-3. Add **Face** (Milling 2D). On **Heights**, set the top at the stock top
-   and the bottom at the depth to remove. On **Passes**, set **Stepover**
-   and **Stepdown**.
+3. Add **Face** on the **2D** tab. On **Heights**, set **Cut Z** at the depth
+   to remove. To face in several cuts, tick **Stage down to Cut Z** under
+   **Levels**, then set **Top Z (first cut level)** and **Stepdown**. On
+   **Passes**, set **Stepover (Y spacing)**.
 4. Click **Generate**, then **Simulate**: the tool must clear the whole top
    of the stock. **Deviate** shows any material left.
 
@@ -56,39 +59,49 @@ More: [Setups](@/guide/set-up/setups.md).
 ## Pocket and contour a 2D part
 
 1. Import the STEP model and set the stock as above.
-2. Add **Pocket** (Milling 2D). On **Geometry**, pick the pocket's floor
+2. Add **Pocket** on the **2D** tab. On **Geometry**, pick the pocket's floor
    face or its loop in the viewport (a click picks the whole face).
-3. On **Heights** set the bottom at the pocket floor. On **Passes** set
-   **Stepover**, **Stepdown** and **Stock to leave** so the roughing leaves
-   material for a finish pass.
+3. On **Heights** set **Bottom Z** at the pocket floor, and set **Stepdown**
+   under **Levels**. On **Passes** set **Stepover** and **Stock to leave** so
+   the roughing leaves material for a finish pass.
 4. Click **Generate**. Add a second **Pocket** or a **Contour** on the same
    geometry with **Stock to leave** at zero for the finish pass, and
-   **Contour** around the outside the same way.
+   **Contour** around the outside the same way. For a single-tool wall
+   finish, you can also turn on **Finish in this operation** in **2D Contour**
+   (**Passes** -> **Finish allowance**, **Finishing passes**, and **Spring passes**)
+   instead of adding a second operation; keep a separate rough and finish
+   operation whenever you need a different tool, a different entry strategy,
+   or a separate **Pocket** finish pass.
 5. **Simulate** and **Deviate**; the **Frame gouge** and **Frame rest**
    buttons take the view to the worst spots.
 
 ## Drill and tap a hole pattern
 
-1. Add **Drill** (Drilling). Click **Detect holes** to find the holes in the
-   model, or pick the hole edges yourself.
+1. Add **Drill** on the **Drill** tab. Click **Detect holes** to find the holes in the
+   model, or pick the holes yourself: click **Pick holes** on the Geometry
+   tab, then click a hole's wall or round edge in the view to add it, and
+   click a listed hole to take it out. Each pick is one undo step. The
+   clicks work in the default Models selection mode, and the second click
+   of a double-click does not take the hole out again. Click **Stop picking
+   holes** when you are done. Bore and Thread have the same button; over
+   MCP, `add_picked_hole` and `remove_picked_hole` do the same.
 2. Choose the cycle (**Cycle**): spot, drill, peck, deep or tap. For peck,
    set **Peck depth**.
 3. Add one operation per tool: a spot drill first, then the drill, then a
-   tap (or a **Thread** operation under Milling 2D to thread-mill).
+   tap (or a **Thread** operation on the **2D** tab to thread-mill).
 4. **Generate** each, **Simulate**, and **Post**. Rigid tapping needs a
    machine that states support for it; a machine without it is refused by
    name.
 
 ## Chamfer and deburr edges
 
-1. Add **Chamfer** (Milling 2D) for edges you pick, or **Deburr** (Milling
-   3D) to break every edge.
+1. Add **Chamfer** on the **2D** tab for edges you pick, or **Deburr** on the **3D** tab to break every edge.
 2. Use a chamfer tool or a small ball mill; set its size under **Tools**.
 3. **Generate**, then **Deviate** to check the edge break against the model.
 
 ## 3D rough and finish a surface
 
-1. Add **Adaptive** (Milling 2D) or a 3D roughing strategy under **3D
+1. Add **Adaptive** on the **2D** tab or a 3D roughing strategy under **3D
    Pocket**, with **Stock to leave** on **Passes** for the finish.
 2. Add **3D Finish** and choose a strategy (parallel, scallop, waterline,
    pencil and others). Use a ball mill.
@@ -99,8 +112,8 @@ More: [Setups](@/guide/set-up/setups.md).
 
 ## Turn a simple part on a lathe
 
-1. Click the machine button on the Setup group and pick **Turning**. The
-   ribbon now shows the Turning group.
+1. Click the machine-mode button beside the ribbon tabs and pick **Turning**.
+   The ribbon now includes the **Turn** tab.
 2. Set the stock as a cylinder and the work offset at the chuck or the face.
 3. Add **Facing**, **Profile Rough**, **Profile Finish**, **Groove
    Rough**, **Threading** and **Part**, in that order, each with its own
@@ -116,7 +129,7 @@ On a router: follow the full walkthrough in
 with holding tabs — **Tab count**, **Tab width** and **Tab height** under **Lead
 in / Lead out** — plus RichAuto DSP A11 shop-router notes).
 
-On a plasma table: click the machine button and pick **Plasma cutting**,
+On a plasma table: click the machine-mode button and pick **Plasma cutting**,
 add a **Plasma Profile**, and set **Compensation** and **Direction** on its
 page. Make the torch tool with **Kerf width**; **Pierce height** is on the
 operation's page.

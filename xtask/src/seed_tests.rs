@@ -26,6 +26,8 @@ fn cargo(dir: &Path, home: &Path, args: &[&str]) -> (bool, String) {
         .args(args)
         .current_dir(dir)
         .env("CARGO_HOME", home)
+        // The assertions match cargo's plain status words; CI sets CARGO_TERM_COLOR=always (#6702).
+        .env("CARGO_TERM_COLOR", "never")
         .env_remove("RUSTC_WRAPPER")
         .env_remove("CARGO_BUILD_RUSTC_WRAPPER")
         .env_remove("CARGO_TARGET_DIR")

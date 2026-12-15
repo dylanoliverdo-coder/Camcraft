@@ -6,9 +6,10 @@ use crate::geometry::{Point3, Triangle};
 
 use super::contour::{ContourParams, emit_band, finish_contour, prepare_band};
 use super::contour_comp;
-use super::contour_depth::{Ladder, ladder, ladder_picked, picked_law};
+use super::contour_depth::{Ladder, check_band_unread, ladder, ladder_picked, picked_law};
 use super::contour_start;
 use super::contour_step::Said;
+use super::contour_whole_fence::Planned;
 use super::face::GenError;
 use super::fillet_tally::FilletTally;
 
@@ -87,17 +88,33 @@ pub fn contour_on_picked(
 
 /// The part a contour reads: its facets, its body ranges, and whether the
 /// rings were picked (the #1927 law applies).
-type PartRef<'a> = (&'a [Triangle], &'a [std::ops::Range<usize>], bool);
+pub(super) type PartRef<'a> = (&'a [Triangle], &'a [std::ops::Range<usize>], bool);
 
 fn contour_impl(region: &Region, p: &ContourParams, part: Option<PartRef<'_>>) -> Result<Toolpath, GenError> {
     p.validate()?;
     // Control-side compensation (M13.11): its parameter door first.
     contour_comp::door(p)?;
+    let (planned, lead_notes) = plan_ring_band(region, p, part, p.stock_to_leave)?;
+    emit_planned(&planned, p, lead_notes)
+}
+
+/// The plan half of [`contour_impl`], with the floor allowance apart from
+/// the radial one (#4303): `p.stock_to_leave` offsets the rings,
+/// `floor_leave` is the allowance the depth ladder probes floors with. A
+/// radial finish band keeps every band's floor at the operation's own
+/// stock to leave. The caller has validated `p`. Returns the planned band
+/// and the lead notes said while planning.
+pub(super) fn plan_ring_band(
+    region: &Region,
+    p: &ContourParams,
+    part: Option<PartRef<'_>>,
+    floor_leave: f64,
+) -> Result<(Planned, Vec<String>), GenError> {
     let band = prepare_band(region, p)?;
     let refs: Vec<&Loop> = band.loops.iter().collect();
     // #1448: the user's start point re-sequences its ring instead.
-    let pick = contour_start::pick_ring(&refs, p)?;
-    let exit = contour_start::pick_exit(&refs, p)?; // #1473
+    let pick = contour_start::pick_ring(&refs, p)?.transpose()?;
+    let exit = contour_start::pick_exit(&refs, p)?.transpose()?; // #1473
     let flat = p.ring_levels()?;
     let r = p.tool_diameter * 0.5;
     let d = r + p.stock_to_leave;
@@ -108,15 +125,18 @@ fn contour_impl(region: &Region, p: &ContourParams, part: Option<PartRef<'_>>) -
     let lad = match part {
         None => Ladder::uniform(&flat, band.loops.len()),
         Some((f, bodies, true)) => {
-            ladder_picked(&band.plan, f, bodies, &flat, p.top_z, r, p.stock_to_leave, &mut lead_notes)
+            ladder_picked(&band.plan, f, bodies, &flat, p.top_z, r, floor_leave, &mut lead_notes)
         }
-        Some((f, bodies, false)) => ladder(&band.plan, f, bodies, &flat, p.top_z, r, p.stock_to_leave, &mut lead_notes),
+        Some((f, bodies, false)) => ladder(&band.plan, f, bodies, &flat, p.top_z, r, floor_leave, &mut lead_notes),
     };
     // A picked ring on the wrong side is refused by its own name first
     // (#1927), also when it was the only ring (#2004: with no air level
-    // at Top Z, such a ring walks no level at all).
-    if let Some((f, _, true)) = part {
-        picked_law(&band.plan, f, &flat, &lad, d, p.side)?;
+    // at Top Z, such a ring walks no level at all). Non-picked part bands
+    // refuse unreadable sections before checking for empty levels (#3518).
+    match part {
+        Some((f, _, true)) => picked_law(&band.plan, f, &flat, &lad, d, p.side)?,
+        Some((_, _, false)) => check_band_unread(&band.plan, &flat, &lad, p.bottom_z)?,
+        None => {}
     }
     if lad.zs.is_empty() {
         // Every ring stands in the part at its first level: nothing is
@@ -127,9 +147,14 @@ fn contour_impl(region: &Region, p: &ContourParams, part: Option<PartRef<'_>>) -
             lead_notes.join("; ")
         )));
     }
+    Ok((Planned { band, lad, pick, exit }, lead_notes))
+}
+
+/// The emit half of [`contour_impl`]: one planned band, alone on its path.
+pub(super) fn emit_planned(pl: &Planned, p: &ContourParams, mut lead_notes: Vec<String>) -> Result<Toolpath, GenError> {
     let mut b = PathBuilder::approached(Point3::new(0.0, 0.0, p.clearance_z));
     let mut said = Said::default();
     let mut tally = FilletTally::default();
-    emit_band(&mut b, &band, p, &lad, pick, exit, &mut said, &mut lead_notes, &mut tally)?;
+    emit_band(&mut b, &pl.band, p, &pl.lad, pl.pick, pl.exit, &mut said, &mut lead_notes, &mut tally)?;
     finish_contour(b, lead_notes, &tally, p)
 }

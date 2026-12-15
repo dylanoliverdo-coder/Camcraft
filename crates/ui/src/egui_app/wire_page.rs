@@ -3,7 +3,8 @@
 //! machine's condition on Passes, and the taper angle (#536) and the
 //! 4-axis block (#537: the pairing rule, the twist tolerance and the
 //! sync pairs as numbers; #1170: where the wire stands off, and the
-//! verify tolerance) on Geometry. Every value edits the page draft;
+//! verify tolerance) and the compensation mode (#4243) on Geometry.
+//! Every value edits the page draft;
 //! Apply rides the command history (EditOperationParams, undoable),
 //! whose door refuses a condition the machine does not state. No Feeds
 //! tab: a wire cut states no feed - the control's generator sets it.
@@ -16,23 +17,39 @@
 //! EDM practice, cited in `motion::wire_edm`); no vendor text.
 
 use super::fields::*;
+use camcraft_app::links::Compensation;
 use camcraft_app::operation::{
     WireContourOp, WireFourAxis, WirePairingRule, WireSide, WireSkim, WireSyncPair, WireTabs, WireWidening, SKIMS_MAX,
 };
 
 #[cfg(test)]
 #[path = "wire_page_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
-const SIDES: [&str; 4] = [
+const SIDES: [&str; 5] = [
     "Die - the wire runs inside the profile",
     "Punch - the wire runs outside the profile",
     "Left - an open run's kerf left of travel",
     "Right - an open run's kerf right of travel",
+    "Centre - a slit along the run's line (the kerf burns both sides)",
 ];
-const SIDE_OF: [WireSide; 4] = [WireSide::Die, WireSide::Punch, WireSide::Left, WireSide::Right];
+const SIDE_OF: [WireSide; 5] = [WireSide::Die, WireSide::Punch, WireSide::Left, WireSide::Right, WireSide::Centre];
 const PAIRINGS: [&str; 2] = ["By arc length from the start hole", "By sync points"];
 const WIDENINGS: [&str; 2] = ["Only where the surface twists", "The same all round"];
+const COMPS: [&str; 3] = ["In computer (offset path)", "In control (G41/G42)", "Wear (G41/G42)"];
+const COMP_OF: [Compensation; 3] = [Compensation::Computer, Compensation::Control, Compensation::Wear];
+
+/// #4243: the offset mode, and the command door's own refusal under it
+/// while the draft holds a setting that the control's offset cannot ride.
+fn compensation_field(ui: &mut Ui, p: &mut WireContourOp) {
+    let mut ci = COMP_OF.iter().position(|c| *c == p.compensation).unwrap_or(0);
+    prop_row(ui, "Compensation", |ui| combo(ui, "wire.comp", &mut ci, &COMPS));
+    p.compensation = COMP_OF.get(ci).copied().unwrap_or_default();
+    hint(ui, "in computer: the wire-centre path is posted; in control: the part contour is posted under G41 / G42 and each register holds its pass's kerf offset; wear: the wire-centre path is posted under G41 / G42 and the register holds only the wear delta");
+    if let Some(why) = operation::wire_comp::refusal(p) {
+        consequence(ui, &why);
+    }
+}
 
 /// Keep a removed machine condition visible until the user chooses another.
 fn condition_field(ui: &mut Ui, label: &str, condition: &mut String, ids: &[String]) {
@@ -60,13 +77,13 @@ fn skim_fields(ui: &mut Ui, skims: &mut Vec<WireSkim>, ids: &[String]) {
         check_row(ui, &format!("Skim {n} reverse"), &mut skim.reverse);
         prop_row(ui, &format!("Skim {n} order"), |ui| {
             ui.vertical(|ui| {
-                if ui.add_enabled(i > 0, egui::Button::new(format!("Move skim {n} up"))).clicked() {
+                if button_enabled(ui, i > 0, format!("Move skim {n} up")).clicked() {
                     swap = Some((i, i.saturating_sub(1)));
                 }
-                if ui.add_enabled(n < len, egui::Button::new(format!("Move skim {n} down"))).clicked() {
+                if button_enabled(ui, n < len, format!("Move skim {n} down")).clicked() {
                     swap = Some((i, n));
                 }
-                if ui.button(format!("Remove skim {n}")).clicked() {
+                if button(ui, format!("Remove skim {n}")).clicked() {
                     remove = Some(i);
                 }
             });
@@ -78,7 +95,7 @@ fn skim_fields(ui: &mut Ui, skims: &mut Vec<WireSkim>, ids: &[String]) {
         skims.swap(a, b);
     }
     prop_row(ui, "Skim passes", |ui| {
-        if ui.add_enabled(skims.len() < SKIMS_MAX, egui::Button::new("Add skim")).clicked() {
+        if button_enabled(ui, skims.len() < SKIMS_MAX, "Add skim").clicked() {
             skims.push(WireSkim { condition: String::new(), reverse: false });
         }
     });
@@ -97,7 +114,7 @@ fn tab_fields(ui: &mut Ui, u: Unit, tabs: &mut Option<WireTabs>, ids: &[String])
     check_row(ui, "Tab count stated", &mut stated);
     if stated {
         let count = t.count.get_or_insert(1);
-        prop_row(ui, "Tab count", |ui| { ui.add(DragValue::new(count)); });
+        prop_row(ui, "Tab count", |ui| drag_row(ui, count, 0..=u32::MAX, super::fields::numeric::Field::new(1.0)));
     } else {
         t.count = None;
     }
@@ -113,7 +130,7 @@ fn tab_fields(ui: &mut Ui, u: Unit, tabs: &mut Option<WireTabs>, ids: &[String])
         prop_row(ui, &format!("Tab {} X", i + 1), |ui| num(ui, u, &mut xy[0]));
         prop_row(ui, &format!("Tab {} Y", i + 1), |ui| num(ui, u, &mut xy[1]));
         prop_row(ui, "Tab position", |ui| {
-            if ui.button(format!("Remove tab position {}", i + 1)).clicked() {
+            if button(ui, format!("Remove tab position {}", i + 1)).clicked() {
                 remove = Some(i);
             }
         });
@@ -122,7 +139,7 @@ fn tab_fields(ui: &mut Ui, u: Unit, tabs: &mut Option<WireTabs>, ids: &[String])
         t.at.remove(i);
     }
     prop_row(ui, "Tab positions", |ui| {
-        if ui.add_enabled(t.at.len() < 1024, egui::Button::new("Add tab position")).clicked() {
+        if button_enabled(ui, t.at.len() < 1024, "Add tab position").clicked() {
             t.at.push([0.0, 0.0]);
         }
     });
@@ -156,31 +173,31 @@ fn four_axis_fields(ui: &mut Ui, u: Unit, f: &mut WireFourAxis, cx: &mut Cx<'_>)
                     prop_row(ui, &format!("Sync {} {which} Y", i + 1), |ui| num(ui, u, &mut xy[1]));
                 }
                 None => {
-                    if ui.button(format!("State sync {} {which} point", i + 1)).clicked() {
+                    if button(ui, format!("State sync {} {which} point", i + 1)).clicked() {
                         *q = Some([0.0, 0.0]);
                     }
                 }
             }
         }
-        if ui.button(format!("Remove sync pair {}", i + 1)).clicked() {
+        if button(ui, format!("Remove sync pair {}", i + 1)).clicked() {
             drop = Some(i);
         }
     }
     if let Some(i) = drop {
         f.sync.remove(i);
     }
-    if ui.button("Add sync pair").clicked() {
+    if button(ui, "Add sync pair").clicked() {
         f.sync.push(WireSyncPair { upper: Some([0.0, 0.0]), lower: Some([0.0, 0.0]) });
     }
     // #1171: state the pairs by two vertex clicks in the viewport.
     let label = if cx.sync_armed { "Stop picking sync points" } else { "Pick sync points in the viewport" };
     prop_row(ui, "Sync pick", |ui| {
-        if ui.button(label).clicked() {
+        if button(ui, label).clicked() {
             cx.sync_toggle = true;
         }
     });
     if cx.sync_armed {
-        ui.label(format!("Next: {}", crate::wire_sync_pick::next_click(&f.sync)));
+        list_row(ui, format!("Next: {}", crate::wire_sync_pick::next_click(&f.sync)));
     }
     hint(ui, "the first click of a pair is a vertex of the upper profile (the higher one), the second a vertex of the lower profile; Apply stores the pairs");
     hint(ui, "each sync pair is one point of the upper profile and the point of the lower profile the wire passes through with it; between pairs the profiles are walked at the same share of their length");
@@ -191,17 +208,22 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
     let OpParams::WireContour(p) = params else {
         return;
     };
-    let WireContourOp { top_z, bottom_z, condition, side, picks, burnout, clearance, taper_deg, four_axis, sharp_corners, lead_arc_radius, .. } = p;
+    if tab == SEC_GEO {
+        let mut si = SIDE_OF.iter().position(|s| *s == p.side).unwrap_or(0);
+        prop_row(ui, "Side", |ui| combo(ui, "wire.side", &mut si, &SIDES));
+        p.side = SIDE_OF.get(si).copied().unwrap_or(WireSide::Die);
+        compensation_field(ui, p);
+    }
+    let WireContourOp { top_z, bottom_z, condition, side, picks, burnout, clearance, taper_deg, four_axis, sharp_corners, overlap, lead_arc_radius, .. } = p;
 
     if tab == SEC_GEO {
-        let mut si = SIDE_OF.iter().position(|s| s == side).unwrap_or(0);
-        prop_row(ui, "Side", |ui| combo(ui, "wire.side", &mut si, &SIDES));
-        *side = SIDE_OF.get(si).copied().unwrap_or(WireSide::Die);
         prop_row(ui, "Run-out clearance", |ui| num(ui, u, clearance));
+        // #3216: the closing overlap rides the seam over.
+        prop_row(ui, "Closing overlap", |ui| num(ui, u, overlap));
         super::start_exit_rows::wire_start_group(ui, u, picks);
         super::start_exit_rows::wire_exit_group(ui, u, picks);
-        hint(ui, "pick the one closed profile to cut; the wire is threaded at the start hole - inside the profile for a die, outside it for a punch");
-        hint(ui, "or pick one open run reaching the stock's edge at both ends (a cut-off, a slot): left / right puts the kerf beside its travel, threaded outside the stock the run-out clearance off its edge");
+        hint(ui, "pick the one closed profile to cut; the wire is threaded at the start hole - inside the profile for a die, outside it for a punch; a closing overlap rides the cut past its seam that far before the lead-out, to burn over the start (not with tabs)");
+        hint(ui, "or pick one open run reaching the stock's edge at both ends (a cut-off, a slot): left / right puts the kerf beside its travel, centre cuts a slit along the run itself with the kerf on both sides; each pass is threaded outside the stock the run-out clearance off its edge");
         // #3207: sharp inside corners keep the wire's own radius.
         check_row(ui, "Sharp inside corners at the wire radius", sharp_corners);
         hint(ui, "on: an inside corner tighter than the wire is cut, and keeps the wire radius + gap - the leftover is said as a note; off refuses it");
@@ -217,9 +239,7 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
         }
         hint(ui, "on: the wire enters and leaves the profile on a tangent arc, so it does not stop at the entry; the radius must be over wire radius + gap, the start hole more than twice the radius off the path - a selected DXF profile only");
         // #536: a constant taper, degrees from vertical.
-        prop_row(ui, "Taper angle", |ui| {
-            ui.add(DragValue::new(taper_deg).speed(0.1).range(-45.0..=45.0).suffix("°"));
-        });
+        prop_row(ui, "Taper angle", |ui| drag_row(ui, taper_deg, -45.0..=45.0, super::fields::numeric::Field { suffix: "°", ..super::fields::numeric::Field::new(0.1) }));
         hint(ui, "0 cuts vertical; a positive taper widens the profile downward from the top plane (a die's relief), a negative one narrows it - the machine's edm.max_taper_deg bounds it");
         // #537: two profiles paired into a ruled surface.
         let mut on = four_axis.is_some();
@@ -244,11 +264,11 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
         skim_fields(ui, &mut p.skims, &ids);
         check_row(ui, "Freed piece captured", &mut p.capture);
         hint(ui, "state that the freed piece is caught by a slug catcher, magnet or the machine's slug retention before allowing it to drop");
-        // Agie-only: only the native Agie post reads these two statements.
+        // Agie-only: only the Agie Wire EDM post reads these two statements.
         if matches!(side, WireSide::Left | WireSide::Right) && super::agie_inspection::agie_job(world, op_ctx.as_deref()) {
             check_row(ui, "Both pieces clamped through all passes", &mut p.both_pieces_restrained);
             check_row(ui, "Stock centered in installed XY travel", &mut p.stock_centered_in_xy_travel);
-            hint(ui, "Agie open cuts require both clamps to hold independently until all trims finish. Center the stock on both installed travel midpoints and clear the wire corridors at both ends.");
+            hint(ui, "The Agie Wire EDM job requires both clamps to hold independently until all trims finish. Center the stock on both installed travel midpoints and clear the wire corridors at both ends.");
         }
         tab_fields(ui, u, &mut p.tabs, &ids);
         // #540: no-core burnout - the pocket's interior burnt out by

@@ -10,7 +10,15 @@ use camcraft_app::machine::Kind;
 use camcraft_app::operation::{Height, OpParams, SrcRef};
 use camcraft_app::schema::PostRef;
 use camcraft_app::stock::StockShape;
-use camcraft_app::{posting, project, tools, world::new_world};
+use camcraft_app::{model, posting, project, tools, world::new_world};
+
+#[path = "klartext_builtin/axis_top_traverse.rs"]
+mod axis_top_traverse;
+#[path = "klartext_builtin/readback.rs"]
+mod readback;
+
+#[path = "klartext_builtin/flipped_setup.rs"]
+mod flipped_setup;
 
 const POST: &str = "Heidenhain Klartext";
 const MILL: &str = "Fehlmann Picomax 55 (iTNC 530)";
@@ -65,6 +73,7 @@ fn generated_contour_and_face() -> flecs_ecs::prelude::World {
     tool.rpm = 3500.0;
     history.execute(&world, AddTool::new(&world, name, tool).unwrap());
     let face = OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         blend_turns: false,
         blend_radius: None,
@@ -91,7 +100,10 @@ fn generated_contour_and_face() -> flecs_ecs::prelude::World {
     );
     history.execute(&world, ImportModel::from_mesh("Block", part));
     let contour = OpParams::Contour {
+        floor_stock: 0.0,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         tilt: None,
         stock_to_leave: 0.0,
         clearance_z: Height::fixed(25.0),
@@ -130,6 +142,16 @@ fn generated_contour_and_face() -> flecs_ecs::prelude::World {
     world
 }
 
+/// #2227: the posted Picomax program reads back whole, as Klartext, and matches the plan of its
+/// two operations (plan-match and coverage pass).
+#[test]
+fn the_picomax_program_reads_back_and_matches_its_plan() {
+    let world = generated_contour_and_face();
+    let outcome = readback::post_and_read(&world).expect("plans and reads");
+    let problems = outcome.expect("the qualified Picomax posts");
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
 #[test]
 fn facing_and_contouring_post_on_the_picomax_after_reopening() {
     let world = generated_contour_and_face();
@@ -161,7 +183,7 @@ fn changing_controller_or_tool_procedure_keeps_the_previous_nc_file() {
 
     let source = include_str!("../../../assets/machines/fehlmann-picomax55.mch");
     for (from, to, diagnostic) in [
-        ("340490-03", "340490-04", "controller profile"),
+        ("340490-03", "340420-03", "controller profile"),
         ("manual-retract-top", "manual", "manual-retract-top"),
         ("manual-retract-top", "changer", "manual-retract-top"),
     ] {
@@ -179,6 +201,49 @@ fn changing_controller_or_tool_procedure_keeps_the_previous_nc_file() {
     std::fs::remove_file(destination).unwrap();
 }
 
+/// Removes each `key` member in the JSON tree, returns how many it removed.
+fn strip_key(value: &mut serde_json::Value, key: &str) -> usize {
+    match value {
+        serde_json::Value::Object(map) => {
+            let own = usize::from(map.remove(key).is_some());
+            own + map.values_mut().map(|v| strip_key(v, key)).sum::<usize>()
+        }
+        serde_json::Value::Array(items) => items.iter_mut().map(|v| strip_key(v, key)).sum(),
+        _ => 0,
+    }
+}
+
+/// #5258: a project saved before `tooling.manual_change_verified` keeps a
+/// copy of the Picomax without the field. No flag is assumed: the post
+/// refuses it, names both flags and says how to load the machine again.
+/// A load of the library machine through the undoable command posts the
+/// same program as before.
+#[test]
+fn an_old_project_picomax_refuses_until_the_library_machine_is_loaded_again() {
+    let world = generated_contour_and_face();
+    let nc = posting::post_setup_unwritten(&world).unwrap().program;
+    let mut saved = serde_json::to_value(project::collect(&world)).unwrap();
+    assert!(strip_key(&mut saved, "manual_change_verified") >= 1, "{saved}");
+
+    let old = new_world();
+    project::open_noted(&old, &saved.to_string()).expect("an old project opens");
+    let why = match posting::post_setup_unwritten(&old) {
+        Ok(out) => panic!("an unstated verification must not post: {}", out.program),
+        Err(why) => why,
+    };
+    for part in [
+        "tooling.manual_change_verified.m92_is_change_position",
+        "tooling.manual_change_verified.halts_on_m0",
+        "load the machine again from the machine library or its .mch file",
+    ] {
+        assert!(why.contains(part), "{part}: {why}");
+    }
+
+    let mut history = History::default();
+    history.execute(&old, SetSetupMachine::builtin(&old, "Setup1", MILL).unwrap());
+    assert_eq!(posting::post_setup_unwritten(&old).unwrap().program, nc);
+}
+
 #[test]
 fn the_klartext_post_is_only_offered_for_mills() {
     assert!(posting::post_serves(POST, Kind::Mill));
@@ -191,5 +256,124 @@ fn the_klartext_post_is_only_offered_for_mills() {
         Kind::Waterjet,
     ] {
         assert!(!posting::post_serves(POST, kind), "{kind:?}");
+    }
+}
+
+fn facing_world(feed: f64, plunge_feed: f64) -> flecs_ecs::prelude::World {
+    let world = new_world();
+    let mut history = History::default();
+    history.execute(&world, CreateSetup::new(&world, None, None).unwrap());
+    history.execute(
+        &world,
+        SetSetupMachine::builtin(&world, "Setup1", MILL).unwrap(),
+    );
+    history.execute(
+        &world,
+        SetSetupPost::new(&world, "Setup1", Some(PostRef::Named(POST.into()))).unwrap(),
+    );
+    let stock = StockShape::Box {
+        dx: 60.0,
+        dy: 60.0,
+        dz: 20.0,
+    };
+    history.execute(
+        &world,
+        SetStock::new(&world, stock, Default::default()).unwrap(),
+    );
+
+    let name = "EM-0600-4FL";
+    let (_, mut tool) = tools::catalog()
+        .into_iter()
+        .find(|(n, _)| *n == name)
+        .unwrap();
+    tool.rpm = 3500.0;
+    history.execute(&world, AddTool::new(&world, name, tool).unwrap());
+    let face = OpParams::Face {
+        floor_stock: 0.0,
+        holes: Default::default(),
+        blend_turns: false,
+        blend_radius: None,
+        tilt: None,
+        stepover: 3.0,
+        clearance_z: Height::fixed(25.0),
+        cut_z: Height::fixed(19.5),
+        top_z: None,
+        stepdown: None,
+        feed,
+        plunge_feed,
+        climb: true,
+        picks: Default::default(),
+    };
+    history.execute(
+        &world,
+        CreateOperation::new(&world, "Face1", name, SrcRef::Stock, face).unwrap(),
+    );
+    history.execute(&world, GenerateOperation::new(&world, "Face1").unwrap());
+
+    let entity = model::find_by_name(&world, "Face1").expect("Face1 entity");
+    let cache = model::toolpath_of(&world, &entity).expect("Face1 toolpath");
+    let mut has_pure_x = false;
+    let mut has_pure_z = false;
+    for mv in &cache.path.moves {
+        let dx = (mv.to.x - mv.from.x).abs();
+        let dy = (mv.to.y - mv.from.y).abs();
+        let dz = (mv.to.z - mv.from.z).abs();
+        if mv.feed == Some(feed) {
+            assert_eq!(dz, 0.0, "horizontal feed move must not drive Z: {mv:?}");
+            if dx > 0.0 && dy == 0.0 {
+                has_pure_x = true;
+            }
+        }
+        if mv.feed == Some(plunge_feed) {
+            assert!(
+                dx == 0.0 && dy == 0.0 && dz > 0.0,
+                "plunge feed move must be pure Z: {mv:?}"
+            );
+            has_pure_z = true;
+        }
+    }
+    assert!(has_pure_x, "Face1 must contain a pure-X cutting move");
+    assert!(has_pure_z, "Face1 must contain a pure-Z plunge move");
+    world
+}
+
+/// #5774: the shipped Picomax 55 states normal feed limits (X/Y 11,000 mm/min,
+/// Z 6,000 mm/min). The final post result refuses pure-X feeds above 11,000 and
+/// pure-Z feeds above 6,000, while feeds at or below each rating still post.
+#[test]
+fn picomax_milling_feeds_respect_axis_ratings_at_post() {
+    for (feed, plunge_feed, x_word, z_word) in [
+        (11_000.0, 6_000.0, "F11000", "F6000"),
+        (1_200.0, 300.0, "F1200", "F300"),
+    ] {
+        let world = facing_world(feed, plunge_feed);
+        let nc = posting::post_setup_unwritten(&world)
+            .unwrap_or_else(|e| panic!("feed {feed}, plunge {plunge_feed} must post: {e}"))
+            .program;
+        assert!(nc.contains(x_word) && nc.contains(z_word), "{nc}");
+    }
+
+    for over_x in [11_001.0, 20_000.0] {
+        let world = facing_world(over_x, 300.0);
+        let why = posting::post_setup_unwritten(&world)
+            .expect_err("pure-X feed above 11,000 mm/min must be refused");
+        assert!(
+            why.contains("Face1:")
+                && why.contains(&format!("feeds {over_x:.0} mm/min"))
+                && why.contains("X tops out at 11000"),
+            "{why}"
+        );
+    }
+
+    for over_z in [6_001.0, 7_000.0] {
+        let world = facing_world(1_200.0, over_z);
+        let why = posting::post_setup_unwritten(&world)
+            .expect_err("pure-Z feed above 6,000 mm/min must be refused");
+        assert!(
+            why.contains("Face1:")
+                && why.contains(&format!("feeds {over_z:.0} mm/min"))
+                && why.contains("Z tops out at 6000"),
+            "{why}"
+        );
     }
 }

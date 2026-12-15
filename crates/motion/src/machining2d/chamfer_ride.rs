@@ -18,6 +18,10 @@ use crate::geometry::Point3;
 
 use super::face::GenError;
 
+#[path = "chamfer_ride_note.rs"]
+mod note;
+pub use note::partial_loop_note;
+
 /// Plan slack of the match between a top edge and its wall, mm: the
 /// chord sag two tessellated sections of one rounded corner can
 /// disagree by. A loose match only picks which outline to ride; the
@@ -66,6 +70,20 @@ pub fn ride_loops(
     corner_z: f64,
     lean: Option<Point2>,
 ) -> Result<Region, GenError> {
+    ride_loops_with_note(top, mid, corner, width, depth, corner_z, lean).map(|(r, _)| r)
+}
+
+/// Same as [`ride_loops`], and returns a plain-English note naming the
+/// ridden edges and the skipped sharp edges when both exist (#2635, #4668).
+pub fn ride_loops_with_note(
+    top: &Region,
+    mid: &Region,
+    corner: &Region,
+    width: f64,
+    depth: f64,
+    corner_z: f64,
+    lean: Option<Point2>,
+) -> Result<(Region, Option<String>), GenError> {
     if !(width.is_finite() && width > 0.0 && corner_z.is_finite()) {
         return Err(GenError::Invalid("chamfer width must be positive".into()));
     }
@@ -120,7 +138,7 @@ pub fn ride_loops(
     // no bevel at all breaks every top edge, as before (#303).
     if out.is_empty() {
         out = sharp;
-        return Region::new(out).map_err(GenError::Geo);
+        return Region::new(out).map(|r| (r, None)).map_err(GenError::Geo);
     }
     let sides = |loops: &[Loop]| loops.iter().fold((0, 0), |(o, h), l| if l.is_ccw() { (o + 1, h) } else { (o, h + 1) });
     let want = sides(&out);
@@ -139,7 +157,8 @@ pub fn ride_loops(
             at: Point3::new(at.x, at.y, corner_z),
         });
     }
-    Ok(got)
+    let note = note::ride_loops_note(&got, &sharp);
+    Ok((got, note))
 }
 
 /// #2887: a top loop bevelled on only part of its length. Judged per

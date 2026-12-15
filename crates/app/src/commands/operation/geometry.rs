@@ -8,7 +8,7 @@ use flecs_ecs::prelude::World;
 use crate::commands::{Command, CommandError};
 use crate::geometry::feature;
 use crate::model;
-use crate::operation::{ChainOverride, FeatureSel, GeoSel, OpParams, SrcRef};
+use crate::operation::{ChainOverride, FeatureSel, GeoSel, SrcRef};
 use crate::schema::Operation;
 
 /// Set which features an operation machines - the pick list behind
@@ -50,6 +50,9 @@ impl SetOperationGeometry {
         };
         let prev = model::operation_of(world, &entity)
             .ok_or_else(|| CommandError::Invalid(format!("'{name}' is not an operation")))?;
+        if let Some(why) = prev.params.face_floor_stock_refusal() {
+            return Err(CommandError::Invalid(why.into()));
+        }
         if items.is_empty() {
             return Err(CommandError::Invalid(
                 "a selection needs at least one feature - revert the source to clear it".into(),
@@ -90,24 +93,29 @@ impl SetOperationGeometry {
         // #1504: a Slot's picks seed the slot that fills them, in this
         // same command - one undo takes back the pick and the seed.
         params = crate::operation::slot_from_picks(world, prev.setup.as_deref(), &params, src_items(&src)).unwrap_or(params);
+        super::gates::slot_gate(world, prev.setup.as_deref(), &src, &params, &prev.tool)?;
+        let explicit_rows = overrides.is_some();
         if let Some(ovs) = overrides {
-            match &mut params {
-                OpParams::Contour { chain_overrides, .. } => {
-                    *chain_overrides = ovs;
-                    if !params.is_sane() {
-                        return Err(CommandError::Invalid(
-                            "duplicate or invalid per-chain override in selection".into(),
-                        ));
-                    }
+            if let Some(chain_overrides) = params.chain_overrides_mut() {
+                *chain_overrides = ovs;
+                if !params.is_sane() {
+                    return Err(CommandError::Invalid(
+                        "duplicate or invalid per-chain override in selection".into(),
+                    ));
                 }
-                _ if !ovs.is_empty() => {
-                    return Err(CommandError::Invalid(format!(
-                        "per-chain side and direction overrides apply to 2D Contour only, not {}",
-                        params.kind()
-                    )));
-                }
-                _ => {}
+            } else if !ovs.is_empty() {
+                return Err(CommandError::Invalid(format!(
+                    "per-chain side and direction overrides apply to 2D Contour and Plasma Profile only, not {}",
+                    params.kind()
+                )));
             }
+        }
+        if !explicit_rows { crate::operation::reconcile_chain_rows(world, &src, &mut params); }
+        let side_issue = if explicit_rows {
+            crate::operation::side_pick_sane(world, &params, &src)
+        } else { crate::operation::side_sane(world, &params, &src) };
+        if let Some(why) = side_issue {
+            return Err(CommandError::Invalid(why));
         }
         if !prev.area.do_not_touch.is_empty()
             && let Some(why) = crate::operation::avoid_overlap_issue(
@@ -136,7 +144,7 @@ fn src_items(src: &SrcRef) -> &[GeoSel] {
 /// is solid, has geometry to select from, and the feature id resolves
 /// right now (interactive adds never queue a stale pick; ids that
 /// vanish later go Stale at read time, not Invalid at load).
-fn valid_pick(world: &World, g: &GeoSel) -> Result<(), CommandError> {
+pub(crate) fn valid_pick(world: &World, g: &GeoSel) -> Result<(), CommandError> {
     if g.entity.is_empty() {
         return Err(CommandError::Invalid(
             "a selected feature names no entity".into(),

@@ -1,7 +1,7 @@
 (synthetic program, posted for syntax conformance)
 (VMC 3-AXIS)
 G21 G17 G90 G91.1 G94 G40 G49 G80
-G64 P0.025
+G64 P0.001
 (OPERATION: Bore - G54)
 G17 G90 G54 G40 G49 G80
 (T4 BORING BAR 12 - D12)

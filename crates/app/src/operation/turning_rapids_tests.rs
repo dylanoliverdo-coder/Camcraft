@@ -48,7 +48,7 @@ fn convicted_in(moves: Vec<crate::cl::Move>, bar_top: f64) -> Vec<Warning> {
         plunge_feed: 80.0,
         picks: Default::default(),
     };
-    let path = Toolpath { moves, cycles: Vec::new(), notes: Vec::new(), comps: Vec::new(), threads: Vec::new(), probes: Vec::new(), breaks: Vec::new(), plasma: None };
+    let path = Toolpath { moves, cycles: Vec::new(), notes: Vec::new(), comps: Vec::new(), threads: Vec::new(), probes: Vec::new(), breaks: Vec::new(), plasma: None, skipped: 0 };
     let (part, stock) = (cylinder(6.0, -16.0, 16.0), cylinder(10.0, -16.0, bar_top));
     let cx = Meridian { part: &part, stock: Some(&stock), nose: 0.8, margin: 0.01, z_tol: 1e-6, drills: &[], band: 0.0, body: None, ahead: &[], outward: None };
     let mut warns = Vec::new();
@@ -105,6 +105,7 @@ fn a_single_groove_at_the_bars_end_is_judged_across_its_band() {
         probes: Vec::new(),
         breaks: Vec::new(),
         plasma: None,
+        skipped: 0,
     };
     let (part, stock) = (cylinder(11.0, -60.0, 10.0), cylinder(12.5, -60.0, 12.0));
     let judge = |band: f64| {
@@ -168,6 +169,7 @@ fn a_ten_mm_bar_with_its_nose_on_the_axis_in_an_eleven_mm_pilot_is_convicted() {
             probes: Vec::new(),
             breaks: Vec::new(),
             plasma: None,
+            skipped: 0,
         };
         let cx = Meridian {
             part: &part,
@@ -219,6 +221,7 @@ fn stepped_bar(r: f64, wall: f64, pilot: f64) -> Vec<Warning> {
         probes: Vec::new(),
         breaks: Vec::new(),
         plasma: None,
+        skipped: 0,
     };
     let cx = Meridian {
         part: &part,
@@ -287,6 +290,7 @@ fn a_banded_rapid_just_under_an_earlier_face_cut_is_convicted() {
             probes: Vec::new(),
             breaks: Vec::new(),
             plasma: None,
+            skipped: 0,
         };
         let cx = Meridian {
             part: &part,
@@ -352,7 +356,7 @@ fn the_margin_generation_hands_the_law_shrinks_with_a_coarse_models_excess() {
     };
     let (part, stock) = (cylinder(6.0, -16.0, 16.0), cylinder(10.0, -16.0, 16.0));
     let hit = |r: f64, excess: f64| {
-        let path = Toolpath { moves: vec![mv(MoveKind::Rapid, p(r, 0.0, 25.0), p(r, 0.0, 5.0))], cycles: Vec::new(), notes: Vec::new(), comps: Vec::new(), threads: Vec::new(), probes: Vec::new(), breaks: Vec::new(), plasma: None };
+        let path = Toolpath { moves: vec![mv(MoveKind::Rapid, p(r, 0.0, 25.0), p(r, 0.0, 5.0))], cycles: Vec::new(), notes: Vec::new(), comps: Vec::new(), threads: Vec::new(), probes: Vec::new(), breaks: Vec::new(), plasma: None, skipped: 0 };
         let margin = tightened(GOUGE_TOL, excess);
         let cx = Meridian { part: &part, stock: Some(&stock), nose: 0.8, margin, z_tol: 1e-6, drills: &[], band: 0.0, body: None, ahead: &[], outward: None };
         let mut warns = Vec::new();
@@ -379,4 +383,30 @@ fn the_margin_generation_hands_the_law_shrinks_with_a_coarse_models_excess() {
     assert!(!hit(between, 0.0) && hit(between, 0.007));
     // Past the bound the law reads exactly as at full fidelity.
     assert!((clear_from(0.02) - full).abs() < 1e-9);
+}
+#[test]
+fn a_picked_bore_withdrawal_gets_no_cutting_credit_in_the_rapid_proof() {
+    use crate::operation::Height;
+    use crate::path_picks::{PathPick, PathPicks};
+    let f = Frame::about(&cylinder(10.0, -50.0, 50.0)).unwrap();
+    let mut picks = PathPicks::default();
+    let point = |r, z| PathPick { xy: crate::geo2d::Point2::new(r, 0.0), z: Some(z) };
+    picks.start.push(point(5.0, -10.0));
+    picks.exit.push(point(5.1, 40.0));
+    let params = OpParams::BoringTurning {
+        tolerance: 0.05, clearance_z: Height::fixed(60.0), top_z: Height::fixed(40.0),
+        bottom_z: Height::fixed(-10.0), feed: 120.0, plunge_feed: 40.0, picks,
+    };
+    let p = |r, z| f.point(r, f.station_of(z));
+    let mut b = crate::cl::PathBuilder::new(p(4.8, -10.0));
+    b.push(MoveKind::Rapid, p(5.0, -10.0), None);
+    b.push(MoveKind::Feed, p(5.6, -10.0), Some(40.0));
+    b.push(MoveKind::Feed, p(5.6, 40.0), Some(120.0));
+    b.push(MoveKind::Feed, p(5.1, 40.0), Some(120.0));
+    b.push(MoveKind::Rapid, p(4.8, 40.0), None);
+    let path = b.finish();
+    let proof = crate::operation::turning_pick_verdict::boring_rapids(&params, &path, &f);
+    let kinds: Vec<_> = proof.moves.iter().map(|m| m.kind).collect();
+    assert_eq!(kinds, [MoveKind::Rapid, MoveKind::Feed, MoveKind::Feed, MoveKind::Rapid, MoveKind::Rapid]);
+    assert_eq!(path.moves[3].kind, MoveKind::Feed, "the actual move leaves the wall at feed");
 }

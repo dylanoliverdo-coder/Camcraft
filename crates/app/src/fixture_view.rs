@@ -59,12 +59,14 @@ impl BoxReason {
 }
 
 impl MeshState {
-    /// The row suffix: `mesh`, or `box only: <reason>`.
+    /// The row suffix: the state word, `mesh` or `box only`. The reason
+    /// is not on the row (#6185): it is in `detail`, shown by the Issues
+    /// card.
     #[must_use]
     pub fn label(self) -> String {
         match self {
             Self::Mesh => "mesh".to_owned(),
-            Self::BoxOnly(why) => format!("box only: {}", why.short()),
+            Self::BoxOnly(_) => "box only".to_owned(),
         }
     }
 

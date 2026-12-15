@@ -32,6 +32,7 @@ fn edge(dir: ProbeDir, target: Point3, depth: f64) -> ProbeParams {
         dir_y: ProbeDir::YPos,
         target,
         radius: 0.0,
+        size: [0.0, 0.0],
         ball_diameter: 4.0,
         approach: 5.0,
         overtravel: 1.0, // #570: the new-op default
@@ -163,6 +164,7 @@ fn edge_world(stylus_len: f64, depth: f64) -> (World, History) {
         dir_y: ProbeDir::YPos,
         target: [b.min.x, (b.min.y + b.max.y) * 0.5, b.max.z],
         radius: 0.0,
+        size: [0.0, 0.0],
         approach: 5.0,
         overtravel: 1.0, // #570: the new-op default
         backoff: 1.0,

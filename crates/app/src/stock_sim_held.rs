@@ -122,6 +122,7 @@ pub fn with_engine<R>(b: Backend, f: impl FnOnce() -> R) -> R {
 /// The stock as the walk holds it: the plain stock until the first
 /// carry, the two-sided carried stock after (the field arm from the
 /// start).
+#[derive(Clone)]
 pub(crate) enum Held {
     Plain(Stock),
     Carried(CarriedStock),

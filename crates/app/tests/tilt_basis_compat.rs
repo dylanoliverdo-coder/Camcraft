@@ -5,7 +5,7 @@
 //! Gate map (M4.4): covers app::project, app::operation, app::posting, cl::frame.
 
 use camcraft_app::cl::{lattice, MoveKind};
-use camcraft_app::commands::{GenerateOperation, History};
+use camcraft_app::commands::{CreateSetup, GenerateOperation, History, SetSetupWcsFromPivot};
 use camcraft_app::geometry::Point3;
 use camcraft_app::operation::{self, OpStatus};
 use camcraft_app::{model, posting, project};
@@ -14,7 +14,8 @@ use serde_json::Value;
 
 const OLD: &str = include_str!("fixtures/legacy-tilt-basis.camproj");
 const NAME: &str = "Flat A180";
-const PROGRAM: &str = include_str!("../../../examples/first-4axis-part.nc");
+// Pin the saved project's original cuts independently from the current guide.
+const PROGRAM: &str = include_str!("fixtures/legacy-tilt-basis.nc");
 
 fn opened(text: &str) -> World {
     let world = camcraft_app::world::new_world();
@@ -22,7 +23,19 @@ fn opened(text: &str) -> World {
     world
 }
 
+/// #5455: the old file has no setup; its G54 Y0 Z0 is on the A
+/// centerline, so a setup states the WCS origin on the pivot before the
+/// post. A file saved after a post here already carries both.
+fn on_pivot(world: &World) {
+    if camcraft_app::setup::names(world).is_empty() {
+        let mut history = History::default();
+        history.execute(world, CreateSetup::new(world, None, None).expect("setup"));
+        history.execute(world, SetSetupWcsFromPivot::new(world, "Setup1", Some([0.0; 3])).expect("pivot"));
+    }
+}
+
 fn post(world: &World, suffix: &str) -> String {
+    on_pivot(world);
     let out = std::env::temp_dir().join(format!("legacy-tilt-{}-{suffix}.nc", std::process::id()));
     let nc = posting::post_setup(world, &out)
         .expect("safe saved cut posts")
@@ -74,11 +87,13 @@ fn old_project_keeps_basis_status_regeneration_and_posted_cut() {
         .iter()
         .map(|(name, old_path)| {
             let entity = model::find_by_name(&world, name).expect("regenerated operation");
-            let mut path = model::toolpath_of(&world, &entity)
+            let exact = model::toolpath_of(&world, &entity)
                 .expect("regenerated path")
                 .path;
             // Indexed transforms introduce roundoff. Compare on the same
-            // coordinate and axis lattice as the saved project cache.
+            // coordinate and axis lattice as the legacy project cache
+            // (a file of that version holds lattice values, #5790).
+            let mut path = exact.clone();
             for m in &mut path.moves {
                 for point in [&mut m.from, &mut m.to] {
                     *point = Point3::new(lattice(point.x), lattice(point.y), lattice(point.z));
@@ -116,7 +131,7 @@ fn old_project_keeps_basis_status_regeneration_and_posted_cut() {
                 );
                 assert_eq!(cuts[0], old_cuts[1], "the lower cut stays unchanged");
             }
-            (name.clone(), path)
+            (name.clone(), exact)
         })
         .collect();
     assert_eq!(
@@ -140,7 +155,7 @@ fn old_project_keeps_basis_status_regeneration_and_posted_cut() {
         operation::status_of(&reopened, &reopened_entity),
         OpStatus::Ok
     );
-    // Saving and reopening must preserve the regenerated, lattice-snapped path.
+    // Saving and reopening must preserve the regenerated path, bit for bit (#5790).
     for (name, regenerated_path) in regenerated {
         let entity = model::find_by_name(&reopened, &name).expect("reopened operation");
         assert_eq!(

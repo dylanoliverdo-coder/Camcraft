@@ -1,9 +1,11 @@
 ---
 name: fork-sync
-description: Keep a fork of NeoTech/Camcraft in step with upstream - sync the fork's `main` to the newest cut tag (never to `upstream/main`), and pull the process files (AGENTS.md, skills, agents, xtask, gate wrappers) at the start of each session when upstream's `.claude/PROCESS_VERSION` is higher. Use at the start of each session in a repository that has an `upstream` remote, before you claim work, and when a PR from a fork conflicts with upstream's main.
+description: Keep a fork of NeoTech/Camcraft in step with upstream - sync the fork's `main` to the newest cut tag (never to `upstream/main`), and pull the process files (AGENTS.md, docs/process, skills, agents, xtask, gate wrappers) at the start of each session when upstream's `.claude/PROCESS_VERSION` is higher. Use at the start of each session in a repository that has an `upstream` remote, before you claim work, and when a PR from a fork conflicts with upstream's main.
 ---
 
 # fork-sync - a fork follows cut tags; its rules follow upstream
+
+Read first: `docs/process/issues.md` (AGENTS.md **Process layers**).
 
 The rule is in AGENTS.md: "A fork syncs from upstream at each cut tag, not
 continuously". If this skill and AGENTS.md disagree, AGENTS.md is correct.
@@ -23,20 +25,27 @@ a cut tag".
 1. `git fetch upstream --tags`.
 2. Compare `git show upstream/main:.claude/PROCESS_VERSION` with the local
    `.claude/PROCESS_VERSION`.
-3. If upstream's number is higher, pull only the process files:
+3. If upstream's number is higher, follow **A worktree agent never touches the
+   main checkout's HEAD or tree** (`AGENTS.md` / `docs/process/issues.md`) and
+   create a dedicated worktree from `main` instead:
+   `git worktree add -B process-sync .claude/worktrees/process-sync main`.
+4. Inside `.claude/worktrees/process-sync`, pull only the process files:
 
    ```
-   git checkout upstream/main -- AGENTS.md .claude/agents .claude/skills \
+   git checkout upstream/main -- AGENTS.md docs/process .claude/agents .claude/skills \
      .claude/PROCESS_VERSION xtask .cargo/config.toml scripts/gate.ps1 \
      scripts/gate.sh scripts/release.ps1 scripts/collect-decisions.ps1 \
      scripts/collect-decisions.sh crates/ui/AGENTS.md
    ```
 
-4. Commit on a `process-sync` branch: `chore(process): sync process files
-   to upstream PROCESS_VERSION <n>`.
-5. Merge the branch into the fork's `main`. If the fork protects `main`,
-   open a PR there.
-6. Read AGENTS.md again before you continue.
+5. Commit in `.claude/worktrees/process-sync`: `chore(process): sync process files to
+   upstream PROCESS_VERSION <n>`.
+6. Push `process-sync` to the fork and open a PR into the fork's `main` (merge
+   the PR on GitHub).
+7. Read `AGENTS.md` and the layers in `docs/process/` again from
+   `.claude/worktrees/process-sync` (or with `git show upstream/main:<file>`)
+   before removing `.claude/worktrees/process-sync`.
+8. Remove the worktree: `git worktree remove .claude/worktrees/process-sync`.
 
 If the fork's cut tag is older than `xtask/` (the first cut after #748), add
 `"xtask"` to the `members` of the root `Cargo.toml` in the same commit, and
@@ -52,7 +61,9 @@ maintainer subscribes to it.
 ## 3. Code, at each cut tag
 
 1. Find the newest cut tag:
-   `git tag -l 'v*.*.0' --sort=-v:refname | head -1`.
+   `git tag -l 'v*.*.0' --sort=-v:refname | head -1`. The tag is on the
+   release branch of its cut (AGENTS.md **Tested branch tip**). Upstream's
+   `main` gets it at the merge back. A `split/*` tag is not a cut tag.
 2. Check if the fork's `main` contains it:
    `git merge-base --is-ancestor <tag> main`.
 3. If it does not: `git switch main && git merge --ff-only <tag>`. Use `git

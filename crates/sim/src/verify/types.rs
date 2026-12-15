@@ -114,6 +114,11 @@ pub struct VerifyContext<'a> {
     /// sections' walls as the islands they are. Every 2.5-D op passes
     /// `None` - its laws are byte-identical to what they always were.
     pub model: Option<&'a [crate::geometry::Triangle]>,
+    /// The setup stock solid for milling hidden-rest verification (#5617):
+    /// hidden part surfaces under an overhang only count rest up to the
+    /// stock thickness standing in their recess. `None` keeps the
+    /// stock-free envelope verdict byte-identical.
+    pub stock_model: Option<&'a [crate::geometry::Triangle]>,
     pub tool: &'a ToolGeom,
     /// The real tip of `tool` (M13.7): flat, ball, bull corner or point
     /// cone, read by the solid law (b2). `None` judges with the square
@@ -206,6 +211,23 @@ pub struct VerifyContext<'a> {
     /// law silent and every stored verdict byte-identical, the same
     /// discipline as `finish_tol` and `model`.
     pub plunge_stepdown: Option<f64>,
+    /// The stated stepdown of a flat or bull-nose Waterline (#1531): given,
+    /// law (f) measures that path's rest (`shaped_rest`) instead of
+    /// reporting it unmeasured. `None` - every other path - keeps every
+    /// verdict as it was.
+    pub level_stepdown: Option<f64>,
+    /// The real stock where the prism footprint `stock` misses it (#5681,
+    /// law (d4)): a thin flange or skirt between two footprint slices.
+    /// `None` - every prism stock and every kind that names none - keeps
+    /// the law silent and every stored verdict byte-identical.
+    pub thin_stock: Option<super::thin_stock::ThinStock<'a>>,
+    /// Every solid the corner-max [`Self::stock_top_z`] was raised over,
+    /// in the path's frame (#4816; #5645 review: the stock and the part,
+    /// not the stock alone). A stock conviction from that cap is dropped
+    /// only when the whole band disc stands above all of them, and each
+    /// is a closed shell. A miss of that reading keeps the hit. Empty
+    /// keeps the corner cap, the reading every upright call already had.
+    pub cap_solids: &'a [&'a [crate::geometry::Triangle]],
 }
 
 /// The inert tool of [`VerifyContext::default`].
@@ -230,6 +252,7 @@ impl Default for VerifyContext<'_> {
             region: &NO_REGION,
             stock: None,
             model: None,
+            stock_model: None,
             tool: &NO_TOOL,
             cutter: None,
             mode: Mode::Area,
@@ -248,6 +271,9 @@ impl Default for VerifyContext<'_> {
             lathe_axis: None,
             corner_reliefs: &[],
             plunge_stepdown: None,
+            level_stepdown: None,
+            thin_stock: None,
+            cap_solids: &[],
         }
     }
 }
@@ -288,380 +314,4 @@ pub enum FallbackCause {
     PassStart,
 }
 
-/// Serde derives: the operation layer persists warnings with the cached
-/// path (project v3 `OperationDto.cache`), so the enum is also a file
-/// format - variant names are that contract, keep them stable.
-/// (`Eq` is deliberately absent - the envelope variant carries
-/// measurements, and nothing in this codebase needs warnings to be
-/// hashable; `PartialEq` is all the dedup and assert sites use.)
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Warning {
-    /// Feed moves `moves[0]` and `moves[1]` cross in XY at shared depth.
-    Crossing { moves: [usize; 2] },
-    /// Move `move`'s cutter center is inside the finish surface.
-    Gouge { at: usize },
-    /// Move `move` carries shank/holder through material; `part` marks
-    /// whether the offended material is the part/an island (never to be
-    /// cut) rather than stock the op simply has not cleared yet.
-    ShankHit { at: usize, part: bool },
-    /// The assembly swept through material DURING a turn (M5.1 stage
-    /// G): the move commands a new pose, and somewhere in the swing -
-    /// with the table partway along and the head partway round, in
-    /// either family's order of arrival - a band meets steel, though
-    /// both endpoint poses pass law (c) clean. Advisory, one per
-    /// move, at most: moves law (c) already convicted are not
-    /// re-tried here, and `part` reads like (c)'s.
-    SweepHit { at: usize, part: bool },
-    /// Rapid `move` travels through stock: under the clearance plane,
-    /// or (#2121) at it under the stock top.
-    RapidInStock { at: usize },
-    /// The tool assembly meets the finished part on rapid move `at` (#3520).
-    RapidInPart { at: usize },
-    /// #2901: the path starts at `height_mm`, under the `top_mm` of the
-    /// start stock or of a fixture (`fixture`). The first traverse comes
-    /// from an X/Y the machine does not know, so it can cross that top
-    /// anywhere ([`super::first_traverse_low`]). The law gives the two
-    /// heights in the path's frame; the operation layer gives them in
-    /// the frame the user sets the heights in (#2991). `tilted`: a 3+2
-    /// plane, whose heights are measured along its tool axis - the text
-    /// then says so and names the raise, not a Z value. Absent in a
-    /// cache saved before #2991: read as upright.
-    FirstTraverseLow {
-        at: usize,
-        height_mm: f64,
-        top_mm: f64,
-        fixture: bool,
-        #[serde(default)]
-        tilted: bool,
-    },
-    /// #3081: a 3+2 plane whose tool axis points down toward the machine
-    /// table (a head tilt past 90 degrees). The path starts at `height_mm`
-    /// along that axis; the move to it from the tool-change height (the Z
-    /// travel top) can end under the table top. A HIGHER plane along the
-    /// axis stands LOWER in the world, so the repair is a plane at
-    /// `limit_mm` or under it - never a raise. The operation layer gives
-    /// the two heights in the frame the user sets them in (#3148).
-    FirstTraverseUnderTable { at: usize, height_mm: f64, limit_mm: f64 },
-    /// Move `move` carries a modelled lathe holder body (#369) through
-    /// material standing about the spindle: `part` as ShankHit reads
-    /// it, `short_mm` the clearance shortfall - the radial depth the
-    /// body reaches into that material at its worst instant.
-    HolderHit { at: usize, part: bool, short_mm: f64 },
-    /// Move `move` runs the named `fixture_part` of the machine through
-    /// a fixture (M3.2 stage B): a band collision on a cutting move, or
-    /// the tool body itself on a rapid. At most one per move - the
-    /// first, worst band.
-    FixtureHit {
-        at: usize,
-        fixture_part: FixturePart,
-    },
-    /// Defensive: a non-finite coordinate, or a tool axis that is
-    /// non-finite or of zero length (#1312; generators gate both out).
-    NonFinite { at: usize },
-    /// A 3-D finish's measured ball envelope misses the model:
-    /// `gouge_mm` below it (worst), `rest_mm` above it (worst),
-    /// reported at the cutting move nearest the deviation's XY.
-    Envelope {
-        at: usize,
-        gouge_mm: f64,
-        rest_mm: f64,
-    },
-    /// The envelope could not judge rest. For ball scans the hidden-rest
-    /// scan stopped at its budget (`cells` in the lattice, `claims` plane
-    /// claims binned), so the reported rest covers only the ridge law.
-    /// Zero cells and claims mark the bull-nose sweep, which measures no
-    /// rest. Reported at the first cutting move; holds the post.
-    RestUnjudged { at: usize, cells: usize, claims: usize },
-    /// A 3-D finish's spacing left a scallop past tolerance (M13.9,
-    /// the ridge flank law): `mm` standing outside every ball at a
-    /// point the pass flanked, against the `gate_mm` the scan holds
-    /// (tolerance plus its lattice floor), at the cutting move nearest
-    /// it. A quality defect, not a gouge or a collision (RECOMMENDED
-    /// "M13.8 B" (3)): shown and named everywhere a warning is, and
-    /// the one kind that never blocks the post.
-    Scallop { at: usize, mm: f64, gate_mm: f64 },
-    /// A probe op's search limit (#570): the seek at move `at` may run
-    /// `mm` past the expected contact before the control alarms, more
-    /// than the `limit_mm` a touch probe's stylus is trusted to take. A
-    /// missing or misplaced feature then drives the stylus that far into
-    /// its overtravel. Advisory like the scallop: shown and named, never
-    /// binding - a stated probe distance is the operator's to choose.
-    ProbeSearch { at: usize, mm: f64, limit_mm: f64 },
-    /// A sinker finish out of order (#543): the finish burn at move `at`
-    /// is undersized `finish_mm` per side, not less than the `rough_mm`
-    /// of the rough burn it follows - the finish electrode is no larger
-    /// than the rough, so it takes nothing off the walls the rough left.
-    /// Advisory: the finish's own size law already holds the cavity to
-    /// size, so the post is not held.
-    SinkerFinishOrder { at: usize, finish_mm: f64, rough_mm: f64 },
-    /// A stock-source 2D Chamfer whose solid-law check breaks into a
-    /// part (#1637): choosing the part as source instead of the stock
-    /// avoids cutting into the part edge. Blocking like `Gouge`.
-    StockChamferGouge { at: usize },
-    /// Move `at` violates a protected "Do not touch" face or edge (#2055):
-    /// `item` is its 1-based list index, `part` which section of the tool
-    /// assembly came inside clearance, and `short_mm` the shortfall.
-    /// Always blocks posting.
-    AvoidHit {
-        at: usize,
-        item: u32,
-        part: FixturePart,
-        short_mm: f64,
-    },
-    /// The same for a stock-source Deburr (#2313): it breaks the stock's
-    /// edge, and the part under that edge is cut. Blocking like `Gouge`.
-    StockDeburrGouge { at: usize },
-    /// A hole wider than its drill (#2496): the hole at move `at` is
-    /// modelled `hole_mm` across, and the Drill-kind tool drills it at
-    /// its own `drill_mm`, so the finished hole is undersize. Advisory: a
-    /// pilot drill is a valid plan, so the post is not held, but each such
-    /// hole is named.
-    DrillUndersize { at: usize, hole_mm: f64, drill_mm: f64 },
-    /// An undercut cutter moves in Z at move `at` while material stands
-    /// in or over its head's footprint (#1444): a lift there drives the
-    /// head into the roof of its own undercut, a dive drives it into
-    /// uncut stock it cannot plunge. Blocking like `Gouge`.
-    UndercutLift { at: usize },
-    /// An Adaptive op whose planner gave `areas` areas (a pocket, a 3-D
-    /// level) to the Offset rings (#3035), from the first cut at `at`.
-    /// The notes name each one. Advisory: the rings are verified like any
-    /// path, so the post is not held - but the strategy the user asked for
-    /// did not cut those areas, and the op says so. `cause` (#3542): the
-    /// Adaptive plan, or a "Pass starts at" side cut in the Auto order.
-    StrategyFallback {
-        at: usize,
-        areas: usize,
-        #[serde(default)]
-        cause: FallbackCause,
-    },
-    /// #3525: the operation cuts `depth_mm` below the stock top, deeper
-    /// than the tool's `flute_mm` flute length, from the cutting move
-    /// `at` on ([`super::flute_reach`]). Always advisory (#3525
-    /// decision): it names the cause of the shank and holder findings that
-    /// follow it, and those findings hold the post.
-    FluteShort { at: usize, flute_mm: f64, depth_mm: f64 },
-    /// #3679: the feed plunge at move `at` reaches `mm` below the floor
-    /// that the cuts before it left under the full tool disc, deeper
-    /// than the stated stepdown `limit_mm` - the rim stands on stock
-    /// that no level above cut, and the cutter takes that much material
-    /// in one bite. Always advisory (the #3525 pattern): nothing gouges
-    /// and nothing collides, the risk is the tool load, so the finding
-    /// is shown and named everywhere a warning is and the post is not
-    /// held.
-    PlungeTooDeep { at: usize, mm: f64, limit_mm: f64 },
-    /// #3748: a start-side pass ("Pass starts at" Inside, or Outside when
-    /// `inside` is false) round a part that the user set to the `entry`
-    /// lead-in, where Arc from the air is the recommended one. The entry
-    /// is used as selected, from the first cut at `at`. Advisory: the
-    /// path is verified like any other, so the post is not held.
-    EntryNotRecommended { at: usize, entry: super::AdvisedEntry, inside: bool },
-    /// #3884: a start-side pass where the selected entry did not fit at
-    /// `entries` pass starts, from the first cut at `at`: a named stand-in
-    /// entry (a ramp, a helix, an axial dive or a plunge) was used there.
-    /// Advisory: the path is verified, so the post is not held.
-    EntryStandIn { at: usize, entries: usize },
-    /// #3884: a start-side pass whose selected Plunge plunges into uncut
-    /// stock at a pass start that no earlier cut cleared, from the first
-    /// cut at `at`. Advisory: the entry is the user's and is verified.
-    PlungeIntoStock { at: usize },
-}
-
-impl Warning {
-    /// Whether this warning holds the post: every kind but the advisory
-    /// readings - the scallop (M13.9), the probe search, the sinker
-    /// order, the undersize drill, the strategy fallback, the flute
-    /// reach (#3525) and the plunge depth (#3679) - which name a risk
-    /// the collision laws alone decide.
-    #[must_use]
-    pub fn blocks_post(&self) -> bool {
-        !matches!(self, Warning::Scallop { .. }
-                | Warning::ProbeSearch { .. }
-                | Warning::SinkerFinishOrder { .. }
-                | Warning::DrillUndersize { .. }
-                | Warning::StrategyFallback { .. }
-                | Warning::FluteShort { .. }
-                | Warning::PlungeTooDeep { .. }
-                | Warning::EntryNotRecommended { .. }
-                | Warning::EntryStandIn { .. }
-                | Warning::PlungeIntoStock { .. })
-    }
-
-    /// The envelope report's unjudged hidden half, as the warning that
-    /// says so (M13.1): `Some(RestUnjudged)` exactly when the scan ran
-    /// out of budget, located at `at` (the path's first cut).
-    #[must_use]
-    pub fn hidden_unjudged(rep: &crate::stock_sim::EnvelopeReport, at: usize) -> Option<Self> {
-        match rep.hidden {
-            crate::stock_sim::HiddenRest::OverBudget { cells, claims } => {
-                Some(Warning::RestUnjudged { at, cells, claims })
-            }
-            crate::stock_sim::HiddenRest::Judged => None,
-        }
-    }
-}
-
-impl core::fmt::Display for Warning {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Warning::Crossing { moves } => write!(
-                f,
-                "feed moves {} and {} cross in XY at shared depth",
-                moves[0], moves[1]
-            ),
-            Warning::Gouge { at } => {
-                write!(f, "move {at} cuts past the finish surface")
-            }
-            Warning::StockChamferGouge { at } => {
-                write!(
-                    f,
-                    "move {at} cuts past the finish surface (stock-source chamfer breaks into a part; chamfer with the part as source)"
-                )
-            }
-            Warning::StockDeburrGouge { at } => {
-                write!(f, "move {at} cuts past the finish surface (stock-source deburr breaks into a part; use the part as source)")
-            }
-            Warning::HolderHit { at, part, short_mm } => write!(
-                f,
-                "holder body at move {at} rubs the {} - {short_mm:.3} mm short of clearance",
-                if *part { "part" } else { "uncut stock" }
-            ),
-            Warning::ShankHit { at, part } => write!(
-                f,
-                "shank/holder at move {at} collides with the {}",
-                if *part { "part or an island" } else { "uncut stock" }
-            ),
-            Warning::SweepHit { at, part } => write!(
-                f,
-                "shank swept through the {} mid-turn at move {at}",
-                if *part { "part or an island" } else { "uncut stock" }
-            ),
-            Warning::RapidInStock { at } => {
-                write!(f, "rapid move {at} travels through stock (below the clearance plane, or at it below the stock top)")
-            }
-            Warning::RapidInPart { at } => {
-                write!(f, "tool meets the part on rapid move {at}")
-            }
-            Warning::FirstTraverseLow { at, height_mm, top_mm, fixture, tilted: false } => write!(
-                f,
-                "the first rapid (move {at}) comes from an unknown X/Y at the clearance height Z{height_mm:.3}, under the {} \
-                 top at Z{top_mm:.3} - raise the clearance height above Z{top_mm:.3}",
-                if *fixture { "fixture" } else { "stock" }
-            ),
-            // #2991: a 3+2 plane measures its heights along the tilted
-            // tool axis, so a Z value would not be one the user can find.
-            // The raise is the same in each frame.
-            Warning::FirstTraverseLow { at, height_mm, top_mm, fixture, tilted: true } => write!(
-                f,
-                "the first rapid (move {at}) comes from an unknown position at the clearance height {height_mm:.3} \
-                 mm, under the {} top at {top_mm:.3} mm (both measured along the tilted tool axis) - raise the clearance height by at least {:.3} mm",
-                if *fixture { "fixture" } else { "stock" },
-                top_mm - height_mm
-            ),
-            // #3148: the axis is always tilted here, so the heights are
-            // the user's values along it, never a Z value.
-            Warning::FirstTraverseUnderTable { at, height_mm, limit_mm } => write!(
-                f,
-                "the first rapid (move {at}) runs from the tool-change height along a tool axis that points down toward the \
-                 machine table; to the clearance plane at {height_mm:.3} mm it can go under the table top - lower the \
-                 clearance plane to {limit_mm:.3} mm or under it (both measured along the tilted tool axis)"
-            ),
-            Warning::FixtureHit { at, fixture_part } => write!(
-                f,
-                "{} at move {at} strikes a fixture",
-                match fixture_part {
-                    FixturePart::Shank => "shank",
-                    FixturePart::Holder => "holder",
-                    FixturePart::Spindle => "spindle housing",
-                    FixturePart::Rapid => "rapid",
-                    FixturePart::Flute => "flute",
-                }
-            ),
-            Warning::NonFinite { at } => write!(f, "move {at} has a non-finite coordinate or tool axis"),
-            Warning::Envelope {
-                at,
-                gouge_mm,
-                rest_mm,
-            } => write!(
-                f,
-                "finish envelope near move {at}: {gouge_mm:.4} mm gouge, {rest_mm:.4} mm rest"
-            ),
-            Warning::RestUnjudged { at, cells: 0, claims: 0 } => write!(f, "bull-nose rest unmeasured from move {at}"),
-            Warning::RestUnjudged { at, cells, claims } => write!(
-                f,
-                "finish envelope from move {at}: hidden rest NOT JUDGED - the scan's budget ran out ({cells} cells, {claims} plane claims); material under an overhang may stand unreported"
-            ),
-            Warning::Scallop { at, mm, gate_mm } => write!(
-                f,
-                "scallop {mm:.3} mm over the {gate_mm:.3} mm tolerance at move {at} (surface quality - the post is not held)"
-            ),
-            Warning::ProbeSearch { at, mm, limit_mm } => write!(
-                f,
-                "probe distance {mm:.3} mm at move {at}: the search may run that far past the expected contact, beyond the {limit_mm:.3} mm a stylus is trusted to overtravel (the post is not held)"
-            ),
-            Warning::SinkerFinishOrder { at, finish_mm, rough_mm } => write!(
-                f,
-                "sinker finish at move {at}: its electrode's undersize {finish_mm:.3} mm per side is not smaller than the rough's {rough_mm:.3} mm - the finish electrode is no larger than the rough and takes nothing off its walls (the post is not held)"
-            ),
-            Warning::UndercutLift { at } => write!(
-                f,
-                "move {at} moves the undercut cutter in Z with material in or over its head (it must enter and leave sideways, clear of the stock)"
-            ),
-            Warning::AvoidHit { at, item, part, short_mm } => write!(
-                f,
-                "{} at move {at} violates protected 'Do not touch' item #{item} ({short_mm:.3} mm short of clearance)",
-                match part {
-                    FixturePart::Shank => "shank",
-                    FixturePart::Holder => "holder",
-                    FixturePart::Spindle => "spindle housing",
-                    FixturePart::Rapid => "rapid",
-                    FixturePart::Flute => "flute",
-                }
-            ),
-            Warning::DrillUndersize { at, hole_mm, drill_mm } => write!(
-                f,
-                "undersize hole at move {at}: the hole is {hole_mm:.3} mm, and the {drill_mm:.3} mm drill makes it {drill_mm:.3} mm - use a {hole_mm:.3} mm drill, or follow with a Bore or a reamer (the post is not held: a pilot drill is a valid plan)"
-            ),
-            Warning::StrategyFallback { at, areas, cause: FallbackCause::Adaptive } => write!(
-                f,
-                "Adaptive fell back to Offset rings on {areas} area{} from move {at}: the notes name each one and why (the post is not held: the rings are verified)",
-                if *areas == 1 { "" } else { "s" }
-            ),
-            Warning::StrategyFallback { at, areas, cause: FallbackCause::PassStart } => write!(
-                f,
-                "Pass starts at: the selected start side would leave material uncut in {areas} area{}, so the Auto order was used there instead, from move {at}: the notes name each one (the post is not held: the cut is verified)",
-                if *areas == 1 { "" } else { "s" }
-            ),
-            Warning::FluteShort { at, flute_mm, depth_mm } => write!(
-                f,
-                "the tool's flute length is {flute_mm:.3} mm, but the cut goes {depth_mm:.3} mm below the stock top from move {at}: \
-                 above the flutes, the shank or the holder goes into the cut; the findings after this one name the moves where \
-                 it meets material - use a tool with a longer flute, or cut less deep (this finding alone does not hold the post)"
-            ),
-            Warning::PlungeTooDeep { at, mm, limit_mm } => write!(
-                f,
-                "feed plunge at move {at} reaches {mm:.3} mm below the floor that no level above cut, deeper than one \
-                 stepdown ({limit_mm:.3} mm) - cut the levels above first, or plunge in pecks of one stepdown (the post is \
-                 not held: the risk is the tool load)"
-            ),
-            Warning::EntryNotRecommended { at, entry, inside } => write!(
-                f,
-                "{}, from move {at} (the post is not held: the cut is verified)",
-                super::entry_advice(*entry, *inside)
-            ),
-            Warning::EntryStandIn { at, entries } => write!(
-                f,
-                "Pass starts at: the selected entry did not fit at {entries} pass start{} in material, from move {at}: \
-                 a stand-in entry is used there, and the notes name each one - set the stock so that an Arc entry can \
-                 start in the air outside it, or use a smaller stepover (the post is not held: the cut is verified)",
-                if *entries == 1 { "" } else { "s" }
-            ),
-            Warning::PlungeIntoStock { at } => write!(
-                f,
-                "Pass starts at: the selected Plunge entry plunges into uncut stock where a pass starts in material, \
-                 from move {at}: Arc is recommended, because it enters from the air outside the stock where it fits \
-                 (the post is not held: the cut is verified)"
-            ),
-        }
-    }
-}
+pub use super::warning::Warning;

@@ -96,3 +96,30 @@ fn a_vise_is_fitted_reopened_and_undone_over_mcp() {
     c.ok("undo", json!({}));
     assert!(fixtures(&mut c).is_empty(), "three undos: the two edits, then the vise");
 }
+
+#[test]
+fn a_long_stock_fits_when_the_vise_is_turned_90_degrees() {
+    let mut c = Client::new();
+    c.ok("set_stock", json!({ "box": { "dx": 60.0, "dy": 400.0, "dz": 20.0 } }));
+
+    let why = c.refused("add_builtin_vise", json!({ "size": "6 in", "fit_to_stock": true }));
+    assert!(why.contains("400.000 mm across the jaws"), "{why}");
+    assert!(why.contains("90 degrees"), "refusal names the 90 degree turn: {why}");
+
+    let placed = c.ok("add_builtin_vise", json!({ "size": "6 in", "fit_to_stock": true, "turn_deg": 90.0 }));
+    assert_eq!(placed["vise"]["opening"], json!(60.0), "{placed}");
+    assert_eq!(placed["origin"], json!([-30.0, 0.0, 0.0]), "{placed}");
+    let z = placed["rotation"][2].as_f64().expect("rot z");
+    let w = placed["rotation"][3].as_f64().expect("rot w");
+    assert!((z - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-5 && (w - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-5, "{placed}");
+
+    let placed270 = c.ok("add_builtin_vise", json!({ "size": "6 in", "fit_to_stock": true, "turn_deg": -90.0 }));
+    assert_eq!(placed270["vise"]["opening"], json!(60.0), "{placed270}");
+    assert_eq!(placed270["origin"], json!([30.0, 0.0, 0.0]), "{placed270}");
+
+    let bad_angle = c.refused("add_builtin_vise", json!({ "size": "6 in", "fit_to_stock": true, "turn_deg": 45.0 }));
+    assert!(bad_angle.contains("0, 90, 180 or 270"), "{bad_angle}");
+
+    let no_fit = c.refused("add_builtin_vise", json!({ "size": "6 in", "turn_deg": 90.0 }));
+    assert!(no_fit.contains("fit_to_stock"), "{no_fit}");
+}

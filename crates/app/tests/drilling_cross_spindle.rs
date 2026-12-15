@@ -20,7 +20,7 @@ use flecs_ecs::prelude::World;
 use camcraft_app::commands::{AddTool, History, ImportModel, LoadMachine, SetStock, SetWcsOrigin};
 use camcraft_app::drilling::{CrossHole, CycleChoice};
 use camcraft_app::geometry::{IDENTITY_Q, Mesh, Point3, Triangle};
-use camcraft_app::machine::Machine;
+use camcraft_app::machine::{AxisLimits, Machine};
 use camcraft_app::operation::{self, Height, OpParams, SrcRef};
 use camcraft_app::schema::{Location, Operation};
 use camcraft_app::tools::catalog;
@@ -108,7 +108,7 @@ fn op(cross: Vec<CrossHole>) -> Operation {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     }
 }
 
@@ -333,4 +333,64 @@ fn a_short_punched_bar_reads_as_turned_about_its_axis() {
     let off = ax.dir.cross(Point3::new(0.0, 0.0, 1.0));
     assert!(off.dot(off).sqrt() < 1e-6, "{ax:?}");
     assert!(ax.origin.dot(ax.origin).sqrt() < 1e-6, "{ax:?}");
+}
+
+/// #6094: the cross drill exists on a mill-turn, then a machine with no
+/// turret is mounted, and Generate refuses it by that machine's name.
+/// X and Y are named so a waterjet or a laser passes its gantry check;
+/// no travel is invented.
+fn cross_after_the_machine_changes(word: &str, named: &str) {
+    let (world, mut history) = world_with("mill-turn", bar(0.0, 0.0));
+    let drill = op(holes(0.0, 0.0));
+    let machine = Machine {
+        model: format!("TestBench {word}"),
+        kind: Some(word.into()),
+        axes: vec![
+            AxisLimits { name: "X".into(), ..Default::default() },
+            AxisLimits { name: "Y".into(), ..Default::default() },
+        ],
+        ..Default::default()
+    };
+    history.execute(
+        &world,
+        LoadMachine::new(&world, format!("{word}.mch"), Some(machine)).expect("the cutting machine mounts"),
+    );
+    match operation::generate(&world, &drill, "") {
+        Ok((t, _)) => panic!("{word}: a cross drill ran {} moves", t.moves.len()),
+        Err(e) => {
+            let e = e.to_string();
+            let sentence = format!("cross holes are live-tooling work - the mounted machine is {named}");
+            assert!(e.contains(&sentence), "{word}: {e}");
+        }
+    }
+}
+
+#[test]
+fn a_cross_drill_on_a_mill_is_refused_by_name() {
+    cross_after_the_machine_changes("mill", "a mill with no turret");
+}
+
+#[test]
+fn a_cross_drill_on_a_plasma_table_is_refused_by_name() {
+    cross_after_the_machine_changes("plasma", "a plasma table with no turret");
+}
+
+#[test]
+fn a_cross_drill_on_a_waterjet_is_refused_by_name() {
+    cross_after_the_machine_changes("waterjet", "a waterjet with no turret");
+}
+
+#[test]
+fn a_cross_drill_on_a_laser_cutter_is_refused_by_name() {
+    cross_after_the_machine_changes("laser", "a laser cutter with no turret");
+}
+
+#[test]
+fn a_cross_drill_on_a_wire_edm_is_refused_by_name() {
+    cross_after_the_machine_changes("wire_edm", "a wire EDM with no turret");
+}
+
+#[test]
+fn a_cross_drill_on_a_sinker_edm_is_refused_by_name() {
+    cross_after_the_machine_changes("sinker_edm", "a sinker EDM with no turret");
 }

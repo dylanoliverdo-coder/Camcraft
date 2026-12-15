@@ -39,7 +39,7 @@
 //! material consulted.
 
 use crate::cl::{Cycle, CycleKind, Toolpath};
-use crate::drilling::{CrossHole, CycleChoice, Hole, SPOT_DEPTH, THROUGH_CLEAR};
+use crate::drilling::{CrossHole, CycleChoice, Hole, SPOT_DEPTH};
 use crate::geo2d::Point2;
 use crate::geometry::{Point3, Triangle};
 use crate::machining2d::GenError;
@@ -59,7 +59,8 @@ use hull::hull_dist;
 use hull::{holder_approach, seg_dist};
 #[cfg(test)]
 use top::{facet_top, meets_disk};
-use top::{r_plane_clear, top_over};
+use top::r_plane_clear;
+pub(super) use top::top_over;
 
 const TOL: f64 = 1e-6;
 
@@ -137,6 +138,8 @@ fn too_deep(what: &str, at: Point3, depth: f64, name: &str, flute: f64, fix: &st
 /// `extra` is, per hole, how much further out than the mouth a shank
 /// wider than the drill first meets the raw stock (`to_raw_mouths`):
 /// the reach is the wider body's, the mouth stays the drill's.
+/// `through_run` is the kernel's run past a through hole's far wall
+/// (`drilling::through_tip_run`, #4757).
 /// `part_grow` is the coarse-model mouth uncertainty when no raw stock
 /// shifted the mouths (`st.raw.is_none()`, #1053).
 #[allow(clippy::too_many_arguments)]
@@ -146,13 +149,14 @@ pub(super) fn cross_reach(
     part_grow: f64,
     world: &[CrossHole],
     cycle: CycleChoice,
+    through_run: f64,
     tool: &Tool,
     name: &str,
     unit: Unit,
 ) -> Result<(), GenError> {
     let flute = finite_or_zero(tool.flute_len);
     for (i, (h, w)) in local.iter().zip(world).enumerate() {
-        let floor = h.floor_d - if h.through { THROUGH_CLEAR } else { 0.0 };
+        let floor = h.floor_d - if h.through { through_run } else { 0.0 };
         let body = extra.get(i).copied().unwrap_or(0.0);
         let depth = body + part_grow + if matches!(cycle, CycleChoice::Spot) { SPOT_DEPTH.min(-h.floor_d) } else { -floor };
         if depth.is_nan() || depth > flute + TOL {
@@ -201,19 +205,20 @@ pub(super) fn axial_reach(
     (tool, body): (&Tool, Option<&BodyBands>),
     name: &str,
     unit: Unit,
-) -> Result<(), GenError> {
+) -> Result<Vec<f64>, GenError> {
     // No stock (or the stock is the source): the part alone is the
     // material - every law below reads the part too (#91 review).
     let stock = stock.unwrap_or(&[]);
     let flute = finite_or_zero(tool.flute_len);
     let (bands, what) = stack_bands(tool, body, name)?;
     let body = 0.5 * finite_or_zero(tool.diameter).max(finite_or_zero(tool.shank_d));
+    let mut r_tops = Vec::with_capacity(t.cycles.len());
     for c in &t.cycles {
         let Cycle { xy, r_z, bottom_z, .. } = *c;
         let q = Point2::new(xy.x, xy.y);
         let prior_at = |r: f64| prior.and_then(|p| p.surface(q, r));
         let pb = prior_at(body);
-        r_plane_clear(part, stock, c, body, pb)?;
+        r_tops.push(r_plane_clear(part, stock, c, body, pb)?);
         let entry = top::cut_by(Some(c.entry_z), pb).unwrap_or(c.entry_z);
         let top = top_over(part, stock, xy.x, xy.y, body, pb).unwrap_or(entry).max(entry.min(r_z));
         let depth = top - bottom_z;
@@ -254,7 +259,7 @@ pub(super) fn axial_reach(
             }
         }
     }
-    Ok(())
+    Ok(r_tops)
 }
 
 /// A tap, bore or back-bore cycle `c`, `depth` deep: within the flute

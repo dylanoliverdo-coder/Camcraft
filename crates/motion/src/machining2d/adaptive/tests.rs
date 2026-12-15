@@ -108,23 +108,81 @@ fn the_slot_and_its_32_nm_twin_decide_the_same_way() {
     assert_lifted_within_the_load("the opening 32 nm deeper", &reach, &pl);
 }
 
-/// Issue #982's sweep: openings 8 nm to 0.25 um deeper, and the slot
-/// itself 8 nm to 0.51 um wider or narrower. Before the fix the lifted
-/// plan was dropped at 8, 32, 48 and 180 nm of opening and at -125, -62,
-/// -8, +8, +32 and +510 nm of width (Linux x86-64; other platforms'
-/// libm flips other rows). Every twin now decides as the slot does.
-#[test]
-#[ignore = "heavy lane: release --ignored (the slot planned 20 times, ~5 s each in release, minutes in debug)"]
-fn the_slot_keeps_its_verdict_under_sub_micron_perturbations() {
-    for nm in [8.0, 16.0, 24.0, 32.0, 48.0, 62.0, 90.0, 125.0, 180.0, 250.0] {
-        let (reach, pl) = perturbed_slot(nm * 1e-6, 0.0);
-        assert_lifted_within_the_load(&format!("the opening {nm} nm deeper"), &reach, &pl);
-    }
-    for nm in [-250.0, -125.0, -62.0, -32.0, -8.0, 8.0, 32.0, 62.0, 250.0, 510.0] {
-        let (reach, pl) = perturbed_slot(0.0, nm * 1e-6);
-        assert_lifted_within_the_load(&format!("the slot {nm} nm wider"), &reach, &pl);
-    }
+fn check_slot_opening(nm: f64) {
+    let (reach, pl) = perturbed_slot(nm * 1e-6, 0.0);
+    assert_lifted_within_the_load(&format!("the opening {nm} nm deeper"), &reach, &pl);
 }
+
+fn check_slot_width(nm: f64) {
+    let (reach, pl) = perturbed_slot(0.0, nm * 1e-6);
+    assert_lifted_within_the_load(&format!("the slot {nm} nm wider"), &reach, &pl);
+}
+
+/// Issue #982's sweep: openings 8 nm to 0.25 um deeper, and the slot
+/// itself 8 nm to 0.51 um wider or narrower (split per #3430 so each
+/// case runs independently in the heavy lane).
+#[test]
+#[ignore = "heavy lane: release --ignored (slot opening +180 nm and width -125 nm; twin of _light)"]
+fn the_slot_keeps_its_verdict_under_sub_micron_perturbations() {
+    check_slot_opening(180.0);
+    check_slot_width(-125.0);
+}
+
+#[test]
+#[ignore = "heavy lane: release --ignored (slot opening +8 nm)"]
+fn the_slot_opening_8nm_keeps_its_verdict() { check_slot_opening(8.0); }
+#[test]
+#[ignore = "heavy lane: release --ignored (slot opening +16 nm)"]
+fn the_slot_opening_16nm_keeps_its_verdict() { check_slot_opening(16.0); }
+#[test]
+#[ignore = "heavy lane: release --ignored (slot opening +24 nm)"]
+fn the_slot_opening_24nm_keeps_its_verdict() { check_slot_opening(24.0); }
+#[test]
+#[ignore = "heavy lane: release --ignored (slot opening +32 nm)"]
+fn the_slot_opening_32nm_keeps_its_verdict() { check_slot_opening(32.0); }
+#[test]
+#[ignore = "heavy lane: release --ignored (slot opening +48 nm)"]
+fn the_slot_opening_48nm_keeps_its_verdict() { check_slot_opening(48.0); }
+#[test]
+#[ignore = "heavy lane: release --ignored (slot opening +62 nm)"]
+fn the_slot_opening_62nm_keeps_its_verdict() { check_slot_opening(62.0); }
+#[test]
+#[ignore = "heavy lane: release --ignored (slot opening +90 nm)"]
+fn the_slot_opening_90nm_keeps_its_verdict() { check_slot_opening(90.0); }
+#[test]
+#[ignore = "heavy lane: release --ignored (slot opening +125 nm)"]
+fn the_slot_opening_125nm_keeps_its_verdict() { check_slot_opening(125.0); }
+#[test]
+#[ignore = "heavy lane: release --ignored (slot opening +250 nm)"]
+fn the_slot_opening_250nm_keeps_its_verdict() { check_slot_opening(250.0); }
+
+#[test]
+#[ignore = "heavy lane: release --ignored (slot width -250 nm)"]
+fn the_slot_width_m250nm_keeps_its_verdict() { check_slot_width(-250.0); }
+#[test]
+#[ignore = "heavy lane: release --ignored (slot width -62 nm)"]
+fn the_slot_width_m62nm_keeps_its_verdict() { check_slot_width(-62.0); }
+#[test]
+#[ignore = "heavy lane: release --ignored (slot width -32 nm)"]
+fn the_slot_width_m32nm_keeps_its_verdict() { check_slot_width(-32.0); }
+#[test]
+#[ignore = "heavy lane: release --ignored (slot width -8 nm)"]
+fn the_slot_width_m8nm_keeps_its_verdict() { check_slot_width(-8.0); }
+#[test]
+#[ignore = "heavy lane: release --ignored (slot width +8 nm)"]
+fn the_slot_width_p8nm_keeps_its_verdict() { check_slot_width(8.0); }
+#[test]
+#[ignore = "heavy lane: release --ignored (slot width +32 nm)"]
+fn the_slot_width_p32nm_keeps_its_verdict() { check_slot_width(32.0); }
+#[test]
+#[ignore = "heavy lane: release --ignored (slot width +62 nm)"]
+fn the_slot_width_p62nm_keeps_its_verdict() { check_slot_width(62.0); }
+#[test]
+#[ignore = "heavy lane: release --ignored (slot width +250 nm)"]
+fn the_slot_width_p250nm_keeps_its_verdict() { check_slot_width(250.0); }
+#[test]
+#[ignore = "heavy lane: release --ignored (slot width +510 nm)"]
+fn the_slot_width_p510nm_keeps_its_verdict() { check_slot_width(510.0); }
 
 /// The light twin of the sweep above (#2569): one row of each kind, both
 /// rows that dropped the lifted plan before the #982 fix. It runs at
@@ -137,3 +195,62 @@ fn the_slot_keeps_its_verdict_under_sub_micron_perturbations_light() {
     assert_lifted_within_the_load("the opening 180 nm deeper", &reach, &pl);
     let (reach, pl) = perturbed_slot(0.0, -125.0 * 1e-6);
     assert_lifted_within_the_load("the slot -125 nm wider", &reach, &pl);}
+
+/// Issue #4010: the center area the Z 15 level of the user's
+/// `Milling-test.step` bore hands the planner after the solidcore bump of
+/// PR #3802 (dumped from the 3-D ladder, 328 vertices), with the spec the
+/// ladder gives it (D10, helix R2 at the area's kernel spot).
+fn bore_z15() -> (Region, Region, AdaptiveSpec) {
+    let pts: Vec<Point2> = include_str!("../../../tests/fixtures/bore_z15_center.txt")
+        .lines()
+        .filter_map(|l| {
+            let mut it = l.split_whitespace().map(str::parse::<f64>);
+            match (it.next(), it.next()) {
+                (Some(Ok(x)), Some(Ok(y))) => Some(Point2::new(x, y)),
+                _ => None,
+            }
+        })
+        .collect();
+    assert_eq!(pts.len(), 328, "the Z 15 center outline");
+    let (Ok(l), r) = (crate::geo2d::Loop::new(pts), 5.0) else { panic!("fixture loop") };
+    let Ok(center) = Region::new(vec![l]) else { panic!("fixture region") };
+    let Ok(reach) = center.offset(r) else { panic!("reach") };
+    let seed = Point2::new(0.0012, 0.0012);
+    let spec = AdaptiveSpec {
+        r,
+        load: crate::load::DEFAULT_OPTIMAL_LOAD,
+        tol: crate::machining2d::pocket_hsm::PLAN_TOL,
+        climb: true,
+        seed,
+        start: Point2::new(seed.x - 2.0, seed.y),
+        bore: r + 2.0,
+        helix_r: 2.0,
+        smooth: 2.5,
+    };
+    (center, reach, spec)
+}
+
+/// Issue #4010: the bore's disc is one star cell from its middle. Before
+/// the fix, the opening of this outline kept edges one Clipper unit long
+/// (1.4e-6 mm) that turned back about the pole. The star law read each as
+/// a shadow, so the level went to the growth rings: 1000 mm of feed
+/// against the 334 mm of the morph spiral on the same disc.
+#[test]
+fn the_users_z15_bore_is_one_star_cell() {
+    let (center, _, spec) = bore_z15();
+    let Ok(cell) = star::star_cell(&center, &spec) else { panic!("star cell") };
+    assert!(cell.is_some(), "the bore's disc is a star cell from its middle");
+}
+
+/// Issue #4010: the Z 15 bore level plans the short morph spiral, as the
+/// other levels of the same disc do (334 mm of feed), not the growth
+/// rings' 1000 mm.
+#[test]
+fn the_users_z15_bore_plans_the_short_spiral() {
+    let (center, reach, spec) = bore_z15();
+    let Ok(pl) = plan(&reach, &center, &spec) else { panic!("plan") };
+    let len: f64 = pl.passes.iter().flat_map(|w| w.windows(2)).map(|s| (s[1].x - s[0].x).hypot(s[1].y - s[0].y)).sum();
+    assert!(len < 500.0, "the bore's walk is {len:.2} mm: {:?}", pl.notes);
+    assert!(first_crossing(&pl.passes).is_none(), "{:?}", pl.notes);
+    assert!(pl.rest < crate::machining2d::pocket_hsm::HSM_REST_MAX * reach.area(), "rest {} {:?}", pl.rest, pl.notes);
+}

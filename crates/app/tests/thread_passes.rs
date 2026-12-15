@@ -102,8 +102,16 @@ fn a_left_hand_cut_mill_under_m4_climbs_clockwise_and_posts_m4() {
     let out = post_with(&world, include_str!("../../../assets/posts/fanuc.cps"));
     assert!(out.warnings.is_empty(), "{:?}", out.warnings);
     assert!(out.program.lines().any(|l| l.contains('S') && l.contains("M4")), "{}", out.program);
-    // A post that cannot reverse the spindle refuses the section by name.
+    // #1977: Haas reverses too (M04, Haas Mill NGC Operator's Manual 2025, p. 436).
     let out = post_with(&world, include_str!("../../../assets/posts/haas.cps"));
+    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    assert!(out.program.lines().any(|l| l.starts_with('S') && l.split_whitespace().any(|w| w == "M4")), "{}", out.program);
+    // #4228: Tormach reverses too (M4).
+    let out = post_with(&world, include_str!("../../../assets/posts/tormach.cps"));
+    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    assert!(out.program.lines().any(|l| l.starts_with('S') && l.split_whitespace().any(|w| w == "M4")), "{}", out.program);
+    // A post that cannot reverse the spindle refuses the section by name.
+    let out = post_with(&world, include_str!("../../../assets/posts/doosan-dnm.cps"));
     assert!(out.warnings.iter().any(|w| w.contains("does not declare millSpindleReverse")), "{:?}", out.warnings);
 }
 
@@ -155,6 +163,7 @@ fn a_pass_control_edit_is_gated_undoes_and_round_trips_the_file() {
         allowance: 0.01,
         spindle_reverse: true,
         cutter_left: true,
+        starts: 2,
     };
     let bad = EditOperationParams::new(&world, "Thread1", with_passes(ThreadPasses { cutter_left: true, ..ThreadPasses::default() }));
     assert!(bad.is_err_and(|e| e.to_string().contains("left-hand-cut thread mill under an M3")));
@@ -169,4 +178,38 @@ fn a_pass_control_edit_is_gated_undoes_and_round_trips_the_file() {
     assert_eq!(passes_of(&loaded), wanted, "every key round-trips");
     history.undo(&world);
     assert_eq!(passes_of(&world), ThreadPasses::default(), "Ctrl+Z restores the #894 ride");
+}
+
+#[test]
+fn a_two_start_thread_verifies_clean_posts_and_is_gated_by_name() {
+    // #4740: M8 x 1.25, 2 starts - lead 2.5. Every half-turn rises half a
+    // lead, the two starts enter half a turn apart, and the program posts.
+    let passes = ThreadPasses { starts: 2, ..ThreadPasses::default() };
+    let (world, mut history) = world_with(R_M8, &[(MULTI, catalog_tool(MULTI))]);
+    let path = make(&world, &mut history, MULTI, with_passes(passes));
+    assert_clean(&world);
+    let helix: Vec<_> = path
+        .moves
+        .iter()
+        .filter(|m| m.arc.is_some_and(|a| a.center.x.abs() < 1e-9 && a.center.y.abs() < 1e-9))
+        .filter(|m| (m.to.z - m.from.z).abs() > 1e-9)
+        .collect();
+    assert!(!helix.is_empty());
+    for m in &helix {
+        assert_eq!(ThreadHand::of_move(m), Some(ThreadHand::Right));
+        assert!(((m.to.z - m.from.z).abs() - 1.25).abs() < 1e-9, "half a 2.5 lead per half-turn: {m:?}");
+    }
+    let (east, west) = (helix.iter().filter(|m| m.from.x > 0.0).count(), helix.iter().filter(|m| m.from.x < 0.0).count());
+    assert_eq!(east, west, "the half-turns of the two starts mirror each other");
+    let first_low = helix.iter().map(|m| m.from.z).fold(f64::INFINITY, f64::min);
+    let entries: Vec<f64> = helix.iter().filter(|m| (m.from.z - first_low).abs() < 1e-9).map(|m| m.from.x.signum()).collect();
+    assert!(entries.contains(&1.0) && entries.contains(&-1.0), "one start enters at +X, the other at -X: {entries:?}");
+    let out = post_with(&world, include_str!("../../../assets/posts/fanuc.cps"));
+    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    // The door names the start count when the operation is made or edited.
+    let (world, _history) = world_with(R_M8, &[(MULTI, catalog_tool(MULTI))]);
+    let msg = refusal(&world, with_passes(ThreadPasses { starts: 0, ..ThreadPasses::default() }));
+    assert!(msg.contains("0 starts") && msg.contains("at least 1"), "{msg}");
+    let msg = refusal(&world, with_passes(ThreadPasses { starts: 9, ..ThreadPasses::default() }));
+    assert!(msg.contains("9 starts") && msg.contains("at most 8"), "{msg}");
 }

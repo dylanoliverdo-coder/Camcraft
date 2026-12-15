@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::cl::{MoveKind, Toolpath};
+use crate::sheet::tabs;
 
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Loop {
     Loop::new(vec![Point2::new(x0, y0), Point2::new(x1, y0), Point2::new(x1, y1), Point2::new(x0, y1)]).unwrap()
@@ -38,6 +39,9 @@ fn params() -> WaterjetParams {
         clearance_z: 10.0,
         cut_z: 0.0,
         model_excess: 0.0,
+        voice: crate::sheet::Voice::WATERJET,
+        finish: Default::default(),
+        leads: Default::default(),
     }
 }
 
@@ -110,7 +114,7 @@ fn tabs_leave_uncut_gaps_and_each_stretch_is_pierced_and_led_in() {
     let at = vec![Point2::new(50.0, 0.0), Point2::new(50.0, 60.0)];
     // 6 mm tabs: wide enough that the leads beside a gap cannot reach
     // its middle, so the cover law must know the bridge is meant.
-    let p = WaterjetParams { tabs: Some(JetTabs { count: 2, width: 6.0, at }), ..params() };
+    let p = WaterjetParams { tabs: Some(JetTabs { count: 2, width: 6.0, at, ..JetTabs::default() }), ..params() };
     let path = waterjet_profile(&loops, &[], &part, &p).unwrap();
     let ps = pierces(&path, p.cut_z);
     assert_eq!(ps.len(), 2, "two stretches between two tabs, each pierced: {ps:?}");
@@ -187,7 +191,7 @@ fn arc_leads_beside_a_tab_leave_the_tab_joined_to_the_sheet() {
     let loops = vec![rect(0.0, 0.0, 100.0, 60.0)];
     let part = Region::new(loops.clone()).unwrap();
     let at = vec![Point2::new(50.0, 0.0), Point2::new(50.0, 60.0)];
-    let p = WaterjetParams { tabs: Some(JetTabs { count: 2, width: 2.0, at }), ..params() };
+    let p = WaterjetParams { tabs: Some(JetTabs { count: 2, width: 2.0, at, ..JetTabs::default() }), ..params() };
     let path = waterjet_profile(&loops, &[], &part, &p).unwrap();
     let r = p.kerf * 0.5;
     for (foot, n) in [(Point2::new(50.0, 0.0), Point2::new(0.0, -1.0)), (Point2::new(50.0, 60.0), Point2::new(0.0, 1.0))] {
@@ -200,7 +204,7 @@ fn arc_leads_beside_a_tab_leave_the_tab_joined_to_the_sheet() {
 fn the_bridge_law_refuses_a_kerf_across_a_tab() {
     // A tab at X50 on the bottom edge of a 100 x 60 plate, kerf 1 mm.
     let edge = [Point2::new(0.0, 0.0), Point2::new(100.0, 0.0), Point2::new(100.0, 60.0), Point2::new(0.0, 60.0)];
-    let gap = tabs::Gap { no: 1, lo: 0.0, hi: 3.0, mid: Point2::new(50.0, -0.5), half: 1.5 };
+    let gap = tabs::Gap { no: 1, auto: false, lo: 0.0, hi: 3.0, mid: Point2::new(50.0, -0.5), half: 1.5 };
     let reach = tabs::bridge_reach(1.0, 3.0, 2.0);
     // Two straight leads beside the gap leave the bridge whole.
     let ok = [
@@ -210,8 +214,8 @@ fn the_bridge_law_refuses_a_kerf_across_a_tab() {
     assert!(tabs::bridge_law(&[gap], &edge, &ok, 0.5, reach).is_ok());
     // A lead that crosses under the gap cuts the bridge: refused.
     let cut = [ok[0], (Point2::new(51.5, -0.5), Point2::new(49.8, -1.8))];
-    let (no, q) = tabs::bridge_law(&[gap], &edge, &cut, 0.5, reach).unwrap_err();
-    assert_eq!(no, 1);
+    let (tab, q) = tabs::bridge_law(&[gap], &edge, &cut, 0.5, reach).unwrap_err();
+    assert_eq!(tab.name(), "tab 1");
     assert!((q.x - 50.0).abs() < 1e-9 && q.y < 0.0, "{q:?}");
 }
 
@@ -270,16 +274,16 @@ fn bad_input_is_refused_by_name() {
         (WaterjetParams { linearize: Some(0.0), ..params() }, "linearization tolerance"),
         (WaterjetParams { control_comp: true, lead_in: 0.2, ..params() }, "needs a straight lead-in"),
         (
-            WaterjetParams { tabs: Some(JetTabs { count: 2, width: 2.0, at: vec![Point2::new(50.0, 0.0)] }), ..params() },
+            WaterjetParams { tabs: Some(JetTabs { count: 2, width: 2.0, at: vec![Point2::new(50.0, 0.0)], ..JetTabs::default() }), ..params() },
             "tab count is 2 but 1 tab position",
         ),
         (
-            WaterjetParams { tabs: Some(JetTabs { count: 1, width: 2.0, at: vec![Point2::new(50.0, 30.0)] }), ..params() },
+            WaterjetParams { tabs: Some(JetTabs { count: 1, width: 2.0, at: vec![Point2::new(50.0, 30.0)], ..JetTabs::default() }), ..params() },
             "place it on a contour's edge",
         ),
         (
             WaterjetParams {
-                tabs: Some(JetTabs { count: 2, width: 4.0, at: vec![Point2::new(50.0, 0.0), Point2::new(52.0, 0.0)] }),
+                tabs: Some(JetTabs { count: 2, width: 4.0, at: vec![Point2::new(50.0, 0.0), Point2::new(52.0, 0.0)], ..JetTabs::default() }),
                 ..params()
             },
             "tabs 1 and 2 overlap",

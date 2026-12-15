@@ -22,7 +22,8 @@ use crate::model;
 use crate::operation::FeatureSel;
 use crate::schema::Location;
 
-use super::feature_graph::{FeatureGraph, FeaturePoint, feature_graph_shared};
+use super::feature_graph::{FeatureGraph, FeaturePoint, feature_graph_shared_in};
+use super::source_partition::SourcePartition;
 use super::ray_triangle;
 
 /// How the view casts rays: perspective sight lines meet at the ray's
@@ -125,7 +126,14 @@ impl PickBody {
     /// the facet allocation, so a per-frame call never re-hashes a mesh).
     #[must_use]
     pub fn new(name: &str, tris: Arc<[Triangle]>, pose: Location) -> PickBody {
-        let graph = feature_graph_shared(&tris);
+        PickBody::sourced(name, tris, pose, None)
+    }
+
+    /// [`PickBody::new`] whose facets came from known source faces
+    /// (#6582): their boundaries are edges too.
+    #[must_use]
+    pub fn sourced(name: &str, tris: Arc<[Triangle]>, pose: Location, part: Option<&SourcePartition>) -> PickBody {
+        let graph = feature_graph_shared_in(&tris, part);
         PickBody { name: name.to_string(), tris, graph, pose, stock: false }
     }
 }
@@ -351,7 +359,8 @@ pub fn pick_bodies_of(world: &World, skip: impl Fn(&str) -> bool) -> Vec<PickBod
         }
         let Some(tris) = model::facets_of(world, &entity) else { continue };
         let pose = crate::setup_align::view_pose(world, &entity).unwrap_or_default();
-        let mut body = PickBody::new(&name, tris, pose);
+        let part = super::source_partition(world, &entity);
+        let mut body = PickBody::sourced(&name, tris, pose, part.as_ref());
         body.stock = stock;
         out.push(body);
     }

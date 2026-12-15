@@ -17,6 +17,10 @@ use serde_json::{Map, Number, Value};
 use super::validate::Refusal;
 use super::Kind;
 
+// #1970: the trunnion fields of each rotary and the RTCP field.
+#[path = "fields_trunnion.rs"]
+mod trunnion;
+
 /// How a field's text is written back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldKind {
@@ -25,6 +29,13 @@ pub enum FieldKind {
     Number,
     /// Free text (a model, a unit word, an M-code word).
     Text,
+    /// #1970: three numbers (`10, 0, 75.5`, commas or spaces), written as
+    /// a JSON list; other text is written as text, so the validator
+    /// names it.
+    Vector3,
+    /// #1970: `true` or `false`, written as a JSON boolean; other text is
+    /// written as text, so the validator names it.
+    Bool,
 }
 
 /// One editable field.
@@ -76,6 +87,8 @@ fn text_of(v: Option<&Value>) -> String {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(s)) => s.clone(),
         Some(Value::Number(n)) => n.as_f64().map_or_else(|| n.to_string(), |x| format!("{x}")),
+        // #1970: a list of numbers reads as `0, 0, 150`, the way it is typed.
+        Some(Value::Array(a)) if a.iter().all(Value::is_number) => a.iter().map(|x| text_of(Some(x))).collect::<Vec<_>>().join(", "),
         Some(other) => other.to_string(),
     }
 }
@@ -115,9 +128,12 @@ fn post_choices(raw: &Value, stated: &str) -> Vec<String> {
     out
 }
 
-/// An axis part with its pointer: (letter, pointer, rotary).
-fn axes_with_pointers(v: &Value) -> Vec<(String, String, bool)> {
-    fn walk(v: &Value, at: &str, out: &mut Vec<(String, String, bool)>) {
+/// An axis part with its pointer; `under_rotary` (#1970): a rotary part
+/// carries it, so its `offset` has a parent.
+struct AxisAt { name: String, pointer: String, rotary: bool, under_rotary: bool }
+
+fn axes_with_pointers(v: &Value) -> Vec<AxisAt> {
+    fn walk(v: &Value, at: &str, under_rotary: bool, out: &mut Vec<AxisAt>) {
         let Some(arr) = v.pointer(at).and_then(Value::as_array) else { return };
         for (i, p) in arr.iter().enumerate() {
             let here = format!("{at}/{i}");
@@ -125,13 +141,13 @@ fn axes_with_pointers(v: &Value) -> Vec<(String, String, bool)> {
             let rotary = ty == Some("rotary");
             let name = p.get("name").and_then(Value::as_str).or_else(|| p.get("id").and_then(Value::as_str)).unwrap_or("");
             if (ty == Some("linear") || rotary) && !name.is_empty() {
-                out.push((name.to_owned(), here.clone(), rotary));
+                out.push(AxisAt { name: name.to_owned(), pointer: here.clone(), rotary, under_rotary });
             }
-            walk(v, &format!("{here}/parts"), out);
+            walk(v, &format!("{here}/parts"), under_rotary || rotary, out);
         }
     }
     let mut out = Vec::new();
-    walk(v, "/kinematics/default/parts", &mut out);
+    walk(v, "/kinematics/default/parts", false, &mut out);
     out
 }
 
@@ -170,12 +186,13 @@ pub fn groups(raw: &Value) -> Vec<FieldGroup> {
     if let Some(f) = g.group.fields.last_mut() {
         f.choices = post_choices(raw, &f.value);
     }
+    g.add(s("Path tolerance"), s("controller.path_tolerance (mm, empty removes)"), s("/controller/path_tolerance"), N, &[s("controller.path_tolerance")]);
     out.push(g.group);
 
     let axes = axes_with_pointers(raw);
     let mut lin = Grid::new(raw, "Axes and travels");
     let mut rot = Grid::new(raw, "Rotaries and limits");
-    for (name, at, rotary) in &axes {
+    for AxisAt { name, pointer: at, rotary, under_rotary } in &axes {
         let g = if *rotary { &mut rot } else { &mut lin };
         let rk = [format!("{name} travel")];
         for end in ["min", "max"] {
@@ -183,8 +200,17 @@ pub fn groups(raw: &Value) -> Vec<FieldGroup> {
         }
         if *rotary {
             g.add(format!("{name} resolution"), format!("{name}.resolution"), format!("{at}/resolution"), N, &[format!("{name} resolution")]);
+            // #804, #1107: the work lengths, on a rotary that turns the
+            // work - or wherever the file states one, so it can be cleared.
+            let part = raw.pointer(at).unwrap_or(&Value::Null);
+            for key in super::WORK_LENGTHS.into_iter().filter(|k| super::turns_work(part) || part.get(*k).is_some()) {
+                let words = key.replace('_', " ");
+                g.add(format!("{name} {words}"), format!("{name}.{key}"), format!("{at}/{key}"), N, &[format!("{name} {key}")]);
+            }
+            trunnion::rotary_fields(g, name, at, *under_rotary, part);
         }
     }
+    trunnion::rtcp_field(&mut rot, axes.iter().any(|a| a.rotary));
     out.push(lin.group);
     out.push(rot.group);
 
@@ -196,14 +222,20 @@ pub fn groups(raw: &Value) -> Vec<FieldGroup> {
         .cloned();
     let mut g = Grid::new(raw, "Spindle range");
     if let Some(h) = &head {
+        // #3246: the `spindle` refusal compares min_speed with max_speed,
+        // so only the two speed fields carry it, not Spindle power.
         for (label, k) in [("Spindle min speed", "min_speed"), ("Spindle max speed", "max_speed"), ("Spindle power", "power")] {
-            g.add(s(label), format!("spindle.{k}"), format!("{h}/spindle/{k}"), N, &[format!("spindle {k}"), s("spindle")]);
+            let mut keys = vec![format!("spindle {k}")];
+            if k != "power" {
+                keys.push(s("spindle"));
+            }
+            g.add(s(label), format!("spindle.{k}"), format!("{h}/spindle/{k}"), N, &keys);
         }
     }
     out.push(g.group);
 
     let mut g = Grid::new(raw, "Feeds");
-    for (name, _, _) in &axes {
+    for AxisAt { name, .. } in &axes {
         let c = format!("/controller/synced_configuration/parts/{}", tok(name));
         for (word, k) in [("feed", "max_normal_speed"), ("rapid", "max_rapid_speed")] {
             g.add(
@@ -228,6 +260,9 @@ pub fn groups(raw: &Value) -> Vec<FieldGroup> {
         }
     }
     out.push(g.group);
+    if let Some(mh) = super::marking_head_grid::field_group(raw) {
+        out.push(mh);
+    }
 
     let mut g = Grid::new(raw, "Coolant codes");
     let mut lists: Vec<String> = heads.iter().map(|h| format!("{h}/tool_station/coolants")).collect();
@@ -274,15 +309,28 @@ fn typed(kind: FieldKind, text: &str) -> Option<Value> {
     if t.is_empty() {
         return None;
     }
-    if kind == FieldKind::Number {
-        if let Ok(i) = t.parse::<i64>() {
-            return Some(Value::Number(i.into()));
+    match kind {
+        FieldKind::Number => {
+            if let Some(n) = number(t) {
+                return Some(n);
+            }
         }
-        if let Some(n) = t.parse::<f64>().ok().and_then(Number::from_f64) {
-            return Some(Value::Number(n));
+        FieldKind::Vector3 | FieldKind::Bool => {
+            if let Some(v) = trunnion::typed(kind, t) {
+                return Some(v);
+            }
         }
+        FieldKind::Text => {}
     }
     Some(Value::String(t.to_owned()))
+}
+
+/// A number as the file writes it: a whole number stays whole.
+fn number(t: &str) -> Option<Value> {
+    if let Ok(i) = t.parse::<i64>() {
+        return Some(Value::Number(i.into()));
+    }
+    t.parse::<f64>().ok().and_then(Number::from_f64).map(Value::Number)
 }
 
 /// Write a field's typed text into the file's JSON at its pointer:

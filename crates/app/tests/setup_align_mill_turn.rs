@@ -305,7 +305,7 @@ fn mill_turn_milling_ops_match_baked_while_5axis_and_tilt_stay_refused() {
         area: AreaControls::default(),
         coolant: CoolantMode::default(),
         after: AfterOperation::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     let err = setup_align::generation_problem(&tw, &tilted_op).expect("tilted stays refused");
     assert!(err.contains("tilted plane is not supported yet"), "{err}");
@@ -321,7 +321,7 @@ fn mill_turn_milling_ops_match_baked_while_5axis_and_tilt_stay_refused() {
             area: AreaControls::default(),
             coolant: CoolantMode::default(),
             after: AfterOperation::default(),
-            suppressed: false,
+            suppressed: false, spindle_rpm: None,
         };
         let err = setup_align::generation_problem(&tw, &op).expect("unverified kind stays refused on mill-turn");
         assert!(err.contains("not supported yet in an aligned setup"), "{ty:?}: {err}");
@@ -338,7 +338,7 @@ fn mill_turn_milling_ops_match_baked_while_5axis_and_tilt_stay_refused() {
         area: AreaControls::default(),
         coolant: CoolantMode::default(),
         after: AfterOperation::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     assert_eq!(setup_align::generation_problem(&tw, &probe_op), None, "Probe is verified aligned");
 }

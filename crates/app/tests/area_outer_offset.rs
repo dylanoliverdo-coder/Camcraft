@@ -38,21 +38,22 @@ fn feed_len(t: &Toolpath) -> f64 {
 fn a_negative_outer_offset_pulls_in_the_stock_side_and_keeps_the_picked_edge() {
     let world = block_world();
     // Default: the strip runs from the chain (y 20) to the stock reach
-    // (the 70 mm stock plus one tool diameter: +-45).
+    // (the 70 mm stock plus one tool diameter and 1 of air, #5445:
+    // +-46).
     let (x0, y0, x1, y1) = bounds(&world, &side_b(&world, 0.0, 0.0));
-    assert!((y0 - 20.0).abs() < EPS && (y1 - 45.0).abs() < EPS && (x0 + 45.0).abs() < EPS && (x1 - 45.0).abs() < EPS, "{x0} {y0} {x1} {y1}");
+    assert!((y0 - 20.0).abs() < EPS && (y1 - 46.0).abs() < EPS && (x0 + 46.0).abs() < EPS && (x1 - 46.0).abs() < EPS, "{x0} {y0} {x1} {y1}");
     // Outer -10: the stock side comes back to the stock outline; the
     // picked edge stays on the chain.
     let (x0, y0, x1, y1) = bounds(&world, &side_b(&world, 0.0, -10.0));
     assert!((y0 - 20.0).abs() < EPS, "the picked edge stays on the chain: {y0}");
-    assert!((y1 - 35.0).abs() < EPS && (x0 + 35.0).abs() < EPS && (x1 - 35.0).abs() < EPS, "the outer edge moves in: {x0} {y1} {x1}");
+    assert!((y1 - 36.0).abs() < EPS && (x0 + 36.0).abs() < EPS && (x1 - 36.0).abs() < EPS, "the outer edge moves in: {x0} {y1} {x1}");
     // The picked offset alone moves the chain line and not the outer edge.
     let (x0, y0, x1, y1) = bounds(&world, &side_b(&world, -2.0, 0.0));
     assert!((y0 - 22.0).abs() < EPS, "the picked edge moves 2 mm into the kept side: {y0}");
-    assert!((y1 - 45.0).abs() < EPS && (x0 + 45.0).abs() < EPS && (x1 - 45.0).abs() < EPS, "{x0} {y1} {x1}");
+    assert!((y1 - 46.0).abs() < EPS && (x0 + 46.0).abs() < EPS && (x1 - 46.0).abs() < EPS, "{x0} {y1} {x1}");
     // A positive picked offset over a negative outer one: each line by its own value.
     let (x0, y0, x1, y1) = bounds(&world, &side_b(&world, 1.0, -10.0));
-    assert!((y0 - 19.0).abs() < EPS && (y1 - 35.0).abs() < EPS && (x1 - 35.0).abs() < EPS && (x0 + 35.0).abs() < EPS, "{x0} {y0} {x1} {y1}");
+    assert!((y0 - 19.0).abs() < EPS && (y1 - 36.0).abs() < EPS && (x1 - 36.0).abs() < EPS && (x0 + 36.0).abs() < EPS, "{x0} {y0} {x1} {y1}");
     // The cut-air length drops.
     let (wide, w0) = run(&world, &side_b(&world, 0.0, 0.0)).expect("default");
     let (tight, w1) = run(&world, &side_b(&world, 0.0, -10.0)).expect("tight");
@@ -66,9 +67,9 @@ fn a_negative_outer_offset_pulls_in_the_stock_side_and_keeps_the_picked_edge() {
 fn one_value_in_both_offsets_is_the_old_law() {
     let world = block_world();
     // An old project's one offset of -2 moved both lines: the chain to
-    // y 22 and the outer edge to y 43.
+    // y 22 and the outer edge to y 44.0.
     let (x0, y0, x1, y1) = bounds(&world, &side_b(&world, -2.0, -2.0));
-    assert!((y0 - 22.0).abs() < EPS && (y1 - 43.0).abs() < EPS && (x0 + 43.0).abs() < EPS && (x1 - 43.0).abs() < EPS, "{x0} {y0} {x1} {y1}");
+    assert!((y0 - 22.0).abs() < EPS && (y1 - 44.0).abs() < EPS && (x0 + 44.0).abs() < EPS && (x1 - 44.0).abs() < EPS, "{x0} {y0} {x1} {y1}");
     // A closed area (no open boundary) reads the picked offset only.
 
     let closed = |outer| op(SrcRef::Stock, pocket(10.0, 5.0), AreaControls { offset: -3.0, outer_offset: outer, ..Default::default() });

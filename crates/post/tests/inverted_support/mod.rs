@@ -242,6 +242,10 @@ pub fn controller_events(program: &str, flip: [bool; 3]) -> Vec<Event> {
     // #1633: X/Y are unknown until the first traverse; a Z-only move
     // before it is that traverse's stated height, not a CAM motion.
     let mut xy_known = false;
+    // #5201: a lift in machine coordinates (G53 G0 Z<safe>) before the
+    // first traverse: that X/Y move rides at the lift. Neither is a CAM
+    // motion.
+    let mut lifted = false;
     for line in program.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('(') || line.starts_with('%') || line.starts_with('O') {
@@ -260,6 +264,10 @@ pub fn controller_events(program: &str, flip: [bool; 3]) -> Vec<Event> {
             continue; // the reference return home is no part of the path
         }
         assert!(!gs.contains(&910), "incremental mode is not modelled: {line}");
+        if gs.contains(&530) {
+            lifted = true;
+            continue;
+        }
         let get = |l: char| words.iter().find(|(c, _)| *c == l).map(|(_, v)| *v);
         for g in &gs {
             match g {
@@ -289,6 +297,12 @@ pub fn controller_events(program: &str, flip: [bool; 3]) -> Vec<Event> {
         }
         if !xy_known && x.is_none() && y.is_none() {
             pos[2] = z.unwrap_or(pos[2]);
+            continue;
+        }
+        if lifted && z.is_none() {
+            pos = [x.unwrap_or(pos[0]), y.unwrap_or(pos[1]), pos[2]];
+            xy_known = true;
+            lifted = false;
             continue;
         }
         xy_known = true;

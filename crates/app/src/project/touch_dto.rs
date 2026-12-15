@@ -5,11 +5,11 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::cl::{lattice, Move, ProbeTouch};
+use crate::cl::{Move, ProbeTouch};
 use crate::geometry::Point3;
 
 /// One cached probing touch: the move index, the measurement ordinal
-/// (absent for a seek) and the probe target on the micron lattice.
+/// (absent for a seek) and the probe target, exact (#5790).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct ProbeTouchDto {
     pub index: u64,
@@ -23,7 +23,7 @@ impl ProbeTouchDto {
         ProbeTouchDto {
             index: p.index as u64,
             measure: p.measure,
-            target: [lattice(p.target.x), lattice(p.target.y), lattice(p.target.z)],
+            target: [p.target.x, p.target.y, p.target.z],
         }
     }
 }

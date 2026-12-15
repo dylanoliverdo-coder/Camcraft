@@ -257,6 +257,8 @@ fn xparams<'a>(tool: &'a Tool, holes: &'a [CrossHole]) -> CrossParams<'a> {
         stock_z_max: None,
         tool,
         holes,
+        through_clear: THROUGH_CLEAR,
+        break_through_from: BreakThroughFrom::default(),
     }
 }
 
@@ -514,7 +516,14 @@ fn blind_depth_is_exact_and_through_adds_the_exit_allowance() {
         .iter()
         .map(|m| m.to.x.min(m.from.x))
         .fold(f64::INFINITY, f64::min);
-    assert_eq!(deepest_x, 5.0 - THROUGH_CLEAR, "through exit rides PAST the floor");
+    // #4757: the full diameter exits - the clearance and the drill point.
+    let point = drill_point_length(&dt).unwrap();
+    assert!((deepest_x - (5.0 - THROUGH_CLEAR - point)).abs() < 1e-6, "through exit rides PAST the floor, got {deepest_x}");
+    // `Tip` is the user's word for the old depth: the tip exits by the clearance.
+    let holes = [cross(15.0, 0.0, 10.0, nx(), 2.0, -10.0, true)];
+    let tip = CrossParams { break_through_from: BreakThroughFrom::Tip, through_clear: 0.5, ..xparams(&dt, &holes) };
+    let deepest_x = cross_drill(&tip).unwrap().moves.iter().map(|m| m.to.x.min(m.from.x)).fold(f64::INFINITY, f64::min);
+    assert_eq!(deepest_x, 4.5, "the tip exits by the stated 0.5");
 }
 
 #[test]

@@ -21,6 +21,10 @@ use crate::egui_app::tool_library_dialog::assembly_group::{BODY, HEADING};
 use crate::egui_app::tool_library_dialog::model as preview_model;
 use crate::state::{ErrorScope, ToolProfileUi};
 
+// #6300: the window's reasons are rows of the Issues card.
+#[path = "tool_library_reasons.rs"]
+pub(super) mod reasons;
+
 /// A 6 mm end mill on an 8 mm shank (flutes 15, shank 40: stickout 55).
 const TOOL: &str = "EM-0600-4FL";
 
@@ -32,9 +36,10 @@ pub(super) fn window() -> H {
 }
 
 /// #3930: a tall shell with `name` open in the window, so the whole Tool
-/// tab (the assembly group and the Body section) is in view.
+/// tab (the assembly group and the Body section) is in view (2400 high
+/// since #5962: the kit's form rows are 28 pt).
 pub(super) fn tall_window(name: &str) -> H {
-    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 1400.0)).build_ui_state(super::frame, ShellUi::seeded());
+    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 2400.0)).build_ui_state(super::frame, ShellUi::seeded());
     h.run_steps(2);
     open_in_window(&mut h, name);
     h
@@ -96,14 +101,14 @@ fn last() -> std::rc::Rc<preview_model::ToolModel> {
 fn apply_holder_is_one_set_tool_body() {
     let mut h = window();
     assert!(shows(&h, HEADING), "the Tool tab has the assembly group");
-    assert!(shows(&h, "Library holder"), "the group holds the holder pick");
+    assert!(shows(&h, "Apply holder"), "the group holds the holder pick");
     let done = h.state().state.history.done_len();
     pick(&mut h, "BT30 ER20");
     let d = holder(&mut h).clone();
     assert_eq!((d.library.as_deref(), d.gauge, d.projection), (Some("BT30 ER20"), 60.0, 55.0), "entry gauge, tool stickout");
     holder(&mut h).projection = 70.0;
     h.run_steps(2);
-    assert!(shows(&h, "Total gauge length"), "the group shows the total");
+    assert!(shows(&h, "= 60 mm of the holder + 70 mm stick-out."), "the group shows the total and its sum");
     let dims = last().dims;
     assert!((dims.stick_out - 70.0).abs() < 1e-6, "the preview's stick-out is the draft projection: {dims:?}");
     assert!((dims.gauge - 130.0).abs() < 1e-6, "the preview's gauge is projection plus gauge length: {dims:?}");
@@ -126,13 +131,15 @@ fn a_shank_the_holder_cannot_take_is_warned() {
     let mut h = window();
     let done = h.state().state.history.done_len();
     pick(&mut h, "BT30 Weldon 12 mm");
-    assert!(shows(&h, "does not fit"), "the group names the shank it cannot take");
+    assert!(reasons::posted_has(&h, "does not fit"), "the word's hover text names the shank it cannot take");
+    assert!(!shows(&h, "does not fit"), "the group prints no reason");
     apply_holder(&mut h);
     assert_eq!(reference(&h, TOOL), None, "nothing lands");
     assert_eq!(h.state().state.history.done_len(), done, "a refusal is no undo step");
     let err = h.state().state.error_for(ErrorScope::Tool).unwrap_or_default().to_owned();
     assert!(err.contains("holder not set") && err.contains("does not fit"), "refused by name: {err}");
-    assert!(shows(&h, "holder not set"), "the refusal shows in the window");
+    assert!(reasons::row_has(&h, "holder not set"), "the refusal is an Issues row");
+    assert!(!shows(&h, "holder not set"), "the window prints no reason");
 }
 
 /// A stick-out the holder cannot stand (the nose in the flutes) is named
@@ -145,7 +152,7 @@ fn a_projection_in_the_flutes_is_named_before_apply() {
     h.run_steps(2);
     let err = last().holder_err.clone().unwrap_or_default();
     assert!(err.contains("reaches into the flutes"), "the preview names the refusal: {err:?}");
-    assert!(shows(&h, "Apply holder refuses this"), "the group shows it");
+    assert!(reasons::posted_has(&h, "Apply holder refuses this"), "the hover text shows it");
 }
 
 /// Review of #3931: Apply holder judges the STORED tool, so the refusal
@@ -161,7 +168,7 @@ fn the_refusal_judges_the_stored_tool_not_shorter_draft_flutes() {
     h.run_steps(2);
     let err = last().holder_err.clone().unwrap_or_default();
     assert!(err.contains("reaches into the flutes"), "the stored tool's refusal: {err:?}");
-    assert!(shows(&h, "Apply holder refuses this"), "the group shows it");
+    assert!(reasons::posted_has(&h, "Apply holder refuses this"), "the hover text shows it");
     let done = h.state().state.history.done_len();
     apply_holder(&mut h);
     assert_eq!(reference(&h, TOOL), None, "Apply holder refuses it too");
@@ -182,8 +189,8 @@ fn longer_draft_flutes_give_a_draft_note_not_an_apply_refusal() {
     assert_eq!(m.holder_err, None, "Apply holder accepts the stored tool");
     let note = m.draft_err.clone().unwrap_or_default();
     assert!(note.contains("reaches into the flutes"), "the draft numbers get a note: {note:?}");
-    assert!(!shows(&h, "Apply holder refuses this"), "no false refusal");
-    assert!(shows(&h, "unapplied tool numbers"), "the draft note says what it judges");
+    assert!(!reasons::posted_has(&h, "Apply holder refuses this"), "no false refusal");
+    assert!(reasons::posted_has(&h, "unapplied tool numbers"), "the draft note says what it judges");
     let gauge_len = holder(&mut h).gauge;
     apply_holder(&mut h);
     let want = HolderRef { entry: "ER20 chuck".into(), gauge_len, projection: 20.0 };
@@ -208,7 +215,7 @@ fn a_tool_length_change_reseeds_the_projection_draft_only() {
     assert_eq!(tool(&h, TOOL).shank_len, shank + 10.0, "the tool is longer: {}", h.state().state.status);
     let d = holder(&mut h).clone();
     assert_eq!((d.projection, d.reseeded), (65.0, true), "the draft follows the new stickout");
-    assert!(shows(&h, "The tool length changed"), "the group marks the re-seed");
+    assert!(reasons::posted_has(&h, "The tool length changed"), "the hover text marks the re-seed");
     assert_eq!(reference(&h, TOOL).map(|r| r.projection), Some(55.0), "the stored HolderRef does not change by itself");
     apply_holder(&mut h);
     assert_eq!(reference(&h, TOOL).map(|r| r.projection), Some(65.0), "Apply holder stores the re-seed");
@@ -280,13 +287,13 @@ fn the_body_section_imports_into_the_window_draft_only() {
 #[test]
 fn a_turning_tool_has_the_body_section_and_no_holder_pick() {
     const INSERT: &str = "TN-1600-0R8";
-    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 1400.0)).build_ui_state(super::frame, ShellUi::seeded());
+    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 2400.0)).build_ui_state(super::frame, ShellUi::seeded());
     h.run_steps(2);
     super::rack(&mut h.state_mut().state, &[INSERT]);
     h.run_steps(2);
     open_in_window(&mut h, INSERT);
     assert!(shows(&h, HEADING), "the group heading stands");
-    assert!(!shows(&h, "Library holder"), "a turning tool has no holder pick");
+    assert!(!shows(&h, "Apply holder"), "a turning tool has no holder pick");
     assert!(shows(&h, "import its holder in the Body section"), "the group says where the holder goes");
     open_body(&mut h);
     assert!(shows(&h, "Import body…"), "Import body… stands in the window's Body section");

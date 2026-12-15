@@ -19,20 +19,37 @@ const SAME: f64 = 1e-6;
 /// path is lead-in, ring back to its start, lead-out (or a small hole's
 /// overburn), so the ring is what lies between the two visits of the
 /// start; fewer than three distinct points, or no revisit, is no ring.
+///
+/// #4584: a corner loop also comes back onto its own corner, before the
+/// lap closes. It lies inside the lap's stretch, so the stretch that
+/// starts earliest is the ring, and the loops are part of it - a loop
+/// that runs through another cut is judged with it. A stretch that only
+/// retraces its ends (equal straight leads, in from the pierce and back
+/// out to it) is read as the lap between them, as it always was.
 #[must_use]
 pub(super) fn ring_of(path: &[Point2]) -> Option<&[Point2]> {
     let key = |p: &Point2| ((p.x / SAME).round() as i64, (p.y / SAME).round() as i64);
     let mut first: std::collections::HashMap<(i64, i64), usize> = std::collections::HashMap::new();
+    let mut best: Option<(usize, usize)> = None;
     for (j, p) in path.iter().enumerate() {
         match first.get(&key(p)) {
-            Some(&i) if j - i >= 3 => return Some(&path[i..j]),
+            Some(&i) if j - i >= 3 => {
+                let (mut a, mut b) = (i, j);
+                while b - a > 4 && key(&path[a + 1]) == key(&path[b - 1]) {
+                    a += 1;
+                    b -= 1;
+                }
+                if best.is_none_or(|(start, _)| a < start) {
+                    best = Some((a, b));
+                }
+            }
             Some(_) => {}
             None => {
                 first.insert(key(p), j);
             }
         }
     }
-    None
+    best.and_then(|(a, b)| path.get(a..b))
 }
 
 /// |shoelace area| of a ring.

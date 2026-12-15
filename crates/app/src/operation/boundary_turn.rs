@@ -12,6 +12,16 @@ use super::*;
 
 pub(super) use camcraft_geometry::boundary_chains::snap_turn;
 
+pub(super) fn material_inside(side: ChainSide) -> Result<bool, GenError> {
+    match side {
+        ChainSide::Inside => Ok(true),
+        ChainSide::Outside => Ok(false),
+        ChainSide::Left | ChainSide::Right => Err(GenError::Invalid(format!(
+            "Boundary {} side needs a sketch Contour pick; use Inside or Outside here", side.word()
+        ))),
+    }
+}
+
 pub(super) fn sides_of_chain(pts: &[Point2], reach: &Region) -> Result<(Region, Region, f64), GenError> {
     camcraft_geometry::boundary_chains::sides_of_chain(pts, reach).map_err(super::boundary_chain_error)
 }

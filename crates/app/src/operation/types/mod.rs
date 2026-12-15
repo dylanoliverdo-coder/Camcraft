@@ -15,6 +15,9 @@
 mod area;
 mod avoid;
 mod dwell;
+// #6509: the Trace's edge-follow record.
+mod edge_follow;
+pub use edge_follow::{EDGE_FOLLOW_MAX_MM, EdgeFollow, EdgeFollowSide};
 mod fine_bore;
 mod height;
 mod links;
@@ -22,15 +25,25 @@ mod params;
 mod plasma;
 mod sinker;
 mod sane;
+// #6462: the Rotary Guided door, dispatched from `sane`.
+mod sane_rotary_guided;
+pub use sane_rotary_guided::window_sane as rotary_guided_window_sane;
 pub use sane::POCKET_ADAPTIVE_RETIRED;
 mod sel;
 mod start_side_entry;
+// #4855: the swarf kinds' tolerance bound.
+mod swarf_tol;
+pub use swarf_tol::SWARF_TOLERANCE_MAX;
 mod tilt_basis;
 pub use tilt_basis::CURRENT_TILT_BASIS;
 // #1444: the Slot Undercut's stored parameters.
 mod undercut;
 pub use undercut::SlotUndercutOp;
 mod waterjet;
+// #4081: the laser profile, on the waterjet's lead, side and tab types.
+mod laser;
+// #4587: the center punch's stored parameters.
+mod punch;
 mod wire_edm;
 
 pub use area::{
@@ -50,10 +63,12 @@ pub use camcraft_post::post::CoolantMode;
 /// The after-operation action is the stream's own type too (#110).
 pub use camcraft_post::post::AfterOperation;
 pub use dwell::MAX_DWELL_S;
-pub use height::{Height, HeightReference};
+pub use height::{Height, HeightReference, RadialHeight, RadialSource};
 pub use params::{OpParams, Tilt};
 pub use plasma::{PlasmaComp, PlasmaOp};
-pub use waterjet::{JetLead, JetSide, JetTabsOp, WaterjetOp};
+pub use waterjet::{JetLead, JetSide, JetTabsOp, TabOverrideOp, WaterjetOp};
+pub use laser::LaserOp;
+pub use punch::{CenterPunchOp, MarkHead};
 pub use sinker::{
     SinkerBurnOp, SinkerDatum, SinkerOrbit, SinkerOrbitKind, SinkerPass, SinkerSide,
     SinkerSideBurnOp, SinkerSideDirection,

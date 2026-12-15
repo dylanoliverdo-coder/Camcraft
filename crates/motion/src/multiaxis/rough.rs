@@ -61,6 +61,13 @@ pub fn multiaxis_rough_prev(
     mask: Option<&Columns<'_>>,
     shank: Option<&Shank>,
 ) -> Result<Toolpath, GenError> {
-    let base = crate::machining3d::pocket3d_prev(facets, footprint, p, mask)?;
+    let mut base = crate::machining3d::pocket3d_prev(facets, footprint, p, mask)?;
+    // #4967: the skipped-levels note names this operation, not 3D Pocket.
+    crate::machining3d::name_skips(&mut base.notes, "Multi-Axis Rough", 'Z');
+    // #6124: the ladder's notes (skipped levels, a run that cut only above
+    // the model) ride the stamped path, so the app can refuse on them and
+    // the status line names them, as it does for the 3D Pocket. The stamp
+    // carries them, first and in order (#6181); a second copy here would
+    // show each note twice (#4967).
     stamp_axes(&base, facets, p.tool_diameter * 0.5, c, shank)
 }

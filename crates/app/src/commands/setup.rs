@@ -40,14 +40,16 @@
 
 use flecs_ecs::prelude::World;
 
+pub mod guide;
 pub use super::setup_delete::DeleteSetup;
+#[path = "setup_op.rs"]
+mod setup_op;
+pub use setup_op::SetOperationSetup;
 
 use crate::commands::{Command, CommandError};
 use crate::geometry::Triangle;
 use crate::model;
-use crate::schema::{
-    Location, Operation, OperationMeta, SetupDef, StockDef, Wcs, STOCK_NAME, LEGACY_WCS_NAMES,
-};
+use crate::schema::{Location, SetupDef, StockDef, Wcs, STOCK_NAME, LEGACY_WCS_NAMES};
 use crate::setup;
 use crate::stock::StockShape;
 
@@ -62,6 +64,7 @@ pub(super) struct StockSnap {
     /// copy is as coarse as the copy, and an undone delete restores it.
     pub(super) coarse_mm: Option<f64>,
     pub(super) file_tolerance: bool,
+    pub(super) coarse_cause: crate::schema::CoarseCause,
     /// #1700: the copy's hole when its model was imported incomplete,
     /// carried with the flag.
     pub(super) hole: Option<String>,
@@ -84,6 +87,9 @@ pub struct CreateSetup {
     wcs: Option<(String, Location, [bool; 3])>,
     /// The active setup before this command, restored by its inverse.
     prev_active: Option<String>,
+    /// #6132: document-level work offset adopted when materializing the first setup.
+    prev_doc_work_offset: Option<usize>,
+    materializing: bool,
 }
 
 impl CreateSetup {
@@ -112,7 +118,7 @@ impl CreateSetup {
                 CommandError::Invalid("no free SetupN name - this document is out of setups".into())
             })?,
         };
-        if model::find_by_name(world, &name).is_some() {
+        if !model::name_is_free(world, &name) {
             return Err(CommandError::NameConflict(name.clone()));
         }
         if STOCK_NAME == name || LEGACY_WCS_NAMES.contains(&name.as_str()) {
@@ -129,15 +135,20 @@ impl CreateSetup {
         let order = setup::next_order(world).ok_or_else(|| {
             CommandError::Invalid("cannot create setup: setup order is exhausted".into())
         })?;
+        let prev_doc_work_offset = if materializing {
+            setup::document_work_offset(world)
+        } else {
+            None
+        };
         let def = if materializing {
             SetupDef {
                 stock: STOCK_NAME.to_string(),
                 wcs: LEGACY_WCS_NAMES[0].to_string(),
                 datum_from: String::new(),
-                work_offset: None,
+                work_offset: prev_doc_work_offset,
                 part_alignment: None,
                 machine: None,
-                post: None,
+                post: None, post_source: Default::default(),
                 relative_to: None,
                 stock_source: None,
                 post_options: None,
@@ -145,6 +156,10 @@ impl CreateSetup {
                 nose_to_axis: None,
                 workholding_max_rpm: None,
                 sheet_job: None,
+                part_in_spindle: None,
+                trunnion_pivot: None,
+                work_datum: None,
+                wcs_from_pivot: None,
                 // #3447: the program order is the creation order.
                 order: Some(order),
             }
@@ -163,7 +178,7 @@ impl CreateSetup {
                 // #343: a datum transfer is the same clamping system moved
                 // to a new setup - it keeps the source's machine and post.
                 machine: datum_from.and_then(|f| setup::def_of(world, f)).and_then(|d| d.machine),
-                post: datum_from.and_then(|f| setup::def_of(world, f)).and_then(|d| d.post),
+                post: datum_from.and_then(|f| setup::def_of(world, f)).and_then(|d| d.post), post_source: datum_from.and_then(|f| setup::def_of(world, f)).map(|d| d.post_source).unwrap_or_default(),
                 // #316: a datum transfer starts in the source's frame (the
                 // transform between them is the identity) but links nothing:
                 // the clone does not follow the source's later edits.
@@ -182,10 +197,22 @@ impl CreateSetup {
                 // #3070: a new setup holds other stock - the sheet job's
                 // numbers do not describe it.
                 sheet_job: None,
+                part_in_spindle: None,
+                // #3592: the trunnion mount rides the machine with the
+                // datum transfer (the same clamping system, the same G54).
+                trunnion_pivot: datum_from.and_then(|f| setup::def_of(world, f)).and_then(|d| d.trunnion_pivot),
+                work_datum: datum_from.and_then(|f| setup::def_of(world, f)).and_then(|d| d.work_datum),
+                // #5455: a new clamping states its own WCS-from-pivot figure.
+                wcs_from_pivot: None,
                 // #3447: a setup added later posts later, whatever its name.
                 order: Some(order),
             }
         };
+        for child in [&def.stock, &def.wcs] {
+            if model::find_by_name(world, child).is_none() && !model::name_is_free(world, child) {
+                return Err(CommandError::NameConflict(child.clone()));
+            }
+        }
         let mut stock = None;
         let mut wcs = None;
         if let Some(from) = datum_from {
@@ -202,6 +229,7 @@ impl CreateSetup {
                     facets: model::facets_of(world, &entity).unwrap_or_default(),
                     coarse_mm: crate::model_fidelity::chord_of(world, &entity),
                     file_tolerance: crate::model_fidelity::file_tolerance_of(world, &entity),
+                    coarse_cause: crate::model_fidelity::cause_of(world, &entity),
                     hole: crate::mesh_open::hole_of(world, &entity),
                     material: crate::stock_material::of_entity(world, &entity),
                 });
@@ -217,7 +245,9 @@ impl CreateSetup {
             def,
             stock,
             wcs,
-            prev_active: setup::active(world),
+            prev_active: setup::stored_active(world),
+            prev_doc_work_offset,
+            materializing,
         })
     }
 
@@ -240,7 +270,7 @@ impl Command for CreateSetup {
             };
             model::set_transform(world, &e, s.location);
             model::set_facets(world, &e, s.facets.clone());
-            crate::model_fidelity::set_with_cause(world, &e, s.coarse_mm, s.file_tolerance);
+            crate::model_fidelity::set_with_reason(world, &e, s.coarse_mm, s.file_tolerance, s.coarse_cause);
             crate::mesh_open::set(world, &e, s.hole.as_deref());
             e.entity_view(world).set(StockDef {
                 shape: s.shape.clone(),
@@ -258,11 +288,17 @@ impl Command for CreateSetup {
         }
         // The new setup is the one you work in (module header: creation
         // activates; undo restores what was active).
+        if self.materializing {
+            setup::set_document_work_offset(world, None);
+        }
         setup::set_active(world, Some(self.name.clone()));
     }
 
     fn invert(&self, world: &World) {
         setup::set_active(world, self.prev_active.clone());
+        if self.materializing {
+            setup::set_document_work_offset(world, self.prev_doc_work_offset);
+        }
         if let Some(s) = &self.stock
             && let Some(e) = model::find_by_name(world, &s.name)
         {
@@ -279,129 +315,6 @@ impl Command for CreateSetup {
     }
 }
 
-/// Choose the ACTIVE setup: where new operations and new furniture
-/// join. Inert for every stamp (module header) - this command moves a
-/// cursor, not geometry.
-pub struct ActivateSetup {
-    name: Option<String>,
-    prev: Option<String>,
-}
-
-impl ActivateSetup {
-    pub fn new(world: &World, name: Option<&str>) -> Result<Self, CommandError> {
-        if let Some(n) = name
-            && !setup::exists(world, n)
-        {
-            return Err(CommandError::NotFound(n.to_string()));
-        }
-        Ok(ActivateSetup {
-            name: name.map(str::to_string),
-            prev: setup::active(world),
-        })
-    }
-}
-
-impl Command for ActivateSetup {
-    fn apply(&self, world: &World) {
-        setup::set_active(world, self.name.clone());
-    }
-
-    fn invert(&self, world: &World) {
-        setup::set_active(world, self.prev.clone());
-    }
-}
-
-/// Move an operation into another setup (or into the implicit first
-/// position with `None`). The stamp is KEPT: resolved heights and the
-/// stock's identity re-digest on the next question, so the operation
-/// reads Ok when the placements match and Stale when they do not - the
-/// staleness law answering, not this command assuming.
-pub struct SetOperationSetup {
-    name: String,
-    prev: Operation,
-    next: Operation,
-    prev_meta: OperationMeta,
-    next_meta: OperationMeta,
-    /// Target siblings whose positions the append pins (key, before, after).
-    pinned: Vec<(String, OperationMeta, OperationMeta)>,
-}
-
-impl SetOperationSetup {
-    pub fn new(
-        world: &World,
-        op_name: &str,
-        target: Option<&str>,
-    ) -> Result<Self, CommandError> {
-        let entity = model::find_by_name(world, op_name)
-            .ok_or_else(|| CommandError::NotFound(op_name.to_string()))?;
-        let prev = model::operation_of(world, &entity)
-            .ok_or_else(|| CommandError::Invalid(format!("'{op_name}' is not an operation")))?;
-        if let Some(t) = target
-            && !setup::exists(world, t)
-        {
-            return Err(CommandError::NotFound(t.to_string()));
-        }
-        if target == prev.setup.as_deref() {
-            return Err(CommandError::Invalid(format!(
-                "'{op_name}' already machines in {}",
-                target.map_or_else(|| "the first setup".to_string(), str::to_string)
-            )));
-        }
-        // #1862: a DXF profile belongs to one setup - an operation on it
-        // does not move to a different one, and a 3D kind does not move
-        // into a setup whose model is virtual.
-        super::operation::sketch_gate(world, target, &prev.src, &prev.params)?;
-        let next = Operation {
-            setup: target.map(str::to_string),
-            ..prev.clone()
-        };
-        let prev_meta = model::operation_meta_of(world, &entity);
-        let mut next_meta = prev_meta.clone();
-        // #3022: the program order is the user's. A move that keeps the
-        // effective setup (implicit `None` <-> the first setup) keeps its
-        // position. A real move lands LAST in the target, as a new op
-        // does, so ops moved one by one keep their relative order. The
-        // old `None` rank fell into the name-ordered tail (tap before
-        // its tap drill).
-        let mut pinned = Vec::new();
-        if setup::effective(world, prev.setup.as_deref()) != setup::effective(world, target) {
-            let (siblings, order) = super::operation::append_position(world, target)?;
-            pinned = siblings.into_iter().filter(|(key, _, _)| key != op_name).collect();
-            next_meta.order = Some(order);
-        }
-        Ok(SetOperationSetup {
-            name: op_name.to_string(),
-            prev,
-            next,
-            prev_meta,
-            next_meta,
-            pinned,
-        })
-    }
-}
-
-fn set_pinned(world: &World, rows: &[(String, OperationMeta, OperationMeta)], after: bool) {
-    for (key, before, next) in rows {
-        if let Some(entity) = model::find_by_name(world, key) {
-            entity.entity_view(world).set(if after { next.clone() } else { before.clone() });
-        }
-    }
-}
-
-impl Command for SetOperationSetup {
-    fn apply(&self, world: &World) {
-        set_pinned(world, &self.pinned, true);
-        if let Some(entity) = model::find_by_name(world, &self.name) {
-            entity.entity_view(world).set(self.next.clone());
-            entity.entity_view(world).set(self.next_meta.clone());
-        }
-    }
-
-    fn invert(&self, world: &World) {
-        if let Some(entity) = model::find_by_name(world, &self.name) {
-            entity.entity_view(world).set(self.prev.clone());
-            entity.entity_view(world).set(self.prev_meta.clone());
-        }
-        set_pinned(world, &self.pinned, false);
-    }
-}
+#[path = "setup_activate.rs"]
+mod activate;
+pub use activate::ActivateSetup;

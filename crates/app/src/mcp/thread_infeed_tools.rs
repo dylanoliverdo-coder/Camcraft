@@ -47,7 +47,7 @@ fn plan_value(plan: ThreadInfeed) -> Value {
         "method": dto.method, "flank_angle": dto.flank_angle,
         "schedule": dto.schedule, "min_depth": dto.min_depth,
         "finish_allowance": dto.finish_allowance, "spring_passes": dto.spring_passes,
-        "repeat_each_depth": dto.repeat_each_depth,
+        "repeat_each_depth": dto.repeat_each_depth, "starts": dto.starts,
         "dips": { "interval": dto.dips.interval, "height": dto.dips.height, "length": dto.dips.length },
     })
 }
@@ -132,6 +132,7 @@ fn s_set() -> Value {
                     "finish_allowance": { "type": "number", "description": "Radial finishing allowance in mm." },
                     "spring_passes": { "type": "integer", "minimum": 0 },
                     "repeat_each_depth": { "type": "boolean" },
+                    "starts": { "type": "integer", "minimum": 1, "description": "Number of thread starts; the lead is starts x pitch." },
                     "dips": { "type": "object", "additionalProperties": false, "properties": {
                         "interval": { "type": "number" }, "height": { "type": "number" }, "length": { "type": "number" }
                     } }

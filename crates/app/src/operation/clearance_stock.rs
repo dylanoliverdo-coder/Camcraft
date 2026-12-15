@@ -56,6 +56,19 @@ pub(super) struct Reread<'a> {
     pub clearance: f64,
     /// The op's model excess (#864/#904).
     pub excess: f64,
+    /// #5766: the op's rapids under the plane are re-read against the
+    /// prior too ([`reread_under_plane`]).
+    pub under_plane: bool,
+}
+
+/// Whether `params` re-reads its lateral rapids under the clearance plane
+/// against the program ahead (#5766, #5837): an upright drill's
+/// hole-to-hole rapid rides at the R plane, and a 3D Finish retract
+/// plane may ride below clearance over cleared prior stock.
+#[must_use]
+pub(super) fn reread_under_plane(params: &OpParams) -> bool {
+    matches!(params, OpParams::Drill { cross, .. } if cross.is_empty())
+        || matches!(params, OpParams::Finish3D { .. })
 }
 
 /// Re-read `warns`' convictions of traverses at the clearance plane (the
@@ -66,18 +79,21 @@ pub(super) struct Reread<'a> {
 /// costly half: it runs only while such a traverse stays convicted. An
 /// unknown prior is the raw stock.
 pub(super) fn acquit(path: &Toolpath, mode: Mode, cx: &Reread<'_>, prior: Option<&mut PriorCell>, warns: &mut Vec<Warning>) {
-    if convicted(path, cx.clearance, warns).is_empty() {
+    let under = |warns: &[Warning]| cx.under_plane && warns.iter().any(|w| matches!(w, Warning::RapidInStock { .. }));
+    if convicted(path, cx.clearance, warns).is_empty() && !under(warns) {
         return;
     }
-    if cx.fidelity_known {
+    if cx.fidelity_known && !convicted(path, cx.clearance, warns).is_empty() {
         let solids: Vec<&[Triangle]> = cx.stock.into_iter().chain([cx.part]).collect();
         verify::acquit_traverses_by_solids(path, mode, &solids, cx.tool, (cx.clearance, Z_TOL, cx.excess), warns);
     }
-    if convicted(path, cx.clearance, warns).is_empty() {
+    if convicted(path, cx.clearance, warns).is_empty() && !under(warns) {
         return;
     }
-    let Some(dex) = prior.and_then(PriorCell::get) else { return };
-    let tr = Traverse { part: cx.part, tool_r: cx.tool.radius, clearance_z: cx.clearance, z_tol: Z_TOL, excess: cx.excess };
+    // #6224: the sure grid - a centre-sampled grid hides a ridge or a
+    // corner narrower than its cell, so it is no proof of air.
+    let Some(dex) = prior.and_then(PriorCell::sure) else { return };
+    let tr = Traverse { part: cx.part, tool_r: cx.tool.radius, clearance_z: cx.clearance, z_tol: Z_TOL, excess: cx.excess, under_plane: cx.under_plane };
     verify::acquit_traverses_by_prior(path, mode, &Columns::of_grid(dex), &tr, warns);
 }
 
@@ -111,7 +127,9 @@ fn upright_plane(world: &World, setup: Option<&str>, params: &OpParams) -> bool 
     }
     match params.kind().info().section {
         Section::Mill2D | Section::Mill3D => true,
-        Section::Drilling => {
+        // #6648: the probe left Drilling for its own section; it keeps
+        // the hole kinds' upright plane (it is never a cross drill).
+        Section::Drilling | Section::Probing => {
             !matches!(params, OpParams::Drill { cross, .. } if !cross.is_empty())
                 && crate::machine::kind_of_setup(world, setup) != crate::machine::Kind::Lathe
         }
@@ -256,4 +274,29 @@ mod tests {
         let warns = vec![Warning::RapidInStock { at: 0 }, Warning::RapidInStock { at: 1 }, Warning::Gouge { at: 1 }, Warning::RapidInStock { at: 9 }];
         assert_eq!(note(&path, 8.0, 10.0, false, &warns), None);
     }
+    /// #5766: only an upright drill re-reads its rapids under the plane;
+    /// each other op kind of the first part (Face, Pocket, Contour) keeps
+    /// its `RapidInStock` conviction there, as before.
+    #[test]
+    fn only_an_upright_drill_re_reads_its_rapids_under_the_plane() {
+        let world = crate::world::new_world();
+        let proj = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/catalog/2d/first-part/first-part.camproj");
+        crate::project::load(&world, &proj).expect("load the first part");
+        let (mut drills, mut others) = (0, 0);
+        for (name, e) in crate::setup::operation_order(&world) {
+            let op = crate::model::operation_of(&world, &e).expect("op");
+            let reread = matches!(op.params, OpParams::Drill { .. } | OpParams::Finish3D { .. });
+            assert_eq!(reread_under_plane(&op.params), reread, "{name}");
+            if matches!(op.params, OpParams::Drill { .. }) { drills += 1 } else { others += 1 }
+        }
+        assert!(drills >= 1 && others >= 2, "the part holds a drill and other kinds: {drills} {others}");
+        let cross = OpParams::Drill {
+            clearance_z: crate::operation::Height::fixed(60.0), retract_z: None, top_z: crate::operation::Height::fixed(30.0), bottom_z: None,
+            cycle: crate::drilling::CycleChoice::Drill, peck: 0.0, dwell: 0.0, feed: 300.0, plunge_feed: 90.0,
+            holes: vec![], cross: vec![crate::drilling::CrossHole { origin: Point3::new(10.0, 0.0, 0.0), dir: Point3::new(-1.0, 0.0, 0.0), radius: 2.0, entry_d: 0.0, floor_d: -6.0, through: false }],
+            break_through: None, break_through_from: Default::default(), picks: Default::default(),
+        };
+        assert!(!reread_under_plane(&cross), "a cross drill keeps its conviction");
+    }
+
 }

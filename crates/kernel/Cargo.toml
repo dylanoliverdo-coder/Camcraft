@@ -17,9 +17,18 @@ truck = ["dep:truck-shapeops", "dep:truck-modeling", "dep:truck-meshalgo"]
 
 [dependencies]
 thiserror = { workspace = true }
+# #163, #4200: stage timings of the STEP read and the machining mesh are
+# tracing events; the app binaries and the benches print them (at debug
+# level; the bench sets its own filter).
+tracing = { workspace = true }
 # The Solidcraft reader (#1456): deflate for the .sc ZIP container (already
 # in Cargo.lock through png/tiff), JSON for its manifests.
 flate2 = "1.1"
+# #4200: the deviation sweep measures a plan's faces in parallel. rayon's
+# ordered collect keeps the sweep's serial fold, and the sweep pool's
+# threads ask for the evaluator's 8 MiB stack (solidcore-tess does the
+# same for its planner).
+rayon = { workspace = true }
 serde_json = { workspace = true }
 # The SMLib port (tangency-labs, Apache-2.0, pure Rust, forbid(unsafe_code))
 # and its STEP reader, at ONE commit of the owner's fork (#916): the STEP
@@ -27,23 +36,25 @@ serde_json = { workspace = true }
 # kernel comes from the same tree. Always `rev = "<full sha>"` (moved by #917 /
 # #2781 to the fork's commit 2016386), never a branch or tag name; moving the pin
 # is the procedure in docs/decisions/916-solidcore-step-bench.md.
-solidcore = { git = "https://github.com/NeoTech/solidcore", rev = "fa67b3f560b7a8d59e99cb728f72f85e91dee2da" }
-solidcore-step = { git = "https://github.com/NeoTech/solidcore", rev = "fa67b3f560b7a8d59e99cb728f72f85e91dee2da" }
-solidcore-convert = { git = "https://github.com/NeoTech/solidcore", rev = "fa67b3f560b7a8d59e99cb728f72f85e91dee2da" }
+solidcore = { git = "https://github.com/NeoTech/solidcore", rev = "3e0426aadbdd391394c86ea70d4c80a27c1cd22c" }
+solidcore-step = { git = "https://github.com/NeoTech/solidcore", rev = "3e0426aadbdd391394c86ea70d4c80a27c1cd22c" }
+solidcore-convert = { git = "https://github.com/NeoTech/solidcore", rev = "3e0426aadbdd391394c86ea70d4c80a27c1cd22c" }
 # The `Trims` seam the STEP reader takes a pcurve kernel through (#917,
 # `solidcore_trims`). Same commit; already in Cargo.lock through solidcore-step.
-solidcore-ops = { git = "https://github.com/NeoTech/solidcore", rev = "fa67b3f560b7a8d59e99cb728f72f85e91dee2da" }
+solidcore-ops = { git = "https://github.com/NeoTech/solidcore", rev = "3e0426aadbdd391394c86ea70d4c80a27c1cd22c" }
 # The record type the STEP reader hands out, and solidcore's mesher over it
 # (#940: the machining mesh, `machining_mesh`). Same commit as the kernel.
 # solidcore-tess turns rayon off on wasm32 in its own manifest.
-solidcore-record = { git = "https://github.com/NeoTech/solidcore", rev = "fa67b3f560b7a8d59e99cb728f72f85e91dee2da" }
-solidcore-tess = { git = "https://github.com/NeoTech/solidcore", rev = "fa67b3f560b7a8d59e99cb728f72f85e91dee2da" }
+solidcore-record = { git = "https://github.com/NeoTech/solidcore", rev = "3e0426aadbdd391394c86ea70d4c80a27c1cd22c" }
+solidcore-tess = { git = "https://github.com/NeoTech/solidcore", rev = "3e0426aadbdd391394c86ea70d4c80a27c1cd22c" }
 truck-shapeops = { version = "=0.4.0", default-features = false, optional = true }
 truck-modeling = { version = "=0.6.0", optional = true }
 truck-meshalgo = { workspace = true, optional = true }
 
 [dev-dependencies]
 camcraft-kernel = { path = ".", features = ["truck"] }
+# The #4200 profile bench prints the stage timings of the rotor read.
+tracing-subscriber = { workspace = true }
 # #2790: the STEP bench's truck side (truck-stepio, ruststep, truck-topology)
 # is a recorded reading now (tests/step_agreement/rows.rs); no truck STEP
 # crate is a dependency of this crate.

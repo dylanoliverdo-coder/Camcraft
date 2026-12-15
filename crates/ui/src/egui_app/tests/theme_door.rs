@@ -8,6 +8,8 @@ use crate::state::SetupPage;
 use camcraft_app::commands::{color_vision_of, theme_of};
 use camcraft_app::schema::ColorVision;
 
+mod theme_menu;
+
 #[test]
 fn the_stock_page_has_no_machine_post_or_theme_controls() {
     let mut harness = shell_harness();
@@ -18,9 +20,7 @@ fn the_stock_page_has_no_machine_post_or_theme_controls() {
     let pane = harness
         .state()
         .dock
-        .iter_leaves()
-        .find(|(_, l)| l.tabs.contains(&Tab::Properties))
-        .map(|(_, l)| l.viewport)
+        .body_of(&Tab::Properties)
         .expect("the properties leaf");
     for gone in ["Library", "Colour vision", "Theme", post.as_str()] {
         assert!(
@@ -56,12 +56,10 @@ fn the_theme_door_switches_the_theme_and_undo_leaves_it() {
     harness.run_steps(2);
     assert!(harness.state().state.ribbon_theme_open, "pressing the door opens its list");
     assert!(
-        harness
-            .query_by_role_and_label(egui::accesskit::Role::MenuItem, "Browse...")
-            .is_some(),
+        super::menu_acts::run_until(&mut harness, |h| h.query_by_role_and_label(egui::accesskit::Role::Button, "Browse\u{2026}").is_some()),
         "the list offers Browse for any theme file"
     );
-    harness.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Light").click();
+    harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Light").click();
     harness.run_steps(2);
     assert!(!harness.state().state.ribbon_theme_open, "a choice closes the list");
     assert_eq!(theme_of(&harness.state().state.world), ThemeRef::Named("light".into()));
@@ -81,13 +79,44 @@ fn the_theme_door_carries_the_colour_vision_modes() {
     let mut harness = shell_harness();
     harness.run();
     harness.get_by_role_and_label(egui::accesskit::Role::Button, "Theme").click();
-    harness.run_steps(2);
-    harness.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Deuteranopia").click();
+    assert!(super::menu_acts::run_until(&mut harness, |h| h.query_by_role_and_label(egui::accesskit::Role::CheckBox, "Deuteranopia").is_some()));
+    harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Deuteranopia").click();
     harness.run_steps(2);
     assert_eq!(color_vision_of(&harness.state().state.world), ColorVision::Deutan);
     harness.state_mut().state.pending.push_back(CommandKind::Undo);
     harness.run_steps(3);
     assert_eq!(color_vision_of(&harness.state().state.world), ColorVision::Deutan, "undo leaves the mode (#877)");
+}
+
+/// #5964: the door's list stays short - the kit's themes are in the
+/// Settings window's full list, one "More themes..." row away; the
+/// colour-vision rows stay on screen.
+#[test]
+fn the_theme_door_opens_the_full_list_for_the_kit_themes() {
+    let mut harness = shell_harness();
+    harness.run();
+    let state = &harness.state().state;
+    // Alone, no earlier test installed the kit (#6694); `install` is idempotent.
+    super::super::theme_files::install();
+    let kit = super::super::theme_files::kit_themes();
+    assert!(!kit.is_empty(), "the kit's themes are installed");
+    let full = state.theme_options();
+    let short = state.theme_door_options();
+    assert_eq!(full.len(), short.len() + kit.len());
+    for k in kit {
+        assert!(full.iter().any(|(label, _)| *label == k.name), "{} is in the full list", k.id);
+        assert!(short.iter().all(|(label, _)| *label != k.name), "{} is not in the door", k.id);
+    }
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Theme").click();
+    assert!(super::menu_acts::run_until(&mut harness, |h| h.query_by_role_and_label(egui::accesskit::Role::CheckBox, "Tritanopia").is_some()));
+    // #6191: the last row (the last colour-vision mode) and the door to
+    // the full list stay reachable in the 1280x720 window, scroll allowed.
+    let screen = harness.ctx.content_rect();
+    super::fit_rule::assert_reachable(&mut harness, "Theme door", screen, &["Tritanopia", "More themes\u{2026}"]);
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "More themes\u{2026}").click();
+    harness.run_steps(2);
+    assert!(harness.state().state.settings.open, "the row opens the Settings window");
+    assert!(!harness.state().state.ribbon_theme_open, "and closes the door");
 }
 
 #[test]

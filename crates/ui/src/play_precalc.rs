@@ -1,12 +1,15 @@
 //! The transport's line for the stock removal calculated before
 //! playback (#2181): progress while it runs, a Cancel button, and the
 //! word "incomplete" when it stopped early; and the line that names the
-//! operation the stock simulation stops before (#2280). Provenance: our own
+//! operation the stock simulation stops before (#2280); the line that
+//! says the stock is hidden (#3315); and the line that says the replay
+//! timeline is cut short (#5741). Provenance: our own
 //! transport bar (`egui_app::shell`); nothing from vendor binaries.
 //!
 //! The line is display state only: no command, nothing undoable, and
 //! nothing that the Deviate verdict or the post gate reads.
 
+use camcraft_app::sim::Script;
 use camcraft_app::stock_play::Precalc;
 
 use crate::state::State;
@@ -64,8 +67,45 @@ pub(crate) fn advance_playhead(state: &mut State, dt: f64, total: f64) {
     }
 }
 
-/// Draw the line under the transport bar, when there is one.
-pub(crate) fn transport_row(ui: &mut egui::Ui, state: &State) {
+/// The line when the active setup's Stock row is hidden (#3315): the
+/// simulation draws no stock body then, so the user is told why.
+pub const STOCK_HIDDEN_NOTE: &str =
+    "The stock is hidden, so the material removal is not shown. Show the Stock row in the Browser to see it.";
+
+/// `STOCK_HIDDEN_NOTE` while the active stock is hidden, else `None`.
+#[must_use]
+pub fn stock_hidden_note(state: &State) -> Option<&'static str> {
+    state.active_stock_hidden().then_some(STOCK_HIDDEN_NOTE)
+}
+
+/// The line while the replay timeline is cut short (#5741).
+pub const TRUNCATED_NOTE: &str = "Replay incomplete: the timeline stops early (too many moves, or too long to time). \
+     The tool and the stock after that point are not shown.";
+
+/// `TRUNCATED_NOTE` whenever the timeline is truncated - empty, zero
+/// long or a playable prefix alike - else `None`.
+#[must_use]
+pub fn truncated_note(sc: &Script) -> Option<&'static str> {
+    sc.truncated.then_some(TRUNCATED_NOTE)
+}
+
+/// Draw `truncated_note` as its own line, when there is one.
+pub(crate) fn truncated_row(ui: &mut egui::Ui, sc: &Script) {
+    if let Some(note) = truncated_note(sc) {
+        ui.label(note);
+    }
+}
+
+/// Draw the lines under the transport bar, when there are any.
+pub(crate) fn transport_row(ui: &mut egui::Ui, state: &State, sc: &Script) {
+    // #5741: before everything - the replay is cut short whether or not
+    // the stock is shown or calculated.
+    truncated_row(ui, sc);
+    // #3315: before the worker check - a hidden stock is said whether
+    // or not the stock removal is being calculated.
+    if let Some(note) = stock_hidden_note(state) {
+        ui.label(note);
+    }
     let Some(play) = state.field_play.as_ref() else {
         return;
     };

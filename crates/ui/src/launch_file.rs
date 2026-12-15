@@ -10,7 +10,8 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::state::{CommandKind, State, MODEL_EXTENSIONS};
+use crate::model_files;
+use crate::state::{CommandKind, State};
 
 /// The extension of a project file, lower case.
 const PROJECT_EXTENSION: &str = "camproj";
@@ -34,11 +35,11 @@ pub fn command(files: &[String]) -> Result<Option<CommandKind>, String> {
     };
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let project = ext == PROJECT_EXTENSION;
-    if !project && !MODEL_EXTENSIONS.contains(&ext.as_str()) {
+    if !project && !model_files::accepts(&ext) {
         return Err(format!(
             "open refused: {} is not a model or project file (read: .{}, .{PROJECT_EXTENSION})",
             label(&path),
-            MODEL_EXTENSIONS.join(", .")
+            model_files::extensions().join(", .")
         ));
     }
     if !path.is_file() {
@@ -58,6 +59,6 @@ pub fn queue(state: &mut State, files: &[String], read_only: bool) {
         }
         Ok(Some(cmd)) => state.pending.push_back(cmd),
         Ok(None) => {}
-        Err(msg) => state.refuse_drop(msg),
+        Err(msg) => state.fail("Open", "open refused", msg.trim_start_matches("open refused: ")),
     }
 }

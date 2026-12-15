@@ -30,7 +30,7 @@ impl State {
                     let name = command.name().to_owned();
                     self.history.execute(&self.world, command);
                     self.doc_version += 1;
-                    self.status = format!("{name} added: {}", program_entry::action_label(action));
+                    *self.status = format!("{name} added: {}", program_entry::action_label(action));
                 }
                 Err(err) => self.refuse(ErrorScope::Operation, format!("entry not added: {err}")),
             },
@@ -38,7 +38,7 @@ impl State {
                 Ok(command) => {
                     self.history.execute(&self.world, command);
                     self.doc_version += 1;
-                    self.status = format!("{name}: {}", program_entry::action_label(action));
+                    *self.status = format!("{name}: {}", program_entry::action_label(action));
                 }
                 Err(err) => self.refuse(ErrorScope::Operation, format!("entry not changed: {err}")),
             },
@@ -47,7 +47,7 @@ impl State {
                     Ok(command) => {
                         self.history.execute(&self.world, command);
                         self.doc_version += 1;
-                        self.status = if suppressed {
+                        *self.status = if suppressed {
                             format!("{name} suppressed: left out of the posted program")
                         } else {
                             format!("{name} back in the posted program")

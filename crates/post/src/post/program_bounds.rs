@@ -93,6 +93,15 @@ pub fn linearize_tolerance(s: &mut Script) -> Result<Option<f64>, PostError> {
 /// none, mm.
 pub const DEFAULT_CHORD_TOL: f64 = 0.01;
 
+/// What one move record posts as: under `linearizeArcs` (`tol` stated)
+/// an arc posts as its chords (#1882); any other record posts as itself.
+pub fn pieces(from: (f64, f64, f64), m: &MoveRec, tol: Option<f64>) -> Result<Vec<MoveRec>, PostError> {
+    match (tol, m.center) {
+        (Some(t), Some(_)) => arc_pieces(from, m, t),
+        _ => Ok(vec![m.clone()]),
+    }
+}
+
 /// The straight pieces of an arc record from `from`, at sagitta `tol`:
 /// each piece is a feed record with the arc's feed and angles, the
 /// last ending exactly on the arc's end point.

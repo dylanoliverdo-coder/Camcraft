@@ -1,10 +1,10 @@
 //! Issue #191: a dark Create cell that is clicked anyway says why AND
 //! takes the user to the fix - the tool library when no tool fits, the
-//! machine door's workspace list when the machine cannot run the kind.
+//! active setup's Machine page when the machine cannot run the kind.
 //! Provenance: our own tests over our own ribbon gate.
 
 use super::panes::{Cmd, GateRoute, follow_gate, gate_route};
-use crate::state::{CommandKind, State, UiTarget};
+use crate::state::{CommandKind, SetupPage, State, UiTarget};
 
 fn kind(ty: camcraft_app::operation::OpType) -> usize {
     camcraft_app::operation::KindInfo::ALL
@@ -30,6 +30,7 @@ fn no_tool_routes_to_the_tool_library() {
 #[test]
 fn a_kind_the_machine_cannot_run_opens_the_machine_page() {
     let mut state = State::new();
+    state.pending.push_back(CommandKind::CreateSetup { name: None, datum_from: None });
     state.pending.push_back(CommandKind::LoadBuiltinMachine("Lathe".into()));
     state.drain_actions();
     let catalog = camcraft_app::tools::catalog();
@@ -38,8 +39,10 @@ fn a_kind_the_machine_cannot_run_opens_the_machine_page() {
     state.drain_actions();
     assert!(!state.tool_names().is_empty(), "a tool is racked");
     let pocket = Cmd::Create(kind(camcraft_app::operation::OpType::Pocket));
+    let setup = camcraft_app::setup::active(&state.world).expect("an active setup");
     assert_eq!(gate_route(pocket, &state), Some(GateRoute::Machine));
     follow_gate(pocket, &mut state);
+    assert_eq!(state.ui_target, UiTarget::SetupNode(setup, SetupPage::Machine));
     assert!(state.status.ends_with("opened the Machine page"), "{}", state.status);
 }
 

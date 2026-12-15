@@ -196,7 +196,198 @@ use super::*;
 /// ladder). An old reader must refuse a v82 file rather than drop the
 /// op it cannot read: the post would re-open a document whose flow
 /// band op vanished without a word.
-pub const PROJECT_VERSION: u32 = 82;
+/// v83 (#4031): a tool may state its cutter hand (`cutter_hand`, right
+/// M3 / left M4); absent is right-hand, what every v82 file cut. This
+/// step is a compatibility break: every file this build writes says
+/// v83, and a v82 reader refuses the new files (see the `BREAKING
+/// CHANGE` footer of the commit that stepped the ladder). An old
+/// reader must refuse a v83 file rather than drop a left hand and post
+/// M3 for a cutter that must reverse.
+/// v84 (#3645): the document's tool component table (`components`) and
+/// each tool's component stack (`assembly`). Absent is none, what every
+/// v83 file held. This step is a compatibility break: every file this
+/// build writes says v84, and a v83 reader refuses the new files (see
+/// the `BREAKING CHANGE` footer of the commit that stepped the ladder).
+/// A v83 reader would drop the table and the stacks, and the next
+/// component edit could not update the tools built from them.
+/// v87 (#2774): a rotary operation may state its heights as radii about
+/// the fitted axis (`clearance_r`, `retract_r`, `top_r`, `bottom_r`).
+/// Absent is the Z-plane law every older file ran, so a v85 file steps
+/// up unchanged. This step is a compatibility break: every file this
+/// build writes says v87, and a v85 reader refuses the new files (see
+/// the `BREAKING CHANGE` footer of the commit that stepped the ladder).
+/// An old reader must refuse a v87 file rather than read only the Z
+/// fields and post a clearance shape that does not match the stored
+/// radii. Upstream main holds v85 for #3194's DXF recipe and the
+/// conditional v86 for #3406's part-in-spindle sub-format; this rung
+/// stands above both so no main reader can open a file with stated
+/// radii and drop them on resave.
+/// v85 (#3194): a DXF profile row may hold the `recipe` it was made
+/// from (a rectangle, circle, obround or polygon by its dimensions).
+/// Absent is no recipe, what every v84 profile was, so a v84 file steps
+/// up unchanged. This step is a compatibility break: a v84 reader
+/// refuses the new files (see the `BREAKING CHANGE` footer of the commit
+/// that stepped the ladder). A v84 reader would drop the recipe, and
+/// the profile could no longer be edited by its dimensions.
+/// v86 (#3406), conditional: a setup holds the part in its spindle.
+/// Older readers must refuse these files rather than discard the mode
+/// and post an axial Drill with milling offsets and spindle direction.
+/// This is a SUB-FORMAT step, not a ladder rung: a file that states
+/// the mode writes v86, while the unconditional ladder stands above it.
+/// A v85 reader refuses it either way.
+/// v88 (#4627): the 3D and rotary finish kinds may state their chord
+/// tolerance (`chord_tolerance`); absent is Auto - the quarter of the
+/// cusp height every v84 file already fit its lines and arcs with,
+/// byte for byte. No file below v88 states a chord, so nothing moves:
+/// pure step-up, #2772's rung. The step is still a compatibility break:
+/// an old reader would silently drop a stated chord and post moves
+/// different from the ones the file's author saw, so every file this
+/// build writes says v88 and a v87 reader refuses the new files (see
+/// the `BREAKING CHANGE` footer of the commit that stepped the ladder).
+/// The earlier draft of this PR took the v85 rung; main then took v85
+/// (#3194), the conditional v86 (#3406) and #4379's v87 (radial
+/// heights) - all three would read a stated chord away on resave, so
+/// the merge-time refresh steps this field to v88, the next rung above
+/// all of them.
+pub const PROJECT_VERSION: u32 = 88;
+
+/// The part-in-spindle step is a sub-format, not a ladder rung: a file
+/// that states the mode writes v86, and `part_in_spindle_wire` still
+/// writes it at this version or above. The unconditional ladder stands
+/// at 88, above main's v87 radial-heights rung.
+pub const PART_IN_SPINDLE_PROJECT_VERSION: u32 = 86;
+const _: () = assert!(
+    PART_IN_SPINDLE_PROJECT_VERSION < PROJECT_VERSION,
+    "v86 is the part-in-spindle sub-format of #3406: the merged v88 ladder must stand above it"
+);
+
+/// v89 (#3592), conditional: a setup states its trunnion pivot or its
+/// work datum. Older readers must refuse these files rather than discard
+/// the mount and post the setup on the machine file's pivot, with the
+/// work offset on the C platter centre: every coordinate in the wrong
+/// place. Files without a mount keep the unconditional version. A v89
+/// file is the v88 shape plus the two keys, which this build reads
+/// natively (`apply.rs`).
+pub const TRUNNION_MOUNT_PROJECT_VERSION: u32 = 89;
+const _: () = assert!(
+    PROJECT_VERSION < TRUNNION_MOUNT_PROJECT_VERSION,
+    "v89 is the trunnion-mount step of #3592: step it past the other steps, or fold the mount into the unconditional ladder"
+);
+
+/// v90 (#4303), conditional: a 2D Contour holds a finish sequence
+/// (`finish`) or a finish feed override (`finish_feed`). Older readers
+/// must refuse these files rather than drop the records and post one
+/// pass that takes the whole finish allowance at the rough feed. Files
+/// without them keep the version they had. A finish file has the current
+/// PROJECT_VERSION shape plus these records, and may also hold #3592's
+/// trunnion keys (`apply.rs`). The step stands above v89 so that a v89
+/// (trunnion-mount) reader refuses a finish file.
+pub const CONTOUR_FINISH_PROJECT_VERSION: u32 = 90;
+const _: () = assert!(
+    CONTOUR_FINISH_PROJECT_VERSION > PROJECT_VERSION
+        && CONTOUR_FINISH_PROJECT_VERSION > TRUNNION_MOUNT_PROJECT_VERSION,
+    "the contour finish step of #4303 must stand above the unconditional project version and every other conditional step"
+);
+
+/// v91 (#4596), conditional: the document holds a persistent model group
+/// (an entity of kind `model_group`). Older readers must refuse these
+/// files with a version refusal, not fail on the unknown kind. Files
+/// without a group keep the version they had. A group file has the
+/// current PROJECT_VERSION shape plus the group rows, and may also hold
+/// the v89 and v90 records (`apply.rs`). The step stands above v90 so
+/// that each reader of an earlier step refuses a group file.
+pub const MODEL_GROUP_PROJECT_VERSION: u32 = 91;
+const _: () = assert!(
+    MODEL_GROUP_PROJECT_VERSION > CONTOUR_FINISH_PROJECT_VERSION,
+    "the model group step of #4596 must stand above every other conditional step"
+);
+
+/// v97 (#5455), conditional: a setup states its WCS origin from its
+/// rotary pivot (`wcs_from_pivot`). Older readers must refuse these files
+/// rather than discard the figure and judge the index swing about the
+/// WCS origin, which can pass a turn that strikes the tool. Files without
+/// the figure keep the version they had. A v97 file has the current
+/// PROJECT_VERSION shape plus the key, and may also hold the v89, v90,
+/// v91, v93, v94, v95 and v96 records (`apply.rs`). The step stands above
+/// v96 so that each reader of an earlier step, the shared-geometry reader
+/// included, refuses it. v95 is #4670's coarse-cause step and v96 is
+/// #5985's shared geometry step on main.
+pub use super::wcs_pick::DOC_WORK_OFFSET_PROJECT_VERSION;
+pub const WCS_FROM_PIVOT_PROJECT_VERSION: u32 = 97;
+const _: () = assert!(
+    WCS_FROM_PIVOT_PROJECT_VERSION > super::shared_geometry_dto::SHARED_GEOMETRY_PROJECT_VERSION
+        && WCS_FROM_PIVOT_PROJECT_VERSION > COARSE_CAUSE_PROJECT_VERSION
+        && WCS_FROM_PIVOT_PROJECT_VERSION > PREDRILLED_ONLY_PROJECT_VERSION
+        && WCS_FROM_PIVOT_PROJECT_VERSION > RETRACT_FEED_PROJECT_VERSION
+        && WCS_FROM_PIVOT_PROJECT_VERSION > MODEL_GROUP_PROJECT_VERSION
+        && WCS_FROM_PIVOT_PROJECT_VERSION > CONTOUR_FINISH_PROJECT_VERSION
+        && WCS_FROM_PIVOT_PROJECT_VERSION > TRUNNION_MOUNT_PROJECT_VERSION,
+    "the WCS-from-pivot step of #5455 must stand above every other conditional step"
+);
+// v97 is not the next ladder number either. If PROJECT_VERSION moves, a v97
+// file (the v88 shape plus the key) would read as the new version and skip
+// its migrations. Stop the build so that a person maps v97 again.
+const _: () = assert!(
+    PROJECT_VERSION == 88,
+    "v97 (#5455) reads as the v88 shape: map the WCS-from-pivot step againwhen PROJECT_VERSION moves"
+);
+
+/// v93 (#4719), conditional: a 2D Pocket states an explicit vertical retract
+/// feed. An older reader must refuse the file rather than silently dropping
+/// the retract feed and posting rapid vertical retracts. Unset (`None`) keeps
+/// the version the file has without it. A retract-feed file has the current
+/// PROJECT_VERSION shape plus the key, and may also hold #3592's trunnion
+/// keys, #4303's finish records and #4596's group rows (`apply.rs`). The
+/// step stands above v91 so that a v89, v90 or v91 reader refuses a
+/// retract-feed file. It skips v92, which no release wrote.
+pub const RETRACT_FEED_PROJECT_VERSION: u32 = 93;
+const _: () = assert!(
+    RETRACT_FEED_PROJECT_VERSION > MODEL_GROUP_PROJECT_VERSION
+        && RETRACT_FEED_PROJECT_VERSION > CONTOUR_FINISH_PROJECT_VERSION
+        && RETRACT_FEED_PROJECT_VERSION > TRUNNION_MOUNT_PROJECT_VERSION,
+    "the retract-feed step of #4719 must stand above every other conditional step"
+);
+// v93 is not the next ladder number. If PROJECT_VERSION moves, a v93 file
+// (the v88 shape plus the key) would read as the new version and skip its
+// migrations. Stop the build so that a person maps v93 again.
+const _: () = assert!(
+    PROJECT_VERSION == 88,
+    "v93 (#4719) reads as the v88 shape: map the retract-feed step again when PROJECT_VERSION moves"
+);
+
+/// v94 (#1449), conditional: an operation asks "pre-drilled only"
+/// (`links.approach.predrilled_only`). An older reader accepts v88 to v91
+/// and v93, and ignores the unknown key: it would keep the pre-drilled
+/// entry, drop the strict choice, and regenerate a helix, ramp or plunge in
+/// material where the saved operation was refused. It must refuse the file
+/// by its version instead. Files without the choice keep the version they
+/// had. A v94 file has the current PROJECT_VERSION shape plus the key, and
+/// may also hold the v89, v90, v91 and v93 records (`apply.rs`). The step
+/// stands above v93 so that each reader of an earlier step, the retract-feed
+/// reader included, refuses it. v92 is not a version of this build: no
+/// release wrote it, and a v92 file is refused.
+pub const PREDRILLED_ONLY_PROJECT_VERSION: u32 = 94;
+/// #4670 (v95): conditional version when an entity carries a non-default
+/// `coarse_cause` (`EvalCap` or `Unmeasured`).
+pub const COARSE_CAUSE_PROJECT_VERSION: u32 = 95;
+const _: () = assert!(
+    COARSE_CAUSE_PROJECT_VERSION > PREDRILLED_ONLY_PROJECT_VERSION,
+    "the coarse_cause step of #4670 must stand above v94"
+);
+const _: () = assert!(
+    PREDRILLED_ONLY_PROJECT_VERSION > RETRACT_FEED_PROJECT_VERSION
+        && PREDRILLED_ONLY_PROJECT_VERSION > MODEL_GROUP_PROJECT_VERSION
+        && PREDRILLED_ONLY_PROJECT_VERSION > CONTOUR_FINISH_PROJECT_VERSION
+        && PREDRILLED_ONLY_PROJECT_VERSION > TRUNNION_MOUNT_PROJECT_VERSION,
+    "the pre-drilled only step of #1449 must stand above every other conditional step"
+);
+// v94 is not the next ladder number either. If PROJECT_VERSION moves, a v94
+// file (the v88 shape plus the key) would read as the new version and skip
+// its migrations. Stop the build so that a person maps v94 again.
+const _: () = assert!(
+    PROJECT_VERSION == 88,
+    "v94 (#1449) reads as the v88 shape: map the pre-drilled only step again when PROJECT_VERSION moves"
+);
 
 /// v79 (#3368), a conditional step of the release it shipped in: only
 /// a file that held a flat or ball taper tip said 79, and an older
@@ -212,10 +403,20 @@ pub const PROJECT_VERSION: u32 = 82;
 /// this const and [`NEWEST_PROJECT_VERSION`], and call sites read
 /// `PROJECT_VERSION` again.
 pub const TIP_FORM_PROJECT_VERSION: u32 = 79;
-/// The newest version this build reads: a tip-form file's, else
-/// [`PROJECT_VERSION`].
-pub const NEWEST_PROJECT_VERSION: u32 =
-    if TIP_FORM_PROJECT_VERSION > PROJECT_VERSION { TIP_FORM_PROJECT_VERSION } else { PROJECT_VERSION };
+/// The newest version this build reads, including conditional steps.
+pub const NEWEST_PROJECT_VERSION: u32 = {
+    let ordinary = if TIP_FORM_PROJECT_VERSION > PROJECT_VERSION { TIP_FORM_PROJECT_VERSION } else { PROJECT_VERSION };
+    let spindle = if PART_IN_SPINDLE_PROJECT_VERSION > ordinary { PART_IN_SPINDLE_PROJECT_VERSION } else { ordinary };
+    let trunnion = if TRUNNION_MOUNT_PROJECT_VERSION > spindle { TRUNNION_MOUNT_PROJECT_VERSION } else { spindle };
+    let finish = if CONTOUR_FINISH_PROJECT_VERSION > trunnion { CONTOUR_FINISH_PROJECT_VERSION } else { trunnion };
+    let group = if MODEL_GROUP_PROJECT_VERSION > finish { MODEL_GROUP_PROJECT_VERSION } else { finish };
+    let retract = if RETRACT_FEED_PROJECT_VERSION > group { RETRACT_FEED_PROJECT_VERSION } else { group };
+    let predrilled = if PREDRILLED_ONLY_PROJECT_VERSION > retract { PREDRILLED_ONLY_PROJECT_VERSION } else { retract };
+    let coarse = if COARSE_CAUSE_PROJECT_VERSION > predrilled { COARSE_CAUSE_PROJECT_VERSION } else { predrilled };
+    let shared = super::shared_geometry_dto::SHARED_GEOMETRY_PROJECT_VERSION;
+    let geometry = if shared > coarse { shared } else { coarse };
+    super::op_spindle_version::newest_with(super::edge_follow_dto::newest_above(geometry))
+};
 const _: () = assert!(
     PROJECT_VERSION != TIP_FORM_PROJECT_VERSION,
     "v79 is the tip-form step of #3368: step PROJECT_VERSION past it, or fold the tip form into the unconditional ladder"
@@ -296,6 +497,11 @@ pub struct ProjectFile {
     /// falling back (`script_source`'s law).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post: Option<PostDto>,
+    /// #6542: who chose the document's post (`machine`, `user` or `default`). Written only
+    /// when it differs from what a file without the key reads as, so an older file saves
+    /// as it was; an older reader ignores the key and keeps the post.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_source: Option<String>,
     /// The post options (issue #34): absent is every default - what
     /// every earlier document means - so the default writes no key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -343,59 +549,20 @@ pub struct ProjectFile {
     /// absent key is off - no explanatory comments.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub explain: bool,
+    /// #3645 (v84): the document's tool component table, one row for
+    /// each id (`component_wire`). Absent is no table - every older file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<super::component_wire::ComponentDto>,
+    /// #6132 (v99): the document's work offset when no setup is declared.
+    /// Absent is offset 1 (every older file).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_offset: Option<String>,
     pub entities: Vec<EntityDto>,
 }
 
-/// The file mirror of the `ProgramInfo` singleton (#258): each value
-/// absent when not stated. A loaded value is checked by the same rules
-/// `SetProgramInfo` runs; one they refuse is a corrupt file.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
-pub struct ProgramDto {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub number: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub comment: Option<String>,
-}
-
-/// The file mirror of the `PostOptions` singleton (issue #34): each
-/// choice spelled by its word, absent when it is the default.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
-pub struct PostOptionsDto {
-    /// `"g76"` for the cycle; absent is the G32 passes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub threading: Option<String>,
-    /// `"inch"` / `"mm"`: the unit the program ends in (#596), additive
-    /// (no version step); absent leaves the program's unit modal.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end_units: Option<String>,
-    /// What the post does between setups (#1532): `"optional-stop"`,
-    /// `"continue"` or `"file-per-setup"`; absent is the default pause
-    /// (M0), additive (no version step).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub between_setups: Option<String>,
-    /// How a Z-rotated work offset posts (#760): `"control"`; absent is
-    /// the default `"bake"` (additive, no version step).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wcs_rotation: Option<String>,
-    /// Per-post declared script option overrides keyed by `post_key` (#258),
-    /// additive (no version step); absent leaves all script defaults intact.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub script: std::collections::BTreeMap<
-        String,
-        std::collections::BTreeMap<String, crate::post::options::OptionValue>,
-    >,
-}
-
-/// The file mirror of the `PostRef` singleton (M3.3): exactly the two
-/// choices a document can carry beyond the default, each spelled for
-/// what it is - a registry name or a path, never one string standing
-/// ambiguously for both.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(rename_all = "lowercase")]
-pub enum PostDto {
-    Named(String),
-    File(String),
-}
+#[path = "post_dto.rs"]
+mod post_dto;
+pub use post_dto::{PostOptionsDto, ProgramDto};
 
 /// The file mirror of the `MachineDef` singleton: the parsed machine
 /// and the `.mch` path it came from, kept for display so opening a
@@ -420,8 +587,15 @@ pub enum EntityKind {
     Setup,
     /// A Pause / Home entry of the operation list (#155).
     Entry,
+    /// A pattern folder of the operation list (#3012).
+    Pattern,
+    /// A persistent Browser group over ordinary part models (#4596).
+    #[serde(rename = "model_group")]
+    ModelGroup,
     /// A DXF profile placed on a setup's stock (#1862).
     Sketch,
+    /// A shared geometry: a named pick list (#5985).
+    Geometry,
 }
 
 /// The file mirror of `StockShape`, kept separate so the domain enum can
@@ -480,6 +654,13 @@ pub struct ToolDto {
     /// inert 0.0 both fields were behaviorally equal to before.
     #[serde(default)]
     pub tip_angle: f64,
+    /// #987 addition, additive (no version step): a thread mill's form.
+    /// Absent from every older file and written only when it is not the
+    /// ISO 60-degree form; absent is that form. A word with no depth law
+    /// is refused at the read, by name. An older build reads a Whitworth
+    /// mill as a 55-degree ISO record and refuses its Thread operation.
+    #[serde(default, skip_serializing_if = "camcraft_tools::thread_form::ThreadForm::is_iso60")]
+    pub thread_form: camcraft_tools::thread_form::ThreadForm,
     #[serde(default)]
     pub pitch: f64,
     /// #894 addition, additive (no version step): a single-form thread
@@ -493,6 +674,10 @@ pub struct ToolDto {
     /// Tap thread hand; older tools default to right-hand.
     #[serde(default, skip_serializing_if = "camcraft_tools::thread_hand::ThreadHand::is_right")]
     pub thread_hand: camcraft_tools::thread_hand::ThreadHand,
+    /// #4031 (v83): the cutter's hand (right M3, left M4); older tools
+    /// default to right-hand. Written only when left.
+    #[serde(default, skip_serializing_if = "camcraft_tools::cutter_hand::CutterHand::is_right")]
+    pub cutter_hand: camcraft_tools::cutter_hand::CutterHand,
     /// M5.2 addition (v33): absent from any older file, serde-defaults
     /// to the inert 0.0 every mill kind already meant - the `tip_angle`
     /// / `pitch` law restated.
@@ -603,6 +788,15 @@ pub struct ToolDto {
     /// so no version step is needed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form: Option<camcraft_tools::form_mill::FormSpec>,
+    /// #6120: indexable milling cutter facts (additive; absent on solid tools).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indexable: Option<camcraft_tools::milling_cutter::IndexableFacts>,
+    /// #3645 (v84): the tool's component stack (`assembly_wire`), whose
+    /// ids name rows of the file's `components` table. Absent is no
+    /// stack - every older tool. The derived record and body are the
+    /// keys above, saved as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assembly: Option<Vec<super::assembly_wire::LinkDto>>,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -667,6 +861,8 @@ pub enum ToolKindDto {
     /// file names it.
     Torch,
     Waterjet,
+    /// #4081: a laser head; its `diameter` is the beam kerf.
+    Laser,
     /// The sinker electrode (#541): additive in the same way.
     Electrode,
     /// The thread mills (#894): additive words - no older file names
@@ -688,6 +884,12 @@ pub enum ToolKindDto {
     /// it by name, so it never reads the outline as another tool. The
     /// outline rides the `form` key.
     FormMill,
+    /// The reamer and the counterbore (#3573): additive words - an older
+    /// build refuses them by name. They read the shared keys: a reamer
+    /// `tip_angle` and `tip_diameter` (its lead chamfer), a counterbore
+    /// `tip_diameter` and `width` (its pilot).
+    Reamer,
+    Counterbore,
 }
 
 impl ToolDto {
@@ -708,6 +910,7 @@ impl ToolDto {
                 ToolKind::Probe => ToolKindDto::Probe,
                 ToolKind::Torch => ToolKindDto::Torch,
                 ToolKind::Waterjet => ToolKindDto::Waterjet,
+                ToolKind::Laser => ToolKindDto::Laser,
                 ToolKind::Electrode => ToolKindDto::Electrode,
                 ToolKind::ThreadMill => ToolKindDto::ThreadMill,
                 ToolKind::ThreadMillSingle => ToolKindDto::ThreadMillSingle,
@@ -717,14 +920,18 @@ impl ToolDto {
                 ToolKind::Dovetail => ToolKindDto::Dovetail,
                 ToolKind::Lollipop => ToolKindDto::Lollipop,
                 ToolKind::FormMill => ToolKindDto::FormMill,
+                ToolKind::Reamer => ToolKindDto::Reamer,
+                ToolKind::Counterbore => ToolKindDto::Counterbore,
             },
             diameter: t.diameter,
             corner_r: t.corner_r,
             tip_angle: t.tip_angle,
+            thread_form: t.thread_form,
             pitch: t.pitch,
             // Written only when set, as before #3662 (0 is absent).
             pitch_min: (t.pitch_min != 0.0).then_some(t.pitch_min),
             thread_hand: t.thread_hand,
+            cutter_hand: t.cutter_hand,
             nose_radius: t.nose_radius,
             width: t.width,
             flute_len: t.flute_len,
@@ -757,6 +964,8 @@ impl ToolDto {
             tip_form: t.tip_form,
             tip_diameter: t.tip_diameter,
             form: t.form.clone(),
+            indexable: t.indexable.clone(),
+            assembly: None,
         }
     }
 
@@ -794,6 +1003,7 @@ impl ToolDto {
                 ToolKindDto::Probe => ToolKind::Probe,
                 ToolKindDto::Torch => ToolKind::Torch,
                 ToolKindDto::Waterjet => ToolKind::Waterjet,
+                ToolKindDto::Laser => ToolKind::Laser,
                 ToolKindDto::Electrode => ToolKind::Electrode,
                 ToolKindDto::ThreadMill => ToolKind::ThreadMill,
                 ToolKindDto::ThreadMillSingle => ToolKind::ThreadMillSingle,
@@ -803,13 +1013,17 @@ impl ToolDto {
                 ToolKindDto::Dovetail => ToolKind::Dovetail,
                 ToolKindDto::Lollipop => ToolKind::Lollipop,
                 ToolKindDto::FormMill => ToolKind::FormMill,
+                ToolKindDto::Reamer => ToolKind::Reamer,
+                ToolKindDto::Counterbore => ToolKind::Counterbore,
             },
             diameter: self.diameter,
             corner_r: self.corner_r,
             tip_angle: self.tip_angle,
+            thread_form: self.thread_form,
             pitch: self.pitch,
             pitch_min: self.pitch_min.unwrap_or(0.0),
             thread_hand: self.thread_hand,
+            cutter_hand: self.cutter_hand,
             nose_radius: self.nose_radius,
             width: self.width,
             flute_len: self.flute_len,
@@ -842,59 +1056,7 @@ impl ToolDto {
             tip_form: self.tip_form,
             tip_diameter: self.tip_diameter,
             form: self.form.clone(),
+            indexable: self.indexable.clone(),
         }
     }
-}
-
-/// The file mirror of `operation::SrcRef` (names, like everywhere else).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub enum SrcDto {
-    Stock,
-    Entity { name: String },
-    Selection { items: Vec<GeoSelDto> },
-}
-
-/// The file mirror of `operation::GeoSel`: a named entity and one of its
-/// feature ids. Ids are geometry hashes (stable ids), not positions, so a
-/// saved pick survives save/load and facet reorder.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct GeoSelDto {
-    pub entity: String,
-    pub feature: FeatureSelDto,
-}
-
-/// #1864: 32-digit lowercase hex encoding of [`sketch_chains::ChainId`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ChainIdDto(pub crate::geometry::sketch_chains::ChainId);
-
-impl Serialize for ChainIdDto {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.collect_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for ChainIdDto {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(d)?;
-        crate::geometry::sketch_chains::parse_chain_id_hex(&s)
-            .map(ChainIdDto)
-            .ok_or_else(|| serde::de::Error::custom(format!("invalid sketch chain id '{s}' - expected 32 lowercase hex digits")))
-    }
-}
-
-/// The file mirror of `operation::FeatureSel`.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub enum FeatureSelDto {
-    Face { id: u64 },
-    Chain { id: u64 },
-    Patch { id: u64 },
-    /// M13.4: additive - files written before it never carry the tag,
-    /// so they load unchanged.
-    Vertex { id: u64 },
-    /// #1864: canonical 32-digit hex `ChainId` on a DXF sketch entity.
-    SketchChain { id: ChainIdDto },
-    /// #1864: named layer on a DXF sketch entity.
-    SketchLayer { layer: String },
 }

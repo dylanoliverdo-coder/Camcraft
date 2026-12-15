@@ -35,6 +35,7 @@ fn try_thread(world: &World, history: &mut History) -> String {
     let params = thread(R_M8, None, ThreadHand::Right, true);
     let op = CreateOperation::new(world, "Thread1", MULTI, SrcRef::Entity("disc".into()), params);
     history.execute(world, op.expect("an undrilled thread is a valid operation to make"));
+    regen_paired(world, history, "Drill1");
     generate(world, history)
 }
 
@@ -162,4 +163,125 @@ fn an_r_plane_that_ends_the_rapid_in_the_stock_left_ahead_is_refused_by_name() {
     let msg = try_thread(&world, &mut history);
     assert!(msg.contains("the rapid down to the R plane ends at z 20.000") && msg.contains("standing at z 22.000"), "{msg}");
     assert!(msg.contains("raise the R plane (feed starts here) to z 22.000"), "{msg}");
+}
+
+/// #5622: a thread mill in a side-on carried clevis (or single overhanging lug)
+/// that runs out into the air gap after the near lug is drilled through is
+/// accepted, while shallow drilling or entering the far lug is still refused.
+fn clevis_thread_result(far_lug: bool, drill_offset: f64, thread_offset: f64) -> String {
+    use camcraft_app::commands::{AddTool, AlignPartToSetup, CreateSetup, ImportModel, SetStock};
+    use camcraft_app::drilling::{CycleChoice, Hole};
+    use camcraft_app::geo2d::Point2;
+    use camcraft_app::geometry::{Mesh, Point3, cube};
+    use camcraft_app::links::Links;
+    use camcraft_app::machining2d::PocketStrategy;
+    use camcraft_app::machining3d::Entry3D;
+    use camcraft_app::operation::{Height, OpParams};
+    use camcraft_app::schema::Location;
+    use camcraft_app::stock::StockShape;
+    use camcraft_app::tools::Tool;
+
+    let world = camcraft_app::world::new_world();
+    let mut h = History::default();
+
+    let mut facets = cube(Point3::new(-30.0, -35.0, 0.0), Point3::new(30.0, 35.0, 15.0)).facets.to_vec();
+    facets.extend(cube(Point3::new(-30.0, 15.0, 15.0), Point3::new(30.0, 35.0, 50.0)).facets.iter().cloned());
+    if far_lug {
+        facets.extend(cube(Point3::new(-30.0, -35.0, 15.0), Point3::new(30.0, -15.0, 50.0)).facets.iter().cloned());
+    }
+    h.execute(&world, ImportModel::from_mesh("clevis", Mesh::from_facets(facets)));
+    let stock = SetStock::new(&world, StockShape::Box { dx: 60.0, dy: 70.0, dz: 50.0 }, Location::default());
+    h.execute(&world, stock.expect("stock"));
+
+    h.execute(&world, AddTool::new(&world, "EM-1000-4FL", catalog_tool("EM-1000-4FL")).expect("em"));
+    let d14 = Tool { diameter: 14.0, shank_d: 14.0, flute_len: 80.0, shank_len: 30.0, ..catalog_tool("DR-0600") };
+    h.execute(&world, AddTool::new(&world, "DR-1400", d14).expect("drill"));
+    let tm = Tool { diameter: 10.0, shank_d: 10.0, flute_len: 70.0, shank_len: 30.0, pitch: 2.0, ..catalog_tool(MULTI) };
+    h.execute(&world, AddTool::new(&world, "TM-M16", tm).expect("tm"));
+
+    h.execute(&world, CreateSetup::new(&world, None, None).expect("Setup1"));
+    let pocket = OpParams::Pocket3D {
+        pass_start: Default::default(),
+        links: Links::ROUGH3D,
+        stepover: 6.0,
+        stock_to_leave: 0.0,
+        clearance_z: Height::fixed(60.0),
+        retract_z: None,
+        top_z: Height::fixed(50.0),
+        bottom_z: Height::fixed(15.0),
+        stepdown: 12.0,
+        feed: 1500.0,
+        plunge_feed: 400.0,
+        climb: true,
+        strategy: PocketStrategy::Zigzag,
+        entry: Entry3D::Plunge,
+        helix_radius: 1.0,
+        rest_rough: false,
+        optimal_load: camcraft_app::load::load_of_degrees(60.0),
+        feed_opt: false,
+        shell: false,
+        method: camcraft_app::machining2d::AdaptiveMethod::Spiral,
+        picks: Default::default(),
+    };
+    h.execute(&world, CreateOperation::new(&world, "Slot1", "EM-1000-4FL", SrcRef::Entity("clevis".into()), pocket).expect("slot"));
+    h.execute(&world, GenerateOperation::new(&world, "Slot1").expect("generate slot"));
+
+    h.execute(&world, CreateSetup::new(&world, None, Some("Setup1")).expect("Setup2"));
+    h.execute(&world, AlignPartToSetup::angles(&world, "Setup2", [90.0, 0.0, 0.0]).expect("turn +90 X"));
+    let tris = camcraft_app::setup_align::parts_facets_in(&world, Some("Setup2"));
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for t in &tris {
+        for p in [t.a, t.b, t.c] {
+            for (i, v) in [p.x, p.y, p.z].into_iter().enumerate() {
+                lo[i] = lo[i].min(v);
+                hi[i] = hi[i].max(v);
+            }
+        }
+    }
+
+    let hole_y = lo[1] + 15.0;
+    let lug_top = hi[2];
+    let lug_inner = hi[2] - 20.0;
+    let dr_hole = Hole { xy: Point2::new(0.0, hole_y), radius: 7.0, entry_z: lug_top, floor_z: lug_inner, through: true, stepped: false };
+    let dr_params = OpParams::Drill {
+        break_through: Some(0.0),
+        break_through_from: Default::default(),
+        clearance_z: Height::fixed(lug_top + 20.0),
+        retract_z: None,
+        top_z: Height::fixed(lug_top + 1.0),
+        bottom_z: Some(Height::fixed(lug_inner + drill_offset)),
+        cycle: CycleChoice::Drill,
+        peck: 0.0,
+        dwell: 0.0,
+        feed: 200.0,
+        plunge_feed: 100.0,
+        holes: vec![dr_hole],
+        cross: vec![],
+        picks: Default::default(),
+    };
+    h.execute(&world, CreateOperation::new(&world, "Drill1", "DR-1400", SrcRef::Stock, dr_params).expect("drill"));
+    h.execute(&world, GenerateOperation::new(&world, "Drill1").expect("generate drill"));
+
+    let th_hole = Hole { xy: Point2::new(0.0, hole_y), radius: 6.9175, entry_z: lug_top, floor_z: lug_inner + thread_offset, through: false, stepped: false };
+    let mut th_params = thread(6.9175, Some(2.0), ThreadHand::Right, true);
+    if let OpParams::Thread { clearance_z, top_z, bottom_z, holes, .. } = &mut th_params {
+        *clearance_z = Height::fixed(lug_top + 20.0);
+        *top_z = Height::fixed(lug_top + 1.0);
+        *bottom_z = Some(Height::fixed(lug_inner + thread_offset));
+        *holes = vec![th_hole];
+    }
+    h.execute(&world, CreateOperation::new(&world, "Thread1", "TM-M16", SrcRef::Stock, th_params).expect("thread"));
+    generate(&world, &mut h)
+}
+
+#[test]
+fn a_thread_mill_running_out_into_a_carried_clevis_gap_is_accepted_and_solid_stock_is_refused() {
+    let two_lug = clevis_thread_result(true, -5.5, -10.0);
+    assert_eq!(two_lug, "", "two-lug clevis thread mill into gap: {two_lug}");
+    let one_lug = clevis_thread_result(false, -5.5, -10.0);
+    assert_eq!(one_lug, "", "single-lug overhang thread mill into air: {one_lug}");
+    let shallow = clevis_thread_result(true, 3.0, -10.0);
+    assert!(shallow.contains("not drilled yet"), "shallow drill must be refused: {shallow}");
+    let hits_far = clevis_thread_result(true, -5.5, -35.0);
+    assert!(hits_far.contains("not drilled yet"), "thread mill entering far lug must be refused: {hits_far}");
 }

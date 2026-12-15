@@ -8,7 +8,7 @@
 //! Provenance: our own page law over `camcraft_app::rotary_stack`; no
 //! vendor material consulted.
 
-use egui::{DragValue, Id, RichText, Ui};
+use egui::{Id, RichText, Ui};
 
 use camcraft_app::rotary_stack::{self, Rise};
 use camcraft_app::units::{self, Unit};
@@ -52,8 +52,8 @@ pub(super) fn section(ui: &mut Ui, state: &mut State, ctx: Option<&str>) {
             ui.label(format!("Raised by {}: {}", shown(s.thickness), s.describe()));
             fresh = fresh.map(|b| b - s.thickness).filter(|v| *v > 0.0);
         }
-        Rise::Refused(why) => {
-            ui.colored_label(ui.visuals().error_fg_color, format!("Index swing refused: {why}"));
+        Rise::Refused(_) => {
+            ui.colored_label(ui.visuals().error_fg_color, "Index swing refused");
         }
     }
     let Some(name) = ctx else {
@@ -68,24 +68,34 @@ pub(super) fn section(ui: &mut Ui, state: &mut State, ctx: Option<&str>) {
     }
     if let Some(v) = stated
         && base.is_finite()
-        && let Err(why) = rotary_stack::check_stated(&state.world, ctx, v, base)
+        && rotary_stack::check_stated(&state.world, ctx, v, base).is_err()
     {
-        ui.colored_label(ui.visuals().error_fg_color, format!("Index swing refused: {why}"));
+        ui.colored_label(ui.visuals().error_fg_color, "Index swing refused");
     }
     if let Some(v) = stated {
-        let id = Id::new(("setup_nose_to_axis", name));
+        let id = Id::unique(("setup_nose_to_axis", name));
         let mut d = ui.data(|m| m.get_temp::<f64>(id)).unwrap_or_else(|| units::to_display(v, u));
         let speed = if u == Unit::Millimeters { 0.1 } else { 0.1 / 25.4 };
-        let resp = ui.add(DragValue::new(&mut d).speed(speed).suffix(format!(" {}", u.suffix())));
+        let suffix = format!(" {}", u.suffix());
+        // #5038: the seam's commit policy - typed text waits for Enter, Tab
+        // or focus loss, and focus without typing writes nothing.
+        let field = super::fields::numeric::Field { suffix: &suffix, ..super::fields::numeric::Field::new(speed) };
+        let resp = super::fields::numeric::add(ui, &mut d, super::fields::numeric::UNBOUNDED, field);
+        // #1119: the field stands under its check box; it takes the quantity's name.
+        let resp = super::fields::named(resp, NOSE);
         if resp.dragged() || resp.has_focus() {
             ui.data_mut(|m| m.insert_temp(id, d));
         }
-        if resp.drag_stopped() || resp.lost_focus() || (resp.changed() && !resp.dragged() && !resp.has_focus()) {
+        if resp.drag_stopped() || (resp.changed() && !resp.dragged() && !resp.has_focus()) {
             ui.data_mut(|m| m.remove::<f64>(id));
             let mm = units::from_display(d, u);
             if (mm - v).abs() > 1e-9 {
                 state.pending.push_back(CommandKind::SetupNoseToAxis { setup: name.to_owned(), value: Some(mm) });
             }
+        }
+        // #5268: a field that is neither focused nor dragged holds no draft.
+        if !resp.has_focus() && !resp.dragged() {
+            ui.data_mut(|m| m.remove::<f64>(id));
         }
     } else if let Some(f) = fresh {
         ui.label(RichText::new(format!("The index swing is judged with {NOSE} {}.", shown(f))).weak());

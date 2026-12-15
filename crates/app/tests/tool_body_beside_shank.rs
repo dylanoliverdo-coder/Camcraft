@@ -175,9 +175,11 @@ impl McpClient {
     }
 }
 
-/// Contour a `wall_height` mm tall 40 x 40 box inside a 60 x 60 stock with
+/// Contour a `wall_height` mm tall 40 x 40 box inside an 80 x 80 stock with
 /// T31 + `holder` through MCP, then verify and post.
-fn contour_wall_via_mcp(tag: &str, tool: Tool, holder: Vec<SpunPoint>, wall_height: f64) -> (Value, Result<Value, String>, std::path::PathBuf) {
+fn contour_wall_via_mcp(
+    tag: &str, tool: Tool, holder: Vec<SpunPoint>, wall_height: f64, params: Value,
+) -> (Value, Result<Value, String>, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("camcraft-2199-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -209,7 +211,7 @@ fn contour_wall_via_mcp(tag: &str, tool: Tool, holder: Vec<SpunPoint>, wall_heig
         }),
     );
     c.ok("set_tool_holder", json!({ "tool": T31, "points": holder_json }));
-    c.ok("add_operation", json!({ "kind": "contour", "tool": T31, "name": "C1", "source": "part" }));
+    c.ok("add_operation", json!({ "kind": "contour", "tool": T31, "name": "C1", "source": "part", "params": params }));
     let generated = c.ok("generate", json!({}));
     assert_eq!(generated["generated"][0]["status"], json!("ok"), "{generated}");
     let ver = c.ok("verify", json!({}));
@@ -243,14 +245,14 @@ fn t31_verify_judges_shank_at_6_35_below_38_1_and_catches_real_holder_hit() {
     let holder = holder_cylinder(HOLDER_FOOT, 95.0, HOLDER_D * 0.5);
     // 25 mm tall part wall: 25 mm < 38.1 mm holder foot. Cutter edge sits 3.175 mm off the wall;
     // the Ø6.35 shank clears it completely, whereas the widened Ø35 shank falsely collided.
-    let (ver_ok, post_ok, dir_ok) = contour_wall_via_mcp("clear", t31_tool(), holder.clone(), 25.0);
+    let (ver_ok, post_ok, dir_ok) = contour_wall_via_mcp("clear", t31_tool(), holder.clone(), 25.0, json!({}));
     let _ = std::fs::remove_dir_all(&dir_ok);
     assert_eq!(ver_ok["ok"], json!(true), "25 mm wall below 38.1 mm holder foot must verify ok: {ver_ok}");
     assert_eq!(ver_ok["findings"], json!([]), "no false shank_hit below 38.1 mm: {ver_ok}");
     assert!(post_ok.is_ok(), "clean program must post: {post_ok:?}");
 
     // 42 mm tall part wall: >= 38.1 mm holder foot. The Ø35 holder collides with the wall.
-    let (ver_hit, post_hit, dir_hit) = contour_wall_via_mcp("hit", t31_tool(), holder, 42.0);
+    let (ver_hit, post_hit, dir_hit) = contour_wall_via_mcp("hit", t31_tool(), holder, 42.0, json!({}));
     let _ = std::fs::remove_dir_all(&dir_hit);
     let findings = ver_hit["findings"].as_array().cloned().unwrap_or_default();
     assert!(
@@ -293,6 +295,25 @@ fn t31_fixture_law_judges_shank_below_holder_foot_and_catches_holder_beside_shan
 }
 
 #[test]
+fn auto_uses_taller_uncut_stock_for_flute_reach() {
+    let holder = holder_cylinder(HOLDER_FOOT, 95.0, HOLDER_D * 0.5);
+    // The programmed cut from Z12 to Z0 fits the flutes. The uncut stock
+    // reaches Z25 beside the cut, where an Auto descent can expose the shank.
+    for level in ["clearance", "auto"] {
+        let params = json!({
+            "top_z": { "reference": "fixed", "offset": 12.0 },
+            "bottom_z": { "reference": "fixed", "offset": 0.0 },
+            "stepdown": 4.0,
+            "links": { "level": level }
+        });
+        let (verify, post, dir) = contour_wall_via_mcp(level, t31_tool(), holder.clone(), 25.0, params);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(verify["ok"], json!(true), "{level}: {verify}");
+        assert!(post.is_ok(), "{level}: {post:?}");
+    }
+}
+
+#[test]
 fn issue_2180_cone_touching_only_shank_top_never_widens_shank() {
     // Cone holder from r 10 to r 30 starting exactly at SHANK_TOP (65.278 mm).
     let cone = vec![
@@ -308,13 +329,13 @@ fn issue_2180_cone_touching_only_shank_top_never_widens_shank() {
     assert!(!warnings.iter().any(Warning::blocks_post), "{warnings:?}");
 
     // Contouring a 30 mm wall must verify clean (no false shank_hit).
-    let (ver_ok, post_ok, dir_ok) = contour_wall_via_mcp("2180-clear", t31_tool(), cone.clone(), 30.0);
+    let (ver_ok, post_ok, dir_ok) = contour_wall_via_mcp("2180-clear", t31_tool(), cone.clone(), 30.0, json!({}));
     let _ = std::fs::remove_dir_all(&dir_ok);
     assert_eq!(ver_ok["ok"], json!(true), "{ver_ok}");
     assert!(post_ok.is_ok(), "{post_ok:?}");
 
     // Contouring a 70 mm wall (> 65.278 mm shank top) hits the cone holder and holds the post.
-    let (ver_hit, post_hit, dir_hit) = contour_wall_via_mcp("2180-hit", t31_tool(), cone, 70.0);
+    let (ver_hit, post_hit, dir_hit) = contour_wall_via_mcp("2180-hit", t31_tool(), cone, 70.0, json!({}));
     let _ = std::fs::remove_dir_all(&dir_hit);
     assert_eq!(ver_hit["ok"], json!(false), "{ver_hit}");
     assert!(post_hit.is_err(), "{post_hit:?}");
@@ -334,7 +355,7 @@ fn holder_narrower_than_stated_shank_never_shrinks_shank_judgement() {
     ];
     // At 42 mm tall wall, the Ø6 cutter trims 3 mm from the wall, so the Ø10 shank (r 5) rubs it even
     // though the holder nose at 38.1..50 is only r 3.0.
-    let (ver_hit, post_hit, dir_hit) = contour_wall_via_mcp("narrow-holder", tool, stepped, 42.0);
+    let (ver_hit, post_hit, dir_hit) = contour_wall_via_mcp("narrow-holder", tool, stepped, 42.0, json!({}));
     let _ = std::fs::remove_dir_all(&dir_hit);
     let findings = ver_hit["findings"].as_array().cloned().unwrap_or_default();
     assert!(

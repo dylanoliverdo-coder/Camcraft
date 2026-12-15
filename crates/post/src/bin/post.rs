@@ -5,7 +5,8 @@
 //! reported rather than fatal) follows the published Fusion 360 post
 //! engine's documented behavior; this Rust, our flag spellings, and
 //! our output text are ours. Development tool and CI check runner:
-//! the in-app validation gate (M1.7b) is what refuses a machine.
+//! the in-app validation gate (M1.7b) is what refuses a machine. An
+//! incomplete stream due to a refused arc also blocks this tool's output.
 
 use camcraft_post::post::{self, engine};
 use serde_json::Value;
@@ -29,6 +30,8 @@ OPTIONS:
     --trace <file>         write the block-by-block trace here (stage D)
     --units <mm|inch>      the program's unit (#902; default mm)
     --option <key=value>   set a declared post option (repeatable)
+    --program <n>          the program number the O-word states (#258), 1-99999
+    --comment <text>       the program comment on the O-word's line (#258)
     -h, --help             print this text
     --version              print the version
 ";
@@ -39,6 +42,8 @@ fn main() -> ExitCode {
     let mut log: Option<String> = None;
     let mut trace: Option<String> = None;
     let mut units: Option<String> = None;
+    let mut program: Option<String> = None;
+    let mut comment: Option<String> = None;
     let mut options: Vec<String> = Vec::new();
     let mut positional: Vec<String> = Vec::new();
     let mut it = args.iter();
@@ -59,11 +64,13 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             },
-            "--machine" | "--log" | "--trace" | "--units" => {
+            "--machine" | "--log" | "--trace" | "--units" | "--program" | "--comment" => {
                 let slot = match a.as_str() {
                     "--machine" => &mut machine,
                     "--log" => &mut log,
                     "--units" => &mut units,
+                    "--program" => &mut program,
+                    "--comment" => &mut comment,
                     _ => &mut trace,
                 };
                 match it.next() {
@@ -85,6 +92,28 @@ fn main() -> ExitCode {
         eprintln!("post: expected exactly three paths (try --help)");
         return ExitCode::FAILURE;
     }
+    // #258: the document's program identity, as the app states it. A number
+    // the dialect cannot write is the script's to refuse by name. 0 is no
+    // program number in any dialect: it is refused here, so that no script
+    // can post a different program (O00001) for it.
+    let number = match program.as_deref().map(str::parse::<u32>) {
+        None => None,
+        Some(Ok(0)) => {
+            eprintln!("post: --program 0 is not a program number (1-99999); nothing is posted");
+            return ExitCode::FAILURE;
+        }
+        Some(Ok(n)) => Some(n),
+        Some(Err(_)) => {
+            eprintln!("post: --program needs a whole number");
+            return ExitCode::FAILURE;
+        }
+    };
+    let id = post::js::ProgramId {
+        number: number.unwrap_or(1),
+        numbered: number.is_some(),
+        comment: comment.unwrap_or_default(),
+        notes: Vec::new(),
+    };
     run(RunArgs {
         config: &positional[0],
         input: &positional[1],
@@ -94,6 +123,7 @@ fn main() -> ExitCode {
         trace: trace.as_deref(),
         units: units.as_deref(),
         option_specs: &options,
+        id: &id,
     })
 }
 
@@ -126,6 +156,7 @@ struct RunArgs<'a> {
     trace: Option<&'a str>,
     units: Option<&'a str>,
     option_specs: &'a [String],
+    id: &'a post::js::ProgramId,
 }
 
 fn run(args: RunArgs<'_>) -> ExitCode {
@@ -138,6 +169,7 @@ fn run(args: RunArgs<'_>) -> ExitCode {
         trace,
         units,
         option_specs,
+        id,
     } = args;
     let cps = match std::fs::read_to_string(config) {
         Ok(s) => s,
@@ -201,9 +233,12 @@ fn run(args: RunArgs<'_>) -> ExitCode {
             Err(e) => return die(e),
         }
     };
-    match engine::run_with(&cps, &mch, &stream, &options) {
+    match engine::run_program_with(&cps, &mch, &stream, &options, id) {
         Ok(out) => {
-            if let Err(e) = std::fs::write(Path::new(output), &out.program) {
+            if let Some(warning) = out.warnings.iter().find(|text| post::cnc::is_unknown_arc_start_warning(text)) {
+                return die(format!("output not written: {warning}"));
+            }
+            if let Err(e) = camcraft_post::atomic_write::write_atomic(Path::new(output), out.program.as_bytes()) {
                 return die(format!("cannot write {output}: {e}"));
             }
             let lines = out.program.matches('\n').count();
@@ -215,7 +250,7 @@ fn run(args: RunArgs<'_>) -> ExitCode {
                     .collect();
                 match log {
                     Some(path) => {
-                        if let Err(e) = std::fs::write(Path::new(path), &text) {
+                        if let Err(e) = camcraft_post::atomic_write::write_atomic(Path::new(path), text.as_bytes()) {
                             return die(format!("cannot write {path}: {e}"));
                         }
                         eprintln!("post: {} warning(s) logged to {path}", out.warnings.len());
@@ -245,7 +280,7 @@ fn run(args: RunArgs<'_>) -> ExitCode {
                         t.push_str(&format!("{:>5}  {ln}\n", n + 1));
                     }
                 }
-                if let Err(e) = std::fs::write(Path::new(path), &t) {
+                if let Err(e) = camcraft_post::atomic_write::write_atomic(Path::new(path), t.as_bytes()) {
                     return die(format!("cannot write {path}: {e}"));
                 }
             }

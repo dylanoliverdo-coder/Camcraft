@@ -1,4 +1,5 @@
-//! Provenance: #1453's tool-hand persistence contract and our own catalog fixture.
+//! Provenance: #1453's tool-hand persistence contract and our own catalog fixture; #5137's
+//! left-hand tap through the Haas post (G74 under M4, Haas Mill NGC Operator's Manual 2025, p. 371).
 //! Gate map: covers app::project (tool JSON), tools::tools, app::posting, app::posting_family,
 //! app::tool_library, app::commands (tool), app::operation (stamp_tool).
 
@@ -11,14 +12,22 @@ use camcraft_app::drilling::{CycleChoice, Hole};
 use camcraft_app::geo2d::Point2;
 use camcraft_app::geometry::{Mesh, Point3, Triangle};
 use camcraft_app::operation::{Height, OpParams, SrcRef};
+use camcraft_app::post::cnc::Record;
+use camcraft_app::post::options::OptionValue;
 use camcraft_app::schema::{Location, PostRef};
 use camcraft_app::stock::StockShape;
 use camcraft_app::tool_library::{export_tool_library, parse_tool_library};
 use camcraft_app::world::new_world;
 use flecs_ecs::prelude::World;
+use std::collections::BTreeMap;
 
 const POSTS: &[&str] = &[
     "Mazak", "Fanuc", "Haas", "Siemens 840D", "Heidenhain", "Tormach PathPilot", "Doosan DNM",
+];
+
+/// #5137: the tapping posts that do not declare `leftHandTapping` (all but Haas).
+const NO_LEFT_HAND_POSTS: &[&str] = &[
+    "Mazak", "Fanuc", "Siemens 840D", "Heidenhain", "Tormach PathPilot", "Doosan DNM",
 ];
 
 fn tap(hand: Option<&str>) -> Tool {
@@ -78,8 +87,11 @@ fn job_on_machine(hand: Option<&str>, cycle: CycleChoice, lathe: bool) -> (World
     } else {
         h.execute(&world, LoadMachine::builtin(&world, "VMC 3-axis").expect("machine"));
     }
-    h.execute(&world, SetStock::new(&world, StockShape::Cylinder { diameter: 40.0, height: 10.0 }, Location::default()).expect("stock"));
+    // #5180 (by design): the stock is the puck, its hole included, so the
+    // tap has the hole to enter with nothing drilled ahead (a solid
+    // cylinder over the hole refuses the tap at generate).
     h.execute(&world, ImportModel::from_mesh("puck", puck()));
+    h.execute(&world, SetStock::new(&world, StockShape::FromModel { source: "puck".into() }, Location::default()).expect("stock"));
     h.execute(&world, AddTool::new(&world, "Tap", tap(hand)).expect("add tap"));
     let params = OpParams::Drill {
         break_through: None,
@@ -101,10 +113,15 @@ fn output(tag: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("camcraft-1453-{tag}-{}.nc", std::process::id()))
 }
 
+/// #5137: the stream states the hand (`PARAM TapHand left`), and each post
+/// without `leftHandTapping` refuses the tap by name and writes no file.
 fn assert_refusal(world: &World, history: &mut History, tag: &str) {
-    let stream_error = posting::stream_records(world).expect_err("left-hand tap cannot dump RH records");
-    assert!(stream_error.contains("left-hand tap") && stream_error.contains("Tap1"), "{stream_error}");
-    for post in POSTS {
+    let records = posting::stream_records(world).expect("a left-hand tap streams with its hand stated");
+    assert!(
+        records.iter().any(|r| matches!(r, Record::Param { name, value } if name == "TapHand" && value == "left")),
+        "the stream must state the left hand"
+    );
+    for post in NO_LEFT_HAND_POSTS {
         history.execute(world, SelectPost::new(world, PostRef::Named((*post).into())).expect("select post"));
         let path = output(tag);
         let _ = std::fs::remove_file(&path);
@@ -147,11 +164,39 @@ fn absent_hand_is_legacy_right_and_unknown_hands_are_refused() {
 }
 
 #[test]
-fn every_tapping_post_refuses_left_hand_for_rigid_floating_and_auto() {
+fn every_post_without_g74_refuses_left_hand_for_rigid_floating_and_auto() {
     for (cycle, tag) in [(CycleChoice::Tap, "rigid"), (CycleChoice::FloatingTap, "floating"), (CycleChoice::Auto, "auto")] {
         let (world, mut history) = job(Some("left"), cycle);
         assert_refusal(&world, &mut history, tag);
     }
+}
+
+#[test]
+fn haas_posts_a_left_hand_rigid_tap_as_g74_under_m4() {
+    for (cycle, tag) in [(CycleChoice::Tap, "haas-rigid"), (CycleChoice::Auto, "haas-auto")] {
+        let (world, mut history) = job(Some("left"), cycle);
+        history.execute(&world, SelectPost::new(&world, PostRef::Named("Haas".into())).expect("select post"));
+        let path = output(tag);
+        let posted = posting::post_setup(&world, &path).unwrap_or_else(|e| panic!("{tag}: {e}"));
+        let lines: Vec<&str> = posted.program.lines().collect();
+        assert!(lines.iter().any(|l| l.starts_with("G74 ")), "{tag}: left-hand tap posts G74:\n{}", posted.program);
+        assert!(!lines.iter().any(|l| l.starts_with("G84")), "{tag}: no right-hand tap block:\n{}", posted.program);
+        assert!(lines.iter().any(|l| l.starts_with('S') && l.ends_with(" M4")), "{tag}: spindle M4:\n{}", posted.program);
+        assert!(!lines.iter().any(|l| l.starts_with('S') && l.ends_with(" M3")), "{tag}: no M3:\n{}", posted.program);
+        let _ = std::fs::remove_file(path);
+    }
+    // The Haas post states no floating-holder tapping: a left-hand floating tap
+    // is refused by that name, never posted as G74 or G84.
+    let (world, mut history) = job(Some("left"), CycleChoice::FloatingTap);
+    history.execute(&world, SelectPost::new(&world, PostRef::Named("Haas".into())).expect("select post"));
+    let path = output("haas-floating");
+    let _ = std::fs::remove_file(&path);
+    let err = match posting::post_setup(&world, &path) {
+        Err(e) => e,
+        Ok(p) => panic!("Haas posted a floating left-hand tap: {}", p.program),
+    };
+    assert!(err.contains("floating") && err.contains("Tap1"), "{err}");
+    assert!(!path.exists(), "refusal writes no NC file");
 }
 
 #[test]
@@ -161,7 +206,11 @@ fn right_hand_tap_still_posts_on_every_tapping_post() {
     for post in POSTS {
         history.execute(&world, SelectPost::new(&world, PostRef::Named((*post).into())).expect("select post"));
         let path = output("right");
-        let posted = posting::post_setup(&world, &path).unwrap_or_else(|e| panic!("{post}: {e}"));
+        // #4569: Mazak refuses G84 until the control's tapping mode is stated.
+        let mode = BTreeMap::from([("tapMode".to_string(), OptionValue::Str("asynchronous".into()))]);
+        let extra = (*post == "Mazak").then_some(&mode);
+        let posted = posting::post_setup_with_script_options(&world, &path, extra)
+            .unwrap_or_else(|e| panic!("{post}: {e}"));
         assert!(!posted.program.is_empty(), "{post}");
         assert!(path.exists(), "{post} writes NC");
         let _ = std::fs::remove_file(path);
@@ -232,7 +281,9 @@ fn changing_cached_tap_hand_is_undoable_and_cannot_post_right_hand_cycles() {
     assert!(posting::stream_records(&world).is_ok());
     h.execute(&world, ChangeTool::new(&world, "Tap", tap(Some("left"))).expect("change hand"));
     assert_left(&tool(&world));
-    assert!(posting::stream_records(&world).is_err(), "changed or stale cache must never post");
+    // #5137: the hand is read from the tool at post time, not from the cache:
+    // the cached right-hand toolpath already streams `TapHand left`.
+    assert_refusal(&world, &mut h, "cached");
     h.execute(&world, GenerateOperation::new(&world, "Tap1").expect("regenerate left tap"));
     assert_refusal(&world, &mut h, "changed");
     // Undo selected posts, generation and hand edit until the original tool is restored.

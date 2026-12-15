@@ -89,6 +89,7 @@ fn one_side_bevelled_plate(extra_vertex: bool) -> Mesh {
 
 fn chamfer(width: f64) -> OpParams {
     let base = OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         tilt: None,
         stepover: 3.0,
@@ -144,4 +145,70 @@ fn the_refusal_does_not_depend_on_an_extra_vertex_on_the_bevel() {
     let msg = refusal(one_side_bevelled_plate(true));
     assert!(msg.contains("only part of its length"), "{msg}");
     assert!(msg.contains("pick the edges to break"), "{msg}");
+}
+
+/// A 60 x 40 x 10 plate with a modelled 1 x 45 chamfer all around its
+/// outer top edge and a sharp 20 x 10 pocket (x 20..40, y 15..25).
+fn bevelled_outer_with_sharp_pocket() -> Mesh {
+    let p = Point3::new;
+    let mut facets = Vec::new();
+    quad(&mut facets, p(0.0, 40.0, 0.0), p(60.0, 40.0, 0.0), p(60.0, 0.0, 0.0), p(0.0, 0.0, 0.0));
+    let b = [p(0.0, 0.0, 9.0), p(60.0, 0.0, 9.0), p(60.0, 40.0, 9.0), p(0.0, 40.0, 9.0)];
+    let o = [p(0.0, 0.0, 0.0), p(60.0, 0.0, 0.0), p(60.0, 40.0, 0.0), p(0.0, 40.0, 0.0)];
+    let t = [p(1.0, 1.0, 10.0), p(59.0, 1.0, 10.0), p(59.0, 39.0, 10.0), p(1.0, 39.0, 10.0)];
+    let r = [p(20.0, 15.0, 10.0), p(40.0, 15.0, 10.0), p(40.0, 25.0, 10.0), p(20.0, 25.0, 10.0)];
+    let f = [p(20.0, 15.0, 5.0), p(40.0, 15.0, 5.0), p(40.0, 25.0, 5.0), p(20.0, 25.0, 5.0)];
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        quad(&mut facets, o[i], o[j], b[j], b[i]);
+        quad(&mut facets, b[i], b[j], t[j], t[i]);
+        quad(&mut facets, t[i], t[j], r[j], r[i]);
+        quad(&mut facets, r[i], r[j], f[j], f[i]);
+    }
+    quad(&mut facets, f[0], f[1], f[2], f[3]);
+    Mesh::from_facets(facets)
+}
+
+// #2635: no-pick 2D Chamfer notes the bevelled edges it rides and the
+// sharp pocket edges it skips.
+#[test]
+fn no_pick_chamfer_notes_ridden_and_skipped_edges() {
+    let world = new_world();
+    let mut h = History::default();
+    h.execute(&world, ImportModel::from_mesh("plate", bevelled_outer_with_sharp_pocket()));
+    let stock = SetStock::new(&world, StockShape::FromModel { source: "plate".into() }, Default::default());
+    h.execute(&world, stock.expect("stock"));
+    let tool = catalog().into_iter().find(|(n, _)| *n == CONE).map(|(_, t)| t).expect("catalog cone");
+    h.execute(&world, AddTool::new(&world, CONE, tool).expect("tool"));
+    let op = CreateOperation::new(&world, "OP", CONE, SrcRef::Entity("plate".into()), chamfer(1.0));
+    h.execute(&world, op.expect("create"));
+    h.execute(&world, GenerateOperation::new(&world, "OP").expect("generate"));
+    let e = camcraft_app::model::find_by_name(&world, "OP").expect("op");
+    let path = &camcraft_app::model::toolpath_of(&world, &e).expect("path").path;
+    let note = path.notes.iter().find(|n| n.starts_with("2D Chamfer:")).expect("chamfer edge note");
+    assert!(note.contains("rides X30.000 Y40.000"), "{note}");
+    assert!(note.contains("leaves sharp X30.000 Y25.000 uncut"), "{note}");
+}
+
+#[test]
+fn no_pick_chamfer_with_tilted_origin_keeps_note() {
+    let world = new_world();
+    let mut h = History::default();
+    h.execute(&world, ImportModel::from_mesh("plate", bevelled_outer_with_sharp_pocket()));
+    let stock = SetStock::new(&world, StockShape::FromModel { source: "plate".into() }, Default::default());
+    h.execute(&world, stock.expect("stock"));
+    let tool = catalog().into_iter().find(|(n, _)| *n == CONE).map(|(_, t)| t).expect("catalog cone");
+    h.execute(&world, AddTool::new(&world, CONE, tool).expect("tool"));
+    let mut p = chamfer(1.0);
+    if let OpParams::Chamfer2D { tilt, .. } = &mut p {
+        *tilt = Some(camcraft_app::operation::Tilt { basis_version: 1, a_deg: 0.0, b_deg: 0.0, origin: [0.0, 0.0, 5.0] });
+    }
+    let op = CreateOperation::new(&world, "OP", CONE, SrcRef::Entity("plate".into()), p);
+    h.execute(&world, op.expect("create"));
+    h.execute(&world, GenerateOperation::new(&world, "OP").expect("generate"));
+    let e = camcraft_app::model::find_by_name(&world, "OP").expect("op");
+    let path = &camcraft_app::model::toolpath_of(&world, &e).expect("path").path;
+    let note = path.notes.iter().find(|n| n.starts_with("2D Chamfer:")).expect("chamfer edge note with tilted origin");
+    assert!(note.contains("rides X30.000 Y40.000"), "{note}");
+    assert!(note.contains("leaves sharp X30.000 Y25.000 uncut"), "{note}");
 }

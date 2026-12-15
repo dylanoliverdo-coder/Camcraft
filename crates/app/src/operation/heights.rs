@@ -112,89 +112,9 @@ pub fn missing_source(
     }
 }
 
-/// The Z the operation's region lives at, resolved: the section/stadium
-/// plane for the depth kinds, the skim (or first stage) plane for Face.
-/// Tilted heights use the generation fold coordinate, not setup Z.
-/// None when the reference has no source or the tilt has no direction.
-#[must_use]
-pub fn region_z(
-    world: &flecs_ecs::prelude::World,
-    setup: Option<&str>,
-    src: Option<&SrcRef>,
-    params: &OpParams,
-) -> Option<f64> {
-    let frame = OpFrame::new(setup.map(str::to_owned), params.tilt()).checked_frame().ok()?;
-    let resolve = |h| fold_height(world, setup, src, frame.as_ref(), h);
-    match params {
-        OpParams::Face { top_z, cut_z, .. } => top_z
-            .map(resolve)
-            .unwrap_or_else(|| resolve(*cut_z)),
-        OpParams::Contour { top_z, .. }
-        | OpParams::Pocket { top_z, .. }
-        // The roughing twins name the pocket's high station (M2.4 A),
-        // and so do the circular ladder and the engrave ride; the
-        // chamfer's top plane is the authored edge plane - the ride's
-        // only height; the virtual tip follows from its cone band.
-        | OpParams::Adaptive2D { top_z, .. }
-        | OpParams::Offset2D { top_z, .. }
-        | OpParams::VCarve { top_z, .. }
-        | OpParams::Engrave { top_z, .. }
-        | OpParams::Chamfer2D { top_z, .. }
-        | OpParams::Circular { top_z, .. }
-        | OpParams::Slot { top_z, .. }
-        | OpParams::TrochoidalSlot { top_z, .. }
-        | OpParams::Trace { top_z, .. }
-        | OpParams::Drill { top_z, .. }
-        | OpParams::Pocket3D { top_z, .. }
-        | OpParams::Finish3D { top_z, .. }
-        | OpParams::Contour5D { top_z, .. }
-        | OpParams::Parallel5D { top_z, .. }
-        | OpParams::Swarf { top_z, .. }
-        | OpParams::AdvancedSwarf { top_z, .. }
-        | OpParams::RotaryContour { top_z, .. }
-        | OpParams::RotaryParallel { top_z, .. }
-        | OpParams::RotaryOffset { top_z, .. }
-        | OpParams::MultiAxisRough { top_z, .. }
-        | OpParams::Flow5D { top_z, .. }
-        | OpParams::MultiAxisContour { top_z, .. }
-        | OpParams::Facing { top_z, .. }
-        | OpParams::ProfileRough { top_z, .. }
-        | OpParams::ProfileFinish { top_z, .. }
-        | OpParams::GrooveRough { top_z, .. }
-        | OpParams::GrooveFinish { top_z, .. }
-        | OpParams::Part { top_z, .. }
-        | OpParams::Threading { top_z, .. }
-        // The contour windows name the same high station (M5.2 E).
-        | OpParams::Chamfering { top_z, .. }
-        | OpParams::TaperTurning { top_z, .. }
-        // The form window names the same high station (M5.2 E2), and
-        // so does the bore's (M5.2 F).
-        | OpParams::MultiPassTurning { top_z, .. }
-        | OpParams::FormTurning { top_z, .. }
-        | OpParams::BoringTurning { top_z, .. }
-        // The holes' entry plane names the same station (M2.4 C).
-        | OpParams::Bore { top_z, .. }
-        | OpParams::Thread { top_z, .. }
-        // The deburr window's ceiling names the same high station:
-        // the ride's tips stand at or below it (M2.5 E B).
-        | OpParams::Deburr { top_z, .. } | OpParams::MultiAxisDeburr { top_z, .. } => resolve(*top_z),
-        // The flow band has no section plane (#2826): the picks bound
-        // its extent, so the shadow draws at no one level.
-        OpParams::RotaryFlow { .. } => None,
-        // The probe's station is its expected contact (#108).
-        OpParams::Probe { target, .. } => Some(target[2]),
-        // The plasma cut rides the plate's top (#670).
-        OpParams::PlasmaProfile(p) => resolve(p.top_z),
-        // The waterjet cut rides the sheet's top (#1883).
-        OpParams::WaterjetProfile(p) => resolve(p.top_z),
-        // The wire's profile is read on the workpiece's top (#532).
-        OpParams::WireContour(p) => resolve(p.top_z),
-        // The electrode enters at the work top (#541).
-        OpParams::SinkerBurn(p) | OpParams::SinkerSideBurn(crate::operation::SinkerSideBurnOp { burn: p, .. }) => resolve(p.top_z),
-        // #1444: the material top over the slot.
-        OpParams::SlotUndercut(p) => resolve(p.top_z),
-    }
-}
+#[path = "heights_region.rs"]
+mod heights_region;
+pub use heights_region::region_z;
 
 /// Every height of one params set, resolved at once for a generation or
 /// a panel pass. Err carries the field name and the source that is
@@ -247,6 +167,9 @@ pub fn resolve_params_with(
     params: &OpParams,
     resolve: &dyn Fn(Height) -> Option<f64>,
 ) -> Result<ResolvedHeights, String> {
+    if let Some(why) = params.face_floor_stock_refusal() {
+        return Err(why.into());
+    }
     let req = |what: &str, h: Height| -> Result<f64, String> {
         resolve(h).ok_or_else(|| unresolved_msg(what, h, world, setup, src))
     };
@@ -431,6 +354,23 @@ pub fn resolve_params_with(
             None,
             None,
         ),
+        // The laser cut (#4081): the waterjet's three planes.
+        OpParams::LaserProfile(p) => (
+            req("Clearance Z", p.clearance_z)?,
+            Some(req("Top of Plate Z", p.top_z)?),
+            Some(req("Bottom of Plate Z", p.bottom_z)?),
+            None,
+            None,
+        ),
+        // The center punch (#4587): the travel plane and the plate's
+        // top, where a mark stands. Nothing goes below the top.
+        OpParams::CenterPunch(p) => (
+            req("Clearance Z", p.clearance_z)?,
+            Some(req("Top of Plate Z", p.top_z)?),
+            None,
+            None,
+            None,
+        ),
         // The wire cut (#532): the workpiece's top and bottom - the two
         // programmed planes. A wire never lifts out of the work, so no
         // rapids plane is stated; the slot reads the top.
@@ -460,7 +400,9 @@ pub fn resolve_params_with(
         // the picks bound the band, so no top or bottom exists to
         // resolve. The resolved numbers are the radii the kernel
         // guards against the work's true radius (#2774).
-        OpParams::RotaryFlow { clearance_z, retract_z, .. } => (
+        // The guided passes read the same two radii (#6462).
+        OpParams::RotaryFlow { clearance_z, retract_z, .. }
+        | OpParams::RotaryGuided { clearance_z, retract_z, .. } => (
             req("Clearance Z", *clearance_z)?,
             None,
             None,
@@ -468,6 +410,7 @@ pub fn resolve_params_with(
             opt("Retract Z", *retract_z)?,
         ),
     };
+    let bottom = super::floor_stock::offset(params, bottom, top.or(face_top))?;
     Ok(ResolvedHeights { clearance, top, bottom, face_top, retract })
 }
 

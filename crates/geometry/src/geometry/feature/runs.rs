@@ -176,6 +176,18 @@ pub fn run_containing(features: &Features, edge: u32) -> Option<Chain> {
     edge_runs(features).into_iter().find(|r| r.edges.contains(&edge))
 }
 
+/// Each feature edge as its own run: the last tier of [`resolve_chain`],
+/// what an Alt pick stores. One lattice serves every edge, so the whole
+/// list costs one pass (#4215: the re-import follow reads it whole).
+#[must_use]
+pub fn lone_edge_runs(features: &Features) -> Vec<Chain> {
+    let lattice = lattice_of(features);
+    (0..features.edges.len())
+        .filter_map(|i| u32::try_from(i).ok())
+        .filter_map(|i| run_with(features, &lattice, &[i]))
+        .collect()
+}
+
 /// Resolve a picked chain id: a tangent chain first (every pick made
 /// before runs existed, byte for byte), then a run, then one feature
 /// edge on its own (the Alt pick). `None` for an id the model no longer

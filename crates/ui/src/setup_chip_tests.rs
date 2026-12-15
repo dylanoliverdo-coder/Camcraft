@@ -1,6 +1,5 @@
-//! #329 in the viewport: the work-offset chip on a height plane and the
-//! plane's Z both read the SHOWN operation's own setup - two setups, two
-//! program zeros, never the first setup's word on the second's op.
+//! #329 in the viewport: a plane's Z and the Heights key value both
+//! use the shown operation's setup and its work offset.
 //!
 //! Provenance: our own test over RS-274 work-offset semantics.
 
@@ -9,7 +8,8 @@ use camcraft_app::operation::{Height, HeightReference, OpParams, SrcRef};
 use camcraft_app::stock::StockShape;
 use camcraft_app::tools::catalog;
 
-use crate::interact::{height_planes, overlay_labels};
+use crate::egui_app::heights_key;
+use crate::interact::height_planes;
 use crate::state::{CommandKind, State};
 
 const TOOL: &str = "EM-0400-2FL";
@@ -21,6 +21,7 @@ fn run(state: &mut State, k: CommandKind) {
 
 fn face() -> OpParams {
     OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         blend_turns: false, blend_radius: None,
         tilt: None,
@@ -86,8 +87,8 @@ fn show(state: &mut State, name: &str) {
     run(state, CommandKind::Select(Some(name.into())));
 }
 
-fn chips(state: &State) -> Vec<String> {
-    overlay_labels(state, 800.0 / 600.0).into_iter().map(|(_, _, t)| t).collect()
+fn clearance_value(state: &State) -> Option<String> {
+    heights_key::rows(state).into_iter().find(|row| row.name == "Clearance").map(|row| row.value)
 }
 
 fn clearance_z(state: &State) -> Option<f64> {
@@ -95,26 +96,19 @@ fn clearance_z(state: &State) -> Option<f64> {
 }
 
 #[test]
-fn the_chip_and_planes_read_the_shown_operations_setup() {
+fn the_key_and_planes_read_the_shown_operations_setup() {
     let mut state = two_setups();
     show(&mut state, "F2");
-    let texts = chips(&state);
-    assert!(texts.iter().any(|t| t == "F2 · Clearance 23.00 (WCS G55 +25.00)"), "Setup2's word: {texts:?}");
-    // Chips only: #727 puts Setup1's own name on its origin gizmo, and
-    // that is legitimate - the law here is that no *plane chip* on
-    // Setup2's op carries Setup1's word.
-    assert!(!texts.iter().any(|t| t.contains(" · ") && t.contains("G54")), "never Setup1's word on Setup2's op: {texts:?}");
+    assert_eq!(clearance_value(&state).as_deref(), Some("23.00 mm"));
     assert_eq!(clearance_z(&state), Some(23.0), "the plane stands on Setup2's G55");
 
     show(&mut state, "F1");
-    let texts = chips(&state);
-    assert!(texts.iter().any(|t| t == "F1 · Clearance 25.00 (WCS G54 +25.00)"), "Setup1's word: {texts:?}");
+    assert_eq!(clearance_value(&state).as_deref(), Some("25.00 mm"));
     assert_eq!(clearance_z(&state), Some(25.0), "the plane stands on Setup1's G54");
 
-    // Activating Setup2 changes nothing for Setup1's op: the op's own
-    // setup wins over the active one.
+    // The shown operation still uses Setup1 when Setup2 becomes active.
     run(&mut state, CommandKind::ActivateSetup(Some("Setup2".into())));
-    assert!(chips(&state).iter().any(|t| t.contains("(WCS G54 ")), "F1 stays at G54");
+    assert_eq!(clearance_value(&state).as_deref(), Some("25.00 mm"), "F1 stays at G54");
 }
 
 #[test]

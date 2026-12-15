@@ -51,11 +51,11 @@ impl Os {
 }
 
 /// The shipped executables (names without the OS suffix).
-pub const EXES: &[&str] = &["camcraft-ui", "camcraft-cli", "post"];
+pub const EXES: &[&str] = &["camcraft-ui", "camcraft-cli", "camcraft-sim", "post"];
 /// The packages the release build compiles - the product only, as release.yml does. Never `xtask`:
 /// on Windows the running xtask.exe is locked, and rebuilding it mid-cut fails the build.
-pub const PRODUCT: &[&str] = &["camcraft-ui", "camcraft-app", "camcraft-post"];
-/// Asset dirs copied beside the executables, whole.
+pub const PRODUCT: &[&str] = &["camcraft-ui", "camcraft-app", "camcraft-post", "camcraft-simview"];
+/// Asset dirs copied beside the executables, whole. This includes the UI's contributor manifest.
 pub const ASSET_DIRS: &[&str] = &["assets/posts", "assets/machines", "assets/ui", "assets/scripts", "assets/themes"];
 /// The example projects and models, copied whole beside `assets/` (#2042). The example `.camproj` files
 /// embed their model, so no path inside them depends on this layout.
@@ -63,9 +63,9 @@ pub const EXAMPLES_DIR: &str = "examples";
 /// Top-level files copied beside the executables (release.yml ships NOTICE too).
 pub const DOCS: &[&str] = &["RELEASE_NOTES.md", "TESTING.md", "LICENSE", "NOTICE"];
 
-/// The macOS triple of this host's architecture; the universal build makes both.
+/// The macOS release target triple (Apple Silicon only, #5844).
 pub fn mac_triple() -> &'static str {
-    if std::env::consts::ARCH == "aarch64" { "aarch64-apple-darwin" } else { "x86_64-apple-darwin" }
+    "aarch64-apple-darwin"
 }
 
 /// cargo's target dir: CARGO_TARGET_DIR (relative to the workspace root) when set, else `target`.
@@ -83,7 +83,7 @@ pub fn bin_dir(root: &Path, os: Os) -> PathBuf {
 }
 
 /// The cargo argument lists of the release build: the product packages, one build per target (macOS
-/// builds both architectures for the universal app, as release.yml does).
+/// builds Apple Silicon only, as build-macos.yml does).
 pub fn build_steps(os: Os) -> Vec<Vec<String>> {
     let base = |target: Option<&str>| {
         let mut a: Vec<String> = ["build", "-j", "6", "--release"].iter().map(|s| (*s).to_string()).collect();
@@ -98,7 +98,7 @@ pub fn build_steps(os: Os) -> Vec<Vec<String>> {
         a
     };
     if os == Os::Macos {
-        vec![base(Some("aarch64-apple-darwin")), base(Some("x86_64-apple-darwin"))]
+        vec![base(Some("aarch64-apple-darwin"))]
     } else {
         vec![base(None)]
     }
@@ -126,6 +126,10 @@ fn files_under(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
 /// Every file of the staged tree: (source, path inside the stage). The executables come from `bin`
 /// (they need not exist yet: a dry run lists them all the same); the assets and docs from `root`.
 pub fn stage_list(root: &Path, bin: &Path, os: Os) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+    let manifest = crate::contributors::MANIFEST;
+    if !root.join(manifest).is_file() {
+        return Err(format!("{manifest} missing: the packages must ship the contributor manifest"));
+    }
     let mut list = Vec::new();
     for e in EXES {
         let name = format!("{e}{}", os.exe());

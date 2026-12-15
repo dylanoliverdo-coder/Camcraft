@@ -24,17 +24,32 @@ jaw; a self-centering vise closes both jaws on its centre, so the stock sits
 centred. **Place** puts it on the machine, fitted to the setup's stock: the
 dialog shows where the vise lands and how far the jaws open before you
 place, or says that the setup has no stock yet (it offers **Open the Stock
-page**).
+page**). With **Fit to the stock** ticked, **Turn about Z (yaw)** accepts
+quarter turns (`0`, `90`, `180` or `270` degrees) so the jaws clamp across Y
+or X; if the stock is too wide at the current turn and a 90 degree turn
+would fit, the refusal names that turn.
 
 On the vise's row, **Jaw opening** with **Set opening** edits the opening,
 and **Open to stock** closes the moving jaw against the stock. MCP:
-`add_builtin_vise`, `set_vise`.
+`add_builtin_vise` (with optional `turn_deg` when `fit_to_stock` is true),
+`set_vise`.
 
 ## Accessories
 
 **Add accessory…** adds parallels, a 1-2-3 block, a step block, a strap
 clamp or a soft jaw, each generated from a few dimensions you can edit
 later. MCP: `add_accessory`, `set_accessory`.
+
+A soft jaw can start from one of nine stock presets: 4 in jaws of 4 x 2 x 1
+and 4 x 1.5 x 1, a 5 in jaw of 5.2 x 2 x 1, 6 in jaws of 6 x 2 x 0.75,
+6 x 2 x 1, 6 x 2 x 1.5 and 6 x 2.5 x 1, and 8 in jaws of 8 x 3 x 1 and
+8 x 3 x 1.5 (length x height x thickness, in inches). The list is a
+convenience, not a vendor catalog. A jaw also records its bolt centres, its
+screw (plain text of at most 40 characters) and its material, `aluminum` or
+`steel`. The bolt centres must be positive and smaller than the jaw width.
+Nothing reads the material yet. MCP `add_accessory` takes `preset`;
+`add_accessory` and `set_accessory` take `bolt_centres`, `screw` and
+`material`. Older projects load unchanged.
 
 ![Built-in six inch vise holding stock on parallels with face and contour toolpaths clearing the jaws](../../../images/guide/workholding-vise-toolpath.png)
 
@@ -72,6 +87,17 @@ vendor model (units check, orientation, placement) are in the
 a same-named entry) and **Insert from library…** places a saved one in
 another setup or document. MCP: `add_fixture`.
 
+The library windows show the library file at the top and keep their
+buttons in a fixed footer. **Save fixture to library** has a check box for
+each fixture of the setup, a **Placed by** choice (**Model origin** or
+**Bottom centre**) and an optional **Note**. **Insert from library** lists
+the saved fixtures with their facet count and note, and takes the datum
+(X, Y, Z and three turns) where the fixture goes in the setup. The
+**Replace in the library** and **Delete from the library** questions open
+over the window: a delete edits the library file and cannot be undone.
+Enter answers neither question; click **Replace** or **Delete**, and
+Cancel or Escape keeps the window and drops only the question.
+
 Place a fixture on its row with **Place…** (X, Y, Z and yaw) or
 **Locate part…**, which mates a part face or vertex to a fixture face or
 vertex (one to three mates, such as a floor, a jaw and a stop). A
@@ -97,13 +123,22 @@ maximum. It is held to this way:
 - Turning the work on the C axis (live tooling) is judged by the machine's
   C rate against the limit.
 
-MCP: `set_workholding_max_rpm`. A lathe holder against chuck jaws and
-standing steel (#1061) and the index swing against standing steel (#1133)
-are in review and not on main yet.
+MCP: `set_workholding_max_rpm`.
+
+A lathe holder body is also judged against the setup's workholding: chuck
+jaws, which turn with the part, and steel that stands still, such as a
+tailstock or a steady rest. When a 4th axis that turns the work about X
+indexes, the post checks that the turning work clears the face the rotary
+is bolted to and the fixed fixtures along it. A strike refuses the post by
+name, and standing steel that the swing check cannot read is named as not
+judged.
 
 ## Router and plasma
 
-CamCraft has no vacuum table, spoilboard, slat or tab model. Fixtures are
+CamCraft has no vacuum table or slat model. For a flat sheet on a router,
+[Sheet job](@/guide/check-and-post/machines.md) states the sheet, where Z
+zero is (the sheet top or the spoilboard), the through-cut allowance into
+the spoilboard and the clamp clearance. Fixtures are
 steel to avoid, so a screw or a clamp can be modelled as an imported or
 accessory fixture, and nothing holds the sheet for you.
 
@@ -126,13 +161,13 @@ Soft jaws for op 2 are an accessory in the second setup. See
 | A fixture cannot be judged (an open mesh) | the fixture is judged by its bounding box, which errs toward a hit | repair the mesh, or accept the box |
 | Placed a fixture inside the part or stock | warning: the part "would sit inside the fixture", or the stock "would sink into the fixture" | re-place it or re-mate |
 | Chuck jaw inside a carried setup's stock | fixture "stands inside the stock carried from" the earlier setup | move the fixture |
-| G97 over the chuck's rating | "turns the work at N rpm (G97), over setup's workholding maximum" | lower the tool's rpm, or state the chuck's real rating |
-| C-axis turning over the rating, or no C rate stated | "turns the work on the C axis ... over setup's workholding maximum", or "the machine states no C rate" | state the chuck's real rating or the machine's C rate |
+| G97 over the chuck's rating | "turns the work at N rpm (G97), over setup 'NAME''s workholding maximum of M rpm" | lower the tool's rpm, or state the chuck's real rating |
+| C-axis turning over the rating, or no C rate stated | "turns the work on the C axis ... over setup 'NAME''s workholding maximum", or "the machine states no C rate" | state the chuck's real rating or the machine's C rate |
 | Edited the opening of an imported fixture | "is not a built-in vise (an imported fixture has a fixed shape)" | model the opening you will use, or use a built-in vise |
 | A limit under 1 rpm or past the cap | "a workholding maximum must be at least 1 rpm" | type a real rating |
 
 ## Left out
 
-Soft-jaw cutting, collets and tailstock centres have no model of their own
-in CamCraft. A stick-out shorter than a vise's depth shows up only as the
+Soft-jaw cutting and tailstock centres have no model of their own in
+CamCraft. A stick-out shorter than a vise's depth shows up only as the
 holder or tool striking the jaw, not as a message of its own.

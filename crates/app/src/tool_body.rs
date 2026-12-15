@@ -56,7 +56,10 @@ pub enum BodyFrame {
     /// #369: a lathe-held body - its placement in the turning tool
     /// frame, its optional insert zone (#396: the insert plate the
     /// judge leaves out), and its clearance bands along the spindle.
-    Lathe { place: LathePlacement, zone: Option<InsertZone>, clearance: Arc<LatheClearance> },
+    /// #3643: `pad` is how far (mm) the steel may stand outside the
+    /// facets (a meshed body's chord deviation); the bands are already
+    /// grown by it, and every rebuild and the file keep it.
+    Lathe { place: LathePlacement, zone: Option<InsertZone>, clearance: Arc<LatheClearance>, pad: f64 },
 }
 
 /// The tool kinds a lathe holds: they take a lathe-frame body only
@@ -225,7 +228,16 @@ pub fn fits(tool: &Tool, body: &ToolBody) -> Result<(), String> {
 /// body (#369) leaves the record as it is: the revolved-stock law
 /// reads it (`tool_body_lathe::clearance_of`), no cylinder law does.
 pub fn judged(world: &World, entity: &Entity, tool: Tool) -> Result<(Tool, Option<HolderProfile>), String> {
-    let Some(body) = body_of(world, entity) else {
+    judged_body(tool, body_of(world, entity))
+}
+
+/// [`judged`] for a body that does not sit on a document entity (#5854: a
+/// library row's body): the same reading, the same refusals.
+///
+/// # Errors
+/// Names a body that no longer fits its tool.
+pub fn judged_body(tool: Tool, body: Option<ToolBody>) -> Result<(Tool, Option<HolderProfile>), String> {
+    let Some(body) = body else {
         return Ok((tool, None));
     };
     fits(&tool, &body)?;

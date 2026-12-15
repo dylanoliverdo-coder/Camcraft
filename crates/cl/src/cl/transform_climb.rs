@@ -10,7 +10,9 @@
 //! - an entry column: straight down at one XY, rapids first, then feeds;
 //! - a planar cut: feeds at one Z, straight or XY arcs, whose last move
 //!   (the lead-out) has the shape and the length of its first move (the
-//!   lead-in), so the reversed plunge stands as far off the contour;
+//!   lead-in), so the reversed plunge stands as far off the contour, and
+//!   does not end on the moves between the two (a closed contour that
+//!   has a lead-in and no lead-out);
 //! - an exit column: straight up at one XY, feeds first, then rapids,
 //!   back to the entry column's top and with the same rapid-to-feed
 //!   height, so the column profile is the same on both ends;
@@ -89,6 +91,13 @@ fn read_passes(ms: &[Move]) -> Result<Vec<Pass>, TransformError> {
                 "the pass has no lead-out that matches its lead-in: reversed, it would plunge at the old cut end, on the contour",
             );
         }
+        if let [_, between @ .., last] = &ms[c..a]
+            && on_cut(last.to, between)
+        {
+            return refuse(
+                "the pass ends on its own cut, so it has no lead-out: reversed, it would plunge there, on the contour",
+            );
+        }
         let e = (a..ms.len()).find(|&j| !up(&ms[j])).unwrap_or(ms.len());
         if e == a {
             return refuse("a pass leaves its cut level without a straight retract (a ramp, or a level change)");
@@ -118,11 +127,23 @@ fn length(m: &Move) -> f64 {
 
 /// The reversed pass plunges where the old pass left its cut, so the
 /// exit must stand off the contour as far as the entry did. The cl
-/// layer cannot tell a lead from the contour, so the law asks for
-/// symmetry: the first and the last cut move are of one shape (straight
-/// or arc) and one length. A single-move cut matches itself.
+/// layer cannot tell a lead from the contour, so the caller states it
+/// ([`super::PassEnds`]) and the law checks what the moves can show:
+/// the first and the last cut move are of one shape (straight or arc)
+/// and one length. A single-move cut matches itself.
 fn leads_match(first: &Move, last: &Move) -> bool {
     first.arc.is_some() == last.arc.is_some() && (length(first) - length(last)).abs() <= 2e-3
+}
+
+/// True when `at` stands within 2 um of one of the planar cut `moves`,
+/// measured in XY.
+fn on_cut(at: Point3, moves: &[Move]) -> bool {
+    moves.iter().flat_map(|m| m.segments3(1e-4)).any(|(p, q)| {
+        let (dx, dy) = (q.x - p.x, q.y - p.y);
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 > 0.0 { (((at.x - p.x) * dx + (at.y - p.y) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+        (at.x - p.x - t * dx).hypot(at.y - p.y - t * dy) <= 2e-3
+    })
 }
 
 /// The move run backwards: from and to swap, an arc turns the other way.

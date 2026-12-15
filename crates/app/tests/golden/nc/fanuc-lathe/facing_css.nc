@@ -1,6 +1,8 @@
 %
 O0001 (TestBench lathe)
-G21 G18 G40 G80 G99
+(G CODE SYSTEM A, PARAMETER 3401 BITS 6 AND 7 = 0)
+G21
+G18 G40 G80 G99
 (F1: finish envelope near move 3: 0.8000 mm gouge, 0.0092 mm rest)
 (OPERATION: F1 - FACING - G54)
 G54

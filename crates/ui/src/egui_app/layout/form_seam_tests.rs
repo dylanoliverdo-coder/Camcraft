@@ -1,6 +1,10 @@
-//! #1122: form-seam guard tests — migrated holes pages stay at zero raw
-//! egui control calls. Unmigrated families are outside this PR’s guard.
+//! #1122: form-seam guard tests — the migrated page families (holes,
+//! turning, multi-axis, 2D, 3D, the common operation tabs, machine) stay at zero
+//! raw egui control calls. Unmigrated families are
+//! outside the guard until their own PR adds them.
 //! Provenance: our own source-level guard over `crates/ui/src/egui_app`.
+
+use super::form_seam_families::FAMILIES;
 
 const RAW_PATTERNS: &[&str] = &[
     "ui.button(",
@@ -13,43 +17,45 @@ const RAW_PATTERNS: &[&str] = &[
     "ui.radio_value(",
 ];
 
+/// The code lines of `src`, trimmed, with a line that starts a method
+/// call (`.add_enabled(`) joined to the line before it, so a call that
+/// rustfmt splits after `ui` still counts.
+fn joined_code(src: &str) -> String {
+    let mut out = String::new();
+    for line in src.lines().map(str::trim).filter(|line| !line.starts_with("//")) {
+        if !line.starts_with('.') {
+            out.push('\n');
+        }
+        out.push_str(line);
+    }
+    out
+}
+
 fn count_raw_calls(src: &str) -> usize {
-    src.lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .map(|line| {
-            RAW_PATTERNS
-                .iter()
-                .map(|pat| line.matches(pat).count())
-                .sum::<usize>()
-        })
-        .sum()
+    let code = joined_code(src);
+    RAW_PATTERNS.iter().map(|pat| code.matches(pat).count()).sum()
 }
-
-struct Family<'a> {
-    name: &'a str,
-    max_raw: usize,
-    sources: &'a [(&'a str, &'a str)],
-}
-
-const FAMILIES: &[Family<'_>] = &[
-    Family {
-        name: "holes",
-        max_raw: 0,
-        sources: &[
-            ("holes_page.rs", include_str!("../holes_page.rs")),
-            ("thread_page.rs", include_str!("../thread_page.rs")),
-        ],
-    },
-
-];
 
 #[test]
-fn form_seam_guard_covers_only_the_migrated_holes_family() {
-    assert_eq!(FAMILIES.len(), 1, "unmigrated families must not block the holes migration");
-    assert_eq!(FAMILIES[0].name, "holes");
-    assert_eq!(FAMILIES[0].max_raw, 0);
-    let files: Vec<_> = FAMILIES[0].sources.iter().map(|(name, _)| *name).collect();
-    assert_eq!(files, ["holes_page.rs", "thread_page.rs"]);
+fn the_guard_counts_a_raw_call_split_over_two_lines() {
+    assert_eq!(count_raw_calls("if ui\n    .add_enabled(on, b)\n    .clicked() {}"), 1);
+    assert_eq!(count_raw_calls("ui.label(a);\n// ui.button(b)\nlist_row(ui, c);"), 1);
+}
+
+
+#[test]
+fn form_seam_guard_covers_only_the_migrated_families() {
+    let names: Vec<_> = FAMILIES.iter().map(|f| f.name).collect();
+    assert_eq!(names, ["holes", "turning", "multi-axis", "2D", "3D", "operation tabs", "machine"], "unmigrated families must not block a migration");
+    assert!(FAMILIES.iter().all(|f| f.max_raw == 0), "a migrated family has no raw call");
+    let files = |i: usize| FAMILIES[i].sources.iter().map(|(name, _)| *name).collect::<Vec<_>>();
+    assert_eq!(files(0), ["holes_page.rs", "thread_page.rs"]);
+    assert_eq!(files(1), ["turning_page.rs", "turning_more_page.rs", "turning_start_exit_rows.rs", "thread_infeed_page.rs"]);
+    assert_eq!(files(2), ["multiaxis_page.rs", "rotary_page.rs", "multiaxis_deburr_page.rs"]);
+    assert_eq!(files(3).len(), 21, "the 2D family: {:?}", files(3));
+    assert_eq!(files(4), ["mill3d_page.rs", "undercut_page.rs"]);
+    assert_eq!(files(6).len(), 8, "the machine family: {:?}", files(6));
+    assert_eq!(files(5), ["op_page.rs", "op_page/header.rs", "geo_page.rs", "boundary.rs", "heights_page.rs", "feeds_page.rs"]);
 }
 
 #[test]
@@ -99,7 +105,7 @@ impl Default for SeamProbe {
 #[test]
 fn form_seam_controls_preserve_labels_clicks_and_accessible_names() {
     use egui::accesskit::Role;
-    use egui_kittest::Harness;
+    use crate::egui_app::test_harness::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
 
     let mut h = Harness::builder().with_size(egui::Vec2::new(480.0, 260.0)).build_ui_state(
@@ -142,7 +148,7 @@ fn form_seam_controls_preserve_labels_clicks_and_accessible_names() {
 
 // #2295: a wide property pane must use its free space for field names.
 fn assert_property_label_uses_spare_width(checkbox: bool) {
-    use egui_kittest::Harness;
+    use crate::egui_app::test_harness::Harness;
 
     const LABEL: &str = "Maximum spindle acceleration";
     let mut h = Harness::builder().with_size(egui::Vec2::new(560.0, 100.0)).build_ui_state(
@@ -188,7 +194,7 @@ fn checkbox_label_uses_spare_panel_width() {
 fn property_controls_fit_a_narrow_panel_and_checkbox_caption_toggles() {
     use egui_kittest::kittest::Queryable;
     for width in [200.0, 260.0] {
-        let mut h = egui_kittest::Harness::builder()
+        let mut h = crate::egui_app::test_harness::Harness::builder()
             .with_size(egui::Vec2::new(width, 100.0))
             .build_ui_state(
                 |ui, checked: &mut bool| {
@@ -219,7 +225,7 @@ fn truncated_property_label_shows_full_name_on_hover() {
     use egui_kittest::kittest::Queryable;
 
     const LABEL: &str = "Maximum spindle acceleration";
-    let mut h = egui_kittest::Harness::builder()
+    let mut h = crate::egui_app::test_harness::Harness::builder()
         .with_size(egui::Vec2::new(260.0, 100.0))
         .build_ui(|ui| {
             super::prop_row(ui, LABEL, |ui| {
@@ -243,4 +249,70 @@ fn truncated_property_label_shows_full_name_on_hover() {
         h.output().shapes.iter().any(|clipped| has_full_label(&clipped.shape)),
         "hover must show the full name when the label must be cut off"
     );
+}
+
+#[derive(Default)]
+struct MoreProbe {
+    off_hits: usize,
+    on_hits: usize,
+    small_off_hits: usize,
+    on: bool,
+    count: u32,
+    pct: f64,
+}
+
+/// #1122: the helpers the 2D family added keep what the raw calls did:
+/// a greyed-out button takes no click, a check box toggles, a note and a
+/// cut list row keep their text, and a number field in a row is named by
+/// the row.
+#[test]
+fn the_2d_seam_helpers_keep_clicks_text_and_names() {
+    use crate::egui_app::fields::numeric::{Field, UNBOUNDED};
+    use egui::accesskit::Role;
+    use crate::egui_app::test_harness::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let mut h = Harness::builder().with_size(egui::Vec2::new(480.0, 300.0)).build_ui_state(
+        |ui, p: &mut MoreProbe| {
+            if super::button_enabled(ui, false, "Add skim").clicked() {
+                p.off_hits += 1;
+            }
+            if super::button_enabled(ui, true, "Add sync pair").clicked() {
+                p.on_hits += 1;
+            }
+            if super::small_button_enabled(ui, false, "Exclude the picked edges").clicked() {
+                p.small_off_hits += 1;
+            }
+            super::checkbox(ui, &mut p.on, "Use the start point");
+            super::note(ui, "Not taken - the kind has no exit");
+            super::list_row_truncated(ui, "Edge 12 of body 3");
+            super::prop_row(ui, "Tab count", |ui| super::drag_row(ui, &mut p.count, 0..=u32::MAX, Field::new(1.0)));
+            let load = Field { suffix: " %", ..Field::new(0.1) };
+            super::prop_row(ui, "Optimal load", |ui| super::drag_sized_row(ui, &mut p.pct, UNBOUNDED, load));
+        },
+        MoreProbe::default(),
+    );
+    h.run();
+
+    for text in ["Not taken - the kind has no exit", "Edge 12 of body 3"] {
+        assert!(h.query_by_label(text).is_some(), "{text} is on the page");
+    }
+    for row in ["Tab count", "Optimal load"] {
+        let named = h.root().children_recursive().any(|n| {
+            let node = n.accesskit_node();
+            node.role() == Role::SpinButton && node.label().as_deref() == Some(row)
+        });
+        assert!(named, "the {row} field is named by its row");
+    }
+
+    h.get_by_label("Add skim").click();
+    h.get_by_label("Add sync pair").click();
+    h.get_by_label("Exclude the picked edges").click();
+    h.get_by_label("Use the start point").click();
+    h.run();
+
+    assert_eq!(h.state().off_hits, 0, "a greyed-out button takes no click");
+    assert_eq!(h.state().small_off_hits, 0, "a greyed-out small button takes no click");
+    assert_eq!(h.state().on_hits, 1);
+    assert!(h.state().on, "the check box toggles");
 }

@@ -20,8 +20,10 @@
 pub use crate::cutting::{ToolMaterial, WorkMaterial};
 pub use crate::turning_data::TurningData;
 pub use crate::thread_hand::ThreadHand;
+pub use crate::cutter_hand::CutterHand;
 pub use crate::taper::TaperTip;
 pub use crate::form_mill::{FormPreset, FormSpec};
+pub use crate::noncutting::{probe_tool, torch_tool};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolKind {
@@ -94,6 +96,11 @@ pub enum ToolKind {
     Torch,
     /// Abrasive waterjet nozzle: diameter is the stream kerf, rpm is zero.
     Waterjet,
+    /// Laser cutting head (#4081): `diameter` is the beam kerf, rpm is
+    /// zero, and it has no corner radius and no cutting data rows (the
+    /// laser operation states the power and the feed). Only the laser
+    /// operations mount it.
+    Laser,
     /// Sinker EDM electrode (#541): a rectangular solid burned straight
     /// down Z. `diameter` is its X size and `width` its Y size (both
     /// across the burning face), `flute_len` its length below the
@@ -128,10 +135,12 @@ pub enum ToolKind {
     /// Keyseat (Woodruff) cutter (#1444): the same disc-on-a-neck solid
     /// as the T-slot cutter, thinner, read the same way.
     Keyseat,
-    /// Dovetail cutter (#1444): a head widest at the tip that narrows
-    /// upward. `tip_angle` is the angle between the bottom face and the
-    /// flank in degrees (60 for a 60 degree dovetail), `diameter` the
-    /// head's at the tip, `flute_len` the head's height.
+    /// Dovetail cutter (#1444): a head widest at its corner radius
+    /// equator (at the tip when `corner_r` is 0) that narrows upward.
+    /// `tip_angle` is the angle between the bottom face and the flank
+    /// in degrees (60 for a 60 degree dovetail), `diameter` the widest
+    /// head diameter, `corner_r` the bottom corner radius, and
+    /// `flute_len` the head's height.
     Dovetail,
     /// Lollipop (undercut ball) cutter (#1444): a ball of `diameter` on
     /// a narrower neck. `flute_len` is the height above the tip where
@@ -142,6 +151,19 @@ pub enum ToolKind {
     /// bearing at the tip. `diameter` and `flute_len` are the outline's
     /// widest cut and its top. No operation cuts with it yet.
     FormMill,
+    /// Reamer (#3573, [`crate::hole_kinds`]): a multi-flute finishing
+    /// cylinder for a hole that is already drilled. `tip_angle` is the
+    /// lead chamfer's INCLUDED angle (90 for a 45 degree lead) and
+    /// `tip_diameter` the front diameter the chamfer starts at; both 0
+    /// for a square front. The hole cycles ream with it (feed in, feed
+    /// out).
+    Reamer,
+    /// Counterbore (#3573, [`crate::hole_kinds`]): a flat-bottomed
+    /// cutter that opens the mouth of a drilled hole. `tip_diameter` is
+    /// the pilot's diameter (0 for none) and `width` the pilot's length
+    /// below the cutting face. `flute_len` is measured from the tool's
+    /// tip, so it includes the pilot.
+    Counterbore,
 }
 
 impl core::fmt::Display for ToolKind {
@@ -161,6 +183,7 @@ impl core::fmt::Display for ToolKind {
             ToolKind::Probe => "touch probe",
             ToolKind::Torch => "plasma torch",
             ToolKind::Waterjet => "waterjet nozzle",
+            ToolKind::Laser => "laser head",
             ToolKind::Electrode => "sinker electrode",
             ToolKind::ThreadMill => "thread mill",
             ToolKind::ThreadMillSingle => "single-form thread mill",
@@ -170,6 +193,8 @@ impl core::fmt::Display for ToolKind {
             ToolKind::Dovetail => "dovetail cutter",
             ToolKind::Lollipop => "lollipop cutter",
             ToolKind::FormMill => "form mill",
+            ToolKind::Reamer => "reamer",
+            ToolKind::Counterbore => "counterbore",
         };
         f.write_str(s)
     }
@@ -210,6 +235,10 @@ pub struct Tool {
     /// forms); inert for the rest - every other kind reads it as 0.0
     /// and draws flat.
     pub tip_angle: f64,
+    /// The profile a thread mill's teeth are ground to (#987): it decides
+    /// the thread depth, and `tip_angle` must agree with it. Inert on
+    /// every other kind; older tools default to the ISO 60-degree form.
+    pub thread_form: crate::thread_form::ThreadForm,
     /// Thread pitch in mm per turn (ISO coarse for the catalog taps).
     /// Inert unless kind is Tap, where the cycle feeds at rpm x pitch,
     /// or a thread mill (#894): the multi-form's one pitch, the
@@ -221,6 +250,12 @@ pub struct Tool {
     pub pitch_min: f64,
     /// Tap thread hand; older tools default to right-hand.
     pub thread_hand: crate::thread_hand::ThreadHand,
+    /// The cutter's hand (#4031): right-hand cutters run M3, left-hand
+    /// ones need the spindle reversed (M4). Separate from `thread_hand`:
+    /// a left-hand tap cuts a left thread while its spindle may still
+    /// turn right, so the two hands are stated apart. Older tools
+    /// default to right-hand.
+    pub cutter_hand: crate::cutter_hand::CutterHand,
     /// Insert nose radius in mm (the ISO corner circle ground into the
     /// tip): 0.8 is common roughing stock. Inert unless kind is
     /// Turning, where it is the circle the facing verdict sweeps, or
@@ -297,6 +332,10 @@ pub struct Tool {
     /// #3369: a form mill's outline and pilot ([`crate::form_mill`]);
     /// `None` on every other kind.
     pub form: Option<FormSpec>,
+    /// #6120: indexable milling cutter facts (nominal vs max diameter,
+    /// lead angle, APMX, max ramp angle, insert grade, body material,
+    /// seat count and engaged edges). `None` on solid tools.
+    pub indexable: Option<crate::milling_cutter::IndexableFacts>,
 }
 
 impl Tool {
@@ -326,6 +365,9 @@ impl Tool {
         // AddTool / ChangeTool / library refusals already call this.
         if self.kind == ToolKind::Waterjet {
             return crate::waterjet::refusal(self);
+        }
+        if self.kind == ToolKind::Laser {
+            return crate::laser::refusal(self);
         }
         if self.kind == ToolKind::Wire {
             return crate::wire::refusal(self);
@@ -440,7 +482,7 @@ impl Tool {
             // not off this cylinder.
             ToolKind::EndMill | ToolKind::Tap | ToolKind::Bore | ToolKind::Turning
             | ToolKind::Groove | ToolKind::Thread | ToolKind::Form | ToolKind::Torch
-            | ToolKind::Electrode | ToolKind::Waterjet | ToolKind::Wire
+            | ToolKind::Electrode | ToolKind::Waterjet | ToolKind::Laser | ToolKind::Wire
             // A thread mill draws as the cylinder its tooth crests
             // sweep (#894) - the envelope the reach laws read.
             | ToolKind::ThreadMill | ToolKind::ThreadMillSingle
@@ -456,6 +498,13 @@ impl Tool {
                     add_pt(&mut p, 0.0, r);
                 }
             }
+            // #3573: a reamer draws its lead chamfer and a counterbore
+            // its pilot; a square front draws the flat rim.
+            ToolKind::Reamer | ToolKind::Counterbore => {
+                if !crate::hole_kinds::outline(self, &mut p) {
+                    add_pt(&mut p, 0.0, r);
+                }
+            }
             // The chamfer mill's cone is the same picture read the
             // other way in purpose - apex at the tip center opening
             // upward to the full radius - so it shares the drill's
@@ -465,12 +514,19 @@ impl Tool {
                 // half the included angle, meeting the full radius at
                 // z = r / tan(tip/2) - or the flute top first, clamped,
                 // with the straight land above drawn by the shared band
-                // step. Nonsense angles (0, negative) read as a flat.
+                // step. A 180-degree flat-bottom drill (#3902) draws the
+                // flat rim (0, r); nonsense angles (0, negative) fall
+                // through straight to the flute shoulder.
                 // #3368: a flat or ball taper tip draws its own face first.
-                let tan_half = (self.tip_angle.to_radians() * 0.5).tan();
-                if !crate::taper::outline(self, r, zc, &mut p) && tan_half > 0.0 && tan_half.is_finite() {
-                    let zr = (r / tan_half).min(zc);
-                    add_pt(&mut p, zr, (zr * tan_half).min(r));
+                if !crate::taper::outline(self, r, zc, &mut p) {
+                    let flat_drill = self.is_flat_drill();
+                    let tan_half = (self.tip_angle.to_radians() * 0.5).tan();
+                    if !flat_drill && self.tip_angle > 0.0 && self.tip_angle < 180.0 && tan_half > 0.0 && tan_half.is_finite() {
+                        let zr = (r / tan_half).min(zc);
+                        add_pt(&mut p, zr, (zr * tan_half).min(r));
+                    } else if flat_drill {
+                        add_pt(&mut p, 0.0, r);
+                    }
                 }
             }
         }
@@ -517,83 +573,6 @@ pub(crate) fn dome_radius(rad: f64, z: f64) -> f64 {
 #[must_use]
 pub fn catalog() -> Vec<(&'static str, Tool)> {
     crate::catalog_asset::shipped().iter().map(|(n, t)| (n.as_str(), t.clone())).collect()
-}
-
-/// A touch probe of stylus ball `ball_d` mm over a stylus `stylus_len` mm
-/// long (#108): the ball is the whole tip (corner = radius), the probe
-/// body rides as the shank band. `rpm` and `feed` are nominal - the
-/// probe turns no spindle, and the Probe operation states its own
-/// seek and measure feeds - but every tool states them positive.
-#[must_use]
-pub fn probe_tool(ball_d: f64, stylus_len: f64) -> Tool {
-    Tool {
-        kind: ToolKind::Probe,
-        diameter: ball_d,
-        corner_r: ball_d * 0.5,
-        tip_angle: 0.0,
-        pitch: 0.0,
-        pitch_min: 0.0,
-        thread_hand: Default::default(),
-        nose_radius: 0.0,
-        width: 0.0,
-        flute_len: stylus_len,
-        shank_d: 20.0,
-        shank_len: 40.0,
-        holder_d: 0.0,
-        holder_len: 0.0,
-        material_group: String::new(),
-        rpm: 1.0,
-        feed: 300.0,
-        tool_material: None,
-        flutes: None,
-        center_cutting: false,
-        orientation: None,
-        catalog: crate::catalog_fields::ToolCatalog::default(),
-        cutting: Vec::new(),
-        outline: Vec::new(),
-        turning: None,
-        tip_form: Default::default(),
-        tip_diameter: 0.0,
-        form: None,
-    }
-}
-
-/// A plasma torch of kerf width `kerf` mm (#670): the kerf rides as the
-/// diameter, no corner, no spindle (rpm 0), the torch body as a plain
-/// shank. `feed` is a nominal starting value - the plasma op states its
-/// own (or leaves it to the controller's material table).
-#[must_use]
-pub fn torch_tool(kerf: f64) -> Tool {
-    Tool {
-        kind: ToolKind::Torch,
-        diameter: kerf,
-        corner_r: 0.0,
-        tip_angle: 0.0,
-        pitch: 0.0,
-        pitch_min: 0.0,
-        thread_hand: Default::default(),
-        nose_radius: 0.0,
-        width: 0.0,
-        flute_len: 10.0,
-        shank_d: 30.0,
-        shank_len: 100.0,
-        holder_d: 0.0,
-        holder_len: 0.0,
-        material_group: "mild steel".into(),
-        rpm: 0.0,
-        feed: 2500.0,
-        tool_material: None,
-        flutes: None,
-        center_cutting: false,
-        orientation: None,
-        catalog: crate::catalog_fields::ToolCatalog::default(),
-        cutting: Vec::new(),
-        outline: Vec::new(),
-        turning: None,
-        tip_form: Default::default(),
-        tip_diameter: 0.0,
-        form: None,
-    }
 }
 
 #[cfg(test)]

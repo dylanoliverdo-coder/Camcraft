@@ -169,3 +169,26 @@ fn a_zero_height_spike_stays_in_the_envelope() {
     bands_cover_the_outline(&SpunProfile::new(stepped()).expect("valid"));
     assert_eq!(SpunProfile::new(stepped()).expect("valid").bands()[0].r, 12.0);
 }
+
+/// #5960 pre-review probe: a cell takes any finite length, so an arc
+/// radius can be `f64::MAX`. Such a profile is refused by name, or its
+/// outline is all finite - a NaN point would pass the size test (NaN
+/// compares false) and reach the collision envelope.
+#[test]
+fn a_huge_arc_never_gives_a_non_finite_outline() {
+    let finite = |s: &SpunProfile| s.outline().iter().all(|q| q.0.is_finite() && q.1.is_finite());
+    let probe = vec![p(0.0, 0.0), SpunPoint { z: 1e300, r: 1e300, arc: f64::MAX }, p(2e300, 0.0)];
+    assert!(SpunProfile::new(probe).is_err(), "the reviewer's probe is refused");
+    let tool = catalog().into_iter().map(|(_, t)| t).find(|t| SpunProfile::cutter_of(t).is_some());
+    for arc in [f64::MAX, -f64::MAX, 1e308, -1e308, 1e154, -1e154] {
+        for s in [1.0, 10.0, 1e3, 1e100, 1e300, 1e307, f64::MAX / 4.0] {
+            let pts = vec![SpunPoint { z: 0.0, r: 0.0, arc }, SpunPoint { z: s, r: s, arc }, p(2.0 * s, 0.0)];
+            if let Ok(sp) = SpunProfile::new(pts.clone()) {
+                assert!(finite(&sp), "arc {arc}, scale {s}: an accepted outline is finite");
+            }
+            if let Some(Ok(sp)) = tool.as_ref().map(|t| crate::cutter_profile::check(t, pts)) {
+                assert!(finite(&sp), "arc {arc}, scale {s}: an accepted cutter is finite");
+            }
+        }
+    }
+}

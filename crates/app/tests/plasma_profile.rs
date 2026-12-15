@@ -12,6 +12,7 @@
 //! family gate), app::commands (tool, operation create/edit/generate),
 //! app::machine, post::machine::plasma (cuts_plasma), app::project (plasma_dto, tool
 //! kind word), motion::plasma, cl torch records.
+//! The DXF-sketch plasma cuts (#1870) are in `plasma_post/dxf_sketch.rs`.
 
 use flecs_ecs::prelude::World;
 
@@ -82,6 +83,11 @@ fn plasma_op() -> PlasmaOp {
         cut_height: None,
         pierce_delay: None,
         picks: Default::default(),
+        rules: Default::default(),
+        tabs: None,
+        leads: Default::default(),
+        chain_overrides: Vec::new(),
+        finish: Default::default(),
     }
 }
 
@@ -127,7 +133,10 @@ fn the_plasma_family_lives_on_a_plasma_table_only() {
     assert_eq!(OpType::PlasmaProfile.info().family(), Family::Plasma);
     assert_eq!(OpType::PlasmaProfile.info().tool_kinds, &[ToolKind::Torch]);
     assert_eq!(operation::shown_for(Kind::Plasma), vec![Section::Plasma]);
-    assert_eq!(Section::Plasma.kinds_for(Kind::Plasma), vec![OpType::PlasmaProfile.ordinal()]);
+    // #4587: the Center Punch joins the plasma section behind the profile.
+    assert_eq!(Section::Plasma.kinds_for(Kind::Plasma), vec![OpType::PlasmaProfile.ordinal(), OpType::CenterPunch.ordinal()]);
+    assert_eq!(OpType::CenterPunch.info().family(), Family::Plasma);
+    assert_eq!(OpType::CenterPunch.info().tool_kinds, &[ToolKind::Torch]);
     for m in [Kind::Mill, Kind::Lathe, Kind::MillTurn] {
         assert!(!operation::shown_for(m).contains(&Section::Plasma), "{m:?}");
         assert!(!KindInfo::ALL[OpType::PlasmaProfile.ordinal()].admits(m), "{m:?}");
@@ -256,4 +265,122 @@ fn a_picked_top_face_cuts_its_hole_and_outline_the_same_way() {
     let (whole_world, mut h2) = plasma_doc();
     cut(&whole_world, &mut h2, OpParams::PlasmaProfile(plasma_op()));
     assert_eq!(path(&whole_world).plasma, picked.plasma);
+}
+
+/// #4583: the path rules are in the op's stamp - a rule edit reads the
+/// cached cut stale - and an op with no rule keeps the stamp it had.
+#[test]
+fn path_rules_enter_the_stamp_only_when_set() {
+    use camcraft_app::plasma::{CornerRule, PathRules};
+    let (world, _) = plasma_doc();
+    let src = SrcRef::Entity("plate".into());
+    let st = |p: PlasmaOp| operation::current_stamp(&world, TORCH, &src, &OpParams::PlasmaProfile(p), "Plasma1", None).expect("stamps");
+    let corner = |feed: f64| PathRules {
+        corner: Some(CornerRule { angle: 100.0, feed, before: 1.0, after: 1.0, thc_lock: true }),
+        ..PathRules::default()
+    };
+    let plain = st(plasma_op());
+    assert_eq!(plain, st(PlasmaOp { rules: PathRules::default(), ..plasma_op() }));
+    let half = st(PlasmaOp { rules: corner(0.5), ..plasma_op() });
+    assert_ne!(plain, half, "setting a rule must read the cut stale");
+    assert_ne!(half, st(PlasmaOp { rules: corner(0.4), ..plasma_op() }), "a rule's factor is in the stamp");
+}
+
+/// #4585: the tabs are in the op's stamp - a tab edit reads the cached
+/// cut stale - and an op with no tabs keeps the stamp it had.
+#[test]
+fn tabs_enter_the_stamp_only_when_set() {
+    use camcraft_app::operation::{JetTabsOp, TabOverrideOp};
+    use camcraft_app::waterjet::AutoTabs;
+    let (world, _) = plasma_doc();
+    let src = SrcRef::Entity("plate".into());
+    let st = |p: PlasmaOp| operation::current_stamp(&world, TORCH, &src, &OpParams::PlasmaProfile(p), "Plasma1", None).expect("stamps");
+    let auto = |a: AutoTabs| JetTabsOp { width: 2.0, auto: Some(a), ..JetTabsOp::default() };
+    let with = |t: JetTabsOp| st(PlasmaOp { tabs: Some(t), ..plasma_op() });
+    let plain = st(plasma_op());
+    assert_eq!(plain, st(PlasmaOp { tabs: None, ..plasma_op() }));
+    let four = with(auto(AutoTabs::Count(4)));
+    assert_ne!(plain, four, "setting tabs must read the cut stale");
+    assert_ne!(four, with(auto(AutoTabs::Count(3))), "the automatic count is in the stamp");
+    assert_ne!(four, with(auto(AutoTabs::Spacing(4.0))), "a count and a spacing of the same number differ");
+    assert_ne!(four, with(JetTabsOp { width: 3.0, ..auto(AutoTabs::Count(4)) }), "the width is in the stamp");
+    let over = |a: Option<AutoTabs>| JetTabsOp { overrides: vec![TabOverrideOp { near: [20.0, 0.0], auto: a }], ..auto(AutoTabs::Count(4)) };
+    assert_ne!(four, with(over(None)), "an override is in the stamp");
+    assert_ne!(with(over(None)), with(over(Some(AutoTabs::Count(2)))), "an override's own tabs are in the stamp");
+    let off = JetTabsOp { suppress: vec![[20.0, 0.0]], ..auto(AutoTabs::Count(4)) };
+    assert_ne!(four, with(off), "#5169: a suppressed tab is in the stamp");
+}
+
+/// #4585: the tabs round-trip the project file's words, a file without
+/// the new words reads as it always did, and the cut recipe knows that
+/// a manual position or an override carries a coordinate.
+#[test]
+fn tabs_round_trip_the_file_words_and_old_files_read_unchanged() {
+    use camcraft_app::operation::{JetTabsOp, TabOverrideOp};
+    use camcraft_app::project::{params_from_json, params_to_json};
+    use camcraft_app::waterjet::AutoTabs;
+    let tabs = JetTabsOp {
+        count: 1,
+        width: 2.0,
+        at: vec![[0.0, -20.0]],
+        auto: Some(AutoTabs::Spacing(60.0)),
+        overrides: vec![TabOverrideOp { near: [5.0, 0.0], auto: None }, TabOverrideOp { near: [20.0, 0.0], auto: Some(AutoTabs::Count(2)) }],
+        suppress: vec![[0.0, 20.0]],
+    };
+    let op = OpParams::PlasmaProfile(PlasmaOp { tabs: Some(tabs), ..plasma_op() });
+    let json = params_to_json(&op);
+    let words = &json["plasma_profile"]["tabs"];
+    assert_eq!(words["auto"], serde_json::json!({ "spacing": 60.0 }), "{json}");
+    assert_eq!(words["overrides"], serde_json::json!([{ "near": [5.0, 0.0] }, { "near": [20.0, 0.0], "auto": { "count": 2 } }]), "{json}");
+    assert_eq!(words["suppress"], serde_json::json!([[0.0, 20.0]]), "#5169: the suppressed tabs: {json}");
+    assert_eq!(params_from_json(&json).expect("reads"), op);
+    // No tabs: no key, so an untabbed op's file words do not change.
+    let plain = params_to_json(&OpParams::PlasmaProfile(plasma_op()));
+    assert!(plain["plasma_profile"].get("tabs").is_none(), "{plain}");
+    // A tabs object of the first waterjet format (count, width, at) reads
+    // with no automatic tabs, no override and no suppressed tab.
+    let mut old = plain.clone();
+    old["plasma_profile"]["tabs"] = serde_json::json!({ "count": 1, "width": 1.5, "at": [[20.0, 0.0]] });
+    let OpParams::PlasmaProfile(read) = params_from_json(&old).expect("reads") else { panic!("plasma") };
+    let first = JetTabsOp { count: 1, width: 1.5, at: vec![[20.0, 0.0]], auto: None, overrides: Vec::new(), suppress: Vec::new() };
+    assert_eq!(read.tabs, Some(first.clone()));
+    // #5169: no suppressed tab writes no key, so the file words stay.
+    let back = params_to_json(&OpParams::PlasmaProfile(PlasmaOp { tabs: Some(first), ..plasma_op() }));
+    assert!(back["plasma_profile"]["tabs"].get("suppress").is_none(), "{back}");
+}
+
+/// #4584: the plasma cut takes corner loops and the contour overcut
+/// through the commands, the stale stamp and the project file; under
+/// G41/G42 the command door refuses them by name.
+#[test]
+fn corner_loops_and_the_overcut_edit_generate_and_round_trip() {
+    use camcraft_app::sheet::{ContourFinish, CornerLoops, LoopShape};
+    let (world, mut h) = plasma_doc();
+    cut(&world, &mut h, OpParams::PlasmaProfile(plasma_op()));
+    let finish = ContourFinish { corner_loops: Some(CornerLoops { min_angle: 60.0, size: 3.0, shape: LoopShape::Triangle }), overcut: 2.0 };
+    let p1 = OpParams::PlasmaProfile(PlasmaOp { finish, ..plasma_op() });
+    h.execute(&world, EditOperationParams::new(&world, "Plasma1", p1.clone()).expect("edit"));
+    let e = model::find_by_name(&world, "Plasma1").expect("op");
+    assert!(camcraft_app::operation::stale_reason(&world, &e).is_some(), "the edit makes the cached path stale");
+    let stamp = |finish| {
+        let p = OpParams::PlasmaProfile(PlasmaOp { finish, ..plasma_op() });
+        camcraft_app::operation::current_stamp(&world, TORCH, &SrcRef::Entity("plate".into()), &p, "Plasma1", None).map(|g| g.0).expect("stamp")
+    };
+    assert_ne!(stamp(ContourFinish::default()), stamp(finish), "the stamp digests the loops and the overcut");
+    h.execute(&world, GenerateOperation::new(&world, "Plasma1").expect("generates"));
+    let notes = path(&world).notes;
+    assert!(notes.iter().any(|n| n.contains("takes 4 corner loop(s) in the scrap (triangle, maximum reach 3.000 mm from the offset-edge intersection)")), "{notes:?}");
+    assert!(notes.iter().any(|n| n.contains("is cut on 2.000 mm past its start (overcut)")), "{notes:?}");
+    let file = std::env::temp_dir().join(format!("camcraft_plasma_finish_{}.ccam", std::process::id()));
+    camcraft_app::project::save(&world, &file).expect("save");
+    let first = std::fs::read_to_string(&file).expect("read");
+    let again = new_world();
+    camcraft_app::project::load(&again, &file).expect("load");
+    let _ = std::fs::remove_file(&file);
+    let loaded = model::find_by_name(&again, "Plasma1").and_then(|e| model::operation_of(&again, &e)).map(|o| o.params);
+    assert_eq!(loaded, Some(p1));
+    assert!(first.contains("\"shape\": \"triangle\"") && first.contains("\"overcut\": 2.0"), "the words are written");
+    let op = OpParams::PlasmaProfile(PlasmaOp { comp: PlasmaComp::Control, finish, ..plasma_op() });
+    let why = format!("{:?}", EditOperationParams::new(&world, "Plasma1", op).err().expect("refused"));
+    assert!(why.contains("Plasma Profile: corner loops and the overcut are cut on the computer's kerf offset"), "{why}");
 }

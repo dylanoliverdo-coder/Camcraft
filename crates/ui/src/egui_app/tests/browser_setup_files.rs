@@ -77,10 +77,9 @@ fn a_dropped_mch_mounts_by_its_name_and_one_undo_takes_it_away() {
     assert!(camcraft_app::machine::of(&st.world).1.is_some(), "the parsed machine is mounted");
     assert!(session_files::machine_names().contains(&"drop-2950-vmc.mch".to_owned()));
     let listed = library::enumerate(&st.world);
-    assert!(
-        listed.iter().any(|e| e.source.mount_path() == "drop-2950-vmc.mch" && e.is_valid()),
-        "the machine list holds the session entry"
-    );
+    let entry = listed.iter().find(|e| e.source.mount_path() == "drop-2950-vmc.mch").expect("the session catalogue entry");
+    assert!(entry.is_valid());
+    assert!(crate::egui_app::machines_pane::row_label(entry).ends_with(" (this session)"));
     let st = &mut h.state_mut().state;
     st.history.undo(&st.world);
     assert_eq!(machine_path(&h), before, "one undo takes the mount away");
@@ -100,6 +99,79 @@ fn a_dropped_cps_is_selected_and_posts_from_its_bytes() {
 }
 
 #[test]
+fn a_different_same_name_drop_preserves_the_setup_files_and_history() {
+    let mut h = with_setup();
+    let before_mount = machine_path(&h);
+    let before_post = posting::post_of(&h.state().state.world);
+    let machine = "stable-3531.mch";
+    let post = "stable-3531.cps";
+    let machine_text = asset("machines/tormach-770mx.mch");
+    let post_text = asset("posts/grbl.cps");
+
+    for (page, name, kind, original, extra) in [
+        (SetupPage::Machine, machine, "machine", &machine_text, "\n"),
+        (SetupPage::Post, post, "post", &post_text, "\n// different post text\n"),
+    ] {
+        crate::actions::target(&mut h.state_mut().state, UiTarget::SetupNode("Setup1".into(), page));
+        h.run_steps(3);
+        drop_bare(&mut h, vec![(name, original.clone())]);
+        let mut changed = original.clone();
+        changed.extend_from_slice(extra.as_bytes());
+        drop_bare(&mut h, vec![(name, changed)]);
+        let status = h.state().state.issues_view.reasons.text();
+        assert!(status.contains(name) && status.contains(&format!("different {kind} text")), "{status}");
+    }
+
+    let st = &h.state().state;
+    assert_eq!(machine_path(&h), machine);
+    assert_eq!(session_files::machine_text(machine).expect("original machine text").as_bytes(), machine_text);
+    assert_eq!(posting::post_of(&st.world), PostRef::File(post.into()));
+    assert_eq!(posting::script_source(&st.world).expect("original post text").1.as_bytes(), post_text);
+
+    let st = &mut h.state_mut().state;
+    st.history.undo(&st.world);
+    // #6542: the machine drop selected the machine's post; undoing the post drop returns to it.
+    assert_eq!(posting::post_of(&st.world), PostRef::Named("Tormach PathPilot".into()));
+    st.history.undo(&st.world);
+    assert_eq!(posting::post_of(&st.world), before_post);
+    assert_eq!(machine_path(&h), before_mount, "refused drops add no history steps");
+}
+
+#[test]
+fn setup_combos_label_session_entries_and_their_selections() {
+    let mut h = Harness::builder().with_size(Vec2::new(1280.0, 800.0)).build_ui_state(frame, ShellUi::seeded());
+    h.state_mut().state.browser_build = true;
+    h.state_mut().state.pending.push_back(CommandKind::CreateSetup { name: None, datum_from: None });
+    h.run_steps(2);
+    for (page, purpose, combo, name, rel, label) in [
+        (
+            SetupPage::Machine,
+            PickFor::Machine,
+            "Machine library",
+            "label-3531.mch",
+            "machines/tormach-770mx.mch",
+            "Tormach 770MX (label-3531.mch) (this session)",
+        ),
+        (SetupPage::Post, PickFor::Post, "Post", "label-3531.cps", "posts/grbl.cps", "label-3531.cps (this session)"),
+    ] {
+        let st = &mut h.state_mut().state;
+        crate::actions::target(st, UiTarget::SetupNode("Setup1".into(), page));
+        st.run(picked(purpose, name, Ok(asset(rel))));
+        h.run_steps(3);
+        let node = h.get_by(move |node| {
+            node.role() == egui::accesskit::Role::ComboBox && node.label().as_deref() == Some(combo)
+        });
+        assert_eq!(node.accesskit_node().value().as_deref(), Some(label));
+        node.click();
+        h.run_steps(3);
+        h.query_by_label(label).unwrap_or_else(|| panic!("the opened {combo} list should show {label}")).click();
+        h.run_steps(3);
+    }
+    assert_eq!(machine_path(&h), "label-3531.mch");
+    assert_eq!(posting::post_of(&h.state().state.world), PostRef::File("label-3531.cps".into()));
+}
+
+#[test]
 fn several_dropped_files_land_and_each_bad_one_is_refused_by_name() {
     let mut h = with_setup();
     let machine_before = machine_path(&h);
@@ -115,7 +187,7 @@ fn several_dropped_files_land_and_each_bad_one_is_refused_by_name() {
     );
     let st = &h.state().state;
     for bad in ["multi-2950-bad.mch", "multi-2950-bad.cps"] {
-        assert!(st.status.contains(bad), "{bad} is refused by name: {}", st.status);
+        assert!(st.reason_only_in_card(bad), "{bad} is refused by name: {}", st.status);
     }
     assert!(session_files::machine_names().contains(&"multi-2950-good.mch".to_owned()));
     assert!(session_files::post_names().contains(&"multi-2950-good.cps".to_owned()));
@@ -133,13 +205,13 @@ fn a_malformed_pick_is_refused_by_name_and_changes_nothing() {
     let dirty = h.state().state.history.is_dirty();
     let st = &mut h.state_mut().state;
     st.run(picked(PickFor::Machine, "pick-2950-bad.mch", Ok(b"[]".to_vec())));
-    assert!(st.status.contains("pick-2950-bad.mch"), "{}", st.status);
+    assert!(st.reason_only_in_card("pick-2950-bad.mch"), "{}", st.status);
     st.run(picked(PickFor::Machine, "pick-2950-wrong.cps", Ok(asset("posts/grbl.cps"))));
-    assert!(st.status.contains("pick-2950-wrong.cps is not a machine (.mch) file"), "{}", st.status);
+    assert!(st.reason_only_in_card("pick-2950-wrong.cps is not a machine (.mch) file"), "{}", st.status);
     st.run(picked(PickFor::Post, "pick-2950-bad.cps", Ok(b"throw 1;".to_vec())));
-    assert!(st.status.contains("pick-2950-bad.cps"), "{}", st.status);
+    assert!(st.reason_only_in_card("pick-2950-bad.cps"), "{}", st.status);
     st.run(picked(PickFor::Post, "pick-2950-gone.cps", Err("browser read error".into())));
-    assert!(st.status.contains("pick-2950-gone.cps") && st.status.contains("browser read error"), "{}", st.status);
+    assert!(st.reason_only_in_card("pick-2950-gone.cps") && st.reason_only_in_card("browser read error"), "{}", st.status);
     assert_eq!(machine_path(&h), machine_before);
     let st = &h.state().state;
     assert_eq!(posting::post_of(&st.world), post_before);
@@ -208,7 +280,7 @@ fn same_name_folder_and_picker_leave_the_selected_post_and_history_stable() {
     for purpose in [PickFor::Folder, PickFor::Post] {
         st.run(picked(purpose, "stable-3160.cps", Ok(changed.clone())));
         assert!(
-            st.status.contains("stable-3160.cps") && st.status.contains("different post text"),
+            st.reason_only_in_card("stable-3160.cps") && st.reason_only_in_card("different post text"),
             "{}",
             st.status
         );

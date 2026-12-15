@@ -4,7 +4,8 @@
 //!
 //! Gate map (M12.1): covers camcraft_kernel::machining_mesh,
 //! camcraft_kernel::mesh_bound, camcraft_kernel::mesh_bound_blossom,
-//! camcraft_kernel::mesh_bound_spline, camcraft_kernel::mesh_deviation.
+//! camcraft_kernel::mesh_bound_spline, camcraft_kernel::mesh_deviation,
+//! camcraft_kernel::mesh_sweep.
 
 use std::path::PathBuf;
 
@@ -16,10 +17,14 @@ use solidcore::Vec3 as EvalVec3;
 use solidcore::eval::plan::EvalSurface;
 use solidcore::kernel::CancelToken;
 use solidcore_record::Vec3;
-use solidcore_record::brep::Surface;
+use solidcore_record::brep::{Curve, Surface};
 use solidcore_tess::{FacePlan, MeshTolerance, TessPlan};
 
 const TOL: f64 = 0.005;
+
+/// The parallel sweep's gated figure for `spline_revolved.step` at
+/// [`TOL`] (see the multi-face verdict pin below).
+const GOLDEN_GATED: f64 = 5.5873687815301025e-3;
 
 fn solid(file: &str) -> StepSolid {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/models").join(file);
@@ -47,15 +52,25 @@ fn plane_eval(origin: [f64; 3], du: [f64; 3], dv: [f64; 3], u: f64, v: f64) -> [
     [0, 1, 2].map(|i| origin[i] + du[i] * u + dv[i] * v)
 }
 
-/// Pin (Item 2): clean-room STEP fixture with a RationalSpline top dome and a
+/// Pin (Item 2): clean-room STEP fixture with a spline top dome and a
 /// PlacedRevolution outer wall imports cleanly and meshes within tolerance.
+/// #6304: from solidcore 3e0426aa the reader keeps the dome exact, as the
+/// revolution of its spline profile. The earlier reader made it a
+/// RationalSpline surface. Both curved faces are now revolutions of spline
+/// profiles.
 #[test]
 fn spline_and_revolved_step_fixture_meshes_within_tolerance() {
     let s = solid("spline_revolved.step");
-    let has_spline = s.record.faces.iter().any(|f| matches!(f.surface, Surface::Spline { .. } | Surface::RationalSpline { .. }));
-    let has_rev = s.record.faces.iter().any(|f| matches!(f.surface, Surface::PlacedRevolution { .. }));
-    assert!(has_spline, "fixture must contain a Spline or RationalSpline face");
-    assert!(has_rev, "fixture must contain a PlacedRevolution face");
+    let spline_revolutions = s
+        .record
+        .faces
+        .iter()
+        .filter(|f| {
+            matches!(&f.surface, Surface::PlacedRevolution { profile, .. }
+                if matches!(**profile, Curve::Spline { .. } | Curve::RationalSpline { .. }))
+        })
+        .count();
+    assert_eq!(spline_revolutions, 2, "the dome and the outer wall are revolutions of spline profiles");
 
     let m = machining_mesh(&s, TOL, &CancelToken::new())
         .expect("spline_revolved.step must mesh within 0.005 mm");
@@ -202,4 +217,98 @@ fn a_face_with_no_surface_to_measure_is_refused_by_name() {
         let refusal = MeshRefusal::Unmeasured(err).to_string();
         assert!(refusal.contains("deviation not measurable") && refusal.contains("NoSurface"), "{refusal}");
     }
+}
+
+/// Pin (#4200 review): the parallel sweep's verdict for a multi-face
+/// in-tree fixture is the serial one, every run. `spline_revolved.step`
+/// (six faces: a spline top dome, a revolved wall, planes) plans at
+/// [`TOL`] and measures in full (the parallel sweep, faces over the
+/// sweep pool). The same plan is measured again face by face, each face
+/// alone: a one-face plan never starts pool work, so it sweeps on the
+/// calling thread with the full budget, as the serial sweep granted it.
+/// The fold here is `measure_inner`'s own fold. The parallel figures,
+/// the serial fold, and the recorded golden (samples, gated,
+/// worst_face) must all agree: the parallel verdict is the serial one
+/// and it does not move run to run.
+#[test]
+fn the_parallel_sweep_of_a_multi_face_fixture_is_the_serial_verdict() {
+    let s = solid("spline_revolved.step");
+    let (plan, _) = solidcore_tess::plan(&s.record, &MeshTolerance::chord(TOL), 1.8)
+        .expect("spline_revolved.step plans");
+    assert!(plan.faces.len() > 1, "multi-face fixture: {} faces", plan.faces.len());
+    let stop = CancelToken::new();
+    let par = mesh_deviation::measure(&plan, &s.record, &stop).expect("the plan measures in full");
+    // Each face alone on the calling thread, in plan order.
+    let (mut gated, mut samples) = (0.0_f64, 0usize);
+    let mut worst = (0.0_f64, None);
+    for f in &plan.faces {
+        if f.triangles.is_empty() {
+            continue;
+        }
+        let alone = TessPlan {
+            surfaces: f.surface.map(|k| plan.surfaces[k as usize].clone()).into_iter().collect(),
+            faces: vec![FacePlan { surface: Some(0), ..f.clone() }],
+            ..TessPlan::default()
+        };
+        let d = mesh_deviation::measure(&alone, &s.record, &stop).expect("one face measures");
+        assert_eq!(d.worst_face, Some(f.face), "the lone face names itself");
+        gated = gated.max(d.gated);
+        samples = samples.saturating_add(d.samples);
+        if d.gated > worst.0 || worst.1.is_none() {
+            worst = (d.gated, Some(f.face));
+        }
+    }
+    assert_eq!(par.samples, samples, "samples: parallel vs serial fold");
+    assert_eq!(par.gated, gated, "gated: parallel vs serial fold");
+    assert_eq!(par.worst_face, worst.1, "worst_face: parallel vs serial fold");
+    assert!(par.gated > 0.0, "the fixture's gates are measured, not exact zeros");
+    // The golden: the parallel sweep's figures, recorded. A change here
+    // is a changed verdict or a changed plan - re-triage before editing.
+    println!("spline_revolved @ {TOL}: samples={} gated={:.17e} worst_face={:?}", par.samples, par.gated, par.worst_face);
+    // #6304: 101841 before solidcore 3e0426aa, which reads the dome as a
+    // revolution of its spline profile. The gated figure and the worst
+    // face did not move.
+    assert_eq!(par.samples, 102300, "samples golden");
+    assert_eq!(par.worst_face, Some(2), "worst_face golden");
+    // A relative tolerance, not an exact equality: the figure crosses
+    // trigonometric evaluations, whose last bits can differ between
+    // platforms. The parallel-versus-serial asserts above stay exact.
+    let drift = (par.gated - GOLDEN_GATED).abs();
+    assert!(
+        drift <= GOLDEN_GATED.abs() * 1e-9,
+        "gated golden {} vs {} (drift {drift:e})",
+        par.gated,
+        GOLDEN_GATED
+    );
+}
+
+/// The probe path on the same multi-face fixture: a tolerance the
+/// fixture's own bound trips makes the probe stop with a partial figure
+/// that trips the acceptance expression, and a tolerance no face can
+/// reach gives the full sweep's figure exactly (a probe that never stops
+/// is byte-identical to [`mesh_deviation::measure_within`], the same
+/// refinement rule).
+#[test]
+fn the_multi_face_probe_stops_on_a_trip_and_matches_the_full_sweep_on_a_pass() {
+    let s = solid("spline_revolved.step");
+    let (plan, _) = solidcore_tess::plan(&s.record, &MeshTolerance::chord(TOL), 1.8)
+        .expect("spline_revolved.step plans");
+    let stop = CancelToken::new();
+    let snap = camcraft_kernel::mesh_weld::SNAP_MOVE_MM;
+    let trip_tol = GOLDEN_GATED * 0.5;
+    let stopped = mesh_deviation::measure_probe(&plan, &s.record, trip_tol, snap, &stop)
+        .expect("a stopped probe hands back its partial figure");
+    assert!(
+        mesh_deviation::probe_is_over(stopped.largest(), trip_tol, snap),
+        "the partial figure must trip the acceptance expression: {:?}",
+        stopped
+    );
+    // A tolerance past every bound of the fixture: the probe never stops
+    // and must hand back the full sweep's figure, byte for byte.
+    let pass_tol = 1.0;
+    let full = mesh_deviation::measure_within(&plan, &s.record, pass_tol, &stop)
+        .expect("the full sweep measures every face");
+    let passed = mesh_deviation::measure_probe(&plan, &s.record, pass_tol, snap, &stop)
+        .expect("a probe that never stops measures in full");
+    assert_eq!(passed, full, "a probe that never stops is the full sweep");
 }

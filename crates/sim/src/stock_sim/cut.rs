@@ -1,6 +1,6 @@
 //! Split from `stock_sim.rs` by M5.0.1; structure only.
 
-use super::kernel::{MAX_CELLS_PER_AXIS, StockError, part_surface};
+use super::kernel::{cells_across, MAX_CELLS_PER_AXIS, StockError, part_surface};
 use super::dexel::Dexel;
 
 use crate::cl::{Move, MoveKind};
@@ -23,7 +23,7 @@ impl Cone {
     pub fn of(tool: &crate::tools::Tool) -> Option<Self> {
         use crate::tools::ToolKind::{Drill, Taper};
         let angle = tool.tip_angle;
-        if !matches!(tool.kind, Drill | Taper) || !(0.0 < angle && angle < 180.0) {
+        if tool.is_flat_drill() || !matches!(tool.kind, Drill | Taper) || !(0.0 < angle && angle < 180.0) {
             return None;
         }
         let cut = (angle.to_radians() * 0.5).tan();
@@ -151,8 +151,9 @@ impl Dexel {
             ));
         }
         let (x0, y0) = (bx0 - cell, by0 - cell);
-        let nx = (((bx1 - bx0) / cell).ceil() as usize + 2).max(1);
-        let ny = (((by1 - by0) / cell).ceil() as usize + 2).max(1);
+        // `cells_across` (#4012), then the one cell of margin each side.
+        let nx = cells_across(bx1 - bx0, cell) + 2;
+        let ny = cells_across(by1 - by0, cell) + 2;
         if nx > MAX_CELLS_PER_AXIS || ny > MAX_CELLS_PER_AXIS {
             return Err(StockError::Invalid(format!(
                 "grid would be {nx}x{ny} cells; at most {MAX_CELLS_PER_AXIS} per axis"
@@ -210,6 +211,10 @@ pub fn simulate(dex: &mut Dexel, ops: &[SimOp]) -> Result<(), StockError> {
                 return Ok(());
             }
             Ok(None) => {}
+            // Past the exact read's budgets (a whole-model rough leaves thousands of sweeps) the columns
+            // take the cut, as `Body::carry_side` takes the column hull at the turn: refused, the app
+            // judged every later op against the uncut block. The history keeps its cuts, unread.
+            Err(e) if e == super::carry_exact::READ_BUDGET || e == super::carry_history::RAY_SPENT => h.active = false,
             Err(e) => {
                 h.cuts.truncate(n);
                 dex.history = history;
@@ -219,17 +224,23 @@ pub fn simulate(dex: &mut Dexel, ops: &[SimOp]) -> Result<(), StockError> {
     }
     let chord_tol = (dex.cell * 0.25).max(1e-9);
     for op in ops {
-        for m in op.moves {
-            match (op.cone, op.corner) {
-                (Some(cone), _) => dex.subtract_taper(m, op.radius, cone, chord_tol),
-                (None, Some(c)) => dex.subtract_bull(m, op.radius, c, chord_tol),
-                (None, None) if op.ball => dex.subtract_ball(m, op.radius, chord_tol),
-                (None, None) => dex.subtract(m, op.radius, chord_tol),
-            }
-        }
+        subtract_moves(dex, op, op.moves, chord_tol);
     }
     dex.history = history;
     Ok(())
+}
+
+/// Subtract `moves` (a contiguous slice of `op.moves`) from `dex` using
+/// `op`'s cutter atom. Shared by `simulate` and the NC rapid-stock probe.
+pub(crate) fn subtract_moves(dex: &mut Dexel, op: &SimOp, moves: &[Move], chord_tol: f64) {
+    for m in moves {
+        match (op.cone, op.corner) {
+            (Some(cone), _) => dex.subtract_taper(m, op.radius, cone, chord_tol),
+            (None, Some(c)) => dex.subtract_bull(m, op.radius, c, chord_tol),
+            (None, None) if op.ball => dex.subtract_ball(m, op.radius, chord_tol),
+            (None, None) => dex.subtract(m, op.radius, chord_tol),
+        }
+    }
 }
 
 /// The column engine's refusal of a tilted tool, said once so every
@@ -295,6 +306,46 @@ pub(crate) fn check_ops(ops: &[SimOp]) -> Result<(), StockError> {
         }
     }
     Ok(())
+}
+
+impl SimOp<'_> {
+    /// An exceptional operation needs the original batch to preserve its
+    /// diagnostic order and operation index.
+    #[must_use]
+    pub fn needs_column_batch_validation(&self) -> bool {
+        check_ops(std::slice::from_ref(self)).is_err() || first_posed(self.moves).is_some()
+    }
+}
+
+impl Dexel {
+    /// True for a lattice whose prior sweeps do not affect the next cut's
+    /// validation or geometry through a carried body.
+    #[must_use]
+    pub fn has_plain_column_history(&self) -> bool {
+        self.history.as_ref().is_none_or(|h| !h.active && h.entry.is_none() && h.mesh.is_none() && h.clips.is_empty())
+    }
+
+    /// Resident allocation for a plain column used by the prior cache.
+    /// Charge the full payload of each receipt even if it shares an Arc.
+    #[must_use]
+    pub fn prior_cache_bytes(&self) -> usize {
+        use super::tiles::{TILE, Tile};
+        use std::mem::size_of;
+
+        let slots = self.tiles.capacity().saturating_mul(size_of::<Option<Tile>>());
+        let cut_tiles = self.tiles.iter().filter(|t| matches!(t, Some(Tile::Cut(_)))).count();
+        let columns = cut_tiles.saturating_mul(size_of::<[f64; TILE * TILE]>());
+        let history = self.history.as_ref().map_or(0, |h| {
+            use super::carry_history::{Cut, History};
+            use super::carry_profile::Profile;
+            use super::field_sweep::Sweep;
+
+            let records = h.cuts.capacity().saturating_mul(size_of::<Cut>());
+            let payload = h.cuts.len().saturating_mul(size_of::<Profile>() + size_of::<Sweep>() + 4 * size_of::<usize>());
+            (size_of::<History>() + 2 * size_of::<usize>()).saturating_add(records).saturating_add(payload)
+        });
+        size_of::<Self>().saturating_add(slots).saturating_add(columns).saturating_add(history)
+    }
 }
 
 #[cfg(test)]

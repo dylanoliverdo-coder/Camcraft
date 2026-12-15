@@ -1,6 +1,6 @@
 //! Split from `finishing3d.rs` by M5.0.1; structure only.
 
-pub use super::validate::{scallop_stepdown, scallop_stepover};
+pub use super::validate::{chord_budget, scallop_stepdown, scallop_stepover};
 pub(super) use super::validate::{dirs, refinement_floor, validate};
 
 /// Note prefix pushed onto [`crate::cl::Toolpath::notes`] when the
@@ -154,10 +154,24 @@ pub struct Finish3DParams {
     pub stepover: Option<f64>,
     /// Ball-nose diameter, mm.
     pub tool_diameter: f64,
-    /// Surface deviation budget, mm - both directions. It sets the
-    /// stepdown and the arc-fit chord budget together: the rings are
-    /// promised within `tol` of the true tangent locus.
+    /// The cusp height, mm: the highest ridge the scallop law leaves
+    /// between adjacent passes. It authors the stepdown, the raster
+    /// stepover and the convex scan's sample count; and, with no
+    /// `chord_tolerance` stated, the fitted line and arc budget too
+    /// (the quarter split, [`chord_budget`]) - the job one number did
+    /// before #4627 split it.
     pub tolerance: f64,
+    /// The chord tolerance, mm (#4627): the largest error a fitted
+    /// line or arc may leave against the model, the 2D tolerance's
+    /// grammar. `None` - every file before #4627 and every op at
+    /// Auto - rides the cusp height's own quarter split, byte for
+    /// byte, as if this field had never arrived. A stated value
+    /// authors the march's chord bisection and the ring arcs alone;
+    /// the cusp height still authors the pass spacing and the verdict
+    /// budget. The raster's bisection keeps its stock-simulation cap
+    /// (`raster.rs`), so a stated value above 0.005 mm changes the
+    /// ring arcs and not the shallow line's sample string.
+    pub chord_tolerance: Option<f64>,
     pub clearance_z: f64,
     pub retract_z: Option<f64>,
     /// Tip-Z of the first (highest) ring.
@@ -285,3 +299,19 @@ pub(super) const BLEND_MZ: f64 = 0.866_025_403_784_438_7;
 /// at distance exactly `r` from it, and float says `r ± 1e-9·r`.
 /// Accept contact within this much bite.
 pub(super) const TOUCH_EPS: f64 = 1e-7;
+
+/// The programmed floor, one rule for every reader (#4755): a tip
+/// keeps `bottom_z` to the float skin `TOUCH_EPS` only, the same floor
+/// `support_at` keeps. The tolerance is the surface fit's currency,
+/// never slack on the floor the user programmed.
+pub(super) fn below_floor(tip: f64, p: &Finish3DParams) -> bool {
+    tip < p.bottom_z - TOUCH_EPS
+}
+
+/// The programmed Top, one rule for the crease pair and Geodesic: a
+/// tip may stand up to `tolerance` over `top_z` (#4973, recorded in
+/// `docs/decisions/4973-crease-top.md`). Slack over Top is air, not a
+/// bite; the floor above is exact on purpose.
+pub(super) fn above_ceiling(tip: f64, p: &Finish3DParams) -> bool {
+    tip > p.top_z + p.tolerance
+}

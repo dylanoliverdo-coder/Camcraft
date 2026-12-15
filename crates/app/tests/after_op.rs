@@ -5,7 +5,11 @@
 //! Gate map (M4.4): covers app::commands (EditOperationParams::with_after
 //! / with_suppressed, SetPostOptions), app::posting (program_ops,
 //! stream_records), app::project, app::schema, post::post
-//! (AfterOperation, dump), assets/posts/*.cps.
+//! (AfterOperation, dump), assets/posts/*.cps. #5855: app::active_program,
+//! app::script, app::mcp (verify).
+
+#[allow(dead_code)]
+mod verify_paths;
 
 use flecs_ecs::prelude::World;
 
@@ -22,7 +26,7 @@ use camcraft_app::tools::catalog;
 use camcraft_app::world::new_world;
 
 fn face_params(cut_z: f64) -> OpParams {
-    OpParams::Face {
+    OpParams::Face { floor_stock: 0.0,
         holes: Default::default(),
         blend_turns: false, blend_radius: None,
         tilt: None,
@@ -268,6 +272,86 @@ fn a_suppressed_stale_op_does_not_hold_the_post() {
     let cmd = EditOperationParams::with_suppressed(&world, "Face2", true).expect("suppress");
     history.execute(&world, cmd);
     assert!(posting::stream_records(&world).is_ok(), "a suppressed op is out of the program");
+}
+
+/// Two faces, Face2 stale (its cut depth moved) and then suppressed.
+fn stale_suppressed_second_face() -> (World, History) {
+    let (world, mut history) = two_faces(AfterOperation::None);
+    history.execute(&world, EditOperationParams::new(&world, "Face2", face_params(18.0)).expect("edit"));
+    history.execute(&world, EditOperationParams::with_suppressed(&world, "Face2", true).expect("suppress"));
+    (world, history)
+}
+
+/// #5855: the script, MCP and the post judge the same active program. A
+/// stale op the user suppressed is out of it on all three.
+#[test]
+fn a_suppressed_stale_op_is_out_of_the_program_for_script_mcp_and_post() {
+    let (world, _history) = stale_suppressed_second_face();
+    let doc = verify_paths::saved(&world, "stale-suppressed");
+    // The fixture stands after the load: Face1 fresh, Face2 stale - and
+    // the inventory still lists both, the suppressed one included.
+    let rows = verify_paths::script_operations(&doc);
+    assert_eq!(rows, vec![("Face1".to_owned(), "ok".to_owned()), ("Face2".to_owned(), "stale".to_owned())]);
+
+    let program = verify_paths::script_post(&doc, "stale-suppressed").expect("the post accepts the active program");
+    assert!(program.contains("Face1") && !program.contains("Face2"), "{program}");
+
+    let script = verify_paths::script_verify(&doc, &[]);
+    assert!(script["gate"]["skipped"].is_null(), "the gate judges the active program: {script}");
+    assert_eq!(script["gate"]["ok"], serde_json::json!(true), "{script}");
+    assert_eq!(script["ok"], serde_json::json!(true), "verify agrees with the post: {script}");
+    assert_eq!(script["not_in_program"], serde_json::json!(["Face2"]), "the suppressed op is named: {script}");
+    assert_eq!(script["operations"].as_array().map(Vec::len), Some(2), "every operation keeps its row: {script}");
+
+    let mcp = verify_paths::mcp_verify(&doc, None).expect("verify answers");
+    assert_eq!(mcp["ok"], serde_json::json!(true), "MCP agrees with the post: {mcp}");
+    assert!(verify_paths::gate_findings(&mcp).is_empty(), "{mcp}");
+    let _ = std::fs::remove_file(&doc);
+}
+
+/// #5855: every operation suppressed is an empty active program - each
+/// path refuses it with the same words, and none of them panics.
+#[test]
+fn an_empty_active_program_is_refused_by_script_mcp_and_post() {
+    let (world, mut history) = stale_suppressed_second_face();
+    history.execute(&world, EditOperationParams::with_suppressed(&world, "Face1", true).expect("suppress"));
+    let want = "no operations to post: every operation is suppressed";
+    let doc = verify_paths::saved(&world, "all-suppressed");
+
+    let err = verify_paths::script_post(&doc, "all-suppressed").expect_err("nothing to post");
+    assert!(err.contains(want), "{err}");
+
+    let script = verify_paths::script_verify(&doc, &[]);
+    assert_eq!(script["ok"], serde_json::json!(false), "{script}");
+    assert!(script["gate"]["skipped"].is_null(), "refused, not skipped as stale: {script}");
+    assert_eq!(verify_paths::gate_problems(&script), vec![want.to_owned()], "{script}");
+
+    let mcp = verify_paths::mcp_verify(&doc, None).expect("verify answers");
+    assert_eq!(mcp["ok"], serde_json::json!(false), "{mcp}");
+    assert_eq!(verify_paths::gate_findings(&mcp), vec![want.to_owned()], "{mcp}");
+    let _ = std::fs::remove_file(&doc);
+}
+
+/// #5855: `verify` of a suppressed operation by name says it is not in
+/// the program (never `ok`), and still judges the program that posts.
+#[test]
+fn verify_of_a_suppressed_op_by_name_says_it_is_not_in_the_program() {
+    let (world, _history) = stale_suppressed_second_face();
+    let doc = verify_paths::saved(&world, "named-suppressed");
+    let mcp = verify_paths::mcp_verify(&doc, Some("Face2")).expect("verify answers");
+    for report in [verify_paths::script_verify(&doc, &["Face2"]), mcp] {
+        assert_eq!(report["ok"], serde_json::json!(false), "a suppressed op does not post: {report}");
+        assert_eq!(report["not_in_program"], serde_json::json!(["Face2"]), "{report}");
+        assert_eq!(report["operations"][0]["suppressed"], serde_json::json!(true), "{report}");
+        assert_eq!(report["gate"]["ok"], serde_json::json!(true), "the active program is still judged: {report}");
+    }
+    // The active op by name is the post's own verdict.
+    let mcp = verify_paths::mcp_verify(&doc, Some("Face1")).expect("verify answers");
+    for report in [verify_paths::script_verify(&doc, &["Face1"]), mcp] {
+        assert_eq!(report["ok"], serde_json::json!(true), "{report}");
+        assert_eq!(report["not_in_program"], serde_json::json!([]), "{report}");
+    }
+    let _ = std::fs::remove_file(&doc);
 }
 
 #[test]

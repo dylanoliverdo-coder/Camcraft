@@ -16,21 +16,43 @@ camcraft-app = { workspace = true }
 # #2620: the headless device policy (`headless_gpu`) lives in the compute
 # seam crate, so the renderer and the GPU kernels share one adapter choice.
 camcraft-gpu = { workspace = true }
+# #4394: the design system (theme tokens, theme files, contrast checks);
+# egui + serde_json only. docs/decisions/4394-ui-kit-crate.md.
+camcraft-ui-kit = { workspace = true }
+# SolidCraft UI kit (#655): pinned git revision of upstream SolidCraft,
+# MIT OR Apache-2.0 at this rev (see
+# RECOMMENDED.md, entry "#655 - Use the SolidCraft UI kit from a pinned git revision"). Keep the rev equal to the
+# [patch.crates-io] rev in the root Cargo.toml. The full kit also owns
+# viewport chrome, so keep it out of camcraft-ui-kit.
+solidcraft-ui-kit = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
+solidcraft-theme = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
+# The interface faces (IBM Plex, OFL 1.1; decision 659-solidcraft-look).
+solidcraft-look = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
+# The kit's widget registry (already in the lock through the kit): the
+# shell clears it as each frame starts (#5268).
+solidcraft-ui-registry = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
+# The view compass reads its hover text from the kit text catalogue (#5963);
+# since #5953 the kit's report card and status pill read their words by id
+# too. The shell installs one English catalog (`layout/kit_text.rs`).
+solidcraft-ui-text = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
+# #5229: the workspace's panel placement model (already in the lock through
+# the kit, which hosts it in `panel_runtime`). Pure Rust, wasm-safe; the
+# workspace seam builds its layouts, saved setups and the converter of old
+# setups on its types. Decision docs/decisions/5229-panel-layout-engine.md.
+solidcraft-panel-layout = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
 flecs_ecs = { workspace = true }
 winit = { workspace = true }
 image = { workspace = true }
-# The shell stack (M1.4.2): egui + its winit/wgpu adapters + the dock
-# area. egui_wgpu re-exports wgpu - the unified workspace wgpu - so
+# The shell stack (M1.4.2): egui + its winit/wgpu adapters. egui_wgpu re-exports wgpu - the unified workspace wgpu - so
 # viewport.rs and the renderer agree on types without a second dep line.
 egui = { workspace = true }
 egui-wgpu = { workspace = true }
-egui_dock = { workspace = true }
 # Theme files (M6.1 B): the camcraft-theme/1 reader walks serde_json
 # Values directly - every refusal names the key it tripped on, which a
 # derived deserializer's error soup cannot promise.
 serde_json = { workspace = true }
-# #2339: the dock tab names the saved panel arrangement in its own JSON, so
-# egui_dock's serde form (behind its "serde" feature) has a Tab to read.
+# #2339/#5229: the pane tab names itself in the saved panel setups, and the
+# converter of old setups reads those names back.
 serde = { workspace = true }
 # #163: native diagnostics are `tracing` events (the diag seam), printed by
 # the subscriber `camcraft_app::logging::init` installs in main.

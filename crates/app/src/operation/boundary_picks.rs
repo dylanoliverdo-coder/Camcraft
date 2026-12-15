@@ -88,6 +88,9 @@ pub(super) fn picks_geom(
     params: &OpParams,
     frame: Option<&crate::cl::TiltedFrame>,
 ) -> Result<OpenGeom, GenError> {
+    if let Some(r) = super::boundary_sketch::ring(world, setup, picks, params) {
+        return Ok(OpenGeom::Ring(r?));
+    }
     // The contour walk is the one that hands open runs back instead of
     // refusing or running them out - the reading a boundary wants.
     let probe = retype_params(params, OpType::Contour as usize);
@@ -139,17 +142,23 @@ pub fn boundary_pick_shape(world: &World, setup: Option<&str>, picks: &[GeoSel],
 
 /// The Apply door for the Boundary group: an include / exclude whose
 /// picks spell an open chain, named with its entry number and the two
-/// ways out. `None` when every picked include / exclude closes (or does
-/// not resolve at all - generation names that, as before).
+/// ways out, or (#5640) any boundary seen edge-on along the tool axis.
+/// `None` otherwise (an unresolved pick is generation's to name).
 #[must_use]
 pub fn area_pick_issue(world: &World, setup: Option<&str>, area: &AreaControls, params: &OpParams) -> Option<String> {
+    if let Some(why) = area.open.as_ref().and_then(|o| edge_on(&boundary_pick_shape(world, setup, &o.picks, params))) {
+        return Some(format!("the Open boundary {why}"));
+    }
     area.extra.iter().enumerate().find_map(|(i, b)| {
         let BoundaryShape::Picks(p) = &b.shape else {
             return None;
         };
+        let role = if b.mode == BoundaryMode::Include { "Include" } else { "Exclude" };
         let shape = boundary_pick_shape(world, setup, p, params);
+        if let Some(why) = edge_on(&shape) {
+            return Some(format!("boundary {} ({role}) {why}", i + 1));
+        }
         shape.is_open().then(|| {
-            let role = if b.mode == BoundaryMode::Include { "Include" } else { "Exclude" };
             format!(
                 "boundary {} ({role}) is an open chain ({}) - an include / exclude must enclose an area: Shift-click or 'Extend to loop' to close it, or set its role to Open",
                 i + 1,
@@ -157,6 +166,14 @@ pub fn area_pick_issue(world: &World, setup: Option<&str>, area: &AreaControls, 
             )
         })
     })
+}
+
+/// A pick collapsed along the tool axis; a ring only the stitcher
+/// closed is an edge pick in progress (#1726) and passes.
+fn edge_on(shape: &PickShape) -> Option<String> {
+    let PickShape::Invalid(why) = shape else { return None };
+    (why.contains(LINE_FROM_ABOVE) && !why.contains(STITCHED_RIM))
+        .then(|| format!("is seen edge-on along the operation's tool axis and bounds no area there: {why}"))
 }
 
 /// Why the operation's area controls refuse as the world stands (the

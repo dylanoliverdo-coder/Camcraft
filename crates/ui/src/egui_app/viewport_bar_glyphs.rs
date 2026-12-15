@@ -183,6 +183,8 @@ pub(super) fn draw(
                 );
             }
         }
+        Nav::Front | Nav::Back | Nav::Left | Nav::Right | Nav::Top | Nav::Bottom | Nav::Generate
+        | Nav::Simulate | Nav::Post => super::super::viewport_toolbar_glyphs::draw(ui, kind, r, s),
         Nav::Orbit => {
             // The orbit ring with the eye-satellite riding it.
             let c = r.center();

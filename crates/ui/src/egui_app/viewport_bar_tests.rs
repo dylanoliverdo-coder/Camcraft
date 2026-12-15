@@ -64,36 +64,66 @@ fn display_button_toggles_the_menu_and_wire_works_from_each_mode() {
     assert!(state.pending.is_empty(), "view state, never a command");
 }
 
+/// #6191: the pill's exact width, centre and bottom-edge pins left (pixel
+/// only); the pill stands in the pane and holds each of its buttons.
 #[test]
 fn bar_fits_its_buttons() {
-    assert_eq!(NAVS.len(), NAV_COUNT, "NAV_COUNT sizes the ribbon");
-    let count = NAVS.len() as f32;
-    let width = count * NAV_PX + (count - 1.0) * NAV_GAP + 2.0 * PAD;
-    assert!((BAR_W - width).abs() < 1e-6, "the ribbon is as wide as its buttons");
+    assert_eq!(NAVS.len(), NAV_COUNT, "NAV_COUNT counts every kind");
     let pane = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 600.0));
     let bar = bar_rect(pane);
-    assert!((bar.width() - BAR_W).abs() < 1e-6);
-    assert!(
-        (bar.center().x - pane.center().x).abs() < 1e-3,
-        "the ribbon is centred on the bottom edge"
-    );
-    assert!(
-        (bar.max.y - (pane.max.y - BOTTOM_MARGIN)).abs() < 1e-3,
-        "it rests on the bottom edge"
-    );
+    assert!(pane.contains_rect(bar), "the pill {bar:?} stands in the pane {pane:?}");
     let kids = buttons(bar);
-    assert_eq!(kids.len(), NAVS.len());
+    assert_eq!(kids.len(), super::super::viewport_toolbar::default_bar().len());
     assert!(kids.iter().all(|(_, r)| bar.contains(r.min) && bar.contains(r.max)));
-    let last = kids.last().map(|(k, r)| (*k, *r));
-    assert_eq!(
-        last.map(|(k, _)| k),
-        NAVS.last().copied(),
-        "the last button is the last in the list"
-    );
-    assert!(
-        last.is_some_and(|(_, r)| bar.contains(r.max)),
-        "the last button sits inside the ribbon"
-    );
+}
+
+/// #5892: the pill holds Display and the default toolbar buttons, in the
+/// default order, each with an accessible name.
+#[test]
+fn the_pill_holds_display_and_the_default_toolbar_buttons() {
+    let pane = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1366.0, 768.0));
+    let kinds: Vec<Nav> = buttons(bar_rect(pane)).iter().map(|(k, _)| *k).collect();
+    assert_eq!(kinds, super::super::viewport_toolbar::default_bar());
+    assert!(kinds.iter().all(|k| !label(*k).is_empty()), "each button has a name");
+}
+
+/// #5497: at 1024 x 640 with both panes open the view room is about 450 px:
+/// the pill is there and every button is reachable, directly or through the
+/// Display menu. On a narrower room the pill shrinks to the Display button,
+/// and it never goes away.
+#[test]
+fn a_narrow_view_keeps_the_pill_and_every_button_reachable() {
+    for w in [1366.0_f32, 450.0, 300.0, 200.0, crate::egui_app::viewport_hud::min_width()] {
+        let pane = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, 640.0));
+        let hud = crate::egui_app::viewport_hud::Hud::new(pane);
+        let hud = hud.unwrap_or_else(|| panic!("a {w} px view room has its pill"));
+        let d = hud.nav_rect(Nav::Display);
+        assert!(d != egui::Rect::ZERO && hud.bar.contains(d.min) && hud.bar.contains(d.max), "{w}: Display is drawn");
+        for kind in NAVS {
+            let direct = hud.nav_rect(kind) != egui::Rect::ZERO;
+            let in_menu = MENU_TOOLS.contains(&kind)
+                || (is_compact(pane) && super::super::viewport_toolbar::DEFAULT.contains(&kind))
+                // A button off the bar is one the person can put there.
+                || super::super::viewport_toolbar::CATALOGUE.contains(&kind)
+                || matches!(kind, Nav::Axes | Nav::Projection);
+            assert!(direct || in_menu, "{kind:?} is out of reach at {w} px");
+        }
+        assert_eq!(is_compact(pane), w < FULL_W + 48.0);
+    }
+}
+
+/// #5497: every toggle that left the pill is a row of the Display menu and
+/// keeps its effect (the row calls the button's own `act`).
+#[test]
+fn every_old_toggle_is_still_in_the_display_menu() {
+    for kind in MENU_TOOLS {
+        assert!(!PILL_NAVS.contains(&kind), "{kind:?} is not in the pill");
+        assert!(!label(kind).is_empty() && !tooltip(kind, &State::new()).is_empty());
+        let mut state = State::new();
+        assert!(!is_active(&state, kind));
+        act(&mut state, kind);
+        assert!(is_active(&state, kind), "{kind:?} turns on");
+    }
 }
 
 #[test]
@@ -202,13 +232,26 @@ fn every_bottom_toolbar_button_explains_its_action_on_hover() {
         (Nav::Move, "Move part", "Show handles to move the selected part."),
         (Nav::Rotate, "Rotate part", "Show rings to rotate the selected part."),
         (Nav::Projection, "Projection", "Switch between perspective and orthographic views."),
-        (Nav::Orbit, "Orbit", "Drag to turn the camera around the model."),
-        (Nav::Pan, "Pan", "Drag to move the view sideways."),
-        (Nav::Zoom, "Zoom", "Drag to move the camera closer or farther."),
+        (Nav::Orbit, "Orbit", "Mouse drag turns the camera around the model."),
+        (Nav::Pan, "Pan", "Mouse drag moves the view sideways."),
+        (Nav::Zoom, "Zoom", "Mouse drag moves the camera closer or farther."),
+        (Nav::Front, "Front view", "Look at the model from the front."),
+        (Nav::Back, "Back view", "Look at the model from the back."),
+        (Nav::Left, "Left view", "Look at the model from the left."),
+        (Nav::Right, "Right view", "Look at the model from the right."),
+        (Nav::Top, "Top view", "Look down at the model from above."),
+        (Nav::Bottom, "Bottom view", "Look up at the model from below."),
+        (Nav::Generate, "Generate", "Generate the selected operation's toolpath"),
+        (Nav::Simulate, "Simulate", "Simulate the tool moves"),
+        (Nav::Post, "Post", "Post the NC program"),
     ];
     assert_eq!(expected.len(), NAVS.len());
     let mut missing = Vec::new();
     for (kind, name, action) in expected {
+        if !super::super::viewport_toolbar::default_bar().contains(&kind) {
+            assert!(tooltip(kind, &State::new()).contains(action), "{kind:?} menu row tooltip");
+            continue;
+        }
         let text = hover_text(kind, true, false);
         if !text.contains(name) || !text.contains(action) {
             missing.push(format!("{kind:?}: expected {name:?} and {action:?}; painted: {text:?}"));
@@ -219,9 +262,12 @@ fn every_bottom_toolbar_button_explains_its_action_on_hover() {
 
 #[test]
 fn bottom_toolbar_does_not_show_tooltips_outside_or_when_hover_is_suppressed() {
-    for kind in NAVS {
-        assert!(hover_text(kind, true, true).is_empty(), "{kind:?}: pointer outside toolbar");
-        assert!(hover_text(kind, false, false).is_empty(), "{kind:?}: hover suppressed during drag");
+    // The bar paints the Display button's word in each frame; that is no
+    // tooltip.
+    let quiet = |text: String| text.trim() == DISPLAY_WORD;
+    for kind in super::super::viewport_toolbar::default_bar() {
+        assert!(quiet(hover_text(kind, true, true)), "{kind:?}: pointer outside toolbar");
+        assert!(quiet(hover_text(kind, false, false)), "{kind:?}: hover suppressed during drag");
     }
 }
 
@@ -283,3 +329,37 @@ fn typed_move_and_turn_respect_units_and_refuse_bad_input() {
 #[path = "viewport_bar_tooltip_tests.rs"]
 mod tooltip_tests;
 
+
+/// #5231: the ribbon has revD's card corners (radius 8, not round ends), at
+/// rest and when the Move / Rotate controls row extends it; each button
+/// stays inside the corner curve.
+#[test]
+fn the_ribbon_has_revd_card_corners_at_rest_and_extended() {
+    let pane = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 600.0));
+    let bar = bar_rect(pane);
+    let r = pill_radius();
+    assert!((r - 8.0).abs() < 1e-6, "revD's card radius");
+    assert!(r < bar.height() * 0.5, "not round ends");
+    for (_, b) in buttons(bar) {
+        assert!(bar.contains_rect(b), "button {b:?} is inside the ribbon");
+    }
+    assert!(bar.max.y <= pane.max.y - HINT_ROW, "the pill leaves the hint line its row");
+}
+
+/// #5231: the Display button is wide, carries the word "Display" and keeps
+/// its place; the buttons after it shift right and the row stays inside the
+/// ribbon.
+#[test]
+fn the_display_button_is_wide_and_the_row_stays_in_the_ribbon() {
+    let pane = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 600.0));
+    let bar = bar_rect(pane);
+    let row = buttons(bar);
+    let (_, d) = row.iter().find(|(k, _)| *k == Nav::Display).expect("the Display button");
+    assert!((d.width() - DISPLAY_W).abs() < 1e-6, "the Display button has room for its word");
+    assert_eq!(DISPLAY_WORD, "Display");
+    for pair in row.windows(2) {
+        assert!(pair[0].1.max.x + NAV_GAP - 1e-4 <= pair[1].1.min.x, "buttons do not overlap: {pair:?}");
+    }
+    let last = row.last().expect("buttons").1;
+    assert!((bar.max.x - PAD - last.max.x).abs() < 1e-3, "the last button ends at the ribbon's padding");
+}

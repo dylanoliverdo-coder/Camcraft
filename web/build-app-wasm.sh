@@ -135,7 +135,16 @@ grep -q "^version = \"$FLECS_SYS_VER\"" <(grep -A1 '^name = "flecs_ecs_sys"$' "$
 (cd "$ROOT" && cargo fetch --locked) || die "cargo fetch failed"
 REG="${CARGO_HOME:-$HOME/.cargo}/registry/src"
 src_of() { find "$REG" -maxdepth 2 -type d -name "$1" | head -1; }
-FLECS_SRC="$(src_of "flecs_ecs-$FLECS_VER")"
+# #5832: since #5510 the workspace patches flecs_ecs to the vendored copy, so
+# cargo no longer downloads it into the registry. The vendored 0.2.2 copy is
+# the source when it exists (the published crate plus the target C char cast).
+if [[ -f "$ROOT/vendor/flecs_ecs/Cargo.toml" ]]; then
+    grep -q "^version = \"$FLECS_VER\"" "$ROOT/vendor/flecs_ecs/Cargo.toml" \
+        || die "vendor/flecs_ecs is not flecs_ecs $FLECS_VER - re-check the patch points"
+    FLECS_SRC="$ROOT/vendor/flecs_ecs"
+else
+    FLECS_SRC="$(src_of "flecs_ecs-$FLECS_VER")"
+fi
 FLECS_SYS_SRC="$(src_of "flecs_ecs_sys-$FLECS_SYS_VER")"
 [[ -n "$FLECS_SRC" && -n "$FLECS_SYS_SRC" ]] || die "flecs sources not found under $REG"
 

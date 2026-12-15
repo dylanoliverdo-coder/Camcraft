@@ -13,6 +13,9 @@ use camcraft_tools::tool_table::{
 use camcraft_tools::tools::{Tool, ToolKind};
 use std::path::Path;
 
+#[path = "tool_table/tips.rs"]
+mod tips; // #3372: tip-formed chamfer mills and form mills
+
 const PATHPILOT_SAMPLE: &str = "\
 Mill Tool Table,2026-11-18 19:09:05 - v1,This must be the first row - do not edit\r\n\
 Tool number,Description,Z offset,Diameter,Z offset wear,Diameter wear,Max RPM\r\n\
@@ -156,9 +159,11 @@ fn hurco_export_roundtrips_and_escapes_xml_without_control_state() {
         diameter: 12.0,
         corner_r: 0.0,
         tip_angle: 0.0,
+        thread_form: Default::default(),
         pitch: 0.0,
         pitch_min: 0.0,
         thread_hand: Default::default(),
+        cutter_hand: Default::default(),
         nose_radius: 0.0,
         width: 0.0,
         flute_len: 25.0,
@@ -180,6 +185,7 @@ fn hurco_export_roundtrips_and_escapes_xml_without_control_state() {
         tip_form: Default::default(),
         tip_diameter: 0.0,
         form: None,
+        indexable: None,
     };
     tool.catalog.vendor = Some("A & B <Carbide>".into());
     let text = export_controller_table(

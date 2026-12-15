@@ -24,7 +24,6 @@ use egui::{CornerRadius, Stroke, Ui, Vec2};
 
 use camcraft_app::operation::OpType;
 
-use super::contrast;
 use super::theme::{Tokens, clamp};
 
 /// The section names in tab-bar order. The guard indices in
@@ -37,6 +36,10 @@ pub(super) const SEC_PASSES: usize = 2;
 pub(crate) const SEC_LEADS: usize = 3;
 pub(super) const SEC_FEEDS: usize = 4;
 pub(super) const SEC_MACHINE: usize = 5;
+/// A plan-B fold group (#5502), not in `SECTIONS`: no tab and no icon.
+/// The Contour page's "Accuracy and output" group (Tolerance, Cutter
+/// compensation) is guarded by it.
+pub(crate) const SEC_ACCURACY: usize = 6;
 
 /// Which sections an operation kind actually has fields (or the pick law)
 /// for: Geometry/Heights/Feeds always; Passes except the single-pass rides
@@ -57,7 +60,8 @@ pub(crate) fn has_section(kind: OpType, s: usize) -> bool {
         SEC_PASSES => {
             !matches!(
                 kind,
-                OpType::Trace | OpType::Engrave | OpType::Chamfer2D | OpType::Deburr
+                // #4587: a mark has no pass to step.
+                OpType::Trace | OpType::Engrave | OpType::Chamfer2D | OpType::Deburr | OpType::CenterPunch
             )
         }
         SEC_LEADS => matches!(
@@ -68,6 +72,7 @@ pub(crate) fn has_section(kind: OpType, s: usize) -> bool {
                 | OpType::Offset2D
                 | OpType::Circular
                 | OpType::Slot
+                | OpType::TrochoidalSlot
                 | OpType::Bore
                 | OpType::Pocket3D
                 | OpType::RotaryOffset
@@ -76,10 +81,13 @@ pub(crate) fn has_section(kind: OpType, s: usize) -> bool {
                 | OpType::PlasmaProfile
                 // The jet's leads (#1883).
                 | OpType::WaterjetProfile
+                // The beam's leads (#4081).
+                | OpType::LaserProfile
         ),
         // The probe's result action - set a work offset or stop for
         // the operator - is a machine-side act like the feeder's (#108).
         SEC_MACHINE => matches!(kind, OpType::Part | OpType::Probe),
+        SEC_ACCURACY => crate::op_groups::plan_b(kind),
         _ => false,
     }
 }
@@ -121,6 +129,20 @@ pub(super) fn sec_icon(i: usize) -> crate::egui_app::icons::Icon {
     }
 }
 
+/// The face and ink of a label on the accent fill (#659): `on_accent`
+/// in the kit's semibold label face. On `Tokens::accent_fill` it reads the
+/// 4.5:1 body tier (#5546). Where the semibold family is not bound (a
+/// context without the theme's fonts) the label stays regular, and its ink
+/// is `contrast::on_fill` of that fill. Pinned by `accent_tests`.
+pub(super) fn accent_label(ctx: &egui::Context, pal: &Tokens, size: f32) -> (egui::FontId, egui::Color32) {
+    let semibold = egui::FontFamily::Name(solidcraft_ui_kit::type_face::SEMIBOLD_FAMILY.into());
+    if ctx.fonts(|f| f.definitions().families.contains_key(&semibold)) {
+        (egui::FontId::new(size, semibold), super::theme::on_accent(pal))
+    } else {
+        (egui::FontId::proportional(size), super::contrast::on_fill(pal.accent_fill()))
+    }
+}
+
 pub(super) fn tab_bar(ui: &mut Ui, kind: OpType, open: &mut usize, pal: &Tokens) -> usize {
     let icon_px = clamp::range(pal.op_tab_icon_px, clamp::GLYPH);
     let pad_x = clamp::range(pal.op_tab_pad_x, clamp::SPACING);
@@ -140,15 +162,18 @@ pub(super) fn tab_bar(ui: &mut Ui, kind: OpType, open: &mut usize, pal: &Tokens)
                 continue;
             }
             let sel = tab == i;
-            let ink = if sel { contrast::on_fill(pal.accent) } else { ui.visuals().text_color() };
-            let font = egui::FontId::proportional(font_px);
+            let (font, ink) = if sel {
+                accent_label(ui.ctx(), pal, font_px)
+            } else {
+                (egui::FontId::proportional(font_px), ui.visuals().text_color())
+            };
             let galley = ui.ctx().fonts_mut(|f| f.layout_no_wrap((*name).to_owned(), font.clone(), ink));
             let w = pad_x + icon_px + icon_gap + galley.size().x + pad_x;
             let size = Vec2::new(w, tab_h);
             let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
             let painter = ui.painter();
             if sel {
-                painter.rect_filled(rect, radius, pal.accent);
+                painter.rect_filled(rect, radius, pal.accent_fill());
                 painter.rect_stroke(
                     rect,
                     radius,
@@ -177,7 +202,7 @@ pub(super) fn tab_bar(ui: &mut Ui, kind: OpType, open: &mut usize, pal: &Tokens)
                 galley,
                 ink,
             );
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, *name));
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *name));
             if resp.clicked() {
                 tab = i;
             }
@@ -190,3 +215,6 @@ pub(super) fn tab_bar(ui: &mut Ui, kind: OpType, open: &mut usize, pal: &Tokens)
     *open = tab;
     tab
 }
+
+#[cfg(test)]
+mod accent_tests;

@@ -263,9 +263,18 @@ fn false_server_on_stale_entry_is_refused_with_no_tool_calls_sent() {
 
 #[test]
 fn an_unauthenticated_client_holding_the_link_times_out_and_releases_it() {
-    let dir = fresh_dir("hello-timeout");
+    hello_deadline_releases_link("hello-timeout", Duration::from_secs(60));
+}
+
+#[test]
+fn disabling_idle_expiry_keeps_the_hello_deadline() {
+    hello_deadline_releases_link("hello-no-idle", Duration::ZERO);
+}
+
+fn hello_deadline_releases_link(tag: &str, idle: Duration) {
+    let dir = fresh_dir(tag);
     // Short hello deadline (150 ms) so the test is quick.
-    let inbox = Inbox::link_with_timeouts(&dir, Box::new(|| {}), Duration::from_secs(60), Duration::from_millis(150))
+    let inbox = Inbox::link_with_timeouts(&dir, Box::new(|| {}), idle, Duration::from_millis(150))
         .expect("open the link");
     let entry = inbox.link_entry().expect("a link entry").clone();
 
@@ -331,3 +340,21 @@ fn a_second_ui_call_during_a_slow_call_reports_busy_and_exits_4() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+
+/// #3850: `--ui script` with no window exits 3 before the job runs: the
+/// job's `cam.save` never writes, and no headless run stands in.
+#[test]
+fn ui_script_with_no_window_exits_3_and_runs_nothing() {
+    let dir = fresh_dir("script-none");
+    let job = dir.join("job.js");
+    let target = dir.join("written.camproj");
+    std::fs::write(&job, format!("cam.save({});", json!(target.display().to_string()))).expect("write job");
+    assert!(!target.exists());
+    let o = cli_ui(&dir, &["script", &job.display().to_string()]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(3), "{err}");
+    assert!(err.contains("no running CamCraft window"), "{err}");
+    assert!(!target.exists(), "the job did not run headless");
+    assert!(o.stdout.is_empty(), "no headless answer on stdout");
+    let _ = std::fs::remove_dir_all(&dir);
+}

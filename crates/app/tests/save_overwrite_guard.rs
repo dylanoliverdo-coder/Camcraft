@@ -133,6 +133,32 @@ fn an_mcp_open_stamps_the_file() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// #4779: the overwrite guard and the read-only guard use one rule for
+/// "the same file". A file opened by one spelling of its path and saved by
+/// another is the stamp's file, and a foreign write is found.
+#[test]
+fn a_save_by_another_spelling_of_the_opened_path_is_refused_after_a_foreign_write() {
+    let d = dir("spelling");
+    let path = d.join("job.camproj");
+    // `Path` equality skips a "." part; a ".." part it keeps.
+    let leaf = d.file_name().expect("a folder name");
+    let other = d.join("..").join(leaf).join("job.camproj");
+    project::save(&new_world(), &path).expect("a project on disk");
+    let stamp = DiskStamp::of(&other).expect("a stamp");
+    std::fs::write(&path, FOREIGN).expect("another program writes the file");
+    assert!(stamp.changed(&path), "the same file by another spelling");
+
+    project::save(&new_world(), &path).expect("a project on disk");
+    let mut s = Server::new();
+    call(&mut s, "open_project", json!({ "path": other.display().to_string() })).expect("open");
+    std::fs::write(&path, FOREIGN).expect("another program writes the file");
+    let e = call(&mut s, "save_project", json!({ "path": path.display().to_string() }))
+        .expect_err("refused");
+    assert!(changed_refusal(&e), "{e}");
+    assert_eq!(read(&path), FOREIGN, "the foreign bytes are kept");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn a_save_to_another_path_or_over_a_deleted_file_is_not_refused() {
     let d = dir("other");

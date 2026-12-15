@@ -126,7 +126,8 @@ pub(super) fn attach_cycle(
         end: end.to,
         major_diameter: 2.0 * ref_top,
         minor_diameter: 2.0 * root,
-        lead: p.pitch,
+        // #4740: one record a start, each at the thread's lead.
+        lead: p.pitch * f64::from(plan.starts.max(1)),
         height,
         first_depth,
         min_depth,

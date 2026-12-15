@@ -22,7 +22,7 @@ use crate::machining2d::GenError;
 /// is the surface the setup's earlier operations left over the same
 /// disk (issue #89, read conservatively by the caller): the stock
 /// stands no higher than it. `None` is the raw stock.
-pub(super) fn top_over(
+pub(in crate::operation) fn top_over(
     part: &[Triangle],
     stock: &[Triangle],
     cx: f64,
@@ -115,7 +115,7 @@ pub(super) fn r_plane_clear(
     c: &Cycle,
     body: f64,
     prior: Option<f64>,
-) -> Result<(), GenError> {
+) -> Result<f64, GenError> {
     // The part as it stands before this cycle: its facets over the disk,
     // and the hole's own mouth - the modelled hole is what the cycle
     // cuts, so its bore is not yet air (unless an earlier op cut it).
@@ -126,7 +126,7 @@ pub(super) fn r_plane_clear(
         _ => (p, "part"),
     };
     if top.is_finite() && c.entry_z.is_finite() && c.r_z.is_finite() && c.r_z >= top - TOL {
-        return Ok(());
+        return Ok(top);
     }
     // #677: the spot is the material top over the hole (the entry when
     // the top is unknown); a non-finite one is dropped by `invalid_at`.

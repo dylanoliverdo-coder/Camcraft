@@ -12,7 +12,7 @@
 //! that is clean, 20 an undercut (gouge), 16 a standing layer (rest),
 //! each 2 mm exactly, located.
 //!
-//! Gate map (M4.4): covers app::commands, app::geometry, motion::machining2d, app::model, app::operation, app::posting, app::schema, geometry::geometry::stock, app::stock_sim, sim::stock_sim, tools::tools, app::world.
+//! Gate map (M4.4): covers app::commands, app::geometry, motion::machining2d, app::model, app::operation, app::posting, app::schema, geometry::geometry::stock, app::stock_sim, sim::stock_sim, tools::tools, app::world, app::nc_sim, gcode::comp, gcode::comp_offset, app::stock_play (PlaySeed::of_planned).
 
 use flecs_ecs::prelude::World;
 
@@ -30,6 +30,21 @@ use camcraft_app::stock_sim::{DEV_TOL, simulate_document};
 use camcraft_app::tools::catalog;
 use camcraft_app::world::new_world;
 
+// #2218: external NC programs simulated against the setup.
+#[path = "stock_sim_document/nc_program.rs"]
+mod nc_program;
+// #2223: a G41 program expanded to the cutter centre.
+#[path = "stock_sim_document/nc_cutter_comp.rs"]
+mod nc_cutter_comp;
+
+// #5854: the NC simulation judges the installed holder body and neck.
+#[path = "stock_sim_document/nc_holder_body.rs"]
+mod nc_holder_body;
+
+// #5883: the NC target-model body law judges the installed body and neck.
+#[path = "stock_sim_document/nc_body_law.rs"]
+mod nc_body_law;
+
 fn catalog_tool(name: &str) -> camcraft_app::tools::Tool {
     catalog()
         .into_iter()
@@ -39,7 +54,7 @@ fn catalog_tool(name: &str) -> camcraft_app::tools::Tool {
 }
 
 fn face_params(cut_z: f64) -> OpParams {
-    OpParams::Face { holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
+    OpParams::Face { floor_stock: 0.0, holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
         stepover: 3.0,
         clearance_z: Height::fixed(25.0),
         cut_z: Height::fixed(cut_z),
@@ -196,7 +211,7 @@ fn missing_pieces_refuse_by_name() {
     );
     let cmd = AddTool::new(&world, "EM-0600-4FL", catalog_tool("EM-0600-4FL"));
     history.execute(&world, cmd.expect("tool"));
-    let params = OpParams::Contour { tilt: None,
+    let params = OpParams::Contour { floor_stock: 0.0, tilt: None,
         stock_to_leave: 0.0,
         clearance_z: Height::fixed(10.0),
         retract_z: Height::fixed(8.0),
@@ -217,6 +232,8 @@ fn missing_pieces_refuse_by_name() {
         blend_turns: false, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: Default::default(),
     };
     let cmd = CreateOperation::new(&world, "Contour1", "EM-0600-4FL", SrcRef::Entity("part".into()), params);

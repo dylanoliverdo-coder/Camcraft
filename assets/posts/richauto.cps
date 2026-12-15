@@ -13,7 +13,8 @@ serves = ["mill"];
 programUnits = "mm";
 endUnits = "note";
 workOffsetIndex = true;
-workOffsetMax = 1;
+workOffsetMax = 6;  // #4290: G54 to G59, written only with the ReadG54 option; offsets 2 to 6 are refused without it
+manualToolChange = ["manual"];  // #4290: the stop for a bit change is written only with the ReadT option
 coolantModes = true;
 
 declaredOptions = {
@@ -25,6 +26,23 @@ declaredOptions = {
     min: 0,
     max: 2147483647,
     default: 0
+  },
+  // #4290: the two options state a setting of the pendant (MENU, Auto Pro
+  // Setup, G Code Setup). The post cannot read the pendant, so each is off
+  // until the user states it. docs/decisions/4290-richauto-offsets-manual-change.md.
+  ReadG54: {
+    type: "boolean",
+    title: "Pendant reads G54 (write G54 to G59)",
+    group: "Work offset",
+    description: "The pendant is set to Read G54: write the work offset word G54 to G59. Off: no word is written and only offset 1 (the zero set on the pendant) is posted",
+    default: false
+  },
+  ReadT: {
+    type: "boolean",
+    title: "Pendant reads T (manual bit change)",
+    group: "Tool change",
+    description: "The pendant is set to Read T and the machine file states a manual tool change: write T.. M06 so that the control stops for the bit change, with a note to measure Z again. Off: a second tool is refused",
+    default: false
   }
 };
 
@@ -32,6 +50,11 @@ declaredOptions = {
 var failed = false;
 var tiltRefused = false;
 var spindleDwellMs = 0;
+var readG54 = false;
+var readT = false;
+var curOffset = 1;
+var writtenOffset = null;
+var installedTool = null;
 var endUnitsNoted = false;
 
 var firstTool = null;
@@ -156,11 +179,20 @@ function parseSpindleDwell() {
   return Math.ceil(v);
 }
 
-function checkUnitsOption() {
-  if (typeof postOptions === "undefined" || !postOptions) return;
-  if (postOptions.Units === "inch") {
-    fail("RichAuto DSP A11 is metric-only (G21); inch programs are refused");
+// #4290: a mode option is true or false; any other value is refused by name.
+function modeOption(key) {
+  if (typeof postOptions === "undefined" || !postOptions) return false;
+  var v = postOptions[key];
+  if (v === undefined || v === null) return false;
+  if (typeof v !== "boolean") {
+    fail(key + " must be true or false, got " + String(v));
+    return false;
   }
+  return v;
+}
+
+function manualMachine() {
+  return typeof machine !== "undefined" && machine && machine.toolChangeMode === "manual";
 }
 
 function validateSpindle(r) {
@@ -209,7 +241,9 @@ function coolantCode() {
     return "";
   }
   var code = typeof floodEntry === "string" ? "" : String(floodEntry.mCode || "").trim().toUpperCase();
-  if (code !== "M8") {
+  // #4291: the M number is compared, not the text: M8, M08 and M008 are one code.
+  var num = /^M0*([0-9]+)$/.exec(code);
+  if (!num || Number(num[1]) !== 8) {
     fail(coolantWho() + "RichAuto DSP A11 flood coolant requires M8, got " + (code || "empty"));
     return "";
   }
@@ -219,8 +253,32 @@ function coolantCode() {
 // Offset 1 is the work origin that the operator zeroed on the pendant.
 // No G54 word is written (#1907: the A11 program carries none), so the
 // pendant's Read G54 / Ign G54 setting cannot move the origin.
+// #4290: with the ReadG54 option the word G54 to G59 is written; without
+// it offsets 2 to 6 are refused (an Ign G54 pendant would cut each of them
+// at the one pendant zero).
 function workOffsetName(n) {
-  return n === 1 ? "pendant work origin" : "";
+  if (n === 1) return "pendant work origin";
+  return n >= 2 && n <= 6 ? "G" + (53 + n) + " (ReadG54 option)" : "";
+}
+
+// #4290: the manual bit change. The section end has already retracted to
+// the clearance plane and stopped the spindle (M05) and the coolant (M9).
+// T.. M06 is the stop on a pendant set to Read T; the notes tell the
+// operator to measure Z again (tool setter or puck), because the new bit
+// has a different length. The first tool of the program writes no change:
+// the operator loaded and zeroed it before the start. A repeated tool
+// number is no change.
+function manualChange() {
+  if (installedTool === null || installedTool === curTool) {
+    installedTool = curTool;
+    return;
+  }
+  note("TOOL CHANGE: T" + ni(curTool) + (toolName ? " " + toolName : ""));
+  note("PENDANT SET TO READ T - THE CONTROL STOPS HERE");
+  note("CHANGE THE BIT - THEN MEASURE Z AGAIN");
+  block(["T" + ni(curTool) + "M06"]);
+  installedTool = curTool;
+  toolCommented = false;
 }
 
 function tiltOk(p) {
@@ -251,6 +309,10 @@ function startSectionBody() {
     fail("work offset " + badOffset + " is unsupported; RichAuto DSP A11 posts offset 1 (the pendant work origin) only");
     return false;
   }
+  if (curOffset !== 1 && !readG54) {
+    fail("work offset " + ni(curOffset) + " needs the post option ReadG54 (a pendant set to Read G54); without it RichAuto DSP A11 posts offset 1 (the pendant work origin) only");
+    return false;
+  }
   if (curTool === null) {
     fail("no tool selected for section");
     return false;
@@ -259,6 +321,11 @@ function startSectionBody() {
   if (cz === null) return false;
 
   started = true;
+  manualChange();
+  if (readG54 && curOffset !== writtenOffset) {
+    block(["G" + (53 + curOffset)]);
+    writtenOffset = curOffset;
+  }
   if (opName) {
     note("OPERATION: " + opName);
     opName = "";
@@ -371,14 +438,17 @@ function feedMotion(g, axes, f) {
 
 // ------------------------------------------------------------------- hooks
 function onOpen() {
-  checkUnitsOption();
   spindleDwellMs = parseSpindleDwell();
+  readG54 = modeOption("ReadG54");
+  readT = modeOption("ReadT");
   if (failed) return;
   var title = (typeof program !== "undefined" && program && program.comment) ? program.comment : "";
   note("Filename: " + (clean(title) || "RICHAUTO DSP A11"));
   note("A11 MM - ABSCNTR OFF - INCREMENTAL I J K");
-  note("WORK ORIGIN: THE ZERO SET ON THE PENDANT, NO G54");
-  note("VFD MULTI-SPEED: 8 STEPS ON INPUTS S1-S8");
+  note(readG54 ? "WORK ORIGIN: G54-G59 - PENDANT SET TO READ G54" : "WORK ORIGIN: THE ZERO SET ON THE PENDANT, NO G54");
+  // #4291: the A11 drives the VFD from 3 outputs (Y2-Y4, marked S1-S3);
+  // their states encode 8 speed steps. note() keeps 48 characters.
+  note("VFD: 3 OUTPUT LINES S1-S3 ENCODE 8 SPEED STEPS");
   block(["G21", "G90", "G17"]);
 }
 
@@ -389,9 +459,14 @@ function onParameter(name, value) {
   }
   else if (name === "ToolDiameter" && has(value)) toolDia = Number(value);
   else if (name === "WorkOffset") {
-    var n = Number(value);
-    if (n === 1 || String(value).trim().toUpperCase() === "G54") {
+    var n = String(value).trim().toUpperCase() === "G54" ? 1 : Number(value);
+    if (started && n !== curOffset) {
+      fail("work offset change from " + ni(curOffset) + " to " + String(value) + " needs ENDSECTION before a different work offset; RichAuto DSP A11 refuses an offset change inside an active section");
+      return;
+    }
+    if (n >= 1 && n <= 6 && n === Math.floor(n)) {
       badOffset = null;
+      curOffset = n;
     } else {
       badOffset = value;
     }
@@ -414,11 +489,23 @@ function onToolChange(number, name) {
     fail("invalid tool number " + String(number) + "; use an integer >= 1");
     return;
   }
-  if (firstTool !== null && n !== firstTool) {
-    fail("single-tool RichAuto DSP A11 refuses mid-program tool change from T" + ni(firstTool) + " to T" + ni(n));
+  var manual = manualMachine();
+  if (firstTool !== null && n !== curTool && !(readT && manual)) {
+    // #4290: T.. M06 stops only a pendant set to Read T, and the notes are
+    // for a change by hand. The option and the machine file must state the
+    // two facts, or the program would run on with the old bit.
+    var change = "tool change from T" + ni(curTool) + " to T" + ni(n);
+    if (readT) fail("the ReadT manual bit change needs a machine file that states tooling.tool_change = manual; RichAuto DSP A11 refuses mid-program " + change);
+    else fail("single-tool RichAuto DSP A11 refuses mid-program " + change + (manual ? "; set the post option ReadT when the pendant is set to Read T" : ""));
     return;
   }
-  firstTool = n;
+  if (started && n !== curTool) {
+    // A legacy stream can select another tool without ending the body.
+    // Refuse it: manualChange() requires the section-end safety steps.
+    fail("tool change from T" + ni(curTool) + " to T" + ni(n) + " needs ENDSECTION before a different tool; RichAuto DSP A11 refuses a tool change inside an active section");
+    return;
+  }
+  if (firstTool === null) firstTool = n;
   curTool = n;
   toolName = clean(name);
 }
@@ -429,12 +516,15 @@ function onSpindleSpeed() {
 }
 
 function onRadiusCompensation() {
-  fail("cutter radius compensation (G41/G42) is unsupported by RichAuto DSP A11; use In computer");
+  fail("cutter radius compensation (G41/G42) is not supported by this post: the A11 has no D word and no tool radius table; use In computer");
 }
 
 function onSection() {
+  if (started) {
+    fail("SECTION inside an active section needs ENDSECTION before a new section; RichAuto DSP A11 refuses a nested section");
+    return;
+  }
   sectionOpen = true;
-  started = false;
   xyUnknown = true;
   posKnown = startParamKnown;
   plane = 17;
@@ -610,7 +700,7 @@ function onCycle() {
   }
   var kind = String(p.CycleType || "").toUpperCase();
   if (kind === "TAP" || kind === "FLOATINGTAP") {
-    fail("tapping cycle (G84 / floating tap) is unsupported by RichAuto DSP A11; use thread milling");
+    fail("tapping cycle (G84 / floating tap) is not supported by this post: a standard A11 has no spindle encoder input and no reverse spindle output; use thread milling");
     return;
   }
   if (!has(p.FeedRate) || Number(p.FeedRate) <= 0) {

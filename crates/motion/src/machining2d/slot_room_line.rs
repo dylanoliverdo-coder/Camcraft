@@ -1,10 +1,13 @@
 //! The centerline room of `slot_room` (#1868): one open, straight chain
 //! is the slot's centerline. It gives the slot its two ends and no
 //! width; a slot whose ends are not the chain's ends is refused by name.
+//! #2912: an open line-arc chain is a curved centerline, with the same
+//! law for its ends and the bend law of `slot_path` for the width.
 //!
 //! Provenance: our own plane geometry (the spread of a polyline across
 //! its chord); no vendor material consulted.
 
+use super::super::slot_path::{CenterPath, PATH_SAG};
 use super::{FIT_TOL, GenError, Point2, Room, STRAIGHT_TOL, SlotBound, at, finite, span};
 
 impl SlotBound {
@@ -43,10 +46,42 @@ impl SlotBound {
         Ok(SlotBound { room: Room::Line, u, n, s0, s1, t0: t, t1: t })
     }
 
-    /// The two ends of a picked centerline; `None` for every other room.
+    /// The room of one picked curved centerline (#2912): the frame runs
+    /// along its chord (along its first tangent when the ends meet).
+    ///
+    /// # Errors
+    /// A walk with no finite samples.
+    pub fn from_path(path: CenterPath) -> Result<SlotBound, GenError> {
+        let pts = path.sample(PATH_SAG);
+        if pts.len() < 2 || !finite(&pts) {
+            return Err(GenError::Invalid("a slot's picked centerline needs two points".into()));
+        }
+        let (p, q) = path.ends();
+        let len = (q.x - p.x).hypot(q.y - p.y);
+        let u = if len > STRAIGHT_TOL { Point2::new((q.x - p.x) / len, (q.y - p.y) / len) } else { path.tangent(false) };
+        let n = Point2::new(-u.y, u.x);
+        let ((s0, s1), (t0, t1)) = (span(&pts, u), span(&pts, n));
+        Ok(SlotBound { room: Room::Path(path), u, n, s0, s1, t0, t1 })
+    }
+
+    /// The curved centerline of the picks; `None` for every other room.
+    #[must_use]
+    pub fn center_path(&self) -> Option<&CenterPath> {
+        match &self.room {
+            Room::Path(path) => Some(path),
+            _ => None,
+        }
+    }
+
+    /// The two ends of a picked centerline, straight or curved; `None`
+    /// for every other room.
     #[must_use]
     pub fn centerline(&self) -> Option<(Point2, Point2)> {
-        matches!(self.room, Room::Line).then(|| (at(self.u, self.n, self.s0, self.t0), at(self.u, self.n, self.s1, self.t0)))
+        match &self.room {
+            Room::Line => Some((at(self.u, self.n, self.s0, self.t0), at(self.u, self.n, self.s1, self.t0))),
+            Room::Path(path) => Some(path.ends()),
+            _ => None,
+        }
     }
 
     /// The centerline law: the slot's ends are the chain's ends, in

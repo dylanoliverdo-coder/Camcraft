@@ -34,6 +34,9 @@ use camcraft_ui::viewport::{Camera, GpuPart, ProjectionMode, View3D};
 /// #2958: the wide overlay lines and MSAA, on this binary's device.
 #[path = "gpu_render/wide_lines.rs"]
 mod wide_lines;
+// #2261: the paths' filled direction arrows.
+#[path = "gpu_render/path_arrows.rs"]
+mod path_arrows;
 /// #2834 + #2958: the shade passes follow the 3D pass's sample count.
 #[path = "gpu_render/shade_msaa.rs"]
 mod shade_msaa;
@@ -82,6 +85,7 @@ fn soup_of(shape: &StockShape) -> Vec<[f32; 3]> {
 
 fn stock_part(shape: &StockShape) -> GpuPart {
     GpuPart {
+        source: None,
         verts: soup_of(shape),
         selected: false,
         stock: true,
@@ -106,6 +110,7 @@ fn model_part_at(shape_d: f64, off: [f32; 3]) -> GpuPart {
         }
     }
     GpuPart {
+        source: None,
         verts,
         selected: false,
         stock: false,
@@ -118,6 +123,7 @@ fn model_part_at(shape_d: f64, off: [f32; 3]) -> GpuPart {
 /// region fill part carries (a triangle list, no lighting, no wire).
 fn fill_square(h: f32, z: f32) -> GpuPart {
     GpuPart {
+        source: None,
         verts: vec![
             [-h, -h, z],
             [h, -h, z],
@@ -281,7 +287,7 @@ fn machined_mesh_paints_as_stock() {
     history.execute(&world, AddTool::new(&world, "EM-0400-2FL", tool.expect("catalog entry")).expect("tool"));
     let part = cube(Point3::new(-6.0, -6.0, 0.0), Point3::new(6.0, 6.0, 18.0));
     history.execute(&world, ImportModel::from_mesh("part", part));
-    let params = OpParams::Face { holes: Default::default(),
+    let params = OpParams::Face { floor_stock: 0.0, holes: Default::default(),
         tilt: None,
         stepover: 3.0,
         clearance_z: Height::fixed(25.0),
@@ -299,7 +305,7 @@ fn machined_mesh_paints_as_stock() {
     let fv = camcraft_app::stock_view::field_view_with(&world, 12.0 * 12.0 * 20.0 / 3.6).expect("field view");
     let tris = camcraft_app::stock_export::machined_mesh(&fv).expect("a closed shell");
     let verts = tris.iter().flat_map(|t| [t.a, t.b, t.c].map(|p| [p.x as f32, p.y as f32, p.z as f32])).collect();
-    let part = GpuPart { verts, selected: false, stock: true, fill: false, classes: Vec::new() };
+    let part = GpuPart { source: None, verts, selected: false, stock: true, fill: false, classes: Vec::new() };
     let cam = Camera { target: [0.0, 0.0, 10.0], yaw: 0.9, pitch: 0.5, dist: 50.0, ..Camera::default() };
     let Some((img, w, h)) = render(&[part], &cam) else {
         eprintln!("gpu test skipped: no usable adapter");
@@ -466,7 +472,7 @@ fn the_occlusion_pass_darkens_model_faces_only() {
     let values = camcraft_ui::occlusion::vertex_occlusion(&tris);
     assert_eq!(values.len(), verts.len());
     assert!(values.iter().any(|v| *v < 0.9), "the foot of the wall is in a corner");
-    let part = [GpuPart { verts, selected: false, stock: false, fill: false, classes: Vec::new() }];
+    let part = [GpuPart { source: None, verts, selected: false, stock: false, fill: false, classes: Vec::new() }];
     let shade = camcraft_ui::shade_pass::Shade { occlusion: Arc::new(values), ..Default::default() };
     let on = Effects { ground_shadow: false, ambient_occlusion: true };
     let Some((plain, w, h)) = render(&part, &test_cam()) else {
@@ -605,7 +611,7 @@ fn cut_region_fill_is_translucent() {
 // rendered frame of a committed example project - `examples/first-part.
 // camproj` opened through the real open command, drawn by the real
 // viewport pipelines with the real toolpath display (`interact::
-// toolpath_lines`), never a hand-captured picture that rots in silence.
+// toolpath_overlay`, lines and arrows), never a hand-captured picture that rots in silence.
 // Each step along `setup::operation_order` reveals one more operation's
 // path, so the sequence reads exactly like the app's Show-all order.
 //
@@ -654,6 +660,7 @@ fn doc_parts(state: &State) -> Vec<GpuPart> {
         .into_iter()
         .filter(|(name, _)| !state.hidden_models.iter().any(|h| h == name))
         .map(|(_, entity)| GpuPart {
+            source: None,
             verts: soup(state, &entity),
             selected: false,
             stock: false,
@@ -666,6 +673,7 @@ fn doc_parts(state: &State) -> Vec<GpuPart> {
         && model::is_stock(&state.world, &entity)
     {
         parts.push(GpuPart {
+            source: None,
             verts: soup(state, &entity),
             selected: false,
             stock: true,
@@ -681,12 +689,14 @@ fn render_docs_frame(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     parts: &[GpuPart],
-    overlay: &[[f32; 6]],
+    paths: &interact::PathOverlay,
     cam: &Camera,
 ) -> Option<RgbaImage> {
     let mut view = View3D::new(device, FORMAT, DOC_W, DOC_H);
     view.set_document(device, queue, parts);
-    view.set_overlay(device, queue, overlay);
+    view.set_overlay(device, queue, &paths.lines.flat());
+    view.set_arrows(device, queue, &paths.arrows.flat());
+    view.set_marks(device, queue, &paths.marks.flat());
     let mvp = cam.mvp(f64::from(DOC_W) / f64::from(DOC_H));
     let eye = cam.eye_f32();
     let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -849,11 +859,11 @@ fn docs_images_snapshot_match_the_rendered_steps() {
         state.show_all_paths = n > 0;
         state.hidden_paths = hidden.clone();
         let parts = doc_parts(&state);
-        let overlay = interact::toolpath_lines(&state);
+        let paths = interact::toolpath_overlay(&state);
         if n > 0 {
-            assert!(!overlay.is_empty(), "step {n} draws at least one toolpath");
+            assert!(!paths.lines.is_empty(), "step {n} draws at least one toolpath");
         }
-        let Some(frame) = render_docs_frame(device, queue, &parts, &overlay, &cam) else {
+        let Some(frame) = render_docs_frame(device, queue, &parts, &paths, &cam) else {
             eprintln!("docs images: readback failed - skipping");
             return;
         };

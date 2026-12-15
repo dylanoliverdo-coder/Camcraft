@@ -1,43 +1,11 @@
 use super::*;
 
 use crate::machining2d::FaceHoles;
-use crate::operation::Tilt;
 
-/// The file mirror of `operation::Tilt` (M5.1 stage B): plain f64
-/// letters and anchor - serde's shortest-representation floats parse
-/// back to the same bits, so a round trip needs no lattice (unlike
-/// the normalized axis vectors the CL stream stores).
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
-pub struct TiltDto {
-    /// Missing in old projects: keep their original in-plane coordinates.
-    #[serde(default)]
-    pub basis_version: u8,
-    pub a_deg: f64,
-    pub b_deg: f64,
-    pub origin: [f64; 3],
-}
-
-impl From<Tilt> for TiltDto {
-    fn from(t: Tilt) -> Self {
-        TiltDto {
-            basis_version: t.basis_version,
-            a_deg: t.a_deg,
-            b_deg: t.b_deg,
-            origin: t.origin,
-        }
-    }
-}
-
-impl From<TiltDto> for Tilt {
-    fn from(d: TiltDto) -> Self {
-        Tilt {
-            basis_version: d.basis_version,
-            a_deg: d.a_deg,
-            b_deg: d.b_deg,
-            origin: d.origin,
-        }
-    }
-}
+// #6509 review: the tilt record lives in its own file (the 400-line law).
+#[path = "tilt_dto.rs"]
+mod tilt_dto;
+pub use tilt_dto::TiltDto;
 
 /// #1864: per-chain side and direction override row inside `ParamsDto::Contour`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -50,6 +18,26 @@ pub struct ChainOverrideDto {
     pub reverse: bool,
 }
 
+impl ChainOverrideDto {
+    pub(super) fn from_op(o: &crate::operation::ChainOverride) -> Self {
+        Self {
+            entity: o.entity.clone(),
+            chain: ChainIdDto(o.chain),
+            side: o.side.map(area::chain_side_dto),
+            reverse: o.reverse,
+        }
+    }
+
+    pub(super) fn to_op(&self) -> crate::operation::ChainOverride {
+        crate::operation::ChainOverride {
+            entity: self.entity.clone(),
+            chain: self.chain.0,
+            side: self.side.map(area::chain_side_of),
+            reverse: self.reverse,
+        }
+    }
+}
+
 /// Which point of a twist drill `break_through` is measured from (#2441).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -59,77 +47,14 @@ pub enum BreakThroughFromDto {
     Tip,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum CornerReliefKindDto {
-    #[default]
-    None,
-    Dogbone,
-    #[serde(rename = "t_bone", alias = "tbone", alias = "t-bone", alias = "T-bone")]
-    TBone,
-}
-
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum TBoneDirectionDto {
-    #[default]
-    LongEdge,
-    ShortEdge,
-    Horizontal,
-    Vertical,
-}
-
-impl TBoneDirectionDto {
-    fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum CornerReliefChoiceDto {
-    None,
-    Dogbone,
-    #[serde(rename = "t_bone_first", alias = "tbone_first")]
-    TBoneFirst,
-    #[serde(rename = "t_bone_second", alias = "tbone_second")]
-    TBoneSecond,
-    #[serde(rename = "t_bone_x", alias = "tbone_x")]
-    TBoneX,
-    #[serde(rename = "t_bone_y", alias = "tbone_y")]
-    TBoneY,
-}
-
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
-pub struct CornerReliefOverrideDto {
-    pub at: [f64; 2],
-    pub choice: CornerReliefChoiceDto,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
-pub struct CornerReliefDto {
-    #[serde(default)]
-    pub kind: CornerReliefKindDto,
-    #[serde(default, skip_serializing_if = "TBoneDirectionDto::is_default")]
-    pub tbone_direction: TBoneDirectionDto,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub overrides: Vec<CornerReliefOverrideDto>,
-}
-
-impl CornerReliefDto {
-    pub(super) fn is_default(&self) -> bool {
-        self.kind == CornerReliefKindDto::None
-            && self.tbone_direction == TBoneDirectionDto::default()
-            && self.overrides.is_empty()
-    }
-}
-
 /// The file mirror of `operation::OpParams`, tool-free by the same rule as
 /// the domain type: the diameter lives in the tool, never a parameter.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum ParamsDto {
     Face {
+        #[serde(default, skip_serializing_if = "is_zero_f64")]
+        floor_stock: f64,
         stepover: f64,
         clearance_z: HeightDto,
         cut_z: HeightDto,
@@ -164,6 +89,8 @@ pub enum ParamsDto {
         picks: PathPicksDto,
     },
     Contour {
+        #[serde(default, skip_serializing_if = "is_zero_f64")]
+        floor_stock: f64,
         /// M11.2 level transitions and links: absent is the kind's earlier shape.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         links: Option<LinksDto>,
@@ -211,7 +138,10 @@ pub enum ParamsDto {
         level_link: LevelLinkDto,
         /// The stay-down ramp's maximum angle, degrees; absent is the
         /// 3 deg default, written only when it differs.
-        #[serde(default = "default_level_ramp_angle", skip_serializing_if = "is_default_level_ramp")]
+        #[serde(
+            default = "default_level_ramp_angle",
+            skip_serializing_if = "is_default_level_ramp"
+        )]
         ramp_angle: f64,
         /// 3+2 index; see the Face arm.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -220,10 +150,19 @@ pub enum ParamsDto {
         /// sketch contours; absent on every pre-v74 file.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         chain_overrides: Vec<ChainOverrideDto>,
+        /// #4303: the radial finish sequence; absent is the single pass
+        /// of every earlier file. A file that holds it says v90.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        finish: Option<ContourFinishDto>,
+        /// #4303: the finish feed override; absent follows `feed`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        finish_feed: Option<f64>,
         #[serde(default, skip_serializing_if = "PathPicksDto::is_empty")]
         picks: PathPicksDto,
     },
     Pocket {
+        #[serde(default, skip_serializing_if = "is_zero_f64")]
+        floor_stock: f64,
         /// M11.2 level transitions and links: absent is the kind's earlier shape.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         links: Option<LinksDto>,
@@ -555,6 +494,9 @@ pub enum ParamsDto {
         extend_start: f64,
         #[serde(default, skip_serializing_if = "is_zero_f64")]
         extend_end: f64,
+        /// #4741: absent is the flat floor of every earlier file.
+        #[serde(default, skip_serializing_if = "is_zero_f64")]
+        floor_radius: f64,
         #[serde(default, skip_serializing_if = "PathPicksDto::is_empty")]
         picks: PathPicksDto,
     },
@@ -573,6 +515,9 @@ pub enum ParamsDto {
         tilt: Option<TiltDto>,
         #[serde(default, skip_serializing_if = "PathPicksDto::is_empty")]
         picks: PathPicksDto,
+        /// #6509: the edge-follow record (v100).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edge: Option<super::edge_follow_dto::EdgeFollowDto>,
     },
     /// Declared at v10 with the drilling operation. The hole list is
     /// params data, not a live query: what recognition (or a typed edit)
@@ -688,9 +633,11 @@ pub enum ParamsDto {
     /// Declared at v15 with the waterline. The rename states the tag
     /// for the same reason `pocket3d` does - the automatic snake_case
     /// of `Finish3D` would be `finish3_d`, and a file contract
-    /// deserves the cleaner word. No stepdown key: the scallop law
-    /// derives it from tolerance and tool, so storing one could only
-    /// disagree with the two numbers that author it. v16 added the
+    /// deserves the cleaner word. A ball's stepdown is no key: the
+    /// scallop law derives it from tolerance and tool, so storing one
+    /// could only disagree with the two numbers that author it (#1531's
+    /// `stepdown` is a flat or bull-nose Waterline's, which no law
+    /// derives). v16 added the
     /// pattern (absent means `waterline`, what every v15 file ran)
     /// and the raster stepover - the one number the law does not
     /// author, because a stored override states a machinist's
@@ -707,6 +654,13 @@ pub enum ParamsDto {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stepover: Option<f64>,
         tolerance: f64,
+        /// #4627: absent means Auto - the chord budget follows the cusp
+        /// height by the quarter split every file before #4627 cut, byte
+        /// for byte. A stated value is the 2D tolerance's grammar: the
+        /// largest error a fitted line or arc may leave against the
+        /// model. Absent spells None exactly like `stepover`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chord_tolerance: Option<f64>,
         clearance_z: HeightDto,
         top_z: HeightDto,
         bottom_z: HeightDto,
@@ -764,6 +718,11 @@ pub enum ParamsDto {
         /// what every older file ran (#2811). Written always, like `ramp`.
         #[serde(default = "default_true")]
         waterlines: bool,
+        /// #1531: the stepdown of a flat or bull-nose Waterline. Absent
+        /// spells None exactly like `stepover`: every older file, and
+        /// every ball finish.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stepdown: Option<f64>,
         /// #3362 where the nested offset loops start: absent is
         /// `auto`, the order every earlier file cut - no version step.
         #[serde(default, skip_serializing_if = "PassStartDto::is_auto")]
@@ -830,6 +789,13 @@ pub enum ParamsDto {
     #[serde(rename = "contour5d")]
     Contour5D {
         tolerance: f64,
+        /// #4627: absent means Auto - the chord budget follows the cusp
+        /// height by the quarter split every file before #4627 cut, byte
+        /// for byte. A stated value is the 2D tolerance's grammar: the
+        /// largest error a fitted line or arc may leave against the
+        /// model. Absent spells None exactly like `stepover`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chord_tolerance: Option<f64>,
         clearance_z: HeightDto,
         top_z: HeightDto,
         bottom_z: HeightDto,
@@ -855,6 +821,13 @@ pub enum ParamsDto {
     #[serde(rename = "parallel5d")]
     Parallel5D {
         tolerance: f64,
+        /// #4627: absent means Auto - the chord budget follows the cusp
+        /// height by the quarter split every file before #4627 cut, byte
+        /// for byte. A stated value is the 2D tolerance's grammar: the
+        /// largest error a fitted line or arc may leave against the
+        /// model. Absent spells None exactly like `stepover`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chord_tolerance: Option<f64>,
         /// Absent follows the stepover cos-law from the tolerance.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stepover: Option<f64>,
@@ -883,6 +856,13 @@ pub enum ParamsDto {
     #[serde(rename = "swarf")]
     Swarf {
         tolerance: f64,
+        /// #4627: absent means Auto - the chord budget follows the cusp
+        /// height by the quarter split every file before #4627 cut, byte
+        /// for byte. A stated value is the 2D tolerance's grammar: the
+        /// largest error a fitted line or arc may leave against the
+        /// model. Absent spells None exactly like `stepover`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chord_tolerance: Option<f64>,
         /// Absent follows the stepover cos-law from the tolerance.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stepover: Option<f64>,
@@ -907,6 +887,13 @@ pub enum ParamsDto {
     #[serde(rename = "advanced_swarf")]
     AdvancedSwarf {
         tolerance: f64,
+        /// #4627: absent means Auto - the chord budget follows the cusp
+        /// height by the quarter split every file before #4627 cut, byte
+        /// for byte. A stated value is the 2D tolerance's grammar: the
+        /// largest error a fitted line or arc may leave against the
+        /// model. Absent spells None exactly like `stepover`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chord_tolerance: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stepover: Option<f64>,
         clearance_z: HeightDto,
@@ -930,9 +917,26 @@ pub enum ParamsDto {
     /// snake_case needs no rename here: the names were never awkward.
     RotaryContour {
         tolerance: f64,
+        /// #4627: absent means Auto - the chord budget follows the cusp
+        /// height by the quarter split every file before #4627 cut, byte
+        /// for byte. A stated value is the 2D tolerance's grammar: the
+        /// largest error a fitted line or arc may leave against the
+        /// model. Absent spells None exactly like `stepover`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chord_tolerance: Option<f64>,
         clearance_z: HeightDto,
         top_z: HeightDto,
         bottom_z: HeightDto,
+        /// #2774 (v85): the radial heights about the fitted axis. Absent
+        /// is the Z-plane law every older file ran.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clearance_r: Option<RadialHeightDto>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retract_r: Option<RadialHeightDto>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        top_r: Option<RadialHeightDto>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bottom_r: Option<RadialHeightDto>,
         feed: f64,
         plunge_feed: f64,
         climb: bool,
@@ -955,12 +959,28 @@ pub enum ParamsDto {
     /// absent-means-derived exactly as the finish's (M5.1 stage E).
     RotaryParallel {
         tolerance: f64,
+        /// #4627: absent means Auto - the chord budget follows the cusp
+        /// height by the quarter split every file before #4627 cut, byte
+        /// for byte. A stated value is the 2D tolerance's grammar: the
+        /// largest error a fitted line or arc may leave against the
+        /// model. Absent spells None exactly like `stepover`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chord_tolerance: Option<f64>,
         /// Absent follows the stepover cos-law from the tolerance.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stepover: Option<f64>,
         clearance_z: HeightDto,
         top_z: HeightDto,
         bottom_z: HeightDto,
+        /// #2774 (v85): the radial heights, absent on every older file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clearance_r: Option<RadialHeightDto>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retract_r: Option<RadialHeightDto>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        top_r: Option<RadialHeightDto>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bottom_r: Option<RadialHeightDto>,
         feed: f64,
         plunge_feed: f64,
         climb: bool,
@@ -994,6 +1014,14 @@ pub enum ParamsDto {
         clearance_z: HeightDto,
         top_z: HeightDto,
         bottom_z: HeightDto,
+        /// #2774 (v85): the clearance cylinder and the cut band's top,
+        /// absent on every older file. No `retract_r` (the kernel names
+        /// its own rapids plane) and no `bottom_r` (the rho ladder's floor
+        /// is the part's skin).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clearance_r: Option<RadialHeightDto>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        top_r: Option<RadialHeightDto>,
         /// Radial infeed per wrap level.
         stepdown: f64,
         feed: f64,
@@ -1085,6 +1113,13 @@ pub enum ParamsDto {
     #[serde(rename = "flow5d")]
     Flow5D {
         tolerance: f64,
+        /// #4627: absent means Auto - the chord budget follows the cusp
+        /// height by the quarter split every file before #4627 cut, byte
+        /// for byte. A stated value is the 2D tolerance's grammar: the
+        /// largest error a fitted line or arc may leave against the
+        /// model. Absent spells None exactly like `stepover`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chord_tolerance: Option<f64>,
         /// Absent follows the stepover cos-law from the tolerance.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stepover: Option<f64>,
@@ -1363,10 +1398,22 @@ pub enum ParamsDto {
         /// older file - is the kind's own default; written only when stated.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         break_through: Option<f64>,
+        /// #2830, additive (no version step): one helix per hole in place
+        /// of the ring ladder. Absent (every older file) is the ladder;
+        /// written only when set.
+        #[serde(default, skip_serializing_if = "is_false")]
+        helical: bool,
+        /// #2830, additive: a second floor circle after the helix. Read
+        /// only with `helical`; written only when set.
+        #[serde(default, skip_serializing_if = "is_false")]
+        spring_pass: bool,
         /// #3360 where each level's rings start: absent is `auto`, the
         /// centre-out order every earlier file cut - no version step.
         #[serde(default, skip_serializing_if = "PassStartDto::is_auto")]
         pass_start: PassStartDto,
+        /// Absent means `plunge`, the only entry every earlier file cut.
+        #[serde(default, skip_serializing_if = "EntryDto::is_plunge")]
+        entry: EntryDto,
         #[serde(default, skip_serializing_if = "PathPicksDto::is_empty")]
         picks: PathPicksDto,
     },
@@ -1461,7 +1508,26 @@ pub enum ParamsDto {
         /// see `RotaryContour`'s `stated_axis`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stated_axis: Option<[f64; 3]>,
+        /// #5084, additive (no version step-up, the GapLink law): how
+        /// pass k reaches pass k + 1 inside a band. Absent (every
+        /// older file) is `lift` - the retract hop every Rotary Flow
+        /// program rode. Written only when it is not the default.
+        #[serde(default, skip_serializing_if = "RotaryLinkStyleDto::is_default")]
+        link_style: RotaryLinkStyleDto,
+        /// #6037, additive (no version step-up, the GapLink law): the
+        /// lateral tool shift, mm along `axis x radial`. Absent (every
+        /// older file) is 0 - the unshifted program. Written only when
+        /// it is not 0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lateral_shift: Option<f64>,
     },
+    /// The laser profile (#4081): additive - no older file names it.
+    LaserProfile(LaserDto),
+    /// The center punch (#4587): additive - no older file names it.
+    CenterPunch(CenterPunchDto),
+    /// Rotary Guided (#6462): additive - no older file names it, and
+    /// an older reader refuses the unknown arm by name.
+    RotaryGuided(RotaryGuidedDto),
 }
 
 /// The angle an absent `ramp_angle` means: 45°, the ground the
@@ -1578,6 +1644,46 @@ pub enum GapLinkDto {
     #[default]
     Jump,
     Straight,
+}
+
+/// The file mirror of the Rotary Flow link style (#5084); `default`
+/// is `lift`, the hop every pre-spiral file ran. `spiral` and
+/// `spiral_lap` are new words in an existing grammar - older files
+/// never carried them and still read unchanged, so no version step-up.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RotaryLinkStyleDto {
+    #[default]
+    Lift,
+    Spiral,
+    /// The #5084 lap+link ramp kept selectable (#5584).
+    SpiralLap,
+}
+
+impl RotaryLinkStyleDto {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl From<RotaryLinkStyleDto> for crate::multiaxis::RotaryLinkStyle {
+    fn from(v: RotaryLinkStyleDto) -> Self {
+        match v {
+            RotaryLinkStyleDto::Lift => crate::multiaxis::RotaryLinkStyle::Lift,
+            RotaryLinkStyleDto::Spiral => crate::multiaxis::RotaryLinkStyle::Spiral,
+            RotaryLinkStyleDto::SpiralLap => crate::multiaxis::RotaryLinkStyle::SpiralLap,
+        }
+    }
+}
+
+impl From<crate::multiaxis::RotaryLinkStyle> for RotaryLinkStyleDto {
+    fn from(v: crate::multiaxis::RotaryLinkStyle) -> Self {
+        match v {
+            crate::multiaxis::RotaryLinkStyle::Lift => RotaryLinkStyleDto::Lift,
+            crate::multiaxis::RotaryLinkStyle::Spiral => RotaryLinkStyleDto::Spiral,
+            crate::multiaxis::RotaryLinkStyle::SpiralLap => RotaryLinkStyleDto::SpiralLap,
+        }
+    }
 }
 
 impl From<GapLinkDto> for crate::finishing3d::GapLink {
@@ -1714,6 +1820,14 @@ pub enum EntryDto {
     Arc,
 }
 
+impl EntryDto {
+    /// The default word, left out of a file (additive: no version step).
+    #[must_use]
+    pub fn is_plunge(&self) -> bool {
+        *self == Self::Plunge
+    }
+}
+
 /// One hole of a drill op's list, on the wire: world XY, the model's
 /// hole radius, the entry surface and floor it was recognized between,
 /// and `through` - stored, because it selects the exit allowance at
@@ -1818,6 +1932,8 @@ pub enum CycleChoiceDto {
     Spot,
     Drill,
     Peck,
+    /// #2443: full-retract pecking (G83). Older files never carry it.
+    Deep,
     Tap,
 
     Bore,
@@ -1828,7 +1944,10 @@ pub enum CycleChoiceDto {
     /// #1445: fine boring (G76) with its required shift, mm along X and Y
     /// of the hole list: `{"fine_bore": {"shift_x": 0.3, "shift_y": 0.0}}`.
     /// There is no default shift. Older files never carry it.
-    FineBore { shift_x: f64, shift_y: f64 },
+    FineBore {
+        shift_x: f64,
+        shift_y: f64,
+    },
 }
 
 /// The reference part of a stored height. Serialized as a plain string;
@@ -1914,6 +2033,65 @@ impl From<HeightDto> for crate::operation::Height {
         crate::operation::Height {
             reference: d.reference.into(),
             offset: d.offset,
+        }
+    }
+}
+
+/// A rotary height on the wire (#2774): a source word plus an offset in mm,
+/// read as a radius about the fitted axis. Declared at v85; absent on every
+/// older file, which runs the Z-plane law unchanged.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct RadialHeightDto {
+    pub source: RadialSourceDto,
+    #[serde(default)]
+    pub offset: f64,
+}
+
+/// The source part of a [`RadialHeightDto`], serialized as a plain
+/// snake_case string - the same discipline as `HeightRefDto`.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RadialSourceDto {
+    StockOd,
+    ModelMaxRadius,
+    Absolute,
+}
+
+impl From<crate::operation::RadialHeight> for RadialHeightDto {
+    fn from(h: crate::operation::RadialHeight) -> Self {
+        RadialHeightDto {
+            source: h.source.into(),
+            offset: h.offset,
+        }
+    }
+}
+
+impl From<RadialHeightDto> for crate::operation::RadialHeight {
+    fn from(d: RadialHeightDto) -> Self {
+        crate::operation::RadialHeight {
+            source: d.source.into(),
+            offset: d.offset,
+        }
+    }
+}
+
+impl From<crate::operation::RadialSource> for RadialSourceDto {
+    fn from(s: crate::operation::RadialSource) -> Self {
+        use crate::operation::RadialSource as R;
+        match s {
+            R::StockOd => RadialSourceDto::StockOd,
+            R::ModelMaxRadius => RadialSourceDto::ModelMaxRadius,
+            R::Absolute => RadialSourceDto::Absolute,
+        }
+    }
+}
+
+impl From<RadialSourceDto> for crate::operation::RadialSource {
+    fn from(s: RadialSourceDto) -> Self {
+        match s {
+            RadialSourceDto::StockOd => crate::operation::RadialSource::StockOd,
+            RadialSourceDto::ModelMaxRadius => crate::operation::RadialSource::ModelMaxRadius,
+            RadialSourceDto::Absolute => crate::operation::RadialSource::Absolute,
         }
     }
 }

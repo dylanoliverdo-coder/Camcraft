@@ -75,6 +75,11 @@ fn has_saved_geometry(params: &OpParams) -> bool {
     if !params.path_picks().is_empty() {
         return true;
     }
+    // A typed pre-drilled entry point (#1449) is a source XY, and its "the
+    // hole exists" is the user's word for that one operation only.
+    if params.links().is_some_and(|l| l.approach.typed_hole.is_some()) {
+        return true;
+    }
     match params {
         OpParams::Drill { holes, cross, .. } => !holes.is_empty() || !cross.is_empty(),
         OpParams::Bore { holes, .. } | OpParams::Thread { holes, .. } => !holes.is_empty(),
@@ -93,9 +98,12 @@ fn has_saved_geometry(params: &OpParams) -> bool {
         OpParams::Pocket { corner_relief, .. }
         | OpParams::Adaptive2D { corner_relief, .. }
         | OpParams::Offset2D { corner_relief, .. } => !corner_relief.overrides.is_empty(),
-        // A tab position is a world X, Y of the source contour (#1883).
-        // The other waterjet fields carry no coordinate.
-        OpParams::WaterjetProfile(op) => op.tabs.as_ref().is_some_and(|t| !t.at.is_empty()),
+        // A tab position, a tab override or a suppressed tab is a world
+        // X, Y of the source contour (#1883, #4585, #5169). Automatic tabs by count or spacing and
+        // the other fields carry no coordinate.
+        OpParams::WaterjetProfile(op) => op.tabs.as_ref().is_some_and(|t| t.carries_xy()),
+        OpParams::LaserProfile(op) => op.tabs.as_ref().is_some_and(|t| t.carries_xy()),
+        OpParams::PlasmaProfile(op) => !op.chain_overrides.is_empty() || op.tabs.as_ref().is_some_and(|t| t.carries_xy()),
         OpParams::Face { .. }
         | OpParams::Engrave { .. }
         | OpParams::VCarve { .. }
@@ -116,6 +124,8 @@ fn has_saved_geometry(params: &OpParams) -> bool {
         // The flow band's guide chains are entity picks on the op's own
         // selection law (op.src), not params coordinates (#2826).
         | OpParams::RotaryFlow { .. }
+        // The guided passes' guides ride the same selection (#6462).
+        | OpParams::RotaryGuided { .. }
         | OpParams::Facing { .. }
         | OpParams::ProfileRough { .. }
         | OpParams::ProfileFinish { .. }
@@ -128,6 +138,7 @@ fn has_saved_geometry(params: &OpParams) -> bool {
         | OpParams::MultiPassTurning { .. }
         | OpParams::FormTurning { .. }
         | OpParams::BoringTurning { .. }
-        | OpParams::PlasmaProfile(_) => false,
+        // #4587: the band, the dwell and the head carry no coordinate.
+        | OpParams::CenterPunch(_) => false,
     }
 }

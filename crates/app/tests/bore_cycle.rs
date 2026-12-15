@@ -158,6 +158,29 @@ fn an_insane_dwell_is_refused_by_name_at_command_creation() {
     assert_eq!(dwell_of(&world), (CycleChoice::Bore, MAX_DWELL_S), "the refused edit changed nothing");
 }
 
+/// #4756: a radial (cross) hole cannot post a dwell, so the command
+/// refuses one by name. A dwell of 0 does not get this refusal.
+#[test]
+fn a_dwell_on_cross_holes_is_refused_by_name_at_command_creation() {
+    use camcraft_app::drilling::CrossHole;
+    use camcraft_app::geometry::Point3;
+    let (world, _history) = world_with_tool();
+    let radial = |dwell: f64| {
+        let mut p = params(CycleChoice::Drill, dwell);
+        if let OpParams::Drill { holes, cross, .. } = &mut p {
+            holes.clear();
+            cross.push(CrossHole { origin: Point3::new(20.0, 0.0, 5.0), dir: Point3::new(-1.0, 0.0, 0.0), radius: 3.0, entry_d: 0.0, floor_d: -6.0, through: false });
+        }
+        p
+    };
+    let refusal = |dwell: f64| {
+        CreateOperation::new(&world, OP, TOOL, SrcRef::Entity("block".into()), radial(dwell)).err().map(|e| e.to_string()).unwrap_or_default()
+    };
+    let err = refusal(0.5);
+    assert!(err.contains("radial (cross) hole cannot dwell") && err.contains("0.5"), "the refusal names the dwell: {err}");
+    assert!(!refusal(0.0).contains("dwell"), "no dwell, no dwell refusal");
+}
+
 fn mcp_call(server: &mut Server, id: i64, name: &str, args: Value) -> (bool, Value) {
     let msg = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
         "params": { "name": name, "arguments": args } });

@@ -11,10 +11,9 @@
 use std::sync::Arc;
 
 use winit::dpi::{LogicalSize, PhysicalSize};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::ActiveEventLoop;
 use winit::window::Window;
 
-use egui_dock::DockState;
 use egui_wgpu::wgpu;
 use egui_wgpu::{Renderer, RendererOptions};
 
@@ -22,98 +21,16 @@ use crate::state::State;
 use crate::viewport::View3D;
 
 use super::frame_watch::FrameWatch;
-use super::layout;
+use super::workspace::Workspace;
 use super::shell::*;
 use super::{gpu, gpu_init, icons, theme, world};
 
 mod capture;
 mod eye_boot;
 mod frame;
+mod run;
+pub(crate) use run::run_windowed;
 mod start;
-
-/// The windowed shell (the `--ui egui` entry without `--headless`); returns
-/// the process exit code.
-pub(crate) fn run_windowed(pick: gpu::GpuPick, want: Option<String>, mcp_port: Option<u16>, files: &[String], start: crate::cli_options::StartMode, read_only: bool) -> i32 {
-    let event_loop = match EventLoop::new() {
-        Ok(el) => el,
-        Err(err) => {
-            diag_warn!("cannot create event loop: {err}");
-            return 1;
-        }
-    };
-    event_loop.set_control_flow(ControlFlow::Wait);
-    // #144: macOS's terminate path (Cmd+Q, the app menu's Quit) asks
-    // through the guarded Quit instead of ending the process.
-    let _ = super::os_quit::install();
-    let mut shell = Shell::new(pick, want);
-    shell.start = start;
-    // #2462: a file named on the command line goes through the same
-    // import / open command as the dialogs, on the first frame.
-    crate::launch_file::queue(&mut shell.state, files, read_only);
-    // #2384: with no file named, the start page lists the recent projects.
-    super::home::at_start(&mut shell.state, files);
-    // #1946: wake the Wait event loop whenever the AI chat worker queues
-    // an event or dispatches an in-process MCP request.
-    let ai_proxy = event_loop.create_proxy();
-    shell.state.set_ai_wake(std::sync::Arc::new(move || {
-        let _ = ai_proxy.send_event(());
-    }));
-    // #2428: check GitHub for a newer release once per day on native startup.
-    let update_proxy = event_loop.create_proxy();
-    shell.state.start_update_check(std::sync::Arc::new(move || {
-        let _ = update_proxy.send_event(());
-    }));
-    // #183: the opt-in live MCP server. Its waker posts an empty user
-    // event, which wakes the idle loop for a frame that answers the call.
-    if let Some(port) = mcp_port {
-        let proxy = event_loop.create_proxy();
-        let wake: camcraft_app::mcp::Wake = Box::new(move || {
-            let _ = proxy.send_event(());
-        });
-        match camcraft_app::mcp::Inbox::listen(port, wake) {
-            Ok(inbox) => {
-                if let Some(addr) = inbox.addr() {
-                    diag_warn!("mcp: listening on {addr} (connect with: camcraft-cli mcp --connect {addr})");
-                }
-                shell.state.mcp = Some(inbox);
-            }
-            Err(err) => {
-                diag_warn!("mcp: cannot listen on 127.0.0.1:{port}: {err}");
-                shell.state.status = format!("MCP server not started: 127.0.0.1:{port}: {err}");
-            }
-        }
-    }
-    // #3751: the UI link for `camcraft-cli --ui`, on by default. A window
-    // without it still runs; the status line says why.
-    let link_env = std::env::var(camcraft_app::mcp::link::OFF_ENV).ok();
-    if camcraft_app::mcp::link::enabled(link_env.as_deref()) {
-        match camcraft_app::mcp::link::dir() {
-            Some(dir) => {
-                let proxy = event_loop.create_proxy();
-                let wake: camcraft_app::mcp::Wake = Box::new(move || {
-                    let _ = proxy.send_event(());
-                });
-                match camcraft_app::mcp::Inbox::link(&dir, wake) {
-                    Ok(inbox) => shell.state.ui_link = Some(inbox),
-                    Err(err) => {
-                        diag_warn!("ui link: cannot open in {}: {err}", dir.display());
-                        shell.state.status = format!("CLI link not started: {err}");
-                    }
-                }
-            }
-            None => diag_warn!("ui link: no user folder for the link file; camcraft-cli --ui cannot reach this window"),
-        }
-    }
-    let code = match event_loop.run_app(&mut shell) {
-        Ok(()) => shell.exit_code,
-        Err(err) => {
-            diag_warn!("event loop failed: {err}");
-            1
-        }
-    };
-    shell.shutdown();
-    code
-}
 
 /// Everything the loop owns. Field order matters at shutdown: the surface
 /// borrows the window's raw handle, so it must drop before `window`, and
@@ -131,7 +48,7 @@ struct Shell {
     renderer: Option<Renderer>,
     winit_state: Option<egui_winit::State>,
     egui_ctx: egui::Context,
-    dock_state: DockState<Tab>,
+    dock_state: Workspace,
     view: Option<View3D>,
     /// M7.2 B3b: the traced-stock eye; `None` where the device cannot
     /// composite it (the stock sheet then stands, said once at init).
@@ -150,9 +67,9 @@ struct Shell {
     /// release decides pick-vs-orbit - the imgui App's `left_press` plumbed
     /// into the frame builder the same way `viewport_points` is (M-e).
     left_press: Option<[f32; 2]>,
-    /// Content digest of the scene last uploaded to View3D; re-uploads are
-    /// gated on it (App::sync_gpu's law, mirrored).
-    scene_digest: u64,
+    /// The scene last uploaded to View3D; re-uploads are gated on it
+    /// (App::sync_gpu's law, mirrored; #5933).
+    scene_gate: super::scene_gate::SceneGate,
     exit_code: i32,
     failed: bool,
     exit_requested: bool,
@@ -201,7 +118,7 @@ impl Shell {
         // #2339: the saved panel setups, read once; the dock starts as the
         // last one saved or loaded when the user keeps auto-load on.
         state.load_panel_setups();
-        let dock_state = layout::setups::start_dock(&mut state);
+        let dock_state = Workspace::start(&mut state);
         Self {
             window: None,
             window_title: state.window_title(),
@@ -220,7 +137,7 @@ impl Shell {
             icons: None,
             viewport_points: [600.0, 400.0],
             left_press: None,
-            scene_digest: 0,
+            scene_gate: Default::default(),
             exit_code: 0,
             failed: false,
             exit_requested: false,
@@ -273,7 +190,7 @@ impl Shell {
         // The View3D pipelines are built per candidate: an adapter that
         // cannot build them fails like one that cannot configure, and the
         // next adapter is tried (the "Intel never renders" path).
-        let scale = window.scale_factor().clamp(0.1, 8.0);
+        let scale = super::view_pass::shell_scale(window.scale_factor(), self.state.ui_scale.factor());
         let (vw, vh) = super::view_pass::target_extent(self.viewport_points, scale);
         // View3D renders into its OWN texture (Rgba8Unorm, the format
         // egui's native-texture registration demands), decoupled from the
@@ -302,10 +219,12 @@ impl Shell {
 
         let mut renderer = Renderer::new(&device, config.format, RendererOptions::default());
         let scene = world::collect(&self.state);
-        self.scene_digest = scene.digest();
+        let _ = self.scene_gate.changed(&scene);
         view.set_document(&device, &queue, &scene.parts);
         view.set_shade(&device, &queue, &scene.shade);
-        view.set_overlay(&device, &queue, &scene.overlay);
+        view.set_overlay(&device, &queue, &scene.overlay.flat());
+        view.set_arrows(&device, &queue, &scene.arrows.flat());
+        view.set_marks(&device, &queue, &scene.marks.flat());
         // The eye lands on a later frame; until then the sheet stands in.
         self.eye_rx = eye_boot::spawn(device.clone(), VIEW3D_FORMAT, Arc::clone(&window));
         if self.eye_rx.is_none() {

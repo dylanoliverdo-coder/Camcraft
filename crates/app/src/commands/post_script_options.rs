@@ -76,16 +76,20 @@ pub struct SetPostScriptOptions {
 
 impl SetPostScriptOptions {
     /// Replace the document's `PostScriptOptions` singleton with `next`.
-    pub fn new(world: &World, mut next: PostScriptOptions) -> Result<Self, CommandError> {
+    pub fn new(world: &World, next: PostScriptOptions) -> Result<Self, CommandError> {
+        Self::new_if_changed(world, next)?.ok_or_else(|| {
+            CommandError::Invalid("those post script options are already set".to_owned())
+        })
+    }
+
+    fn new_if_changed(world: &World, mut next: PostScriptOptions) -> Result<Option<Self>, CommandError> {
         next.normalize();
         validate_post_map(&next).map_err(CommandError::Invalid)?;
         let prev = setup_post_options::script_document(world);
         if prev == next {
-            return Err(CommandError::Invalid(
-                "those post script options are already set".to_owned(),
-            ));
+            return Ok(None);
         }
-        Ok(Self { prev, next })
+        Ok(Some(Self { prev, next }))
     }
 
     /// Replace the document's overrides for `post` with `overrides`.
@@ -253,9 +257,7 @@ impl SetPostSettings {
                     doc_options = Some(SetPostOptions::new(world, opts)?);
                 }
                 if let Some(map) = edit.script_replace {
-                    if let Ok(cmd) = SetPostScriptOptions::new(world, map) {
-                        doc_script = Some(cmd);
-                    }
+                    doc_script = SetPostScriptOptions::new_if_changed(world, map)?;
                 } else if let (Some(post), Some(ov)) = (&edit.script_post, edit.script_overrides) {
                     validate_for_post(post, &ov).map_err(CommandError::Invalid)?;
                     let cur = setup_post_options::script_document(world)

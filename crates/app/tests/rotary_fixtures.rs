@@ -69,11 +69,16 @@ fn world() -> (World, History) {
     h.execute(&world, ImportModel::from_mesh("bar", Mesh::from_facets(laid(16))));
     let params = OpParams::RotaryParallel {
         tolerance: 0.1,
+        chord_tolerance: None,
         stepover: Some(2.0),
         clearance_z: Height::fixed(25.0),
         retract_z: None,
         top_z: Height::fixed(6.0),
         bottom_z: Height::fixed(-8.0),
+        clearance_r: None,
+        retract_r: None,
+        top_r: None,
+        bottom_r: None,
         feed: 500.0,
         plunge_feed: 100.0,
         climb: true,
@@ -183,7 +188,8 @@ fn the_generate_time_verdict_matches_the_post_gates() {
     h.execute(&world, GenerateOperation::new(&world, "OP").expect("regenerate"));
     let generated = generated_hits(&world);
     assert!(!generated.is_empty(), "the under-bar block convicts at generation too");
-    assert_eq!(generated, fixture_problems(&world), "generation and the gate speak one verdict");
+    let expected: Vec<_> = generated.iter().map(|hit| format!("{hit} (chuck)")).collect();
+    assert_eq!(fixture_problems(&world), expected, "generation and the gate speak one verdict");
 }
 
 /// The same block declared FIXED (a tailstock, not a chuck): the rotary
@@ -206,5 +212,6 @@ fn a_fixed_block_clear_in_the_machine_frame_clears_the_generated_hit() {
     h.execute(&world, GenerateOperation::new(&world, "OP").expect("regenerate"));
     let generated = generated_hits(&world);
     assert!(!generated.is_empty(), "turning again, the block convicts");
-    assert_eq!(generated, fixture_problems(&world));
+    let expected: Vec<_> = generated.iter().map(|hit| format!("{hit} (chuck)")).collect();
+    assert_eq!(fixture_problems(&world), expected);
 }

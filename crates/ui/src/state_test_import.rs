@@ -14,8 +14,8 @@ use super::State;
 impl State {
     /// Land `command` as if the import worker of `file` returned it.
     pub(crate) fn land_import_for_test(&mut self, file: PathBuf, command: ImportModel) {
-        self.import_file = Some(file);
-        self.import_started = Some(Instant::now());
+        self.import.file = Some(file);
+        self.import.started = Some(Instant::now());
         self.finish_import(Ok(command));
     }
 }

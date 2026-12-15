@@ -56,6 +56,7 @@ fn build_air_cut_world(spindle_rpm: f64) -> World {
     h.execute(&world, AddTool::new(&world, "5MM DRILL", tuned_tool("DR-0400", 5.0, 1800.0, 180.0)).expect("T2"));
 
     let contour = OpParams::Contour {
+        floor_stock: 0.0,
         tilt: None,
         stock_to_leave: 0.0,
         clearance_z: Height::fixed(30.0),
@@ -78,6 +79,8 @@ fn build_air_cut_world(spindle_rpm: f64) -> World {
         blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: Default::default(),
     };
     h.execute(&world, CreateOperation::new(&world, "Perimeter Skim", "6MM EM", SrcRef::Stock, contour).expect("contour"));
@@ -125,6 +128,10 @@ fn builtin_registration_and_machine_offer() {
     let world = new_world();
     let mut h = History::default();
     h.execute(&world, LoadMachine::builtin(&world, MACHINE_NAME).expect("mounts"));
+    // #6542: the mount selects the machine's post; a hand pick of Fanuc is kept and offered over.
+    assert_eq!(posting::post_of(&world), PostRef::Named(POST_NAME.into()));
+    assert!(posting::post_offer(&world).is_none());
+    h.execute(&world, camcraft_app::commands::SelectPost::new(&world, PostRef::Builtin).expect("pick Fanuc"));
     let offer = posting::post_offer(&world).expect("VMC-200 offers Siemens 810M");
     assert_eq!((&offer.post, offer.why), (&PostRef::Named(POST_NAME.into()), OfferWhy::Machine));
 }

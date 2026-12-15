@@ -104,6 +104,7 @@ fn the_recorded_q02_mould_generates_a_3d_flat_finish() {
         gap_link: GapLink::Jump,
         stepover: Some(2.0),
         tolerance: 0.05,
+        chord_tolerance: None,
         clearance_z: Height::fixed(40.0),
         retract_z: None,
         top_z: Height::fixed(30.0),
@@ -119,6 +120,7 @@ fn the_recorded_q02_mould_generates_a_3d_flat_finish() {
         pencil_reference: None,
         fill_openings: None,
         waterlines: true,
+        stepdown: None,
         picks: Default::default(),
     };
     history.execute(

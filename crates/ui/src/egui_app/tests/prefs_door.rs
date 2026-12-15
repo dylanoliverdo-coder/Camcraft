@@ -15,6 +15,7 @@ use camcraft_app::commands::{color_vision_of, theme_of};
 use camcraft_app::prefs::{self, FILE_NAME};
 use camcraft_app::schema::{ColorVision, ThemeRef};
 
+use crate::egui_app::issues_card::rows::{self, Fix, Level};
 use crate::state::{CommandKind, State};
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -71,6 +72,54 @@ fn a_corrupt_preferences_file_starts_dark_and_says_why() {
     assert!(state.status.contains("preferences ignored"), "{}", state.status);
 }
 
+/// #6303: a pick whose write fails is named on the status line; the pick
+/// stays in force, and the next pick writes the file again.
+#[test]
+fn a_failed_preferences_write_is_named_and_the_next_pick_tries_again() {
+    let dir = temp_dir("write-fails");
+    // The file's folder is a plain file: no write can make it.
+    let blocker = dir.join("blocker");
+    std::fs::write(&blocker, b"not a folder").expect("write the blocker");
+    let mut state = State::new();
+    state.load_prefs_from(blocker.join(FILE_NAME));
+    run(&mut state, CommandKind::SelectTheme(light()));
+    assert_eq!(theme_of(&state.world), light(), "the pick stays in force this session");
+    assert!(state.status.contains("preferences not saved"), "named: {}", state.status);
+    let store = dir.join(FILE_NAME);
+    state.prefs_store = Some(store.clone());
+    run(&mut state, CommandKind::SelectColorVision(ColorVision::Deutan));
+    assert_eq!(prefs::load(&store).0.color_vision, ColorVision::Deutan, "the next save tries again and lands");
+}
+
+/// #6303: the failed write stands as one failed row in the Issues card,
+/// until a write lands; the row names the refusal and the retry.
+#[test]
+fn a_failed_preferences_write_is_a_row_until_a_write_lands() {
+    let dir = temp_dir("row");
+    // The file's folder is a plain file: no write can make it.
+    let blocker = dir.join("blocker");
+    std::fs::write(&blocker, b"not a folder").expect("write the blocker");
+    let mut state = State::new();
+    state.load_prefs_from(blocker.join(FILE_NAME));
+    run(&mut state, CommandKind::SelectTheme(light()));
+    let row = rows::collect(&state)
+        .into_iter()
+        .find(|r| r.fix == Fix::OpenSettings)
+        .expect("the failed write is a row of the card");
+    assert_eq!(row.level, Level::Failed);
+    assert_eq!(row.subject(), Some("Preferences"));
+    assert!(row.cause.starts_with("Preferences not saved:"), "{}", row.cause);
+    assert!(row.cause.contains("The next save tries again."), "{}", row.cause);
+    // A write that lands clears the row.
+    let store = dir.join(FILE_NAME);
+    state.prefs_store = Some(store.clone());
+    run(&mut state, CommandKind::SelectColorVision(ColorVision::Deutan));
+    assert_eq!(prefs::load(&store).0.color_vision, ColorVision::Deutan, "the write lands");
+    assert!(state.prefs_save_failure.is_none(), "the reason is gone");
+    let rows = rows::collect(&state);
+    assert!(rows.iter().all(|r| r.fix != Fix::OpenSettings), "the row goes with the landed write");
+}
+
 #[test]
 fn a_headless_state_keeps_its_picks_in_memory() {
     let mut state = State::new();
@@ -79,8 +128,8 @@ fn a_headless_state_keeps_its_picks_in_memory() {
     assert!(state.prefs_path().is_none(), "no store: the user's file is never written by a test");
 }
 
-/// #1873: no control sets the cadmpeg path yet, so a pick that writes the
-/// preferences keeps the path that the file states.
+/// #1873, #1876: the cadmpeg path has its own setter, so a pick that
+/// writes the preferences keeps the path that the file states.
 #[test]
 fn a_pick_keeps_the_stated_cadmpeg_path() {
     let store = temp_dir("cadmpeg").join(FILE_NAME);
@@ -93,4 +142,31 @@ fn a_pick_keeps_the_stated_cadmpeg_path() {
     assert_eq!(note, None);
     assert_eq!(saved.theme, light(), "the pick is written");
     assert_eq!(saved.cadmpeg_path.as_deref(), Some("/opt/cad/cadmpeg"), "the path is still there");
+}
+
+/// #3812: no control sets the external MCP servers yet, so a pick keeps
+/// those of the file. A refused entry stays too, byte for byte: a save
+/// never removes text that the app did not change.
+#[test]
+fn a_pick_keeps_the_external_mcp_servers() {
+    let store = temp_dir("mcp-servers").join(FILE_NAME);
+    let rows = serde_json::json!([
+        {"args": ["mcp"], "command": "solidcraft-cli", "id": "solidcraft"},
+        {"args": ["--tokenizer=bpe"], "command": "x", "id": "refused"},
+        {"command": "y", "id": "other"},
+    ]);
+    // The list as the writer prints it: two-space indent, one level deep.
+    let pretty = serde_json::to_string_pretty(&rows).expect("json").replace('\n', "\n  ");
+    let block = format!("\"externalMcpServers\": {pretty}");
+    let text = format!("{{\n  \"format\": \"{}\",\n  {block}\n}}", prefs::FORMAT);
+    std::fs::write(&store, &text).expect("a file with servers");
+    let mut state = State::new();
+    state.load_prefs_from(store.clone());
+    run(&mut state, CommandKind::SelectTheme(light()));
+    let (saved, _) = prefs::load(&store);
+    assert_eq!(saved.theme, light(), "the pick is written");
+    let ids: Vec<_> = saved.external_mcp_servers.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["solidcraft", "other"], "the refused entry is not used");
+    let written = std::fs::read_to_string(&store).expect("read back");
+    assert!(written.contains(&block), "the stated list is kept byte for byte:\n{written}");
 }

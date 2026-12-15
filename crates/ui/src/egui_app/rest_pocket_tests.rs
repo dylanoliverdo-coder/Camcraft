@@ -8,7 +8,7 @@
 use egui::Vec2;
 use egui::accesskit::{Role, Toggled};
 use egui_kittest::kittest::{NodeT, Queryable};
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 
 use camcraft_app::commands::{AddTool, CreateOperation, ImportModel, SetUnits};
 use camcraft_app::geometry::{Point3, cube};
@@ -18,7 +18,7 @@ use camcraft_app::model;
 use camcraft_app::operation::{Height, KindInfo, OpParams, OpType, REST_PREDRILLED, SrcRef};
 use camcraft_app::stock::StockShape;
 use camcraft_app::tools::catalog;
-use camcraft_app::units::Unit;
+use camcraft_app::units::{self, Unit};
 
 use super::op_tabs::SECTIONS;
 use crate::state::{CommandKind, ErrorScope, State, UiTarget};
@@ -39,7 +39,7 @@ fn sec_index(name: &str) -> usize {
 }
 
 fn pocket(strategy: PocketStrategy, rest: Option<RestParams>) -> OpParams {
-    OpParams::Pocket { pass_start: Default::default(),
+    OpParams::Pocket { floor_stock: 0.0, pass_start: Default::default(),
         links: camcraft_app::links::Links::PLANAR,
         stepover: 1.5,
         stock_to_leave: 0.0,
@@ -132,6 +132,9 @@ fn set_row_number(h: &mut Harness<'static, State>, label: &str, text: &str) {
         .expect("editing spin button")
         .type_text(text);
     h.run();
+    // Commit without Tab-ring navigation pre-focusing the next field.
+    h.get_by_role_and_label(Role::Label, label).click();
+    h.run_steps(2);
 }
 
 fn click_apply(h: &mut Harness<'static, State>) {

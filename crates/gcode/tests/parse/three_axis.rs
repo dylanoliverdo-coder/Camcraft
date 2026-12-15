@@ -61,7 +61,7 @@ M30
     let mut references = ReferencePositions::default();
     references.wcs_origins[1] = Some(Point3::new(100.0, 0.0, 0.0));
     references.wcs_origins[2] = Some(Point3::new(0.0, 50.0, -10.0));
-    let opts = ParseOptions { dialect: Dialect::tormach(), references };
+    let opts = ParseOptions { dialect: Dialect::tormach(), references, ..Default::default() };
     let parsed = parse_with(nc, &opts).expect("valid two-tool program");
 
     assert_eq!(parsed.program_number, Some(1));

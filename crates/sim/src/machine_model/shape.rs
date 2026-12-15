@@ -1,10 +1,11 @@
-//! The two closed shells of the generated machine model (#2584): a block
-//! and a cylinder, as outward triangles.
+//! The closed shells of the machine model (#2584, #3640): a block, a
+//! cylinder and a sphere, as outward triangles.
 //!
-//! Provenance: our own construction of a box and a prism from their
-//! corners (general solid geometry). The round face follows the law of
-//! `crate::chuck`: a circumscribed polygon, so the drawn body is never
-//! smaller than the stated one.
+//! Provenance: our own construction of a box, a prism and a
+//! latitude-longitude polyhedron from their corners (general solid
+//! geometry). Each round face follows the law of `crate::chuck`: a
+//! circumscribed polygon, so the drawn body is never smaller than the
+//! stated one.
 
 use std::f64::consts::PI;
 
@@ -72,4 +73,53 @@ pub(super) fn cylinder(r: f64, z0: f64, z1: f64) -> Vec<Triangle> {
         out.push(tri([0.0, 0.0, z0], b1, b0));
     }
     out
+}
+
+/// Latitude bands of a sphere: [`SIDES`] meridians cross them.
+pub const BANDS: usize = SIDES / 2;
+
+/// A closed sphere of radius `r` about the origin, as outward triangles:
+/// a latitude-longitude polyhedron of [`SIDES`] meridians and [`BANDS`]
+/// bands. Its corners are pushed out so that each facet plane is at
+/// least `r` from the centre (circumscribed, as the round face of
+/// [`cylinder`]): the drawn body is never smaller than the stated one.
+#[must_use]
+pub fn sphere(r: f64) -> Vec<Triangle> {
+    // The two poles are stated once, so each cap shares them bit for bit.
+    let corner = |band: usize, side: usize| -> V3 {
+        match band {
+            0 => [0.0, 0.0, 1.0],
+            b if b >= BANDS => [0.0, 0.0, -1.0],
+            b => {
+                let (st, ct) = (PI * b as f64 / BANDS as f64).sin_cos();
+                let (sp, cp) = (2.0 * PI * (side % SIDES) as f64 / SIDES as f64).sin_cos();
+                [st * cp, st * sp, ct]
+            }
+        }
+    };
+    let mut faces: Vec<[V3; 3]> = Vec::with_capacity(2 * SIDES * BANDS);
+    for side in 0..SIDES {
+        faces.push([corner(0, 0), corner(1, side), corner(1, side + 1)]);
+        faces.push([corner(BANDS, 0), corner(BANDS - 1, side + 1), corner(BANDS - 1, side)]);
+        for band in 1..BANDS - 1 {
+            let (a, b) = (corner(band, side), corner(band, side + 1));
+            let (c, d) = (corner(band + 1, side + 1), corner(band + 1, side));
+            faces.push([a, d, c]);
+            faces.push([a, c, b]);
+        }
+    }
+    // Wind each face outward, and find the facet plane nearest the centre.
+    let mut nearest = 1.0_f64;
+    for f in &mut faces {
+        let n = cross(sub(f[1], f[0]), sub(f[2], f[0]));
+        let len = dot(n, n).sqrt();
+        if dot(n, f[0]) < 0.0 {
+            f.swap(1, 2);
+        }
+        if len > 0.0 {
+            nearest = nearest.min(dot(n, f[0]).abs() / len);
+        }
+    }
+    let grow = r / nearest;
+    faces.iter().map(|f| tri(scale(f[0], grow), scale(f[1], grow), scale(f[2], grow))).collect()
 }

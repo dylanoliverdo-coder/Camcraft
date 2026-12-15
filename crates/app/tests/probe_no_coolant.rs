@@ -161,6 +161,7 @@ fn a_bore_centre_probe_posts_no_coolant_on_doosan_dnm() {
         dir_y: ProbeDir::YPos,
         target: Point3::new(30.0, 30.0, 20.0),
         radius: 10.0,
+        size: [0.0, 0.0],
         ball_diameter: 4.0,
         approach: 5.0,
         overtravel: 5.0,

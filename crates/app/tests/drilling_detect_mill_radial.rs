@@ -4,14 +4,23 @@
 //! generates instead of refusing "Z holes AND cross holes".
 //!
 //! Gate map: covers camcraft_app::operation::cross_reach,
-//! camcraft_app::operation::material (detect_holes) and
-//! camcraft_app::mcp::edit (detect_holes).
+//! camcraft_app::operation::material_holes (detect_holes),
+//! camcraft_app::mcp::edit (detect_holes) and camcraft_app::setup_align.
 //!
 //! Provenance: the issue's MCP reproduction rebuilt on our own synthetic
 //! part (a plate with two D6 Z holes beside a bar with one blind D6
 //! radial hole); no vendor material consulted.
 
+/// #6780: a bottom-opening 118° blind bore in a 4-corner rectangular plate.
+#[path = "drilling_detect_mill_radial/bottom_bore.rs"]
+mod bottom_bore;
 mod punched_bar;
+/// #6535: counterbores on a flipped setup.
+#[path = "drilling_detect_mill_radial/plate_flip.rs"]
+mod plate_flip;
+/// #3555: the same detection in a rotated (aligned) setup on a mill.
+#[path = "drilling_detect_mill_radial/setup.rs"]
+mod setup;
 
 use std::path::{Path, PathBuf};
 

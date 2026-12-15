@@ -68,11 +68,16 @@ fn held_by_name(world: &World, top: &str) {
 fn rotary_parallel(clearance: f64) -> OpParams {
     OpParams::RotaryParallel {
         tolerance: 0.1,
+        chord_tolerance: None,
         stepover: Some(2.0),
         clearance_z: Height::fixed(clearance),
         retract_z: None,
         top_z: Height::fixed(6.0),
         bottom_z: Height::fixed(1.0),
+        clearance_r: None,
+        retract_r: None,
+        top_r: None,
+        bottom_r: None,
         feed: 500.0,
         plunge_feed: 100.0,
         climb: true,
@@ -153,6 +158,7 @@ fn contour5d_beside_a_clamp(top: f64) -> (World, OpStatus, Vec<Warning>) {
     h.execute(&world, TagFixture::new(&world, "Clamp1", None).expect("tagged"));
     let p = OpParams::Contour5D {
         tolerance: 0.1,
+        chord_tolerance: None,
         clearance_z: Height::fixed(DOME_CLEAR),
         retract_z: None,
         top_z: Height::fixed(11.0),

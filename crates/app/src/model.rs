@@ -9,7 +9,9 @@
 use flecs_ecs::core::EntityViewGet; // not re-exported in prelude (0.2.2)
 use flecs_ecs::prelude::{Entity, World};
 
-use crate::geometry::{Aabb, IDENTITY_Q, Point3, Triangle, normalize_quat, transform_point};
+use crate::geometry::{
+    IDENTITY_Q, Point3, Triangle, is_unit_quat, normalize_quat,
+};
 use crate::schema::{
     Facets, Location, Name, Operation, OperationMeta, Selected, StockDef, ToolDef, Toolpath, Wcs,
 };
@@ -18,11 +20,18 @@ use crate::stock::StockShape;
 mod chain_memo;
 mod patch_memo;
 mod geometry;
+mod spatial;
 mod toolpath;
+mod tool_attachment;
 
 pub use chain_memo::{chain_walks, resolve_chain};
 pub use patch_memo::{patch_builds, patch_rings, patches};
+pub use spatial::{
+    anchor_point, entity_world_aabb, solid_world_aabb, solid_world_radius_about, stock_world_aabb,
+    stock_world_aabb_for, world_facets,
+};
 pub use toolpath::toolpath_nonempty;
+pub use tool_attachment::{ToolAttachment, tool_attachment_of};
 pub use geometry::{feature_digests, features_of, features_of_local, features_of_shared, geometry_signature};
 use crate::tools::Tool;
 
@@ -75,6 +84,18 @@ pub fn set_transform(world: &World, entity: &Entity, mut loc: Location) {
     entity.entity_view(world).set(loc);
 }
 
+/// Put back a placement read from a project file. A rotation that is already
+/// unit to rounding keeps its exact bits: a second re-scale can move it one
+/// bit, and the stamps digest the bits (#5787). Any other rotation goes
+/// through [`set_transform`].
+pub fn restore_transform(world: &World, entity: &Entity, loc: Location) {
+    if is_unit_quat(loc.rot) {
+        entity.entity_view(world).set(loc);
+    } else {
+        set_transform(world, entity, loc);
+    }
+}
+
 /// Delete an entity; Rust-owned components free via flecs's drop hooks.
 pub fn remove(world: &World, entity: &Entity) {
     entity.entity_view(world).destruct();
@@ -111,6 +132,22 @@ pub fn find_by_name(world: &World, name: &str) -> Option<Entity> {
         }
     });
     found
+}
+
+/// A fresh stable entity key must not shadow an existing entity, a
+/// model-group display label or a geometry label (#5985). Load and undo
+/// restore names through [`spawn`], while every fresh-name constructor
+/// must use this door;
+/// otherwise a later project save refuses the duplicate name.
+#[must_use]
+pub fn name_is_free(world: &World, name: &str) -> bool {
+    find_by_name(world, name).is_none()
+        && !crate::model_group::groups(world)
+            .iter()
+            .any(|(_, group)| group.label == name)
+        && !crate::shared_geometry::geometries(world)
+            .iter()
+            .any(|(_, def)| def.label == name)
 }
 
 /// Optional presentation data; old documents and test worlds use defaults.
@@ -168,6 +205,9 @@ pub fn is_model(world: &World, entity: &Entity) -> bool {
         && !is_setup(world, entity)
         && !crate::program_entry::is_entry(world, entity) // #155
         && !crate::sketch::is_sketch(world, entity) // #1862: a DXF profile is not a model
+        && !crate::pattern_folder::is_pattern(world, entity) // #3012: a folder is a list row
+        && !crate::model_group::is_group(world, entity) // #4596: a browser group is not a body
+        && !crate::shared_geometry::is_geometry(world, entity) // #5985: a pick list is not a body
 }
 
 /// The model's geometry revision counter (M3.1): `0` for an entity that
@@ -209,6 +249,15 @@ pub fn stock_def_of(world: &World, entity: &Entity) -> Option<StockShape> {
 #[must_use]
 pub fn is_tool(world: &World, entity: &Entity) -> bool {
     entity.entity_view(world).try_get::<&ToolDef>(|_| ()).is_some()
+}
+
+/// The current name of a tool that may have been renamed or deleted.
+#[must_use]
+pub fn live_tool_name(world: &World, entity: &Entity) -> Option<String> {
+    if !world.is_alive(*entity) || !is_tool(world, entity) {
+        return None;
+    }
+    name_of(world, entity)
 }
 
 #[must_use]
@@ -292,168 +341,6 @@ pub fn has_toolpath(world: &World, entity: &Entity) -> bool {
         .is_some()
 }
 
-/// Facets with the entity's rigid transform applied - the frame the
-/// slicers, regions and generators work in.
-#[must_use]
-pub fn world_facets(world: &World, entity: &Entity) -> Option<Vec<Triangle>> {
-    let tris = facets_of(world, entity)?;
-    let loc = transform_of(world, entity).unwrap_or_default();
-    Some(
-        tris.iter()
-            .map(|t| Triangle::new(
-                transform_point(t.a, loc.pos, loc.rot),
-                transform_point(t.b, loc.pos, loc.rot),
-                transform_point(t.c, loc.pos, loc.rot),
-            ))
-            .collect(),
-    )
-}
-
-/// World-space bounds of one entity's geometry, `None` if it has none.
-#[must_use]
-pub fn entity_world_aabb(world: &World, entity: &Entity) -> Option<Aabb> {
-    let tris = world_facets(world, entity)?;
-    let mut min = [f64::MAX; 3];
-    let mut max = [f64::MIN; 3];
-    let mut any = false;
-    for t in tris {
-        for p in [t.a, t.b, t.c] {
-            for axis in 0..3 {
-                let v = [p.x, p.y, p.z][axis];
-                if v.is_finite() {
-                    min[axis] = min[axis].min(v);
-                    max[axis] = max[axis].max(v);
-                    any = true;
-                }
-            }
-        }
-    }
-    any.then(|| Aabb {
-        min: Point3::new(min[0], min[1], min[2]),
-        max: Point3::new(max[0], max[1], max[2]),
-    })
-}
-
-/// The models' largest horizontal distance from the vertical line through
-/// `c` (world XY) - for a turned part standing on its axis there, its
-/// revolved max radius (#230's snug cylinder fit). Stock and WCS are
-/// excluded as in [`solid_world_aabb`]; `None` with no model geometry.
-#[must_use]
-pub fn solid_world_radius_about(world: &World, c: [f64; 2]) -> Option<f64> {
-    let mut r_max: Option<f64> = None;
-    for (_, entity) in model_entities(world) {
-        let Some(tris) = facets_of(world, &entity) else {
-            continue;
-        };
-        let loc = transform_of(world, &entity).unwrap_or_default();
-        for t in tris.iter() {
-            for p in [t.a, t.b, t.c] {
-                let p = transform_point(p, loc.pos, loc.rot);
-                let r = (p.x - c[0]).hypot(p.y - c[1]);
-                if r.is_finite() {
-                    r_max = Some(r_max.map_or(r, |m| m.max(r)));
-                }
-            }
-        }
-    }
-    r_max
-}
-
-/// World-space bounding box of all model geometry. Stock and WCS are excluded
-/// on purpose: fitting stock to a set that contains the stock would grow
-/// forever on repeated Fit.
-#[must_use]
-pub fn solid_world_aabb(world: &World) -> Option<Aabb> {
-    let mut min = [f64::MAX; 3];
-    let mut max = [f64::MIN; 3];
-    let mut any = false;
-    for (_, entity) in model_entities(world) {
-        let Some(tris) = facets_of(world, &entity) else {
-            continue;
-        };
-        let loc = transform_of(world, &entity).unwrap_or_default();
-        for t in tris.iter() {
-            for p in [t.a, t.b, t.c] {
-                let p = transform_point(p, loc.pos, loc.rot);
-                for axis in 0..3 {
-                    let v = [p.x, p.y, p.z][axis];
-                    if v.is_finite() {
-                        min[axis] = min[axis].min(v);
-                        max[axis] = max[axis].max(v);
-                        any = true;
-                    }
-                }
-            }
-        }
-    }
-    any.then(|| Aabb {
-        min: Point3::new(min[0], min[1], min[2]),
-        max: Point3::new(max[0], max[1], max[2]),
-    })
-}
-
-/// World-space bounding box of the Stock solid, if any. The WCS origin
-/// anchor grid places on this box when stock exists, else on the model
-/// bounds - the "pick a point on the model or the stock box" rule.
-/// The default setup's stock; a caller standing in another setup (an
-/// operation's height resolution, the active Setup page) asks for it
-/// explicitly through [`stock_world_aabb_for`] (M3.2 stage A).
-#[must_use]
-pub fn stock_world_aabb(world: &World) -> Option<Aabb> {
-    stock_world_aabb_for(world, None)
-}
-
-/// The same box for one declared setup context ([`crate::setup`]'s
-/// implicit-setup law makes `None` byte-identical to the function above).
-#[must_use]
-pub fn stock_world_aabb_for(world: &World, setup: Option<&str>) -> Option<Aabb> {
-    let name = crate::setup::stock_entity_name(world, setup);
-    let entity = find_by_name(world, &name)?;
-    if !is_stock(world, &entity) {
-        return None;
-    }
-    let tris = facets_of(world, &entity)?;
-    let loc = transform_of(world, &entity).unwrap_or_default();
-    let mut min = [f64::MAX; 3];
-    let mut max = [f64::MIN; 3];
-    let mut any = false;
-    for t in tris.iter() {
-        for p in [t.a, t.b, t.c] {
-            let p = transform_point(p, loc.pos, loc.rot);
-            for axis in 0..3 {
-                let v = [p.x, p.y, p.z][axis];
-                if v.is_finite() {
-                    min[axis] = min[axis].min(v);
-                    max[axis] = max[axis].max(v);
-                    any = true;
-                }
-            }
-        }
-    }
-    any.then(|| Aabb {
-        min: Point3::new(min[0], min[1], min[2]),
-        max: Point3::new(max[0], max[1], max[2]),
-    })
-}
-
-/// One of the 27 box-anchor points: `index` on each axis picks the low
-/// corner (0), the center (1), or the high corner (2) of `b`. Used by the
-/// Setup pane's origin-placement grid. Centers are exact averages of
-/// finite bounds, so a symmetric box anchors its faces at x=y=0.
-#[must_use]
-pub fn anchor_point(b: &Aabb, index: [usize; 3]) -> [f64; 3] {
-    let pick = |lo: f64, hi: f64, i: usize| match i {
-        0 => lo,
-        2 => hi,
-        _ => (lo + hi) * 0.5,
-    };
-    [
-        pick(b.min.x, b.max.x, index[0]),
-        pick(b.min.y, b.max.y, index[1]),
-        pick(b.min.z, b.max.z, index[2]),
-    ]
-}
-
 /// Names of all currently-selected entities.
 #[must_use]
 pub fn selected_names(world: &World) -> Vec<String> {
@@ -468,32 +355,10 @@ pub fn is_selected(world: &World, entity: &Entity) -> bool {
     entity.entity_view(world).has(Selected)
 }
 
-/// Destruct every named entity (new/open document). Rust-owned components
-/// free through flecs's drop hooks.
+/// Destruct every named entity and detach its stock chain (new/open document).
 pub fn clear_named(world: &World) {
+    crate::rest::reset_stock_chain(world);
     for (_, entity) in named_entities(world) {
         remove(world, &entity);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::anchor_point;
-    use crate::geometry::{Aabb, Point3};
-
-    #[test]
-    fn anchor_points_are_corners_centers_and_face_mid() {
-        let b = Aabb {
-            min: Point3::new(-30.0, -20.0, 0.0),
-            max: Point3::new(30.0, 20.0, 10.0),
-        };
-        assert_eq!(anchor_point(&b, [0, 0, 0]), [-30.0, -20.0, 0.0]);
-        assert_eq!(anchor_point(&b, [2, 2, 2]), [30.0, 20.0, 10.0]);
-        assert_eq!(anchor_point(&b, [1, 1, 2]), [0.0, 0.0, 10.0]); // top face center
-        assert_eq!(anchor_point(&b, [2, 1, 0]), [30.0, 0.0, 0.0]); // +X bottom edge mid
-        assert_eq!(anchor_point(&b, [0, 2, 1]), [-30.0, 20.0, 5.0]);
-        // Grid indices come from UI positions; anything out of range lands on
-        // the center rather than misbehaving.
-        assert_eq!(anchor_point(&b, [5, 5, 5]), [0.0, 0.0, 5.0]);
     }
 }

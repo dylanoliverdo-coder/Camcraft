@@ -66,7 +66,7 @@ fn spun_dxf_fixture_imports_meshes_edits_and_roundtrips() {
     let world = new_world();
     let mut history = History::default();
     let loc = Location { pos: Point3::new(0.0, 0.0, -5.0), rot: IDENTITY_Q };
-    let cmd = InsertProfileFixture::from_dxf_spun(&world, "Chuck", spun_chuck_dxf().as_bytes(), None, loc)
+    let cmd = InsertProfileFixture::from_dxf_spun(&world, "Chuck", spun_chuck_dxf().as_bytes(), None, None, loc)
         .expect("import spun DXF fixture");
     let name = cmd.name().to_owned();
     history.execute(&world, cmd);
@@ -121,6 +121,7 @@ fn extruded_vise_jaw_from_dxf_is_hit_by_rapid_until_edited_below_it() {
     let tool = catalog().into_iter().find(|(n, _)| *n == "EM-0400-2FL").map(|(_, t)| t).expect("tool");
     history.execute(&world, AddTool::new(&world, "EM-0400-2FL", tool).expect("tool"));
     let op = OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         tilt: None,
         blend_turns: false, blend_radius: None,
@@ -143,6 +144,7 @@ fn extruded_vise_jaw_from_dxf_is_hit_by_rapid_until_edited_below_it() {
         &world,
         "ViseJaw",
         extruded_jaw_dxf(38.0, 20.0).as_bytes(),
+        None,
         None,
         ExtrudeAxis::Y,
         None,
@@ -233,7 +235,7 @@ fn step_fixture_can_optionally_derive_profile_while_keeping_step_as_source() {
 fn profile_fixture_roundtrips_library_and_malformed_project_key_loads_safely() {
     let world = new_world();
     let mut history = History::default();
-    let cmd = InsertProfileFixture::from_dxf_spun(&world, "Collet", spun_chuck_dxf().as_bytes(), None, Location::default())
+    let cmd = InsertProfileFixture::from_dxf_spun(&world, "Collet", spun_chuck_dxf().as_bytes(), None, None, Location::default())
         .expect("insert collet");
     let name = cmd.name().to_owned();
     history.execute(&world, cmd);

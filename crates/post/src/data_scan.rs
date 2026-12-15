@@ -7,9 +7,8 @@
 //! Provenance: our own rule, specced from issue #2380 (the list follows the
 //! folder at start and at each refresh); no outside source.
 //!
-//! A scan reads names only - it opens no file - so a malformed file cannot
-//! break it or hide another file; the entry that shows it later carries
-//! its own refusal.
+//! A scan reads names and metadata only. The entry that shows a malformed
+//! file later carries its own refusal.
 
 use crate::data_dir::list_files;
 use std::path::{Path, PathBuf};
@@ -27,19 +26,26 @@ pub struct FolderScan {
     pub skipped: Vec<String>,
 }
 
-/// Scan `dir` for `ext` files against `table` (name, file name). A file in
-/// `hidden` is neither a table entry nor an extra (for example a fallback
-/// file that is not a list entry). File names compare case-insensitively.
-/// Never panics, never opens a file.
+/// Scan `dir` for `ext` files against `table` (name, file name). An exact
+/// match is present. A case-only match is present if the registered path
+/// resolves to a regular file, so the scan agrees with the built-in loader
+/// on case-folding filesystems. Registered and hidden names are reserved
+/// case-insensitively to keep variants out of the extras loader. Extensions
+/// also match case-insensitively. The scan reads no file contents.
 #[must_use]
 pub fn scan_folder<F: AsRef<str>>(dir: &Path, ext: &str, table: &[(&'static str, F)], hidden: &[F]) -> FolderScan {
     let list = match list_files(dir, ext) {
         Ok(l) => l,
         Err(why) => return FolderScan { problem: Some(why), ..FolderScan::default() },
     };
-    let has = |n: &str| list.names.iter().any(|f| f.eq_ignore_ascii_case(n));
+    let has = |n: &str| {
+        list.names.iter().any(|f| f == n)
+            || (list.names.iter().any(|f| f.eq_ignore_ascii_case(n)) && dir.join(n).is_file())
+    };
     let present = table.iter().filter(|(_, f)| has(f.as_ref())).map(|(n, _)| *n).collect();
-    let known = |n: &str| table.iter().any(|(_, f)| f.as_ref().eq_ignore_ascii_case(n)) || hidden.iter().any(|h| h.as_ref().eq_ignore_ascii_case(n));
+    let known = |n: &str| {
+        table.iter().any(|(_, f)| f.as_ref().eq_ignore_ascii_case(n)) || hidden.iter().any(|h| h.as_ref().eq_ignore_ascii_case(n))
+    };
     let extra = list
         .names
         .iter()

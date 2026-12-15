@@ -22,19 +22,25 @@
 
 mod emit;
 mod plan;
-mod tabs;
+mod seat;
 
 use crate::cl::Toolpath;
 use crate::geo2d::{Loop, Point2, Region};
 use crate::machining2d::GenError;
-use crate::sheet::{nest, Voice};
+use crate::sheet::{nest, order, ContourFinish, Voice};
+
+/// The tabs of a jet cut and the most one operation lays: the shared
+/// sheet tabs (#4585), under the name this module always gave them.
+pub use crate::sheet::tabs::{AutoTabs, SheetTabs as JetTabs, TabOverride, MAX_TABS};
+/// The sheet lead plan (#4586), read by the jet as the torch reads it
+/// (#5107).
+pub use crate::sheet::lead::LeadStyle;
+pub use crate::sheet::lead_plan::{ContourLead, LeadPlan};
 
 /// How close (mm) a lit move's kerf may come to the part before the
 /// law refuses it: the offset's round-join flattening and the arc fit,
 /// with slack - the same figure the plasma laws hold.
 pub const KERF_TOL: f64 = 0.025;
-/// The most tabs one operation states.
-pub const MAX_TABS: u32 = 256;
 
 /// Which side of an open run's travel the kerf stands on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,20 +51,13 @@ pub enum OpenSide {
     Right,
 }
 
-/// The shape of a lead.
+/// The shape of a lead: the operation's word from before the lead plan
+/// (#5107). `Straight` lays an arc style of the plan as the
+/// perpendicular line; every other style of the plan stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LeadShape {
     Straight,
     Arc,
-}
-
-/// Tabs left as uncut gaps: how many, how wide (mm, along the part
-/// edge), and one position per tab near a closed contour (world XY).
-#[derive(Clone, Debug, PartialEq)]
-pub struct JetTabs {
-    pub count: u32,
-    pub width: f64,
-    pub at: Vec<Point2>,
 }
 
 /// Everything the generator reads, resolved to plain numbers (mm,
@@ -94,6 +93,17 @@ pub struct WaterjetParams {
     /// How much coarser than the importer's promise the model is, mm
     /// (#1053): the laws give it back out of [`KERF_TOL`].
     pub model_excess: f64,
+    /// Who speaks in the refusals and the notes: [`Voice::WATERJET`],
+    /// or [`Voice::LASER`] when the laser profile rides this generator
+    /// (#4081).
+    pub voice: Voice,
+    /// Corner loops and the overcut of each closed contour with no
+    /// tabs (#4584).
+    pub finish: ContourFinish,
+    /// The lead styles, the corner and edge starts, the lead overrides
+    /// and the manual cut sequence (#4586, #5107); the default is the
+    /// cut of each earlier file.
+    pub leads: LeadPlan,
 }
 
 impl WaterjetParams {
@@ -106,7 +116,7 @@ impl WaterjetParams {
     /// The door: every refusal of the numbers by name, before any
     /// geometry is read.
     pub fn door(&self) -> Result<(), GenError> {
-        let bad = |w: String| Err(Voice::WATERJET.invalid(w));
+        let bad = |w: String| Err(self.voice.invalid(w));
         if !(self.kerf.is_finite() && self.kerf > 0.0) {
             return bad(format!("the kerf width must be a positive number (it is {})", self.kerf));
         }
@@ -134,6 +144,8 @@ impl WaterjetParams {
                 self.clearance_z, self.cut_z
             ));
         }
+        self.finish.door(self.control_comp, self.voice)?;
+        self.leads.door(self.voice, self.control_comp.then_some(self.kerf * 0.5))?;
         if self.control_comp {
             let r = self.kerf * 0.5;
             for (end, len) in [("in", self.lead_in), ("out", self.lead_out)] {
@@ -145,7 +157,7 @@ impl WaterjetParams {
             }
         }
         if let Some(t) = &self.tabs {
-            tabs::door(t)?;
+            t.door(self.voice)?;
         }
         Ok(())
     }
@@ -153,17 +165,40 @@ impl WaterjetParams {
 
 /// Cut `loops` (closed contours) and `chains` (open runs) with the jet.
 /// `part` is the material the kerf must never reach - the model's
-/// through-silhouette; an empty region skips that law and the roles
-/// fall back to nesting parity (both said in the notes).
+/// through-silhouette. With an empty region the roles and the part
+/// itself are read from the closed contours by nesting parity (#4802,
+/// said in the notes): each lead and each lit move is judged against
+/// that part, never skipped.
 pub fn waterjet_profile(loops: &[Loop], chains: &[Vec<Point2>], part: &Region, p: &WaterjetParams) -> Result<Toolpath, GenError> {
-    p.door()?;
-    if loops.is_empty() && chains.is_empty() {
-        return Err(GenError::Empty("waterjet profile: no contour to cut".into()));
-    }
-    let contours = nest::contours(loops, chains, part, Voice::WATERJET)?;
-    let order = nest::cut_order(&contours);
-    emit::cut(&contours, &order, part, p)
+    waterjet_profile_on_plate(loops, chains, part, p, None)
 }
 
+/// [`waterjet_profile`] on a sheet whose outline is known (#5107): an
+/// edge start ([`LeadPlan::edge_start`]) reads `plate`, as the plasma
+/// cut does. `None` with an edge start is refused by name. The contours
+/// are cut in the manual sequence of [`LeadPlan::order`] when it is
+/// given and safe.
+pub fn waterjet_profile_on_plate(
+    loops: &[Loop],
+    chains: &[Vec<Point2>],
+    part: &Region,
+    p: &WaterjetParams,
+    plate: Option<&Region>,
+) -> Result<Toolpath, GenError> {
+    p.door()?;
+    if loops.is_empty() && chains.is_empty() {
+        return Err(GenError::Empty(format!("{}: no contour to cut", p.voice.who)));
+    }
+    let contours = nest::contours(loops, chains, part, p.voice)?;
+    let order = order::resolve(&contours, &p.leads.order, p.voice)?;
+    emit::cut(&contours, &order, part, p, plate)
+}
+
+#[cfg(test)]
+mod compat_fixtures;
+#[cfg(test)]
+mod lead_plan_tests;
+#[cfg(test)]
+mod nest_part_tests;
 #[cfg(test)]
 mod tests;

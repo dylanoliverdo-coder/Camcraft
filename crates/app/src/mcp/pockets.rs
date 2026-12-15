@@ -49,6 +49,7 @@ fn pocket_view(w: &flecs_ecs::prelude::World, model_name: &str, i: usize, p: &Po
         "area": fnum(p.area),
         "boundary": p.boundary.iter().map(|q| pt(*q)).collect::<Vec<_>>(),
         "islands": p.islands,
+        "holes": p.holes,
         "min_corner_radius": p.min_corner_radius.map(fnum),
         "open_spans": p.open_spans.iter().map(|s| json!([pt(s[0]), pt(s[1])])).collect::<Vec<_>>(),
         "slot": p.slot.map(|s| json!({

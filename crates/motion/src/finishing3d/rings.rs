@@ -1,16 +1,18 @@
 //! Split from `finishing3d.rs` by M5.0.1; structure only.
 
 use crate::cl::{lattice, MoveKind, PathBuilder};
-use crate::geo2d::{Loop, Point2};
+use crate::geo2d::Point2;
 use crate::geometry::{Point3, Triangle};
 use crate::machining2d::{fit_arcs, GenError};
 
 use super::gaplink::straight_ok;
-use super::params::{BLEND_MZ, Finish3DParams, FinishPattern, SPLIT_MZ, TOUCH_EPS};
+use super::params::{BLEND_MZ, Finish3DParams, FinishPattern, SPLIT_MZ, TOUCH_EPS, chord_budget};
 use super::scan::{level_region, push_walk};
 use super::grid::SupSet;
 use super::support::{build_sups, closest_pt_tri, column_clear, dist2_pt_tri};
 
+#[path = "rings_opening.rs"]
+mod opening;
 #[path = "rings_overhang.rs"]
 mod overhang;
 
@@ -105,7 +107,7 @@ fn touches_steep(sups: &SupSet, c: Point3, r: f64, tol: f64, band: bool) -> bool
     let mut steep = false;
     let mut nearest_shallow = false;
     let mut best_d2 = f64::INFINITY;
-    for s in sups {
+    for s in sups.near(c.x, c.y) {
         if c.x < s.xmin || c.x > s.xmax || c.y < s.ymin || c.y > s.ymax {
             continue;
         }
@@ -227,7 +229,7 @@ pub(super) fn emit_rings_with_trim(
     last: &mut Option<f64>,
     trim_columns: bool,
 ) -> Result<bool, GenError> {
-    emit_rings_seamed(b, p, facets, zs, ds, last, trim_columns, None)
+    emit_rings_seamed(b, p, facets, zs, ds, last, trim_columns, None, None)
 }
 
 /// [`emit_rings_with_trim`] with the user's start and exit points
@@ -242,6 +244,7 @@ pub(super) fn emit_rings_seamed(
     last: &mut Option<f64>,
     trim_columns: bool,
     mut seam: Option<&mut super::ring_seam::SeamRun<'_>>,
+    inside: Option<&str>,
 ) -> Result<bool, GenError> {
     let r = p.tool_diameter * 0.5;
     let hop = p.retract_z.unwrap_or(p.clearance_z).min(p.clearance_z);
@@ -268,25 +271,17 @@ pub(super) fn emit_rings_seamed(
     let band = matches!(p.pattern, FinishPattern::Blend);
     let mut any = false;
     let mut refused = 0usize;
+    crate::progress::expect(zs.len()); // #4444: one progress step per level
     for &z_tip in zs {
+        crate::cancel::check()?; // #3035: a cancelled job stops at the next level
         let region = level_region(facets, r, z_tip + r, ds)?;
         if region.is_empty() {
             continue; // no surface reaches this plane within a ball
         }
-        // Outer loops only. A hole of the forbidden region is a set of
-        // centers farther than r from every facet - and the ring around
-        // such a hole grazes the surface from the far side, the side
-        // buried inside the solid's own material. The cone proved it: at
-        // low levels the region is an annulus between the tangent circle
-        // the tool can actually reach (R = slope-offset, from outside)
-        // and an inner wavefront (R = (base − cz) − r√2, from inside),
-        // and a walk of the CW inner loop plunged the ball into live
-        // material (the 8.58 mm gouge at (7.56, −1.06)). Genuine islands
-        // of the model are separate CCW components, never CW holes - so
-        // filtering on orientation keeps islands (two domes, twin rings,
-        // hops between them) and discards unreachable wavefronts.
-        let mut loops: Vec<&Loop> = region.loops().iter().filter(|l| l.is_ccw()).collect();
-        loops.sort_by(|a, b| b.area().abs().total_cmp(&a.area().abs()));
+        // Outer loops; a buried cw hole is the cone's 8.58 mm gouge, an open
+        // one an inside wall (#5643) or, for the plain waterline, a wall
+        // that it rides (#5696): the law is `opening::level_loops`.
+        let loops = opening::level_loops(&region, p, &sups, z_tip, inside)?;
         let col_top = p.clearance_z.max(z_tip) + r;
         let col_strict = r - p.tolerance.min(0.005);
         let col_lim = if p.tolerance <= 0.05 {
@@ -295,7 +290,7 @@ pub(super) fn emit_rings_seamed(
             r - p.tolerance
         };
         let cz_lvl = z_tip + r;
-        for l in loops {
+        for (l, hole) in loops {
             let stored: &[Point2] = l.points();
             if stored.len() < 2 {
                 continue;
@@ -314,7 +309,7 @@ pub(super) fn emit_rings_seamed(
                 vec![(order, true)]
             };
             let mut runs: Vec<(Vec<Point2>, bool)> = Vec::new();
-            if trim_columns {
+            if trim_columns || hole {
                 let law = overhang::ColumnLaw {
                     cz: cz_lvl,
                     top: col_top,
@@ -325,8 +320,10 @@ pub(super) fn emit_rings_seamed(
                 };
                 for (run_pts, was_closed) in raw_runs {
                     let (clear_runs, trimmed) =
-                        overhang::trim_blocked_columns(&run_pts, was_closed, &law);
-                    if trimmed {
+                        overhang::trim_blocked_columns(&run_pts, was_closed, &law)?;
+                    // A hole with no clear station left was a buried
+                    // wavefront after all: discarded, never a refusal.
+                    if trimmed && !(hole && clear_runs.is_empty()) {
                         refused += 1;
                     }
                     runs.extend(clear_runs);
@@ -339,15 +336,17 @@ pub(super) fn emit_rings_seamed(
                     poly.push(poly[0]); // close the ring for the fitter
                 }
             // The same chord law as the raster's: every XY shortcut of
-            // the plan holds to tolerance/4, not the full tolerance.
-            // The tessellated boundary already sits a chord-sag inside
-            // the true offset locus; a ring fitted at the full budget
-            // stacks its shortcut on top of that sag, and at a corner
-            // - where the vertex-sphere's radius changes fast - the
-            // Z-direction envelope sees more than the XY figure of
-            // speech promised (the tilted wedge's low corner, 0.144 mm
-            // at a full-tolerance fit).
-            let mut walk = fit_arcs(&poly, p.tolerance * 0.25);
+            // the plan holds to a quarter of the cusp height, never the
+            // full tolerance. The tessellated boundary already sits a
+            // chord-sag inside the true offset locus; a ring fitted at
+            // the full budget stacks its shortcut on top of that sag,
+            // and at a corner - where the vertex-sphere's radius changes
+            // fast - the Z-direction envelope sees more than the XY
+            // figure of speech promised (the tilted wedge's low corner,
+            // 0.144 mm at a full-tolerance fit). So the stated chord is
+            // capped: a coarse value cannot bypass the quarter-cusp
+            // envelope, while a finer value still tightens the fit.
+            let mut walk = fit_arcs(&poly, chord_budget(p));
             let mut entry = poly[0];
             let cur = b.at();
             // The plane the air moves park above the ring entry:
@@ -401,7 +400,7 @@ pub(super) fn emit_rings_seamed(
             // judged below and refused by name, never moved.
             if closed && seam.as_deref_mut().is_some_and(|s| s.seat(&mut poly)) {
                 entry = poly[0];
-                walk = fit_arcs(&poly, p.tolerance * 0.25);
+                walk = fit_arcs(&poly, chord_budget(p));
             }
             if closed && !p.entry_ramp {
                 let blocked = |q: &Point2| {
@@ -412,15 +411,11 @@ pub(super) fn emit_rings_seamed(
                         return Err(s.blocked_start(z_tip));
                     }
                     let n = poly.len() - 1; // poly[n] == poly[0]
-                    let stride = (n / 256).max(1);
-                    for i in (stride..n).step_by(stride) {
-                        if !blocked(&poly[i]) {
-                            poly[..n].rotate_left(i);
-                            poly[n] = poly[0];
-                            entry = poly[0];
-                            walk = fit_arcs(&poly, p.tolerance * 0.25);
-                            break;
-                        }
+                    if let Some(i) = (1..n).find(|&i| !blocked(&poly[i])) {
+                        poly[..n].rotate_left(i);
+                        poly[n] = poly[0];
+                        entry = poly[0];
+                        walk = fit_arcs(&poly, chord_budget(p));
                     }
                 }
             }
@@ -557,7 +552,7 @@ pub(super) fn emit_rings_seamed(
                     if !column_clear(f.x, f.y, z_tip + r, p.clearance_z.max(z_tip) + r, r - p.tolerance, &sups) {
                         return Err(s.blocked_exit(z_tip));
                     }
-                    walk = fit_arcs(&poly, p.tolerance * 0.25);
+                    walk = fit_arcs(&poly, chord_budget(p));
                 }
                 push_walk(b, &walk, z_tip, p.feed);
                 *last = Some(z_tip);

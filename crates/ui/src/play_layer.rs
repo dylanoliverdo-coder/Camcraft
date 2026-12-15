@@ -92,7 +92,20 @@ pub(crate) fn end(state: &mut State) {
 #[must_use]
 pub fn cut_item(it: &TwinItem) -> CutItem {
     let t = &it.tile;
-    CutItem { a: t.a, b: t.b, r: t.r, flank: t.flank, margin: t.margin, ball: t.ball, base: it.base, lo: it.lo, hi: it.hi }
+    CutItem {
+        a: t.a,
+        b: t.b,
+        r: t.r,
+        flank: t.flank,
+        margin: t.margin,
+        kind: t.kind,
+        cot: t.cot,
+        corner: t.corner,
+        shank: t.shank,
+        base: it.base,
+        lo: it.lo,
+        hi: it.hi,
+    }
 }
 
 /// One kernel batch on `meta`'s lattice (the twin's own f32 cell and cap).

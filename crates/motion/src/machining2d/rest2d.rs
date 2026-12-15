@@ -161,9 +161,43 @@ pub struct RestPlan {
     /// Cutter-center area: the pocket's own center area where the tool
     /// touches `rest`. Empty exactly when `rest` is.
     pub center: Region,
+    /// Legal cutter centers of the whole pocket, islands and walls included. The cleared-space approach stays in here (#2032).
+    pub own_center: Region,
     /// False when the previous tool fits nowhere in the pocket: nothing
     /// was cleared and `rest` is the whole pocket.
     pub previous_fits: bool,
+    /// Prior stock the cleared-space entry has to prove against (#2032).
+    pub entry: RestEntry,
+}
+
+/// Prior stock for one rest entry (#2032). `occupied` counts unknown stock as material; `known` ignores it, so a test can remove that guard alone.
+#[derive(Clone, Debug)]
+pub struct RestEntry {
+    /// The area the proof speaks about. Clear space is this minus the occupied layers.
+    pub scope: Region,
+    /// Material at each cut depth, shallowest first, unknown stock included.
+    pub occupied: Vec<Region>,
+    /// The same depths with unknown stock left out.
+    pub known: Vec<Region>,
+    /// No stock was given. No planner sets it today: without stock the plan is `open` and the ordinary entry runs. The guard refuses it for a caller that does.
+    pub missing: bool,
+    /// The stock cannot be read. Unknown stock stays occupied.
+    pub stale: bool,
+    /// A cut depth no floor proves, and the deepest proved floor.
+    pub unsupported: Option<(f64, f64)>,
+}
+
+impl RestEntry {
+    /// Nothing was cleared: the ordinary pocket entry is the one that runs.
+    pub fn open() -> Self {
+        Self { scope: Region::empty(), occupied: Vec::new(), known: Vec::new(), missing: false, stale: false, unsupported: None }
+    }
+
+    /// The entered previous tool's opening, trusted at every depth: `cleared` is empty of material inside `scope`.
+    pub fn geometric(scope: &Region, cleared: &Region) -> Result<Self, GenError> {
+        let material = scope.difference(cleared)?;
+        Ok(Self { scope: scope.clone(), occupied: vec![material.clone()], known: vec![material], missing: false, stale: false, unsupported: None })
+    }
 }
 
 /// The rest plan for `region` (the pocket, as [`super::pocket`] reads it)
@@ -199,7 +233,7 @@ pub fn rest_plan(
     if previous_center.is_empty() {
         // Nothing was cleared: the whole pocket is rest material, and
         // the center area is the pocket's own, untouched.
-        return Ok(RestPlan { rest: target, center: own_center, previous_fits: false });
+        return Ok(RestPlan { rest: target, center: own_center.clone(), own_center, previous_fits: false, entry: RestEntry::open() });
     }
     // The opening, read small: the flat of the previous tool, less the
     // margin, swept from its legal centers.
@@ -211,14 +245,16 @@ pub fn rest_plan(
     let half = REST_FILM * 0.5;
     let core = raw.offset(-half)?;
     if core.is_empty() {
-        return Ok(RestPlan { rest: Region::empty(), center: Region::empty(), previous_fits: true });
+        return Ok(RestPlan { rest: Region::empty(), center: Region::empty(), own_center: Region::empty(), previous_fits: true, entry: RestEntry::open() });
     }
     let rest_area = core.offset(half + rest.allowance)?.intersect(&target)?;
     // Centers from which the tool touches the rest area, kept inside the
     // pocket's own center area: no wall is crossed that the plain pocket
     // would not cross.
     let center = rest_area.offset(r + REST_REACH)?.intersect(&own_center)?;
-    Ok(RestPlan { rest: rest_area, center, previous_fits: true })
+    // The opening is the stock the entry may plunge in, at every depth: the entered tool is trusted to have cut this pocket to the same floor (#2032).
+    let entry = RestEntry::geometric(&target, &cleared)?;
+    Ok(RestPlan { rest: rest_area, center, own_center, previous_fits: true, entry })
 }
 
 /// Pocket `region` with the tool of `p`, cutting only what the previous
@@ -234,7 +270,17 @@ pub fn rest_plan(
 /// plan assume a full pocket; not built for rest areas yet); nothing
 /// left to cut; rest material this tool cannot reach either.
 pub fn rest_pocket(region: &Region, p: &PocketParams, rest: &RestParams) -> Result<Toolpath, GenError> {
-    rest_pocket_with_relief(region, p, rest, &CornerRelief::default())
+    rest_pocket_guarded(region, p, rest, super::rest_entry::Guards::ALL)
+}
+
+/// [`rest_pocket`] with one entry guard off, for the pinning tests (#2032).
+pub(super) fn rest_pocket_guarded(
+    region: &Region,
+    p: &PocketParams,
+    rest: &RestParams,
+    guards: super::rest_entry::Guards,
+) -> Result<Toolpath, GenError> {
+    rest_pocket_inner(region, p, rest, None, &CornerRelief::default(), guards)
 }
 
 /// [`rest_pocket`] with optional inside-corner reliefs (#2400) when cutting
@@ -245,7 +291,7 @@ pub fn rest_pocket_with_relief(
     rest: &RestParams,
     relief: &CornerRelief,
 ) -> Result<Toolpath, GenError> {
-    rest_pocket_inner(region, p, rest, None, relief)
+    rest_pocket_inner(region, p, rest, None, relief, super::rest_entry::Guards::ALL)
 }
 
 /// [`rest_pocket_with_relief`] keeping the full tool clear of `avoid` (#3345).
@@ -256,7 +302,7 @@ pub fn rest_pocket_avoid_with_relief(
     avoid: &AvoidSpec,
     relief: &CornerRelief,
 ) -> Result<Toolpath, GenError> {
-    rest_pocket_inner(region, p, rest, Some(avoid), relief)
+    rest_pocket_inner(region, p, rest, Some(avoid), relief, super::rest_entry::Guards::ALL)
 }
 
 fn rest_pocket_inner(
@@ -265,6 +311,7 @@ fn rest_pocket_inner(
     rest: &RestParams,
     avoid: Option<&AvoidSpec>,
     relief: &CornerRelief,
+    guards: super::rest_entry::Guards,
 ) -> Result<Toolpath, GenError> {
     p.validate()?;
     relief.validate()?;
@@ -292,7 +339,11 @@ fn rest_pocket_inner(
     if !plan.previous_fits {
         notes.push("the previous tool fits nowhere in this pocket: the whole pocket is cut".into());
     }
-    emit_rest_avoid(region, p, &plan, notes, relief, avoid)
+    if guards == super::rest_entry::Guards::ALL {
+        emit_rest_avoid(region, p, &plan, notes, relief, avoid)
+    } else {
+        super::pocket_avoid_level::emit_rest_avoid_guarded(region, p, &plan, notes, relief, avoid, guards)
+    }
 }
 
 /// The strategy a rest pass runs for the asked `strategy`: `Auto` reads as

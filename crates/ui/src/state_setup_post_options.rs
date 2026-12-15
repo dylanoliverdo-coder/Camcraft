@@ -20,11 +20,11 @@ use std::path::{Path, PathBuf};
 
 use camcraft_app::commands::{
     CommandError, PostSettingsEdit, SetPostOptions, SetPostScriptOptions, SetPostSettings,
-    SetSetupNoseToAxis, SetSetupPostOptions, SetSetupPostScriptOptions,
+    SetSetupNoseToAxis, SetSetupPostOptions, SetSetupPostScriptOptions, SetSetupTrunnion,
 };
 use camcraft_app::post::options::OptionValue;
 use camcraft_app::schema::{PostOptions, PostRef};
-use camcraft_app::{setup, setup_post_options, tool_list_export};
+use camcraft_app::{setup, setup_post_options, sheet_report, tool_list_export};
 
 use super::{ErrorScope, State};
 
@@ -59,7 +59,7 @@ impl State {
         match executed {
             Ok(()) => {
                 self.doc_version += 1;
-                self.status = match owner {
+                *self.status = match owner {
                     Some(s) => format!("{done} ({s})"),
                     None => done.to_owned(),
                 };
@@ -88,7 +88,7 @@ impl State {
                 if self.feedback.as_ref().is_some_and(|(s, _)| *s == ErrorScope::Setup) {
                     self.feedback = None;
                 }
-                self.status = match owner {
+                *self.status = match owner {
                     Some(s) => format!("post script options set ({s})"),
                     None => String::from("post script options set"),
                 };
@@ -113,26 +113,28 @@ impl State {
                 if !cmd.is_empty() {
                     self.history.execute(&self.world, cmd);
                     self.doc_version += 1;
-                    self.status = String::from("post settings applied");
+                    *self.status = String::from("post settings applied");
                 }
+                // Valid settings (also an empty edit): the area worked.
+                self.clear_reason("Post settings");
                 if self.feedback.as_ref().is_some_and(|(s, _)| *s == ErrorScope::Setup) {
                     self.feedback = None;
                 }
                 if let Some(dir) = per_op_dir {
                     let program = program_prefix.unwrap_or_else(|| self.program_name());
                     self.post_program_folder_named(dir, &program);
-                    if self.status.starts_with("post refused:") {
+                    if self.status.starts_with("Post refused") {
                         if let Some(d) = self.post_dialog.as_mut() {
-                            d.error = Some(self.status.clone());
+                            d.error = Some(crate::status_reasons::word_line("Post refused"));
                         }
                     } else {
                         self.post_dialog = None;
                     }
                 } else if let Some(path) = post_path {
                     self.post_program_path(path);
-                    if let Some(refusal) = &self.post_refusal {
+                    if self.post_refusal.is_some() {
                         if let Some(d) = self.post_dialog.as_mut() {
-                            d.error = Some(refusal.reason.clone());
+                            d.error = Some(crate::status_reasons::word_line("Post refused"));
                         }
                     } else {
                         self.post_dialog = None;
@@ -142,11 +144,10 @@ impl State {
                 }
             }
             Err(err) => {
-                let msg = format!("post settings not applied: {err}");
                 if let Some(d) = self.post_dialog.as_mut() {
-                    d.error = Some(msg.clone());
+                    d.error = Some(crate::status_reasons::word_line("post settings not applied"));
                 }
-                self.refuse(ErrorScope::Setup, msg);
+                self.fail("Post settings", "post settings not applied", err.to_string());
             }
         }
     }
@@ -181,7 +182,7 @@ impl State {
                 }
                 self.history.execute(&self.world, c);
                 self.doc_version += 1;
-                self.status = if own {
+                *self.status = if own {
                     format!("{setup} has its own post options")
                 } else {
                     format!("{setup} follows the document's post options")
@@ -197,7 +198,7 @@ impl State {
             Ok(c) => {
                 self.history.execute(&self.world, c);
                 self.doc_version += 1;
-                self.status = match value {
+                *self.status = match value {
                     Some(v) => format!("{setup} states nose_to_axis {v:.3} mm"),
                     None => format!("{setup} judges its rotary from the machine's nose_to_axis less its stack"),
                 };
@@ -206,9 +207,45 @@ impl State {
         }
     }
 
-    /// Ask where to write `setup`'s tool list, then write it.
+    /// #3592: `setup` states (or clears) its trunnion pivot and work datum.
+    pub(super) fn set_setup_trunnion(
+        &mut self,
+        setup: &str,
+        pivot: Option<[f64; 3]>,
+        datum: Option<camcraft_app::setup_trunnion::WorkDatum>,
+    ) {
+        match SetSetupTrunnion::new(&self.world, setup, pivot, datum) {
+            Ok(c) => {
+                self.history.execute(&self.world, c);
+                self.doc_version += 1;
+                *self.status = if pivot.is_none() && datum.is_none() {
+                    format!("{setup} states no trunnion mount: the machine file's pivot is used")
+                } else {
+                    format!("{setup} states its trunnion mount")
+                };
+            }
+            Err(err) => self.refuse(ErrorScope::Setup, format!("trunnion mount not changed: {err}")),
+        }
+    }
+
+    /// Ask where to write `setup`'s tool list, then write it; in the
+    /// browser, download it as CSV.
     pub(super) fn tool_list_export_dialog(&mut self, setup: Option<String>) {
         let stem = setup.clone().or_else(|| setup::effective(&self.world, None)).unwrap_or_else(|| "setup".to_owned());
+        if self.browser_build {
+            // #1437: the CSV the desktop writes for the same `.csv` name.
+            let name = crate::browser_files::file_name(&format!("{stem}-tools.csv"), "csv");
+            let text = tool_list_export::csv(&self.world, setup.as_deref());
+            let count = tool_list_export::rows(&self.world, setup.as_deref()).len();
+            match crate::browser_files::offer(&name, text.as_bytes(), "text/csv") {
+                Ok(()) => {
+                self.clear_reason("Export");
+                *self.status = format!("tool list ({count} tool(s)) saved as {name} (downloaded)");
+            }
+                Err(err) => self.fail("Export", "tool list download failed", err.to_string()),
+            }
+            return;
+        }
         let picked: Option<PathBuf> = crate::file_dialog::FileDialog::new()
             .add_filter("CSV", &["csv"])
             .add_filter("Text", &["txt"])
@@ -226,8 +263,54 @@ impl State {
         let text = tool_list_export::for_path(&self.world, setup, path);
         let count = tool_list_export::rows(&self.world, setup).len();
         match std::fs::write(path, text) {
-            Ok(()) => self.status = format!("tool list ({count} tool(s)) written to {}", path.display()),
-            Err(err) => self.status = format!("tool list write failed: {err}"),
+            Ok(()) => {
+                self.clear_reason("Export");
+                *self.status = format!("tool list ({count} tool(s)) written to {}", path.display());
+            }
+            Err(err) => self.fail("Export", "tool list write failed", err.to_string()),
+        }
+    }
+
+    /// #4590: write `setup`'s sheet job report (`None` - the implicit
+    /// setup) to `path`, or ask for the file when there is no path: the
+    /// dialog arm and the headless path arm of one command.
+    pub(super) fn sheet_report_export(&mut self, setup: Option<String>, path: Option<PathBuf>) {
+        match path {
+            Some(path) => self.sheet_report_export_path(setup.as_deref(), &path),
+            None => self.sheet_report_export_dialog(setup),
+        }
+    }
+
+    /// #4590: ask where to write `setup`'s sheet job report.
+    fn sheet_report_export_dialog(&mut self, setup: Option<String>) {
+        let stem = setup.clone().or_else(|| setup::effective(&self.world, None)).unwrap_or_else(|| "setup".to_owned());
+        let picked: Option<PathBuf> = crate::file_dialog::FileDialog::new()
+            .add_filter("CSV", &["csv"])
+            .add_filter("HTML", &["html"])
+            .add_filter("JSON", &["json"])
+            .set_file_name(format!("{stem}-job-report.csv"))
+            .save_file();
+        if let Some(path) = picked {
+            self.sheet_report_export_path(setup.as_deref(), &path);
+        }
+    }
+
+    /// Write `setup`'s sheet job report to `path`: CSV, HTML or JSON by
+    /// its extension (CSV when it has none). A pure read of the document;
+    /// the status line is the only effect.
+    fn sheet_report_export_path(&mut self, setup: Option<&str>, path: &Path) {
+        let format = sheet_report::Format::of_path(path);
+        let text = sheet_report::render(&self.world, setup, format);
+        match std::fs::write(path, text) {
+            Ok(()) => {
+                self.clear_reason("Export");
+                *self.status = format!("job report written to {}", path.display());
+            }
+            Err(err) => self.fail("Export", "job report write failed", err.to_string()),
         }
     }
 }
+
+#[cfg(test)]
+#[path = "state_setup_post_options_tests.rs"]
+mod reasons_tests;

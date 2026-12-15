@@ -31,7 +31,7 @@ fn cutter() -> verify::Cutter {
 /// the tip at height `z`, the part an r 6 bar in an r 10 bar of stock.
 fn verdict(kind: MoveKind, z: f64, tolerance: f64, excess: f64) -> Vec<Warning> {
     let m = Move { rotary: None, kind, from: Point3::new(-1.0, 0.0, z), to: Point3::new(1.0, 0.0, z), feed: (kind != MoveKind::Rapid).then_some(300.0), arc: None, axis: Some([0.0, 0.0, 1.0]) };
-    let path = Toolpath { moves: vec![m], cycles: Vec::new(), notes: Vec::new(), comps: Vec::new(), threads: Vec::new(), probes: Vec::new(), breaks: Vec::new(), plasma: None };
+    let path = Toolpath { moves: vec![m], cycles: Vec::new(), notes: Vec::new(), comps: Vec::new(), threads: Vec::new(), probes: Vec::new(), breaks: Vec::new(), plasma: None, skipped: 0 };
     let mut warns = Vec::new();
     rotary_into(&mut warns, &path, &bar(6.0), Some(&bar(10.0)), &cutter(), (tolerance, excess), None);
     warns

@@ -16,6 +16,9 @@ use crate::geo2d::Point2;
 use crate::rest::PriorPlan;
 use crate::stock_sim::{Columns, Dexel};
 
+#[cfg(test)]
+mod stock_chain_tests;
+
 /// Whether an operation's verdict reads the program ahead, so its stamp
 /// must digest it (issue #109): Pocket3D's rest and the Drill laws, and
 /// every unposed op - verify's prior acquittal and the turned family's
@@ -25,52 +28,91 @@ pub(crate) fn reads_prior(params: &super::OpParams) -> bool {
     matches!(params.kind(), super::OpType::Pocket3D | super::OpType::Drill) || params.tilt().is_none()
 }
 
-/// The plan, simulated on first [`PriorCell::get`]. A plan that cannot
-/// be cut (a posed predecessor the column grid refuses) is logged and
-/// read as unknown - the raw stock, never air.
+/// The plan, simulated on first [`PriorCell::get`] (and, for the
+/// traverse law, on first [`PriorCell::sure`]). A plan that cannot be
+/// cut (a posed predecessor the column grid refuses) is logged and read
+/// as unknown - the raw stock, never air.
 pub struct PriorCell {
     plan: Option<PriorPlan>,
-    dex: Option<Dexel>,
     yaw: Option<(Point2, f64)>,
-    rot_dex: Option<Dexel>,
+    centre: Grid,
+    sure: Grid,
+}
+
+/// One grid of the plan, cut once, and its yawed copy.
+#[derive(Default)]
+struct Grid {
+    cut: bool,
+    dex: Option<Dexel>,
+    rot: Option<Dexel>,
+}
+
+impl Grid {
+    fn read(
+        &mut self,
+        plan: Option<&PriorPlan>,
+        yaw: Option<(Point2, f64)>,
+        cut: fn(&PriorPlan) -> Result<Dexel, String>,
+    ) -> Option<&Dexel> {
+        if !self.cut {
+            self.cut = true;
+            match plan.map(cut) {
+                Some(Ok(d)) => self.dex = Some(d),
+                Some(Err(e)) => tracing::warn!("the program ahead could not be cut, the raw stock stands: {e}"),
+                None => {}
+            }
+        }
+        if let Some((origin, angle_rad)) = yaw {
+            if self.rot.is_none()
+                && let Some(d) = &self.dex
+            {
+                match d.rotated_z_conservative(origin, angle_rad) {
+                    Ok(r) => self.rot = Some(r),
+                    Err(e) => tracing::warn!("the rotated prior stock could not be built, the raw stock stands: {e}"),
+                }
+            }
+            return self.rot.as_ref();
+        }
+        self.dex.as_ref()
+    }
 }
 
 impl PriorCell {
     pub(super) fn new(plan: Option<PriorPlan>) -> Self {
-        Self { plan, dex: None, yaw: None, rot_dex: None }
+        Self { plan, yaw: None, centre: Grid::default(), sure: Grid::default() }
     }
 
     pub(super) fn set_yaw(&mut self, origin: [f64; 2], angle_rad: f64) {
         self.yaw = Some((Point2::new(origin[0], origin[1]), angle_rad));
-        self.rot_dex = None;
+        self.centre.rot = None;
+        self.sure.rot = None;
     }
 
     pub(super) fn clear_yaw(&mut self) {
         self.yaw = None;
-        self.rot_dex = None;
+        self.centre.rot = None;
+        self.sure.rot = None;
     }
 
     /// The grid the program ahead leaves standing, or `None` when
     /// nothing ahead has cut, or what it cut cannot be read.
     pub(super) fn get(&mut self) -> Option<&Dexel> {
-        if let Some(plan) = self.plan.take() {
-            match plan.simulate() {
-                Ok(d) => self.dex = Some(d),
-                Err(e) => tracing::warn!("the program ahead could not be cut, the raw stock stands: {e}"),
-            }
-        }
-        if let Some((origin, angle_rad)) = self.yaw {
-            if self.rot_dex.is_none()
-                && let Some(d) = &self.dex
-            {
-                match d.rotated_z_conservative(origin, angle_rad) {
-                    Ok(r) => self.rot_dex = Some(r),
-                    Err(e) => tracing::warn!("the rotated prior stock could not be built, the raw stock stands: {e}"),
-                }
-            }
-            return self.rot_dex.as_ref();
-        }
-        self.dex.as_ref()
+        self.centre.read(self.plan.as_ref(), self.yaw, PriorPlan::simulate)
+    }
+
+    /// #6224: the grid the program ahead SURELY cut, each column an upper
+    /// bound of its whole cell ([`PriorPlan::simulate_sure`]); `None`
+    /// when nothing ahead has cut, or no sure grid can be read.
+    pub(super) fn sure(&mut self) -> Option<&Dexel> {
+        self.sure.read(self.plan.as_ref(), self.yaw, PriorPlan::simulate_sure)
+    }
+
+    /// A cell whose two grids are already cut - a test reads which of
+    /// them a caller takes (#5837, #6260).
+    #[cfg(test)]
+    pub(super) fn of_grids(centre: Option<Dexel>, sure: Option<Dexel>) -> Self {
+        let grid = |dex| Grid { cut: true, dex, rot: None };
+        Self { plan: None, yaw: None, centre: grid(centre), sure: grid(sure) }
     }
 }
 
@@ -91,6 +133,15 @@ impl PriorRead<'_> {
         let r = r + self.dex.cell.abs() * std::f64::consts::FRAC_1_SQRT_2;
         let cols = Columns::of_grid(self.dex);
         if self.revolved { revolved_surface(&cols, q, r) } else { crate::verify::prior_surface(&cols, q, r) }
+    }
+
+    /// Like [`Self::surface`], but reads carried continuous spans when
+    /// retained so an undercut air gap or cut-through overhang is seen as
+    /// air (#5622).
+    pub(super) fn material_top(&self, q: Point2, r: f64, z_slack: f64) -> Option<f64> {
+        let r = r + self.dex.cell.abs() * std::f64::consts::FRAC_1_SQRT_2;
+        let cols = Columns::of_grid(self.dex);
+        if self.revolved { revolved_surface(&cols, q, r) } else { crate::verify::prior_material_top(&cols, q, r, z_slack) }
     }
 }
 
@@ -129,4 +180,37 @@ fn revolved_surface(dex: &Columns<'_>, c: Point2, r: f64) -> Option<f64> {
         }
     }
     top
+}
+
+/// #2443 review: the highest material over each hole's drill disk
+/// (radius `r`), aligned with `holes`, for Auto's cycle choice
+/// (`CycleParams::material_top`): the part and the raw stock first, then,
+/// only where the raw stock stands above a mouth, the stock the program
+/// ahead leaves (cutting the program ahead costs, so it is read only
+/// then). NaN where nothing stands over a hole: the mouth alone.
+pub(super) fn material_tops(
+    holes: &[crate::drilling::Hole],
+    part: &[crate::geometry::Triangle],
+    stock: &[crate::geometry::Triangle],
+    r: f64,
+    prior: &mut PriorCell,
+    revolved: bool,
+) -> Vec<f64> {
+    let read = |pr: Option<PriorRead<'_>>| -> Vec<f64> {
+        holes
+            .iter()
+            .map(|h| {
+                let pb = pr.as_ref().and_then(|p| p.surface(h.xy, r));
+                super::drill_reach::top_over(part, stock, h.xy.x, h.xy.y, r, pb).unwrap_or(f64::NAN)
+            })
+            .collect()
+    };
+    let raw = read(None);
+    if !raw.iter().zip(holes).any(|(t, h)| *t > h.entry_z + 1e-6) {
+        return raw;
+    }
+    match prior.get() {
+        Some(dex) => read(Some(PriorRead { dex, revolved })),
+        None => raw,
+    }
 }

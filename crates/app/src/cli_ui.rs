@@ -24,6 +24,11 @@ VERBS:
     call <tool> [<json-args>]   one MCP tool call (the tools of
                                 `camcraft-cli mcp reference`); prints the
                                 tool's JSON answer
+    script <job.js>             run a job script (as `camcraft-cli script`)
+                                with each cam verb on the window: each
+                                verb is its own undo step there; cam.load,
+                                cam.operations, cam.report and cam.post's
+                                program/options are refused on a window
     mcp                         a stdio MCP bridge to the window
     windows                     list the link files of the running windows
                                 (pid, version, project); a file that a
@@ -86,6 +91,7 @@ pub fn run_in(dir: Option<PathBuf>, args: &[String]) -> i32 {
             };
             call(&dir, &select, tool, &args)
         }
+        [verb, job] if verb == "script" => script(&dir, &select, job),
         [verb] if verb == "mcp" => {
             match crate::mcp::link_bridge(&dir, &select, std::io::stdin(), std::io::stdout().lock()) {
                 Ok(()) => 0,
@@ -128,6 +134,18 @@ fn call(dir: &std::path::Path, select: &Select, tool: &str, args: &Value) -> i32
         None => println!("{}", text(&result)),
     }
     0
+}
+
+/// `--ui script <job>` (#3850): the window's link is opened before the
+/// job is read or run, so with no window nothing runs (exit 3).
+fn script(dir: &std::path::Path, select: &Select, job: &str) -> i32 {
+    let path = PathBuf::from(job);
+    let session = match crate::mcp::link_client::Session::open(dir, select) {
+        Ok(s) => s,
+        Err(e) => return fail(&e),
+    };
+    let Some(source) = crate::cli::read_source(&path) else { return 2 };
+    crate::cli::report(&crate::script::window::run_on_window(&source, session), false)
 }
 
 fn windows(dir: &std::path::Path) -> i32 {

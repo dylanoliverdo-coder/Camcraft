@@ -112,7 +112,17 @@ pub fn program_id(info: &ProgramInfo, index: usize) -> Result<ProgramId, String>
 /// [`program_id`] of the document's own identity, with the header notes
 /// of a model checked at reduced accuracy (#2996).
 pub fn document_program_id(world: &World, index: usize) -> Result<ProgramId, String> {
+    document_program_id_for_setups(world, index, &[])
+}
+
+/// [`document_program_id`] plus concise Bake header notes for Z-turned setups (#6771).
+pub fn document_program_id_for_setups(
+    world: &World,
+    index: usize,
+    setups: &[String],
+) -> Result<ProgramId, String> {
     let mut id = program_id(&program_info(world), index)?;
     id.notes = crate::fidelity_note::program_notes(world);
+    id.notes.extend(super::wcs_rotation_bake::bake_yaw_header_notes(world, setups));
     Ok(id)
 }

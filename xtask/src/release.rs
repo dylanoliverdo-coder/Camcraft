@@ -2,7 +2,7 @@
 //! version bump, commit, release build, version check, signing, zip / packages, installer, summary),
 //! one implementation on Windows, macOS and Linux. Signing and the Inno Setup installer stay in
 //! scripts/sign.ps1 / installer.ps1 (Windows); macOS, Linux and FreeBSD hand off to package-*.sh.
-//! Provenance: our own release law (AGENTS.md "A cut goes PR review -> merge to main -> tag"), ported
+//! Provenance: our own release law (AGENTS.md "A cut goes split -> gate -> tag -> merge back"), ported
 //! from scripts/release.ps1 (#749).
 
 use std::path::{Path, PathBuf};
@@ -167,7 +167,7 @@ impl Cut {
         }
         if !self.a.no_tag {
             return Err(format!(
-                "main is branch-protected (PR only): cut on release/v{v} with --no-tag and tag main after the release PR merges"
+                "main is branch-protected (PR only): cut on release/v{v} with --no-tag; cut.yml stage=tag tags the gated tip of that branch"
             ));
         }
         if !git(&self.root, &["tag", "--list", &format!("v{v}")])?.trim().is_empty() {
@@ -232,7 +232,7 @@ impl Cut {
             self.say("[dry-run] git add Cargo.toml RELEASE_NOTES.md TESTING.md RECOMMENDED.md (if changed)");
             self.say(format!("[dry-run] git commit -m 'chore(release): {v} - {title}' (+ Co-Authored-By)"));
             self.say(format!("[dry-run] git add Cargo.lock; git commit -m 'chore(release): sync Cargo.lock to {v}'"));
-            self.say("[dry-run] no tag (--no-tag): tag main after the release PR merges");
+            self.say("[dry-run] no tag (--no-tag): cut.yml stage=tag tags the gated tip of the release branch");
             return Ok(());
         }
         for f in ["Cargo.toml", "RELEASE_NOTES.md", "TESTING.md", "RECOMMENDED.md"] {
@@ -244,7 +244,7 @@ impl Cut {
         self.run("git", &[s("commit"), s("-m"), format!("chore(release): {v} - {title}\n\n{CO_AUTHOR}")], &[])?;
         self.run("git", &[s("add"), s("Cargo.lock")], &[])?;
         self.run("git", &[s("commit"), s("-m"), format!("chore(release): sync Cargo.lock to {v}\n\n{CO_AUTHOR}")], &[])?;
-        self.say("no tag (--no-tag): tag main after the release PR merges");
+        self.say("no tag (--no-tag): cut.yml stage=tag tags the gated tip of the release branch");
         Ok(())
     }
 
@@ -366,9 +366,9 @@ impl Cut {
             self.say(format!("Packages: {}", self.dist().display()));
         }
         let branch = git(&self.root, &["rev-parse", "--abbrev-ref", "HEAD"])?.trim().to_string();
-        self.say(format!("Next: git push -u origin {branch}; gh pr create --base main --title 'chore(release): {v}'"));
-        self.say(format!("      record tip=$(git rev-parse {branch}) before merging; after it merges: git switch main; git pull --ff-only;"));
-        self.say(format!("      git diff $tip main must be empty, then git tag -a v{v} -m 'CamCraft {v}' main; git push origin v{v}"));
+        self.say(format!("Next: git push -u origin {branch}; gh pr create --draft --base main --title 'chore(release): {v}'"));
+        self.say(format!("      label it held-for-merge until the tag; gh workflow run cut.yml -f version={v} -f stage=gate"));
+        self.say("      after the green gate and the review: cut.yml -f stage=tag; then merge the release PR back to main");
         self.say("NOTHING WAS PUSHED. Pushing is left to you.");
         Ok(())
     }

@@ -3,7 +3,7 @@
 //! band.
 
 use super::*;
-use crate::holder_library::{BT30, BT40, CAT40, TTS};
+use crate::holder_library::{BT30, BT40, BT50, CAT30, CAT40, CAT50, HSK_A100, HSK_A125, HSK_A40, HSK_A50, HSK_A63, HSK_A80, HSK_E25, HSK_E32, HSK_E40, HSK_F63, ISO30, SK30, SK40, SK50, TTS};
 use crate::spun::SpunProfile;
 
 fn weldon_rows() -> Vec<(String, Vec<f64>)> {
@@ -11,7 +11,7 @@ fn weldon_rows() -> Vec<(String, Vec<f64>)> {
         .into_iter()
         .filter_map(|r| match &r {
             PickerRow::Weldon { bores, .. } => Some((r.name(), bores.clone())),
-            PickerRow::Entry(_) => None,
+            PickerRow::Entry(_) | PickerRow::Shrink { .. } | PickerRow::Hydraulic { .. } => None,
         })
         .collect()
 }
@@ -21,7 +21,9 @@ fn weldon_rows() -> Vec<(String, Vec<f64>)> {
 #[test]
 fn the_picker_shows_one_weldon_row_for_each_taper() {
     let names: Vec<String> = weldon_rows().into_iter().map(|(n, _)| n).collect();
-    assert_eq!(names, ["BT30 Weldon", "BT40 Weldon", "CAT40 Weldon", "TTS Weldon"]);
+    // #3919 adds the DIN 69871 and HSK tapers after TTS (A100, A50, A80, A125, A40, E25 last), then BT50, CAT50 and CAT30.
+    let want = ["BT30", "BT40", "CAT40", "TTS", "SK30", "SK40", "SK50", "ISO30", "HSK-A63", "HSK-F63", "HSK-E40", "HSK-E32", "HSK-A100", "HSK-A50", "HSK-A80", "HSK-A125", "HSK-A40", "HSK-E25", "BT50", "CAT50", "CAT30"];
+    assert_eq!(names, want.map(|t| format!("{t} Weldon")));
     let rows = picker_rows();
     assert!(rows.iter().all(|r| !matches!(r, PickerRow::Entry(e) if matches!(e.clamp, Clamp::Weldon { .. }))));
     let ers = library().into_iter().filter(|e| matches!(e.clamp, Clamp::Er(_))).count();
@@ -30,11 +32,11 @@ fn the_picker_shows_one_weldon_row_for_each_taper() {
     let bores = |t: &Taper| {
         library().iter().filter(|e| e.taper == Some(*t)).filter_map(|e| match e.clamp {
             Clamp::Weldon { bore, .. } => Some(bore),
-            Clamp::Er(_) => None,
+            _ => None,
         }).collect::<Vec<_>>()
     };
     let rows = weldon_rows();
-    for (i, t) in [BT30, BT40, CAT40, TTS].iter().enumerate() {
+    for (i, t) in [BT30, BT40, CAT40, TTS, SK30, SK40, SK50, ISO30, HSK_A63, HSK_F63, HSK_E40, HSK_E32, HSK_A100, HSK_A50, HSK_A80, HSK_A125, HSK_A40, HSK_E25, BT50, CAT50, CAT30].iter().enumerate() {
         assert_eq!(rows[i].1, bores(t), "{}", t.name);
     }
 }

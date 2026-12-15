@@ -27,19 +27,12 @@
 use crate::cl::{EdgeBreak, MoveKind, PathBuilder, Toolpath};
 use crate::geo2d::{Loop, Point2, Region};
 use crate::geometry::Point3;
+use crate::path_picks::PathPicks;
 
-use super::contour::air_side;
-use super::contour_run_side::{
-    LIFT, SectionAt, Words, material_side, offset_run_side, simple,
-};
-use super::chamfer_side::boundary_inside;
+use super::arcs::{ARC_FIT_TOL, fit_arcs_sided};
+use super::trace_picks::seat_closed_rings;
 use super::face::GenError;
-use super::levels::{Motion, run_levels};
-
-const CHAMFER_WORDS: Words = Words {
-    body: "selected model",
-    both: "a chamfer on that edge would meet material on both sides; pick a boundary edge with air on one side",
-};
+use super::levels::{Motion, run_level_walks};
 
 /// One chamfer ride's numbers. `top_z` is the plane the chamfer's wide
 /// end opens in (the picked edge's top); both the authored break depth
@@ -151,7 +144,38 @@ impl ChamferParams {
 /// cone-tip depth. A positive radius offsets the ride on the selected
 /// air side; zero takes the old path without an offset call.
 pub fn chamfer(region: &crate::geo2d::Region, p: &ChamferParams) -> Result<Toolpath, GenError> {
+    chamfer_with_tolerance(region, p, ARC_FIT_TOL)
+}
+
+/// Chamfer a closed region using the operation's tolerance for fitting circular feed moves.
+pub fn chamfer_with_tolerance(
+    region: &crate::geo2d::Region,
+    p: &ChamferParams,
+    tolerance: f64,
+) -> Result<Toolpath, GenError> {
+    chamfer_picked(region, p, tolerance, &PathPicks::default(), 0.0)
+}
+
+/// Chamfer closed model boundaries under start and exit picks. The whole
+/// loop still runs in its original direction. A picked pass requires a zero
+/// tip offset so the authored edge is also the line on which the tool tip runs.
+/// `reach` is the maximum distance in mm from a pick to the chamfer line.
+pub fn chamfer_picked(
+    region: &Region,
+    p: &ChamferParams,
+    tolerance: f64,
+    picks: &PathPicks,
+    reach: f64,
+) -> Result<Toolpath, GenError> {
     p.validate()?;
+    if let Some(why) = picks.refusal() {
+        return Err(GenError::Invalid(why));
+    }
+    if !picks.is_empty() && p.minimum_cone_radius != 0.0 {
+        return Err(GenError::Invalid(
+            "2D Chamfer: start and exit points require a zero tip offset".into(),
+        ));
+    }
     if region.is_empty() {
         return Err(GenError::Empty("empty chamfer region".into()));
     }
@@ -172,7 +196,16 @@ pub fn chamfer(region: &crate::geo2d::Region, p: &ChamferParams) -> Result<Toolp
         }
         original.push(pass);
     }
-    let passes = if p.minimum_cone_radius == 0.0 {
+    // The stretches the edge break is declared on: the whole selected
+    // loops, unless the tip offset skips a span of them.
+    let mut break_edges: Vec<Vec<Point2>> = original.clone();
+    let mut notes: Vec<String> = Vec::new();
+    let passes = if !picks.is_empty() {
+        let rings = original.iter().map(|pass| {
+            pass.iter().take(pass.len().saturating_sub(1)).copied().collect()
+        }).collect();
+        seat_closed_rings(rings, picks, reach, "2D Chamfer", "chamfer")?
+    } else if p.minimum_cone_radius == 0.0 {
         original.clone()
     } else {
         let distance = if p.inside {
@@ -211,13 +244,25 @@ pub fn chamfer(region: &crate::geo2d::Region, p: &ChamferParams) -> Result<Toolp
             })
             .collect();
         let surviving = Region::sweep(&restored_edges, 0.011)?;
+        // A span that the round trip loses is one the cone cannot reach at
+        // its tip offset (#5621): the ride skips it, the edge break is
+        // declared on the kept stretches only, and each skipped stretch is
+        // named. Nothing kept at all is still refused.
+        let mut kept: Vec<Vec<Point2>> = Vec::new();
         for edge in &original {
-            if !surviving.clip_polyline(edge, false)?.is_empty() {
-                return Err(GenError::Invalid(format!(
-                    "the tip offset of {} mm loses a selected boundary span; pick a smaller offset or a gentler boundary",
-                    p.minimum_cone_radius
-                )));
+            for lost in seam_joined(surviving.clip_polyline(edge, false)?) {
+                notes.push(skipped_note(p.minimum_cone_radius, &lost));
             }
+            kept.extend(seam_joined(surviving.clip_polyline(edge, true)?));
+        }
+        if kept.is_empty() {
+            return Err(GenError::Invalid(format!(
+                "the tip offset of {} mm loses a selected boundary span; pick a smaller offset or a gentler boundary",
+                p.minimum_cone_radius
+            )));
+        }
+        if !notes.is_empty() {
+            break_edges = kept;
         }
         let mut shifted: Vec<&Loop> = offset.loops().iter().collect();
         shifted.sort_by(|x, y| y.area().abs().total_cmp(&x.area().abs()));
@@ -238,7 +283,11 @@ pub fn chamfer(region: &crate::geo2d::Region, p: &ChamferParams) -> Result<Toolp
     // The one level the ride owns: not a ladder - the cone's
     // generatrix meets the wall at exactly one depth.
     let motion = Motion::new(p.clearance_z, p.retract_z, p.feed, p.plunge_feed);
-    run_levels(&mut b, &passes, &[z], &motion, None, None, None);
+    let fit_tolerance = tolerance.min(ARC_FIT_TOL);
+    let walks: Vec<_> = passes.iter()
+        .map(|pass| fit_arcs_sided(pass, fit_tolerance, Some(p.climb)))
+        .collect();
+    run_level_walks(&mut b, &passes, &[z], &motion, Some(&walks), None, None);
     let cur = b.at();
     b.push(MoveKind::Rapid, Point3::new(cur.x, cur.y, p.clearance_z), None);
 
@@ -251,7 +300,8 @@ pub fn chamfer(region: &crate::geo2d::Region, p: &ChamferParams) -> Result<Toolp
     // numbers - never read back off the moves, so the sim judges the
     // ride against the promise.
     let slope = p.angle_deg.to_radians().tan();
-    path.breaks = original
+    path.notes = notes;
+    path.breaks = break_edges
         .iter()
         .map(|pass| EdgeBreak {
             edge: pass.iter().map(|q| Point3::new(q.x, q.y, p.top_z)).collect(),
@@ -264,160 +314,33 @@ pub fn chamfer(region: &crate::geo2d::Region, p: &ChamferParams) -> Result<Toolp
     Ok(path)
 }
 
-/// Chamfer joined open edge chains, one safe approach and exit per
-/// chain. At zero radius the pass stands on the selected wall. A positive
-/// radius offsets the selected run toward Side's air side, then adds air
-/// leads one chamfer width beyond each end. The material side is read
-/// from the model at the authored chamfer heights, so climb never
-/// depends on an arbitrary edge-chain orientation. The `EdgeBreak`
-/// contains the selected chain alone; offsets and air leads grant no
-/// extra credit.
-pub fn chamfer_open_runs(
-    runs: &[Vec<Point2>],
-    p: &ChamferParams,
-    section: &SectionAt<'_>,
-) -> Result<Toolpath, GenError> {
-    p.validate()?;
-    if runs.is_empty() {
-        return Err(GenError::Empty("a 2D Chamfer needs a selected edge chain".into()));
-    }
-    let z = p.tip_z();
-    if !z.is_finite() {
-        return Err(GenError::Invalid("virtual cone tip left the finite horizon".into()));
-    }
-    let corner_z = p.corner_z();
-    let depth = p.break_depth();
-    let probe = LIFT.min(depth * 0.25);
-    let mut passes: Vec<Vec<Point2>> = Vec::with_capacity(runs.len());
-    let mut breaks: Vec<EdgeBreak> = Vec::with_capacity(runs.len());
-    for pts in runs {
-        let tangent = |a: Point2, b: Point2| -> Result<Point2, GenError> {
-            let len = (b.x - a.x).hypot(b.y - a.y);
-            if !len.is_finite() || len <= 1e-9 {
-                return Err(GenError::Empty(
-                    "a chamfer edge holds a collapsed segment - re-pick the edge".into(),
-                ));
-            }
-            Ok(Point2::new((b.x - a.x) / len, (b.y - a.y) / len))
+/// Join the first and last stretch of a closed loop's clip when they meet
+/// at the loop's seam, so that one stretch is never split in two there.
+fn seam_joined(mut stretches: Vec<Vec<Point2>>) -> Vec<Vec<Point2>> {
+    if stretches.len() >= 2 {
+        let joins = match (stretches.last().and_then(|s| s.last()), stretches[0].first()) {
+            (Some(end), Some(start)) => (end.x - start.x).hypot(end.y - start.y) < 1e-9,
+            _ => false,
         };
-        for pair in pts.windows(2) {
-            tangent(pair[0], pair[1])?;
-        }
-        let run = simple(pts).map_err(|e| match e {
-            GenError::Empty(_) => {
-                GenError::Empty("a chamfer edge collapses to one point - re-pick the edge".into())
-            }
-            other => other,
-        })?;
-        let mut levels = Vec::new();
-        for at in [corner_z + probe, p.top_z - probe] {
-            if let Some(region) = section(at)?
-                && !region.is_empty()
-            {
-                levels.push((at, region));
+        if joins {
+            let first = stretches.remove(0);
+            if let Some(last) = stretches.last_mut() {
+                last.extend(first.into_iter().skip(1));
             }
         }
-        let material_left = material_side(&run, &levels, &CHAMFER_WORDS)?.ok_or_else(|| {
-            GenError::Invalid(
-                "the selected open chamfer edge has no model wall at the programmed chamfer depth - pick an edge on the part, or change Top of Part Z"
-                    .into(),
-            )
-        })?;
-        let pass = if p.minimum_cone_radius == 0.0 {
-            let mut pass = run.clone();
-            // Keep the legacy zero-radius route byte-for-byte. Material
-            // stays on the RIGHT for climb, as on every loop. The model
-            // read above supplies the side that a feature chain's
-            // arbitrary storage direction otherwise cannot.
-            if p.climb == material_left {
-                pass.reverse();
-            }
-            pass
-        } else {
-            let air_left = !material_left;
-            let Some(inside) = boundary_inside(&run, &levels, air_left)? else {
-                return Err(GenError::Invalid(
-                    "the selected open model wall cannot classify Side for the tip offset; re-pick a boundary edge".into(),
-                ));
-            };
-            if inside != p.inside {
-                let side = if p.inside { "Inside" } else { "Outside" };
-                return Err(GenError::Invalid(format!(
-                    "Side {side} names the wrong class of selected model wall for the tip offset; use Side Auto or the other side"
-                )));
-            }
-            let offset_left = air_left;
-            let offset = offset_run_side(&run, p.minimum_cone_radius, offset_left)?
-                .ok_or_else(|| {
-                    GenError::Invalid(format!(
-                        "the tip offset of {} mm folds onto itself or disappears; pick a gentler run or a smaller offset",
-                        p.minimum_cone_radius
-                    ))
-                })?;
-            let offset_forward = !offset_left;
-            let desired_forward = p.climb != material_left;
-            let mut pass = offset;
-            if offset_forward != desired_forward {
-                pass.reverse();
-            }
-            pass
-        };
-        // Guard: simple() gives the ideal-tip pass at least two points. A
-        // shorter tip-offset pass is refused here, never posted.
-        let (Some(&first), Some(&second), Some(&last), Some(&before_last)) =
-            (pass.first(), pass.get(1), pass.last(), pass.get(pass.len().saturating_sub(2)))
-        else {
-            return Err(GenError::Empty("a chamfer edge needs at least two points".into()));
-        };
-        let entry_air = air_side(tangent(first, second)?, p.climb);
-        let exit_air = air_side(tangent(before_last, last)?, p.climb);
-        let mut ride = Vec::with_capacity(pass.len() + 2);
-        ride.push(Point2::new(
-            first.x + entry_air.x * p.width,
-            first.y + entry_air.y * p.width,
-        ));
-        ride.extend(pass);
-        ride.push(Point2::new(
-            last.x + exit_air.x * p.width,
-            last.y + exit_air.y * p.width,
-        ));
-        if p.minimum_cone_radius > 0.0 {
-            let swept = Region::sweep(&[ride.clone()], 1e-3).map_err(GenError::Geo)?;
-            for (z, region) in &levels {
-                let hit = swept.intersect(region).map_err(GenError::Geo)?;
-                if !hit.is_empty()
-                    && let Some(q) = hit.loops().first().and_then(|l| l.points().first())
-                {
-                    return Err(GenError::invalid_at(
-                        format!(
-                            "the tip offset reaches selected-model material on the air side at Z {z:.3} near ({:.3}, {:.3}); pick a smaller offset or a different Side",
-                            q.x, q.y
-                        ),
-                        Point3::new(q.x, q.y, *z),
-                    ));
-                }
-            }
-        }
-        passes.push(ride);
-        breaks.push(EdgeBreak {
-            edge: run.iter().map(|q| Point3::new(q.x, q.y, p.top_z)).collect(),
-            depth: p.break_depth(),
-            slope: p.angle_deg.to_radians().tan(),
-            volume: None,
-        });
     }
+    stretches
+}
 
-    let mut b = PathBuilder::approached(Point3::new(0.0, 0.0, p.clearance_z));
-    let motion = Motion::new(p.clearance_z, p.retract_z, p.feed, p.plunge_feed);
-    run_levels(&mut b, &passes, &[z], &motion, None, None, None);
-    let cur = b.at();
-    if cur.z < p.clearance_z {
-        b.push(MoveKind::Rapid, Point3::new(cur.x, cur.y, p.clearance_z), None);
-    }
-    let mut path = b.finish();
-    if !path.all_finite() {
-        return Err(GenError::Invalid("open chamfer path left the finite horizon".into()));
-    }
-    path.breaks = breaks.into_iter().filter(EdgeBreak::is_sane).collect();
-    Ok(path)
+/// The note that names one skipped stretch of a selected boundary.
+fn skipped_note(offset: f64, lost: &[Point2]) -> String {
+    let length: f64 = lost.windows(2).map(|w| (w[1].x - w[0].x).hypot(w[1].y - w[0].y)).sum();
+    let (a, b) = match (lost.first(), lost.last()) {
+        (Some(a), Some(b)) => (*a, *b),
+        _ => (Point2::new(0.0, 0.0), Point2::new(0.0, 0.0)),
+    };
+    format!(
+        "2D Chamfer: the tip offset of {offset} mm skips {length:.3} mm of the selected boundary from X{:.3} Y{:.3} to X{:.3} Y{:.3} (no room for the cone there); pick a smaller tip offset or a wider boundary to cut it",
+        a.x, a.y, b.x, b.y
+    )
 }

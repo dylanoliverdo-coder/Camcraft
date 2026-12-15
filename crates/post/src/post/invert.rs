@@ -331,6 +331,13 @@ pub fn translate_rules(records: Vec<Record>, f: Flip, rules: Rules) -> Result<Ve
                     let on = [f.x, f.y, f.z].get(a.axis).copied().unwrap_or(false);
                     a.expected *= Flip::sign(on);
                 }
+                // #6143: a mirrored axis turns the plus-side trip into the
+                // minus-side one; the span (a distance) stays positive.
+                for s in &mut t.sizes {
+                    if [f.x, f.y, f.z].get(s.axis).copied().unwrap_or(false) {
+                        std::mem::swap(&mut s.low, &mut s.high);
+                    }
+                }
                 Record::Found(t)
             }
             other => other,

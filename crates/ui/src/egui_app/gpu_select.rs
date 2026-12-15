@@ -118,6 +118,27 @@ pub fn wanted(desc: &AdapterDesc, want: &str) -> bool {
     !w.is_empty() && desc.name.to_ascii_lowercase().contains(&w)
 }
 
+/// The log hint for an automatic choice that is a discrete GPU while another
+/// real GPU that can present to this window exists. On Linux, some Wayland
+/// compositors fail to import frames from a GPU that drives no monitor (KWin
+/// 6.8 with a discrete Intel Arc on a desktop, #6622) and the desktop can
+/// misbehave; the hint names the `--gpu` way out. It changes nothing about
+/// the choice. `None` when there is nothing to say.
+pub fn multi_gpu_hint(chosen: &AdapterDesc, seen: &[AdapterDesc]) -> Option<String> {
+    if chosen.device_type != wgpu::DeviceType::DiscreteGpu {
+        return None;
+    }
+    let other = seen.iter().find(|a| {
+        a.surface_ok
+            && !a.same_gpu(chosen)
+            && matches!(a.device_type, wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu)
+    })?;
+    Some(format!(
+        "gpu: drawing on the discrete \"{}\"; if the window or the desktop misbehaves, start with --gpu \"{}\" (or set CAMCRAFT_GPU) to draw on that GPU instead",
+        chosen.name, other.name
+    ))
+}
+
 /// The order to try adapters in (indices into `adapters`), plus a note for
 /// every adapter left out. Order: a user-named adapter, then the GPU wgpu's
 /// HighPerformance request answered with (on its best backend), then every

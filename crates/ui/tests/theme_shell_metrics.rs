@@ -53,8 +53,8 @@ fn window_margin_comes_from_own_token_not_item_spacing() {
 
 #[test]
 fn status_h_and_ribbon_tab_keys_parse_and_clamp() {
-    assert_eq!(theme::status_h(&theme::Tokens::DARK), 22.0);
-    assert_eq!(theme::status_h(&theme::Tokens::LIGHT), 22.0);
+    assert_eq!(theme::status_h(&theme::Tokens::DARK), 24.0);
+    assert_eq!(theme::status_h(&theme::Tokens::LIGHT), 24.0);
     assert_eq!(theme::clamp::RADIUS_WINDOW, 24);
 
     let base = egui::Style::default();
@@ -114,7 +114,7 @@ fn status_h_and_ribbon_tab_keys_parse_and_clamp() {
             .join("../../assets/themes")
             .join(file);
         let parsed = theme_files::load(&path).unwrap_or_else(|e| panic!("{file}: {e}"));
-        assert_eq!(theme::status_h(&parsed.tokens), 22.0, "{file}: default status_h");
+        assert_eq!(theme::status_h(&parsed.tokens), 24.0, "{file}: default status_h");
         assert_eq!(parsed.tokens.window_margin, 6.0, "{file}: default window_margin");
     }
 }

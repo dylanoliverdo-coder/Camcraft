@@ -124,7 +124,7 @@ pub fn solid(a: &Accessory) -> Result<Vec<Triangle>, String> {
         Accessory::Block { length, width, height } => {
             cuboid(p(-0.5 * length, -0.5 * width, 0.0), p(0.5 * length, 0.5 * width, height))
         }
-        Accessory::SoftJaw { width, height, thickness } => {
+        Accessory::SoftJaw { width, height, thickness, .. } => {
             cuboid(p(-0.5 * width, 0.0, 0.0), p(0.5 * width, thickness, height))
         }
         // The bores and bolt counterbores drawn solid: never less steel.

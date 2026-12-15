@@ -10,10 +10,13 @@
 //! (`NativeFunction::from_fn_ptr` is a bare `fn`), so the prelude is
 //! pure JS and the Rust side *pulls*: it sets the globals
 //! (`properties`, `currentPosition`, `machine`), calls the hooks, and
-//! reads the output buffer back as JSON. One direction per seam.
+//! reads the output buffer back as JSON. One direction per seam. The
+//! one exception is a pure function with no state: `__tiltJoints`
+//! (#4417, `tilt_chain`), JSON in and out, so that the post and the
+//! machine check share one tilt-chain rule.
 
 use super::PostError;
-use boa_engine::{Context, JsValue, Source};
+use boa_engine::{Context, JsString, JsValue, NativeFunction, Source};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -70,6 +73,10 @@ pub struct Script {
     /// reads `PARAM MillSpindle reverse` and starts the spindle M04 for
     /// a left-hand-cut mill. Without it such a section is refused.
     mill_spindle_reverse: bool,
+    /// The `leftHandTapping = true` manifest flag (#5137): the script
+    /// reads `PARAM TapHand left` and writes a left-hand tapping cycle
+    /// (G74). Without it such a section is refused by name.
+    left_hand_tapping: bool,
     /// The `wireEdm = true` manifest flag (#533): the script voices a
     /// wire EDM section (`PARAM EdmCondition`). Without it such a
     /// section is refused by name - a cutting post would write a wire
@@ -98,13 +105,24 @@ impl Script {
         limits.set_loop_iteration_limit(1_000_000);
         limits.set_recursion_limit(64);
         limits.set_stack_size_limit(4096);
+        // #4417: the one tilt-chain rule, shared with the machine check.
+        ctx.register_global_callable(
+            JsString::from(super::tilt_chain::HOST_CALL),
+            1,
+            NativeFunction::from_fn_ptr(super::tilt_chain::host_call),
+        )
+        .map_err(|e| PostError::Script(format!("{e}")))?;
         let host = format!(
-            "var _maxOutputLines = {}; var _outputOperation = {};\n{PRELUDE}\n{}\n{}\n{}",
+            "var _maxOutputLines = {}; var _outputOperation = {};\n{PRELUDE}\n{}\n{tilt_chain}\n{}\n{}\n{}\n{cut_resume}\n{}",
             output_budget.max,
             serde_json::to_string(operation)?,
             super::rotary_cap::ROTARY_CAP,
             super::arc_guard::ARC_GUARD_JS,
-            super::explain::EXPLAIN_JS
+            super::arc_fit::ARC_FIT_JS,
+            super::wire_offset::WIRE_OFFSET_JS,
+            super::explain::EXPLAIN_JS,
+            tilt_chain = super::tilt_chain::TILT_CHAIN_JS,
+            cut_resume = super::cut_resume::CUT_RESUME_JS,
         );
         ctx.eval(Source::from_bytes(host.as_bytes()).with_path(std::path::Path::new("host.js")))
             .map_err(|e| PostError::Script(format!("{e}")))?;
@@ -124,6 +142,7 @@ impl Script {
             thread_hands: false,
             continuous_threading: false,
             mill_spindle_reverse: false,
+            left_hand_tapping: false,
             wire_edm: false,
             output_budget,
             wcs_rotation: false,
@@ -159,6 +178,10 @@ impl Script {
             .unwrap_or(false);
         s.mill_spindle_reverse = s
             .eval("typeof millSpindleReverse !== \"undefined\" && millSpindleReverse === true")
+            .map(|v| is_true(&v))
+            .unwrap_or(false);
+        s.left_hand_tapping = s
+            .eval("typeof leftHandTapping !== \"undefined\" && leftHandTapping === true")
             .map(|v| is_true(&v))
             .unwrap_or(false);
         s.thread_hands = s
@@ -329,6 +352,11 @@ impl Script {
     /// True when the script declares `millSpindleReverse = true` (#988).
     pub fn voices_mill_spindle_reverse(&self) -> bool {
         self.mill_spindle_reverse
+    }
+
+    /// True when the script declares `leftHandTapping = true` (#5137).
+    pub fn voices_left_hand_tapping(&self) -> bool {
+        self.left_hand_tapping
     }
 
     /// True when the script declares `wireEdm = true` - it voices a

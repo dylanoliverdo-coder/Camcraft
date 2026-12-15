@@ -6,9 +6,13 @@
 //! the tracked fixtures keep the chord cap.
 //! Fixtures (our own, testdata/models/edge_gap/*.step, generated): a box
 //! whose top is a B-spline tilted by the gap while its top edges stay flat.
+//! #6304: `rim_0p030_far_side.step` is a cylinder whose top rim, with its own
+//! pcurves, lies 0.030 mm inside the wall on its far side (the kernel's
+//! `tests/step_edge_gap.rs` says how it is made).
 //! Provenance: our own fixtures, written from ISO 10303-21/-42.
 //!
-//! Gate map (#2976): covers camcraft_geometry::step (the looser mesh).
+//! Gate map (#2976, #4632): covers camcraft_geometry::step (the looser mesh,
+//! the first pass at the chord cap, the chord cap guard).
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -85,5 +89,124 @@ fn the_tracked_fixtures_keep_the_chord_cap() {
         assert!((m.chord_mm - CHORD).abs() <= 1e-12, "{file}: chord {}", m.chord_mm);
         assert!(!m.notes.iter().any(|n| n.contains("reduced accuracy")), "{file}: {:?}", m.notes);
         assert!(!m.loosened, "{file}");
+    }
+}
+
+/// #4632: the first pass is always at the chord cap, and only its refusal
+/// loosens the chord. The fixture's widest edge gap is 0.018 mm and it
+/// states 0.010 mm, so its edge-gap chord is 0.02 mm. Under the gap the fine
+/// pass is refused and the import loosens; at or over the gap the fine pass
+/// meshes and keeps the cap. The chords that the mesher planned at, read
+/// from its `plan made` debug lines, show the order: the cap first, then
+/// the edge-gap chord. The removed early start planned at 0.02 mm first,
+/// without the fine pass.
+#[test]
+fn the_first_pass_is_at_the_chord_cap_and_only_its_refusal_loosens() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/models/edge_gap/edge_gap_018_stated_010.step");
+    let data = std::fs::read(&path).expect("fixture");
+    for cap in [0.005, 0.0179] {
+        let (got, planned) = planned_chords(|| step::parse_open(&data, BUDGET, cap));
+        let m = got.unwrap_or_else(|e| panic!("{cap}: {e}"));
+        assert!((m.chord_mm - 0.02).abs() <= 1e-12 && m.loosened, "{cap}: chord {} loosened {}", m.chord_mm, m.loosened);
+        assert!(m.notes.first().is_some_and(|n| n.ends_with("reduced accuracy (0.020 mm).")), "{cap}: {:?}", m.notes);
+        assert_eq!(planned.first().map(|c| c.to_bits()), Some(cap.to_bits()), "{cap}: the fine pass comes first: {planned:?}");
+        assert_eq!(planned.last().map(|c| c.to_bits()), Some(0.02_f64.to_bits()), "{cap}: {planned:?}");
+    }
+    for cap in [0.018, 0.019, 0.02] {
+        let (got, planned) = planned_chords(|| step::parse_open(&data, BUDGET, cap));
+        assert!(planned.iter().all(|c| *c <= cap), "{cap}: never planned over the cap: {planned:?}");
+        let m = got.unwrap_or_else(|e| panic!("{cap}: {e}"));
+        assert_eq!(m.chord_mm.to_bits(), cap.to_bits(), "{cap}: chord {}", m.chord_mm);
+        assert!(!m.loosened && !m.file_tolerance, "{cap}");
+        assert!(m.deviation_mm <= cap, "{cap}: deviation {}", m.deviation_mm);
+        assert!(!m.notes.iter().any(|n| n.contains("reduced accuracy")), "{cap}: {:?}", m.notes);
+    }
+}
+
+/// #4632: a chord cap that is not a finite positive length is refused by
+/// name before any pass, in each entry point. Before the guard, the early
+/// loose start meshed such a request at 0.02 mm.
+#[test]
+fn a_chord_cap_that_is_not_a_finite_positive_length_is_refused() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/models/edge_gap/edge_gap_018_stated_010.step");
+    let data = std::fs::read(&path).expect("fixture");
+    for cap in [0.0, -0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for (entry, got) in [
+            ("parse", step::parse(&data, BUDGET, cap)),
+            ("parse_open", step::parse_open(&data, BUDGET, cap)),
+            ("parse_open_assuming", step::parse_open_assuming(&data, BUDGET, cap, Some(1.0))),
+        ] {
+            match got {
+                Ok(m) => panic!("{entry} {cap}: meshed at {} mm", m.chord_mm),
+                Err(StepError::Refused(s)) => {
+                    assert!(s.contains("is refused (not a finite positive length)"), "{entry} {cap}: {s}")
+                }
+                Err(e) => panic!("{entry} {cap}: {e}"),
+            }
+        }
+    }
+}
+
+/// The result of `run` and the chords (mm) that the mesher planned at, in
+/// order, from its `plan made` debug lines on this thread. One global
+/// subscriber writes each line into a buffer of the thread that emits it:
+/// a scoped subscriber missed the lines when the other tests of this binary
+/// ran in parallel (the callsite interest is global).
+fn planned_chords<T>(run: impl FnOnce() -> T) -> (T, Vec<f64>) {
+    use std::cell::RefCell;
+    use std::sync::OnceLock;
+    thread_local! {
+        static CAPTURE: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+    }
+    struct ThreadBuf;
+    impl std::io::Write for ThreadBuf {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            CAPTURE.with(|c| {
+                if let Some(v) = c.borrow_mut().as_mut() {
+                    v.extend_from_slice(b);
+                }
+            });
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    static INIT: OnceLock<()> = OnceLock::new();
+    INIT.get_or_init(|| {
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(|| ThreadBuf)
+            .finish();
+        tracing::subscriber::set_global_default(subscriber).expect("one global subscriber in this test binary");
+    });
+    CAPTURE.with(|c| *c.borrow_mut() = Some(Vec::new()));
+    let out = run();
+    let bytes = CAPTURE.with(|c| c.borrow_mut().take()).unwrap_or_default();
+    let text = String::from_utf8(bytes).expect("utf-8 log");
+    let chords = text
+        .lines()
+        .filter(|l| l.contains("plan made"))
+        .filter_map(|l| l.split_once("chord ")?.1.split_once(" mm")?.0.parse::<f64>().ok())
+        .collect();
+    (out, chords)
+}
+
+/// #6304: an edge with its own pcurves that lies 0.030 mm off the wall, over
+/// the 0.02 mm cap, is refused at import. The looser try at 0.02 mm still
+/// leaves its face over the tolerance, and the refusal names the solid and
+/// the face.
+#[test]
+fn a_trimmed_edge_over_the_cap_is_refused_at_import_by_face() {
+    match read("edge_gap/rim_0p030_far_side.step") {
+        Ok(m) => panic!("the rim must be refused, it landed at {} mm", m.chord_mm),
+        // #5792: a body that the mesher refuses is `NotMeshed`, not `Refused`.
+        Err(StepError::NotMeshed(s)) => {
+            assert!(s.contains("solid #15"), "names the solid: {s}");
+            assert!(s.contains("face 0 capped at"), "names the face: {s}");
+            assert!(s.contains("tolerance 2e-2 mm"), "the looser try at 0.02 mm is the last one: {s}");
+        }
+        Err(e) => panic!("refused for another reason: {e}"),
     }
 }

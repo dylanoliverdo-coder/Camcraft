@@ -58,8 +58,7 @@ impl<'a> Interpreter<'a> {
             return Ok(());
         }
         if self.has_moved() {
-            let refs = &self.options.references;
-            let (Some(o_prev), Some(o_next)) = (refs.wcs_origin(prev), refs.wcs_origin(next)) else {
+            let (Some(o_prev), Some(o_next)) = (self.frame_origin(prev), self.frame_origin(next)) else {
                 return Err(GcodeError::MissingReferencePosition {
                     line,
                     code: format!("G{} after motion in G{}", next.g_code(), prev.g_code()),
@@ -78,9 +77,7 @@ impl<'a> Interpreter<'a> {
 
     /// Machine origin of the active work offset, or a refusal naming `code`.
     fn active_origin(&self, line: usize, code: &str) -> Result<Point3, GcodeError> {
-        self.options
-            .references
-            .wcs_origin(self.modal.work_offset)
+        self.frame_origin(self.modal.work_offset)
             .ok_or_else(|| GcodeError::MissingReferencePosition {
                 line,
                 code: format!("{code} in G{}", self.modal.work_offset.g_code()),

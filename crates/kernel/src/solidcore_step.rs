@@ -20,7 +20,8 @@ use solidcore_step::topology;
 
 use crate::solidcore_impl::SolidcoreKernel;
 use crate::solidcore_trims::KernelTrims;
-use crate::step_edge_gap::{EdgeGap, EdgeGapCap, raised_edge_gap};
+use crate::step_edge_gap::{EdgeGap, EdgeGapCap, proved_raised_edge_gap};
+use crate::step_vertex_gap::VertexGapLimit;
 use crate::{KernelError, Measure};
 
 mod record;
@@ -58,10 +59,19 @@ pub struct StepSolid {
     /// Surface area (mm^2), the port's estimate at [`crate::solidcore_impl::VOLUME_ACCURACY`].
     pub area: f64,
     /// Largest vertex-to-edge-end distance left in the solid (mm), always
-    /// at or under [`crate::solidcore_import::HEAL_GAP_LIMIT`].
+    /// at or under the solid's [`VertexGapLimit`] (#5119, #6655).
     pub vertex_gap: f64,
     /// What the reader repaired or noted on this solid.
     pub notes: Vec<String>,
+    /// The reader turned this solid outward because its shells faced
+    /// inward (#917, #6304). Its own note is taken out of [`Self::notes`],
+    /// and the machining mesh says the turn
+    /// ([`crate::machining_mesh::MeshReport::turned_outward`]).
+    pub turned_outward: bool,
+    /// The measured gap (mm) of each edge of [`Self::record`], in record
+    /// order ([`crate::step_edge_gap::measured_edge_gaps`]). `None` or a
+    /// missing entry is not measured; empty for a solid not read from STEP.
+    pub edge_gaps: Vec<Option<f64>>,
 }
 
 /// A solid item of the file that did not become a [`StepSolid`], and why.
@@ -108,7 +118,21 @@ impl Progress for Watch<'_> {
     fn cancelled(&self) -> bool {
         self.0.is_cancelled()
     }
-    fn progress(&self, _stage: &'static str, _done: usize, _total: usize) {}
+    fn progress(&self, stage: &'static str, done: usize, total: usize) {
+        // #4200: where the parse stands, one line each 10 % of the file.
+        // Logging only; the parse's behaviour is untouched.
+        thread_local! {
+            static LAST: std::cell::Cell<(&'static str, u64)> = const { std::cell::Cell::new(("", u64::MAX)) };
+        }
+        let total = total.max(1);
+        let pct = (done as u64 * 10 / total as u64).min(10);
+        LAST.with(|l| {
+            if l.get() != (stage, pct) {
+                l.set((stage, pct));
+                tracing::debug!(stage = "parse", "STEP parse {stage}: {done}/{total} bytes ({pct}/10)");
+            }
+        });
+    }
 }
 
 fn timed_out(stage: &'static str) -> KernelError {
@@ -200,11 +224,14 @@ fn read_guarded(
     stop: &CancelToken,
     assume_mm: Option<f64>,
 ) -> Result<StepRead, KernelError> {
+    let t_parse = std::time::Instant::now();
     let mut ex = p21::parse_with(text, Some(&Watch(stop))).map_err(|e| match e {
         p21::Error::Cancelled => timed_out("parsing"),
         other => refused_input(other.to_string()),
     })?;
+    tracing::debug!(stage = "parse", ms = t_parse.elapsed().as_millis() as u64, "STEP parse done");
     // Validation and topology must read the same canonical unit records.
+    let t_guards = std::time::Instant::now();
     crate::step_units_guard::expand_short_names(&mut ex);
     crate::step_units_guard::check_angle_units(&ex).map_err(refused_input)?;
     crate::step_curve_guard::check(&ex).map_err(refused_input)?;
@@ -217,6 +244,7 @@ fn read_guarded(
         units = crate::step_length_units::read(&ex).map_err(refused_input)?;
         assumed_mm = Some(mm);
     }
+    tracing::debug!(stage = "topology", ms = t_guards.elapsed().as_millis() as u64, "unit and curve guards done");
     let mut out = StepRead {
         length_units_mm: units.mm.clone(),
         assumed_mm,
@@ -235,16 +263,20 @@ fn read_guarded(
             out.length_units_mm
         ));
     }
+    let t_winding = std::time::Instant::now();
     out.notes.extend(crate::step_face_winding::notes(&ex, stop).map_err(|_| timed_out("checking face winding"))?);
+    tracing::debug!(stage = "topology", ms = t_winding.elapsed().as_millis() as u64, "face winding check done");
     // The pcurves with no closed form (a free-form edge on a spline face)
     // are made by the kernel, each checked by its lift (#917), each edge
     // held to the cap that the file's stated tolerance sets (#2976).
     let cap = EdgeGapCap::read(&ex);
+    let t_read = std::time::Instant::now();
     let (read, measured) = {
         let trims = KernelTrims::with_cap(&mut k.k, cap);
         let read = topology::read_solids_with(&ex, &trims);
         (read, trims.widest_gap_mm())
     };
+    tracing::debug!(stage = "topology", ms = t_read.elapsed().as_millis() as u64, "solids={} failures={}", read.solids.len(), read.failures.len());
     if stop.is_cancelled() {
         return Err(timed_out("reading topology"));
     }
@@ -257,15 +289,33 @@ fn read_guarded(
             cap.cap_mm
         ));
     }
-    let raised = read.solids.iter().map(|s| raised_edge_gap(&s.brep)).fold(0.0, f64::max);
+    // #6304: the reader's edge tolerances are 1.5 or 3 times the gaps it
+    // measured, so each raised edge is measured again by a proved bound.
+    // #4200: this stage is timed like the other reads - on a twisted rotor
+    // it was the largest untimed part of the read.
+    let t_gap = std::time::Instant::now();
+    let raised = read
+        .solids
+        .iter()
+        .map(|s| proved_raised_edge_gap(&s.brep, measured, stop))
+        .fold(0.0, f64::max);
+    tracing::debug!(stage = "topology", ms = t_gap.elapsed().as_millis() as u64, "proved edge-gap bounds done, widest={raised:.6} mm");
+    if stop.is_cancelled() {
+        return Err(timed_out("measuring edge gaps"));
+    }
     out.edge_gap = EdgeGap {
         cap,
         widest_mm: measured.max(raised),
     };
     // An item with no unit context reads its angles in radians (#3079).
     let unlisted = crate::step_units_guard::UnlistedAngles::new(&ex);
+    // #6707: a body that the file's assembly moves or places more than once.
+    let placements = crate::step_placement::Placements::read(&ex);
+    if stop.is_cancelled() {
+        return Err(timed_out("reading the assembly structure"));
+    }
     let mut read = read;
-    read.solids.retain(|s| match unlisted.refusal(s.item) {
+    read.solids.retain(|s| match unlisted.refusal(s.item).or_else(|| placements.refusal(s.item, &s.name)) {
         Some(reason) => {
             out.refused.push(StepRefusal { item: s.item, stage: "read", reason });
             false
@@ -280,11 +330,13 @@ fn read_guarded(
             reason: unlisted.refusal(f.item).unwrap_or(f.message),
         });
     }
+    let t_build = std::time::Instant::now();
     for s in read.solids {
         if stop.is_cancelled() {
             return Err(timed_out("building solids"));
         }
         let item = s.item;
+        let t_solid = std::time::Instant::now();
         if let Some(reason) = units.unstated(item) {
             out.refused.push(StepRefusal {
                 item,
@@ -297,8 +349,26 @@ fn read_guarded(
             out.sheets.push(StepSheet { item, name: s.name, record: s.brep, notes: s.notes });
             continue;
         }
-        match build_record(k, RecordSource::Step(item), s.name, s.brep, s.notes) {
-            Ok(solid) => out.solids.push(solid),
+        // #5119: a vertex may sit off its edge ends by the tolerance the
+        // file states, inside the bounds of VertexGapLimit. #6655: the
+        // tolerance of the item's own contexts, the least when more than
+        // one representation lists it; a writer that states one context
+        // for each accuracy (SolidCraft) holds no body to a finer body's
+        // tolerance, and no context lends a body a looser one.
+        let own = units
+            .contexts(item)
+            .iter()
+            .filter_map(|&c| solidcore_step::units::context(&ex, c).uncertainty)
+            .filter(|u| u.is_finite() && *u > 0.0)
+            .reduce(f64::min);
+        let vertex_limit = VertexGapLimit::for_item(own, cap.stated_mm);
+        match build_record(k, RecordSource::Step(item), s.name, s.brep, s.notes, vertex_limit) {
+            Ok(mut solid) => {
+                // #6594: the gap of each edge, for an exact ride's budget.
+                solid.edge_gaps = crate::step_edge_gap::measured_edge_gaps(&solid.record, measured, stop);
+                tracing::debug!(stage = "build", ms = t_solid.elapsed().as_millis() as u64, "solid #{item} '{}' built, faces={}", solid.name, solid.record.faces.len());
+                out.solids.push(solid)
+            }
             Err(_) if stop.is_cancelled() => return Err(timed_out("building solids")),
             Err((stage, reason)) => out.refused.push(StepRefusal {
                 item,
@@ -307,6 +377,7 @@ fn read_guarded(
             }),
         }
     }
+    tracing::debug!(stage = "build", ms = t_build.elapsed().as_millis() as u64, "solid build loop done");
     out.refused.sort_by_key(|r| r.item);
     Ok(out)
 }

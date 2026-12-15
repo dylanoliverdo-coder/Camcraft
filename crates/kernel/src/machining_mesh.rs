@@ -42,7 +42,7 @@ pub struct MachiningMesh {
     pub positions: Vec<P3>,
     /// Triangles, counter-clockwise seen from outside.
     pub triangles: Vec<[u32; 3]>,
-    /// The record face of each triangle.
+    /// The record face of each triangle (#6594 contract): one entry per triangle, an index into the same body's `record.faces`, dropped only with its triangle (the weld).
     pub tri_face: Vec<u32>,
     /// What was asked and what was measured.
     pub report: MeshReport,
@@ -95,6 +95,10 @@ pub enum MeshRefusal {
     /// A memory bound of the planner left a face off its tolerance.
     #[error("machining mesh: face {face} capped at {sag:.3e} mm sag, tolerance {tol:e} mm")]
     FaceCapped { face: usize, sag: f64, tol: f64 },
+    /// The display planner capped `face` at `sag`, and the constrained
+    /// mesher that was to replace its plan failed (`why`, #3511).
+    #[error("machining mesh: face {face} capped at {sag:.3e} mm sag, tolerance {tol:e} mm, and the constrained mesher failed: {why}")]
+    FallbackFailed { face: usize, sag: f64, tol: f64, why: String },
     /// An edge's sampling stopped with its chords off the curve.
     #[error("machining mesh: edge {edge} capped at {sag:.3e} mm sag, tolerance {tol:e} mm")]
     EdgeCapped { edge: usize, sag: f64, tol: f64 },
@@ -143,12 +147,40 @@ pub struct LeftOut {
 /// Every planner shortfall as a refusal or a note (decision per entry in
 /// docs/decisions/940-machining-mesh.md). `Err`: the first refusal.
 pub fn judge_stats(stats: &PlanStats) -> Result<Vec<String>, MeshRefusal> {
-    judge(stats, false).map(|(notes, _)| notes)
+    judge(stats, false, None).map(|(notes, _)| notes)
+}
+
+/// [`judge_stats`] for a plan made finer than the tolerance asked for, `asked_mm`: a face or an
+/// edge the planner left over the finer tolerance it was planned to is a note, not a refusal,
+/// where every middle was measured and it lies within `asked_mm`. One that does not is refused
+/// with the tolerance asked, not the finer one of the plan. The measured deviation of the whole
+/// plan is judged after this, as for every plan.
+pub fn judge_stats_within(stats: &PlanStats, asked_mm: f64) -> Result<Vec<String>, MeshRefusal> {
+    judge(stats, false, Some(asked_mm)).map(|(notes, _)| notes)
+}
+
+/// Whether one finer plan can bring `stats`, planned at `chord`, inside `chord`: a face or an
+/// edge the planner left over the tolerance it was planned to, no worse shortfall (no face left
+/// out or filled leniently, no edge left unsampled), and none of them past help. A finer plan
+/// takes off at most the sag of the chords, which the planner held within `chord`: an entry
+/// more than twice `chord` off, one with a middle not measured, and a sag that is not a finite
+/// number stay as they are, and are refused without the second plan.
+fn a_finer_plan_can_help(stats: &PlanStats, chord: f64) -> bool {
+    let faces = stats.over_tolerance.iter().filter(|o| !o.within);
+    let edges = stats.edges_capped.iter().filter(|c| !c.within);
+    stats.unmeshed.is_empty()
+        && stats.lenient.is_empty()
+        && stats.unsampled_edges.is_empty()
+        && (faces.clone().next().is_some() || edges.clone().next().is_some())
+        && faces.clone().all(|o| o.unmeasured == 0 && o.sag - chord <= chord)
+        && edges.clone().all(|c| c.sag - chord <= chord)
 }
 
 /// [`judge_stats`]; with `keep_left_out` a face the planner left out is
 /// handed back, not refused (the partial mesh of `machining_mesh_open`).
-fn judge(stats: &PlanStats, keep_left_out: bool) -> Result<(Vec<String>, Vec<LeftOut>), MeshRefusal> {
+/// `asked`: the tolerance asked for, when the plan was made finer than it
+/// ([`judge_stats_within`]).
+fn judge(stats: &PlanStats, keep_left_out: bool, asked: Option<f64>) -> Result<(Vec<String>, Vec<LeftOut>), MeshRefusal> {
     let left_out: Vec<LeftOut> =
         stats.unmeshed.iter().map(|r| LeftOut { face: r.face, reason: r.reason.clone() }).collect();
     if let (false, Some(r)) = (keep_left_out, left_out.first()) {
@@ -169,32 +201,48 @@ fn judge(stats: &PlanStats, keep_left_out: bool) -> Result<(Vec<String>, Vec<Lef
             reason: r.reason.clone(),
         });
     }
-    if let Some(o) = stats.over_tolerance.iter().find(|o| !o.within) {
+    if let Some(o) = stats
+        .over_tolerance
+        .iter()
+        .find(|o| !(o.within || asked.is_some_and(|a| o.unmeasured == 0 && o.sag <= a)))
+    {
         return Err(MeshRefusal::FaceCapped {
             face: o.face,
             sag: o.sag,
-            tol: o.tol,
+            tol: asked.unwrap_or(o.tol),
         });
     }
-    if let Some(c) = stats.edges_capped.iter().find(|c| !c.within) {
+    if let Some(c) = stats.edges_capped.iter().find(|c| !(c.within || asked.is_some_and(|a| c.sag <= a))) {
         return Err(MeshRefusal::EdgeCapped {
             edge: c.edge,
             sag: c.sag,
-            tol: c.tol,
+            tol: asked.unwrap_or(c.tol),
         });
     }
     let mut notes = Vec::new();
     for o in &stats.over_tolerance {
-        notes.push(format!(
-            "face {}: a planner bound limited it, measured {:.3e} mm within {:e} mm",
-            o.face, o.sag, o.tol
-        ));
+        match asked {
+            Some(a) if !o.within => notes.push(format!(
+                "face {}: {:.3e} mm off at the {:e} mm chord it was planned finer to, within the {a:e} mm asked",
+                o.face, o.sag, o.tol
+            )),
+            _ => notes.push(format!(
+                "face {}: a planner bound limited it, measured {:.3e} mm within {:e} mm",
+                o.face, o.sag, o.tol
+            )),
+        }
     }
     for c in &stats.edges_capped {
-        notes.push(format!(
-            "edge {}: sampling stopped at {:?} with its chords within {:e} mm ({:.3e} mm)",
-            c.edge, c.cap, c.tol, c.sag
-        ));
+        match asked {
+            Some(a) if !c.within => notes.push(format!(
+                "edge {}: sampling stopped at {:?} with its chords {:.3e} mm off at the {:e} mm chord it was planned finer to, within the {a:e} mm asked",
+                c.edge, c.cap, c.sag, c.tol
+            )),
+            _ => notes.push(format!(
+                "edge {}: sampling stopped at {:?} with its chords within {:e} mm ({:.3e} mm)",
+                c.edge, c.cap, c.tol, c.sag
+            )),
+        }
     }
     for k in &stats.kept_strict {
         notes.push(format!(
@@ -213,9 +261,10 @@ fn judge(stats: &PlanStats, keep_left_out: bool) -> Result<(Vec<String>, Vec<Lef
 /// The machining mesh of one imported solid at `tol_mm` (see the module
 /// docs). Bounds: the triangle budget, the planner's own memory bounds
 /// (each one that leaves the tolerance is a refusal), and `stop`, polled
-/// before and after planning and per face while measuring. The planner
-/// itself has no cancellation hook at the pinned commit: it runs to its
-/// end inside its memory bounds. A panic in the mesher becomes
+/// before and after planning, while the constrained mesher runs (its late
+/// plan is dropped, `mesh_fallback`) and per face while measuring. The
+/// display planner has no cancellation hook at the pinned commit: it runs
+/// to its end inside its memory bounds. A panic in the mesher becomes
 /// [`MeshRefusal::Planner`].
 pub fn machining_mesh(
     solid: &StepSolid,
@@ -225,8 +274,13 @@ pub fn machining_mesh(
     let record = &solid.record;
     let planned = planned(record, tol_mm, stop, false)?;
     let notes = planned.notes;
+    let t_facets = std::time::Instant::now();
     let (mesh, _) = evaluate(&planned.plan, record.faces.len(), false)?;
+    // #4200: the evaluator's time, logging only.
+    tracing::debug!(stage = "facets", ms = t_facets.elapsed().as_millis() as u64, "evaluated, triangles={}", mesh.triangles.len());
+    let t_weld = std::time::Instant::now();
     let (positions, triangles, tri_face) = weld(&mesh);
+    tracing::debug!(stage = "weld", ms = t_weld.elapsed().as_millis() as u64, "welded, positions={}", positions.len());
     let (open, over, turned) = sides(&triangles);
     if open > 0 || over > 0 || turned > 0 {
         return Err(MeshRefusal::NotWatertight { open, over, turned });
@@ -234,10 +288,10 @@ pub fn machining_mesh(
     let tris: Vec<[usize; 3]> = triangles.iter().map(|t| t.map(|i| i as usize)).collect();
     let mut volume = mesh_signed_volume(&positions, &tris).unwrap_or(f64::NAN);
     let mut triangles = triangles;
-    // An inward solid of one shell is turned outward and said by the
-    // caller from `turned_outward` (#917); a void solid, zero or NaN stays
-    // a refusal (`turn_outward`).
-    let turned_outward = turn_outward(&mut triangles, volume).map(|v| volume = v).is_some();
+    // An inward solid of one shell is turned outward here, or the reader
+    // turned it (#6304). The caller says the turn from `turned_outward`
+    // (#917). A void solid, zero or NaN stays a refusal (`turn_outward`).
+    let turned_outward = turn_outward(&mut triangles, volume).map(|v| volume = v).is_some() || solid.turned_outward;
     if !(volume.is_finite() && volume > 0.0) {
         return Err(MeshRefusal::Volume(volume));
     }
@@ -296,33 +350,71 @@ pub(crate) fn planned(
             return Err(MeshRefusal::TimedOut("before planning"));
         }
         let tol = MeshTolerance::chord(chord);
-        let planned = catch_unwind(AssertUnwindSafe(|| {
-            let planned = solidcore_tess::plan(record, &tol, size)?;
-            // The display planner can exhaust its face refinement budget.
-            // Try the constrained mesh path; all acceptance checks still apply.
-            if planned.1.over_tolerance.iter().any(|o| !o.within) && !stop.is_cancelled() {
-                solidcore_tess::mesh(record, &solidcore_tess::MeshSpec::chord(chord), size, None)
-            } else {
-                Ok(planned)
-            }
-        }))
-        .map_err(|_| MeshRefusal::Planner("the planner panicked".into()))?;
-        let (mut plan, stats) = planned.map_err(|e| MeshRefusal::Planner(e.to_string()))?;
+        let t_plan = std::time::Instant::now();
+        let display = catch_unwind(AssertUnwindSafe(|| solidcore_tess::plan(record, &tol, size)))
+            .map_err(|_| MeshRefusal::Planner("the planner panicked".into()))?
+            .map_err(|e| MeshRefusal::Planner(e.to_string()))?;
+        // A face the display planner capped: the constrained mesher plans the body again
+        // (#3444); all acceptance checks still apply.
+        let (mut plan, stats, replaced) = crate::mesh_fallback::display_or_constrained(record, display, chord, size, stop)?;
+        // #4200: where the mesh time goes; logging only.
+        tracing::debug!(stage = "mesh_plan", ms = t_plan.elapsed().as_millis() as u64, "chord {chord:e} mm: plan made, faces={}", plan.faces.len());
         if stop.is_cancelled() {
             return Err(MeshRefusal::TimedOut("planning"));
         }
-        let (mut notes, left_out) = judge(&stats, keep_left_out)?;
+        let t_judge = std::time::Instant::now();
+        // A face or an edge the planner left over the tolerance it was planned
+        // to, and nothing worse: on the first pass it gets the one finer plan
+        // that a measured overshoot gets below, before it is refused. An edge
+        // that lies off its face's surface (a file's edge gap, #2976) adds its
+        // gap to the sag of its own chords, so a plan at the chord has no room
+        // left for the gap on a curved edge; the finer plan has. That plan is
+        // judged against the tolerance asked, and the deviation measured
+        // below still decides.
+        {
+            let finer = (chord * PLAN_MARGIN).max(size * MIN_TOL_FRACTION);
+            if chord == tol_mm && finer < chord && a_finer_plan_can_help(&stats, chord) {
+                tracing::debug!(stage = "mesh_plan", "chord {chord:e} mm: a face or an edge lies over its plan tolerance, one finer plan at {finer:e} mm");
+                chord = finer;
+                continue;
+            }
+        }
+        let (mut notes, left_out) = judge(&stats, keep_left_out, (chord < tol_mm).then_some(tol_mm))?;
+        notes.extend(replaced);
         // A runaway strip is divided over its boundary nodes (#2844); the
         // measure below judges the plan as it then stands.
         notes.extend(crate::mesh_redivide::redivide(&mut plan, record, tol_mm, stop));
         let planned_tris: usize = plan.faces.iter().map(|f| f.triangles.len()).sum();
+        tracing::debug!(stage = "mesh_plan", ms = t_judge.elapsed().as_millis() as u64, "judged and redivided, triangles={planned_tris}");
         if planned_tris > MAX_MACHINING_TRIANGLES {
             return Err(MeshRefusal::TooLarge(planned_tris));
         }
-        let deviation = mesh_deviation::measure_within(&plan, record, tol_mm, stop).map_err(|e| match e {
+        let t_dev = std::time::Instant::now();
+        // #4200: on a pass that can still replan finer, the exact figure is
+        // not needed: only whether the judged deviation passes the
+        // tolerance. Stop the sweep on the exact acceptance expression,
+        // `bound + SNAP_MOVE_MM > tol_mm` (#4632): the replan and refusal
+        // branches below then take exactly the side the full sweep would,
+        // and the finer pass measures in full again. A pre-subtracted
+        // `tol_mm - SNAP_MOVE_MM` cutoff is not equivalent in floating
+        // point; at the rounding boundary it can stop the probe while
+        // `judged` is still exactly `tol_mm`, handing out a partial mesh.
+        // A pass sweep is byte-identical to the full one, so a handed-out
+        // mesh is judged the same.
+        let probe = {
+            let finer = (chord * PLAN_MARGIN).max(size * MIN_TOL_FRACTION);
+            chord == tol_mm && finer < chord
+        };
+        let deviation = if probe {
+            mesh_deviation::measure_probe(&plan, record, tol_mm, SNAP_MOVE_MM, stop)
+        } else {
+            mesh_deviation::measure_within(&plan, record, tol_mm, stop)
+        }
+        .map_err(|e| match e {
             Unmeasured::Cancelled => MeshRefusal::TimedOut("measuring"),
             other => MeshRefusal::Unmeasured(other),
         })?;
+        tracing::debug!(stage = "mesh_deviation", ms = t_dev.elapsed().as_millis() as u64, "measured, samples={} largest={:e}", deviation.samples, deviation.largest());
         // A NaN deviation is refused too.
         // The judged figure adds the snap's largest move (sqrt(3) windows,
         // one in each axis): the weld after this check may move a vertex

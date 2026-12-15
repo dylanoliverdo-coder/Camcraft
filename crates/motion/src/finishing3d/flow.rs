@@ -31,7 +31,7 @@ use crate::geometry::{Point3, Triangle};
 use crate::machining2d::GenError;
 
 use super::march::{emit_runs, march_curve};
-use super::params::{Finish3DParams, refinement_floor, scallop_stepdown, scallop_stepover, validate};
+use super::params::{Finish3DParams, chord_budget, refinement_floor, scallop_stepdown, scallop_stepover, validate};
 use super::raster::rings_and_tail;
 use super::support::{build_sups, plunge_support};
 
@@ -117,7 +117,7 @@ pub fn flow(
             c
         };
         let delta0 = scallop_stepdown(r, p.tolerance).max(1e-6);
-        let eps_chord = p.tolerance * 0.25;
+        let eps_chord = chord_budget(p);
         // Traced territory, bucketed one cell per seed spacing: a
         // seed query inspects the 3x3 around itself and is spent
         // when any segment (or spent-seed point) lies within
@@ -131,6 +131,7 @@ pub fn flow(
         let ny = ((y1 - y0) / ss).ceil() as i64 + 1;
         let mut row_odd = false;
         for j in 0..ny {
+            crate::cancel::check()?;
             for i in 0..nx {
                 let q = Point2::new(
                     lattice(x0 + ss * (i as f64 + 0.5)),

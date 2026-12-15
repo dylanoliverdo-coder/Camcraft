@@ -1,12 +1,15 @@
 //! Provenance: issue #3020 and machine-tool handbook cone geometry on an original synthetic blind bore.
-//! Gate map: covers app::operation::generate, app::posting, sim::verify::section.
+//! #5448: a spot on the floor of a recess whose walls stand above the setup's stock (our own synthetic
+//! block): the shank law reads the stock's top under the tool, not the part's highest point.
+//! Gate map: covers app::operation::generate, app::operation::stock_top_law, app::posting,
+//! sim::verify::section, sim::verify::kerf_stock_top.
 
 use flecs_ecs::prelude::World;
 
 use camcraft_app::commands::{AddTool, CreateOperation, GenerateOperation, History, ImportModel, SetStock};
 use camcraft_app::drilling::{CycleChoice, Hole};
 use camcraft_app::geo2d::Point2;
-use camcraft_app::geometry::{Mesh, Point3, Triangle};
+use camcraft_app::geometry::{Mesh, Point3, Triangle, cube};
 use camcraft_app::model;
 use camcraft_app::operation::{self, Height, OpParams, OpStatus, SrcRef};
 use camcraft_app::posting;
@@ -151,4 +154,87 @@ fn spot_cone_below_extra_stock_that_cuts_the_part_blocks_post() {
     let _ = std::fs::remove_file(&nc);
     let error = posted.expect_err("the cone that cuts the finished wall must not post");
     assert!(error.contains("gouge"), "the refusal names the gouge: {error}");
+}
+
+/// A made-up block as one closed, outward shell: 100 x 60, Z -4 to 16,
+/// with a 60 x 30 recess from its top down to Z 8 and a 2.5 mm square
+/// pilot 5 deep in the recess floor at the origin.
+fn recessed_block() -> Mesh {
+    fn ring(o: [(f64, f64); 4], i: [(f64, f64); 4], z: f64, f: &mut Vec<Triangle>) {
+        let p = |(x, y): (f64, f64)| Point3::new(x, y, z);
+        for k in 0..4 {
+            let n = (k + 1) % 4;
+            f.push(Triangle::new(p(o[k]), p(o[n]), p(i[n])));
+            f.push(Triangle::new(p(o[k]), p(i[n]), p(i[k])));
+        }
+    }
+    let rect = |hx: f64, hy: f64| [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)];
+    let flip = |t: &Triangle| Triangle::new(t.a, t.c, t.b);
+    let outer = cube(Point3::new(-50.0, -30.0, -4.0), Point3::new(50.0, 30.0, 16.0));
+    let recess = cube(Point3::new(-30.0, -15.0, 8.0), Point3::new(30.0, 15.0, 16.0));
+    let pilot = cube(Point3::new(-1.25, -1.25, 3.0), Point3::new(1.25, 1.25, 8.0));
+    let mut f: Vec<Triangle> = outer.facets[0..2].to_vec(); // bottom
+    f.extend(outer.facets[4..12].iter().cloned()); // sides
+    ring(rect(50.0, 30.0), rect(30.0, 15.0), 16.0, &mut f); // the top, round the recess
+    f.extend(recess.facets[4..12].iter().map(flip)); // the recess's walls
+    ring(rect(30.0, 15.0), rect(1.25, 1.25), 8.0, &mut f); // its floor, round the pilot
+    f.extend(pilot.facets[4..12].iter().map(flip)); // the pilot's walls
+    f.extend(pilot.facets[0..2].iter().map(flip)); // and its floor
+    Mesh::from_facets(f)
+}
+
+/// A D10 90-degree spot (4.5 mm of flute, a D10 shank) 1 mm into the
+/// recess floor at the origin, its plunge from Z 10. The setup's stock
+/// is a 60 x 30 box under the recess, Z 0 to 8: the floor is its top.
+fn recess_spot_warnings() -> Vec<Warning> {
+    let world = new_world();
+    let mut history = History::default();
+    history.execute(&world, ImportModel::from_mesh("block", recessed_block()));
+    history.execute(
+        &world,
+        SetStock::new(&world, StockShape::Box { dx: 60.0, dy: 30.0, dz: 8.0 }, Location::default()).expect("stock"),
+    );
+    let mut tool = catalog().into_iter().find(|(name, _)| *name == "DR-0600").map(|(_, tool)| tool).expect("catalog drill");
+    tool.diameter = 10.0;
+    tool.tip_angle = 90.0;
+    tool.flute_len = 4.5;
+    tool.shank_d = 10.0;
+    tool.shank_len = 40.5;
+    tool.holder_d = 50.0;
+    tool.holder_len = 40.0;
+    history.execute(&world, AddTool::new(&world, "Spot10", tool).expect("spot tool"));
+    let params = OpParams::Drill {
+        break_through: None,
+        break_through_from: Default::default(),
+        clearance_z: Height::fixed(45.0),
+        retract_z: None,
+        top_z: Height::fixed(10.0),
+        bottom_z: Some(Height::fixed(7.0)),
+        cycle: CycleChoice::Spot,
+        peck: 0.0,
+        dwell: 0.0,
+        feed: 533.0,
+        plunge_feed: 533.0,
+        holes: vec![Hole { xy: Point2::new(0.0, 0.0), radius: 5.0, entry_z: 8.0, floor_z: 7.0, through: false, stepped: false }],
+        cross: vec![],
+        picks: Default::default(),
+    };
+    history.execute(
+        &world,
+        CreateOperation::new(&world, "Spot", "Spot10", SrcRef::Entity("block".into()), params).expect("create spot"),
+    );
+    history.execute(&world, GenerateOperation::new(&world, "Spot").expect("generate spot"));
+    let entity = model::find_by_name(&world, "Spot").expect("spot entity");
+    let cached = model::toolpath_of(&world, &entity).expect("spot toolpath");
+    let plunge = cached.path.cycles.first().map(|c| c.first_move).and_then(|i| cached.path.moves.get(i)).expect("the cycle's plunge");
+    assert!((plunge.from.z - 10.0).abs() < 1e-9 && (plunge.to.z - 7.0).abs() < 1e-9, "the plunge runs Z 10 to Z 7: {plunge:?}");
+    cached.warnings.clone()
+}
+
+#[test]
+fn spot_on_a_recess_floor_under_higher_walls_gets_no_shank_finding() {
+    // The stock stands to the recess floor (Z 8); the part's walls stand 8 mm over it. The shank
+    // starts 4.5 mm over the tip, never under Z 11.5, and 10 mm from the nearest wall.
+    let warnings = recess_spot_warnings();
+    assert!(!warnings.iter().any(|w| matches!(w, Warning::ShankHit { .. })), "nothing stands near the shank: {warnings:?}");
 }

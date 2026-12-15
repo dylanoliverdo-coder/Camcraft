@@ -6,9 +6,11 @@
 //! stock. A refusal names itself on the status line.
 //! Provenance: our own routing over our own command; no vendor material.
 
-use camcraft_app::commands::MoveModel;
+use camcraft_app::commands::{AlignModelToZPlane, MoveModel};
 use camcraft_app::geometry::quat_to_euler;
 use camcraft_app::model;
+use camcraft_app::operation::GeoSel;
+use camcraft_app::pick::{FaceDir, ModelLay};
 use camcraft_app::schema::Location;
 
 use super::locate_ui::with_warning;
@@ -55,6 +57,51 @@ impl State {
         self.place_part(name, location, format!("turned {name} {shown} about {axis_name}"));
     }
 
+    /// The Model page's "Apply alignment" (#4565): one
+    /// `AlignModelToZPlane` in the active setup's frame. A refusal names
+    /// itself and writes nothing; the draft stays for another pick.
+    pub(super) fn align_model_to_z(&mut self, name: &str, picks: &[GeoSel], lay: ModelLay) {
+        let command = match AlignModelToZPlane::new(&self.world, name, None, picks, lay) {
+            Ok(command) => command,
+            Err(err) => {
+                self.refuse(ErrorScope::Setup, format!("model not aligned: {}", crate::pick_words::plain(&err.to_string())));
+                return;
+            }
+        };
+        let location = command.pose();
+        let warning = command.warning().map(str::to_owned);
+        let stock: Vec<String> = command.following_stock().map(str::to_owned).collect();
+        self.history.execute(&self.world, command);
+        self.doc_version += 1;
+        self.model_align = None;
+        self.show_part_pose(name, location);
+        let way = match lay.dir {
+            FaceDir::Down => "down",
+            FaceDir::Up => "up",
+        };
+        let mut done = format!("aligned {name}: face {way}");
+        if lay.place {
+            done.push_str(" on Z = 0");
+        }
+        if !stock.is_empty() {
+            done.push_str(&format!("; stock {} moved with it", stock.join(", ")));
+        }
+        *self.status = with_warning(done, warning);
+    }
+
+    /// The Model page's fields show where the part now is.
+    fn show_part_pose(&mut self, name: &str, location: Location) {
+        if self.model_ui.name == name {
+            let (r, p, y) = quat_to_euler(location.rot);
+            self.model_ui.x = location.pos.x;
+            self.model_ui.y = location.pos.y;
+            self.model_ui.z = location.pos.z;
+            self.model_ui.roll_deg = r.to_degrees();
+            self.model_ui.pitch_deg = p.to_degrees();
+            self.model_ui.yaw_deg = y.to_degrees();
+        }
+    }
+
     /// Run the one `MoveModel` and show the result on the Model page.
     fn place_part(&mut self, name: &str, location: Location, done: String) {
         match MoveModel::new(&self.world, name, location) {
@@ -62,17 +109,8 @@ impl State {
                 let warning = command.warning().map(str::to_owned);
                 self.history.execute(&self.world, command);
                 self.doc_version += 1;
-                // The Model page shows where the part now is.
-                if self.model_ui.name == name {
-                    let (r, p, y) = quat_to_euler(location.rot);
-                    self.model_ui.x = location.pos.x;
-                    self.model_ui.y = location.pos.y;
-                    self.model_ui.z = location.pos.z;
-                    self.model_ui.roll_deg = r.to_degrees();
-                    self.model_ui.pitch_deg = p.to_degrees();
-                    self.model_ui.yaw_deg = y.to_degrees();
-                }
-                self.status = with_warning(done, warning);
+                self.show_part_pose(name, location);
+                *self.status = with_warning(done, warning);
             }
             Err(err) => self.refuse(ErrorScope::Setup, format!("part not moved: {err}")),
         }

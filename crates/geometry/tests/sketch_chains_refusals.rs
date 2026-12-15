@@ -354,3 +354,65 @@ fn random_grid_sketches_never_panic_and_do_not_depend_on_input_order() {
         "{loops} loops, {nested} nested, {refused} refused"
     );
 }
+
+#[test]
+fn a_piece_within_the_tolerance_inside_a_loop_is_dropped_by_name_and_the_loop_kept() {
+    // #5610: an offset outline has two points 0.002 apart. The short side is refused by name.
+    // Its neighbours' ends are 0.002 apart, so they join as any ends within the tolerance do,
+    // and the loop is kept, not lost with the short side.
+    let input = vec![
+        line("cut", 0.0, 0.0, 50.0, 0.0),
+        line("cut", 50.0, 0.0, 50.0, 0.002),
+        line("cut", 50.0, 0.002, 50.0, 30.0),
+        line("cut", 50.0, 30.0, 0.0, 30.0),
+        line("cut", 0.0, 30.0, 0.0, 0.0),
+    ];
+    let chains = chained(&input);
+    let errors: Vec<_> = chains
+        .rejected
+        .iter()
+        .map(|r| (r.primitives.clone(), r.error.clone()))
+        .collect();
+    assert_eq!(
+        errors,
+        [(vec![1], ChainError::DegenerateSegment { primitive: 1 })]
+    );
+    let [closed] = chains.closed.as_slice() else {
+        panic!("one loop: {chains:?}")
+    };
+    let mut kept: Vec<_> = closed.segments.iter().map(|s| s.primitive).collect();
+    kept.sort_unstable();
+    assert_eq!(kept, [0, 2, 3, 4]);
+    assert!((closed.max_gap - 0.002).abs() < 1e-9, "{}", closed.max_gap);
+    assert!((closed.area - 1500.0).abs() < 0.1, "{}", closed.area);
+    assert!(chains.open.is_empty());
+}
+
+#[test]
+fn a_dropped_piece_never_bridges_a_gap_wider_than_the_tolerance() {
+    // Each end of the 0.008 piece lies within the tolerance of a neighbour, but the
+    // neighbours' ends are 0.026 apart: that gap stays open, never closed through it.
+    let input = vec![
+        line("cut", 0.0, 0.0, 50.0, 0.0),
+        line("cut", 50.009, 0.0, 50.017, 0.0),
+        line("cut", 50.026, 0.0, 50.026, 30.0),
+        line("cut", 50.026, 30.0, 0.0, 30.0),
+        line("cut", 0.0, 30.0, 0.0, 0.0),
+    ];
+    let chains = chained(&input);
+    let errors: Vec<_> = chains
+        .rejected
+        .iter()
+        .map(|r| (r.primitives.clone(), r.error.clone()))
+        .collect();
+    assert_eq!(
+        errors,
+        [(vec![1], ChainError::DegenerateSegment { primitive: 1 })]
+    );
+    assert!(chains.closed.is_empty(), "{:?}", chains.closed);
+    let [open] = chains.open.as_slice() else {
+        panic!("one open chain: {chains:?}")
+    };
+    let ends = [(open.start.x, open.start.y), (open.end.x, open.end.y)];
+    assert_eq!(ends, [(50.0, 0.0), (50.026, 0.0)]);
+}

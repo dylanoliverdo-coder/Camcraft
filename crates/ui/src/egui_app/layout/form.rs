@@ -4,7 +4,9 @@
 //!
 //! - a property grid: label LEFT in a responsive column, control RIGHT
 //!   on the same row, right-aligned and compact ([`prop_row`],
-//!   [`check_row`], [`prop_grid`]);
+//!   [`check_row`], [`prop_grid`]); since #5962 each row is SolidCraft's
+//!   kit row (sibling module `kit_row`), which draws the label and sets the
+//!   row's height;
 //! - units as a suffix on the value, never in the label
 //!   ([`value_with_unit`]);
 //! - help as a hover tooltip on the label ([`hint`] attaches it to the
@@ -15,85 +17,90 @@
 //! - concept groups, collapsible, an optional feature's group enabled by
 //!   a checkbox in its header ([`group`]);
 //! - a one-line coloured status banner that expands on click
-//!   ([`status_banner`]) and a bottom action bar ([`action_bar`]).
+//!   (`status_banner`) and a bottom action bar (`action_bar`), in
+//!   the sibling module `status`.
 //!
 //! Every helper is immediate-mode layout only: it edits the `&mut` it is
 //! handed (the page's draft), never the world - the pages' commands stay
 //! the one way a change lands (AGENTS.md, "Everything Is a Command").
 //!
 //! Provenance: our own layout code over egui's Grid / CollapsingState /
-//! layouts (the vendored egui 0.36 docs); the label-left property grid
-//! is the generic pattern of desktop property inspectors. No vendor
-//! material, strings or layouts copied.
+//! layouts (the vendored egui 0.36 docs) and SolidCraft's public kit row
+//! (MIT OR Apache-2.0 at the pinned rev; decision 655); the label-left
+//! property grid is the generic pattern of desktop property inspectors.
+//! No vendor material, strings or layouts copied.
 
-use egui::{Align, Button, Color32, DragValue, Id, Label, Layout, Response, RichText, TextEdit, Ui, Vec2};
+use egui::{Label, Response, RichText, Ui, Vec2};
 
-/// The label column's minimum width when the pane has room.
-pub const LABEL_W: f32 = 120.0;
+use super::kit_row::{self, label_floor, label_gap, label_width};
+use super::row_name::name_by_row;
+
 /// A compact control's width (combos, numbers).
 pub const CTRL_W: f32 = 96.0;
 /// Space between two groups.
 pub const GROUP_GAP: f32 = 6.0;
 
-/// Where the last row's label response waits for a [`hint`] this frame.
-fn last_label_id() -> Id {
-    Id::new("camcraft.form.last_label")
+/// The label column of a row in `ui` whose controls take `ctrl_w`.
+fn column(ui: &Ui, ctrl_w: f32) -> f32 {
+    label_width(solidcraft_ui_kit::dimension(ui.available_width()), ctrl_w)
 }
 
-fn remember(ui: &Ui, r: &Response) {
-    let frame = ui.ctx().cumulative_frame_nr();
-    ui.ctx().data_mut(|d| d.insert_temp(last_label_id(), (frame, r.clone())));
-}
-
-fn label_cell(ui: &mut Ui, label: &str) -> Response {
-    let h = ui.spacing().interact_size.y;
-    let available = (ui.available_width() - ui.spacing().item_spacing.x).max(0.0);
-    // Share spare width with labels while keeping a compact control reachable.
-    let width = (available * 0.5).max(LABEL_W).min((available - CTRL_W).max(0.0));
-    ui.allocate_ui_with_layout(Vec2::new(width, h), Layout::left_to_right(Align::Center), |ui| {
-        ui.set_min_width(width);
-        ui.add(Label::new(label).truncate())
-    })
-    .inner
-}
-
-/// The id of the label of the property row drawn last this frame, for a
-/// control to be named by it (`Response::labelled_by`, #1119). `None` when
-/// no row was drawn this frame.
-pub fn row_label_id(ui: &Ui) -> Option<Id> {
-    let frame = ui.ctx().cumulative_frame_nr();
-    let last: Option<(u64, Response)> = ui.ctx().data(|d| d.get_temp(last_label_id()));
-    last.and_then(|(f, r)| (f == frame).then_some(r.id))
-}
-
-/// One property row: `label` in the label column, `add`'s controls at
-/// the right, on one line. The label's full text rides its hover (a
-/// truncated label never hides its name).
+/// One property row on the kit's row: `label` in the label column,
+/// `add`'s controls at the right. The label's full text rides its hover (a
+/// truncated label never hides its name). The seam's controls drawn by
+/// `add` take the label as their accessible name ([`name_by_row`]).
 pub fn prop_row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    searched_row(ui, label, None, add)
+}
+
+/// [`prop_row`] for a row of several controls `ctrl_w` wide in all (#5502:
+/// a height row's reference and offset): the label takes the rest of the
+/// row. Every control `add` draws is named by the label, as in `prop_row`.
+pub fn prop_row_wide<R>(ui: &mut Ui, label: &str, ctrl_w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let w = (solidcraft_ui_kit::dimension(ui.available_width()) - label_gap() - ctrl_w).max(0.0);
+    kit_row::row(ui, label, w, None, add).0
+}
+
+/// A small result line under a [`prop_row_wide`] row, at the indent of its
+/// control column (`ctrl_w` wide), in `ink` (#5502: a height's resolved Z).
+/// It wraps; it is never cut.
+pub fn row_result(ui: &mut Ui, text: &str, ink: egui::Color32, ctrl_w: f32) {
     ui.horizontal(|ui| {
-        let lab = label_cell(ui, label);
-        remember(ui, &lab);
-        ui.with_layout(Layout::right_to_left(Align::Center), add).inner
-    })
-    .inner
+        let indent = (ui.available_width() - ctrl_w).max(0.0);
+        ui.add_space(indent);
+        ui.add(Label::new(RichText::new(text).small().color(ink)).wrap());
+    });
 }
 
 /// [`prop_row`] with its help as the label's hover tooltip.
 pub fn prop_row_hint<R>(ui: &mut Ui, label: &str, help: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let out = prop_row(ui, label, add);
-    hint(ui, help);
+    searched_row(ui, label, Some(help), add)
+}
+
+/// One seam row on the kit row, with the command search's hooks (#6443):
+/// a row that the search asked for scrolls into view, and its first
+/// control takes the focus.
+fn searched_row<R>(ui: &mut Ui, label: &str, tip: Option<&str>, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let w = column(ui, CTRL_W);
+    let found = super::field_find::take(ui.ctx(), label);
+    super::field_ring::want_focus(ui, found);
+    let (out, control) = kit_row::row(ui, label, w, tip, add);
+    super::field_ring::want_focus(ui, false);
+    if found {
+        ui.scroll_to_rect(control, Some(egui::Align::Center));
+    }
     out
 }
 
-/// A property row whose control is a single-line text field, named by the
-/// row's label (#1119). `width` sizes the field; the label keeps its cell.
+/// A property row whose control is the kit's single-line text field
+/// (#5962 slice 2), named by the row's label (#1119). The field fills the
+/// row's control column, as the kit's fields do; `width` is its width only
+/// where no kit row gives a column. `id_salt` keeps its identity.
 pub fn text_row(ui: &mut Ui, label: &str, text: &mut String, id_salt: &str, width: f32) -> Response {
     prop_row(ui, label, |ui| {
-        let mut r = ui.add(TextEdit::singleline(text).id_salt(id_salt).desired_width(width));
-        if let Some(l) = row_label_id(ui) {
-            r = r.labelled_by(l);
-        }
-        r
+        let size = Vec2::new(super::field_width(ui, width), solidcraft_ui_kit::row_height());
+        let r = ui.push_id(id_salt, |ui| ui.allocate_ui(size, |ui| solidcraft_ui_kit::text_field_reserving(ui, text, "", 0.0).1).inner).inner;
+        name_by_row(ui, r)
     })
 }
 
@@ -101,35 +108,37 @@ pub fn text_row(ui: &mut Ui, label: &str, text: &mut String, id_salt: &str, widt
 /// box sits in the control column. Returns the box's response (callers
 /// read `.changed()`).
 pub fn check_row(ui: &mut Ui, label: &str, v: &mut bool) -> Response {
-    ui.horizontal(|ui| {
-        // The caption toggles too, as a checkbox's own text would.
-        let lab = label_cell(ui, label);
-        remember(ui, &lab);
-        let hit = ui.interact(lab.rect, lab.id.with("toggle"), egui::Sense::click());
-        let mut r = ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.checkbox(v, "")).inner.labelled_by(lab.id);
-        // The blank checkbox's empty name must not hide its associated caption.
-        r.ctx.accesskit_node_builder(r.id, |node| node.clear_label());
-        if hit.clicked() {
-            *v = !*v;
-            r.mark_changed();
-        }
-        r
-    })
-    .inner
+    super::solidcraft_check_row(ui, label, v)
 }
 
-/// Attach `help` as the hover tooltip of the row drawn last this frame;
-/// with no row drawn yet this frame, it shows as a small dimmed line.
+pub(super) fn check_row_with(
+    ui: &mut Ui,
+    label: &str,
+    v: &mut bool,
+    draw_box: impl FnOnce(&mut Ui, &mut bool) -> Response,
+) -> Response {
+    let left = ui.cursor().left();
+    let caption = ui.next_auto_id().with("camcraft.form.check_caption");
+    let w = column(ui, CTRL_W);
+    let (mut r, control) = kit_row::row(ui, label, w, None, |ui| draw_box(ui, v));
+    // The caption toggles the box, as a check box's caption does. The kit
+    // row names the box by the caption.
+    let caption_rect = egui::Rect::from_min_max(egui::pos2(left.min(control.left()), control.top()), egui::pos2(control.left(), control.bottom()));
+    let hit = ui.interact(caption_rect, caption, egui::Sense::click());
+    if hit.enabled() && hit.clicked() {
+        *v = !*v;
+        r.mark_changed();
+        ui.ctx().request_repaint();
+    }
+    r
+}
+
+/// Attach `help` as the hover tooltip of the label of the row drawn last
+/// this frame (the kit row shows it from the next frame on); with no row
+/// drawn yet this frame, it shows as a small dimmed line.
 pub fn hint(ui: &mut Ui, help: &str) {
-    let frame = ui.ctx().cumulative_frame_nr();
-    let last: Option<(u64, Response)> = ui.ctx().data(|d| d.get_temp(last_label_id()));
-    match last {
-        Some((f, r)) if f == frame => {
-            r.on_hover_text(help);
-        }
-        _ => {
-            ui.label(RichText::new(help).small().weak());
-        }
+    if !kit_row::hint_last_row(ui, help) {
+        ui.label(RichText::new(help).small().weak());
     }
 }
 
@@ -137,18 +146,28 @@ pub fn hint(ui: &mut Ui, help: &str) {
 /// may keep visible (e.g. what stands in when an entry cannot fit).
 pub fn consequence(ui: &mut Ui, text: &str) {
     ui.horizontal(|ui| {
-        ui.add_space(LABEL_W + ui.spacing().item_spacing.x);
+        let indent = column(ui, CTRL_W) + label_gap();
+        ui.add_space(indent);
         ui.add(Label::new(RichText::new(text).small().weak()).wrap());
     });
 }
 
+/// As `consequence`, for a note of several sentences that stands under a
+/// tab bar, not under one row: it wraps across the full form width. In the
+/// value column alone, a long note at the SolidCraft type sizes takes
+/// twice the lines and pushes the next section header out of the pane
+/// (#659, PR 4 at 1366 px).
+pub fn consequence_wide(ui: &mut Ui, text: &str) {
+    ui.add(Label::new(RichText::new(text).small().weak()).wrap());
+}
+
 /// A two-column property grid (label | control) for pages that draw
 /// their rows inside one `egui::Grid`: `add` calls `ui.end_row()` after
-/// each row. The label column keeps [`LABEL_W`].
+/// each row. The label column keeps the rows' floor ([`label_floor`]).
 pub fn prop_grid<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Grid::new(id)
         .num_columns(2)
-        .min_col_width(LABEL_W)
+        .min_col_width(label_floor())
         .spacing(Vec2::new(ui.spacing().item_spacing.x, 4.0))
         .striped(false)
         .show(ui, add)
@@ -183,14 +202,87 @@ pub fn group_open<R>(
     default_open: bool,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> GroupOut<R> {
-    let id = ui.make_persistent_id(("camcraft.group", title));
+    group_inner(ui, title, enabled, default_open, None, add)
+}
+
+/// [`group`] whose header switch carries a custom hover tooltip.
+pub fn group_tip<R>(
+    ui: &mut Ui,
+    title: &str,
+    enabled: Option<&mut bool>,
+    switch_tip: &str,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> GroupOut<R> {
+    group_inner(ui, title, enabled, true, Some(switch_tip), add)
+}
+
+/// The egui id of the group `title` in this ui: the one place that names it,
+/// so a page that reads or sets a group's fold state cannot drift from it.
+#[must_use]
+pub fn group_id(ui: &Ui, title: &str) -> egui::Id {
+    ui.make_persistent_id(("camcraft.group", title))
+}
+
+/// Whether the group `title` of this ui shows its body now: its fold is
+/// open (the state [`group`] keeps; `default_open` is the group's first-frame
+/// state) and, with a header switch, `switch_on`. A page reads it to put a
+/// one-line summary under a closed group (#6369).
+#[must_use]
+pub fn group_body_shown(ui: &Ui, title: &str, switch_on: bool, default_open: bool) -> bool {
+    switch_on && fold_open(ui.ctx(), group_id(ui, title), default_open)
+}
+
+/// The fold of the group under `id`, the one reader of it: the kit
+/// section's bool first (#5962), then the old heading's egui collapsing
+/// state, then `default_open`.
+#[must_use]
+pub fn fold_open(ctx: &egui::Context, id: egui::Id, default_open: bool) -> bool {
+    ctx.data_mut(|d| d.get_persisted::<bool>(id))
+        .or_else(|| egui::collapsing_header::CollapsingState::load(ctx, id).map(|s| s.is_open()))
+        .unwrap_or(default_open)
+}
+
+fn group_inner<R>(
+    ui: &mut Ui,
+    title: &str,
+    enabled: Option<&mut bool>,
+    default_open: bool,
+    switch_tip: Option<&str>,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> GroupOut<R> {
+    let id = group_id(ui, title);
+    // #5962: a group without a header switch is the kit's section. The kit
+    // has no header checkbox yet, so a switched group keeps the drawing
+    // below (a gap to propose to SolidCraft). Where the kit's semibold face
+    // is not bound (a context without the theme's fonts), the heading below
+    // draws instead: egui paints no glyphs for a family with no faces.
+    let semibold = egui::FontFamily::Name(solidcraft_ui_kit::type_face::SEMIBOLD_FAMILY.into());
+    let kit_faces = ui.ctx().fonts(|f| f.definitions().families.get(&semibold).is_some_and(|v| !v.is_empty()));
+    if enabled.is_none() && kit_faces {
+        // The kit keeps the fold as a bool under the same key; the fold the
+        // old heading stored carries over once.
+        let ctx = ui.ctx().clone();
+        if ctx.data_mut(|d| d.get_persisted::<bool>(id)).is_none() {
+            let open = fold_open(&ctx, id, default_open);
+            ctx.data_mut(|d| d.insert_persisted(id, open));
+        }
+        let inner = solidcraft_ui_kit::section_with_key(ui, id, title, default_open, |ui| super::field_ring::in_group(ui, id, add));
+        ui.add_space(GROUP_GAP);
+        return GroupOut { toggled: false, inner };
+    }
     let state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, default_open);
     let mut toggled = false;
     let mut on = true;
     let mut title_clicked = false;
     let mut header = state.show_header(ui, |ui| {
         if let Some(e) = enabled {
-            toggled = ui.checkbox(e, "").on_hover_text(format!("use {title}")).changed();
+            let tip = switch_tip.map_or_else(|| format!("use {title}"), str::to_owned);
+            let r = ui.checkbox(e, "").on_hover_text(tip);
+            // #1122: the switch has no visible caption (the title beside
+            // it is the group's), so it takes its name here: a screen
+            // reader read only "check box".
+            r.ctx.accesskit_node_builder(r.id, |node| node.set_label(format!("Use {title}")));
+            toggled = r.changed();
             on = *e;
         }
         // The title folds the group as the arrow does: a header that names
@@ -217,11 +309,12 @@ pub fn group_open<R>(
 /// A number with its unit as a suffix inside the field; returns the
 /// response (`changed()` on an edit).
 pub fn value_with_unit(ui: &mut Ui, v: &mut f64, unit: &str, speed: f64) -> Response {
-    let mut dv = DragValue::new(v).speed(speed);
-    if !unit.is_empty() {
-        dv = dv.suffix(format!(" {unit}"));
-    }
-    ui.add_sized(Vec2::new(CTRL_W, ui.spacing().interact_size.y), dv)
+    use super::super::fields::numeric;
+    let suffix = if unit.is_empty() { String::new() } else { format!(" {unit}") };
+    let size = Vec2::new(super::field_width(ui, CTRL_W), ui.spacing().interact_size.y);
+    let field = numeric::Field { suffix: &suffix, size: Some(size), ..numeric::Field::new(speed) };
+    let r = numeric::add(ui, v, numeric::UNBOUNDED, field);
+    name_by_row(ui, r)
 }
 
 /// The toggle for a field whose 0 means "derived" (or "no limit"): the
@@ -282,7 +375,12 @@ pub fn auto_opt(
     let before = *v;
     prop_row(ui, label, |ui| {
         let mut auto = v.is_none();
-        if ui.checkbox(&mut auto, toggle).changed() {
+        let toggle_box = ui.checkbox(&mut auto, toggle);
+        if auto {
+            // #6443: on Auto the toggle is the row's only control.
+            super::field_ring::claim_focus(ui, toggle_box.id);
+        }
+        if toggle_box.changed() {
             *v = if auto { None } else { Some(seed) };
         }
         match v {
@@ -293,128 +391,4 @@ pub fn auto_opt(
         }
     });
     *v != before
-}
-
-/// How a status banner reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tone {
-    Ok,
-    Warn,
-    Error,
-    Quiet,
-}
-
-/// The one-line coloured status at the top of a page: `line` in its
-/// tone's ink; with `details`, a click expands them as a compact list
-/// (view state, never a command).
-pub fn status_banner(ui: &mut Ui, id: &str, line: &str, ink: Color32, details: &[String]) {
-    let _ = status_banner_located(ui, id, line, ink, details, &[]);
-}
-
-/// [`status_banner`] whose detail lines can be links (#261): a detail
-/// `i` with `links[i]` true reads as a link (hover says so) and a click
-/// on it returns `Some(i)` - the caller decides what it shows. A
-/// missing `links` entry is plain text.
-pub fn status_banner_located(ui: &mut Ui, id: &str, line: &str, ink: Color32, details: &[String], links: &[bool]) -> Option<usize> {
-    let key = ui.make_persistent_id(("camcraft.banner", id));
-    let mut open: bool = ui.ctx().data(|d| d.get_temp(key)).unwrap_or(false);
-    let arrow = if details.is_empty() {
-        ""
-    } else if open {
-        "v "
-    } else {
-        "> "
-    };
-    let text = RichText::new(format!("{arrow}{line}")).color(ink).strong();
-    let r = ui.add(Label::new(text).sense(egui::Sense::click()).truncate());
-    if !details.is_empty() && r.clicked() {
-        open = !open;
-        ui.ctx().data_mut(|d| d.insert_temp(key, open));
-    }
-    if !details.is_empty() {
-        r.on_hover_text(if open { "hide the details" } else { "show the details" });
-    }
-    let mut hit = None;
-    if open {
-        ui.indent(key, |ui| {
-            for (i, d) in details.iter().enumerate() {
-                if links.get(i).copied().unwrap_or(false) {
-                    let r = ui.add(Label::new(RichText::new(d).small().underline()).sense(egui::Sense::click()).wrap());
-                    if r.on_hover_text("show this move in the viewport").clicked() {
-                        hit = Some(i);
-                    }
-                } else {
-                    ui.add(Label::new(RichText::new(d).small()).wrap());
-                }
-            }
-        });
-    }
-    hit
-}
-
-/// An action bar button's role.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ActionKind {
-    Primary,
-    Secondary,
-    Destructive,
-}
-
-/// One action bar button.
-pub struct Action<'a> {
-    pub label: &'a str,
-    pub kind: ActionKind,
-    pub enabled: bool,
-    /// Hover text while enabled.
-    pub hint: Option<&'a str>,
-    /// Why it is disabled (hover text while disabled).
-    pub why_not: Option<&'a str>,
-}
-
-/// The inks the bar paints with (theme tokens and the colour-vision
-/// palette - never literals).
-pub struct BarInks {
-    pub accent: Color32,
-    pub on_accent: Color32,
-    pub danger: Color32,
-}
-
-/// The bottom action bar: the primary action filled with the accent,
-/// the secondaries plain, the destructive ones pushed to the far right
-/// in the danger ink. Returns the index of the clicked action.
-pub fn action_bar(ui: &mut Ui, actions: &[Action<'_>], inks: &BarInks) -> Option<usize> {
-    let mut clicked = None;
-    ui.separator();
-    let draw = |ui: &mut Ui, i: usize, a: &Action<'_>, clicked: &mut Option<usize>| {
-        let btn = match a.kind {
-            ActionKind::Primary => Button::new(RichText::new(a.label).strong().color(inks.on_accent)).fill(inks.accent),
-            ActionKind::Secondary => Button::new(a.label),
-            ActionKind::Destructive => {
-                Button::new(RichText::new(a.label).color(inks.danger)).stroke(egui::Stroke::new(1.0, inks.danger))
-            }
-        };
-        let mut r = ui.add_enabled(a.enabled, btn.min_size(Vec2::new(0.0, 24.0)));
-        if let Some(h) = a.hint {
-            r = r.on_hover_text(h);
-        }
-        if let Some(w) = a.why_not {
-            r = r.on_disabled_hover_text(w);
-        }
-        if r.clicked() {
-            *clicked = Some(i);
-        }
-    };
-    // The working verbs wrap on a narrow pane; the destructive ones sit
-    // apart on their own row, at the right.
-    ui.horizontal_wrapped(|ui| {
-        for (i, a) in actions.iter().enumerate().filter(|(_, a)| a.kind != ActionKind::Destructive) {
-            draw(ui, i, a, &mut clicked);
-        }
-    });
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        for (i, a) in actions.iter().enumerate().filter(|(_, a)| a.kind == ActionKind::Destructive) {
-            draw(ui, i, a, &mut clicked);
-        }
-    });
-    clicked
 }

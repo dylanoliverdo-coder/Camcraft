@@ -38,7 +38,7 @@ pub fn place_datum(p: Location, d: Location) -> Location {
 /// (inserting the same vise twice is ordinary shop work).
 #[must_use]
 pub fn free_name(world: &World, base: &str) -> String {
-    let taken = |n: &str| n == MACHINE_TABLE || model::find_by_name(world, n).is_some();
+    let taken = |n: &str| n == MACHINE_TABLE || !model::name_is_free(world, n);
     if !taken(base) {
         return base.to_owned();
     }

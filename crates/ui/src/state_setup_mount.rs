@@ -88,7 +88,7 @@ impl State {
                 self.doc_version += 1;
                 self.machine_editor = None;
                 let whose = self.machine_owner().map_or_else(String::new, |s| format!(" ({s})"));
-                self.status = format!("{done}{whose}");
+                *self.status = format!("{done}{whose}");
                 true
             }
             // Refused edits keep the editor open: the draft is someone's work.
@@ -108,7 +108,7 @@ impl State {
     pub(super) fn mount_file(&mut self, path: &Path) {
         if self.route_machine(MachineVerb::File(path), "machine loaded", "machine not loaded") {
             let summary = machine::of(&self.world).1.map(|m| m.summary()).unwrap_or_default();
-            self.status = format!("machine: {summary}");
+            *self.status = format!("machine: {summary}");
         }
     }
 
@@ -147,7 +147,7 @@ impl State {
         match executed {
             Ok(()) => {
                 self.doc_version += 1;
-                self.status = format!("post: {}", posting::post_label(&self.world));
+                *self.status = format!("post: {}", posting::post_label(&self.world));
             }
             Err(err) => self.refuse(ErrorScope::Setup, format!("post not selected: {err}")),
         }
@@ -161,7 +161,7 @@ impl State {
             Ok(c) => {
                 self.history.execute(&self.world, c);
                 self.doc_version += 1;
-                self.status = if own {
+                *self.status = if own {
                     format!("{setup} has its own machine")
                 } else {
                     format!("{setup} follows the document's machine")
@@ -179,7 +179,7 @@ impl State {
             Ok(c) => {
                 self.history.execute(&self.world, c);
                 self.doc_version += 1;
-                self.status = if own {
+                *self.status = if own {
                     format!("{setup} has its own post")
                 } else {
                     format!("{setup} follows the document's post")

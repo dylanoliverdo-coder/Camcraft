@@ -53,7 +53,7 @@ use crate::machining2d::GenError;
 use super::ladder::levels;
 use super::march::emit_runs;
 use super::params::{
-    Finish3DParams, dirs, refinement_floor, scallop_stepdown, validate,
+    Finish3DParams, chord_budget, dirs, refinement_floor, scallop_stepdown, validate,
 };
 use super::rings::emit_rings;
 use super::scan::level_region;
@@ -197,7 +197,9 @@ pub fn morph(facets: &[Triangle], p: &Finish3DParams) -> Result<Toolpath, GenErr
     };
     let mut runs: Vec<Vec<(Point2, f64)>> = Vec::new();
     let mut prev: Vec<Vec<Point2>> = Vec::new();
+    crate::progress::expect(zs.len()); // #4444: one progress step per loft level
     for (gi, &z_tip) in zs.iter().enumerate() {
+        crate::cancel::check()?; // #3035: a cancel point at each loft level
         let loops = level_loops(facets, r, z_tip, &ds, p.climb)?;
         if gi > 0 {
             for i in 0..prev.len().min(loops.len()) {
@@ -228,7 +230,7 @@ pub fn morph(facets: &[Triangle], p: &Finish3DParams) -> Result<Toolpath, GenErr
                     &sup,
                     delta0,
                     p.tolerance,
-                    p.tolerance * 0.25,
+                    chord_budget(p),
                     refinement_floor(delta0, p.min_step),
                 ));
             }

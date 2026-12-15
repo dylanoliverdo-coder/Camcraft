@@ -15,6 +15,7 @@ afterModes = true;
 workOffsetIndex = true;
 workOffsetMax = 254;
 millSpindleReverse = true;
+trunnionDatum = true; // #3592: reads the setup's trunnion pivot and work datum (PARAM TrunnionAPivot / TrunnionWcsOffset / TrunnionWorkDatum); pinned by setup_trunnion_mount.rs
 uprightReturn = true; // #3477: a section after a tilted section retracts and indexes A/C to zero before its first X/Y traverse; pinned by upright_after_tilt.rs
 
 declaredOptions = {
@@ -42,7 +43,7 @@ var rolloverMode = "auto";
 var clampCode = "", unclampCode = "";
 var progNumber = 1001;
 
-var tNo = 1, toolName = "", toolKind = "", toolDia = 0, toolCr = 0;
+var tNo = 1, toolName = "", toolKind = "", toolDia = 0, toolCr = 0, toolTip = "", toolTipDia = 0, toolForm = "";
 var sRpm = 0, spinRev = false;
 var orgX = 0, orgY = 0, orgZ = 0;
 var wcsWord = "G54", wcsIndex = 1;
@@ -57,7 +58,7 @@ var justRetracted = false, homedAt = -1;
 
 var planeG = 17;
 var inCycle = false, cycleSig = "", seatKnown = false, cycX = 0, cycY = 0, cycR = 0;
-var smoothTol = 0, smoothMode = "";
+var smoothTol = 0, smoothMode = "", smoothNamed = false;
 var compG = "", compD = "", compOn = false, wearNoted = false;
 var probeBase = 100;
 
@@ -65,6 +66,17 @@ var trunnionCfg = null, trunnionFailed = false, hasTilted = false;
 var modalA = null, modalC = null;
 var secStarted = false, secPose = null, secSimRefused = false, secHasCut = false;
 var rotCur = { x: 0, y: 0, z: 0 };
+// #3592: the setup's trunnion mount, stated by the stream for the coming
+// section (machine mm, each PARAM `X Y Z`; the vocabulary of #3590). `mnt`
+// holds the PARAMs as they arrive; `mount` is the section's resolved mount:
+// the part WCS offset from the C centre and the constant shift of every
+// written coordinate, (aPivot + cOffset + wcs) - workDatum. An absent PARAM
+// keeps its default: the machine file's A.pivot, a zero part offset, the
+// datum on the C centre. No PARAM: no mount, and each block is what it was
+// before the mount existed.
+var mnt = {}, mntStated = false, mntDone = false, mntOk = true, mount = null;
+var MOUNT_KEYS = ["TrunnionAPivot", "TrunnionWcsOffset", "TrunnionWorkDatum"];
+var statedX = 0, statedY = 0, statedZ = 0;  // OriginX/Y/Z as the stream states them; orgX/Y/Z are these less the mount's shift
 
 function has(v) { return typeof v !== "undefined" && v !== null; }
 function num(v, d) { return has(v) && isFinite(Number(v)) ? Number(v) : d; }
@@ -204,7 +216,7 @@ function resolveTrunnion() {
   var sAxis = [0, 0, 1];
   if (vNorm(vCross(kA, kC)) < 1e-6) return fail("rotary axes A and C on " + mn + " are parallel");
   if (vNorm(vCross(kA, sAxis)) < 1e-6) return fail("primary rotary axis A on " + mn + " is parallel to spindle Z");
-  if (!isVec3(rotA.pivot)) return fail("missing trunnion A.pivot on " + mn + " (required for 3+2 coordinate transform)");
+  // #3592: the setup may state the A pivot in the machine file's place (sectionMount).
   if (!isVec3(rotC.offset)) return fail("missing trunnion C.offset on " + mn + " (required for 3+2 coordinate transform)");
   function parseTravel(r, label) {
     if (!has(r.travel)) return null;
@@ -222,7 +234,7 @@ function resolveTrunnion() {
     kA: kA,
     kC: kC,
     s: sAxis,
-    aPivot: [Number(rotA.pivot[0]), Number(rotA.pivot[1]), Number(rotA.pivot[2])],
+    aPivot: isVec3(rotA.pivot) ? [Number(rotA.pivot[0]), Number(rotA.pivot[1]), Number(rotA.pivot[2])] : null,
     cOffset: [Number(rotC.offset[0]), Number(rotC.offset[1]), Number(rotC.offset[2])],
     aTravel: aTrav,
     cTravel: cTrav,
@@ -233,6 +245,67 @@ function resolveTrunnion() {
     cRollover: rolloverMode === "rollover_360" ? true : (rolloverMode === "unwrapped" ? false : Boolean(rotC.rollover))
   };
   return trunnionCfg;
+}
+
+// #3592: resolve the coming section's trunnion mount, once for each
+// section. Returns the trunnion, or null after a named refusal. A section
+// that states no mount needs the machine file's A.pivot, as before.
+function sectionMount() {
+  var cfg = resolveTrunnion();
+  if (!cfg) return null;
+  if (mntDone) return mntOk ? cfg : null;
+  mntDone = true;
+  mntOk = false;
+  if (!mntStated) {
+    if (!cfg.aPivot) {
+      msg(who() + "missing trunnion A.pivot on " + cfg.name + ": neither the setup nor the machine file states the A pivot (required for 3+2 coordinate transform)");
+      return null;
+    }
+    mntOk = true;
+    return cfg;
+  }
+  var v = [];
+  for (var i = 0; i < MOUNT_KEYS.length; i++) {
+    var x = mnt[MOUNT_KEYS[i]];
+    if (!has(x)) { v.push(null); continue; }
+    var t = mountVec(x);
+    if (!t) {
+      msg(who() + "setup trunnion mount: PARAM " + MOUNT_KEYS[i] + " must be three finite numbers in mm (X Y Z)");
+      return null;
+    }
+    v.push(t);
+  }
+  var pivot = v[0] || cfg.aPivot;
+  if (!pivot) {
+    msg(who() + "missing trunnion A.pivot on " + cfg.name + ": neither the setup nor the machine file states the A pivot (required for the work datum)");
+    return null;
+  }
+  var wcs = v[1] || [0, 0, 0];
+  var datum = v[2] || vAdd(pivot, cfg.cOffset);
+  var sh = [0, 0, 0];
+  for (var k = 0; k < 3; k++) {
+    sh[k] = pivot[k] + cfg.cOffset[k] + wcs[k] - datum[k];
+    if (Math.abs(sh[k]) < 1e-9) sh[k] = 0;
+  }
+  mount = { wcs: wcs, shift: sh };
+  orgX = statedX - sh[0]; orgY = statedY - sh[1]; orgZ = statedZ - sh[2];
+  mntOk = true;
+  return cfg;
+}
+// Three finite numbers from a PARAM value: an array, or the stream's text
+// form (`0 0 -150`, `[0, 0, -150]`). Else null.
+function mountVec(x) {
+  var p = (x instanceof Array) ? x : String(x).replace(/[\[\],]/g, " ").split(/\s+/).filter(function (t) { return t !== ""; });
+  if (p.length !== 3) return null;
+  var o = [];
+  for (var i = 0; i < 3; i++) {
+    if (p[i] === null || !isFinite(Number(p[i]))) return null;
+    o.push(Number(p[i]));
+  }
+  return o;
+}
+function mountShifted() {
+  return mount !== null && (mount.shift[0] !== 0 || mount.shift[1] !== 0 || mount.shift[2] !== 0);
 }
 
 function inBounds(val, bounds) {
@@ -299,6 +372,13 @@ function solveAcPose(cfg, u, aRef, cRef) {
 function transformPt(pose, cfg, wx, wy, wz) {
   var tip = [wx - orgX, wy - orgY, wz - orgZ];
   if (!pose || !pose.tilted) return tip;
+  if (mount) {
+    // #3592: `tip` holds the shift (orgX/Y/Z are less it). Turn the true
+    // tip about the C centre and the A pivot, then shift the result.
+    var t = vAdd(vSub(tip, mount.shift), mount.wcs);
+    var mA = rodrigues(cfg.kA, pose.phiA, vAdd(cfg.cOffset, rodrigues(cfg.cUnit || cfg.kC, pose.phiC, t)));
+    return vAdd(vSub(vSub(mA, cfg.cOffset), mount.wcs), mount.shift);
+  }
   var pC = rodrigues(cfg.cUnit || cfg.kC, pose.phiC, tip);
   var pA = rodrigues(cfg.kA, pose.phiA, vAdd(cfg.cOffset, pC));
   return vSub(pA, cfg.cOffset);
@@ -368,7 +448,11 @@ function onOpen() {
     block(["(MACHINE " + ax + "+ MOVES " + (dirDesc[ax] || "THE OTHER WAY") + " - INVERTED AXIS)"]);
   }
   block([inch ? "G20" : "G21"]);
-  block(["G90", "G94", "G91.1", "G40", "G49", "G17", "G64"]);
+  // #4522: Mach4 keeps the canned cycles in a modal group of their own
+  // (Mach4 Mill G-code Programming Guide, safe-start block): a G00 or G01
+  // does not end a cycle that MDI or a stopped program left active, so
+  // the start block states G80.
+  block(["G90", "G94", "G91.1", "G40", "G49", "G80", "G17", "G64"]);
   checkSafeRetractZ();
 }
 
@@ -395,14 +479,18 @@ function onParameter(name, value) {
   else if (name === "ToolKind") { toolKind = clean(value).toUpperCase(); kindProbe = toolKind === "TOUCH PROBE"; }
   else if (name === "ToolDiameter") toolDia = Number(value) || 0;
   else if (name === "ToolCornerRadius") toolCr = Number(value) || 0;
+  else if (name === "ToolTipForm") toolTip = clean(value).toUpperCase();
+  else if (name === "ToolTipDiameter") toolTipDia = Number(value) || 0;
+  else if (name === "ToolFormPreset") toolForm = clean(value).toUpperCase();
   else if (name === "MillSpindle") spinRev = String(value || "") === "reverse";
   else if (name === "Coolant") coolantAsk = String(value || "flood");
   else if (name === "AfterOperation") afterAsk = String(value || "");
   else if (name === "SetupChange") setupNext = clean(value);
   else if (name === "WorkOffset" && value) wcsWord = offsetWord(value);
-  else if (name === "OriginX" && has(value)) orgX = Number(value);
-  else if (name === "OriginY" && has(value)) orgY = Number(value);
-  else if (name === "OriginZ" && has(value)) orgZ = Number(value);
+  else if (name === "OriginX" && has(value)) { statedX = Number(value); orgX = statedX - (mount ? mount.shift[0] : 0); }
+  else if (name === "OriginY" && has(value)) { statedY = Number(value); orgY = statedY - (mount ? mount.shift[1] : 0); }
+  else if (name === "OriginZ" && has(value)) { statedZ = Number(value); orgZ = statedZ - (mount ? mount.shift[2] : 0); }
+  else if (MOUNT_KEYS.indexOf(name) >= 0) { mnt[name] = value; mntStated = true; }
   else if (name === "WcsFlip") wcsFlip = String(value || "");
 }
 
@@ -461,6 +549,12 @@ function startPreamble() {
   opName = ""; opKind = "";
   // #1649: the operator reads why every sign on a flipped axis is the other one.
   if (wcsFlip) note("WCS " + wcsFlip.split("").join(" AND ") + " FLIPPED - PROGRAM MIRRORED");
+  // #4522: the safe-start block of each section, before its tool change.
+  // A restart at a tool change runs from here, so the plane, the offset,
+  // the compensation cancel and the cycle cancel are stated again before
+  // the M6 macro and the first move.
+  block(["G17", "G90", wcsWord, "G40", "G80"]);
+  planeG = 17;
   if (toolWait) {
     if (spindleOn) { block(["M5"]); spindleOn = false; }
     if (coolant) { block(["M9"]); coolant = ""; }
@@ -469,16 +563,17 @@ function startPreamble() {
     var desc = [];
     if (toolKind) desc.push(toolKind);
     if (toolDia > 0) desc.push("D" + fn(toolDia));
+    if (toolTip) desc.push(toolTip + " TIP" + (toolTipDia > 0 ? " D" + fn(toolTipDia) : ""));
     if (toolCr > 0) desc.push("R" + fn(toolCr));
+    if (toolForm) desc.push("FORM " + toolForm);
     note("T" + ni(tNo) + (toolName ? " " + toolName : "") + (desc.length ? " - " + desc.join(" ") : ""));
-    toolKind = ""; toolDia = 0; toolCr = 0;
+    toolKind = ""; toolDia = 0; toolCr = 0; toolTip = ""; toolTipDia = 0; toolForm = "";
     block(["T" + ni(tNo), "M6"]);
     block(["G43", "H" + ni(tNo)]);
     xyUnknown = true;
     toolWait = false;
     if (sRpm > 0) spindleWait = true;
   }
-  block(["G90", wcsWord]);
   if (spindleWait && sRpm > 0) {
     block(["S" + ni(sRpm), spinRev ? "M4" : "M3"]);
     spindleOn = true;
@@ -496,6 +591,17 @@ function startPreamble() {
     coolant = nextCoolant;
     if (coolant) block([coolant]);
   }
+  smoothOn();
+}
+
+function smoothOn() {
+  if (!(smoothTol > 0) || smoothNamed) return;
+  note("SMOOTHING NOT WRITTEN - MACH4 G64 HAS NO TOLERANCE");
+  smoothNamed = true;
+}
+function smoothOff() {
+  smoothTol = 0;
+  smoothMode = "";
 }
 
 function restorePlane() {
@@ -539,9 +645,12 @@ function onSectionEnd() {
     compG = ""; compD = ""; compOn = false;
   }
   wearNoted = false;
-  smoothTol = 0; smoothMode = "";
+  smoothOff();
   sectionOpen = false;
   wcsFlip = "";
+  // #3592: the mount is the section's; the next section states its own.
+  mnt = {}; mntStated = false; mntDone = false; mntOk = true; mount = null;
+  orgX = statedX; orgY = statedY; orgZ = statedZ;
   seatKnown = false;
   hopZ = null; clearZ = null;
   coolantAsk = "flood";
@@ -568,6 +677,10 @@ function spindleStopped(what) {
 }
 
 function preparePose(p, isCutting) {
+  // #3592: a stated mount shifts each coordinate of its section, upright
+  // or tilted, so it is resolved before the first block.
+  if (mntStated && !mntDone && !sectionMount()) return null;
+  if (mntDone && !mntOk) return null;
   var hasABC = has(p.A) || has(p.B) || has(p.C);
   if (!hasABC && secStarted && secPose) {
     if (isCutting) secHasCut = true;
@@ -577,7 +690,7 @@ function preparePose(p, isCutting) {
   var tilted = hasABC && (!isVerticalAxis(u) || Math.abs(num(p.C, 0)) > 1e-6);
 
   if (tilted || hasTilted) {
-    if (!resolveTrunnion()) return null;
+    if (!sectionMount()) return null;
   }
 
   if (secStarted && secPose) {
@@ -608,7 +721,7 @@ function preparePose(p, isCutting) {
     secPose = { tilted: false, partU: [0, 0, 1], phiA: 0, phiC: 0, aCmd: 0, cCmd: 0 };
     return secPose;
   }
-  var cfg = resolveTrunnion();
+  var cfg = sectionMount();
   if (!cfg) return null;
   hasTilted = true;
   var aRef = modalA !== null ? modalA : cfg.aZero;
@@ -742,7 +855,7 @@ function onCircular() {
     return;
   }
   if (!xyFirst(p.StartX, p.StartY, p.StartZ, true, pose, cfg)) return;
-  var sx = has(p.StartX) ? Number(p.StartX) : orgX, sy = has(p.StartY) ? Number(p.StartY) : orgY, sz = has(p.StartZ) ? Number(p.StartZ) : orgZ;
+  var sx = has(p.StartX) ? Number(p.StartX) : statedX, sy = has(p.StartY) ? Number(p.StartY) : statedY, sz = has(p.StartZ) ? Number(p.StartZ) : statedZ;
   var inc = p.IJKIncrement || {}, cx = has(inc.I) ? Number(inc.I) : sx, cy = has(inc.J) ? Number(inc.J) : sy, cz = has(inc.K) ? Number(inc.K) : sz;
   var qS = transformPt(pose, cfg, sx, sy, sz);
   var qC = transformPt(pose, cfg, cx, cy, cz);
@@ -809,7 +922,9 @@ function onCycle() {
     }
     g = "G84";
   } else if (p.CycleType === "BORE") g = "G86";
-  else if (p.CycleType === "BACKBORE") g = "G89";
+  // #4142: a back-bore with no dwell is G85 (feed in, feed out): a G89
+  // with no P word would leave the dwell to the control's modal P.
+  else if (p.CycleType === "BACKBORE") g = secDwell > 0 ? "G89" : "G85";
   else if (p.CycleType === "REAM") g = "G85";
   else { msg(who() + "canned cycle " + p.CycleType + " is not supported by Mach4 post"); return; }
 
@@ -838,7 +953,7 @@ function onCycle() {
     block(["G99"]);
     var ws = [g, "X" + fu(qBot[0]), "Y" + fu(qBot[1]), "Z" + fu(qBot[2]), "R" + fu(qR[2])];
     if ((p.CycleType === "PECK" || p.CycleType === "DEEP") && has(p.Q) && Number(p.Q) > 0) ws.push("Q" + fu(Number(p.Q)));
-    if (secDwell > 0 && (g === "G82" || g === "G89")) ws.push("P" + trimDec(secDwell, 3, false));
+    if (secDwell > 0 && (g === "G82" || g === "G89")) ws.push("P" + trimDec(secDwell, 3, true));
     ws.push(g === "G84" ? "F" + fn(Number(p.FeedRate)) : ff(Number(p.FeedRate)));
     block(ws);
     cycleSig = sig;
@@ -852,7 +967,14 @@ function prepareProbePose() {
   probeSeat();
   // Probe coordinates and G54 updates are expressed in the vertical part frame.
   // Share the retract/index guard, including its named refusal on unsafe changes.
-  return preparePose({ A: 0, B: 0, C: 0 }, false) !== null;
+  if (preparePose({ A: 0, B: 0, C: 0 }, false) === null) return false;
+  // #3592: a probe writes work-offset values; with the work datum off the
+  // part WCS those would be set from the wrong point.
+  if (mountShifted()) {
+    msg(who() + "probing with the setup's work datum off the part WCS is not supported - set the work datum on the part WCS (or the C platter centre it sits on) for a probing section");
+    return false;
+  }
+  return true;
 }
 
 // After a tool change or rotary reset the stream start is stale. Seat X/Y

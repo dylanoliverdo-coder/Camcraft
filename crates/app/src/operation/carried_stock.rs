@@ -37,6 +37,12 @@
 //!   declared stock reaches past the uncut carried block in XY, the
 //!   carried grid cannot speak for that material: the rest mask and
 //!   verify's prior are not read, and the raw stock judges.
+//! - **Containment is a mesh reading, not an air proof** (#5438). The
+//!   tests above compare mesh bounds: a true round stands past its mesh,
+//!   and a yawed declared box stands inside its world bounds. So every
+//!   carried path, the unchanged ones included, hands on the uncut block
+//!   ([`Incoming`]); the contour's dive cover reads it with the origin
+//!   stock's mesh error (`contour_stock::carried_cover`).
 
 use crate::geometry::{Point3, Triangle, cube};
 use crate::machining2d::GenError;
@@ -61,6 +67,9 @@ const TOL: f64 = 1e-6;
 pub(super) struct Judged {
     /// The box the stock-reading laws judge instead of the declared stock.
     pub stock: Option<(Vec<Triangle>, (Point3, Point3))>,
+    /// The stock carried in, set on EVERY carried path - also where the
+    /// declared stock stands unchanged (#5438).
+    pub incoming: Option<Incoming>,
     /// Carried material outside the declared stock, judged against the
     /// path once it exists ([`Overhang::note`]).
     pub overhang: Option<Overhang>,
@@ -69,6 +78,18 @@ pub(super) struct Judged {
     /// rest mask and verify's prior - does not cover it, so neither is
     /// read; the raw stock judges (more material, never less).
     pub distrust_prior: bool,
+}
+
+/// The stock a carried setup is entered with, as far as it is PROVEN
+/// (#5438): the uncut origin block carried through the turns. The block
+/// bounds the origin stock's MESH, so the true stock stands inside it only
+/// once it is grown by that stock's mesh error - the reader's part. The
+/// containment tests of [`judged`] read mesh bounds and prove less.
+pub(super) struct Incoming {
+    /// The setup whose stock is carried in; `None` when it has no name.
+    pub origin: Option<String>,
+    /// The uncut block, in this setup's frame.
+    pub block: (Point3, Point3),
 }
 
 /// Does `outer` hold `inner` in XY and below its top? The bottom is not
@@ -93,27 +114,28 @@ pub(super) fn judged(world: &World, op_name: &str, setup: Option<&str>, tool_r: 
     let distrust_prior = declared.is_some_and(|(d0, d1)| {
         d0.x < block.0.x - TOL || d0.y < block.0.y - TOL || d1.x > block.1.x + TOL || d1.y > block.1.y + TOL
     });
-    let unchanged = Judged { distrust_prior, ..Judged::default() };
+    let incoming = Incoming { origin: Some(origin.clone()).filter(|o| !o.is_empty()), block };
+    let unchanged = |incoming| Judged { distrust_prior, incoming: Some(incoming), ..Judged::default() };
     let boxed = crate::setup::stock_entity(world, setup)
         .and_then(|e| model::stock_def_of(world, &e))
         .is_some_and(|s| matches!(s, StockShape::Box { .. }));
     let covers = |b: (Point3, Point3)| boxed && declared.is_some_and(|d| holds(d, b));
     if covers(block) {
-        return Ok(unchanged);
+        return Ok(unchanged(incoming));
     }
     // The real body, when the grid can cut it; the uncut block otherwise
     // (a superset either way - an unreadable body is never read as air).
     let (body, grid) = match crate::rest::carried_stock_body(world, op_name, setup, tool_r, block) {
         Ok(Some((b, g))) => (b, Some(g)),
         // No material carried at all: any declared stock covers it.
-        Ok(None) => return Ok(unchanged),
+        Ok(None) => return Ok(unchanged(incoming)),
         Err(e) => {
             tracing::warn!(op = %op_name, "the carried body is unreadable, its uncut block is judged: {e}");
             (block, None)
         }
     };
     if covers(body) {
-        return Ok(unchanged);
+        return Ok(unchanged(incoming));
     }
     let (lo, hi) = match declared {
         Some((d0, d1)) => (
@@ -129,7 +151,7 @@ pub(super) fn judged(world: &World, op_name: &str, setup: Option<&str>, tool_r: 
         origin,
         to: setup.unwrap_or_default().to_owned(),
     });
-    Ok(Judged { stock: Some((cube(lo, hi).facets.to_vec(), (lo, hi))), overhang, distrust_prior })
+    Ok(Judged { stock: Some((cube(lo, hi).facets.to_vec(), (lo, hi))), incoming: Some(incoming), overhang, distrust_prior })
 }
 
 /// Carried material standing outside the declared stock (#319): the

@@ -26,7 +26,11 @@ const FORMS: [&str; 3] = ["Sharp", "Flat", "Ball"];
 pub(super) fn seed(draft: &mut ToolUi) {
     if draft.tool_kind() != ToolKind::Taper {
         draft.tip_form = TaperTip::Sharp;
-        draft.tip_diameter = 0.0;
+        // #3573: a reamer and a counterbore read the tip diameter
+        // (`tool_hole_kind_row` keeps it sane).
+        if !matches!(draft.tool_kind(), ToolKind::Reamer | ToolKind::Counterbore) {
+            draft.tip_diameter = 0.0;
+        }
         return;
     }
     match draft.tip_form {

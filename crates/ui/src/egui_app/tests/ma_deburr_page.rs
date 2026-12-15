@@ -7,7 +7,7 @@ use super::*;
 
 const OP: &str = "Multi-Axis Deburr";
 
-fn page(tab: usize) -> Harness<'static, ShellUi> {
+pub(super) fn page(tab: usize) -> Harness<'static, ShellUi> {
     let mut h = Harness::builder()
         .with_size(Vec2::new(1600.0, 1100.0))
         .build_ui_state(frame, ShellUi::seeded());

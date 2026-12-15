@@ -14,6 +14,13 @@
 //!   when the facets themselves say the move keeps the ball out of
 //!   steel - exactly, not sampled. Anything else answers no and the
 //!   hop stands, byte for byte as every older file ran.
+//! - **Ball only (no shank above `z_hi`).** `straight_ok` /
+//!   `straight_verdict` checks only the swept ball and drops facets
+//!   whose vertices all lie above `a.z.max(b.z) + r`. On a model with
+//!   an undercut or overhang, a horizontal move below `model_top`
+//!   does not check the tool shank against facets above the ball;
+//!   only a traverse at or above `model_top` clears the full tool
+//!   above the part.
 //! - **The link is decided, not derived.** `Straight` fixes the
 //!   line - both run ends, at their own heights - and the exact
 //!   sweep verdict is the whole answer: tangent rests pass, a bite
@@ -24,6 +31,24 @@ use crate::stock_sim::dist_seg_tri;
 
 use super::params::TOUCH_EPS;
 use super::grid::SupSet;
+
+/// The first support facet that makes a straight link unsafe, with the
+/// measured amount by which the swept ball enters it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct StraightRefusal {
+    pub(super) facet: usize,
+    pub(super) xmin: f64,
+    pub(super) xmax: f64,
+    pub(super) ymin: f64,
+    pub(super) ymax: f64,
+    pub(super) intrusion: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum StraightVerdict {
+    Clear,
+    Refused(Option<StraightRefusal>),
+}
 
 /// The `Straight` gap link in one question: may the tool link the
 /// runs with ONE straight move from where it stands (`from`, tip) to
@@ -39,6 +64,10 @@ use super::grid::SupSet;
 /// intrusion refuses. A facet wholly outside the swept band in z
 /// can never be reached and is dropped with its vertices unread.
 pub(super) fn straight_ok(from: Point3, to: Point3, r: f64, sups: &SupSet) -> bool {
+    matches!(straight_verdict(from, to, r, sups), StraightVerdict::Clear)
+}
+
+pub(super) fn straight_verdict(from: Point3, to: Point3, r: f64, sups: &SupSet) -> StraightVerdict {
     if !(from.x.is_finite()
         && from.y.is_finite()
         && from.z.is_finite()
@@ -48,13 +77,24 @@ pub(super) fn straight_ok(from: Point3, to: Point3, r: f64, sups: &SupSet) -> bo
         && r.is_finite()
         && r > 0.0)
     {
-        return false;
+        return StraightVerdict::Refused(None);
     }
-    let (lo_x, hi_x) = if from.x <= to.x { (from.x, to.x) } else { (to.x, from.x) };
-    let (lo_y, hi_y) = if from.y <= to.y { (from.y, to.y) } else { (to.y, from.y) };
-    let (a, b) = (Point3::new(from.x, from.y, from.z + r), Point3::new(to.x, to.y, to.z + r));
+    let (lo_x, hi_x) = if from.x <= to.x {
+        (from.x, to.x)
+    } else {
+        (to.x, from.x)
+    };
+    let (lo_y, hi_y) = if from.y <= to.y {
+        (from.y, to.y)
+    } else {
+        (to.y, from.y)
+    };
+    let (a, b) = (
+        Point3::new(from.x, from.y, from.z + r),
+        Point3::new(to.x, to.y, to.z + r),
+    );
     let (z_lo, z_hi) = (a.z.min(b.z) - r, a.z.max(b.z) + r);
-    for s in sups {
+    for (facet, s) in sups.iter().enumerate() {
         if hi_x < s.xmin || lo_x > s.xmax || hi_y < s.ymin || lo_y > s.ymax {
             continue;
         }
@@ -63,9 +103,17 @@ pub(super) fn straight_ok(from: Point3, to: Point3, r: f64, sups: &SupSet) -> bo
             continue;
         }
         let t = Triangle::new(s.tri[0], s.tri[1], s.tri[2]);
-        if dist_seg_tri(a, b, &t) < r - TOUCH_EPS {
-            return false;
+        let distance = dist_seg_tri(a, b, &t);
+        if distance < r - TOUCH_EPS {
+            return StraightVerdict::Refused(Some(StraightRefusal {
+                facet,
+                xmin: s.xmin,
+                xmax: s.xmax,
+                ymin: s.ymin,
+                ymax: s.ymax,
+                intrusion: (r - distance).max(0.0),
+            }));
         }
     }
-    true
+    StraightVerdict::Clear
 }

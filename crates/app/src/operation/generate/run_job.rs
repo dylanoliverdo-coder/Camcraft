@@ -9,6 +9,16 @@ use super::*;
 /// exist. The reach preflight refuses unsupported depths before any
 /// generator builds a path.
 pub fn run_job(mut job: GenJob) -> Result<(Toolpath, Vec<Warning>), GenError> {
+    // #3035: a job cancelled before it starts, or during its rest
+    // simulation, builds no path (`camcraft_motion::cancel`).
+    // #4444: the two cancel points below are the job's own two progress
+    // steps; they give no percentage alone. A generator with levels or
+    // lines adds its own count, and only that makes a percentage.
+    camcraft_motion::progress::expect_job(2);
+    camcraft_motion::cancel::check()?;
+    // #3035: the rest grid's stock simulation, on this (the job's) thread.
+    job.settle_prior();
+    camcraft_motion::cancel::check()?;
     // The spindle law's set-aside note (issue #71 review) rides the
     // path whichever arm cut it: a note, never a warning - the post
     // is not held for features the op honestly leaves standing.
@@ -36,7 +46,11 @@ pub fn run_job(mut job: GenJob) -> Result<(Toolpath, Vec<Warning>), GenError> {
     let _span = tracing::info_span!("generate", op = %job.op_name).entered();
     let started = crate::clock::Instant::now();
     tracing::debug!(kind = %kind, "generation started");
-    let (mut path, warns) = pocket_reach(&job).and_then(|()| run_job_arms(job))
+    // #4055: the one planner switch - the old planners unless
+    // CAMCRAFT_PLANNER=new, which refuses a phase-1 kind by name.
+    let (mut path, warns) = crate::operation::check_engine(kind, crate::operation::planner_engine())
+        .and_then(|()| pocket_reach(&job))
+        .and_then(|()| run_job_arms(job))
         .map_err(|e| match stock_band { Some(band) => band.name(e), None => e })
         .map_err(|e| name_outside_entry_refusal(e, outside_clearing))
         .map_err(|e| crate::operation::body_judged::name_enclosure(e, &judged_tool, body.as_ref()))
@@ -175,8 +189,11 @@ fn rectangular_band_width(region: &Region) -> Option<f64> {
 
 /// The ladder proves only cutter-radius clearance. Until it can widen
 /// each level for the assembly, require every wider band to stay above
-/// the material at Bottom Z. This is deliberately conservative: no XY
-/// clearance or previously removed stock is credited by this preflight.
+/// the material at Bottom Z. When raw analytic stock stands above the
+/// part, credit previously removed stock only when the sure prior grid
+/// (#6224, including proved full-box facing slabs) proves every point
+/// of the stock footprint is lower; partial, gapped, or unknown removal
+/// keeps the raw stock height, and no lateral clearance is credited.
 fn pocket_reach(job: &GenJob) -> Result<(), GenError> {
     if !matches!(job.params, OpParams::Pocket3D { .. }) || job.frame.is_some() {
         // Tilted whole-model pockets already refuse in open_footprint;
@@ -184,24 +201,48 @@ fn pocket_reach(job: &GenJob) -> Result<(), GenError> {
         return Ok(());
     }
     let bottom = req_z(job.hs.bottom, "Bottom of Part Z")?;
-    let top = job.material.top.max(job.stock_aabb.map_or(job.material.top, |(_, hi)| hi.z));
-    let depth = top - bottom;
+    let raw_stock = job.stock_aabb.map_or(job.material.top, |(_, hi)| hi.z);
+    let raw_top = job.material.top.max(raw_stock);
     let geom = job.tool.geom();
     let stack = crate::tool_body::stack(&geom, job.body.as_ref()).with_neck(job.neck.clone());
     // Read exactly the bands used by verification, including its
     // enclosing-cylinder fallback for a body that does not fit.
     let cutter = verify::Cutter::of(&job.tool).with_body(&geom, &stack);
-    for (name, bands) in [("shank", cutter.shank_bands()), ("holder", cutter.holder_bands())] {
-        for (above, radius, len) in bands {
-            if len > 0.0 && radius > cutter.radius && depth >= above {
-                return Err(GenError::Invalid(format!(
-                    "3D Pocket cannot prove {name} clearance for tool '{}': Bottom of Part Z is {:.3} mm below the material top, but its wider {name} starts {:.3} mm above the tip. Raise Bottom of Part Z above {:.3} mm or use a longer-reaching tool. This conservative reach check does not credit lateral clearance or previously removed stock.",
-                    job.tool_name, depth, above, top - above,
-                )));
+    let check = |top: f64, credited_prior: bool| -> Result<(), GenError> {
+        let depth = top - bottom;
+        let tail = if credited_prior {
+            "This conservative reach check does not credit lateral clearance."
+        } else {
+            "This conservative reach check does not credit lateral clearance or unproved/partial prior stock removal."
+        };
+        for (name, bands) in [("shank", cutter.shank_bands()), ("holder", cutter.holder_bands())] {
+            for (above, radius, len) in bands {
+                if len > 0.0 && radius > cutter.radius && depth >= above {
+                    return Err(GenError::Invalid(format!(
+                        "3D Pocket cannot prove {name} clearance for tool '{}': Bottom of Part Z is {:.3} mm below the material top, but its wider {name} starts {:.3} mm above the tip. Raise Bottom of Part Z above {:.3} mm or use a longer-reaching tool. {tail}",
+                        job.tool_name, depth, above, top - above,
+                    )));
+                }
             }
         }
+        Ok(())
+    };
+    let Err(raw_err) = check(raw_top, false) else {
+        return Ok(());
+    };
+    if !job.analytic_stock || raw_stock <= job.material.top {
+        return Err(raw_err);
     }
-    Ok(())
+    let stock_xy = job.stock_aabb.map(|(lo, hi)| (lo.x, hi.x, lo.y, hi.y));
+    let Some(sure_dex) = job.verify_prior.as_ref().and_then(|plan| plan.simulate_sure().ok()) else {
+        return Err(raw_err);
+    };
+    let Some(sure_stock_top) = crate::stock_sim::sure_top(&sure_dex, stock_xy) else {
+        return Err(raw_err);
+    };
+    let remaining = sure_stock_top.min(raw_stock);
+    let effective_top = job.material.top.max(remaining);
+    check(effective_top, effective_top < raw_top)
 }
 
 /// Annotate a narrow-area or missing-entry refusal when a clearing kind

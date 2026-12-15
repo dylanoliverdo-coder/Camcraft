@@ -22,7 +22,7 @@ pub(super) struct Ahead {
     path: u64,
     pub(super) radius: f64,
     pub(super) ball: bool,
-    /// Cot of the half-angle, Some for a chamfer mill (M2.4 B) and a
+    /// Half-angle cotangent and tip radius for a taper (M2.4 B) or a
     /// twist drill's point (#89 review: a pilot's cone stands):
     /// the rest grid must sweep the same cone the program sim does, or
     /// a predecessor's chamfer would evaporate a full disc of
@@ -30,6 +30,9 @@ pub(super) struct Ahead {
     pub(super) cone: Option<stock_sim::Cone>,
     /// #2441: true when `cone` is a twist drill with a cylindrical flute above it.
     pub(super) drill: bool,
+    /// #3902: true when the tool is a 180-degree flat-bottom drill (an
+    /// explicit flat point, distinct from an unstated tip angle 0).
+    pub(super) flat_drill: bool,
     /// The bull nose's corner radius (M13.1, `stock_sim::bull_corner`):
     /// the rest grid sweeps the same corner the program sim does, so a
     /// bull predecessor's fillet ring reads as the rest it is.
@@ -42,6 +45,9 @@ pub(super) struct Ahead {
     /// Half-width of a grooving blade ahead (#2878): credits the relief
     /// groove a prior Groove op cut out of stock.
     pub(super) band: f64,
+    /// #5680: the stock to leave the operation keeps on the walls it
+    /// finished (0 for none, or a number that is not one).
+    pub(super) leave: f64,
     pub(super) cut: bool,
     pub(super) moves: Vec<Move>,
     /// The operation's effective setup (#318: the chain across setups
@@ -124,10 +130,11 @@ fn collect(world: &World, name: &str, with_moves: bool, keep: impl Fn(&Option<St
             e.entity_view(world)
                 .try_get::<&crate::schema::Toolpath>(|t| {
                     let cut = !t.path.moves.is_empty();
-                    (cut, t.path_sig(), if cut && with_moves { t.path.moves.clone() } else { Vec::new() })
+                    (cut, t.path_sig(), if cut && with_moves { super::stock_state::copy_moves(&t.path.moves) } else { Vec::new() })
                 })
                 .unwrap_or((false, 0, Vec::new()))
         };
+        let flat_drill = tool.as_ref().is_some_and(crate::tools::Tool::is_flat_drill);
         let drill = cone.is_some()
             && tool.as_ref().is_some_and(|t| t.kind == crate::tools::ToolKind::Drill);
         out.push(Ahead {
@@ -140,6 +147,7 @@ fn collect(world: &World, name: &str, with_moves: bool, keep: impl Fn(&Option<St
                 .is_some_and(|t| t.kind == crate::tools::ToolKind::BallNose),
             cone,
             drill,
+            flat_drill,
             // A nonsense corner falls back to the disc: over-reported
             // removal, the side `Tool::is_sane` keeps unreachable.
             corner: tool
@@ -158,6 +166,9 @@ fn collect(world: &World, name: &str, with_moves: bool, keep: impl Fn(&Option<St
                 .map(|t| t.width * 0.5)
                 .filter(|b| b.is_finite() && *b > 0.0)
                 .unwrap_or(0.0),
+            leave: Some(crate::operation::stock_to_leave_of(&op.params))
+                .filter(|l| l.is_finite() && *l > 0.0)
+                .unwrap_or(0.0),
             cut,
             moves,
             setup,
@@ -167,55 +178,56 @@ fn collect(world: &World, name: &str, with_moves: bool, keep: impl Fn(&Option<St
 }
 
 /// One predecessor's contribution to the digest: a never-cutting
-/// operation names itself and nothing else (its tool's size is as
-/// irrelevant to this stamp as its moves - inert data law), a cutting
-/// one contributes the path it would post and the atom that would
-/// carve it.
+/// operation contributes nothing (#6551: every reader of the chain
+/// filters on `cut`, so its name, kind and tool are inert data - its
+/// delete must not make a later operation stale), a cutting one
+/// contributes the path it would post and the atom that would carve it.
 pub(super) fn digest_of(ahead: &[Ahead]) -> u64 {
     use std::hash::Hasher;
     let mut h = std::hash::DefaultHasher::new();
     h.write(b"camcraft-rest-v1");
-    for a in ahead {
+    for a in ahead.iter().filter(|a| a.cut) {
         h.write(a.name.as_bytes());
         // The kind (review N3): the prior plan and the pilot and turned
         // credits branch on it (Facing, Drill, the turning family).
         h.write_u8(a.kind.info().tag);
-        if a.cut {
-            h.write_u8(1);
-            h.write_u64(a.path);
-            h.write(&a.radius.to_bits().to_le_bytes());
-            h.write_u8(u8::from(a.ball));
-            // The cone's slope is part of the atom the grid depends
-            // on, so a re-coned chamfer mill churns the stamp.
-            match a.cone {
-                Some(c) => {
-                    h.write_u8(1);
-                    h.write(&c.cot.to_bits().to_le_bytes());
-                }
-                None => h.write_u8(0),
+        h.write_u8(1);
+        h.write_u64(a.path);
+        h.write(&a.radius.to_bits().to_le_bytes());
+        h.write_u8(u8::from(a.ball));
+        // The cone's slope is part of the atom the grid depends
+        // on, so a re-coned chamfer mill churns the stamp.
+        match a.cone {
+            Some(c) => {
+                h.write_u8(1);
+                h.write(&c.cot.to_bits().to_le_bytes());
             }
-            // The bull's corner (M13.1) is atom too; only a bull
-            // writes the byte, so every other stamp hashes unchanged.
-            if let Some(c) = a.corner {
-                h.write_u8(2);
-                h.write(&c.to_bits().to_le_bytes());
-            }
-            // The insert's nose is atom too (#89 review).
-            if let Some(n) = a.nose {
-                h.write_u8(3);
-                h.write(&n.to_bits().to_le_bytes());
-            }
-            // A grooving blade's width is atom too (#2878).
-            if a.band > 0.0 {
-                h.write_u8(4);
-                h.write(&a.band.to_bits().to_le_bytes());
-            }
-            if let Some(c) = a.cone.filter(|c| c.tip_radius > 0.0) {
-                h.write_u8(5);
-                h.write(&c.tip_radius.to_bits().to_le_bytes());
-            }
-        } else {
-            h.write_u8(0);
+            None => h.write_u8(0),
+        }
+        // The bull's corner (M13.1) is atom too; only a bull
+        // writes the byte, so every other stamp hashes unchanged.
+        if let Some(c) = a.corner {
+            h.write_u8(2);
+            h.write(&c.to_bits().to_le_bytes());
+        }
+        // The insert's nose is atom too (#89 review).
+        if let Some(n) = a.nose {
+            h.write_u8(3);
+            h.write(&n.to_bits().to_le_bytes());
+        }
+        // A grooving blade's width is atom too (#2878).
+        if a.band > 0.0 {
+            h.write_u8(4);
+            h.write(&a.band.to_bits().to_le_bytes());
+        }
+        // #3902: a 180-degree flat-bottom drill credits a flat cylinder
+        // rather than the 118-degree fallback for an unstated point.
+        if a.flat_drill {
+            h.write_u8(5);
+        }
+        if let Some(c) = a.cone.filter(|c| c.tip_radius > 0.0) {
+            h.write_u8(6);
+            h.write(&c.tip_radius.to_bits().to_le_bytes());
         }
     }
     h.finish()

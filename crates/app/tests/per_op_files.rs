@@ -25,6 +25,7 @@ use camcraft_app::world::new_world;
 
 fn face_params(cut_z: f64) -> OpParams {
     OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         blend_turns: false, blend_radius: None,
         tilt: None,
@@ -233,4 +234,61 @@ fn the_lathe_post_numbers_its_programs_the_same_way() {
         assert!(out.program.lines().any(|l| l.split_whitespace().next() == Some(word)), "{}", out.program);
     }
     assert_eq!(camcraft_app::post::engine::extension_of(lathe).ok().as_deref(), Some("nc"));
+}
+
+#[test]
+fn leftover_files_lists_earlier_matching_nc_files_without_removing_them() {
+    use camcraft_app::commands::DeleteEntity;
+    use camcraft_app::mcp::Server;
+    use serde_json::{json, Value};
+
+    let (world, mut history) = two_faces(["Face1", "Face2"]);
+    let dir = folder("leftover");
+    let first = posting::post_per_op(&world, &dir, "job").expect("first two-op post");
+    assert!(posting::leftover_files(&dir, "job", &first).is_empty());
+
+    // Unrelated files in the same folder must never be reported as leftovers.
+    std::fs::write(dir.join("notes.txt"), "user notes").expect("write notes");
+    std::fs::write(dir.join("other_02_Op.nc"), "other program").expect("write other");
+    std::fs::write(dir.join("readme.nc"), "plain nc").expect("write readme");
+
+    // Delete Face2, re-post with 1 op: job_02_Face2.nc is listed as leftover and kept on disk.
+    history.execute(&world, DeleteEntity::new(&world, "Face2").expect("delete Face2"));
+    let second = posting::post_per_op(&world, &dir, "job").expect("second one-op post");
+    let leftovers = posting::leftover_files(&dir, "job", &second);
+    let names: Vec<String> = leftovers
+        .iter()
+        .filter_map(|p| p.file_name().and_then(|s| s.to_str()).map(str::to_owned))
+        .collect();
+    assert_eq!(names, vec!["job_02_Face2.nc"]);
+    assert!(dir.join("job_02_Face2.nc").exists(), "leftover file must not be removed");
+
+    // MCP `post` with `per_op: true` reports `leftover_files` in JSON without removing anything.
+    let mut server = Server::new();
+    let call = |srv: &mut Server, id: i64, name: &str, args: Value| -> Value {
+        let req = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": args } });
+        let resp: Value = serde_json::from_str(&srv.handle_line(&req.to_string()).expect("resp")).expect("json");
+        assert!(!resp["result"]["isError"].as_bool().unwrap_or(false), "{name}: {resp}");
+        serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap_or("{}")).expect("body")
+    };
+    call(&mut server, 1, "set_stock", json!({ "box": { "dx": 80.0, "dy": 80.0, "dz": 20.0 } }));
+    call(&mut server, 2, "add_tool", json!({ "name": "T1", "catalog": "EM-0600-4FL" }));
+    call(&mut server, 3, "add_operation", json!({ "kind": "face", "tool": "T1", "name": "Face1" }));
+    call(&mut server, 4, "set_post_options", json!({ "per_op": true }));
+    call(&mut server, 5, "generate", json!({}));
+    let target = dir.join("job.nc");
+    let out = call(&mut server, 6, "post", json!({ "output": target.display().to_string() }));
+    assert_eq!(out["readback"]["verdict"], json!("not-checked"), "{out}");
+    assert_eq!(out["readback"]["findings"][0]["rule"], json!("read-back"), "{out}");
+    assert!(out["readback"]["findings"][0]["message"].as_str().is_some_and(|m| m.contains("each operation")), "{out}");
+    let mcp_leftovers: Vec<String> = out["leftover_files"]
+        .as_array()
+        .expect("leftover_files array")
+        .iter()
+        .filter_map(|v| v.as_str().and_then(|s| std::path::Path::new(s).file_name()).and_then(|s| s.to_str()).map(str::to_owned))
+        .collect();
+    assert_eq!(mcp_leftovers, vec!["job_02_Face2.nc"]);
+    assert!(dir.join("job_02_Face2.nc").exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

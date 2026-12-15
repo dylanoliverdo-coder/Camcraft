@@ -5,6 +5,8 @@ description: Re-check open pull requests that conflict with main and get them me
 
 # resolve-conflicts - get conflicting PRs mergeable again
 
+Read first: `docs/process/merge.md` (AGENTS.md **Process layers**).
+
 Part of AGENTS.md's Autonomous Work Law ("Conflicted PRs are re-merged by
 their author; the maintainer re-checks"). Merging other PRs moves `main`,
 and a reviewed PR that merged cleanly yesterday can conflict today. Most
@@ -17,7 +19,7 @@ Since 2026-11-12 a conflicting PR is refreshed **only at merge time**
 `conflicts` and is otherwise left alone by maintenance and by reviewers.
 Its author's agents refresh it only under AGENTS.md "Own blocked PRs
 first" (before they claim a new issue). Nobody refreshes all of them at
-session start. The merging session (or the author, when asked for one named PR)
+session start. The merger (or the author, when asked for one named PR)
 runs this skill on the PR the merge batch is about to merge, in the order
 `cargo xtask merge-plan` gives. Its delta check after a refresh is
 `cargo xtask merge-plan --delta <PR> --reviewed <sha>`.
@@ -33,16 +35,17 @@ fork, `upstream` is NeoTech/Camcraft and `origin` is the fork).
 
 ## 0. Preconditions
 
-- Never during a release cut (an open PR from a `release/*` branch): stop
-  and say so.
+- Skip a release PR (a head `release/v*`). It is not refreshed before its
+  tag, and its merge back is a step of the `release-cut` skill (AGENTS.md
+  **The release PR**). A cut stops no other refresh.
 - Never force-push and never rebase. Always `git merge` (merge commits keep
   the hashes reviews and comments refer to).
 - Never build in the main checkout. Work in a worktree under
   `.claude/worktrees/` with its own `target/` (the worktree default, no `CARGO_TARGET_DIR` env var - it defeats the shared compile cache); remove both when done.
 - Build cache: Prefer `cargo xtask gate ...` (it turns the compile cache on); for a direct cargo call set `RUSTC_WRAPPER=sccache` only when `sccache` is on PATH (cargo fails if the wrapper is missing), and never export `CARGO_TARGET_DIR`.
 - A push to a ready PR moves its head, so the earlier review and the
-  `merge-ready` label do not count for the new head (AGENTS.md "Every PR
-  opens as a draft", #3727). A conflicting PR has already lost `merge-ready`
+  `clean-head` label do not count for the new head (AGENTS.md "Every PR
+  opens as a draft", #3727). A conflicting PR has already lost `clean-head`
   (the label is `conflicts`), so pushing a merge to it is allowed. An orange
   `conflicts` verdict makes the PR a draft: if the PR is still marked ready
   (ours or a contributor's), run `gh pr ready <N> --undo` before pushing and
@@ -52,9 +55,9 @@ fork, `upstream` is NeoTech/Camcraft and `origin` is the fork).
   a draft", superseded since 2026-11-12 by the decision "Refresh only at
   merge time", issue #1221): that one is pushed as it is, and the comment
   says so.
-- The ready flag after a merge-time refresh is the merging session's: when
+- The ready flag after a merge-time refresh is the merger's: when
   it refreshes a PR for the batch and `--delta` says SAME, or MECHANICAL
-  after its own read, the merging session flags the PR ready (`gh pr ready
+  after its own read, the merger flags the PR ready (`gh pr ready
   <N>`) right before it merges it, with one PR comment naming the class.
   Nothing is pushed after that flag. A PR under an orange `conflicts` verdict
   is a draft (review-prs), so this step is what makes it mergeable again.
@@ -84,6 +87,10 @@ is an ancestor of B's head, `git merge-base --is-ancestor`), fix A first,
 then merge A's fixed branch into B before main.
 
 ### 1b. For each PR
+
+Read [the ownership guard](../issue-claims/references/ownership.md) before
+dispatch or local refresh. Record the sole writer on the issue and link it
+from the PR. A live writer or reviewer means stand down and name it.
 
 1. **Worktree on the PR branch** (your fork's branch):
    `git fetch upstream` (or `origin` in the canonical repo), then
@@ -122,13 +129,30 @@ then merge A's fixed branch into B before main.
    -- -D warnings`. UI tests with CWD `crates/ui`. Run in the foreground
    with timeouts. Red -> fix the resolution if it's yours; if the failure is
    in main's code or the PR's logic, stop and report.
+   **Compile before a refresh push**, also for a clean merge with no hand
+   edits: run `cargo check --tests -p <affected-package>` for each affected
+   code package on the final refreshed tree. Include packages changed by
+   the incoming base, not only the PR diff. Shared build inputs, including
+   `Cargo.lock`, require each affected package, one package at a time with
+   `-p`; never `--workspace` or an unqualified full-workspace build. Record
+   the commands, results and local
+   exact head on the PR. A clean text merge is not a compile check. For a
+   prose-only refresh with no affected code, record that scope and run the
+   focused documentation checks. A failed check stops the push.
 6. **Commit** the merge: `Merge main into <branch> (<files>: keep both
-   sides)` (plus `Co-Authored-By` if an agent did it). **Push** plainly
+   sides)` (plus `Co-Authored-By` if an agent did it). Confirm the checks
+   cover this final committed tree; rerun them after any tree change.
+   Immediately before a
+   push, repeat the ownership guard's pre-push check. A moved remote head
+   or a rejected push is a STOP; do not merge that unexpected head and retry.
+   **Push** plainly
    (`git push origin <branch>` - never `--force`).
 7. **Comment on the PR:** `Merged main to resolve conflicts (<files>: keep
    both sides). Targeted gate: <results>. Ready for a re-check
    (/resolve-conflicts check).` Contributors can't change labels; the
    maintainer's check does that.
+   Record the published exact head and release writer ownership before a
+   re-check or review dispatch.
 8. Remove the worktree and its target (cd out first).
 
 ### 1c. Report
@@ -144,8 +168,8 @@ reports `CONFLICTING` without the label - add the label to those):
 
 1. Re-read `mergeable` (retry while `UNKNOWN`).
 2. **Still `CONFLICTING`:** keep `conflicts` and leave the PR alone. Ask the
-   author only when the PR is in the batch the merging session is about to
-   merge (`cargo xtask merge-plan --label merge-ready` puts it in wave 2);
+   author only when the PR is in the batch the merger is about to
+   merge (`cargo xtask merge-plan --label clean-head` puts it in wave 2);
    otherwise say nothing, and never ask for a refresh of a PR that is not
    about to merge (AGENTS.md "Refresh only at merge time"). When asked, and
    no comment since the label was set already asks the author to merge main,
@@ -158,27 +182,37 @@ reports `CONFLICTING` without the label - add the label to those):
    their commits kept; GitHub then shows the original PR as merged).
 3. **Now `MERGEABLE`:** remove `conflicts`, then decide what review it needs.
    Run `cargo xtask merge-plan --delta <PR> --reviewed <sha>`, where the sha
-   is the last reviewed head: the one in the collaborator-authored
-   `<!-- pr-reviewer: ... -->` marker (AGENTS.md "Only collaborators' reviews
-   count"; a marker by a non-collaborator does not count).
+   is the last reviewed head: the one in the `<!-- pr-reviewer: ... -->`
+   marker of the last counted review (AGENTS.md "Only collaborators' reviews
+   count", condition 1: an account posted it and it has the `Agent:` line; a
+   marker alone does not count).
    - **SAME** (head unchanged, or only merges of main with an empty
      remerge-diff - AGENTS.md "A clean merge of main keeps its review"): the
-     tree is what merging the reviewed head would give. Restore `merge-ready`
+     tree is what merging the reviewed head would give. Restore `clean-head`
      with no agent and no delta review.
    - **MECHANICAL** (hand edits only in rule-settled files: `.claude/
      PROCESS_VERSION`, `CHANGELOG.md`, `RECOMMENDED.md`, `Cargo.lock`, PNGs
      taken from main; `PROCESS_VERSION` stays listed for branches opened before
-     #1153 that still edit it): the merging session reads `git show --remerge-diff
-     <merge>` itself, and restores `merge-ready` when it is right.
+     #1153 that still edit it): the merger reads `git show --remerge-diff
+     <merge>` itself, and restores `clean-head` when it is right. Only
+     the merger sets `merge-ready` again, after it read each merge loop
+     condition (AGENTS.md **Merge ready means all conditions**).
    - **DELTA** (a conflict was resolved by hand): a **delta review** - a
      reviewer checks only the remerge-diff of those merges (both sides kept,
      nothing from main dropped, targeted tests; rebuild only if logic was
-     merged by hand). Its labels follow the review-prs table (step 2b):
-     `needs-rework` if the resolution is wrong (remove `merge-ready` in the
+     merged by hand). Before dispatch, use the ownership guard to record
+     one collaborator reviewer after the writer releases. Pass the record URL,
+     identity, base and starting exact head in the brief. Require reads before
+     work, a re-read of ownership and head before a verdict or labels, and a
+     release on completion, skip or failure. Contributor pre-checks use no
+     reviewer ownership. Its labels follow
+     the review-prs table (step 2b):
+     `needs-rework` if the resolution is wrong (remove `clean-head` and `merge-ready` in the
      same `gh pr edit` call: the two labels are never on one PR, AGENTS.md
-     "Only collaborators' reviews count", #3382), `conflicts` if main moved
+     "Labels", #3382), `conflicts` if main moved
      again, `needs-maintainer` if the merge brought in a dependency,
-     `build.rs`, scripts or `.github` change the reviewer only reads.
+     `build.rs` or scripts change, or in an outside PR a `.github` change,
+     that the reviewer only reads.
    - **NEW CODE** or **Rewritten** (new code commits, or the history was
      rewritten): a full review via `/review-prs`.
 4. Report one line per PR: still conflicting (author asked), clean again
@@ -186,10 +220,16 @@ reports `CONFLICTING` without the label - add the label to those):
 
 ## 3. Notes
 
-- This skill never merges a PR into main; merging stays with `/merge-ready`
-  or the maintainer.
+- This skill never merges a PR into main; merging stays with the merger of
+  the base branch (AGENTS.md **One merger for each base branch**, the
+  `merge-ready` skill) or, for the merges that he decides, the maintainer.
+- A `conflicts` PR of a different author is fixed here only under AGENTS.md
+  **Take over** (the `takeover` skill).
+- Labels follow AGENTS.md "Labels": remove `conflicts` only when you read
+  `MERGEABLE` in the same step, and never remove `needs-maintainer` or
+  `held-for-merge`. A delta review has the `Agent:` line of its reviewer.
 - Contributors running it from a fork use their own `gh` login; the
   maintainer runs it from the canonical repo.
 - Changing this skill is a process change: the PR body says `Process
-  change: yes`; the merging session bumps `.claude/PROCESS_VERSION` and
+  change: yes`; the merger bumps `.claude/PROCESS_VERSION` and
   announces it on the pinned issue #681.

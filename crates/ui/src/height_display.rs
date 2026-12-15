@@ -19,8 +19,8 @@ pub(crate) fn frame(
 
 /// HeightPlane.z retains the generation fold coordinate. Shift once,
 /// then map the local rectangle into the setup frame.
-pub(crate) fn point(state: &State, x: f64, y: f64, z: f64) -> Point3 {
-    match frame(state).ok().flatten().filter(|f| !f.is_upright()) {
+pub(crate) fn point(frame: Option<&TiltedFrame>, x: f64, y: f64, z: f64) -> Point3 {
+    match frame.filter(|f| !f.is_upright()) {
         Some(f) => f.to_world(Point3::new(x, y, z - f.origin.z)),
         None => Point3::new(x, y, z),
     }
@@ -46,11 +46,13 @@ fn bounds_fresh(state: &State) -> Option<Aabb> {
         .or_else(|| opframe.solid_aabb_local(&state.world))
 }
 
-/// The chip states the same local distance as the Heights tab.
-pub(crate) fn value(state: &State, z: f64) -> String {
+/// Format the resolved local distance for the Heights key. A tilted frame
+/// adds the tool-axis suffix after the document unit.
+pub(crate) fn value_with_unit(state: &State, z: f64) -> String {
     let (z, suffix) = match frame(state).ok().flatten().filter(|f| !f.is_upright()) {
         Some(f) => (z - f.origin.z, " along tool axis"),
         None => (z, ""),
     };
-    format!("{}{suffix}", camcraft_app::units::len(z, state.units(), 2))
+    let unit = state.units();
+    format!("{} {}{suffix}", camcraft_app::units::len(z, unit, 2), unit.suffix())
 }

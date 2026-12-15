@@ -6,11 +6,10 @@ that sticks out of a 4th-axis chuck. The bar axis is the X axis, the free
 end is at X0, and the axis passes through Y0 Z0 (the A centreline).
 The model is the bar as the example program cuts it:
 
-- four flats, 0.015 in deep (0.720 in across each pair), one on each of
-  the +Z, -Y, -Z and +Y sides. A 1/4 in flat end mill cuts each one in a
-  pass with its centre from X-0.75 to X-0.25. Thus each flat has round
-  ends of the tool's radius: it reaches X-0.875 and X-0.125 on its centre
-  line only.
+- four flats with different heights above the A centreline and different
+  X spans, one on each of the +Z, -Y, -Z and +Y sides. A 1/4 in flat
+  end mill cuts each one in a single pass. Each flat has round ends
+  of the tool's radius.
 - one cross slot on the +Z flat, 0.125 in wide about X-0.5, with its
   floor 0.030 in below the bar's skin (Z0.345). The 1/8 in tool runs out
   of the two sides of the bar, so the slot has straight walls.
@@ -36,13 +35,17 @@ import sys
 
 IN = 25.4
 R = 0.375            # bar radius, in
-FLAT = 0.360         # centreline to each flat, in
 GROOVE = 0.345       # centreline to the cross-slot floor, in
 LENGTH = 1.5         # the bar out of the chuck, in
-FLAT_X = (-0.75, -0.25)        # the 1/4 in tool's centre along each flat
 FLAT_TOOL_R = 0.125
 SLOT_X = (-0.5625, -0.4375)    # the walls of the cross slot
-FACES = [math.pi / 2, math.pi, 3 * math.pi / 2, 0.0]   # the normals: +Z, -Y, -Z, +Y
+# Face normal angle, height from centreline, tool centre start and end (in).
+FACES = [
+    (math.pi / 2, 0.360, -0.75, -0.25),       # +Z, A0
+    (math.pi, 0.357, -1.00, -0.60),          # -Y, A90
+    (3 * math.pi / 2, 0.354, -0.50, -0.20),  # -Z, A180
+    (0.0, 0.355, -0.90, -0.40),              # +Y, A-90
+]
 SLOT_FACE = 0                  # the cross slot is on the +Z face
 UNIFORM = 96
 FINE_DEG = 1.0
@@ -51,14 +54,15 @@ FINE_DEG = 1.0
 def angles():
     """Uniform samples, 1 degree samples on the flats, and the exact edges."""
     out = {math.tau * k / UNIFORM for k in range(UNIFORM)}
-    half = math.acos(FLAT / R)
-    steps = int(math.degrees(half) / FINE_DEG)
-    for face in FACES:
+    for face, flat, _, _ in FACES:
+        half = math.acos(flat / R)
+        steps = int(math.degrees(half) / FINE_DEG)
         out.update({face - half, face + half})
         for k in range(-steps, steps + 1):
             out.add(face + math.radians(k * FINE_DEG))
     slot = math.acos(GROOVE / R)
-    out.update({FACES[SLOT_FACE] - slot, FACES[SLOT_FACE] + slot})
+    slot_normal = FACES[SLOT_FACE][0]
+    out.update({slot_normal - slot, slot_normal + slot})
     unique = []
     for t in sorted(a % math.tau for a in out):
         if not unique or t - unique[-1] > 1e-9:
@@ -71,21 +75,22 @@ def angles():
 def longitude(t):
     """The ten points of the skin line at angle t, as (x, height, side, face)."""
     face, side, height = None, 0.0, R
-    for k, normal in enumerate(FACES):
+    for k, (normal, _, _, _) in enumerate(FACES):
         d = (t - normal + math.pi) % math.tau - math.pi
         if abs(d) < math.pi / 4 + 1e-12:
             face, side, height = k, R * math.sin(d), R * math.cos(d)
             break
-    floor = min(height, FLAT)
-    if height > FLAT + 1e-12:
+    normal, flat, start, end = FACES[face]
+    floor = min(height, flat)
+    if height >= flat - 1e-12:
         reach = math.sqrt(max(FLAT_TOOL_R ** 2 - side ** 2, 0.0))
-        x_in, x_out = FLAT_X[0] - reach, FLAT_X[1] + reach
     else:
-        x_in, x_out = FLAT_X[0] - FLAT_TOOL_R, FLAT_X[1] + FLAT_TOOL_R
+        reach = FLAT_TOOL_R
+    x_in, x_out = start - reach, end + reach
     slot = min(floor, GROOVE) if face == SLOT_FACE else floor
-    rows = [(-LENGTH, height), (x_in, height), (x_in, floor), (SLOT_X[0], floor), (SLOT_X[0], slot),
-            (SLOT_X[1], slot), (SLOT_X[1], floor), (x_out, floor), (x_out, height), (0.0, height)]
-    normal = FACES[face]
+    slot_in, slot_out = SLOT_X if face == SLOT_FACE else (x_in, x_out)
+    rows = [(-LENGTH, height), (x_in, height), (x_in, floor), (slot_in, floor), (slot_in, slot),
+            (slot_out, slot), (slot_out, floor), (x_out, floor), (x_out, height), (0.0, height)]
     out = []
     for x, h in rows:
         y = h * math.cos(normal) - side * math.sin(normal)

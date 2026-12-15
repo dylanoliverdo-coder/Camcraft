@@ -52,7 +52,7 @@ pub(super) fn wanted(p: &ContourParams) -> bool {
 }
 
 /// Does `p` ask for the wear variant?
-fn wear(p: &ContourParams) -> bool {
+pub(super) fn wear(p: &ContourParams) -> bool {
     p.links.approach.compensation == Compensation::Wear
 }
 
@@ -359,7 +359,7 @@ pub(super) fn push_span(b: &mut PathBuilder, ctx: &SpanCtx, first: usize, last: 
 /// Climb travel keeps the material on the right of the cutter (M3,
 /// #1555), so the centre stands left of the part contour - G41 - in
 /// control and in wear alike; conventional is G42.
-fn side_of(p: &ContourParams) -> CompSide {
+pub(super) fn side_of(p: &ContourParams) -> CompSide {
     if p.climb {
         CompSide::Left
     } else {

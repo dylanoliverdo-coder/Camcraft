@@ -78,6 +78,7 @@ fn thread_infeed_edits_read_back_and_undo_redo_restores_the_plan() {
     let before = c.plan();
     assert_eq!(before["method"], "radial");
     assert_eq!(before["repeat_each_depth"], false, "defaults remain visible");
+    assert_eq!(before["starts"], 1, "a single start is visible (#4740)");
     assert!(before["dips"].is_object(), "default dips remain visible");
     let changed = c.ok("set_thread_infeed", json!({ "name": "TH1", "infeed_plan": {
         "method": "alternating", "flank_angle": 29.5, "schedule": "constant_area",
@@ -103,6 +104,13 @@ fn thread_infeed_edits_read_back_and_undo_redo_restores_the_plan() {
     assert_eq!(reset["repeat_each_depth"], false);
     assert_eq!(reset["spring_passes"], 0);
     assert_eq!(reset["method"], "alternating", "a partial edit retains other fields");
+    // #4740: the start count is a field like the others.
+    let two = c.ok("set_thread_infeed", json!({ "name": "TH1", "infeed_plan": { "starts": 2 } }))["infeed_plan"].clone();
+    assert_eq!(two["starts"], 2);
+    assert_eq!(c.plan()["starts"], 2);
+    let why = c.refused("set_thread_infeed", json!({ "name": "TH1", "infeed_plan": { "starts": 0 } }));
+    assert!(why.contains("starts"), "{why}");
+    assert_eq!(c.plan()["starts"], 2, "a refusal changes nothing");
     c.ok("set_thread_infeed", json!({ "name": "TH1", "infeed_plan": before }));
     assert_eq!(c.plan(), before, "the whole default plan can be restored");
 }

@@ -19,12 +19,10 @@ the `G94` return as the post wrote them.
 
 The bar goes on past the model into the jaws of the chuck. Rotary Parallel
 thus leaves the chuck-side end face of the model: a pass down that face
-would be a cut through the bar (issue
-[#2343](https://github.com/NeoTech/Camcraft/issues/2343)). See
+would be a cut through the bar. See
 [The chuck-side end face](#the-chuck-side-end-face).
 
-The continuous output of `tormach.cps` is new (issue
-[#796](https://github.com/NeoTech/Camcraft/issues/796)). It was written
+The continuous output of `tormach.cps` was written
 from four test moves in the PathPilot simulator. No complete program has
 been run in the simulator or on a machine yet.
 
@@ -46,12 +44,14 @@ Open the project in the app with **Open**, or post it from the
 camcraft-cli process examples/first-continuous-4axis-part.camproj -o first-continuous-4axis-part.nc
 ```
 
+The walkthrough puts the chuck on the left side of the table. For a rotary on the right side, see [A rotary on the right side of the table](@/guide/multi-axis/continuous-4-axis.md#a-rotary-on-the-right-side-of-the-table).
+
 ## The job and how the bar is held
 
 The stock is a 3/4 in round bar in the microARC 4 chuck, with 2 in out of
 the jaws. The model is a plain cylinder, 0.680 in across and 1.25 in long,
 at the free end of the bar. One operation, a Rotary Parallel pass with a
-1/8 in ball tool, finishes the model.
+1/8 in ball-nose end mill, finishes the model.
 
 ![Side and end views of the bar in the chuck: G54 X0 at the free end face, Y0 and Z0 on the A centreline, and the model as a dashed outline.](../../../guide-pictures/first-continuous-4axis-setup.svg)
 
@@ -118,6 +118,10 @@ machine:
 
 ## The tool
 
+Use a 1/8 in ball-nose end mill. Rotary Parallel requires a ball-nose tool
+even for this plain cylinder; it refuses a flat end mill. The rounded tip
+follows the radial contact points of the pass.
+
 Click {{ <icon name="tools" /> }} **Tools**, then **New tool…**. Set **Type** to **Ball nose** and
 type these values:
 
@@ -140,8 +144,8 @@ goes down the free end face to the A centreline. See
 
 ## The operation
 
-Add a {{ <icon name="op-rotary-parallel" /> }} **Rotary Parallel** from the **Multi-axis** group. Set its
-**Tool** to BN 1/8 and its **Source** to the model,
+Add a {{ <icon name="op-rotary-parallel" /> }} **Rotary Parallel** from the **Multi-axis** workflow tab. Set its
+**Tool** to `BN 1/8`, the ball-nose end mill, and its **Source** to the model,
 `first-continuous-4axis-part`. Click **Rename**, type `Journal` and choose
 **Apply name**. Then set these values:
 
@@ -154,7 +158,7 @@ Add a {{ <icon name="op-rotary-parallel" /> }} **Rotary Parallel** from the **Mu
 | **Passes** | **Tool lead angle** | 0 |
 | **Passes** | **Tool lag angle** | 0 |
 | **Passes** | **Max tilt** | 60 |
-| **Passes** | **Tolerance** | 0.02 |
+| **Passes** | **Cusp height** | 0.02 |
 | **Feeds** | **Feed** | 8 |
 | **Feeds** | **Plunge feed** | 2 |
 | **Feeds** | **Climb milling** | on |
@@ -168,11 +172,10 @@ These points explain the numbers:
   The tool goes out to this radius before A turns between two passes.
 - **Top and bottom keep the whole bar.** **Bottom Z** is the lowest point
   where the tool touches the bar as it lies. At -0.375 the passes go all
-  the way round the bar (issue
-  [#2970](https://github.com/NeoTech/Camcraft/issues/2970)). A Bottom Z
+  the way round the bar. A Bottom Z
   above the axis keeps the cut to the upper arc of the bar.
 - **The tolerance and the stepover are coarse.** They keep the program
-  short (2866 lines) for a first run. They do not give a good surface.
+  short (2871 lines) for a first run. They do not give a good surface.
 
 These points distinguish the other continuous operations:
 
@@ -180,8 +183,7 @@ These points distinguish the other continuous operations:
   refuses a bar that lies along X and points to Rotary Parallel.
 - **Rotary Offset** roughs in rings round the bar. Each level that cuts
   takes two turns of A. The shipped machine file now permits continuous
-  A counts, so the former -360..360 travel refusal no longer applies
-  (issue [#2344](https://github.com/NeoTech/Camcraft/issues/2344)). This
+  A counts, so the former -360..360 travel refusal no longer applies. This
   guide uses Rotary Parallel for its finishing pass. No Rotary Offset
   machine run is established here.
 - No operation wraps a drawing (text or a slot pattern) round a cylinder.
@@ -245,14 +247,16 @@ When you post, CamCraft also runs these checks:
 - **The radial check.** The cutter is checked against the model for
   gouges when the operation is generated.
 
-The stock simulation does not judge a rotary program. {{ <icon name="act-simulate" /> }} **Simulate**
-and **Deviate** report a refusal for the stock, and the post result starts:
+The stock display can show material removal while the part turns. The stock
+verdict does not judge a rotary program. A picture from {{ <icon name="act-simulate" /> }} **Simulate**
+is not a gouge check. **Deviate** and the post result report that the stock
+was not judged. The post result starts:
 
 ```text
 stock sim did not judge this program: Journal: a rotary program turns the part under a posed tool
 ```
 
-This is a statement that the cut was not simulated. It is not a pass. The
+This is a statement that the stock was not judged. It is not a pass. The
 program still posts. See [Checks](@/guide/multi-axis/checks.md).
 
 ## Post the program
@@ -265,6 +269,7 @@ to its first angle on its own line.
 (Tormach 770MX + microARC 4)
 G20 G17 G90 G91.1 G94 G40 G49 G80
 G64 P0.001
+(SETUP: Setup1)
 (OPERATION: Journal - ROTARY PARALLEL - G54)
 G17 G90 G54 G40 G49 G80
 (T1 BN 1/8 - BALL-NOSE D0.125 R0.0625)
@@ -313,7 +318,7 @@ F word.
 The post uses `G93` because of what the PathPilot simulator did with the
 other mode. In `G94`, `G1 X4 A180 F20` took 12 seconds: the control applied
 F to the X, Y, Z distance only, and A went along in the same time (Hub
-reading 2 on issue #796). A move with a small X, Y, Z distance and a large
+reading 2). A move with a small X, Y, Z distance and a large
 A turn would then run A as fast as the short distance allows. With `G93`
 the post states the time of each move. The simulator accepted `G93` and
 ran `G93 G1 X4 A180 F5` in 12 seconds, which is 1/5 minute (Hub reading
@@ -334,7 +339,7 @@ G1 X0.0625 Y0 Z-0.0322 A183.75 F154.109
 G94
 G1 A182.334 F360
 G1 A180 F360
-G1 A178.581 F360
+G1 A178.582 F360
 G1 A176.25 F360
 G93 G1 X0.0625 Y0 Z-0.0321 A174.829 F253.342
 G1 X0.0625 Y0 Z-0.032 A172.5 F154.572
@@ -351,7 +356,7 @@ G1 X0.0625 Y0 Z-0.032 A172.5 F154.572
 
 ### A counts on
 
-The same excerpt goes through 180 degrees: A182.334, A180, A178.581. The
+The same excerpt goes through 180 degrees: A182.334, A180, A178.582. The
 post does not write A-177.666 for the angle before 180. In the simulator,
 from A350 the move `G1 A10 F360` turned A back through 340 degrees and
 stopped at 10 (Hub reading 1): PathPilot reads A as a plain number of
@@ -359,9 +364,9 @@ degrees. It does not roll over at 360 and it does not take the short way.
 So each A word is the angle nearest to the last one, and the count goes on
 past 180 and past 360.
 
-![The A word of each line of the program: it stays between -85.708 and 265.687 degrees; the chart scale is not a machine limit, and the lines in G93 are marked below.](../../../guide-pictures/first-continuous-4axis-a-count.svg)
+![The A word of each line of the program: it stays between -85.741 and 265.687 degrees; the chart scale is not a machine limit, and the lines in G93 are marked below.](../../../guide-pictures/first-continuous-4axis-a-count.svg)
 
-In this program A stays between -85.708 and 265.687 degrees. A program
+In this program A stays between -85.741 and 265.687 degrees. A program
 that turns past a limit in a custom machine file is refused. The shipped
 file has no such A limit. The post does not write an unwind inside an
 operation.
@@ -369,8 +374,8 @@ operation.
 ### The end of the operation
 
 ```gcode
-G1 X0 Y0 Z0.3399 A265.687 F2603.14
-G1 X0.0031 Y0 Z0.3399 A265.686 F2444.083
+G1 X0 Y0 Z0.3399 F8
+G93 G1 X0.0031 Y0 Z0.3399 A265.686 F2444.083
 G94
 G0 X0.0031 Y0 Z0.875
 M9
@@ -413,7 +418,7 @@ Run the program in a PathPilot simulator before the machine. Tormach's
 PathPilot HUB has a 770MX simulator.
 
 1. Start a 770MX simulator. In PathPilot's settings, turn the 4th axis on.
-   The test moves of issue #796 were run with PathPilot v2.14.4 and the 4th
+   The four test moves were run with PathPilot v2.14.4 and the 4th
    axis type `4" 4th Axis`. Tormach's microARC 4 documents give the steps
    for the machine.
 2. Enter T1 in the tool table, with a length.
@@ -421,16 +426,16 @@ PathPilot HUB has a 770MX simulator.
    tool goes from Z0.875 down to a little below Z0.
 4. Load `first-continuous-4axis-part.nc` and run it.
 
-Check these points, and record the result on issue
-[#1904](https://github.com/NeoTech/Camcraft/issues/1904):
+Check these points. To report a result, open a new issue with the CamCraft
+and PathPilot versions, the program used, and what you observed:
 
 - The program loads with no error on a `G93` or `G94` line, and runs to
   `M30`.
-- At line 2685 the A position is 180. On the lines before it, A is
-  183.75 and 182.334. On the next lines it goes down to 178.581 and
+- At line 2686 the A position is 180. On the lines before it, A is
+  183.75 and 182.334. On the next lines it goes down to 178.582 and
   176.25. It does not go through 0.
-- The A position stays between -85.708 and 265.687.
-- Line 254, `G93 G1 X-0.0005 Y0 Z0.3399 A8.194 F7.347`, takes about 8
+- The A position stays between -85.741 and 265.687.
+- Line 255, `G93 G1 X-0.0005 Y0 Z0.3399 A8.194 F7.347`, takes about 8
   seconds.
 - After the program, the control is in `G94`.
 
@@ -452,24 +457,23 @@ above. Then take the bar out, and do these steps in order.
    position, and A can turn there. Keep the stored G30 Z at the top of
    travel.
 4. **Run the start in single block.** Set the feed and rapid overrides
-   low. Step through the lines to the first `G93` line (line 254). Watch
+   low. Step through the lines to the first `G93` line (line 255). Watch
    that `G53 G0 Z0` lifts Z before `G0 A44.604`, and that each rapid
    between two passes is at Z0.875.
 5. **Air-cut the whole program.** Keep the chuck empty and the overrides
    low, with a hand on feed hold. Watch the A position go through 180 near
-   line 2685 without a jump.
+   line 2686 without a jump.
 6. **Cut only after a good air cut.** If one step above was not as
    described, stop: do not put a bar in the chuck for this program.
 
 If each step is as described, your machine reads continuous A, `G93` and
 `G94` as the post writes them. Please record the PathPilot version and the
-result on issue #1904.
+result in a new issue, with the CamCraft version and the program used.
 
 ## Before you cut the bar
 
 The program leaves the chuck-side end face, so it does not cut through the
-bar. That removes the limit that this guide had before (issue
-[#2343](https://github.com/NeoTech/Camcraft/issues/2343)). No complete
+bar. No complete
 continuous program has been cut on a machine yet. These points stay with
 you:
 

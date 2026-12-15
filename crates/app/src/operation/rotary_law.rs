@@ -30,7 +30,9 @@ pub(super) fn rotary_tolerance(params: &OpParams) -> Option<f64> {
         | OpParams::RotaryOffset { tolerance, .. }
         // The flow band's scallop budget (#2826): the same radial
         // field judges its passes and cylinders.
-        | OpParams::RotaryFlow { tolerance, .. } => Some(*tolerance),
+        | OpParams::RotaryFlow { tolerance, .. }
+        // #6462: the guided passes' budget, the same radial field.
+        | OpParams::RotaryGuided { tolerance, .. } => Some(*tolerance),
         _ => None,
     }
 }

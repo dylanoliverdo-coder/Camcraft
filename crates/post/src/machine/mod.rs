@@ -16,20 +16,34 @@ pub mod envelope;
 mod operator_side;
 pub use operator_side::OperatorSide;
 mod kind;
+pub mod marking_head;
+pub use marking_head::MarkingHead;
 pub(crate) mod installation;
-pub use installation::{ControllerIdentity, ToolChangeMode};
+pub use installation::{
+    ControllerIdentity, DNumberRule, GCodeSystem, HaasControl, ManualChangeVerified, ToolChangeMode,
+};
 mod no_spindle;
 mod parse;
+mod parse_parts;
 mod plasma;
 mod post_name;
 mod waterjet;
 pub use waterjet::waterjet_refusals;
+mod laser;
+pub use laser::laser_refusals;
+mod limits;
+mod readout;
 mod rows;
+mod stated_travel;
 mod swing;
+pub mod tilt_chain;
+pub use swing::{turns_work, work_length_refusals, WORK_LENGTHS};
 mod tooling;
 pub mod reservations;
 mod tree;
 mod trunnion;
+mod urdf;
+mod urdf_keys;
 
 pub use def::*;
 pub use direction::{inverted_axis_line, inverted_motion, inverted_phrase, untranslated_inversion, AxisDirection};
@@ -47,9 +61,12 @@ pub use post_name::{parse_post_name, post_name_refusal};
 pub use tooling::{mount_check, tooling_refusals, HolderInfo, HolderLookup, SPINDLE_MOUNTS};
 pub use tree::{parse_mch_tree, MachineTree, MovingSide, PartKind, SpindleBody, ToolStation, TreePart};
 pub use trunnion::{trunnion_refusals, RotarySignConvention};
+pub use urdf::{urdf_refusals, urdf_text_refusals, UrdfJointMap, UrdfRootFrame, UrdfSpec};
 
 mod check;
 mod judge;
-pub use check::{MachineCheck, SourceLocation, REPORT_CAP};
+mod span;
+pub use span::Extent;
+pub use check::{spindle_range_warning, MachineCheck, SourceLocation, REPORT_CAP, SPINDLE_FIX};
 // Shared with the app-specific plasma, waterjet, EDM and posted-lathe checks.
 pub use judge::{fine_bore_gate, move_extremes, say, slowest_axis, tap_gate};

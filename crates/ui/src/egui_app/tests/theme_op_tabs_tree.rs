@@ -4,7 +4,12 @@
 //! tokens; no HSMWorks material involved.
 
 use super::*;
-use crate::egui_app::{browser_pane, op_page, op_tabs, painted, theme, theme_files};
+use std::collections::HashMap;
+
+use solidcraft_ui_kit::browser::BrowserState;
+
+use crate::egui_app::browser_tree::Leaf;
+use crate::egui_app::{browser_kit, browser_pane, op_page, op_tabs, theme, theme_files, tree_rows};
 use crate::state::HoverHit;
 use camcraft_app::commands::CreateOperation;
 use camcraft_app::operation::{OpType, SrcRef};
@@ -158,7 +163,7 @@ fn check_op_tabs(tag: &str, pal: theme::Tokens, exp: OpTabExpect) {
     let sel = shapes
         .iter()
         .find_map(|s| match s {
-            egui::Shape::Rect(r) if r.fill == pal.accent => Some(r.clone()),
+            egui::Shape::Rect(r) if r.fill == pal.accent_fill() => Some(r.clone()),
             _ => None,
         })
         .unwrap_or_else(|| panic!("{tag} selected tab fill"));
@@ -227,59 +232,37 @@ fn op_tabs_respect_theme_tokens_and_clamps() {
 }
 
 #[test]
-fn ribbon_min_label_floor_comes_from_theme() {
-    let measure = |pal: theme::Tokens| -> f32 {
-        let mut h = Harness::builder()
-            .with_size(Vec2::new(120.0, 80.0))
-            .build_ui(move |ui| {
-                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(40.0, pal.cell_h));
-                painted::cell(ui, egui::Id::new("min_floor"), rect, "Operation", &pal, true, false, None);
-            });
-        h.run_steps(2);
-        collect_shapes(&h)
-            .into_iter()
-            .find_map(|s| match s {
-                egui::Shape::Text(t) if t.galley.text() == "Operation" => Some(t.galley.job.sections[0].format.font_id.size),
-                _ => None,
-            })
-            .expect("cell label text")
-    };
-    near(measure(theme::Tokens::DARK), 10.0, "dark min label floor");
-    near(measure(parse_custom()), 14.0, "custom min label floor");
-    near(measure(parse_clamped()), 16.0, "clamped floor capped by start font_label");
-}
-
-#[test]
 fn browser_tree_and_pane_follow_theme_tokens() {
-    let make_row = |label: &str, suffix: &str, kind, icon, depth| painted::Row {
+    // #5952: the rows are the kit Browser's. Its geometry is the kit's
+    // (one indent per depth), the row glyph CamCraft paints sits in the
+    // kit's 16-point icon slot, and the pane's own strip keeps our tokens.
+    let make_row = |label: &str, suffix: &str, kind, icon, depth| tree_rows::Row {
         label: label.into(),
         suffix: suffix.into(),
         kind,
         icon,
-        badge: None,
+        state: None, live: None,
         selected: false,
         hidden: false,
         depth,
     };
     let make_rows = || {
         vec![
-            make_row("Setups", "", painted::Kind::Section, Some(Icon::Setup), 0),
-            make_row("Setup1", "", painted::Kind::Setup(true), None, 1),
-            painted::Row {
-                badge: Some(Icon::BadgeOk),
-                ..make_row("LongContourOperationName", "ok", painted::Kind::Op, Some(Icon::Toolpaths), 2)
-            },
+            make_row("Setups", "", tree_rows::Kind::Section, Some(Icon::Setup), 0),
+            make_row("Setup1", "", tree_rows::Kind::Setup(true), None, 1),
+            make_row("LongContourOperationName", "ok", tree_rows::Kind::Op, Some(Icon::Toolpaths), 2),
         ]
     };
-    let tree_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(260.0, 200.0));
-    let run_tree = |pal: theme::Tokens, with_icons: bool| -> Vec<egui::Shape> {
-        let rows = make_rows();
-        let mut h = Harness::builder()
-            .with_size(Vec2::new(300.0, 240.0))
-            .build_ui(move |ui| {
+    let leaves = || vec![Leaf::Setups, Leaf::Setup("Setup1".into()), Leaf::Op("LongContourOperationName".into())];
+    let run_tree = |with_icons: bool| -> Vec<egui::Shape> {
+        let (rows, leaves) = (make_rows(), leaves());
+        let mut h = Harness::builder().with_size(Vec2::new(300.0, 240.0)).build_ui_state(
+            move |ui, browser: &mut BrowserState| {
                 let icons = with_icons.then(|| IconSet::load(ui.ctx()));
-                painted::tree(ui, tree_rect, &rows, &pal, icons.as_ref());
-            });
+                let _ = browser_kit::show(ui, browser, &rows, &leaves, &HashMap::new(), icons.as_ref());
+            },
+            BrowserState::default(),
+        );
         h.run_steps(2);
         collect_shapes(&h)
     };
@@ -292,39 +275,18 @@ fn browser_tree_and_pane_follow_theme_tokens() {
             })
             .unwrap_or_else(|| panic!("missing tree text {prefix:?}"))
     };
-    let check_tree = |tag: &str, pal: theme::Tokens, inset: f32, indent: f32, glyph: f32, eye_w: f32, hdr_font: f32, sfx_gap: f32, pad_x: f32, eye_res: f32| {
-        let shapes = run_tree(pal, false);
-        let (sec, setup, op) = (find_txt(&shapes, "Setups"), find_txt(&shapes, "Setup1"), find_txt(&shapes, "LongContour"));
-        let label_dx = glyph * 0.5 + 4.0;
-        near(sec.pos.x, inset + label_dx, &format!("{tag} depth 0 label x"));
-        near(setup.pos.x - sec.pos.x, indent, &format!("{tag} depth 1 indent"));
-        near(op.pos.x - setup.pos.x, indent, &format!("{tag} depth 2 indent"));
-        near(sec.galley.job.sections[0].format.font_id.size, hdr_font, &format!("{tag} header font + boost"));
-        near(op.galley.job.sections[1].leading_space, sfx_gap, &format!("{tag} suffix gap"));
-        near(sec.galley.job.wrap.max_width, 260.0 - pad_x - (inset + label_dx), &format!("{tag} non-eye max_w"));
-        near(op.galley.job.wrap.max_width, 260.0 - eye_res - (inset + 2.0 * indent + label_dx), &format!("{tag} eye max_w"));
-        let eye = shapes
-            .iter()
-            .find_map(|s| match s {
-                egui::Shape::Rect(r) if r.rect.right() > 215.0 && r.corner_radius == egui::CornerRadius::same(4) => Some(r.rect),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("{tag} eye vector rect"));
-        near(eye.center().x, 260.0 - inset, &format!("{tag} eye center inset"));
-        near(eye.width(), eye_w, &format!("{tag} eye hit width"));
-        near(eye.height(), glyph, &format!("{tag} eye hit height"));
-
-        let tex = run_tree(pal, true);
-        let img = tex
-            .iter()
-            .find_map(|s| image_rect(s).filter(|r| r.left() < 40.0 && r.width() > 9.5))
-            .unwrap_or_else(|| panic!("{tag} textured tree icon"));
-        near(img.width(), glyph, &format!("{tag} tree glyph edge"));
-    };
-
-    check_tree("dark", theme::Tokens::DARK, 12.0, 16.0, 16.0, 18.0, 14.0, 6.0, 6.0, 24.0);
+    let tree = run_tree(false);
+    let (sec, op) = (find_txt(&tree, "Setups"), find_txt(&tree, "LongContour"));
+    assert!(op.pos.x > sec.pos.x, "a deeper row starts further right");
+    let suffix = find_txt(&tree, "ok");
+    assert!(suffix.pos.x > op.pos.x, "the suffix is drawn after the name");
+    let tex = run_tree(true);
+    let img = tex
+        .iter()
+        .find_map(|s| image_rect(s).filter(|r| r.width() > 9.5))
+        .unwrap_or_else(|| panic!("textured tree icon"));
+    near(img.width(), 16.0, "the row glyph fills the kit's icon slot");
     let custom = parse_custom();
-    check_tree("custom", custom, 18.0, 26.0, 22.0, 26.0, 17.0, 11.0, 10.0, 36.0);
 
     // 3. browser_pane header margin + drag insertion line stroke
     let mut seeded = ShellUi::seeded();
@@ -343,7 +305,7 @@ fn browser_tree_and_pane_follow_theme_tokens() {
             },
             seeded.state,
         );
-    bh.run_steps(2);
+    bh.run_steps(3);
     use egui_kittest::kittest::Queryable;
     let view_btn = bh.get_by_label("View").rect();
     let b_shapes = collect_shapes(&bh);
@@ -368,24 +330,25 @@ fn browser_tree_and_pane_follow_theme_tokens() {
             .unwrap_or_else(|| panic!("painted row {prefix:?}"))
     };
     let from = egui::pos2(80.0, find_row_y("Contour1"));
-    let to = egui::pos2(80.0, find_row_y("Contour2"));
+    // The top of the target row: the kit marks a drop before it there.
+    let to = egui::pos2(80.0, find_row_y("Contour2") - 4.0);
     bh.input_mut().events.push(egui::Event::PointerMoved(from));
-    bh.run();
+    bh.run_steps(3);
     bh.input_mut().events.push(egui::Event::PointerButton {
         pos: from,
         button: egui::PointerButton::Primary,
         pressed: true,
         modifiers: egui::Modifiers::NONE,
     });
-    bh.run();
+    bh.run_steps(3);
     bh.input_mut().events.push(egui::Event::PointerMoved(to));
-    bh.run();
+    bh.run_steps(3);
     let drag_line = collect_shapes(&bh)
         .into_iter()
         .find_map(|s| match s {
-            egui::Shape::LineSegment { stroke, .. } if stroke.color == custom.accent => Some(stroke.width),
+            egui::Shape::LineSegment { stroke, .. } if (stroke.width - 2.0).abs() < 0.01 => Some(stroke.width),
             _ => None,
         })
-        .expect("drag insertion rule painted");
-    near(drag_line, 5.0, "custom drag insertion rule stroke width");
+        .expect("the kit's drop rule is painted");
+    near(drag_line, 2.0, "the kit's drop rule");
 }

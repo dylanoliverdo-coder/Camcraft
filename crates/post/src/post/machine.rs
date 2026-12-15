@@ -146,6 +146,18 @@ pub fn mirror(m: &crate::machine::Machine) -> Value {
     {
         o.insert("safeRetractZ".to_owned(), json!(z));
     }
+    if let Some(tol) = m.arc_tolerance
+        && let Some(o) = out.as_object_mut()
+    {
+        o.insert("arcTolerance".to_owned(), json!(tol));
+    }
+    // #4587: a sheet machine's marking head (offset in mm, M code
+    // numbers), only when the file states one.
+    if let Some(h) = m.marking_head
+        && let Some(o) = out.as_object_mut()
+    {
+        o.insert("markingHead".to_owned(), json!({ "dx": h.dx, "dy": h.dy, "on": h.on_code, "off": h.off_code }));
+    }
     // #671: a declared plasma table says so, for the plasma post's
     // machine check; every other mirror is unchanged.
     if crate::machine::kind(Some(m)) == crate::machine::Kind::Plasma
@@ -158,6 +170,12 @@ pub fn mirror(m: &crate::machine::Machine) -> Value {
         && let Some(o) = out.as_object_mut()
     {
         o.insert("kind".to_owned(), json!("waterjet"));
+    }
+    // #4081: a laser keeps its kind through the CLI mirror, as a waterjet does.
+    if crate::machine::kind(Some(m)) == crate::machine::Kind::Laser
+        && let Some(o) = out.as_object_mut()
+    {
+        o.insert("kind".to_owned(), json!("laser"));
     }
     // #533: a wire or sinker EDM says its kind and its `edm` words (the
     // control's codes, D5, and whether it threads by itself) for the
@@ -196,6 +214,11 @@ pub fn mirror(m: &crate::machine::Machine) -> Value {
             }
             if let Some(f) = e.flushing {
                 eo.insert("flushing".to_owned(), json!(f.word()));
+            }
+            // #3597: the values this file marks as examples, only when
+            // marked, so the wire posts can warn when they use one.
+            if !e.example_values.is_empty() {
+                eo.insert("example_values".to_owned(), json!(e.example_values));
             }
             // #2686: the skim passes' flushing, only when stated.
             if let Some(f) = e.skim_flushing {
@@ -366,6 +389,11 @@ pub(super) fn flatten(m: &Value) -> Value {
         // length), so the raw door needs no unit scaling here.
         "edm": get(m, &["edm"]).filter(|e| e.is_object()).cloned().unwrap_or(Value::Null),
         "invertedAxes": super::invert::stated(m).map(|(_, l)| l).unwrap_or_default(),
+        // #4587: the marking head, through the mirror's door only (its
+        // offset is mm there); null when unstated, and for a raw file,
+        // whose lengths this door does not scale - a post then refuses
+        // a marking-head mark by name.
+        "markingHead": get(m, &["markingHead"]).filter(|h| h.is_object()).cloned().unwrap_or(Value::Null),
     });
     super::machine_installation::script_props(m, &mut props);
     props

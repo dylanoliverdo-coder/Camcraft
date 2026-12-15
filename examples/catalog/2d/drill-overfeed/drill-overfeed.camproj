@@ -1,5 +1,5 @@
 {
-  "version": 73,
+  "version": 88,
   "entities": [
     {
       "name": "DR-0600",
@@ -98,7 +98,7 @@
             "break_through_from": "full_diameter"
           }
         },
-        "stamp": 8818662597454712547,
+        "stamp": 117906196090760688,
         "cache": {
           "moves": [
             {
@@ -251,7 +251,7 @@
             }
           ],
           "notes": [
-            "through holes run 2.803 mm past the part bottom (Break-through), the deepest to Z-2.803",
+            "through holes run 2.803 mm past the part bottom (Break-through 1.000 mm from the full diameter, plus the 1.803 mm drill point), the deepest to Z-2.803",
             "Break-through below stock: the through hole at (-25.000, 0.000) runs to Z-2.803, 2.803 mm under the stock bottom Z0.000 - whatever the stock sits on is cut there; model the parallels, spoil board or fixture under it so the fixture laws judge it, or lower the Break-through"
           ]
         }

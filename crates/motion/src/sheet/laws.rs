@@ -41,25 +41,135 @@ use super::{Lit, Voice};
 /// the chords the laws sample a lit arc by.
 pub const FIT_TOL: f64 = 0.005;
 
-/// How far apart (mm) the contour and the chords are sampled.
+/// How far apart (mm) the nominal contour is sampled in [`cover_law`].
 const STEP: f64 = 0.25;
+
+struct ForbiddenEdge {
+    a: Point2,
+    b: Point2,
+    lo: Point2,
+    hi: Point2,
+}
+
+fn forbidden_edges(forbidden: &Region) -> Vec<ForbiddenEdge> {
+    let mut out = Vec::new();
+    for l in forbidden.loops() {
+        let p = l.points();
+        for i in 0..p.len() {
+            let (a, b) = (p[i], p[(i + 1) % p.len()]);
+            out.push(ForbiddenEdge {
+                a,
+                b,
+                lo: Point2::new(a.x.min(b.x), a.y.min(b.y)),
+                hi: Point2::new(a.x.max(b.x), a.y.max(b.y)),
+            });
+        }
+    }
+    out
+}
+
+/// Push every parameter `t in (0, 1)` where chord `a -> b` crosses or
+/// overlaps an edge of `forbidden`.
+fn chord_crossings(a: Point2, b: Point2, lo: Point2, hi: Point2, edges: &[ForbiddenEdge], ts: &mut Vec<f64>) {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let dd = dx * dx + dy * dy;
+    if dd <= 0.0 {
+        return;
+    }
+    let chord_len = dd.sqrt();
+    for e in edges {
+        if e.hi.x < lo.x || e.lo.x > hi.x || e.hi.y < lo.y || e.lo.y > hi.y {
+            continue;
+        }
+        let (ex, ey) = (e.b.x - e.a.x, e.b.y - e.a.y);
+        let (wx, wy) = (e.a.x - a.x, e.a.y - a.y);
+        let den = dx * ey - dy * ex;
+        let scale = chord_len * ex.hypot(ey);
+        if den.abs() <= 1e-12 * scale {
+            if (wx * dy - wy * dx).abs() <= 1e-9 * chord_len {
+                for q in [e.a, e.b] {
+                    let t = ((q.x - a.x) * dx + (q.y - a.y) * dy) / dd;
+                    if t > 0.0 && t < 1.0 {
+                        ts.push(t);
+                    }
+                }
+            }
+            continue;
+        }
+        let t = (wx * ey - wy * ex) / den;
+        let u = (wx * dy - wy * dx) / den;
+        if (-1e-12..=1.0 + 1e-12).contains(&u) && t > 0.0 && t < 1.0 {
+            ts.push(t);
+        }
+    }
+}
+
+/// First point on chord `a -> b` that lies inside `forbidden`, if any.
+/// Splits the chord at every boundary crossing so no thin feature can
+/// hide between fixed-step samples; non-finite coordinates fail closed.
+fn chord_enters(
+    forbidden: &Region,
+    edges: &[ForbiddenEdge],
+    f_lo: Point2,
+    f_hi: Point2,
+    a: Point2,
+    b: Point2,
+    ts: &mut Vec<f64>,
+) -> Option<Point2> {
+    if !(a.x.is_finite() && a.y.is_finite() && b.x.is_finite() && b.y.is_finite()) {
+        return Some(a);
+    }
+    let lo = Point2::new(a.x.min(b.x), a.y.min(b.y));
+    let hi = Point2::new(a.x.max(b.x), a.y.max(b.y));
+    if hi.x < f_lo.x || lo.x > f_hi.x || hi.y < f_lo.y || lo.y > f_hi.y {
+        return None;
+    }
+    if forbidden.contains(a) {
+        return Some(a);
+    }
+    if forbidden.contains(b) {
+        return Some(b);
+    }
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    if dx * dx + dy * dy <= 0.0 {
+        return None;
+    }
+    ts.clear();
+    ts.push(0.0);
+    ts.push(1.0);
+    chord_crossings(a, b, lo, hi, edges, ts);
+    ts.sort_by(f64::total_cmp);
+    for w in ts.windows(2) {
+        if w[1] <= w[0] {
+            continue;
+        }
+        let mid_t = 0.5 * (w[0] + w[1]);
+        let q = Point2::new(a.x + dx * mid_t, a.y + dy * mid_t);
+        if forbidden.contains(q) {
+            return Some(q);
+        }
+    }
+    None
+}
 
 /// Every lit move of every closed contour keeps its kerf off the part.
 pub fn kerf_law(path: &Toolpath, spans: &[Lit], forbidden: &Region, v: Voice) -> Result<(), GenError> {
+    let bounds = forbidden.bounds();
+    let edges = if bounds.is_some() { forbidden_edges(forbidden) } else { Vec::new() };
+    let mut ts = Vec::new();
     for sp in spans.iter().filter(|s| s.role != ContourRole::Open) {
         for i in sp.on..=sp.off {
             let Some(m) = path.moves.get(i) else { continue };
             for (a, b) in m.chords(FIT_TOL) {
-                let k = (dist(a, b) / STEP).ceil().clamp(1.0, 4096.0) as u32;
-                for j in 0..=k {
-                    let f = f64::from(j) / f64::from(k);
-                    let q = Point2::new(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f);
-                    if forbidden.contains(q) {
-                        return Err(v.invalid(format!(
-                            "contour C{}: move {i} would carry the kerf into the part near X{:.3} Y{:.3} - refused",
-                            sp.contour, q.x, q.y
-                        )));
-                    }
+                let hit = match bounds {
+                    Some((f_lo, f_hi)) => chord_enters(forbidden, &edges, f_lo, f_hi, a, b, &mut ts),
+                    None => (!(a.x.is_finite() && a.y.is_finite() && b.x.is_finite() && b.y.is_finite())).then_some(a),
+                };
+                if let Some(q) = hit {
+                    return Err(v.invalid(format!(
+                        "contour C{}: move {i} would carry the kerf into the part near X{:.3} Y{:.3} - refused",
+                        sp.contour, q.x, q.y
+                    )));
                 }
             }
         }

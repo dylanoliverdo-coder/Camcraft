@@ -12,6 +12,29 @@ use super::*;
 /// the name is part of the question. Callers that build a stamp for an
 /// operation that has no entity yet (or none that matters) pass `""`,
 /// which reads as "no predecessors" and writes no rest term.
+/// The generator-output version (#3704): the second rule at the salt. A
+/// change of generator output that fixes a defect bumps this number in the
+/// same PR, and every cache a project saved under the old number reads
+/// Stale once and clears on regenerate. A refactor whose output stays
+/// byte-identical does not bump it.
+/// 2 (#2443): Auto chose a drill cycle from the depth below the R plane,
+/// not the depth in material, so a shallow hole under a tall R plane got
+/// a peck cycle; a cache with the old cycle reads Stale.
+/// 3 (#4798): the drill kernels changed an entered peck below 0.25 d, and
+/// a radial through hole stopped without the drill point; a cache with the
+/// old pecks or the old depth reads Stale.
+/// 4 (#5781): under a WCS yaw a 2D Pocket plunged down a typed pre-drilled
+/// entry point at the turned place; a cache with the old plunge reads Stale.
+/// 5 (#5640): a pocket-family include that adds no area refuses by name
+/// (`INCLUDE_ADDS_NOTHING`) instead of cutting the whole area; a cache from
+/// the 4 law (#5781 only) reads Stale and the post refuses it.
+/// 6 (#6048): a 2D Pocket step below the 1 um posting lattice is refused
+/// by name; a cache with the old zero-word moves reads Stale.
+/// 7 (#6138): a lower level's entry rapid of a 2D Contour, Bore, Circular,
+/// Pocket or Adaptive stops at the plunge height over the floor above; a
+/// cache with the old low entry rapid reads Stale.
+pub const GENERATOR_OUTPUT_VERSION: u64 = 7;
+
 #[must_use]
 /// `setup` is the operation's declared setup (M3.2 A): the stock entity,
 /// the resolved heights and the re-machining mask all read it, so an
@@ -25,6 +48,93 @@ pub fn current_stamp(
     params: &OpParams,
     op_name: &str,
     setup: Option<&str>,
+) -> Option<GenStamp> {
+    stamp_at(world, tool_name, src, params, op_name, setup, GENERATOR_OUTPUT_VERSION)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test seam (#5766): digest as a document saved before the salt did.
+    static SKIP_R_PLANE_SALT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Test seam (#5617): digest as a document saved before the hidden-rest salt did.
+    static SKIP_HIDDEN_REST_SALT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn skip_r_plane_salt() -> bool {
+    SKIP_R_PLANE_SALT.with(std::cell::Cell::get)
+}
+
+#[cfg(not(test))]
+const fn skip_r_plane_salt() -> bool {
+    false
+}
+
+#[cfg(test)]
+fn skip_hidden_rest_salt() -> bool {
+    SKIP_HIDDEN_REST_SALT.with(std::cell::Cell::get)
+}
+
+#[cfg(not(test))]
+const fn skip_hidden_rest_salt() -> bool {
+    false
+}
+
+/// The digest at an explicit generator-output version - the test seam for
+/// the #3704 rule: version - 1 is the stamp a document saved before a bump
+/// carries.
+pub(super) fn stamp_at(
+    world: &World,
+    tool_name: &str,
+    src: &SrcRef,
+    params: &OpParams,
+    op_name: &str,
+    setup: Option<&str>,
+    generator_version: u64,
+) -> Option<GenStamp> {
+    stamp_salted(world, tool_name, src, params, op_name, setup, generator_version, true)
+}
+
+/// [`stamp_at`] with the #5681 thin-stock salt on or off - the test seam
+/// for that salt: `false` is the stamp a document saved before #5681
+/// carries.
+#[allow(clippy::too_many_arguments)] // stamp_at's inputs and the one salt seam
+fn stamp_salted(
+    world: &World,
+    tool_name: &str,
+    src: &SrcRef,
+    params: &OpParams,
+    op_name: &str,
+    setup: Option<&str>,
+    generator_version: u64,
+    thin_stock_5681: bool,
+) -> Option<GenStamp> {
+    stamp_full(world, tool_name, src, params, op_name, setup, generator_version, thin_stock_5681, SKIN_SALT)
+}
+
+/// The skin-law salt: #5680, moved by #6190 (a rapid's corner band no
+/// longer reads cleared, so a 5680-era cache reads Stale once).
+const SKIN_SALT: &[u8] = b"pocket3d-skin-lift-6190";
+
+/// The stamp a project saved under an older skin law carries: `salt` is
+/// that law's salt, empty before #5680 (the test seam of that salt).
+#[cfg(test)]
+fn stamp_skin_era(world: &World, tool_name: &str, src: &SrcRef, params: &OpParams, op_name: &str, setup: Option<&str>, salt: &[u8]) -> Option<GenStamp> {
+    stamp_full(world, tool_name, src, params, op_name, setup, GENERATOR_OUTPUT_VERSION, true, salt)
+}
+
+// One slot per input the digest reads, plus the #5681 and skin-law seams.
+#[allow(clippy::too_many_arguments)]
+fn stamp_full(
+    world: &World,
+    tool_name: &str,
+    src: &SrcRef,
+    params: &OpParams,
+    op_name: &str,
+    setup: Option<&str>,
+    generator_version: u64,
+    thin_stock_5681: bool,
+    skin_salt: &[u8],
 ) -> Option<GenStamp> {
     let mut h = std::hash::DefaultHasher::new();
     // v2: heights became From+Offset expressions and their resolved
@@ -44,45 +154,68 @@ pub fn current_stamp(
     // rapid verdicts judged it: it reads Stale once and regenerates.
     // Bump this salt again whenever a verify law a cache records changes.
     h.write(b"camcraft-op-stamp-v4");
-    // #2965: the multi-axis, rotary and cross-drill kinds answer to the
-    // first-traverse law now. Only their caches read Stale once; the
-    // salt above stays, so no other kind's stamp moves.
-    if super::first_traverse::newly_judged(params) {
-        h.write(b"first-traverse-2965");
+    // (#3704) The second rule at this salt: a change of generator output
+    // that fixes a defect makes old caches stale. The PR that changes what
+    // a generator emits - a moved start, dive, lead, level or entry, any
+    // emitted move - bumps GENERATOR_OUTPUT_VERSION above in the same PR.
+    // Every cache stamped under the lower number reads Stale once and
+    // clears on regenerate (the one-time churn the salt bumps above
+    // produce; one knob for the output itself, beside the verify-law
+    // knobs). A refactor whose output is byte-identical does not bump it.
+    // PR #3684 changed where the levels above a tabbed contour start and
+    // would have bumped it, so the project saved before it reads Stale
+    // instead of posting the old 18 mm plunge at the first tab window.
+    h.write_u64(generator_version);
+    // #4062: cached milling envelopes have no finished-part verdict
+    // for vertical rapids until the operation is generated again.
+    let kind = params.kind().info();
+    if kind.mode == crate::verify::Mode::Envelope && kind.section != Section::Turning {
+        h.write(b"vertical-rapid-part-4062");
     }
-    // #3077: the cross drill's first rapid from the turret's index
-    // position is judged now; only its caches read Stale once.
-    if matches!(params, OpParams::Drill { cross, .. } if !cross.is_empty()) {
-        h.write(b"live-traverse-3077");
+    // #5617: milling Envelope and Rotary hidden-rest now reads the setup stock
+    // solid; pre-fix saved caches can hold a stale blocking Envelope warning
+    // until regenerated. Turning envelopes use `envelope_scan_turned`.
+    if matches!(kind.mode, crate::verify::Mode::Envelope | crate::verify::Mode::Rotary)
+        && kind.section != Section::Turning
+        && !skip_hidden_rest_salt()
+    {
+        h.write(b"finish-envelope-hidden-rest-stock-5617");
     }
-    // #3081: a 3+2 plane whose tool axis points down toward the table
-    // now gets a verdict (it had a note). Only tilted caches read Stale
-    // once; the salt above stays, so no other kind's stamp moves.
-    if params.tilt().is_some() {
-        h.write(b"first-traverse-table-3081");
+    // Closed model chamfers now verify the arcs that will post (#6382: Auto on picked rings is salted too).
+    if super::contour_auto_pick::chamfer_stamp_salt(src, params, &mut h) {
+        h.write(b"closed-model-chamfer-arcs-4411");
     }
-    // #3083: a mill kind on a mill-turn setup answers to the first-
-    // traverse laws now. Only those caches read Stale once; the salt
-    // above stays, so no mill's stamp moves.
-    if super::first_traverse::newly_judged_on(crate::machine::kind_of_setup(world, setup), params) {
-        h.write(b"first-traverse-mill-turn-3083");
+    // #4649: published sketch chamfers could cache overlapping rides before
+    // selection validation. Regenerate those caches without churning models.
+    let sketch_chamfer = super::is_sketch_chamfer(world, src, params);
+    if sketch_chamfer {
+        h.write(b"closed-sketch-chamfer-selection-4649-v2");
     }
-    // #3096: a rotary kind on a lathe or a mill-turn setup, likewise.
-    if super::rotary_traverse::newly_judged_on(crate::machine::kind_of_setup(world, setup), params) {
-        h.write(b"live-traverse-rotary-3096");
+    // #5609: a pocket on a picked layer could cache a path made without a
+    // loop that the chainer rejected. Those caches read Stale; a layer that
+    // chains whole keeps its stamp.
+    if super::area_sketch::lost_picked_geometry(world, src, params) {
+        h.write(b"picked-layer-lost-loop-5609");
     }
-    // #3084: a multi-axis or rotary kind read through every pose of its
-    // machine's work-turning rotaries; only those caches read Stale once.
-    if super::first_traverse_posed::newly_judged(world, setup, params) {
-        h.write(b"first-traverse-posed-3084");
+    // #5680: a 3D Pocket that keeps less stock than an operation ahead of
+    // it feeds its links through the skin that operation left, and verify
+    // judges its rapids against that skin. Only those caches read Stale
+    // once; a 3D Pocket with no thicker leave ahead keeps its stamp.
+    if !skin_salt.is_empty() && crate::rest::thicker_leave_ahead(world, op_name, params) {
+        h.write(skin_salt);
     }
-    // #3100: a user's own post script that declares its rotary order is
-    // taken at its word with a note on the path; a cache made under
-    // another post has no note, so it must read Stale once.
-    if super::first_traverse_posed::post_order(world, setup, params).custom {
-        h.write(b"first-traverse-declared-3100");
-    }
+    // #5821: the 2D start-side air entry reads a model stock's whole
+    // silhouette; only those caches read Stale once.
+    super::stamp_air_stock::write(world, setup, params, &mut h);
+    traverse::write(world, setup, params, &mut h); // the traverse-law salts (#2965 to #3100, #6021), in their old order
+    super::stamp_6124::write(src, params, &mut h); super::stamp_6548::write(params, &mut h); // #6124: whole-model 3D roughs; #6548: closed-ring stay-down
+    super::stamp_6168::write(params, &mut h); // #6168: Rotary Offset uncut stock
     let w = |h: &mut std::hash::DefaultHasher, v: f64| h.write(&v.to_bits().to_le_bytes());
+    // #3406: turning the part changes generation and verification,
+    // including the axial Drill law. A mode edit invalidates the cache.
+    if crate::part_in_spindle::of(world, setup).is_some() {
+        h.write(crate::part_in_spindle::work_kind(world, setup).word().as_bytes());
+    }
     super::stamp_tool::write(world, tool_name, params, &mut h)?;
     if let OpParams::WireContour(op) = params {
         super::wire_op::stamp_condition(world, setup, tool_name, op, &mut h);
@@ -130,15 +263,28 @@ pub fn current_stamp(
         }
     }
     params.stamp_with(world, setup, Some(src), &mut h);
+    super::contour_sketch_pick::stamp_authored_direction(world, src, params, &mut h);
     if let OpParams::Deburr { exclude_edges, .. } | OpParams::MultiAxisDeburr { exclude_edges, .. } = params {
         super::deburr_picks::stamp_inputs(world, setup, src, exclude_edges, &mut h)?;
     }
+    // #5637 (holder's own outline): a Multi-Axis Deburr cache saved before the holder
+    // sweep can hold an old path or a false gouge under `OpStatus::Ok`: Stale once.
+    super::stamp_deburr_holder::salt(world, tool_name, params, &mut h);
+    super::stamp_deburr::write(params, &mut h);
     // #2848: a rotary op's picks named the whole model before. A path
     // cached under that reading is stale until the op is generated again.
     if matches!(src, SrcRef::Selection(_))
         && matches!(params, OpParams::RotaryContour { .. } | OpParams::RotaryParallel { .. } | OpParams::RotaryOffset { .. })
     {
         h.write(b"rotary-picked-faces-v1");
+    }
+    // #5681: a 3D Pocket on a stock read from a model proves its air
+    // entry against the stock's whole silhouette now, and its post gate
+    // reads law (d4) there. A cache made before can hold a plunge through
+    // a thin flange with no verdict on it: it reads Stale once. A box or
+    // cylinder stock keeps its stamp.
+    if thin_stock_5681 && matches!(params, OpParams::Pocket3D { .. }) && super::stamp_stock::stock_from_model(world, setup) {
+        h.write(b"thin-stock-air-5681");
     }
     // #3452: a part-off cached before the kerf moved to the chuck side of
     // the end face cut half a blade into the part. Such a path is stale
@@ -197,6 +343,7 @@ pub fn current_stamp(
         params,
         OpParams::RotaryContour { .. } | OpParams::RotaryParallel { .. } | OpParams::RotaryOffset { .. }
             | OpParams::RotaryFlow { .. }
+            | OpParams::RotaryGuided { .. }
     ) {
         match crate::rotary_stated::axis_lines(world, setup, params) {
             Some(Ok(lines)) => {
@@ -237,6 +384,9 @@ pub fn current_stamp(
                     w(&mut h, v);
                 }
                 write_sketch_digest(&sketch, &mut h);
+                if sketch_chamfer {
+                    h.write_u64(sketch.data.primitive_signature());
+                }
             } else {
                 // #326: the pose in the setup's frame (as modelled: the
                 // document `Location`, the bytes every older stamp read).
@@ -300,6 +450,11 @@ pub fn current_stamp(
                         } else {
                             write_sketch_digest(&sketch, &mut h);
                         }
+                        if sketch_chamfer {
+                            // This source traversal already digests each
+                            // drawing once, including nonadjacent picks.
+                            h.write_u64(sketch.data.primitive_signature());
+                        }
                     } else {
                         let loc = crate::setup_align::pose_in(world, &entity, setup).unwrap_or_default();
                         for v in [
@@ -320,12 +475,11 @@ pub fn current_stamp(
             }
         }
     }
-    // Issue #156 (generalising #77/#91's Drill term): every op whose
-    // verdict reads the setup's stock beside its source - the rapid-in-
-    // stock laws, the prior acquittal, the reach, R-plane and meridian
-    // laws - digests that stock, so a stock edit after generation reads
-    // Stale and the post refuses until it is regenerated. The set is
-    // `stamp_stock::reads_setup_stock`'s.
+    // Issue #156 (generalising #77/#91's Drill term): every op whose verdict reads
+    // the setup's stock beside its source - the rapid-in-stock laws, the prior
+    // acquittal, the reach, R-plane and meridian laws - digests that stock, so a
+    // stock edit after generation reads Stale and the post refuses until it is
+    // regenerated. The set is `stamp_stock::reads_setup_stock`'s.
     if super::stamp_stock::reads_setup_stock(src) {
         super::stamp_stock::write_setup_stock(world, setup, &mut h)?;
     }
@@ -350,6 +504,7 @@ pub fn current_stamp(
         h.write_u8(b'R');
         h.write_u64(digest);
     }
+    super::tap_pair::stamp_into(&mut h, world, op_name, tool_name, params, setup); // #6125
     // M3.2 B what-the-program-clamps-to is deliberately NOT here.
     // Workholding - user fixtures and the machine-derived table and
     // spindle bands - rides the post's LIVE verification gate, exactly
@@ -370,10 +525,18 @@ pub fn status_of(world: &World, entity: &flecs_ecs::prelude::Entity) -> OpStatus
     let Some(op) = model::operation_of(world, entity) else {
         return OpStatus::Never;
     };
+    let name = model::name_of(world, entity).unwrap_or_default();
+    // #4480: a failure record for the inputs as they are now comes first.
+    // A record about the program ahead applies while it is still not ready.
+    if super::failure_of(world, entity).is_some_and(|f| {
+        Some(f.stamp) == op_stamp(world, &op, &name)
+            && (!f.ahead || super::rest_op::ahead_not_ready(world, &name, &op))
+    }) {
+        return OpStatus::Failed;
+    }
     if !model::toolpath_nonempty(world, entity) {
         return OpStatus::Never; // no cache or a cache with no moves is no cache
     }
-    let name = model::name_of(world, entity).unwrap_or_default();
     match (op.stamp, op_stamp(world, &op, &name)) {
         (Some(stored), Some(now)) if stored == now => OpStatus::Ok,
         _ => OpStatus::Stale,
@@ -410,68 +573,8 @@ pub fn stale_reason(
     {
         return Some(why);
     }
-    match &op.src {
-        SrcRef::Stock => {
-            let stock_name = crate::setup::stock_entity_name(world, op.setup.as_deref());
-            if model::find_by_name(world, &stock_name).is_none() {
-                return Some("the stock no longer exists - set it up again".into());
-            }
-        }
-        SrcRef::Entity(name) => {
-            if model::find_by_name(world, name).is_none() {
-                return Some(format!("its geometry source '{name}' was deleted"));
-            }
-        }
-        SrcRef::Selection(items) => {
-            for g in items {
-                let Some(e) = model::find_by_name(world, &g.entity) else {
-                    return Some(format!("'{}' was deleted", g.entity));
-                };
-                if let Some(sketch) = crate::sketch::sketch_of(world, &e) {
-                    let ok = match &g.feature {
-                        FeatureSel::SketchChain(id) => sketch.data.chains().find(*id).is_some(),
-                        FeatureSel::SketchLayer(layer) => sketch.data.layers().iter().any(|l| l == layer),
-                        _ => false,
-                    };
-                    if !ok {
-                        return Some(format!(
-                            "the picked feature of '{}' no longer exists in the DXF profile",
-                            g.entity
-                        ));
-                    }
-                    continue;
-                }
-                let Some(tris) = model::facets_of(world, &e) else {
-                    return Some(format!("'{}' no longer carries geometry", g.entity));
-                };
-                let features = model::features_of_local(&tris);
-                let (present, what) = match g.feature {
-                    FeatureSel::Face(id) => (
-                        revision::face_ids(&features).binary_search(&id).is_ok(),
-                        "face",
-                    ),
-                    FeatureSel::Patch(id) => (
-                        revision::patch_ids(&features).binary_search(&id).is_ok(),
-                        "welded face",
-                    ),
-                    FeatureSel::Chain(id) => (
-                        revision::chain_ids(&features).binary_search(&id).is_ok(),
-                        "edge chain",
-                    ),
-                    FeatureSel::Vertex(id) => (
-                        crate::geometry::feature::vertex_ids(&features).binary_search(&id).is_ok(),
-                        "vertex",
-                    ),
-                    FeatureSel::SketchChain(_) | FeatureSel::SketchLayer(_) => (false, "sketch feature"),
-                };
-                if !present {
-                    return Some(format!(
-                        "the picked {what} of '{}' no longer exists - the geometry moved",
-                        g.entity
-                    ));
-                }
-            }
-        }
+    if let Some(why) = stamp_stale::source_stale_reason(world, op.setup.as_deref(), &op.src) {
+        return Some(why);
     }
     for h in collect_heights(&op.params) {
         if let Some(missing) =
@@ -497,7 +600,7 @@ pub fn stale_reason(
     Some("the geometry or tool inputs changed since it was generated".into())
 }
 
-fn write_sketch_digest(sketch: &crate::schema::Sketch, h: &mut std::hash::DefaultHasher) {
+pub(super) fn write_sketch_digest(sketch: &crate::schema::Sketch, h: &mut std::hash::DefaultHasher) {
     h.write(b"sketch-data");
     if let Some(s) = &sketch.setup {
         h.write_u8(1);
@@ -524,3 +627,27 @@ fn write_sketch_digest(sketch: &crate::schema::Sketch, h: &mut std::hash::Defaul
     }
     h.write_usize(chains.rejected.len());
 }
+
+#[path = "stamp_stale.rs"] mod stamp_stale;
+pub use stamp_stale::edit_state::{EditState, edit_state_of, kept_overrides};
+
+#[path = "stamp_swarf.rs"]
+mod swarf;
+
+#[path = "stamp_traverse.rs"]
+mod traverse;
+
+#[cfg(test)]
+#[path = "stamp_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "stamp_skin_tests.rs"]
+mod skin_tests;
+
+#[cfg(test)]
+#[path = "stamp_5681_tests.rs"]
+mod thin_stock_tests;
+#[cfg(test)]
+#[path = "stamp_5617_tests.rs"]
+mod hidden_rest_5617_tests;

@@ -107,6 +107,29 @@ pub fn helical_refusal(facets: &[Triangle]) -> Option<GenError> {
     )))
 }
 
+/// Whether a threading insert `insert_width` wide fits the groove of
+/// a thread of `pitch` (#6383): flanks wider than the turn's own
+/// spacing would stand in the neighbouring groove's steel. The one
+/// predicate that Generate ([`thread_planned_in`]) and the edit-time
+/// advice both ask, so the two cannot disagree. It reads three plain
+/// numbers and needs no model. A NaN anywhere answers `false`
+/// (refused), never a silent fit.
+#[must_use]
+pub fn insert_fits_pitch(insert_width: f64, pitch: f64, tolerance: f64) -> bool {
+    insert_width < pitch - 2.0 * tolerance
+}
+
+/// The refusal text of [`insert_fits_pitch`], shared by Generate and
+/// the edit-time advice (#6383).
+#[must_use]
+pub fn insert_pitch_refusal(insert_width: f64, pitch: f64) -> String {
+    format!(
+        "a {insert_width:.3} wide insert does not fit a {pitch:.3} pitch - the V is wider than the \
+         groove it was asked to cut; its flanks would stand in the neighbouring \
+         turn. Grind narrower steel for a single-point thread"
+    )
+}
+
 /// Threading: ladder the V from a hair under the blank's crest
 /// down to the root, one helical pass per rung, each pass a full
 /// turn per pitch across the window's lattice of turns.
@@ -130,14 +153,17 @@ pub fn thread_planned_in(
     plan: &ThreadInfeed,
     stock: Option<StockEnv>,
 ) -> Result<Toolpath, GenError> {
-    if p.pitch <= 0.0 {
+    if !(p.pitch.is_finite() && p.pitch > 0.0) {
         return Err(GenError::Invalid("threading needs a positive pitch".into()));
     }
-    if p.depth <= 0.0 {
+    if !(p.depth.is_finite() && p.depth > 0.0) {
         return Err(GenError::Invalid("threading needs a positive thread depth".into()));
     }
-    if p.infeed <= 0.0 {
+    if !(p.infeed.is_finite() && p.infeed > 0.0) {
         return Err(GenError::Invalid("threading needs a positive infeed".into()));
+    }
+    if !(p.feed.is_finite() && p.plunge_feed.is_finite()) {
+        return Err(GenError::Invalid("threading needs finite feeds".into()));
     }
     if p.depth <= p.tolerance {
         return Err(GenError::Invalid(format!(
@@ -193,16 +219,9 @@ pub fn thread_planned_in(
             p.depth, ref_top
         )));
     }
-    // The V must FIT the pitch it cuts: flanks wider than the
-    // turn's own spacing would stand in the neighbouring groove's
-    // steel. Narrower, or a whirling head - not this kernel.
-    if p.insert_width >= p.pitch - 2.0 * p.tolerance {
-        return Err(GenError::Invalid(format!(
-            "a {:.3} wide insert does not fit a {:.3} pitch - the V is wider than the \
-             groove it was asked to cut; its flanks would stand in the neighbouring \
-             turn. Grind narrower steel for a single-point thread",
-            p.insert_width, p.pitch
-        )));
+    // The V must FIT the pitch it cuts (see `insert_fits_pitch`).
+    if !insert_fits_pitch(p.insert_width, p.pitch, p.tolerance) {
+        return Err(GenError::Invalid(insert_pitch_refusal(p.insert_width, p.pitch)));
     }
     // The full-form door: a wave whose flanks stop short of the
     // crest leaves crests standing NO pass can touch - the verdict
@@ -272,55 +291,80 @@ pub fn thread_planned_in(
             blade::MAX_RUNGS
         )));
     }
-    let c_first = c0 + k_lo * p.pitch;
-    let c_last = c0 + k_hi * p.pitch;
-    let n = ((k_hi - k_lo) * 2.0) as usize;
+    // #4740: the lead is `starts x pitch`. Start `j` enters `j` pitches
+    // further along the axis and returns to its meridian once a lead, so
+    // the starts together visit every lattice centre once. Each start
+    // must have a full turn in the window.
+    let starts = f64::from(plan.starts.max(1));
+    let lead = p.pitch * starts;
+    let span = k_hi - k_lo;
+    if starts > 1.0 && span + 1.0 < 2.0 * starts {
+        return Err(GenError::Invalid(format!(
+            "{starts:.0} starts at a {lead:.3} lead need {:.0} grooves in the window - it holds {:.0}, \
+             so a start would have no full turn; lengthen the window or state fewer starts",
+            2.0 * starts,
+            span + 1.0
+        )));
+    }
+    let n = (span * 2.0) as usize;
     let passes = plan.passes(ref_top, root, p.infeed)?;
     // The radius at each half-turn end (issue #419): the tip, lifted
     // where a chip-break dip stands. Dips off - the tip, bit for bit.
     let radii = thread_dips::radii(&plan.dips, &passes, ref_top, root, p.pitch, n)?;
     let s_out = f.station_of(p.clearance_z);
-    let ax = f.axis_point(c_first);
+    let ax = f.axis_point(c0 + k_lo * p.pitch);
     let center = Point2::new(ax.x, ax.y);
     // Toward the chuck (#629): each pass enters at the top lattice
     // point and falls half a pitch per half-turn to the bottom one;
     // the hand alone picks the turn's sense.
     let ccw = p.hand.ccw_for(true);
     let mut b = PathBuilder::new(f.point(rho_clear, s_out));
-    let first = b.moves_len();
-    // A pass's `shift` runs along its travel (#416), and every pass
-    // travels -Z here (#629): a shift `behind` the pass stands toward
-    // the free end, so the station offset is its negation.
-    // A flank plan's cycle starts where a pass at the crest would: the
-    // station the flank line meets the crest on (issue #416/#417).
-    if plan.method == InfeedMethod::Flank {
-        let back = (ref_top - root) * plan.flank_angle.to_radians().tan();
-        b.push(MoveKind::Rapid, f.point(rho_clear, c_last + back), None);
-    }
-    for (k, pass) in passes.iter().enumerate() {
-        let (t, off) = (pass.tip, -pass.shift);
-        let s0 = c_last + off;
-        b.push(MoveKind::Rapid, f.point(rho_clear, s0), None);
-        b.push(MoveKind::Feed, f.point(t, s0), Some(p.plunge_feed));
-        let row = radii.get(k);
-        for i in 1..=n {
-            let s = s0 - (i as f64) * (p.pitch * 0.5);
-            // Half-turn `i` counts along the travel (-Z, #629), so a
-            // dip's place in the row is measured from the entry end.
-            let t = row.and_then(|r| r.get(i)).copied().unwrap_or(t);
-            let to = if i % 2 == 0 {
-                f.point(t, s)
-            } else {
-                f.antipode(t, s)
-            };
-            b.push_arc(MoveKind::Feed, to, Some(p.feed), center, ccw);
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for j in 0..plan.starts.max(1) {
+        let j = f64::from(j);
+        // Whole turns of this start, and the lattice centres it enters
+        // and leaves on. One start: the top and bottom centres exactly.
+        let turns = ((span - j) / starts).floor();
+        let c_last = c0 + (k_hi - j) * p.pitch;
+        let c_first = c0 + (k_hi - j - turns * starts) * p.pitch;
+        let halves = (turns * 2.0) as usize;
+        let first = b.moves_len();
+        // A pass's `shift` runs along its travel (#416), and every pass
+        // travels -Z here (#629): a shift `behind` the pass stands toward
+        // the free end, so the station offset is its negation.
+        // A flank plan's cycle starts where a pass at the crest would: the
+        // station the flank line meets the crest on (issue #416/#417).
+        if plan.method == InfeedMethod::Flank {
+            let back = (ref_top - root) * plan.flank_angle.to_radians().tan();
+            b.push(MoveKind::Rapid, f.point(rho_clear, c_last + back), None);
         }
-        b.push(MoveKind::Rapid, f.point(rho_clear, c_first + off), None);
+        for (k, pass) in passes.iter().enumerate() {
+            let (t, off) = (pass.tip, -pass.shift);
+            let s0 = c_last + off;
+            b.push(MoveKind::Rapid, f.point(rho_clear, s0), None);
+            b.push(MoveKind::Feed, f.point(t, s0), Some(p.plunge_feed));
+            let row = radii.get(k);
+            for i in 1..=halves {
+                let s = s0 - (i as f64) * (lead * 0.5);
+                // Half-turn `i` counts along the travel (-Z, #629), so a
+                // dip's place in the row is measured from the entry end.
+                let t = row.and_then(|r| r.get(i)).copied().unwrap_or(t);
+                let to = if i % 2 == 0 {
+                    f.point(t, s)
+                } else {
+                    f.antipode(t, s)
+                };
+                b.push_arc(MoveKind::Feed, to, Some(p.feed), center, ccw);
+            }
+            b.push(MoveKind::Rapid, f.point(rho_clear, c_first + off), None);
+        }
+        spans.push((first, b.moves_len().saturating_sub(1)));
     }
-    let last = b.moves_len().saturating_sub(1);
     b.push(MoveKind::Rapid, f.point(rho_clear, s_out), None);
     let mut path = b.finish();
-    thread_cycle::attach_cycle(&mut path, first, last, ref_top, root, p, plan, &passes, &f, &sg, stock);
+    for (first, last) in spans {
+        thread_cycle::attach_cycle(&mut path, first, last, ref_top, root, p, plan, &passes, &f, &sg, stock);
+    }
     thread_dips::require_record(&plan.dips, &path)?;
     Ok(path)
 }

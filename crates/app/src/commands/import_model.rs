@@ -18,6 +18,7 @@ pub struct ImportModel {
     /// promises (#864); `None` at full fidelity. It lands with the mesh.
     pub coarse_mm: Option<f64>,
     pub file_tolerance: bool,
+    pub coarse_cause: crate::schema::CoarseCause,
     /// The STEP facet budget the mesh was made under when it is not the
     /// default (#1054); `None` for the default and for STL/OBJ. It lands
     /// with the mesh, so the model says how to import it again.
@@ -36,6 +37,12 @@ pub struct ImportModel {
     /// the UI checks while the project is open. `None` for a mesh handed
     /// in or a browser pick, which have no file to check again.
     pub source: Option<crate::schema::ModelSource>,
+    /// SolidCraft's face names over the facets of a `.sc` design (#3915,
+    /// `import::Graded::source_faces`). `None` otherwise.
+    pub source_faces: Option<std::sync::Arc<crate::geometry::source_faces::SourceFaces>>,
+    /// The B-rep faces and edges behind a STEP model's facets (#6594,
+    /// `import::Graded::brep_faces`). `None` otherwise.
+    pub brep_faces: Option<std::sync::Arc<crate::geometry::brep_faces::BrepFaces>>,
 }
 
 impl ImportModel {
@@ -51,6 +58,27 @@ impl ImportModel {
     /// it), is refused by name here, before any parsing.
     pub fn within(path: &Path, facet_budget: Option<u64>) -> Result<Self, CommandError> {
         Self::within_in(path, facet_budget, None)
+    }
+
+    /// #5955: [`ImportModel::within_in`] that stops when `stop` is set: a
+    /// STEP or Solidcraft read is cancelled at the kernel's next
+    /// cancellation point and refused. A read with no such point (STL,
+    /// OBJ) runs to its end; the caller discards its result.
+    pub fn within_in_stoppable(
+        path: &Path,
+        facet_budget: Option<u64>,
+        units: Option<Unit>,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<Self, CommandError> {
+        // The browser build has no kernel read to stop (and no worker
+        // thread); its import is refused or lands as `within_in` says.
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = stop;
+            Self::within_in(path, facet_budget, units)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        camcraft_geometry::with_user_stop(stop, || Self::within_in(path, facet_budget, units))
     }
 
     /// [`ImportModel::within`] with the caller's length unit for a STEP
@@ -81,7 +109,7 @@ impl ImportModel {
         {
             let (graded, sha256) = import::load_model_open_sourced(path, budget, units)?;
             let mut cmd = Self::graded(path, graded, facet_budget);
-            cmd.source = Some(crate::schema::ModelSource { path: path.to_string_lossy().into_owned(), sha256 });
+            cmd.source = Some(crate::schema::ModelSource { path: path.to_string_lossy().into_owned(), sha256, base: None });
             Ok(cmd)
         }
         #[cfg(target_arch = "wasm32")]
@@ -98,7 +126,8 @@ impl ImportModel {
     /// file-size cap, the STEP budget's bounds, the finite-mesh gate - so
     /// a picked file lands exactly as the same file opened from disk.
     /// A qualified native format (#1873) is refused by name: the external
-    /// converter reads a file on disk, and bytes in hand have none.
+    /// converter reads a file on disk, and bytes in hand have none (in the
+    /// browser, #1876, the refusal names the desktop app as the way out).
     pub fn from_bytes(file_name: &str, data: &[u8], facet_budget: Option<u64>) -> Result<Self, CommandError> {
         Self::from_bytes_in(file_name, data, facet_budget, None)
     }
@@ -136,6 +165,8 @@ impl ImportModel {
         cmd.notes = graded.notes;
         cmd.hole = graded.open;
         cmd.step_source = graded.step_source;
+        cmd.source_faces = graded.source_faces;
+        cmd.brep_faces = graded.brep_faces;
         cmd
     }
 
@@ -145,11 +176,14 @@ impl ImportModel {
             mesh,
             coarse_mm: None,
             file_tolerance: false,
+            coarse_cause: crate::schema::CoarseCause::General,
             facet_budget: None,
             notes: Vec::new(),
             hole: None,
             step_source: None,
             source: None,
+            source_faces: None,
+            brep_faces: None,
         }
     }
 
@@ -166,11 +200,19 @@ impl ImportModel {
         self
     }
 
+    /// Record the import cause of a coarser chord (#4670).
+    #[must_use]
+    pub fn with_coarse_cause(mut self, coarse_cause: crate::schema::CoarseCause) -> Self {
+        self.coarse_cause = coarse_cause;
+        self
+    }
+
     /// State the fidelity the mesh was imported at (#864).
     #[must_use]
     pub fn with_fidelity(mut self, coarse_mm: Option<f64>) -> Self {
         self.coarse_mm = coarse_mm;
         self.file_tolerance = false;
+        self.coarse_cause = crate::schema::CoarseCause::General;
         self
     }
 }
@@ -188,12 +230,20 @@ fn converted(path: &Path, _budget: usize, _units: Option<Unit>) -> Result<import
     Err(CommandError::Needs(no_converter(path)))
 }
 
-/// The refusal of a qualified native file where no converter can run.
+/// The refusal of a qualified native file where no converter can run:
+/// on the desktop, bytes in hand that are no file on disk.
+#[cfg(not(target_arch = "wasm32"))]
 fn no_converter(path: &Path) -> String {
     format!(
         "importing .{} needs the desktop app with cadmpeg and a file on disk; export the part to STEP first",
         native::extension(path)
     )
+}
+
+/// The refusal of a qualified native file in the browser (#1876).
+#[cfg(target_arch = "wasm32")]
+fn no_converter(path: &Path) -> String {
+    native::browser_refusal_text(&native::extension(path))
 }
 
 /// The facet budget an import runs under, checked before any parsing.
@@ -259,11 +309,13 @@ impl Command for ImportModel {
         // re-import is routed to UpdateModel by the caller, never here.
         model::set_rev(world, &entity, 1);
         crate::mesh_solids::set(world, &entity, self.mesh.solid_ranges());
-        crate::model_fidelity::set_with_cause(world, &entity, self.coarse_mm, self.file_tolerance);
+        crate::model_fidelity::set_with_reason(world, &entity, self.coarse_mm, self.file_tolerance, self.coarse_cause);
         crate::model_fidelity::set_budget(world, &entity, self.facet_budget);
         crate::mesh_open::set(world, &entity, self.hole.as_deref());
         crate::step_source::set(world, &entity, self.step_source.as_deref());
         crate::model_source::set(world, &entity, self.source.as_ref());
+        crate::source_faces::set(world, &entity, self.source_faces.as_ref());
+        crate::brep_faces::set(world, &entity, self.brep_faces.as_ref());
     }
 
     fn invert(&self, world: &World) {
@@ -273,5 +325,21 @@ impl Command for ImportModel {
         if let Some(entity) = model::find_by_name(world, &self.name) {
             model::remove(world, &entity);
         }
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    /// #1876: on the desktop, bytes in hand of a qualified native file are
+    /// refused with the desktop's own reason; the browser's wording ("in
+    /// the browser") is for the browser build only.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_desktop_refusal_says_a_file_on_disk() {
+        let text = no_converter(Path::new("Bracket.SLDPRT"));
+        assert!(text.contains(".sldprt") && text.contains("a file on disk"), "{text}");
+        assert!(!text.contains("in the browser"), "{text}");
     }
 }

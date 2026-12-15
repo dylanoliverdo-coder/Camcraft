@@ -138,6 +138,25 @@ fn every_solid_step_fixture_still_imports() {
     }
 }
 
+/// `box.step` in kilometres: a valid closed cube, 1 km a side, that the
+/// mesher refuses (the import's chord is under a millionth of the body).
+fn kilometre_box() -> String {
+    let text = std::fs::read_to_string(model("box.step")).expect("fixture");
+    let unit = "SI_UNIT(.MILLI.,.METRE.)";
+    assert_eq!(text.matches(unit).count(), 1, "fixture layout changed");
+    text.replace(unit, "SI_UNIT(.KILO.,.METRE.)")
+}
+
+#[test]
+fn a_valid_solid_the_mesher_refuses_is_not_called_a_corrupt_step() {
+    // #5792: the file was read; what failed is the mesh. The refusal says
+    // so, and keeps the mesher's reason.
+    let msg = import(kilometre_box()).expect_err("a body the mesher refuses must not import").to_string();
+    assert!(msg.contains("could not be tessellated: machining mesh: tolerance"), "the mesher's own refusal: {msg}");
+    assert!(!msg.contains("corrupt STEP"), "a mesher refusal is not a fault in the file: {msg}");
+    assert!(msg.starts_with("STEP model not meshed: solid #"), "{msg}");
+}
+
 /// One MCP `tools/call`, in process: the structured answer, or the refusal.
 fn mcp_import(path: &Path) -> Value {
     let mut server = Server::new();

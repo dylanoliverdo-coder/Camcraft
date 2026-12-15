@@ -17,6 +17,7 @@
 
 use camcraft_app::commands::{AddTool, CreateOperation, GenerateOperation, History, SetStock, TagFixture};
 use camcraft_app::geometry::{Point3, Triangle};
+use camcraft_app::machine::{self, AxisLimits, Machine};
 use camcraft_app::model;
 use camcraft_app::operation::{Height, OpParams, SrcRef};
 use camcraft_app::posting;
@@ -44,6 +45,7 @@ fn face_world() -> (World, History) {
         .expect("catalog entry");
     h.execute(&world, AddTool::new(&world, "EM-0400-2FL", tool).expect("catalog tool"));
     let params = OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         tilt: None,
         blend_turns: false, blend_radius: None,
@@ -100,12 +102,18 @@ fn a_retract_carrying_the_holder_into_a_clamp_arm_blocks_the_post() {
     let problems = posting::verification_gate(&world);
     assert_eq!(
         problems,
-        vec![format!("Face1: holder at move {last} strikes a fixture")],
-        "the retract's holder is named, nothing else is"
+        vec![format!("Face1: holder at move {last} strikes a fixture (Arm1)")],
+        "the refusal names the struck arm and the retract's holder"
     );
     // Generation speaks the same verdict.
     h.execute(&world, GenerateOperation::new(&world, "Face1").expect("regenerate"));
     assert_eq!(hits(&world), vec![(last, FixturePart::Holder)]);
+
+    plant(&world, &mut h, "Arm2", p(-40.0, 36.0, 109.0), p(-25.0, 46.0, 121.0));
+    assert_eq!(
+        posting::verification_gate(&world),
+        vec![format!("Face1: holder at move {last} strikes a fixture (Arm1, Arm2)")]
+    );
 }
 
 #[test]
@@ -114,22 +122,28 @@ fn a_plunge_starting_with_the_holder_in_a_clamp_arm_blocks_the_post() {
     // top is 112 at the plunge's start, 106.5 at its foot.
     let (world, mut h) = face_world();
     plant(&world, &mut h, "Arm1", p(-40.0, -45.0, 108.0), p(-25.0, -35.0, 120.0));
+    plant(&world, &mut h, "Arm2", p(-40.0, 35.0, 108.0), p(-25.0, 45.0, 120.0));
+    let last = model::find_by_name(&world, "Face1")
+        .and_then(|op| model::toolpath_of(&world, &op))
+        .map(|t| t.path.moves.len().saturating_sub(1))
+        .expect("a path");
     // Since #690 the face opens with an approach rapid (move 0) that ends
     // at clearance over the plunge, so its holder stands in the arm too:
-    // both are named, the plunge (move 1) and the approach into it.
+    // both name Arm1. The retract names only Arm2.
     let mut problems = posting::verification_gate(&world);
     problems.sort();
     assert_eq!(
         problems,
         vec![
-            "Face1: holder at move 0 strikes a fixture".to_string(),
-            "Face1: holder at move 1 strikes a fixture".to_string(),
+            "Face1: holder at move 0 strikes a fixture (Arm1)".to_string(),
+            "Face1: holder at move 1 strikes a fixture (Arm1)".to_string(),
+            format!("Face1: holder at move {last} strikes a fixture (Arm2)"),
         ]
     );
     h.execute(&world, GenerateOperation::new(&world, "Face1").expect("regenerate"));
     let mut got = hits(&world);
     got.sort_by_key(|&(at, _)| at);
-    assert_eq!(got, vec![(0, FixturePart::Holder), (1, FixturePart::Holder)]);
+    assert_eq!(got, vec![(0, FixturePart::Holder), (1, FixturePart::Holder), (last, FixturePart::Holder)]);
 }
 
 #[test]
@@ -140,4 +154,25 @@ fn the_same_arm_above_the_stack_posts() {
     plant(&world, &mut h, "Arm1", p(-40.0, 35.0, 112.0), p(-25.0, 45.0, 120.0));
     plant(&world, &mut h, "Arm2", p(-40.0, -45.0, 112.0), p(-25.0, -35.0, 120.0));
     assert!(posting::verification_gate(&world).is_empty(), "{:?}", posting::verification_gate(&world));
+}
+
+#[test]
+fn a_live_fixture_refusal_names_the_derived_machine_table() {
+    let (world, _) = face_world();
+    let axis = |name: &str, min| AxisLimits {
+        name: name.to_owned(),
+        travel: Some((min, 100.0)),
+        ..Default::default()
+    };
+    // The face cuts at Z 19.5. This machine's table is at Z 21.
+    let machine = Machine {
+        axes: vec![axis("X", -100.0), axis("Y", -100.0), axis("Z", 21.0)],
+        ..Default::default()
+    };
+    machine::set(&world, "table.mch", Some(&machine));
+    let problems = posting::verification_gate(&world);
+    assert!(
+        problems.iter().any(|problem| problem.starts_with("Face1: ") && problem.ends_with(" strikes a fixture (Machine/Table)")),
+        "{problems:?}"
+    );
 }

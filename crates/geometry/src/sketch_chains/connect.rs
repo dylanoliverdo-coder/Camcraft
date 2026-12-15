@@ -169,6 +169,13 @@ pub(super) fn connect(
                     closed: true,
                 }));
             }
+            // #5610: a piece whose ends lie within the tolerance cannot be told from a joint.
+            // It is refused by name and left out before the ends are joined, so its neighbours
+            // join only where their own ends lie within the tolerance: a wider gap stays open.
+            _ if dist(piece.a, piece.b) <= tol && !closes_on_itself(&piece) => {
+                let error = ChainError::DegenerateSegment { primitive: index };
+                out.push(Component::Rejected(vec![index], error));
+            }
             _ => items.push((index, piece)),
         }
     }

@@ -14,7 +14,7 @@ use crate::state::{CommandKind, EntryVerb, State};
 
 use super::browser_tree::{push_row, Leaf};
 use super::icons::Icon;
-use super::painted;
+use super::tree_rows;
 
 /// Menu items, keyed past every kind ordinal and `tree_menu`'s own verbs.
 pub(super) const ADD_PAUSE: usize = usize::MAX - 16;
@@ -33,7 +33,7 @@ pub(super) fn entry_row(
     name: &str,
     entity: &Entity,
     depth: usize,
-    rows: &mut Vec<painted::Row>,
+    rows: &mut Vec<tree_rows::Row>,
     leaves: &mut Vec<Leaf>,
 ) {
     let entry = program_entry::entry_of(&state.world, entity);
@@ -42,7 +42,7 @@ pub(super) fn entry_row(
         suffix.push_str("  SUPPRESSED");
     }
     let selected = camcraft_app::model::is_selected(&state.world, entity);
-    push_row(rows, leaves, name.to_owned(), suffix, painted::Kind::Section, Some(Icon::Post), selected, false, depth, Leaf::Entry(name.to_owned()));
+    push_row(rows, leaves, name.to_owned(), suffix, tree_rows::Kind::Section, Some(Icon::Post), selected, false, depth, Leaf::Entry(name.to_owned()));
 }
 
 /// The add rows every operation-list menu carries.

@@ -17,73 +17,69 @@ use camcraft_app::units::{self, Unit};
 
 use crate::state::State;
 
-const NOTE: Color32 = Color32::from_rgb(0x9E, 0xA8, 0xB8);
-const BAD: Color32 = Color32::from_rgb(230, 90, 80);
+fn note_ink() -> Color32 {
+    crate::egui_app::theme::current().tool_note
+}
 
 /// #3895: the picker without its Apply holder button - the pick, the
 /// gauge length, the projection and what the pick is. The tool library
 /// window's assembly group adds its own rows before the button. #3930:
-/// that group is the one place that draws the picker.
+/// that group is the one place that draws the picker. #4336 (U10): the
+/// rows read as the #3663 mock-up - Holder, Stick-out (the projection),
+/// then the holder's own gauge length; the group shows the total and the
+/// clamping-range check (`assembly_group`).
 pub(super) fn holder_fields(ui: &mut Ui, state: &mut State, u: Unit) {
-    ui.separator();
-    ui.strong("Holder library");
     let picked = state.tool_profile_ui.library.clone();
     let mut choose = None;
-    super::layout::prop_row(ui, "Library holder", |ui| {
-        egui::ComboBox::from_id_salt("tool_library_holder")
-            .selected_text(picked.as_deref().unwrap_or("choose a holder"))
-            .width(170.0)
-            .show_ui(ui, |ui| {
-                for r in holder_library::picker_rows() {
-                    let n = r.name();
-                    if ui.selectable_label(picked.as_deref() == Some(n.as_str()), &n).on_hover_text(describe_row(&r, u)).clicked() {
-                        choose = Some(n);
-                    }
-                }
-            });
+    super::layout::prop_row(ui, HOLDER, |ui| {
+        let rows = holder_library::picker_rows();
+        let items: Vec<super::layout::SearchItem> = rows
+            .iter()
+            .map(|r| {
+                let n = r.name();
+                let mut it = super::layout::SearchItem::new(n.clone(), picked.as_deref() == Some(n.as_str()));
+                it.hover = Some(describe_row(r, u));
+                it
+            })
+            .collect();
+        let shown = picked.as_deref().unwrap_or("choose a holder");
+        let (resp, chosen) = super::layout::searchable_combo(ui, "tool_library_holder", shown, 170.0, &items);
+        if let Some(i) = chosen {
+            choose = rows.get(i).map(|r| r.name());
+        }
+        let picker = egui::InnerResponse::new((), resp);
+        super::layout::name_by_row(ui, picker.response);
     });
     if let Some(n) = choose {
         state.pick_library_holder(&n);
     }
-    // The stored tool's shank: the one Apply holder judges, and (#2018)
-    // the one a Weldon row takes its bore from.
-    let shank = state.editor_stored_tool().map(|t| t.shank_d);
-    let pick = state.tool_profile_ui.library.clone();
-    if let Some(n) = &pick {
-        super::layout::prop_row_hint(
-            ui,
-            "Gauge length",
-            "from the gauge line (the spindle face) to the holder's nose face",
-            |ui| super::fields::num_row(ui, u, &mut state.tool_profile_ui.gauge),
-        );
-        super::layout::prop_row_hint(
-            ui,
-            "Projection",
-            "from the tool tip to the holder's nose face (the tool's stickout)",
-            |ui| super::fields::num_row(ui, u, &mut state.tool_profile_ui.projection),
-        );
-        // What the pick is: a Weldon row, or the entry it names.
-        let row = holder_library::picker_rows().into_iter().find(|r| r.name() == *n);
-        let what = row.map(|r| describe_row(&r, u)).or_else(|| holder_library::find(n).ok().map(|e| describe(&e, u)));
-        match shank.map(|s| holder_library::resolve(n, s).and_then(|e| e.fits_shank(s).map(|()| e))) {
-            // The resolved holder, bore and body as Apply lands them.
-            Some(Ok(e)) => {
-                ui.colored_label(NOTE, describe(&e, u));
-            }
-            Some(Err(err)) => {
-                if let Some(w) = what {
-                    ui.colored_label(NOTE, w);
-                }
-                ui.colored_label(BAD, err.to_string());
-            }
-            None => {
-                if let Some(w) = what {
-                    ui.colored_label(NOTE, w);
-                }
-            }
-        }
+    let Some(n) = state.tool_profile_ui.library.clone() else {
+        return;
+    };
+    super::layout::prop_row_hint(ui, STICK_OUT, "from the tool tip to the holder's nose face", |ui| {
+        super::fields::num_row(ui, u, &mut state.tool_profile_ui.projection)
+    });
+    super::layout::prop_row_hint(
+        ui,
+        HOLDER_GAUGE,
+        "the holder's own length: from the gauge line (the spindle face) to its nose face",
+        |ui| super::fields::num_row(ui, u, &mut state.tool_profile_ui.gauge),
+    );
+    // What the pick is: the entry as the tool's shank resolves it (a
+    // Weldon row takes its bore from the shank, #2018), else the row.
+    let shank = state.tool_ui.shank_d;
+    let what = holder_library::resolve(&n, shank).map(|e| describe(&e, u)).ok().or_else(|| {
+        holder_library::picker_rows().into_iter().find(|r| r.name() == n).map(|r| describe_row(&r, u))
+    });
+    if let Some(w) = what {
+        ui.colored_label(note_ink(), w);
     }
 }
+
+/// #4336: the row labels of the picker.
+pub(crate) const HOLDER: &str = "Holder";
+pub(crate) const STICK_OUT: &str = "Stick-out";
+pub(crate) const HOLDER_GAUGE: &str = "Holder gauge length";
 
 /// "Apply holder": queue the one `SetToolBody::library` of the pick.
 pub(super) fn apply_holder_button(ui: &mut Ui, state: &mut State) {
@@ -98,15 +94,21 @@ pub(super) fn apply_holder_button(ui: &mut Ui, state: &mut State) {
 }
 
 /// One line on what a picker row is: an entry as [`describe`] says, or
-/// a taper's Weldon row with the bores it takes the tool's shank into.
+/// a taper's Weldon or shrink-fit row with the bores it takes the tool's
+/// shank into.
 fn describe_row(r: &PickerRow, u: Unit) -> String {
     match r {
         PickerRow::Entry(e) => describe(e, u),
-        PickerRow::Weldon { taper: t, bores } => {
+        PickerRow::Weldon { taper: t, bores } | PickerRow::Shrink { taper: t, bores } | PickerRow::Hydraulic { taper: t, bores } => {
             let l = |v: f64| units::len(v, u, 2);
             let b: Vec<String> = bores.iter().map(|b| format!("Ø{}", l(*b))).collect();
+            let kind = match r {
+                PickerRow::Shrink { .. } => "shrink fit",
+                PickerRow::Hydraulic { .. } => "hydraulic expansion",
+                _ => "Weldon",
+            };
             format!(
-                "{} {} Ø{} × {} {}; Weldon, bore for the tool's shank: {}",
+                "{} {} Ø{} × {} {}; {kind}, bore for the tool's shank: {}",
                 t.name,
                 t.ring,
                 l(t.flange_d),
@@ -131,6 +133,12 @@ fn describe(e: &HolderEntry, u: Unit) -> String {
             l(er.max_bore)
         ),
         Clamp::Weldon { bore, body_d } => format!("Weldon bore Ø{}, body Ø{}", l(bore), l(body_d)),
+        Clamp::Shrink { bore, nose_d, body_d } => {
+            format!("shrink-fit bore Ø{}, nose Ø{}, body Ø{}", l(bore), l(nose_d), l(body_d))
+        }
+        Clamp::Hydraulic { bore, nose_d, body_d } => {
+            format!("hydraulic expansion bore Ø{}, tool side Ø{}, body Ø{}", l(bore), l(nose_d), l(body_d))
+        }
     };
     match e.taper {
         Some(t) => format!("{} {} Ø{} × {} {}; {nose}", t.name, t.ring, l(t.flange_d), l(t.flange_t), u.suffix()),

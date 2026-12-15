@@ -130,7 +130,12 @@ fn a_red_light_run_names_the_full_heavy_rerun_of_each_red_step() {
 
 #[test]
 fn the_law_names_the_light_lane_and_the_local_full_rerun() {
-    let law = scan::read(&root().join("AGENTS.md"));
+    // The rules live in AGENTS.md and its layers (AGENTS.md **Process layers**, #5359).
+    let law = ["AGENTS.md", "docs/process/testing.md", "docs/process/release.md"]
+        .iter()
+        .map(|p| scan::read(&root().join(p)))
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(law.contains("**The light lane**") && law.contains("`cargo xtask gate light`"), "AGENTS.md names the light tier");
     assert!(law.contains("**Heavy lanes at review**") && law.contains("`cargo xtask gate heavy [--base main]`"), "AGENTS.md keeps the heavy tier");
     assert!(law.contains("**Local full rerun**") && law.contains("--failed gate-logs/<run>"), "AGENTS.md names the local full rerun");

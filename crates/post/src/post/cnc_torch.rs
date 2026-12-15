@@ -13,7 +13,8 @@
 
 use super::js::Script;
 use super::PostError;
-use crate::cl::{ContourRole, PlasmaCut, TorchSpan};
+use super::cnc_signal::SignalRec;
+use crate::cl::{ContourRole, PlasmaCut, Signal, TorchSpan};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -29,6 +30,11 @@ pub struct PlasmaRec {
     pub pierce_delay: Option<f64>,
     pub auto_feed: bool,
     pub reversed: bool,
+    /// #4586: each cut starts off the plate edge.
+    pub edge_start: bool,
+    /// #4587: a marking section's dwell (seconds) and whether the
+    /// machine's marking head makes the marks. `None` on a cut.
+    pub mark: Option<(f64, bool)>,
 }
 
 /// One torch event: `Some(span)` strikes the arc before the next
@@ -51,6 +57,8 @@ impl PlasmaRec {
             pierce_delay: p.pierce_delay,
             auto_feed: p.auto_feed,
             reversed: p.reversed,
+            edge_start: p.edge_start,
+            mark: p.marks.as_ref().map(|m| (m.dwell, m.head)),
         }
     }
 
@@ -63,7 +71,10 @@ impl PlasmaRec {
             pierce_delay: self.pierce_delay,
             auto_feed: self.auto_feed,
             reversed: self.reversed,
+            edge_start: self.edge_start,
             torches: Vec::new(),
+            marks: self.mark.map(|(dwell, head)| crate::cl::MarkSet { dwell, head, at: Vec::new() }),
+            signals: Vec::new(),
         }
     }
 
@@ -93,18 +104,39 @@ impl PlasmaRec {
         }
         m.insert("PlasmaFeed".into(), json!(if self.auto_feed { "auto" } else { "stated" }));
         m.insert("PlasmaReversed".into(), json!(self.reversed));
+        if self.edge_start {
+            m.insert("PlasmaEdgeStart".into(), json!(true));
+        }
+        // #4587: a marking section says how long a mark lasts and who makes it.
+        if let Some((dwell, head)) = self.mark {
+            m.insert("MarkDwell".into(), json!(dwell));
+            m.insert("MarkHead".into(), json!(if head { "marker" } else { "torch" }));
+        }
         m
     }
 
     #[must_use]
     pub fn label(&self) -> String {
-        format!("plasma · kerf {:.3} mm{}", self.kerf, if self.control_comp { " · G41/G42" } else { "" })
+        let mark = self.mark.map_or_else(String::new, |(d, head)| {
+            format!(" · marks {d:.3} s by the {}", if head { "marking head" } else { "torch" })
+        });
+        format!("plasma · kerf {:.3} mm{}{mark}", self.kerf, if self.control_comp { " · G41/G42" } else { "" })
     }
 }
 
 /// The keys [`PlasmaRec::props`] may set - cleared at the section end.
-pub const KEYS: [&str; 7] =
-    ["PlasmaKerf", "PlasmaCompensation", "PierceHeight", "CutHeight", "PierceDelay", "PlasmaFeed", "PlasmaReversed"];
+pub const KEYS: [&str; 10] = [
+    "PlasmaKerf",
+    "PlasmaCompensation",
+    "PierceHeight",
+    "CutHeight",
+    "PierceDelay",
+    "PlasmaFeed",
+    "PlasmaReversed",
+    "PlasmaEdgeStart",
+    "MarkDwell",
+    "MarkHead",
+];
 
 impl TorchRec {
     #[must_use]
@@ -118,7 +150,7 @@ impl TorchRec {
     }
 
     fn span(&self) -> Option<TorchSpan> {
-        self.on.map(|(role, parent, small)| TorchSpan { contour: self.contour, role, parent, on: 0, off: 0, small })
+        self.on.map(|(role, parent, small)| TorchSpan { contour: self.contour, role, parent, on: 0, off: 0, small, tabbed: false })
     }
 
     /// The canonical line: the `.cl` record without its `; `.
@@ -126,7 +158,7 @@ impl TorchRec {
     pub fn line(&self) -> String {
         let l = match self.span() {
             Some(s) => s.on_line(),
-            None => TorchSpan { contour: self.contour, role: ContourRole::Open, parent: None, on: 0, off: 0, small: None }
+            None => TorchSpan { contour: self.contour, role: ContourRole::Open, parent: None, on: 0, off: 0, small: None, tabbed: false }
                 .off_line(),
         };
         format!("{}\n", l.trim_start_matches("; "))
@@ -171,6 +203,9 @@ pub fn parse_header(words: &str) -> Result<PlasmaRec, String> {
     if !ok(p.pierce_height) || !ok(p.cut_height) || !ok(p.pierce_delay) {
         return Err("PLASMA heights and delay must not be negative".into());
     }
+    if p.marks.as_ref().is_some_and(|m| !crate::cl::mark_dwell_ok(m.dwell)) {
+        return Err(format!("PLASMA MARK must be from 1 ms to {:.0} s", crate::cl::MAX_MARK_DWELL));
+    }
     Ok(PlasmaRec::from_cut(&p))
 }
 
@@ -200,6 +235,8 @@ pub fn parse_torch(words: &str) -> Result<TorchRec, String> {
 pub struct TorchLaw {
     header: bool,
     lit: Option<u32>,
+    /// #4583: the signal spans open inside the lit contour.
+    open: Vec<Signal>,
 }
 
 fn who(base: &BTreeMap<String, Value>) -> String {
@@ -242,6 +279,10 @@ impl TorchLaw {
                 true
             }
             (false, Some(c)) if c == t.contour => {
+                if let Some(g) = self.open.first() {
+                    warnings.push(format!("{w}plasma: C{c} goes out while {} is still open - refused", super::cnc_signal::word(g, true)));
+                    self.open.clear();
+                }
                 self.lit = None;
                 true
             }
@@ -254,6 +295,69 @@ impl TorchLaw {
                 false
             }
         }
+    }
+
+    /// A `MARK` record (#4587): true when `onMark` may fire. A mark
+    /// needs a header that states the dwell, a dark torch, and a script
+    /// that can voice it - a mark posted as nothing is a hole never
+    /// marked, and a mark made under a lit torch is a pierce.
+    pub fn mark(&self, s: &Script, base: &BTreeMap<String, Value>, warnings: &mut Vec<String>) -> bool {
+        let w = who(base);
+        if !self.header || !base.contains_key("MarkDwell") {
+            warnings.push(format!("{w}plasma: MARK with no PLASMA header that states MARK<ms> in force - refused"));
+            return false;
+        }
+        if let Some(c) = self.lit {
+            warnings.push(format!("{w}plasma: MARK while C{c} is lit - refused"));
+            return false;
+        }
+        if !s.hook_exists("onMark") {
+            warnings.push(format!(
+                "{w}marks hole centres (a center punch), but this post script does not define onMark - use a post that marks"
+            ));
+            return false;
+        }
+        true
+    }
+
+    /// A signal record (#4583): legal only while a torch is lit, a
+    /// start only when its signal is not open, an end only when it is.
+    /// True when the hook may fire; a script without the hooks is
+    /// refused by name - a THC lock or a signal is never dropped.
+    pub fn signal(&mut self, g: &SignalRec, s: &Script, base: &BTreeMap<String, Value>, warnings: &mut Vec<String>) -> bool {
+        let w = who(base);
+        let word = super::cnc_signal::word(&g.signal, g.start);
+        let Some(c) = self.lit else {
+            warnings.push(format!("{w}plasma: {word} with no torch lit - refused"));
+            return false;
+        };
+        let pos = self.open.iter().position(|o| *o == g.signal);
+        match (g.start, pos) {
+            (true, None) => self.open.push(g.signal.clone()),
+            (false, Some(k)) => {
+                self.open.remove(k);
+            }
+            (true, Some(_)) => {
+                warnings.push(format!("{w}plasma: {word} on C{c} while the same signal is already open - refused"));
+                return false;
+            }
+            (false, None) => {
+                warnings.push(format!("{w}plasma: {word} on C{c} closes no open signal - refused"));
+                return false;
+            }
+        }
+        let (on, off) = g.hooks();
+        if !(s.hook_exists(on) && s.hook_exists(off)) {
+            let what = match &g.signal {
+                Signal::ThcLock => "lock the torch height control (THC) where the path rules ask for it".to_owned(),
+                Signal::Named(n) => format!("hold the signal {n} an action point asks for"),
+            };
+            warnings.push(format!(
+                "{w}plasma: this post script does not define {on} / {off}, so it cannot {what} - use a post that can, or clear the rule"
+            ));
+            return false;
+        }
+        true
     }
 
     /// A rapid: never while lit.

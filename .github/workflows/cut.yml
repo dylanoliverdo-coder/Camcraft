@@ -1,15 +1,21 @@
-# Cut (#1413): the release gate tier of a cut, run on a self-hosted Linux
-# runner instead of the maintainer's checkout, then the tag and the release
-# build. Two manual starts per cut (AGENTS.md "A cut goes PR review -> merge
-# to main -> tag"):
-#   stage=gate  before the release PR merges: checks out release/vX.Y.0 and
-#               runs `cargo xtask gate release --no-snapshots`. gate-logs/ is
-#               always uploaded; a green, non-dry run also uploads the tested
-#               commit (cut-tip-vX.Y.0) for the tag stage. It tags nothing.
-#   stage=tag   after the release PR merged: takes the tip of the newest green
-#               gate run for the version, checks that main is the release PR's
-#               merge of exactly that tip with an empty `git diff $tip $m`
-#               (step 4's rule), tags $m and starts release.yml on the tag.
+# Cut (#1413): the release gate tier of a cut, run on self-hosted Linux
+# runners instead of the maintainer's checkout, then the tag and the release
+# build. Two manual starts per cut (AGENTS.md "A cut goes split -> gate ->
+# tag -> merge back"). main keeps merging during the cut (#5684):
+#   stage=gate  checks out release/vX.Y.0 (a split point of main plus release
+#               commits and copied cut fixes) and runs `cargo xtask gate
+#               release --no-snapshots`. gate-logs/ is always uploaded; a
+#               green, non-dry run also uploads the tested commit
+#               (cut-tip-vX.Y.0) for the tag stage. It tags nothing.
+#   stage=tag   before the release PR merges: takes the tip of the newest green
+#               gate run for the version, checks that release/vX.Y.0 is still
+#               at that tip, that its open PR into main has that head and
+#               that the PR has a counted clean review of that tip from a
+#               collaborator (#5727, .github/scripts/cut-review-check.sh),
+#               tags it vX.Y.0, tags its split point
+#               split/vX.Y.0 and starts release.yml on vX.Y.0. The head of
+#               main does not matter. The release branch goes back to main
+#               through its PR after the tag.
 # dry_run: the gate stage prints its plan (`--dry-run`) and runs nothing; the
 # tag stage runs every check and stops before the tag and the dispatch.
 # Safety: workflow_dispatch only - never push, pull_request or schedule
@@ -20,9 +26,21 @@
 # A tag pushed with GITHUB_TOKEN starts no workflow, so the tag job starts
 # release.yml itself with `gh workflow run --ref vX.Y.0` (a workflow_dispatch
 # by GITHUB_TOKEN is allowed): on a tag ref, release.yml's publish and pages
-# jobs run exactly as on a pushed tag. release.yml is unchanged.
+# jobs run exactly as on a pushed tag. release.yml is unchanged. The marker
+# split/vX.Y.0 does not match release.yml's tag filter.
 # The UI pixel-snapshot lanes are left out (goldens made on Windows) and stay
 # a local step at the cut, as do the Windows arms of per-OS pinned readings.
+# Sharded (#5153): the gate stage runs one job for each entry of the repository
+# variable CUT_GATE_RUNNERS, a JSON list of runner label lists, and each job
+# runs `cargo xtask gate release --lane k/n`: every step of the release plan is
+# in exactly one lane. The verdict job needs a green lane record from every
+# lane, and records the tested tip only then. With the variable unset the list
+# is the cut runner alone: one lane, as before. A lane may name
+# camcraft-post-merge; only the maintainer sets a repository variable.
+# The guard job refuses a list with any other runner class, or more than 16
+# lanes, before a lane starts (cargo xtask cut-runners, #5153).
+# Runners (#5684): one runner with camcraft-cut takes the cut; the other
+# runners continue to serve main and the PR tests (runners skill).
 # Provenance: our own release law (AGENTS.md "Commits and Releases"); GitHub's
 # public Actions documentation for the workflow syntax.
 name: Cut
@@ -35,7 +53,7 @@ on:
         required: true
         type: string
       stage:
-        description: 'gate: release gate on release/vX.Y.0 (before the release PR merges). tag: tag the merge and start release.yml (after it merges)'
+        description: 'gate: release gate on release/vX.Y.0. tag: tag the gated tip of release/vX.Y.0 and start release.yml (before the release PR merges)'
         required: true
         type: choice
         options: [gate, tag]
@@ -60,9 +78,50 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  gate:
+  guard:
+    # #5153: a lane may name camcraft-post-merge (the looser #3253 rule), and
+    # nothing else. This job refuses a list with another runner class, or more
+    # lanes than the plan can use, before any lane starts. The gate waits for
+    # it, and the verdict job names a refused list.
     if: ${{ inputs.stage == 'gate' }}
     runs-on: [self-hosted, camcraft-cut]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      lanes: ${{ steps.check.outputs.lanes }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: The runner list is allowed
+        id: check
+        shell: bash
+        env:
+          LANES: ${{ vars.CUT_GATE_RUNNERS }}
+        run: |
+          set -o pipefail
+          printf '%s' "$LANES" | cargo xtask cut-runners --max 16
+          if [ -z "${LANES//[[:space:]]/}" ]; then
+            lanes='[["self-hosted","camcraft-cut"]]'
+          else
+            lanes=$(printf '%s' "$LANES" | tr -d '\n\r')
+          fi
+          echo "lanes=$lanes" >> "$GITHUB_OUTPUT"
+
+  gate:
+    if: ${{ inputs.stage == 'gate' }}
+    needs: guard
+    # One job for each entry of CUT_GATE_RUNNERS (see the header). The gate
+    # commands are byte-identical to a single run: `--lane k/n` deals the same
+    # release plan, and a lane that fails does not stop the other lanes, so
+    # the verdict has a record from each one.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(needs.guard.outputs.lanes) }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 300
     permissions:
       contents: read
@@ -89,11 +148,18 @@ jobs:
           if ! head -n 1 RELEASE_NOTES.md | grep -qF "$VERSION"; then
             echo "::error::RELEASE_NOTES.md does not start with the $VERSION section"; exit 1
           fi
-          if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
-            echo "::error::tag v$VERSION already exists"; exit 1
-          fi
+          for t in "v$VERSION" "split/v$VERSION"; do
+            if git rev-parse -q --verify "refs/tags/$t" >/dev/null; then
+              echo "::error::tag $t already exists"; exit 1
+            fi
+          done
+          # Fail now, not after two hours of gate: the tag stage refuses the
+          # same branch.
+          split=$(bash .github/scripts/cut-branch-check.sh HEAD origin/main)
           echo "tip=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
-          echo "release/v$VERSION at $(git rev-parse HEAD), version $ver"
+          # The verdict job needs the same tested tip from every lane.
+          git rev-parse HEAD > lane-tip.txt
+          echo "release/v$VERSION at $(git rev-parse HEAD), split point $split, version $ver, lane $(( ${{ strategy.job-index }} + 1 ))/${{ strategy.job-total }}"
       - name: Release gate tier (no pixel snapshots)
         shell: bash
         # The UI suites open windows: under a runner service with no display
@@ -101,7 +167,7 @@ jobs:
         # requirements). sccache comes from the runner's own environment.
         run: |
           set -o pipefail
-          args=(xtask gate release --no-snapshots)
+          args=(xtask gate release --no-snapshots --lane "$(( ${{ strategy.job-index }} + 1 ))/${{ strategy.job-total }}")
           if [ "$DRY_RUN" = true ]; then args+=(--dry-run); fi
           wrap=()
           if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ] && command -v xvfb-run >/dev/null; then
@@ -116,35 +182,109 @@ jobs:
           note=""
           if [ "$DRY_RUN" = true ]; then note=" (dry run: plan only)"; fi
           {
-            echo "### Release gate v$VERSION at ${tip:-unknown}$note"
+            echo "### Release gate v$VERSION at ${tip:-unknown}, lane $(( ${{ strategy.job-index }} + 1 ))/${{ strategy.job-total }}$note"
             echo '```'
             sed -n '/^== gate summary/,$p' gate-output.txt 2>/dev/null || echo "no gate output"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Gate logs
+      - name: Lane logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: gate-logs-v${{ inputs.version }}-${{ github.run_attempt }}
+          name: cut-lane-${{ strategy.job-index }}
           path: |
             gate-logs/
             gate-output.txt
+            lane-tip.txt
           if-no-files-found: warn
-      - name: Record the tested tip for the tag stage
-        if: ${{ success() && !inputs.dry_run }}
+
+  verdict:
+    # One verdict from the lane records (#2908): green only when every lane
+    # reports green, and the tagged tree is the tree that every lane tested.
+    # It runs after a failed lane too, so its summary names that lane.
+    if: ${{ always() && inputs.stage == 'gate' }}
+    needs: gate
+    runs-on: [self-hosted, camcraft-cut]
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read   # download the lane artifacts
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Lane records
+        if: ${{ !inputs.dry_run }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: cut-lane-*
+          path: lanes
+      - name: One verdict from the lanes
+        if: ${{ !inputs.dry_run }}
         shell: bash
         run: |
-          printf '%s\n' "$tip" > cut-tip.txt
+          set -o pipefail
+          set +e
+          cargo xtask gate-verdict lanes 2>&1 | tee verdict.txt
+          code=${PIPESTATUS[0]}
           {
-            echo "Green. Tested tip: \`$tip\`."
-            echo "Next: open and merge the release PR without pushing again, then start this workflow with stage=tag, version $VERSION."
+            echo "### Release gate v$VERSION: one verdict from the lanes"
+            echo '```'
+            cat verdict.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
+      - name: 'Dry run: the lanes printed their plans'
+        if: ${{ inputs.dry_run }}
+        shell: bash
+        run: |
+          echo "Dry run: each lane printed its plan; no lane record is written and nothing is tagged." >> "$GITHUB_STEP_SUMMARY"
+      - name: One tested tip from every lane
+        if: ${{ success() && needs.gate.result == 'success' && !inputs.dry_run }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mapfile -t result_files < <(find lanes -mindepth 2 -name lane-result.tsv | sort)
+          files=(lanes/cut-lane-*/lane-tip.txt)
+          if [ ${#files[@]} -eq 0 ] || [ ${#files[@]} -ne ${#result_files[@]} ]; then
+            echo "::error::expected one lane-tip.txt per lane-result.tsv (${#result_files[@]} results, ${#files[@]} tips)"; exit 1
+          fi
+          for f in "${files[@]}"; do
+            t=$(tr -d '[:space:]' < "$f")
+            if ! [[ "$t" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::invalid or empty lane tip in $f ('$t')"; exit 1
+            fi
+          done
+          tips=$(for f in "${files[@]}"; do tr -d '[:space:]' < "$f"; echo; done | sort -u)
+          if [ "$(printf '%s\n' "$tips" | grep -c . || true)" -ne 1 ]; then
+            echo "::error::the lanes tested different commits:"; printf '%s\n' "$tips"; exit 1
+          fi
+          printf '%s\n' "$tips" > cut-tip.txt
+          {
+            echo "Green. All ${#files[@]} lanes tested \`$tips\`."
+            echo "Next: do not push to the branch. When the release PR has its counted review of this tip, start this workflow with stage=tag, version $VERSION. Merge the release PR after the tag."
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
-        if: ${{ success() && !inputs.dry_run }}
+        if: ${{ success() && needs.gate.result == 'success' && !inputs.dry_run }}
         with:
           name: cut-tip-v${{ inputs.version }}
           path: cut-tip.txt
           if-no-files-found: error
+      - name: Fail verdict when a lane job failed
+        if: ${{ always() && needs.gate.result != 'success' }}
+        shell: bash
+        run: |
+          echo "::error::gate job result is '${{ needs.gate.result }}'"
+          exit 1
+      - name: Lane logs, as one set
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gate-logs-v${{ inputs.version }}-${{ github.run_attempt }}
+          path: lanes/
+          if-no-files-found: warn
 
   tag:
     if: ${{ inputs.stage == 'tag' }}
@@ -153,6 +293,7 @@ jobs:
     permissions:
       contents: write   # push the tag
       actions: write    # read the gate run's artifact, start release.yml
+      pull-requests: read   # the head of the release PR, its reviews and comments
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
@@ -185,27 +326,42 @@ jobs:
           fi
           echo "tip=$tip" >> "$GITHUB_ENV"
           echo "gate run $run passed at $tip"
-      - name: Main is the release PR's merge of the tested tip (step 4)
+      - name: The release branch is at the gated tip
         shell: bash
         run: |
           set -euo pipefail
-          m=$(git rev-parse HEAD)
-          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
-            echo "::error::tag v$VERSION already exists on origin - a tag is never moved"; exit 1
+          for t in "v$VERSION" "split/v$VERSION"; do
+            if git ls-remote --exit-code --tags origin "refs/tags/$t" >/dev/null; then
+              echo "::error::tag $t already exists on origin - a tag is never moved"; exit 1
+            fi
+          done
+          head=$(git ls-remote origin "refs/heads/release/v$VERSION" | cut -f1)
+          if [ "$head" != "$tip" ]; then
+            echo "::error::release/v$VERSION is at '${head:-no branch}', not at the gated tip $tip: after a push, start stage=gate again; a branch that is gone was merged back before the tag"; exit 1
           fi
-          second=$(git rev-parse -q --verify "$m^2" || true)
-          if [ "$second" != "$tip" ]; then
-            echo "::error::main ($m) is not the release PR's merge of the gated tip $tip (its second parent is '${second:-none}'): something merged after the release PR, or the branch moved after the gate - start the cut again from a fresh release branch"; exit 1
+          # The release PR is where the tip is reviewed, and it merges after
+          # the tag: it must be open, into main, from this repository, with the
+          # tip as its head.
+          pr=$(gh pr list -R "$REPO" --state open --base main --head "release/v$VERSION" --limit 100 \
+            --json number,headRefOid,isCrossRepository \
+            --jq '[.[] | select(.isCrossRepository | not)][0] | select(. != null) | "\(.number) \(.headRefOid)"')
+          read -r pr_number pr_head <<<"$pr" || true
+          if [ "$pr_head" != "$tip" ]; then
+            echo "::error::no open release PR of release/v$VERSION into main with the gated tip $tip as its head (found '${pr_head:-none}')"; exit 1
           fi
-          if ! git diff --quiet "$tip" "$m"; then
-            echo "::error::git diff $tip $m is not empty: the tagged tree would not be the gated tree"; git diff --stat "$tip" "$m"; exit 1
-          fi
-          ver=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          # HEAD is main here: the checks and their scripts are main's newest.
+          # A tag is never moved (#5727): no tag without a counted clean
+          # review of exactly this tip on the release PR - the marker of the
+          # tip, from a collaborator, with a clean verdict and an Agent: line.
+          # The evidence rows of the review level stay with the merger.
+          bash .github/scripts/cut-review-check.sh "$REPO" "$pr_number" "$tip"
+          split=$(bash .github/scripts/cut-branch-check.sh "$tip" origin/main)
+          ver=$(git show "$tip:Cargo.toml" | sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p')
           if [ "$ver" != "$VERSION" ]; then
-            echo "::error::main's Cargo.toml says $ver, not $VERSION"; exit 1
+            echo "::error::Cargo.toml at $tip says $ver, not $VERSION"; exit 1
           fi
-          echo "m=$m" >> "$GITHUB_ENV"
-          echo "main $m = merge of $tip, empty diff, version $ver"
+          echo "split=$split" >> "$GITHUB_ENV"
+          echo "release/v$VERSION at the gated tip $tip, split point $split, version $ver"
       - name: Tag and start release.yml
         if: ${{ !inputs.dry_run }}
         shell: bash
@@ -213,12 +369,13 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "v$VERSION" -m "CamCraft $VERSION" "$m"
-          git push origin "refs/tags/v$VERSION"
+          git tag -a "v$VERSION" -m "CamCraft $VERSION" "$tip"
+          git tag -a "split/v$VERSION" -m "CamCraft $VERSION split point" "$split"
+          git push --atomic origin "refs/tags/v$VERSION" "refs/tags/split/v$VERSION"
           gh workflow run release.yml -R "$REPO" --ref "v$VERSION"
-          echo "Tagged v$VERSION at \`$m\` and started release.yml on it (Actions -> Release)." >> "$GITHUB_STEP_SUMMARY"
+          echo "Tagged v$VERSION at \`$tip\` and split/v$VERSION at \`$split\`, and started release.yml on v$VERSION (Actions -> Release). Next: merge the release PR back to main." >> "$GITHUB_STEP_SUMMARY"
       - name: Dry run stops here
         if: ${{ inputs.dry_run }}
         shell: bash
         run: |
-          echo "Dry run: every check passed; would tag v$VERSION at \`$m\` and start release.yml. Nothing was tagged or started." >> "$GITHUB_STEP_SUMMARY"
+          echo "Dry run: every check passed; would tag v$VERSION at \`$tip\` and split/v$VERSION at \`$split\`, and start release.yml. Nothing was tagged or started." >> "$GITHUB_STEP_SUMMARY"

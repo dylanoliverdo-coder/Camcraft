@@ -28,6 +28,91 @@ use camcraft_app::stock::StockShape;
 use camcraft_app::tools::catalog;
 use camcraft_app::world::new_world;
 
+// #2756: the file editor's axis chain and its rows, in this suite's
+// directory (#3187).
+#[path = "machine/axis_support.rs"]
+mod axis_support;
+#[path = "machine/axis_chain.rs"]
+mod axis_chain;
+#[path = "machine/axis_rows.rs"]
+mod axis_rows;
+// #3071: the hobby router frames on the Grbl 1.1 post.
+#[path = "machine/hobby_routers.rs"]
+mod hobby_routers;
+// The SainSmart Genmitsu 3030-PROVer Ultra on the Grbl 1.1 post.
+#[path = "machine/genmitsu_3030_ultra.rs"]
+mod genmitsu_3030_ultra;
+// #4081: the laser machine kind and the laser head at the app doors.
+#[path = "machine/laser_kind.rs"]
+mod laser_kind;
+// #4081: the Laser Profile operation.
+#[path = "machine/laser_profile.rs"]
+mod laser_profile;
+// #4081: the Laser Profile through the Grbl laser post.
+#[path = "machine/laser_post.rs"]
+mod laser_post;
+// #4081: the Laser Profile on a placed DXF sketch.
+#[path = "machine/laser_dxf.rs"]
+mod laser_dxf;
+// #5107: the sheet lead plan on the Laser Profile.
+#[path = "machine/laser_lead_plan.rs"]
+mod laser_lead_plan;
+// #5858: the Laser Profile over a directly prepared profile.
+#[path = "machine/laser_prepared.rs"]
+mod laser_prepared;
+// #3406: part-in-spindle mode and table tool stations on a mill.
+#[path = "machine/part_in_spindle.rs"]
+mod part_in_spindle;
+// #3638: the optional `kinematics.default.urdf` block.
+#[path = "machine/urdf_block.rs"]
+mod urdf_block;
+// #5329: each tool change judged over a rotary's swept work.
+#[path = "machine/tool_change_clearance.rs"]
+mod tool_change_clearance;
+// #287, #3244: the shipped machine inventory against the Setup pane.
+#[path = "machine/shipped_inventory.rs"]
+mod shipped_inventory;
+// #1970: the editor's trunnion fields and sheet rows.
+#[path = "machine/trunnion_fields.rs"]
+mod trunnion_fields;
+// #4500: the tilt-head replay turns the chain's joint angles.
+#[path = "machine/tilt_replay.rs"]
+mod tilt_replay;
+
+#[path = "machine/picomax_span.rs"]
+mod picomax_span;
+#[path = "machine/wire_edm_span.rs"]
+mod wire_edm_span;
+// #5191: the Haas post's A that turns inside an operation (G93) on the
+// VF-2 + HRT210, in this suite's directory (#3187).
+#[path = "machine/haas_wrapped_a_support.rs"]
+mod haas_wrapped_a_support;
+#[path = "machine/haas_wrapped_a.rs"]
+mod haas_wrapped_a;
+#[path = "machine/haas_wrapped_a_refusals.rs"]
+mod haas_wrapped_a_refusals;
+#[path = "machine/haas_wrapped_a_limits.rs"]
+mod haas_wrapped_a_limits;
+// #6732: the Haas program-end A return inside the stated travel.
+#[path = "machine/haas_footer_return.rs"]
+mod haas_footer_return;
+// #1984: the Haas post's A indexed between operations (3+1) on the
+// VF-2 + HRT210, in this suite's directory (#3187).
+#[path = "machine/haas_fourth_axis_support.rs"]
+mod haas_fourth_axis_support;
+#[path = "machine/haas_fourth_axis.rs"]
+mod haas_fourth_axis;
+#[path = "machine/haas_fourth_axis_refusals.rs"]
+mod haas_fourth_axis_refusals;
+// #5330: the Haas post's A B trunnion, indexed 3+2 from each setup's part
+// turn, and the one work offset that setups share on such a trunnion.
+#[path = "machine/haas_trunnion_ab.rs"]
+mod haas_trunnion_ab;
+#[path = "machine/haas_trunnion_ab_app.rs"]
+mod haas_trunnion_ab_app;
+#[path = "machine/trunnion_one_offset.rs"]
+mod trunnion_one_offset;
+
 fn catalog_tool(name: &str) -> camcraft_app::tools::Tool {
     catalog()
         .into_iter()
@@ -87,7 +172,7 @@ fn faced_doc() -> (World, History) {
         "Face1",
         "EM-0400-2FL",
         SrcRef::Stock,
-        OpParams::Face { holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
+        OpParams::Face { floor_stock: 0.0, holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
             stepover: 3.0,
             clearance_z: Height::fixed(25.0),
             cut_z: Height::fixed(18.0),
@@ -642,7 +727,7 @@ fn the_changer_counts_the_distinct_tools() {
             "Face2",
             "EM-0600-4FL",
             SrcRef::Stock,
-            OpParams::Face { holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
+            OpParams::Face { floor_stock: 0.0, holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
                 stepover: 3.0,
                 clearance_z: Height::fixed(25.0),
                 cut_z: Height::fixed(18.0),
@@ -715,80 +800,6 @@ fn the_coolant_list_reaches_the_script() {
         (Some("Flood"), Some("M8"))
     );
     assert_eq!(list[1]["mCode"].as_str(), Some(""), "named only - the post stays silent on it");
-}
-
-#[test]
-fn every_shipped_machine_mounts_and_speaks_its_declaration() {
-    // The built-in library the Setup pane offers: every entry is
-    // parseable, sane, and its declared kind matches what its own
-    // axis inventory infers - the files are honest both ways.
-    use camcraft_app::machine::{Kind, kind};
-    let expectations = [
-        ("VMC 3-axis", Kind::Mill),
-        ("Fehlmann Picomax 55 (iTNC 530)", Kind::Mill),
-        ("Tilt-head 5-axis", Kind::Mill),
-        ("Mill-turn", Kind::MillTurn),
-        ("Lathe", Kind::Lathe),
-        ("Tormach 770MX", Kind::Mill),
-        ("Tormach 770MX (ML)", Kind::Mill),
-        // #785: an A about X leans the tool - still a mill, never a mill-turn.
-        ("Tormach 770MX + microARC 4", Kind::Mill),
-        ("Tormach 770M", Kind::Mill),
-        ("Tormach 1100MX", Kind::Mill),
-        ("Tormach 1500MX", Kind::Mill),
-        ("Tormach PCNC 440", Kind::Mill),
-        ("Tormach 1100M", Kind::Mill),
-        ("Tormach PCNC 770", Kind::Mill),
-        ("Tormach PCNC 770 (Series 3)", Kind::Mill),
-        ("Tormach PCNC 1100 (Series I)", Kind::Mill),
-        ("Tormach PCNC 1100 (Series II)", Kind::Mill),
-        ("Tormach PCNC 1100 (Series 3)", Kind::Mill),
-        ("Tormach 770M+", Kind::Mill),
-        ("Tormach 1100M+", Kind::Mill),
-        ("grblHAL 3-axis", Kind::Mill),
-        ("TinyG 3-axis", Kind::Mill),
-        ("LinuxCNC 3-axis", Kind::Mill),
-        ("Grbl 3-axis", Kind::Mill),
-        ("Tormach 24R", Kind::Mill),
-        ("Tormach xsTECH Pro", Kind::Mill),
-        ("Tormach xsTECH", Kind::Mill),
-        ("Tormach 1300PL", Kind::Plasma),
-        ("Tormach 8L", Kind::Lathe),
-        ("Tormach 15L Slant-PRO", Kind::Lathe),
-        ("Tormach 15LX Slant-PRO", Kind::Lathe),
-        ("Makera Carvera", Kind::Mill),
-        ("Makera Carvera Air", Kind::Mill),
-        ("Makera Z1", Kind::Mill),
-        ("Sienci AltMill 2x4", Kind::Mill),
-        ("Sienci AltMill 4x4", Kind::Mill),
-        ("Sienci AltMill 4x8", Kind::Mill),
-        ("Ooznest WorkBee 1000x1500 (Estlcam)", Kind::Mill),
-        ("Doosan DNM 5700", Kind::Mill),
-        ("Doosan DNM 5700 + rotary table", Kind::Mill),
-        ("Haas VF-2", Kind::Mill),
-        ("Haas VF-2SS", Kind::Mill),
-        ("Haas Mini Mill", Kind::Mill),
-        ("Haas DT-1", Kind::Mill),
-        ("Haas DM-1", Kind::Mill),
-        ("EMCO VMC-200", Kind::Mill),
-        ("Sinker EDM 3-axis (template)", Kind::SinkerEdm),
-        ("Sodick ALC400G", Kind::WireEdm),
-        ("AGIECUT Classic 2S (template)", Kind::WireEdm),
-    ];
-    assert_eq!(camcraft_app::posting::shipped_machines().expect("the shipped machines read").len(), expectations.len(), "the pane offers what the tests pin");
-    for ((name, text), (want_name, want_kind)) in camcraft_app::posting::shipped_machines().expect("the shipped machines read").iter().zip(expectations) {
-        assert_eq!(*name, want_name);
-        let m = parse_mch(text).unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert!(m.is_sane(), "{name} must be a machine this app can check");
-        assert_eq!(kind(Some(&m)), want_kind, "{name} declared");
-        let mut inferred = m.clone();
-        inferred.kind = None;
-        // #669: plasma is declared, never inferred - its X/Y/Z reads mill.
-        // #1135: so is a sinker EDM (#530: no axis inventory infers an EDM); #1501: so is a wire EDM.
-        let axes_say =
-            if matches!(want_kind, Kind::Plasma | Kind::SinkerEdm | Kind::WireEdm) { Kind::Mill } else { want_kind };
-        assert_eq!(kind(Some(&inferred)), axes_say, "{name}'s axes agree with its word");
-    }
 }
 
 // ---- the checker on a live program: poses (M5.1 stage A) ----
@@ -1067,3 +1078,5 @@ fn rows_state_each_fact_and_never_a_bare_question_mark() {
     let inch = m.rows(Unit::Inches);
     assert!(inch.iter().any(|(l, v)| *l == "Axes" && v.contains("11.8") && v.contains("in")), "{inch:?}");
 }
+#[path = "machine/shipped_tool_limits.rs"]
+mod shipped_tool_limits;

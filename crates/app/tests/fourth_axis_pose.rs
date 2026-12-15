@@ -13,8 +13,8 @@
 //! app::posting (post_setup), post::post (tormach.cps, fanuc.cps).
 
 use camcraft_app::commands::{
-    AddTool, CreateOperation, GenerateOperation, History, ImportModel, LoadMachine, SelectPost,
-    SetStock,
+    AddTool, CreateOperation, CreateSetup, GenerateOperation, History, ImportModel, LoadMachine, SelectPost,
+    SetSetupWcsFromPivot, SetStock,
 };
 use camcraft_app::geo2d::Point2;
 use camcraft_app::geometry::{Mesh, Point3, Triangle};
@@ -91,6 +91,7 @@ fn under_flat() -> OpParams {
         tilt: Some(UNDER),
         extend_start: 0.0,
         extend_end: 0.0,
+        floor_radius: 0.0,
         picks: Default::default(),
     }
 }
@@ -109,6 +110,9 @@ fn build() -> World {
         Location { pos: Point3::new(-STICK / 2.0, 0.0, -R), ..Location::default() },
     );
     h.execute(&world, ok(stock, "stock"));
+    // #5455: the bar is centred on the A line, so the WCS origin is on the pivot.
+    h.execute(&world, ok(CreateSetup::new(&world, None, None), "setup"));
+    h.execute(&world, ok(SetSetupWcsFromPivot::new(&world, "Setup1", Some([0.0; 3])), "pivot"));
     h.execute(&world, ImportModel::from_mesh("bar core", prism(0.340 * IN)));
     let mut t = catalog().into_iter().find(|(n, _)| *n == "EM-0600-4FL").map(|(_, t)| t).expect("catalog");
     t.diameter = 0.25 * IN;
@@ -131,6 +135,21 @@ fn lean_all(world: &World, axis: [f64; 3]) {
         m.axis = Some(axis);
     }
     e.entity_view(world).set(t);
+}
+
+#[test]
+fn every_move_of_the_generated_indexed_slot_records_its_canonical_pose() {
+    let streams = ok(camcraft_app::posting::op_streams(&build()), "generated operation streams");
+    let [(_, slot)] = streams.as_slice() else { panic!("expected the FLAT UNDER slot") };
+    let records = ok(cnc::parse(&cnc::serialize(slot)), "read the recorded slot");
+    let moves: Vec<_> = records.iter().filter_map(|record| match record {
+        cnc::Record::Move(m) => Some(m),
+        _ => None,
+    }).collect();
+    assert!(!moves.is_empty(), "the slot must generate moves");
+    for m in moves {
+        assert_eq!(m.abc, Some([0.0, 180.0, 0.0]), "{m:?}");
+    }
 }
 
 #[test]

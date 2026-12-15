@@ -297,10 +297,12 @@ fn the_lathe_script_refuses_a_bent_dip_by_name() {
     let (_, w) = post(&world, &bent(&records, |r0| r0 - 0.2));
     assert!(w.iter().any(|w| w.contains("deeper than the pass")), "{w:?}");
     // Not continuing a chain: a straight feed before the dip ends the
-    // G32 chain, so the dip would be a fresh, index-waiting G32.
+    // G32 chain, so the dip would be a fresh, index-waiting G32. The feed
+    // goes out and back: a feed to the point the tool is on is not posted
+    // at all (#3454), and then the chain does go on.
     let (i, (x, y, z)) = first_dip(&records);
     let mut broken = records.clone();
-    let feed = MoveRec {
+    let feed = |z| MoveRec {
         kind: MoveKind::Feed,
         x,
         y,
@@ -311,7 +313,8 @@ fn the_lathe_script_refuses_a_bent_dip_by_name() {
         plane: ArcPlane::Xy,
         abc: None,
     };
-    broken.insert(i, Record::Move(feed));
+    broken.insert(i, Record::Move(feed(z)));
+    broken.insert(i, Record::Move(feed(z + 0.1)));
     let (_, w) = post(&world, &broken);
     assert!(w.iter().any(|w| w.contains("does not continue a G32 chain")), "{w:?}");
 }

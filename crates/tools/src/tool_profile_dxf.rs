@@ -24,12 +24,17 @@ pub fn dxf_to_spun(bytes: &[u8]) -> Result<SpunProfile, String> {
     dxf_to_spun_with_unit(bytes, None)
 }
 
-/// Import an ASCII DXF half-profile, using `default_unit` only when unitless.
+/// Import an ASCII DXF half-profile, using `default_unit` only when unitless; a stated file unit
+/// that differs from `default_unit` is refused (#6559).
 pub fn dxf_to_spun_with_unit(
     bytes: &[u8],
     default_unit: Option<Unit>,
 ) -> Result<SpunProfile, String> {
     let doc = parse(bytes).map_err(|e| e.to_string())?;
+    // A stated file unit that the call contradicts is refused by name (#6559).
+    if let Some(conflict) = doc.units.conflict_with(default_unit) {
+        return Err(conflict);
+    }
     let scale = match doc.units {
         Units::Known(u) => u.millimeters_per_unit(),
         Units::MissingOrUnitless => match default_unit {

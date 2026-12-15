@@ -11,8 +11,8 @@
 //!
 //! Nothing is accepted unchecked (Prime Directive): an edge farther off its
 //! surface than the file's cap ([`EdgeGapCap`]: [`MAX_EDGE_GAP_MM`], or
-//! twice the tolerance the file states, at most 0.02 mm, #2976), an edge interval the kernel moved past
-//! the edge's tolerance, and a made pcurve whose lift onto the surface
+//! twice the tolerance the file states, at most 0.02 mm, #2976), a pcurve whose knot domain the kernel
+//! ended past the edge's tolerance from the edge's interval (#4542), and a made pcurve whose lift onto the surface
 //! misses its 3D edge by more than the edge's tolerance (never more than
 //! the cap) are each refused by name, and so is a tolerance or a
 //! lift sample that is not a finite number. The reader then refuses the
@@ -31,8 +31,10 @@ use solidcore_record::brep::{
 };
 
 mod checks;
+mod uses;
 
 use checks::{above, finite_tolerances, lifts_onto, on_our_interval};
+use uses::{MadeUses, bare_edges, positions, stopped, used_once};
 
 pub use crate::step_edge_gap::{EdgeGapCap, MAX_EDGE_GAP_MM};
 
@@ -95,7 +97,7 @@ struct Held<'a> {
 fn trims(k: &mut Kernel, face: &TrimFace<'_>, held_to: &Held<'_>) -> Result<Vec<Vec<Curve2>>, String> {
     // Each `.max` on a tolerance below takes finite values only.
     finite_tolerances(face)?;
-    let (mut record, bare) = sheet(face)?;
+    let (mut record, bare) = sheet(k, face)?;
     let build = |k: &mut Kernel, r: &b::Brep| {
         to_kernel_with_bare_uses(k, r, true, &bare).map_err(|e| e.to_string())
     };
@@ -115,44 +117,36 @@ fn trims(k: &mut Kernel, face: &TrimFace<'_>, held_to: &Held<'_>) -> Result<Vec<
             Loop::Vertex { .. } => &[],
         })
         .collect();
+    let made = MadeUses::new(k, &made_uses)?;
     // Our edge `i` is the kernel's `order.edges[i]`, which the record read
     // back puts where `back.edges` names it.
+    let back_at = positions(k, &back.edges)?;
     let edge_of = |i: u32| -> Result<usize, String> {
         let id = order
             .edges
             .get(i as usize)
             .ok_or("an edge the kernel lost")?;
-        back.edges
-            .iter()
-            .position(|x| x == id)
+        back_at
+            .get(id)
+            .copied()
             .ok_or_else(|| "an edge the kernel lost".to_string())
     };
     // A sheet's loops come back the way the kernel runs them, which may be
     // against ours: a use is the same pcurve either way (on its edge's
     // interval in its curve's direction), and the loop's way round is read
     // from an edge the face uses once.
-    let ours = face.loops.iter().flatten();
-    let once = ours
-        .clone()
-        .find(|u| ours.clone().filter(|v| v.edge == u.edge).count() == 1)
-        .ok_or("a face of seam edges only")?;
+    let once = used_once(k, face)?;
     let at = edge_of(once.edge)?;
-    let reversed = made_uses
-        .iter()
-        .find(|m| m.edge as usize == at)
-        .ok_or("a use the kernel did not keep")?
-        .forward
-        != once.forward;
+    let reversed = made.any(at).ok_or("a use the kernel did not keep")?.forward != once.forward;
     let mut result = Vec::with_capacity(face.loops.len());
     for l in &face.loops {
         let mut pcs = Vec::with_capacity(l.len());
         for u in l {
+            stopped(k, "solidcore_trims::trims")?;
             let e = edge_of(u.edge)?;
-            let edge = out.edges.get(e).ok_or("an edge the kernel lost")?;
+            out.edges.get(e).ok_or("an edge the kernel lost")?;
             let ours = face.edges.get(u.edge as usize).ok_or("edge reference")?;
-            let found = made_uses
-                .iter()
-                .find(|m| m.edge as usize == e && m.forward == (u.forward != reversed));
+            let found = made.get(e, u.forward != reversed);
             let pc = found.ok_or("a use the kernel did not keep")?.pcurve.clone();
             // The edge's tolerance as the kernel held it (raised where the
             // edge lies off the surface, `cover_gaps`).
@@ -168,7 +162,7 @@ fn trims(k: &mut Kernel, face: &TrimFace<'_>, held_to: &Held<'_>) -> Result<Vec<
                     .unwrap_or(0.0)
                     .max(held)
             });
-            let pc = on_our_interval(pc, ours, edge.interval, reach)?;
+            let pc = on_our_interval(pc, ours, reach)?;
             // The lift is held to the edge's tolerance, but never looser
             // than the cap on an edge's gap: a loose file tolerance (or one
             // raised by the margin) does not pass a pcurve that misses.
@@ -196,23 +190,14 @@ fn cover_gaps(
     record: &mut b::Brep,
     held_to: &Held<'_>,
 ) -> Result<bool, String> {
-    let mut edges: Vec<usize> = Vec::new();
-    for (li, l) in face.loops.iter().enumerate() {
-        for (p, u) in l.iter().enumerate() {
-            let (Ok(li), Ok(p)) = (u32::try_from(li), u32::try_from(p)) else {
-                return Err("too many uses".into());
-            };
-            if bare.contains(&(0, li, p)) && !edges.contains(&(u.edge as usize)) {
-                edges.push(u.edge as usize);
-            }
-        }
-    }
+    let edges = bare_edges(k, face, bare)?;
     let f = *order.faces.first().ok_or("the face the kernel lost")?;
     let surface = body.face(f).map_err(|e| e.to_string())?.surface.as_ref();
     let surface = surface.ok_or("a face without a surface")?;
     let tol = context_xsect_tol_3d(k, None, SmallTopoType::NormalSize);
     let mut raised = false;
     for e in edges {
+        stopped(k, "solidcore_trims::cover_gaps")?;
         let id = *order.edges.get(e).ok_or("an edge the kernel lost")?;
         let edge = body.edge(id).map_err(|x| x.to_string())?;
         let curve = edge.curve.as_ref().ok_or("an edge without a curve")?;
@@ -252,7 +237,7 @@ fn cover_gaps(
 
 /// The face as a one-face open sheet, and its uses that go without trims
 /// (each `(face, loop, position)`, in order, so sorted).
-fn sheet(face: &TrimFace<'_>) -> Result<(b::Brep, Vec<UseAt>), String> {
+fn sheet(k: &Kernel, face: &TrimFace<'_>) -> Result<(b::Brep, Vec<UseAt>), String> {
     let mut edges: Vec<b::Edge> = face
         .edges
         .iter()
@@ -271,6 +256,7 @@ fn sheet(face: &TrimFace<'_>) -> Result<(b::Brep, Vec<UseAt>), String> {
         let li = u32::try_from(li).map_err(|_| "too many loops")?;
         let mut uses = Vec::with_capacity(l.len());
         for (p, u) in l.iter().enumerate() {
+            stopped(k, "solidcore_trims::sheet")?;
             let p = u32::try_from(p).map_err(|_| "too many uses")?;
             let edge = edges.get_mut(u.edge as usize).ok_or("edge reference")?;
             edge.uses.push(EdgeUseRef {

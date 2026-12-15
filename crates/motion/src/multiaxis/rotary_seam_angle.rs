@@ -32,7 +32,7 @@ const TAU: f64 = std::f64::consts::TAU;
 const PI: f64 = std::f64::consts::PI;
 /// Two vertex azimuths closer than this (radians) are one column: the
 /// seam law's own column grain (`rotary_seam::SEAM_TH_TOL`).
-const COL_TOL: f64 = 1e-6;
+pub(super) const COL_TOL: f64 = 1e-6;
 /// A gap narrower than this (radians) between two columns takes no
 /// seam: its midpoint would sit within float noise of a vertex.
 const MIN_GAP: f64 = 1e-4;
@@ -123,7 +123,7 @@ pub(super) fn turned_seam(
 
 /// The midpoints of every gap between two neighbouring vertex columns
 /// at least [`MIN_GAP`] wide, sorted, in [0, 2π).
-fn candidates(polys: &[Vec<(f64, f64, f64)>]) -> Vec<f64> {
+pub(super) fn candidates(polys: &[Vec<(f64, f64, f64)>]) -> Vec<f64> {
     let mut az: Vec<f64> = polys.iter().flatten().map(|&(th, _, _)| th).collect();
     az.sort_by(f64::total_cmp);
     az.dedup_by(|a, b| (*a - *b).abs() <= COL_TOL);
@@ -143,7 +143,7 @@ fn candidates(polys: &[Vec<(f64, f64, f64)>]) -> Vec<f64> {
 
 /// The shortest arc `(start, length)` holding every azimuth of `vs`:
 /// the circle less its widest gap. `None` for fewer than two columns.
-fn shortest_arc(vs: &[(f64, f64, f64)]) -> Option<(f64, f64)> {
+pub(super) fn shortest_arc(vs: &[(f64, f64, f64)]) -> Option<(f64, f64)> {
     let mut a: Vec<f64> = vs.iter().map(|v| v.0).collect();
     a.sort_by(f64::total_cmp);
     let (&first, &last) = (a.first()?, a.last()?);
@@ -164,7 +164,7 @@ fn shortest_arc(vs: &[(f64, f64, f64)]) -> Option<(f64, f64)> {
 /// Does a facet with these azimuths straddle a seam at `psi`: read from
 /// the seam, are its azimuths spread over more than half a turn (the
 /// sheet's own straddle law, [`super::rotary_sheet::lay`])?
-fn straddles_at(vs: &[(f64, f64, f64)], psi: f64) -> bool {
+pub(super) fn straddles_at(vs: &[(f64, f64, f64)], psi: f64) -> bool {
     let rel = |th: f64| (th - psi).rem_euclid(TAU);
     let (mn, mx) = vs.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
         let r = rel(v.0);
@@ -174,14 +174,14 @@ fn straddles_at(vs: &[(f64, f64, f64)], psi: f64) -> bool {
 }
 
 /// The angular distance between two azimuths, in [0, π].
-fn arc_dist(a: f64, b: f64) -> f64 {
+pub(super) fn arc_dist(a: f64, b: f64) -> f64 {
     let d = (a - b).rem_euclid(TAU);
     d.min(TAU - d)
 }
 
 /// The angular distance from `psi` to the nearest of `sorted` (∞ when
 /// there is none).
-fn nearest(sorted: &[f64], psi: f64) -> f64 {
+pub(super) fn nearest(sorted: &[f64], psi: f64) -> f64 {
     let i = sorted.partition_point(|&c| c < psi);
     let n = sorted.len();
     if n == 0 {

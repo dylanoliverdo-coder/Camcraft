@@ -194,16 +194,29 @@ fn steel_box(world: &World, e: &Entity) -> Option<FixtureBox> {
 #[must_use]
 pub fn workholding_for(world: &World, declared: Option<&str>) -> (Vec<FixtureBox>, Vec<FixtureBox>) {
     let (mut turning, mut fixed) = (Vec::new(), Vec::new());
-    for (_, e) in tagged(world, declared) {
-        let Some(b) = steel_box(world, &e) else { continue };
-        if def_of(world, &e).is_some_and(|d| d.fixed) {
+    for_each_workholding_box(world, declared, |_, b, is_fixed| {
+        if is_fixed {
             fixed.push(b);
         } else {
             turning.push(b);
         }
-    }
-    fixed.extend(table_box(world, declared));
+    });
     (turning, fixed)
+}
+
+/// The boxes used by [`workholding_for`], with each box's name and frame.
+pub(crate) fn for_each_workholding_box(
+    world: &World,
+    declared: Option<&str>,
+    mut visit: impl FnMut(&str, FixtureBox, bool),
+) {
+    for (name, e) in tagged(world, declared) {
+        let Some(b) = steel_box(world, &e) else { continue };
+        visit(&name, b, def_of(world, &e).is_some_and(|d| d.fixed));
+    }
+    if let Some(table) = table_box(world, declared) {
+        visit(MACHINE_TABLE, table, true);
+    }
 }
 
 /// The tagged models of the `declared` setup context no collision box
@@ -251,8 +264,10 @@ pub fn log_mesh_refusals(fixtures: &[MeshedFixture]) {
 /// machine's stated rotary line, each anchored through the work
 /// offset origin and judged against the source model's world facets
 /// (`multiaxis::axis_stated` - the generator judged the same line
-/// before a move existed). A stated line that is refused or that the
-/// model's faces disagree with leaves no axis here: the generator has
+/// before a move existed; the Rotary Flow kind through the scoped
+/// conflict detector, #2772, every other rotary kind through the
+/// whole-model revolution gate). A stated line that is refused or
+/// that the model's faces disagree with leaves no axis here: the generator has
 /// refused the op by name already, and a silent fall back to a free
 /// fit would judge the turning steel about a line the path never
 /// turned about. Nothing stated keeps the free fit (`axis::fit`, a
@@ -266,7 +281,8 @@ pub fn rotary_axis_of(
     op: &crate::schema::Operation,
 ) -> Option<camcraft_sim::verify::RotaryAxis> {
     use crate::operation::{OpParams, SrcRef};
-    let flow = matches!(op.params, OpParams::RotaryFlow { .. });
+    // #6462: the guided passes read their axis the flow band's way.
+    let flow = matches!(op.params, OpParams::RotaryFlow { .. } | OpParams::RotaryGuided { .. });
     if !matches!(
         op.params,
         OpParams::RotaryContour { .. } | OpParams::RotaryParallel { .. } | OpParams::RotaryOffset { .. }
@@ -287,21 +303,9 @@ pub fn rotary_axis_of(
         }
         _ => return None,
     };
-    let of = |ax: crate::multiaxis::axis::Axis| {
-        Some(camcraft_sim::verify::RotaryAxis { origin: ax.origin, dir: [ax.dir.x, ax.dir.y, ax.dir.z] })
-    };
-    match crate::rotary_stated::axis_lines(world, op.setup.as_deref(), &op.params) {
-        // A stated line the model's faces hold: the very line the
-        // generator turned about (a garbled one left no path at all).
-        Some(Ok(lines)) => {
-            let axes: Vec<_> = lines.iter().map(|(_, l)| *l).collect();
-            crate::multiaxis::axis_stated::holds_any(&facets, &axes).and_then(of)
-        }
-        // Garbled: nothing to judge about, and no path exists.
-        Some(Err(_)) => None,
-        // Nothing stated: today's free fit.
-        None => crate::multiaxis::axis::fit(&facets).ok().and_then(of),
-    }
+    let resolved = crate::rotary_stated::resolve_axis(world, op.setup.as_deref(), &op.params, &facets)?;
+    let ax = resolved.line;
+    Some(camcraft_sim::verify::RotaryAxis { origin: ax.origin, dir: [ax.dir.x, ax.dir.y, ax.dir.z] })
 }
 
 /// Every name that occupies the context: the tagged models, then the

@@ -16,6 +16,12 @@ the fixture library. Labels below are the ones the app shows.
 3. **Setup > Stock** has a **Units** choice, **Millimeters** or **Inches**.
    It only changes how numbers are shown and typed. The model itself is
    always stored in millimetres.
+4. A STEP assembly that moves, turns or repeats a part through its
+   occurrences is refused, and the message names the body. CamCraft does
+   not apply assembly placements yet (#6707). Before #6707 such a part came
+   in at the wrong place, or one copy only. Ask the vendor for the model as
+   one part, or export it from a CAD program as one part without the
+   assembly structure.
 
 ## 2. Orient it to sit on the table
 

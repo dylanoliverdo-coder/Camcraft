@@ -29,8 +29,8 @@ mod continuous_project;
 mod wrapped_nc;
 
 use camcraft_app::commands::{
-    AddTool, CreateOperation, GenerateOperation, History, ImportModel, LoadMachine, SelectPost,
-    SetModelSource, SetStock, SetUnits,
+    AddTool, CreateOperation, CreateSetup, GenerateOperation, History, ImportModel, LoadMachine, SelectPost,
+    SetModelSource, SetSetupWcsFromPivot, SetStock, SetUnits,
 };
 use camcraft_app::geometry::Point3;
 use camcraft_app::operation::{Height, OpParams, SrcRef};
@@ -103,16 +103,24 @@ fn build_with(flute_in: f64) -> World {
         Location { pos: Point3::new(-STICK / 2.0, 0.0, -R), ..Location::default() },
     );
     h.execute(&world, ok(stock, "stock"));
+    // #5455: G54 Y0 Z0 is on the A centreline, so the WCS origin is on the pivot.
+    h.execute(&world, ok(CreateSetup::new(&world, None, None), "setup"));
+    h.execute(&world, ok(SetSetupWcsFromPivot::new(&world, "Setup1", Some([0.0; 3])), "pivot"));
     h.execute(&world, ok(AddTool::new(&world, "BN 1/8", ball(flute_in)), "T1"));
     // Rotary Parallel reads its heights as radii about the bar's axis.
     // Rotary Parallel reads its heights as radii about the bar's axis.
     let wrap = OpParams::RotaryParallel {
         tolerance: 0.02 * IN,
+        chord_tolerance: None,
         stepover: Some(0.1 * IN),
         clearance_z: Height::fixed(R + 0.5 * IN),
         retract_z: None,
         top_z: Height::fixed(R),
         bottom_z: Height::fixed(-R),
+        clearance_r: None,
+        retract_r: None,
+        top_r: None,
+        bottom_r: None,
         feed: 8.0 * IN,
         plunge_feed: 2.0 * IN,
         climb: true,
@@ -146,7 +154,11 @@ fn word(line: &str, letter: char) -> Option<f64> {
 fn the_committed_project_uses_the_current_file_version() {
     let text = std::fs::read_to_string(repo(PROJECT)).expect("the example project");
     let saved: serde_json::Value = serde_json::from_str(&text).expect("the example project JSON");
-    assert_eq!(saved["version"], project::PROJECT_VERSION, "regenerate {PROJECT}");
+    // #5455: the setup states its pivot, so a save writes the v97 step.
+    let built = project::save_text(&build()).expect("save the built document");
+    let built: serde_json::Value = serde_json::from_str(&built).expect("the built project JSON");
+    assert_eq!(saved["version"], built["version"], "regenerate {PROJECT}");
+    assert_eq!(saved["version"], project::WCS_FROM_PIVOT_PROJECT_VERSION, "{PROJECT} states its pivot");
 }
 
 #[test]

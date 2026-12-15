@@ -1,5 +1,6 @@
 //! The browser pane (#343, split from `panes`): the global view toggles,
-//! then the painted tree with its click law. A setup node's radio queues
+//! then the tree, drawn by the SolidCraft kit's Browser (#5952,
+//! `browser_kit`), with its click law here. A setup node's radio queues
 //! `ActivateSetup` (undoable); its row opens the setup's settings. Every
 //! node UNDER a setup opens that setup's page - and when the setup is not
 //! the active one it is activated first (the same undoable command), so
@@ -9,18 +10,23 @@
 //! Provenance: our own port of the imgui browser (our code) and the
 //! maintainer's per-node behaviour (#343); no HSMWorks material consulted.
 
-use egui::{Rect, Sense, Ui, Vec2};
+use std::collections::HashMap;
+
+use egui::Ui;
 
 use camcraft_app::{model, setup};
 
 use crate::actions;
-use crate::state::{CommandKind, SetupPage, State, TreeMenuTarget, UiTarget};
+use crate::state::{CommandKind, SetupPage, State, UiTarget};
 use crate::viewport::ProjectionMode;
 
+use super::browser_kit::{self, Act};
 use super::browser_tree::{Leaf, browser_rows};
 use super::icons::IconSet;
-use super::painted;
 use super::theme::{Tokens, clamp};
+
+#[path = "cut_recipe_dialog.rs"]
+pub(super) mod cut_recipe_dialog;
 
 /// The browser pane.
 pub fn browser(ui: &mut Ui, state: &mut State, pal: &Tokens, icons: Option<&IconSet>) {
@@ -44,69 +50,123 @@ pub fn browser(ui: &mut Ui, state: &mut State, pal: &Tokens, icons: Option<&Icon
                     .on_hover_text("Open the Setup, Models and Tools sections")
                     .clicked()
                 {
-                    state.browser_expanded = [true; 3];
+                    state.set_browser_open(true);
                 }
                 if ui
                     .button("Collapse all")
                     .on_hover_text("Close the Setup, Models and Tools sections")
                     .clicked()
                 {
-                    state.browser_expanded = [false; 3];
+                    state.set_browser_open(false);
                 }
             });
         });
     ui.add_space(2.0);
-    ui.separator();
-    ui.add_space(2.0);
     let (rows, leaves) = browser_rows(state);
-    // The top button row can widen `ScrollArea`'s virtual width past the
-    // visible pane; clamp to the clip edge so eye toggles stay unclipped and
-    // hit-testable at their AccessKit centers.
-    let vis_w = (ui.clip_rect().right() - ui.cursor().min.x).max(0.0);
-    let rect = Rect::from_min_size(
-        ui.cursor().min,
-        Vec2::new(ui.available_width().min(vis_w), rows.len() as f32 * pal.row_height),
-    );
-    let hit = painted::tree(ui, rect, &rows, pal, icons);
-    drag_ops(ui, state, pal, rect, &leaves, hit.drag_started);
-    if let Some(ix) = hit.radio
-        && let Some(Leaf::Setup(name)) = leaves.get(ix)
-    {
-        focus(state, name);
+    let setups = op_setups(state, &leaves);
+    // The kit's menus read the state while the kit holds the Browser's own
+    // gesture state: take that out for the pass and put it back.
+    let mut kit = std::mem::take(&mut state.browser);
+    let (drawn, acts) = browser_kit::show_with_menus(ui, &mut kit, &rows, &leaves, &setups, icons, &|ix| super::browser_menu::items(state, &leaves, ix));
+    state.browser = kit;
+    let rename_row = super::model_group_menu::tree_rename(ui, state, &drawn, &leaves);
+    for act in acts {
+        // The row under the name field takes no click of its own.
+        if !matches!(act, Act::Click(ix) if Some(ix) == rename_row) {
+            run(ui.ctx(), state, &leaves, act);
+        }
     }
-    if let Some(leaf) = hit.eye.and_then(|ix| leaves.get(ix)) {
-        eye(state, leaf);
+    let pane = ui.min_rect();
+    super::model_group_menu::tree_picker(ui, state, pal, &drawn, &leaves);
+    if super::browser_tree::setup_hint_shown(state) {
+        ui.add_space(8.0);
+        // Wrap inside the card width, not the scroll area's virtual width.
+        ui.scope(|ui| {
+            ui.set_max_width(pane.width());
+            ui.add(egui::Label::new(egui::RichText::new(super::browser_tree::SETUP_HINT).color(pal.text_dim)).wrap());
+        });
     }
-    if let Some(leaf) = hit.row.and_then(|ix| leaves.get(ix)).cloned() {
-        click(state, leaf);
-    }
-    // Operation rows offer the operation verbs; a setup's Operations row
-    // offers Paste even when it has no operation rows yet (activating
-    // the setup, so the menu anchors on the row that was clicked). Model
-    // rows offer Use / Stop using as fixture, a setup's Fixtures node
-    // Import fixture… (#339 slice 4).
-    if let Some(ix) = hit.menu {
-        let target = match leaves.get(ix) {
-            Some(Leaf::Op(name)) => Some(TreeMenuTarget::Operation(name.clone())),
-            Some(Leaf::Entry(name)) => Some(TreeMenuTarget::Entry(name.clone())),
-            Some(Leaf::SetupOps(setup)) => {
-                focus(state, setup);
-                Some(TreeMenuTarget::Operations)
-            }
-            // #339 slice 4: the fixture verbs.
-            Some(Leaf::Model(name)) => Some(TreeMenuTarget::Model { name: name.clone(), row: ix }),
-            Some(Leaf::Tool(name)) => Some(TreeMenuTarget::Tool { name: name.clone(), row: ix }),
-            Some(Leaf::Page(setup, SetupPage::Fixtures)) => {
-                focus(state, setup);
-                Some(TreeMenuTarget::Fixtures(setup.clone()))
-            }
+}
+
+/// The setup of each operation and entry row: a drag lands only within it.
+fn op_setups(state: &State, leaves: &[Leaf]) -> HashMap<usize, Option<String>> {
+    leaves
+        .iter()
+        .enumerate()
+        .filter_map(|(ix, leaf)| match leaf {
+            Leaf::Op(name) | Leaf::Entry(name) => Some((
+                ix,
+                model::find_by_name(&state.world, name)
+                    .and_then(|e| camcraft_app::program_entry::effective_setup(&state.world, &e)),
+            )),
             _ => None,
-        };
-        state.tree_menu = target.filter(|target| state.tree_menu.as_ref() != Some(target));
-        state.retype_confirm = None;
+        })
+        .collect()
+}
+
+/// Run one of the kit's events as CamCraft's command.
+fn run(ctx: &egui::Context, state: &mut State, leaves: &[Leaf], act: Act) {
+    let leaf = |ix: usize| leaves.get(ix).cloned();
+    match act {
+        Act::Click(ix) => {
+            if let Some(leaf) = leaf(ix) {
+                click(state, leaf);
+            }
+        }
+        Act::Eye(ix) => {
+            if let Some(leaf) = leaf(ix) {
+                eye(state, &leaf);
+            }
+        }
+        Act::Activate(ix) => {
+            if let Some(Leaf::Setup(name)) = leaf(ix) {
+                focus(state, &name);
+            }
+        }
+        Act::Fold(ix, open) => match leaf(ix) {
+            Some(Leaf::Parent(section)) => state.set_section_open(section, open),
+            Some(Leaf::ModelGroup(key)) => state.set_model_group_expanded(&key, open),
+            _ => {}
+        },
+        Act::Menu(ix) => menu(state, leaves, ix),
+        Act::MenuItem(ix, id) => super::browser_menu::pick(ctx, state, leaves, ix, &id),
+        Act::Move { source, target, after } => {
+            if let (Some(Leaf::Op(name) | Leaf::Entry(name)), Some(Leaf::Op(to) | Leaf::Entry(to))) = (leaf(source), leaf(target)) {
+                state.pending.push_back(CommandKind::ReorderOperation { name, target: to, after });
+            }
+        }
+        Act::Rename(ix) => {
+            if let Some(Leaf::ModelGroup(key)) = leaf(ix) {
+                state.begin_model_group_rename(&key);
+            }
+        }
+        // #5887: opens the Issues card at the row of its operation (and
+        // selects the operation, as a click on the row does).
+        // #6955: stops the generation of that operation (the Jobs tab's rule).
+        Act::CancelGeneration(ix) => {
+            if let Some(Leaf::Op(name)) = leaf(ix) {
+                state.cancel_generation_of(&name);
+            }
+        }
+        Act::ShowIssues(ix) => {
+            if let Some(Leaf::Op(name)) = leaf(ix) {
+                click(state, Leaf::Op(name.clone()));
+                state.issues_view.ask(&name);
+            }
+        }
     }
-    super::tree_menu::tree_menu(ui, state, pal, rect, &leaves);
-    ui.allocate_rect(rect, Sense::hover());
+}
+
+/// A secondary click opened row `ix`'s menu (the kit draws it,
+/// `browser_menu`): note its target, and activate the setup of a setup's
+/// Operations or Fixtures row first, so the menu works on the row that was
+/// clicked (Paste, the entry adds). Model rows offer Use / Stop using as
+/// fixture, a setup's Fixtures node Import fixture… (#339 slice 4).
+fn menu(state: &mut State, leaves: &[Leaf], ix: usize) {
+    if let Some(Leaf::SetupOps(setup) | Leaf::Page(setup, SetupPage::Fixtures)) = leaves.get(ix) {
+        focus(state, setup);
+    }
+    state.tree_menu = super::browser_menu::target_of(leaves, ix);
 }
 
 /// Make `setup` the active setup (one undoable `ActivateSetup`) unless it
@@ -127,13 +187,10 @@ fn view_menu(ui: &mut Ui, state: &mut State) {
     }
     ui.separator();
     ui.checkbox(&mut state.show_world_axes, "Show world origin axes");
-    // #645: the #727 gizmo names get the switch the review asked for.
-    // Same local-copy law as "Show all toolpaths": the flip goes
-    // through a State method, which takes the user's choice out to
-    // the view file with it.
-    let mut show_names = state.show_gizmo_names;
-    if ui.checkbox(&mut show_names, "Show origin names").changed() {
-        state.set_gizmo_names(show_names);
+    // #4494: "Show origin names" (#645) is a per-user setting now, in the
+    // Settings window's Graphics section; the door links to it.
+    if super::settings_moved::link(ui, state, super::settings_moved::LINK_ORIGIN_NAMES, super::settings_window::Section::Graphics) {
+        ui.close();
     }
     let mut show_all_paths = state.show_all_paths;
     if ui.checkbox(&mut show_all_paths, "Show all toolpaths").changed() {
@@ -178,6 +235,7 @@ fn ctx(name: &str) -> Option<&str> {
 pub(super) fn eye(state: &mut State, leaf: &Leaf) {
     match leaf {
         Leaf::Model(n) | Leaf::Sketch(_, n) => State::toggle_visibility(&mut state.hidden_models, n),
+        Leaf::ModelGroup(key) => state.toggle_model_group_visibility(key),
         Leaf::Stock(s) => {
             let name = setup::stock_entity_name(&state.world, ctx(s));
             State::toggle_visibility(&mut state.hidden_stocks, &name);
@@ -194,11 +252,8 @@ pub(super) fn eye(state: &mut State, leaf: &Leaf) {
 
 pub(super) fn click(state: &mut State, leaf: Leaf) {
     match leaf {
-        Leaf::Section => {}
-        Leaf::Parent(section) => {
-            let expanded = &mut state.browser_expanded[section.index()];
-            *expanded = !*expanded;
-        }
+        // A section header folds through the kit (`click_folds`).
+        Leaf::Section | Leaf::Parent(_) => {}
         // Target-only, like the Tool rows: browsing setups never arms Del.
         Leaf::Setups => actions::target(state, UiTarget::Setups),
         Leaf::Setup(name) => actions::target(state, UiTarget::SetupNode(name, SetupPage::Settings)),
@@ -227,6 +282,10 @@ pub(super) fn click(state: &mut State, leaf: Leaf) {
             actions::target(state, UiTarget::Model(n.clone()));
             state.pending.push_back(CommandKind::Select(Some(n)));
         }
+        Leaf::ModelGroup(key) => {
+            actions::target(state, UiTarget::ModelGroup(key.clone()));
+            state.pending.push_back(CommandKind::Select(Some(key)));
+        }
         // #1863: a profile opens its Stock page (its placement lives
         // there) and is selected, so Del deletes it (undoable).
         Leaf::Sketch(s, n) => {
@@ -244,43 +303,3 @@ pub(super) fn click(state: &mut State, leaf: Leaf) {
         Leaf::Entry(n) => state.pending.push_back(CommandKind::Select(Some(n))),
     }
 }
-
-/// Drag an operation row onto another of the SAME setup: the insertion
-/// line and the `ReorderOperation` command use the same target row.
-fn drag_ops(ui: &mut Ui, state: &mut State, pal: &Tokens, rect: Rect, leaves: &[Leaf], started: Option<usize>) {
-    if let Some(ix) = started
-        && let Some(Leaf::Op(name) | Leaf::Entry(name)) = leaves.get(ix)
-    {
-        state.dragging_op = Some(name.clone());
-    }
-    let Some(source) = state.dragging_op.clone() else {
-        return;
-    };
-    let (released, pointer) = ui.input(|i| (i.pointer.any_released(), i.pointer.hover_pos()));
-    let drop = pointer.filter(|p| rect.contains(*p)).and_then(|p| {
-        let ix = ((p.y - rect.top()) / pal.row_height) as usize;
-        let (Leaf::Op(target) | Leaf::Entry(target)) = leaves.get(ix)? else { return None };
-        // #155: entries drag and take drops like operations.
-        let setup_of = |name: &str| {
-            model::find_by_name(&state.world, name)
-                .and_then(|e| camcraft_app::program_entry::effective_setup(&state.world, &e))
-        };
-        let after = p.y > rect.top() + (ix as f32 + 0.5) * pal.row_height;
-        (source != *target && setup_of(&source) == setup_of(target)).then_some((ix, target.clone(), after))
-    });
-    if let Some((ix, target, after)) = drop {
-        let y = rect.top() + (ix + usize::from(after)) as f32 * pal.row_height;
-        ui.painter().hline(
-            rect.x_range(),
-            y,
-            egui::Stroke::new(clamp::range(pal.highlight_stroke_px, clamp::STROKE), pal.accent),
-        );
-        if released {
-            state.pending.push_back(CommandKind::ReorderOperation { name: source, target, after });
-        }
-    }
-    if released {
-        state.dragging_op = None;
-    }
-}
-// force rebuild

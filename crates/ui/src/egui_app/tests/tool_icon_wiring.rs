@@ -105,22 +105,32 @@ fn every_catalog_row_paints_its_kind_glyph() {
     }
     h.run();
     h.run();
+    // #4335: the catalog rows are a table; the name cell holds the glyph
+    // and the name. Queries stay inside the window (a document tool can
+    // share a catalog name in the browser).
+    let in_window = |h: &Harness<'static, ShellUi>, name: &str| super::tool_library_editor::library_window(h).query_all_by_label(name).next().is_some();
     for (name, ct) in tools::catalog() {
-        let label = format!("{name}  \u{d8}");
         if !crate::machine_modes::tool_kind_offered(&h.state().state.world, ct.kind) {
-            assert!(
-                h.query_by_label_contains(&label).is_none(),
-                "unoffered catalog entry {name} ({:?}) stays hidden",
-                ct.kind
-            );
+            assert!(!in_window(&h, name), "unoffered catalog entry {name} ({:?}) stays hidden", ct.kind);
             continue;
         }
-        h.get_by_label_contains(&label).scroll_to_me();
+        // #5960: the kit table's row is a button named by the tool too;
+        // the name cell is the label that shares the glyph's cell.
+        name_cell(&super::tool_library_editor::library_window(&h), name).scroll_to_me();
         h.run();
         h.run();
-        let row = h.get_by_label_contains(&label);
+        let row = name_cell(&super::tool_library_editor::library_window(&h), name);
         assert!(glyph_in_row(&h, &row, kind_icon(&h, ct.kind)), "catalog row {name} paints no {:?} glyph", ct.kind);
     }
+}
+
+/// #5960: a catalog row's name cell. The kit table's row is a button
+/// named by the tool too; the name cell is the label beside the glyph.
+fn name_cell<'t>(win: &egui_kittest::Node<'t>, name: &'t str) -> egui_kittest::Node<'t> {
+    use egui_kittest::kittest::NodeT;
+    win.query_all_by_label(name)
+        .find(|n| n.accesskit_node().role() != egui::accesskit::Role::Button)
+        .unwrap_or_else(|| panic!("catalog row {name} has its name cell"))
 }
 
 /// The picker's dropdown: with the whole catalog on the rack, the opened
@@ -134,6 +144,8 @@ fn every_picker_item_paints_its_kind_glyph() {
     let names: Vec<&str> = tools::catalog().iter().map(|(n, _)| *n).collect();
     rack(&mut h.state_mut().state, &names);
     crate::actions::target(&mut h.state_mut().state, UiTarget::Operation("Contour1".into()));
+    // #5502: the Tool row is in the Contour's "Tool and cutting data" group.
+    h.state_mut().state.op_groups.set_open(camcraft_app::operation::OpType::Contour, super::super::op_tabs::SEC_FEEDS, true);
     h.run();
     h.run();
     let current = h.state().state.op_ui.tool.clone();

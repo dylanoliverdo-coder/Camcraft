@@ -112,13 +112,8 @@ fn footer(ui: &mut Ui, state: &mut State, summary: bool) {
     if !exists && !block.is_empty() {
         ui.label(&block);
     }
-    if let Some(msg) = state.error_for(ErrorScope::Tool).map(str::to_owned) {
-        super::error_text::error_text(
-            ui,
-            super::colorvision::text_inks(ui, &state.world).error,
-            &msg,
-        );
-    }
+    // #6300: the word; the reason is a row of the Issues card.
+    super::issues_card::tool_library_reasons::refusal_word(ui, state);
     ui.horizontal(|ui| {
         if exists && !summary {
             let recipe_refusal = (state.tool_ui.tool_kind() == camcraft_app::tools::ToolKind::Waterjet)
@@ -159,9 +154,10 @@ fn footer(ui: &mut Ui, state: &mut State, summary: bool) {
 }
 
 fn block_reason(state: &State, exists: bool, name_now: &str) -> String {
-    if name_now.trim().is_empty() {
+    let name = name_now.trim();
+    if name.is_empty() {
         "Name the tool first.".to_owned()
-    } else if !exists && model::find_by_name(&state.world, name_now).is_some() {
+    } else if !exists && !model::name_is_free(&state.world, name) {
         "That name is already in the document.".to_owned()
     } else {
         String::new()
@@ -233,6 +229,8 @@ pub(super) fn seed_kind(state: &mut State, before: usize) {
     super::tool_undercut_row::seed(&mut state.tool_ui);
     // #3368: only a chamfer mill states a tip; its form keeps sane numbers.
     super::tool_taper_tip_row::seed(&mut state.tool_ui);
+    // #3573: a reamer's lead chamfer and a counterbore's pilot stay sane.
+    super::tool_hole_kind_row::seed(&mut state.tool_ui);
     // #3369: only a form mill states a form; a new one starts as a roundover.
     super::tool_form_mill_row::seed(&mut state.tool_ui);
     // The torch (#670): no spindle, no corner - a kerf. The sinker
@@ -278,23 +276,24 @@ pub(super) fn seed_kind(state: &mut State, before: usize) {
 /// other than the `next_free` number `AddTool` will assign). Rides the
 /// same Apply / Add click as the geometry, as its own undoable command.
 /// #3893: the tool library window's Apply calls it too.
+/// #3667: the compare uses the number `AddTool` gives, which skips the
+/// machine's reserved pockets.
 pub(super) fn push_number_if_changed(state: &mut State, name: &str) {
+    let command = number_if_changed(state, name);
+    state.pending.extend(command);
+}
+
+pub(super) fn number_if_changed(state: &State, name: &str) -> Option<CommandKind> {
     let want = (state.tool_ui.number > 0).then_some(state.tool_ui.number);
     let have = model::find_by_name(&state.world, name)
         .and_then(|e| model::tool_number_of(&state.world, &e));
-    if have.is_some() {
-        if want != have {
-            state.pending.push_back(CommandKind::SetToolNumber {
-                name: name.to_owned(),
-                number: want,
-            });
-        }
-    } else if let Some(n) = want
-        && Some(n) != camcraft_app::tool_numbers::next_free(&state.world)
-    {
-        state.pending.push_back(CommandKind::SetToolNumber {
-            name: name.to_owned(),
-            number: Some(n),
-        });
-    }
+    let changed = if have.is_some() {
+        want != have
+    } else {
+        want.is_some() && want != camcraft_app::tool_numbers::next_free_for(&state.world, name, state.tool_ui.tool_kind())
+    };
+    changed.then(|| CommandKind::SetToolNumber {
+        name: name.to_owned(),
+        number: want,
+    })
 }

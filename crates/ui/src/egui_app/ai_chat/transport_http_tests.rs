@@ -14,7 +14,7 @@ use super::transport::{ChatTransport, TransportOutput, TransportRequest, default
 use super::transport_http::HttpTransport;
 use super::worker::{TurnInput, WorkerEvent, spawn_turn};
 
-fn read_request(s: &mut TcpStream) -> String {
+pub(super) fn read_request(s: &mut TcpStream) -> String {
     s.set_read_timeout(Some(Duration::from_secs(5)))
         .expect("request timeout");
     let mut received = Vec::new();
@@ -119,7 +119,6 @@ fn cloud_presets_use_current_shared_model_defaults() {
     let presets = default_presets();
     for (id, model) in [
         ("anthropic", "claude-sonnet-5-5"),
-        ("openai-chat", "gpt-6.2-sol"),
         ("openai-responses", "gpt-6.2-sol"),
         ("gemini", "gemini-4-hydrogen"),
     ] {

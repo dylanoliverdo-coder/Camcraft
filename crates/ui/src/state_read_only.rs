@@ -30,7 +30,7 @@ impl State {
     pub(crate) fn save_target(&mut self) -> Option<PathBuf> {
         match self.project_path.clone() {
             Some(own) if self.project_read_only => {
-                self.status = format!("{} is open read-only; Save As writes your own copy", own.display());
+                *self.status = format!("{} is open read-only; Save As writes your own copy", own.display());
                 save_project_dialog(Some(&own))
             }
             Some(own) => Some(own),
@@ -45,7 +45,7 @@ impl State {
         match camcraft_app::project::refuse_read_only_save(opened, self.project_read_only, path) {
             Ok(()) => false,
             Err(why) => {
-                self.status = format!("save refused: {why} (File > Save As)");
+                self.fail("Save", "save refused", format!("{why} (File > Save As)"));
                 true
             }
         }

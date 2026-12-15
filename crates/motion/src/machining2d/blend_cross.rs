@@ -152,3 +152,67 @@ pub(super) fn post_blended_crossing_free(
     let rounded = round_walks(passes, &base, blend, &bans);
     post_crossing_free(noted(&rounded), passes, rounded.runs, tally, post)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::arcs::push_segs;
+    use super::*;
+    use crate::cl::MoveKind;
+    use crate::geo2d::{Loop, Region};
+    use crate::geometry::Point3;
+
+    /// A 10 mm square ring walked from (0, 0), rounded at 1 mm, with one
+    /// more feed posted beside it: from (5, y) to (9.5, y) at `dz` over
+    /// the ring's plane. The corner at (10, 0) turns on the arc about
+    /// (9, 1), which starts tangent on the line y = 0 at (9, 0); its
+    /// center and both ends are whole numbers, so the arc has no radius
+    /// mismatch and the feed stands exactly `y` inside that tangent.
+    /// Returns "does the corner keep its arc" and the notes.
+    fn corner_arc_with_a_feed_inside_its_tangent(y: f64, dz: f64) -> (bool, Vec<String>) {
+        let pts = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)].map(|(x, y)| Point2::new(x, y));
+        let Ok(square) = Loop::new(pts.to_vec()) else { panic!("loop") };
+        let Ok(region) = Region::new(vec![square]) else { panic!("region") };
+        let mut pass = pts.to_vec();
+        pass.push(pts[0]);
+        let base = vec![vec![Seg::Line(pass[1..].to_vec())]];
+        let blend = Blend { rho: 1.0, legal: Legal { region: &region, inside: true, air_left: None } };
+        let post = |b: &mut PathBuilder, runs: Option<&[Vec<Seg>]>| {
+            let Some(segs) = runs.and_then(|r| r.first()) else { return };
+            push_segs(b, segs, -1.0, 500.0);
+            b.push(MoveKind::Rapid, Point3::new(0.0, 0.0, 5.0), None);
+            b.push(MoveKind::Rapid, Point3::new(5.0, y, 5.0), None);
+            b.push(MoveKind::Feed, Point3::new(5.0, y, -1.0 + dz), Some(100.0));
+            b.push(MoveKind::Feed, Point3::new(9.5, y, -1.0 + dz), Some(500.0));
+        };
+        let b = PathBuilder::new(Point3::new(0.0, 0.0, -1.0));
+        let mut tally = ProofTally::default();
+        let path = post_blended_crossing_free(b, &[pass], base, &blend, &Bans::default(), &mut tally, post);
+        let arc_about = |x: f64, y: f64| path.moves.iter().any(|m| m.arc.is_some_and(|a| a.center == Point2::new(x, y)));
+        assert!(arc_about(9.0, 9.0) && arc_about(1.0, 9.0), "a ban changes no other corner: {:?}", path.notes);
+        (arc_about(9.0, 1.0), path.notes)
+    }
+
+    /// #2325: the touch bound (`arc_touch::TOUCH`, 1e-5 mm, written out
+    /// here so that a changed constant fails), held by the law on a
+    /// posted path. A feed inside the end tangent of a corner arc by the
+    /// bound or less is a touch and the corner keeps its arc; one step
+    /// past the bound, and at the 1e-3 mm of the issue, it is a
+    /// crossing: the corner stays sharp and the note says so.
+    #[test]
+    fn a_feed_inside_the_end_tangent_is_a_crossing_past_the_bound() {
+        let refused = |notes: &[String]| notes.iter().any(|n| n.contains("an arc there would cross another feed"));
+        let bound: f64 = 1e-5;
+        for y in [0.9e-5, bound] {
+            let (kept, notes) = corner_arc_with_a_feed_inside_its_tangent(y, 0.0);
+            assert!(kept && !refused(&notes), "{y} mm inside the tangent is a touch: {notes:?}");
+        }
+        for y in [f64::from_bits(bound.to_bits() + 1), 1.1e-5, 1e-3] {
+            let (kept, notes) = corner_arc_with_a_feed_inside_its_tangent(y, 0.0);
+            assert!(!kept && refused(&notes), "{y} mm inside the tangent is a crossing: {notes:?}");
+        }
+        // The same feed one plane up crosses nothing: the refusal above
+        // is the crossing law's, not the fixture's.
+        let (kept, notes) = corner_arc_with_a_feed_inside_its_tangent(1e-3, 1.0);
+        assert!(kept && !refused(&notes), "a feed at another plane: {notes:?}");
+    }
+}

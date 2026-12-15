@@ -85,6 +85,17 @@ fn svg_inch_and_point_documents_scale_to_mm() {
 }
 
 #[test]
+fn svg_physical_units_accept_ascii_case_variations() {
+    for (upper, lower) in [("MM", "mm"), ("In", "in")] {
+        let upper = format!(r#"<svg width="10{upper}" height="5{upper}"><rect width="1" height="1"/></svg>"#);
+        let lower = format!(r#"<svg width="10{lower}" height="5{lower}"><rect width="1" height="1"/></svg>"#);
+        let upper_doc = svg::parse(upper.as_bytes(), None).expect("uppercase unit reads");
+        let lower_doc = svg::parse(lower.as_bytes(), None).expect("lowercase unit reads");
+        assert_eq!(upper_doc, lower_doc, "{upper} must preserve the lowercase document units and scale");
+    }
+}
+
+#[test]
 fn svg_without_a_physical_size_is_never_guessed() {
     let text = r#"<svg viewBox="0 0 40 20"><rect width="40" height="20"/></svg>"#;
     let doc = svg::parse(text.as_bytes(), None).expect("reads");

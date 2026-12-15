@@ -1,0 +1,3 @@
+; centroid-lathe.cps refused full_circle: 2 warning(s), the program is never released
+warning: operation Ring: thread half-turn with no lead
+warning: operation Ring: thread half-turn with no lead

@@ -49,6 +49,18 @@ impl<'a> SketchChainRef<'a> {
         }
     }
 
+    /// Whether the canonical open walk runs against its first input primitive.
+    /// Primitive import order establishes direction for inconsistent pieces.
+    /// Deferred block contents follow direct drawing entities; inspect the
+    /// preview or drawn endpoints when primitive directions disagree.
+    /// Canonical samples and identity deliberately do not use this direction.
+    #[must_use]
+    pub fn authored_reversed(self) -> bool {
+        !self.is_closed() && self.segments().iter()
+            .min_by_key(|segment| segment.primitive)
+            .is_some_and(|segment| segment.reversed)
+    }
+
     #[must_use]
     pub fn nesting(self) -> Option<&'a Result<Nesting, ChainError>> {
         match self {
@@ -67,11 +79,30 @@ impl<'a> SketchChainRef<'a> {
         chain_bounds(self.segments())
     }
 
-    /// Sample this chain into 2D vertices within chord tolerance `tol` (mm).
+    /// Sample using requested chord tolerance `tol` (mm), subject to the
+    /// step cap. [`Self::chord_error`] reports the actual ideal bound.
     /// Closed loops do not repeat their starting vertex.
     #[must_use]
     pub fn sample(self, tol: f64) -> Vec<Point2> {
         sample_segments(self.segments(), self.is_closed(), tol)
+    }
+
+    /// Largest ideal circular chord sagitta of [`Self::sample`], in mm.
+    /// Uses its actual step count, including the 1024 cap. Lines contribute
+    /// zero; endpoint suppression, placement and numeric grids are separate.
+    #[must_use]
+    pub fn chord_error(self, tol: f64) -> f64 {
+        let sag = requested_sagitta(tol);
+        self.segments().iter().map(|seg| {
+            let (radius, sweep, minimum) = match seg.curve {
+                Primitive::Line { .. } => return 0.0,
+                Primitive::Arc { radius, sweep_angle, .. } => (radius, sweep_angle.abs(), 4),
+                Primitive::Circle { radius, .. } => (radius, TAU, 24),
+            };
+            let steps = arc_steps(radius, sweep, sag, minimum);
+            // r(1-cos(theta/(2n))), without cancellation for small angles.
+            2.0 * radius * (sweep / (4.0 * steps as f64)).sin().powi(2)
+        }).fold(0.0, f64::max)
     }
 }
 
@@ -161,14 +192,19 @@ fn arc_steps(radius: f64, sweep_abs: f64, sag: f64, min_steps: usize) -> usize {
     (raw as usize).clamp(min_steps, 1024)
 }
 
+fn requested_sagitta(tol: f64) -> f64 {
+    let base_tol = if tol.is_finite() && tol > 0.0 { tol } else { 0.01 };
+    (base_tol * 0.05).clamp(1e-4, 5e-4)
+}
+
 /// Sample `segments` into ordered 2D points.
 ///
-/// Curved segments use sagitta `<= (tol * 0.05).clamp(1e-4, 5e-4)` so offset regions and
-/// `fit_arcs_sided` recover exact `MoveKind::Arc` (`G2`/`G3`) spans within contour tolerance.
+/// Curved segments request sagitta `(tol * 0.05).clamp(1e-4, 5e-4)`, subject to
+/// the 1024-step cap. [`SketchChainRef::chord_error`] gives the actual bound.
+/// Offset regions and `fit_arcs_sided` recover `MoveKind::Arc` (`G2`/`G3`) spans.
 #[must_use]
 pub fn sample_segments(segments: &[ChainSegment], closed: bool, tol: f64) -> Vec<Point2> {
-    let base_tol = if tol.is_finite() && tol > 0.0 { tol } else { 0.01 };
-    let sag = (base_tol * 0.05).clamp(1e-4, 5e-4);
+    let sag = requested_sagitta(tol);
     let mut pts: Vec<Point2> = Vec::new();
     let push_pt = |out: &mut Vec<Point2>, p: Point2| {
         if out.last().is_none_or(|q| dist(*q, p) > 1e-9) {

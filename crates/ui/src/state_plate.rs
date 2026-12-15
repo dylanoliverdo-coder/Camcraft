@@ -176,7 +176,7 @@ impl State {
                 let name = command.name().to_owned();
                 self.history.execute(&self.world, command);
                 self.doc_version += 1;
-                self.status = format!("placed fixture plate {name}");
+                *self.status = format!("placed fixture plate {name}");
                 self.fixture_lib = None;
             }
             Err(err) => {
@@ -196,7 +196,7 @@ impl State {
             Ok(command) => {
                 self.history.execute(&self.world, command);
                 self.doc_version += 1;
-                self.status = format!("{fixture} placed at {label} on {plate}");
+                *self.status = format!("{fixture} placed at {label} on {plate}");
             }
             Err(err) => self.refuse(ErrorScope::Setup, format!("not placed on the plate: {err}")),
         }
@@ -210,7 +210,7 @@ impl State {
                 let what = command.plate().map(|d| d.holes.extent());
                 self.history.execute(&self.world, command);
                 self.doc_version += 1;
-                self.status = match what {
+                *self.status = match what {
                     Some(e) => format!("{name}: a fixture plate, {e}"),
                     None => format!("{name}: no longer a fixture plate"),
                 };

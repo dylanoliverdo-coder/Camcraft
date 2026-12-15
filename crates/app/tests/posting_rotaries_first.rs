@@ -12,9 +12,12 @@
 //! material.
 //!
 //! Gate map (#3100): covers app::posting, post::dialect
-//! (turns_rotaries_first), post::post (tormach.cps).
+//! (turns_rotaries_first), post::post (tormach.cps, haas.cps).
 
-use camcraft_app::commands::{AddTool, CreateOperation, GenerateOperation, History, LoadMachine, SelectPost, SetStock};
+use camcraft_app::commands::{
+    AddTool, CreateOperation, CreateSetup, GenerateOperation, History, LoadMachine, SelectPost, SetSetupWcsFromPivot,
+    SetStock,
+};
 use camcraft_app::geo2d::Point2;
 use camcraft_app::geometry::Point3;
 use camcraft_app::machining3d::Entry3D;
@@ -51,29 +54,43 @@ fn slot(a_deg: f64) -> OpParams {
         tilt: Some(Tilt { basis_version: 1, a_deg, b_deg: 0.0, origin: [0.0; 3] }),
         extend_start: 0.0,
         extend_end: 0.0,
+        floor_radius: 0.0,
         picks: Default::default(),
     }
 }
 
 #[test]
-fn only_the_tormach_post_declares_that_it_turns_the_rotaries_first() {
+fn only_the_tormach_and_haas_posts_declare_that_they_turn_the_rotaries_first() {
     // Each shipped post that declares it needs an order test below.
     let declaring: Vec<&str> = posting::BUILTINS
         .iter()
         .map(|(name, _)| *name)
         .filter(|name| posting::builtin_post_text(name).is_ok_and(|t| turns_rotaries_first(t).unwrap_or(false)))
         .collect();
-    assert_eq!(declaring, ["Tormach PathPilot"]);
+    assert_eq!(declaring, ["Haas", "Tormach PathPilot"]);
 }
 
 #[test]
 fn the_tormach_post_turns_a_at_safe_z_before_each_first_xy_traverse() {
+    turns_a_first("Tormach 770MX + microARC 4", "Tormach PathPilot");
+}
+
+/// #1984: the Haas post on a VF-2 with an HRT210, the same order.
+#[test]
+fn the_haas_post_turns_a_at_safe_z_before_each_first_xy_traverse() {
+    turns_a_first("Haas VF-2 + HRT210", "Haas");
+}
+
+fn turns_a_first(machine: &str, post: &str) {
     let world = camcraft_app::world::new_world();
     let mut h = History::default();
-    h.execute(&world, LoadMachine::builtin(&world, "Tormach 770MX + microARC 4").expect("machine"));
-    h.execute(&world, SelectPost::new(&world, PostRef::Named("Tormach PathPilot".into())).expect("post"));
+    h.execute(&world, LoadMachine::builtin(&world, machine).expect("machine"));
+    h.execute(&world, SelectPost::new(&world, PostRef::Named(post.into())).expect("post"));
     let at = Location { pos: Point3::new(20.0, 0.0, -25.0), ..Location::default() };
     h.execute(&world, SetStock::new(&world, StockShape::Box { dx: 60.0, dy: 50.0, dz: 50.0 }, at).expect("stock"));
+    // #5455: the block is centred on the A line, so the WCS origin is on the pivot.
+    h.execute(&world, CreateSetup::new(&world, None, None).expect("setup"));
+    h.execute(&world, SetSetupWcsFromPivot::new(&world, "Setup1", Some([0.0; 3])).expect("pivot"));
     let (_, mut t) = catalog().into_iter().next().expect("catalog tool");
     t.diameter = 6.0;
     t.shank_d = 6.0;
@@ -86,7 +103,7 @@ fn the_tormach_post_turns_a_at_safe_z_before_each_first_xy_traverse() {
         h.execute(&world, GenerateOperation::new(&world, name).expect("generate"));
     }
     let out = std::env::temp_dir().join(format!("camcraft_3100_{}.nc", std::process::id()));
-    let posted = posting::post_setup(&world, &out).expect("posts on the microARC 4");
+    let posted = posting::post_setup(&world, &out).unwrap_or_else(|e| panic!("posts on the {machine}: {e}"));
     let _ = std::fs::remove_file(&out);
     let sections: Vec<&str> = posted.program.split("(OPERATION: ").skip(1).collect();
     assert_eq!(sections.len(), 3, "{}", posted.program);
@@ -98,4 +115,37 @@ fn the_tormach_post_turns_a_at_safe_z_before_each_first_xy_traverse() {
         assert!(turn < xy, "A turns before the first X/Y traverse:\n{section}");
         assert!(turn > 0 && lines[turn - 1].starts_with("G53 G0 Z"), "A turns right after the safe-Z move:\n{section}");
     }
+}
+
+#[test]
+fn grblhal_posts_a_generated_index_after_the_setup_states_its_swing_clearance() {
+    use camcraft_app::commands::SetSetupNoseToAxis;
+
+    let world = camcraft_app::world::new_world();
+    let mut h = History::default();
+    h.execute(&world, LoadMachine::builtin(&world, "grblHAL 4-axis").expect("machine"));
+    h.execute(&world, SelectPost::new(&world, PostRef::Named("grblHAL".into())).expect("post"));
+    let at = Location { pos: Point3::new(20.0, 0.0, -10.0), ..Location::default() };
+    h.execute(&world, SetStock::new(&world, StockShape::Box { dx: 60.0, dy: 20.0, dz: 20.0 }, at).expect("stock"));
+    let (_, mut t) = catalog().into_iter().next().expect("catalog tool");
+    t.diameter = 6.0;
+    t.shank_d = 6.0;
+    t.flute_len = 20.0;
+    t.rpm = 6000.0;
+    t.feed = 400.0;
+    h.execute(&world, AddTool::new(&world, TOOL, t).expect("tool"));
+    h.execute(&world, CreateOperation::new(&world, "A30", TOOL, SrcRef::Stock, slot(30.0)).expect("slot"));
+    h.execute(&world, GenerateOperation::new(&world, "A30").expect("generate"));
+    h.execute(&world, CreateSetup::new(&world, Some("Setup1"), None).expect("setup"));
+    // #5455: the block is centred on the A line, so the WCS origin is on the pivot.
+    h.execute(&world, SetSetupWcsFromPivot::new(&world, "Setup1", Some([0.0; 3])).expect("pivot"));
+
+    let out = std::env::temp_dir().join(format!("camcraft_grblhal_714_{}.nc", std::process::id()));
+    let error = posting::post_setup(&world, &out).expect_err("missing sweep measurement");
+    assert!(error.contains("nose_to_axis"), "{error}");
+    h.execute(&world, SetSetupNoseToAxis::new(&world, "Setup1", Some(250.0)).expect("test setup measurement"));
+    let posted = posting::post_setup(&world, &out).expect("verified setup posts");
+    let _ = std::fs::remove_file(out);
+    assert!(posted.program.contains("G53 G0 Z0\nG0 A30\nG0 X"), "{}", posted.program);
+    assert!(posted.program.contains("G1 X") && posted.program.contains("F400"), "{}", posted.program);
 }

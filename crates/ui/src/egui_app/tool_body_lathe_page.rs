@@ -10,14 +10,14 @@
 //! `app::tool_body_lathe_view` (the handbook turning-tool convention: X
 //! radial, Z along the spindle); no vendor material consulted.
 
-use egui::{Color32, ComboBox, Painter, Pos2, Stroke, Ui};
+use egui::{ComboBox, Painter, Pos2, Stroke, Ui};
 
 use camcraft_app::tool_body_lathe_view::{self, FrameChoice};
 use camcraft_app::tool_body_view::{self, AXIS_CHOICES};
 use camcraft_app::units::{self, Unit};
 
-use super::fields::num_narrow;
-use super::layout::prop_row;
+use super::fields::{named, num_narrow};
+use super::layout::{name_by_row, prop_row};
 use crate::state::{BodyPickMode, State, ToolBodyUi};
 
 /// A boring bar's frame switch; nothing for any other kind (a lathe
@@ -29,12 +29,13 @@ pub(super) fn frame_row(ui: &mut Ui, state: &mut State) {
     let lathe = state.tool_body_ui.lathe.is_some();
     let mut pick = lathe;
     prop_row(ui, "Body frame", |ui| {
-        ComboBox::from_id_salt("tool_body_frame")
+        let picker = ComboBox::from_id_salt("tool_body_frame")
             .selected_text(if lathe { "Lathe (turning tool frame)" } else { "Mill (spindle axis)" })
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut pick, false, "Mill (spindle axis)");
                 ui.selectable_value(&mut pick, true, "Lathe (turning tool frame)");
             });
+        name_by_row(ui, picker.response);
     });
     if pick != lathe {
         state.set_body_draft_frame(pick);
@@ -47,17 +48,17 @@ pub(super) fn frame_row(ui: &mut Ui, state: &mut State) {
 pub(super) fn section(ui: &mut Ui, state: &mut State, u: Unit) {
     let Some(l) = state.tool_body_ui.lathe.as_mut() else { return };
     ui.horizontal(|ui| {
-        ui.label("Radial").on_hover_text("the model direction that points away from the spindle axis");
-        direction_combo(ui, "tool_body_radial", &mut l.place.radial);
+        let label = ui.label("Radial").on_hover_text("the model direction that points away from the spindle axis");
+        direction_combo(ui, "tool_body_radial", &mut l.place.radial).labelled_by(label.id);
     });
     ui.horizontal(|ui| {
-        ui.label("Spindle +Z").on_hover_text("the model direction of the lathe's +Z: from the chuck toward the free end");
-        direction_combo(ui, "tool_body_along", &mut l.place.along);
+        let label = ui.label("Spindle +Z").on_hover_text("the model direction of the lathe's +Z: from the chuck toward the free end");
+        direction_combo(ui, "tool_body_along", &mut l.place.along).labelled_by(label.id);
     });
     ui.horizontal(|ui| {
         ui.label(format!("Tip ({})", u.suffix())).on_hover_text("the model point the moves carry: the insert's nose centre (model X, Y, Z)");
-        for v in &mut l.place.tip {
-            num_narrow(ui, u, v);
+        for (name, v) in ["Tip X", "Tip Y", "Tip Z"].into_iter().zip(&mut l.place.tip) {
+            named(num_narrow(ui, u, v), name);
         }
     });
     let pick = state.tool_body_ui.pick;
@@ -107,29 +108,45 @@ fn zone_rows(ui: &mut Ui, state: &mut State, u: Unit) {
         return;
     }
     let rows = [
-        (0, "Insert radial", "how far the insert plate reaches from the tip: toward the spindle axis, then away from it"),
-        (1, "Insert across", "how far the insert plate reaches from the tip across the turning plane: below it, then above"),
-        (2, "Insert spindle", "how far the insert plate reaches from the tip along the spindle: toward the chuck, then toward the free end"),
+        (
+            "Insert radial",
+            "how far the insert plate reaches from the tip: toward the spindle axis, then away from it",
+            "Insert radial toward spindle axis",
+            "Insert radial away from spindle axis",
+        ),
+        (
+            "Insert across",
+            "how far the insert plate reaches from the tip across the turning plane: below it, then above",
+            "Insert below turning plane",
+            "Insert above turning plane",
+        ),
+        (
+            "Insert spindle",
+            "how far the insert plate reaches from the tip along the spindle: toward the chuck, then toward the free end",
+            "Insert toward chuck",
+            "Insert toward free end",
+        ),
     ];
-    for (k, caption, hover) in rows {
+    for (k, (caption, hover, toward, away)) in rows.into_iter().enumerate() {
         ui.horizontal(|ui| {
             ui.label(caption).on_hover_text(hover);
-            num_narrow(ui, u, &mut l.zone_toward[k]);
-            num_narrow(ui, u, &mut l.zone_away[k]);
+            named(num_narrow(ui, u, &mut l.zone_toward[k]), toward);
+            named(num_narrow(ui, u, &mut l.zone_away[k]), away);
         });
     }
 }
 
-fn direction_combo(ui: &mut Ui, id: &str, dir: &mut [f64; 3]) {
+fn direction_combo(ui: &mut Ui, id: &str, dir: &mut [f64; 3]) -> egui::Response {
     let text = tool_body_view::axis_label(*dir)
         .map_or_else(|| format!("picked ({:.2}, {:.2}, {:.2})", dir[0], dir[1], dir[2]), str::to_owned);
-    ComboBox::from_id_salt(id).selected_text(text).show_ui(ui, |ui| {
+    let picker = ComboBox::from_id_salt(id).selected_text(text).show_ui(ui, |ui| {
         for (name, d) in AXIS_CHOICES {
             if ui.selectable_label(tool_body_view::axis_label(*dir) == Some(name), name).clicked() {
                 *dir = d;
             }
         }
     });
+    picker.response
 }
 
 /// The lathe placement over the preview: the tip, the radial direction
@@ -140,7 +157,8 @@ pub(super) fn overlay(painter: &Painter, d: &ToolBodyUi, screen: &dyn Fn([f64; 3
     if !tip.iter().all(|v| v.is_finite()) {
         return;
     }
-    let arrows = [(l.place.radial, Color32::from_rgb(240, 180, 60)), (l.place.along, Color32::from_rgb(90, 200, 230))];
+    let pal = super::theme::current();
+    let arrows = [(l.place.radial, pal.mount_radial), (l.place.along, pal.mount_axis)];
     for (dir, colour) in arrows {
         let n = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
         if n.is_finite() && n > 1e-12 {
@@ -148,7 +166,7 @@ pub(super) fn overlay(painter: &Painter, d: &ToolBodyUi, screen: &dyn Fn([f64; 3
             painter.line_segment([screen(tip), screen(end)], Stroke::new(1.5, colour));
         }
     }
-    painter.circle_filled(screen(tip), 4.0, Color32::from_rgb(240, 150, 40));
+    painter.circle_filled(screen(tip), 4.0, pal.mount_tip);
 }
 
 /// What the preview says while a pick mode waits for its click.

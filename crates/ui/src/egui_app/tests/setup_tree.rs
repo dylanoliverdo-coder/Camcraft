@@ -36,7 +36,7 @@ fn children(state: &State, setup: &str) -> Vec<String> {
     rows[at + 1..].iter().take_while(|(_, d, _)| *d > depth).filter(|(_, d, _)| *d == depth + 1).map(|(n, _, _)| n.clone()).collect()
 }
 
-const NODES: [&str; 7] = ["WCS", "Stock", "Operations", "Tool list", "Fixtures", "Machine", "Post"];
+const NODES: [&str; 7] = ["WCS", "Stock", "Operations", "Tools in this setup", "Fixtures", "Machine", "Post"];
 
 #[test]
 fn every_setup_owns_its_nodes_in_order() {
@@ -55,7 +55,7 @@ fn every_setup_owns_its_nodes_in_order() {
             "WCS",
             "Stock",
             "Operations",
-            "Tool list",
+            "Tools in this setup",
             "Fixtures",
             "Machine",
             "Post",
@@ -89,10 +89,10 @@ fn every_setup_owns_its_nodes_in_order() {
     };
     assert_eq!(
         rows[node("Setup2")].kind,
-        painted::Kind::Setup(true),
+        tree_rows::Kind::Setup(true),
         "the last created is active"
     );
-    assert_eq!(rows[node("Setup1")].kind, painted::Kind::Setup(false));
+    assert_eq!(rows[node("Setup1")].kind, tree_rows::Kind::Setup(false));
     assert!(
         !rows.iter().any(|r| r.label == "Operations" && r.depth == 0),
         "no document-wide Operations section"
@@ -222,4 +222,21 @@ fn the_machine_page_shows_a_property_grid() {
     }
     assert!(harness.query_by_label("Built-in: VMC 3-axis").is_some());
     assert!(harness.query_by_label_contains("?").is_none(), "no bare question mark");
+}
+
+/// Owner, 7 Dec: the project's tool library and a setup's view of it are
+/// named apart, and each row's tooltip says what it holds. The page they
+/// open is unchanged.
+#[test]
+fn the_two_tools_rows_say_what_they_hold() {
+    let state = State::new();
+    let rows = tree(&state);
+    let label_of = |leaf: &Leaf| rows.iter().find(|(_, _, l)| l == leaf).map(|(label, _, _)| label.clone());
+    let library = Leaf::Parent(super::super::browser_tree::BrowserSection::Tools);
+    let view = Leaf::Page(String::new(), SetupPage::Tools);
+    assert_eq!(label_of(&library).as_deref(), Some("Project tools"));
+    assert_eq!(label_of(&view).as_deref(), Some("Tools in this setup"));
+    use super::super::browser_kit::what_it_holds;
+    assert_eq!(what_it_holds(&library), Some("Every tool in this project"));
+    assert_eq!(what_it_holds(&view), Some("The tools that this setup's operations use, with their tool numbers"));
 }

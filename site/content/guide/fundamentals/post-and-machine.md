@@ -33,25 +33,27 @@ spindle direction, and how it handles a tool change. Then proceed to
 
 ## What CamCraft does
 
-- **Built-in posts** are scripts: Fanuc, Haas, Siemens 840D, Heidenhain,
-  Mazak, Tormach PathPilot, Makera Carvera and Fanuc Lathe, and you can load your own.
-  The setup chooses its post and machine; see [Setups](@/guide/set-up/setups.md).
+- **Built-in posts** are scripts. Examples include Fanuc, Haas, Siemens 840D,
+  Heidenhain, Mazak, Tormach PathPilot, Makera Carvera and Fanuc Lathe.
+  You can also load your own. The setup chooses its post and machine; see
+  [Setups](@/guide/set-up/setups.md) and
+  [Machine types](@/guide/check-and-post/machines.md).
 - **Start blocks.** At each operation the Fanuc-family post writes absolute
   mode, the work offset, cutter compensation off, length offset
   cancelled and canned cycles cancelled, then the tool change and length
-  offset. The Haas post also states the XY plane.
-- **Units.** The Fanuc and Haas posts write G21 (millimetres) in a block of
-  its own before any motion. The Carvera firmware is millimetres only, and
-  the post raises a warning when the machine file is in inches. Making the program unit a
-  document setting is an open issue (#902), so for an inch control check the
-  first block of the file. See
-  [Units and coordinates](@/guide/reference/units-and-coordinates.md).
+  offset. Both the Fanuc and Haas posts state the XY plane.
+- **Units.** The document's **Units** setting chooses millimetres or inches
+  for the display and posted program. The machine file does not choose it.
+  The Fanuc and Haas posts write G21 (millimetres) or G20 (inches) in a block
+  of its own before any motion. The Carvera post refuses an inch document
+  because its firmware accepts millimetres only. Check the first block
+  against the units your control expects.
 - **Tilted output.** The Fanuc post arms its tool-centre-point mode (G43.4)
   when the path tilts the tool. The intermediate stream is specified so that a
   post that keeps the machine prismatic refuses a tilted record rather
   than reinterpret it ([the stream
   spec](https://github.com/NeoTech/Camcraft/blob/main/docs/CNC-INTERMEDIATE.md)).
-  See Machine types and
+  See [Machine types](@/guide/check-and-post/machines.md) and
   [Multi-axis operations](@/guide/multi-axis/operations-multiaxis.md).
 - **Machine files** state facts (axis travel, spindle range, tool changer,
   rigid tapping, coolant codes), and the program is checked against the

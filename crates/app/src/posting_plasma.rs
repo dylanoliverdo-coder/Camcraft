@@ -25,6 +25,9 @@ use crate::operation::OpParams;
 use crate::verify::plasma::{judge, PlasmaFinding, PlasmaProgram};
 use flecs_ecs::prelude::*;
 
+#[path = "posting_marks.rs"]
+pub mod marks;
+
 /// The clause's own words on the not-judged line, said once.
 pub const PLASMA_VERDICT: &str = "the 3D stock sim does not run for plasma";
 
@@ -94,6 +97,16 @@ pub fn plasma_clause(world: &World) -> PlasmaClause {
                 _ => out.problems.push(line),
             }
         }
+    }
+    // #4587: the Center Punch operations - their marks, and their place
+    // before the cuts.
+    let marks = marks::mark_clause(world);
+    out.problems.extend(marks.problems);
+    if judged.is_empty() && !marks.judged.is_empty() {
+        out.line = Some(format!(
+            "{PLASMA_VERDICT} - {} mark(s) only and cut nothing: judged by the marking law (marks before the cuts)",
+            marks.judged.join(", ")
+        ));
     }
     if !judged.is_empty() {
         let verdict = if warnings.is_empty() {

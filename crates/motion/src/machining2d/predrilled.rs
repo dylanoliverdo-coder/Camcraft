@@ -12,6 +12,11 @@
 //! the plunge law reads only this path's own cuts, so a plunge down a
 //! hole the path did not cut would be refused (owed, named on #1449).
 //!
+//! "Pre-drilled only" (`Approach::predrilled_only`) turns each of those
+//! stand-downs into the operation's refusal ([`unserved`]): the level is
+//! not entered by the asked helix or ramp, and a pass start in material
+//! that a pass link would plunge into is refused too ([`only_restart`]).
+//! The reason is the one the note would have given.
 //!
 //! So that the cut CAN leave the hole, the plan is first re-seated on it
 //! ([`reseat`]): the pass point nearest the deepest hole inside the
@@ -27,11 +32,12 @@
 //! methods); the selection and proof rules are this crate's. No vendor
 //! material consulted.
 
+use crate::approach::PREDRILLED_ONLY_REFUSAL;
 use crate::cl::lattice;
 use crate::geo2d::{Point2, Region};
 
 use super::descent::{Descent, Lvl};
-use super::descent_dive::links_to;
+use super::descent_pass_room::links_to;
 use super::levels::Motion;
 
 /// Height slack: a hole open exactly to the level's plane serves it.
@@ -47,7 +53,7 @@ pub struct PreHole {
 }
 
 impl PreHole {
-    fn usable(&self) -> bool {
+    pub(super) fn usable(&self) -> bool {
         self.at.x.is_finite() && self.at.y.is_finite() && self.floor.is_finite()
     }
 }
@@ -81,29 +87,60 @@ pub(super) fn entry(l: &Lvl, z: f64, m: &Motion) -> Option<Descent> {
     ))
 }
 
+/// Is "pre-drilled only" asked on this ladder? It is read only beside
+/// pre-drilled entry itself (the application refuses the one without the
+/// other at its door).
+pub(super) fn only(m: &Motion) -> bool {
+    m.links.approach.predrilled && m.links.approach.predrilled_only
+}
+
+/// Why no proved hole serves a descent onto plane `z`.
+fn why_unserved(z: f64, m: &Motion) -> String {
+    let deepest = m.holes.iter().filter(|h| h.usable()).map(|h| h.floor).fold(f64::INFINITY, f64::min);
+    if !deepest.is_finite() {
+        "no proved hole was handed to this operation".to_string()
+    } else if !m.links.approach.center_cutting {
+        "the tool is not centre-cutting, and the plunge law cannot yet read a hole it did not cut".to_string()
+    } else if deepest > z + Z_EPS {
+        format!("the deepest proved hole is open only to Z {deepest:.3}, above this level at Z {z:.3}")
+    } else {
+        format!("no hole open to Z {z:.3} lies where the cut can leave it for the pass start")
+    }
+}
+
 /// The asked entry `d`, with the reason no pre-drilled hole served this
 /// level said beside it - never a silent helix where a hole was asked.
+/// Under "pre-drilled only" the asked entry does not stand: the level is
+/// refused with the same reason.
 pub(super) fn unserved(d: Descent, z: f64, m: &Motion) -> Descent {
+    if only(m) {
+        let why = why_unserved(z, m);
+        return Descent::Refused(format!(
+            "{PREDRILLED_ONLY_REFUSAL} - the level at Z {z:.3} has no pre-drilled entry: {why}"
+        ));
+    }
     if !active(m) {
         return d;
     }
-    let why = if !m.links.approach.center_cutting {
-        "the tool is not centre-cutting, and the plunge law cannot yet read a hole it did not cut".to_string()
-    } else {
-        let deepest = m.holes.iter().filter(|h| h.usable()).map(|h| h.floor).fold(f64::INFINITY, f64::min);
-        if deepest > z + Z_EPS {
-            format!("the deepest proved hole is open only to Z {deepest:.3}, above this level at Z {z:.3}")
-        } else {
-            format!("no hole open to Z {z:.3} lies where the cut can leave it for the pass start")
-        }
-    };
+    let why = why_unserved(z, m);
     Descent::Named(Box::new(d), format!("entry: pre-drilled entry not used here - {why}; the asked entry stands"))
+}
+
+/// The refusal of a pass link's plunge into material under "pre-drilled
+/// only": the pass start `e` at plane `z` is a piece of the area that
+/// the entry down the hole did not reach.
+pub(super) fn only_restart(e: Point2, z: f64) -> String {
+    format!(
+        "{PREDRILLED_ONLY_REFUSAL} - the pass start at ({:.3}, {:.3}), Z {z:.3} is in material that the pre-drilled entry \
+         does not reach: the path has not cleared the full cutter disc there, and one hole serves one piece of the area",
+        e.x, e.y
+    )
 }
 
 /// The plan re-seated on the deepest proved hole inside `center` (see
 /// the module law); the plan unchanged when pre-drilled entry is off,
 /// no hole is inside, or no pass has a segment.
-pub(super) fn reseat(passes: Vec<Vec<Point2>>, holes: &[PreHole], center: &Region, on: bool) -> Vec<Vec<Point2>> {
+pub(crate) fn reseat(passes: Vec<Vec<Point2>>, holes: &[PreHole], center: &Region, on: bool) -> Vec<Vec<Point2>> {
     let inside = |h: &&PreHole| h.usable() && (center.contains(h.at) || super::ring::on_boundary(center, h.at));
     let Some(h) = holes.iter().filter(inside).filter(|_| on).min_by(|a, b| a.floor.total_cmp(&b.floor)) else {
         return passes;

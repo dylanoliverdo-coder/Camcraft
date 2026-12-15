@@ -28,6 +28,9 @@ pub(super) fn mirror_rotaries(m: &Machine) -> Vec<Value> {
         if let Some((lo, hi)) = a.travel {
             r.insert("travel".to_owned(), json!([lo, hi]));
         }
+        if let Some(step) = a.resolution {
+            r.insert("resolution".to_owned(), json!(step));
+        }
         let mut speeds = Map::new();
         if let Some(f) = a.feed {
             speeds.insert("normal".to_owned(), json!(f));
@@ -124,6 +127,7 @@ pub(super) fn props_rotaries_and_rtcp(m: &Value) -> (Vec<Value>, bool, &'static 
                 "name": get(&r, &["letter"]).and_then(Value::as_str).unwrap_or(""),
                 "direction": get(&r, &["direction"]).cloned().unwrap_or(Value::Null),
                 "travel": get(&r, &["travel"]).cloned().unwrap_or(Value::Null),
+                "resolution": r.get("resolution").and_then(Value::as_f64),
                 "speeds": get(&r, &["speeds"]).filter(|s| s.is_object()).cloned().unwrap_or(Value::Null),
                 "parent": get(&r, &["parent"]).cloned().unwrap_or(Value::Null),
                 "pivot": get(&r, &["pivot"]).cloned().unwrap_or(Value::Null),

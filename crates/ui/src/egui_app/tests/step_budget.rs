@@ -39,7 +39,8 @@ fn the_model_page_sets_the_budget_the_next_step_import_runs_under() {
     }
     h.run();
     let said = h.query_all_by_label_contains("STEP facet budget 60000001 is outside").count();
-    assert!(said >= 2, "the refusal is on the row and the status line ({said})");
+    assert!(said >= 1, "the refusal is on the row ({said})");
+    assert!(h.state().state.issues_view.reasons.get("STEP import").is_some_and(|r| r.contains("STEP facet budget 60000001 is outside")), "the Issues card has the reason");
 
     // Lowered: the import lands flagged and records the budget.
     {

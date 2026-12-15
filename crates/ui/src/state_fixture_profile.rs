@@ -118,7 +118,7 @@ impl State {
     /// Open a native `.dxf` picker and load it into the open profile fixture dialog.
     pub fn load_profile_dxf_dialog(&mut self) {
         if let Some(why) = self.in_browser(crate::browser_files::NEEDS_PICKER) {
-            self.status = why.to_owned();
+            *self.status = why.to_owned();
             if let Some(FixtureLibDialog::Profile(d)) = self.fixture_lib.as_mut() {
                 d.error = Some(why.to_owned());
             }
@@ -179,7 +179,7 @@ impl State {
                 }
                 d.source_label = Some(file_label.to_owned());
                 d.error = None;
-                self.status = format!("loaded {kind} DXF profile from {file_label}");
+                *self.status = format!("loaded {kind} DXF profile from {file_label}");
             }
             Err(err) => {
                 let msg = format!("DXF profile not loaded: {err}");
@@ -237,7 +237,7 @@ impl State {
                 let landed = cmd.name().to_owned();
                 self.history.execute(&self.world, cmd);
                 self.doc_version += 1;
-                self.status = format!("placed profile fixture {landed}");
+                *self.status = format!("placed profile fixture {landed}");
                 self.fixture_lib = None;
             }
             Err(err) => {
@@ -259,7 +259,7 @@ impl State {
                 if let Some(d) = self.profile_edits.get_mut(name) {
                     d.error = None;
                 }
-                self.status = format!("{name}: fixture profile updated");
+                *self.status = format!("{name}: fixture profile updated");
             }
             Err(err) => {
                 let msg = format!("{name}: {err}");
@@ -288,7 +288,7 @@ impl State {
                     None => "spun".to_owned(),
                     Some(ax) => format!("extruded ({})", ax.label()),
                 };
-                self.status = format!("{name}: derived {kind} reference profile");
+                *self.status = format!("{name}: derived {kind} reference profile");
             }
             Err(err) => {
                 let msg = format!("{name}: {err}");
@@ -303,7 +303,7 @@ impl State {
     /// Open save picker and export fixture `name`'s profile as ASCII DXF.
     pub fn export_fixture_dxf_dialog(&mut self, name: &str) {
         if let Some(why) = self.in_browser(crate::browser_files::NO_EXPORT) {
-            self.status = why.to_owned();
+            *self.status = why.to_owned();
             return;
         }
         let dxf = match self.fixture_dxf_text(name) {
@@ -345,7 +345,7 @@ impl State {
 
     fn write_fixture_dxf(&mut self, name: &str, path: &std::path::Path, dxf: &str) {
         match std::fs::write(path, dxf) {
-            Ok(()) => self.status = format!("exported {name} profile DXF to {}", path.display()),
+            Ok(()) => *self.status = format!("exported {name} profile DXF to {}", path.display()),
             Err(err) => self.refuse(
                 ErrorScope::Setup,
                 format!("DXF export failed for '{}': {err}", path.display()),

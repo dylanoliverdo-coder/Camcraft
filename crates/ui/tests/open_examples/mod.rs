@@ -3,7 +3,9 @@
 //! Gate map: covers ui::egui_app::recent_drop, ui::unsaved.
 
 use super::*;
-use egui_kittest::{Harness, kittest::Queryable};
+use crate::egui_app::test_harness::Harness;
+use egui::Vec2;
+use egui_kittest::kittest::{NodeT, Queryable};
 use std::path::PathBuf;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -51,9 +53,9 @@ fn menu(mut state: State, kind: RecentKind) -> Harness<'static, State> {
     let mut harness = Harness::builder().with_size(Vec2::new(800.0, 600.0)).build_ui_state(
         |ui, state| {
             let button = Rect::from_min_size(egui::pos2(20.0, 20.0), Vec2::new(100.0, 30.0));
-            let cells = [Cell { cmd: Cmd::Project, rect: button, salt: 0 },
-                         Cell { cmd: Cmd::Model, rect: button, salt: 1 }];
-            draw(ui, state, &Tokens::DARK, egui::Id::new("example-menu"), &cells, ui.max_rect());
+            let cells = [Cell { cmd: Cmd::Project, rect: button },
+                         Cell { cmd: Cmd::Model, rect: button }];
+            draw(ui, state, egui::Id::unique("example-menu"), &cells, ui.max_rect());
         }, state);
     harness.run();
     harness
@@ -137,7 +139,7 @@ fn open_example_is_hidden_in_browser_and_model_menus() {
     let mut models = State::new();
     models.recent.add(RecentKind::Model, &PathBuf::from("missing.stl"));
     let harness = menu(models, RecentKind::Model);
-    harness.get_by_label(BROWSE);
+    harness.get_by_label(IMPORT);
     assert!(harness.query_by_label("Open example").is_none());
 }
 
@@ -145,8 +147,10 @@ fn open_example_is_hidden_in_browser_and_model_menus() {
 fn open_example_empty_directory_has_a_clear_message() {
     let _package = Package::new();
     let mut harness = menu(State::new(), RecentKind::Project);
+    // #5959: the kit's row is greyed, and its hover says why.
+    assert!(harness.get_by_label("Open example").accesskit_node().is_disabled(), "the row is greyed");
+    assert_eq!(NO_EXAMPLES, "No example projects");
     harness.get_by_label("Open example").click();
     harness.run();
-    harness.get_by_label("No example projects");
     assert!(harness.state().pending.is_empty());
 }

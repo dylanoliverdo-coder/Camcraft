@@ -6,12 +6,19 @@
 //! and the depth below the stock top - before the shank and rapid
 //! findings. The finding is advisory (the #3525 decision): the post stays
 //! blocked by the shank findings. A 25 mm flute gets no such finding. A
-//! same-diameter shank deeper than its flute meets nothing: it gets the
-//! note alone, no warning, and that program posts.
+//! same-diameter shank deeper than its flute, in levels its flutes reach
+//! (stepdown 10), runs in the column the level above cut: it gets the
+//! note alone, no warning, and that program posts. #5448: the same tool
+//! in ONE level (stepdown 25) has no level above it, so its shank runs in
+//! 10.5 mm of solid stock over the flutes, and the shank law holds the
+//! post. A floor pass under walls that stand above the setup's stock: the
+//! shank law reads the stock's top under the tool (a made-up tray), not
+//! the part's highest point.
 //!
 //! Gate map: covers app::operation (generate, flute_law), app::mcp (job
 //! finding kinds), app::posting (post_setup_unwritten), sim::verify
-//! (flute_reach).
+//! (flute_reach, kerf_reach, kerf_stock_top), app::operation
+//! (stock_top_law).
 //! Provenance: our own regression of the maintainer's report; no vendor
 //! material consulted.
 
@@ -52,6 +59,11 @@ fn floor_face(world: &World, name: &str, z: f64) -> FeatureSel {
 /// Returns the world, the path, its warnings and the depth of the lowest
 /// level under the stock top.
 fn job(grind: impl Fn(&mut camcraft_app::tools::Tool)) -> (World, Toolpath, Vec<Warning>, f64) {
+    job_at(10.0, grind)
+}
+
+/// [`job`] with its levels `step` mm apart.
+fn job_at(step: f64, grind: impl Fn(&mut camcraft_app::tools::Tool)) -> (World, Toolpath, Vec<Warning>, f64) {
     let world = new_world();
     let mut h = History::default();
     let imp = ImportModel::new(&fig8_path()).expect("fig8.step imports");
@@ -74,7 +86,7 @@ fn job(grind: impl Fn(&mut camcraft_app::tools::Tool)) -> (World, Toolpath, Vec<
         *retract_z = None;
         *top_z = Height { reference: HeightReference::TopOfStock, offset: 0.0 };
         *bottom_z = Height { reference: HeightReference::BottomOfSelection, offset: 1.5 };
-        *stepdown = 10.0;
+        *stepdown = step;
         *entry = Entry3D::Helix;
         *helix_radius = 1.6;
     }
@@ -206,4 +218,60 @@ fn a_same_diameter_shank_past_the_flute_is_an_advisory_note() {
     assert_eq!(path.notes.first().cloned().unwrap_or_default(), NOTE.replace("{F}", "10.000"));
     let posted = camcraft_app::posting::post_setup_unwritten(&world);
     assert!(posted.is_ok(), "nothing collides, so the program posts: {posted:?}");
+}
+
+/// #5448: the same-diameter shank in ONE level. The 20.5 mm cut is one
+/// pass, so no level above clears the shank's column: above the 10 mm
+/// flute it runs in solid stock, the shank law names it on stock, the
+/// flute's cause comes first, and the program does not post.
+#[test]
+fn a_same_diameter_shank_in_solid_stock_holds_the_post() {
+    let (world, _, warns, _) = job_at(25.0, |t| {
+        t.flute_len = 10.0;
+        t.shank_d = t.diameter;
+    });
+    let all = texts(&warns);
+    assert!(warns.iter().any(|w| matches!(w, Warning::ShankHit { part: false, .. })), "the shank in stock: {all:?}");
+    assert!(matches!(warns.first(), Some(Warning::FluteShort { .. })), "the cause first: {all:?}");
+    assert!(warns.iter().any(Warning::blocks_post), "{all:?}");
+    let posted = camcraft_app::posting::post_setup_unwritten(&world);
+    assert!(posted.is_err(), "a shank in solid stock holds the post: {posted:?}");
+}
+
+/// A made-up tray as one closed, outward shell: an 80 x 80 block, Z -10
+/// to 30, with a 40 x 40 recess from its top down to Z 0.
+fn tray() -> camcraft_app::geometry::Mesh {
+    use camcraft_app::geometry::Triangle;
+    let outer = cube(Point3::new(-40.0, -40.0, -10.0), Point3::new(40.0, 40.0, 30.0));
+    let recess = cube(Point3::new(-20.0, -20.0, 0.0), Point3::new(20.0, 20.0, 30.0));
+    let flip = |t: &Triangle| Triangle::new(t.a, t.c, t.b);
+    let mut f: Vec<Triangle> = outer.facets[0..2].to_vec(); // bottom
+    f.extend(outer.facets[4..12].iter().cloned()); // sides
+    let o = [(-40.0, -40.0), (40.0, -40.0), (40.0, 40.0), (-40.0, 40.0)];
+    let i = [(-20.0, -20.0), (20.0, -20.0), (20.0, 20.0), (-20.0, 20.0)];
+    let p = |(x, y): (f64, f64)| Point3::new(x, y, 30.0);
+    for k in 0..4 {
+        let n = (k + 1) % 4;
+        f.push(Triangle::new(p(o[k]), p(o[n]), p(i[n]))); // the top, ringed round the recess
+        f.push(Triangle::new(p(o[k]), p(i[n]), p(i[k])));
+    }
+    f.extend(recess.facets[0..2].iter().map(flip)); // the recess's floor
+    f.extend(recess.facets[4..12].iter().map(flip)); // and its walls
+    camcraft_app::geometry::Mesh::from_facets(f)
+}
+
+/// #5448: a floor pass under walls higher than the setup's stock. The
+/// stock is the 70 x 70 slab under the tray's floor and 1 mm over it
+/// (Z -10 to 1); the tray's walls stand 29 mm above that. The pocket
+/// takes the 1 mm off the floor in one level on 22 mm of flute, and
+/// nothing stands over Z 1 under its shank: read at the part's highest
+/// point (Z 30) every pass would be 8 mm deeper than the flutes reach.
+#[test]
+fn a_floor_pass_under_walls_higher_than_its_stock_gets_no_shank_finding() {
+    let world = world_with(Some(ImportModel::from_mesh("tray", tray())), -10.0, 11.0);
+    let o = op(SrcRef::Entity("tray".into()), pocket(1.0, 0.0), AreaControls::default());
+    let (path, warns) = operation::generate(&world, &o, "").expect("the floor pass generates");
+    let level = |m: &&camcraft_app::cl::Move| m.kind == MoveKind::Feed && m.from.z.abs() < 1e-9 && m.to.z.abs() < 1e-9;
+    assert!(path.moves.iter().filter(level).count() > 4, "level passes on the floor: {} moves", path.moves.len());
+    assert!(!warns.iter().any(|w| matches!(w, Warning::ShankHit { .. } | Warning::FluteShort { .. })), "{:?}", texts(&warns));
 }

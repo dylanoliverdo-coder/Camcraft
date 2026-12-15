@@ -161,13 +161,14 @@ pub(super) fn length(text: &str, what: &str) -> Result<(f64, LenUnit), SvgError>
     let v = finite(v, what)?;
     let unit = match nums.tail() {
         "" => LenUnit::None,
-        "px" => LenUnit::Px,
-        "mm" => LenUnit::Mm,
-        "cm" => LenUnit::Cm,
-        "in" => LenUnit::In,
-        "pt" => LenUnit::Pt,
-        "pc" => LenUnit::Pc,
-        "%" | "em" | "ex" => LenUnit::Relative,
+        unit if unit.eq_ignore_ascii_case("px") => LenUnit::Px,
+        unit if unit.eq_ignore_ascii_case("mm") => LenUnit::Mm,
+        unit if unit.eq_ignore_ascii_case("cm") => LenUnit::Cm,
+        unit if unit.eq_ignore_ascii_case("in") => LenUnit::In,
+        unit if unit.eq_ignore_ascii_case("pt") => LenUnit::Pt,
+        unit if unit.eq_ignore_ascii_case("pc") => LenUnit::Pc,
+        "%" => LenUnit::Relative,
+        unit if unit.eq_ignore_ascii_case("em") || unit.eq_ignore_ascii_case("ex") => LenUnit::Relative,
         other => return Err(invalid(format!("{what} has the unknown unit \"{other}\""))),
     };
     Ok((v, unit))

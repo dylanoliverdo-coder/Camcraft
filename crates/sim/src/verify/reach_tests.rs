@@ -1,6 +1,6 @@
 //! #3588: law (c)/(c3) band reach on an indexed sample set gives the findings of the old pooled scan, and its cost grows with the moves, not with moves x planes - our own fixtures.
 //!
-//! Gate map (#3588): covers camcraft_sim::verify (reach, sample_grid).
+//! Gate map (#3588, #5625): covers camcraft_sim::verify (reach, sample_grid, sample_batch, sweep_batch).
 
 use super::reach::{ReachStats, band_reach_counted};
 use super::reach_reference::band_reach_reference;
@@ -211,4 +211,17 @@ fn a_many_plane_ramp_reads_only_the_samples_near_its_discs() {
         "the shank meets the stepped wall: {stepped_hits:?}"
     );
     assert!(st_new.sample_tests > 0, "{st_new:?}");
+}
+
+/// #5625: each grid is one plane (or the region and the stock). The sum
+/// of the lists is what one grid used to reserve.
+#[test]
+fn each_sample_grid_holds_one_plane_of_a_many_plane_ramp() {
+    let (_, stats, _) = assert_same("bounded ramp", ramp(40), Mode::Area);
+    assert!(stats.slices > 10, "{stats:?}");
+    assert!(stats.max_raw > 0, "{stats:?}");
+    assert!(
+        stats.raw_sum / stats.max_raw >= 8,
+        "one grid must stay under the sum of the planes: {stats:?}"
+    );
 }

@@ -1,7 +1,8 @@
 //! The pre-#3588 law (c)/(c3) band reach, kept verbatim as a test-only reference for the equivalence pins of the indexed `band_reach` - our own code, moved from `reach.rs` (#3588).
 
-use super::laws::{boundary_samples, dist2_seg, law_points};
+use super::laws::{boundary_samples, dist2_seg};
 use super::reach::ReachStats;
+use super::reach_points::{reach_cut, reach_points, reach_step};
 use super::rest::Rest;
 use super::types::{Mode, VerifyContext, Warning};
 
@@ -87,10 +88,6 @@ pub(super) fn band_reach_reference(
                     .is_some_and(|s| s.contains(q))
         };
         let in_stock = |q: Point2| -> bool { rest.in_stock(q) };
-        // Cut order (M13.7): a band at move i meets the stock the cuts
-        // up to and including move i left - its own flute cuts beneath
-        // it, a later move's clearing is no alibi.
-        let surface = |q: Point2, upto: usize| -> f64 { rest.surface_before(q, upto) };
         // Pose (M5.1 stage A): a leaning band is enclosed, exactly as
         // in [`super::bands_vs_fixtures`], in a vertical column that is
         // never smaller - shifted to the band's mid-height point on the
@@ -115,11 +112,13 @@ pub(super) fn band_reach_reference(
         // only sweep on such a move is the same event and is dropped.
         let mut shanked: Vec<usize> = Vec::new();
         let mut shanked_part: Vec<usize> = Vec::new();
+        // #4696: a straight move is read along its length, not at its end.
+        let step = reach_step(r, &bands, chord_tol);
         for (i, m) in path.moves.iter().enumerate() {
             if m.kind == MoveKind::Rapid {
                 continue;
             }
-            let pts = law_points(m, chord_tol);
+            let pts = reach_points(m, chord_tol, step);
             let lean = m.axis.filter(|a| !is_upright(a));
             // Law (c)'s own last report for THIS move: the de-duplication
             // below never merges with a warning an earlier law pushed.
@@ -138,13 +137,16 @@ pub(super) fn band_reach_reference(
                     if band_len <= 0.0 || band_r <= 0.0 || (lean.is_none() && band_r <= r) {
                         continue;
                     }
-                    let (offx, offy, r_band, h0) = match lean {
-                        None => (0.0, 0.0, band_r, m.to.z + above),
+                    let (offx, offy, r_band, lo, dip) = match lean {
+                        None => (0.0, 0.0, band_r, above, 0.0),
                         Some(a) => {
                             let col = super::tilt_band::lean(&a, above, band_r, band_len);
-                            (col.off.0, col.off.1, col.r, m.to.z + col.lo - col.dip)
+                            (col.off.0, col.off.1, col.r, col.lo, col.dip)
                         }
                     };
+                    // The band's bottom where the tip stands at `z` (#4696:
+                    // each point of a straight move has its own).
+                    let bottom = |z: f64| z + lo - dip;
                     // Z-window skip (M2.5 E): the law convicts only where
                     // `h0 < surface(q)`, and no column's surface stands
                     // above the stock top (`surface` ends in that `min`,
@@ -157,9 +159,7 @@ pub(super) fn band_reach_reference(
                     // in the band's own numbers. A continuous-Z path (a
                     // flow line) multiplies that blind ask by its plane
                     // count; on a level ladder the test rarely fires.
-                    if h0 >= cx.stock_top_z {
-                        continue;
-                    }
+                    // #4696: read at each point, below.
                     // #904: on a model coarser than promised the band
                     // reaches the excess further and the flutes' kerf
                     // excuses that much less - a convex wall may stand
@@ -168,7 +168,12 @@ pub(super) fn band_reach_reference(
                     let kerf2 = (r + kerf_tol) * (r + kerf_tol);
                     let mut hit = None;
                     'worst: {
-                        for p in &pts {
+                        for &(p, z) in &pts {
+                            let (upto, partial) = reach_cut(m, i, p, z);
+                            let h0 = bottom(z);
+                            if h0 >= cx.stock_top_z {
+                                continue; // the Z-window skip
+                            }
                             // The band's disc stands at `pc`; the kerf the
                             // flutes cleared stands at the TIP `p` (#903):
                             // on a leaning move they part, and the disc
@@ -183,7 +188,7 @@ pub(super) fn band_reach_reference(
                                 if !in_stock(*q) {
                                     continue;
                                 }
-                                if h0 < surface(*q, i + 1) {
+                                if h0 < rest.surface_before_partial(*q, upto, partial.as_ref().map(|c| &c[..])) {
                                     hit = Some(part_at(*q));
                                     if hit == Some(true) {
                                         break 'worst; // report the worst offender
@@ -197,10 +202,11 @@ pub(super) fn band_reach_reference(
                     // above sees it - asked only where the section law found
                     // nothing, it can add a conviction, never remove one.
                     if hit.is_none()
-                        && pts.iter().any(|p| {
-                            let pc = Point2::new(p.x + offx, p.y + offy);
-                            let tip = Point2::new(p.x, p.y);
-                            rest.hidden_in_annulus(pc, tip, r + kerf_tol, r_band + grow, h0, i + 1)
+                        && pts.iter().any(|&(p, z)| {
+                            let (upto, partial) = reach_cut(m, i, p, z);
+                            let (pc, h0) = (Point2::new(p.x + offx, p.y + offy), bottom(z));
+                            h0 < cx.stock_top_z
+                                && rest.hidden_in_annulus(pc, p, r + kerf_tol, r_band + grow, h0, (upto, partial.as_ref().map(|c| &c[..])))
                         })
                     {
                         hit = Some(false);

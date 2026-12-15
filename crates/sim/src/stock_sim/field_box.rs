@@ -13,8 +13,48 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::field::{center_of, SdfField};
+use super::field_prism::AnalyticPrism;
 use super::kernel::StockError;
-use crate::geometry::Point3;
+use crate::geometry::{Point3, Triangle};
+
+/// A stock solid whose distance is closed-form: the mesh layer's
+/// magnitude wherever no brick was stored (`SdfField::mag_at`).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Analytic {
+    /// A block stock (#633).
+    Box(AnalyticBox),
+    /// A cylinder stock's straight convex prism (#4047).
+    Prism(AnalyticPrism),
+}
+
+impl Analytic {
+    /// The exact unsigned distance at lattice cell `key`'s centre.
+    pub(crate) fn at_cell(&self, key: [i32; 3], cell: f64) -> f64 {
+        match self {
+            Analytic::Box(b) => b.at_cell(key, cell),
+            Analytic::Prism(p) => p.at_cell(key, cell),
+        }
+    }
+}
+
+/// A field over shell `mesh` that stores no brick: every magnitude is
+/// `analytic`'s, clamped to the band (the #633 law, for any closed form).
+pub(crate) fn closed_form(mesh: Vec<Triangle>, cell: f64, band: u32, analytic: Analytic) -> SdfField {
+    let mut field = SdfField {
+        cell,
+        cap: band as f64 * cell,
+        mesh: Arc::new(mesh),
+        bricks: Arc::new(HashMap::new()),
+        cuts: HashMap::new(),
+        cut_ups: HashMap::new(),
+        cut_downs: HashMap::new(),
+        cost: Box::default(),
+        analytic: Some(analytic),
+        bounded_cuts: false,
+    };
+    field.cost.region = super::field_batch::region_of(&field);
+    field
+}
 
 /// An axis-aligned box `[lo, hi]`, read as an unsigned distance.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,19 +99,6 @@ impl SdfField {
     pub fn from_box(lo: Point3, hi: Point3, cell: f64, band: u32) -> Result<SdfField, StockError> {
         let m = super::field_gen::box_shell(lo, hi, cell);
         super::field::validate_shell(&m, cell, band)?;
-        let mut field = SdfField {
-            cell,
-            cap: band as f64 * cell,
-            mesh: Arc::new(m),
-            bricks: Arc::new(HashMap::new()),
-            cuts: HashMap::new(),
-            cut_ups: HashMap::new(),
-            cut_downs: HashMap::new(),
-            cost: Box::default(),
-            analytic: Some(AnalyticBox { lo, hi }),
-            bounded_cuts: false,
-        };
-        field.cost.region = super::field_batch::region_of(&field);
-        Ok(field)
+        Ok(closed_form(m, cell, band, Analytic::Box(AnalyticBox { lo, hi })))
     }
 }

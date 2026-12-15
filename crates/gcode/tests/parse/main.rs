@@ -2,15 +2,33 @@
 //! Provenance: RS-274/NGC (NISTIR 6556), ISO 6983, the LinuxCNC G-code reference and the Haas G04 reference (behaviour only).
 //! Gate map: covers camcraft_gcode::{types, lexer, block, block_codes, arc, cycle, cycle_expand, dialect, domain, frame, motion, section, tooling, interp, error}.
 
+// #5091: an indexed A axis.
+mod a_index;
 mod codes_and_dwell;
+mod comp_reading;
+mod cutter_comp;
+mod cutter_comp_held;
+mod cutter_comp_refusals;
+mod cutter_comp_tangent;
 mod cycle_bounds;
 mod cycle_rules;
 mod degenerate_input;
 mod dialects_and_planes;
+mod fanuc_g80;
 mod frames;
+// #5365: the Haas left-hand tap (G74).
+mod haas_left_tap;
+mod linuxcnc_tap;
 mod numeric_domain;
+mod passive_m;
+// #5763: path-control events.
+mod path_tolerance;
+// #5214: G97 and G92.1 in a safety line.
+mod preamble_modes;
 mod sections;
 mod three_axis;
+mod tormach_tap;
+mod work_offset_data;
 
 use std::sync::mpsc;
 use std::thread;

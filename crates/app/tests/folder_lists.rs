@@ -2,7 +2,7 @@
 //! again after a refresh. An added file has an entry, a removed file has
 //! none and gives no error, a malformed file is listed with its refusals,
 //! and a name that has no file is still refused by name. The scan itself
-//! is pinned in `crates/post/tests/folder_scan.rs`.
+//! is pinned in `crates/post/tests/post_engine/folder_scan.rs`.
 //! Gate map (#2380): covers camcraft_app::posting, camcraft_app::machine::library.
 
 use camcraft_app::machine::library::{self, MachineSource};
@@ -64,6 +64,35 @@ fn the_machine_list_follows_its_folder() {
     assert!(!refreshed.extra.iter().any(|(n, _)| n == "3axis-vmc"), "the default machine file is not a list entry");
     assert!(library::shipped_entries(&refreshed).iter().all(|e| e.refusals.iter().all(|r| !r.rule.contains("cannot be read") && !r.rule.contains("os error"))), "no file-not-found entry");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The machine catalogue follows the registered path on the current filesystem (#2500).
+#[test]
+fn machine_list_follows_registered_filename_resolution() {
+    for filename in ["vmc.mch", "VMC.mch", "vmc.MCH"] {
+        // Separate folders work even on filesystems that fold case.
+        let dir = tempfile::tempdir().expect("machine folder");
+        copy("machines", "vmc.mch", dir.path(), filename);
+        copy("machines", "3axis-vmc.mch", dir.path(), "3AXIS-VMC.MCH");
+        copy("machines", "vmc.mch", dir.path(), "mine.mch");
+
+        let resolves = dir.path().join("vmc.mch").is_file();
+        let present: &[&str] = if resolves { &["VMC 3-axis"] } else { &[] };
+        let extra = dir.path().join("mine.mch");
+        let scan = scan_folder(dir.path(), "mch", posting::MACHINES, &[posting::DEFAULT_MCH_FILE]);
+        assert!(scan.problem.is_none() && scan.skipped.is_empty(), "{scan:?}");
+        assert_eq!(scan.present, present, "wrong registry match for {filename}");
+        assert_eq!(scan.extra, [("mine".to_owned(), extra.clone())], "{filename}");
+
+        let entries = library::shipped_entries(&scan);
+        assert_eq!(entries.len(), present.len() + 1, "{filename}");
+        assert_eq!(entries.iter().any(|e| e.source == MachineSource::Builtin("VMC 3-axis")), resolves, "{filename}");
+        let extra_source = MachineSource::File(extra);
+        assert!(entries.iter().any(|e| e.source == extra_source), "{filename}");
+        for entry in entries {
+            assert!(entry.is_valid(), "{filename}: {:?}", entry.refusals);
+        }
+    }
 }
 
 /// The process lists read the real folders, a refresh reads them again, and

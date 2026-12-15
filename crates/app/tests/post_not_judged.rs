@@ -108,10 +108,15 @@ fn rotary_world() -> World {
     history.execute(&world, ImportModel::from_mesh("lathe", lathe_mesh()));
     let params = OpParams::RotaryContour {
         tolerance: 0.1,
+        chord_tolerance: None,
         clearance_z: Height::fixed(25.0),
         retract_z: None,
         top_z: Height::fixed(14.0),
         bottom_z: Height::fixed(-14.0),
+        clearance_r: None,
+        retract_r: None,
+        top_r: None,
+        bottom_r: None,
         feed: 500.0,
         plunge_feed: 100.0,
         climb: true,
@@ -127,8 +132,13 @@ fn rotary_world() -> World {
     );
     history.execute(&world, GenerateOperation::new(&world, "RC1").expect("generate"));
     // The letters need a machine that leans (the default VMC refuses
-    // a tilted move by name - a different gate, not this one).
-    mount(&world, &mut history, "tilthead.mch");
+    // a tilted move by name - a different gate, not this one). #4417: on
+    // the shipped tilt head (A carries B) this wrap needs a 180 deg A
+    // flip inside the cut, which the check and the post now refuse by
+    // name (`rotary_verify`). This suite tests the not-judged line, so it
+    // mounts the same head with B carrying A: the letters are its joint
+    // angles and the wrap stays on one branch.
+    mount_b_carries_a(&world, &mut history);
     // ...with G54 above the bar, so the program's Z reads below the
     // table plane (the tilt suite's parked-anchor reasoning, done with
     // the work offset; the -500..500 band of #457 holds either way).
@@ -177,7 +187,7 @@ fn tilted_world() -> World {
         ImportModel::from_mesh("part", cube(Point3::new(0.0, 0.0, -20.0), Point3::new(10.0, 30.0, -10.0))),
     );
     stock_at(&world, &mut history, StockShape::Box { dx: 40.0, dy: 30.0, dz: 10.0 }, Point3::new(20.0, 15.0, -20.0));
-    let params = OpParams::Pocket { pass_start: Default::default(), rest: None,
+    let params = OpParams::Pocket { floor_stock: 0.0, pass_start: Default::default(), rest: None,
         blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         tilt: Some(Tilt { basis_version: 1, a_deg: 0.0, b_deg: 90.0, origin: [-25.0, 0.0, -15.0] }),
@@ -210,6 +220,26 @@ fn tilted_world() -> World {
     world
 }
 
+/// The shipped tilt head with its two rotaries' names and axes swapped:
+/// B carries A (#4417).
+fn mount_b_carries_a(world: &World, history: &mut History) {
+    let asset = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/machines/tilthead.mch");
+    let text = std::fs::read_to_string(asset).expect("read tilthead");
+    let mut v: serde_json::Value = serde_json::from_str(&text).expect("tilthead is JSON");
+    let a = v.pointer_mut("/kinematics/default/parts/0/parts/1/parts/0").expect("the A part");
+    let (an, aa) = (a["name"].clone(), a["axis"].clone());
+    let b = &mut a["parts"][0];
+    let (bn, ba) = (b["name"].clone(), b["axis"].clone());
+    b["name"] = an;
+    b["axis"] = aa;
+    a["name"] = bn;
+    a["axis"] = ba;
+    let path = std::env::temp_dir().join(format!("camcraft-notjudged-b-carries-a-{}.mch", std::process::id()));
+    std::fs::write(&path, v.to_string()).expect("write machine");
+    history.execute(world, LoadMachine::from_file(world, &path).expect("mount"));
+    let _ = std::fs::remove_file(&path);
+}
+
 fn mount(world: &World, history: &mut History, file: &str) {
     let asset = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/machines").join(file);
     history.execute(world, LoadMachine::from_file(world, &asset).expect("mount"));
@@ -233,7 +263,7 @@ fn a_posed_program_is_refused_by_name_never_cut_upright() {
 }
 
 fn face_params() -> OpParams {
-    OpParams::Face { holes: Default::default(),
+    OpParams::Face { floor_stock: 0.0, holes: Default::default(),
         blend_turns: false, blend_radius: None,
         tilt: None,
         stepover: 3.0,

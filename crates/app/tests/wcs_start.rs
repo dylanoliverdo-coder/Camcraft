@@ -76,6 +76,7 @@ fn world_at(g54: [f64; 3]) -> (World, History) {
 
 fn face() -> OpParams {
     OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         tilt: None,
         blend_turns: false, blend_radius: None,
@@ -98,6 +99,7 @@ fn finish() -> OpParams {
         pass_start: camcraft_app::machining2d::PassStart::Auto,
         stepover: Some(2.0),
         tolerance: 0.05,
+        chord_tolerance: None,
         clearance_z: Height::fixed(CLEAR),
         retract_z: None,
         gap_link: camcraft_motion::finishing3d::GapLink::Jump,
@@ -114,6 +116,7 @@ fn finish() -> OpParams {
         pencil_reference: None,
         fill_openings: None,
         waterlines: true,
+        stepdown: None,
         picks: Default::default(),
     }
 }

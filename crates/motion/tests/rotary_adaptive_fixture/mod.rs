@@ -140,6 +140,14 @@ pub fn assert_refusals_named(reads: &[LevelRead], skin: f64) {
 /// whose down ramp passes a vertex on its height is no level, and read
 /// as one it looked like a ring-cut level no note named).
 pub fn read_levels(path: &Toolpath, top: f64, floor: f64, step: f64) -> Vec<LevelRead> {
+    read_levels_on(path, top, top, floor, step)
+}
+
+/// [`read_levels`] with the measuring stock's `top` (the stock skin) apart
+/// from the ladder's lattice `lattice - k * step` (#4975: the wrap's
+/// radial leave shifts the lattice off the skin when the leave is not a
+/// whole number of stepdowns).
+pub fn read_levels_on(path: &Toolpath, top: f64, lattice: f64, floor: f64, step: f64) -> Vec<LevelRead> {
     let mut spec = QualitySpec::new(D);
     spec.cell = D / 60.0;
     spec.break_deg = 5.0;
@@ -170,7 +178,7 @@ pub fn read_levels(path: &Toolpath, top: f64, floor: f64, step: f64) -> Vec<Leve
     // run is planar too, but nothing descends onto its height.
     zs.retain(|&z| path.moves.iter().any(|m| m.kind != MoveKind::Rapid && (m.to.z - z).abs() < 1e-6 && m.from.z > z + 1e-6));
     let on_ladder = |z: f64| {
-        let k = (top - z) / step;
+        let k = (lattice - z) / step;
         step > 0.0 && (k - k.round()).abs() * step < 1e-5
     };
     zs.retain(|&z| on_ladder(z));

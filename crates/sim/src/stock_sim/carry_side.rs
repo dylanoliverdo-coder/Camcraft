@@ -17,7 +17,18 @@
 //!   carry reads those solids through the exact signed permutation;
 //!   `carry_history` preserves cavities and never removes an unproved
 //!   interval. The column rules below remain the conservative fallback
-//!   for raw grids and stocks without that retained geometry.
+//!   for raw grids and stocks without that retained geometry - and for
+//!   retained cuts the exact read cannot finish inside its budgets
+//!   ([`READ_BUDGET`], [`RAY_SPENT`]): a whole-model rough leaves
+//!   thousands of sweeps, and a sweep along the old tool axis reaches
+//!   most of the turned columns. Refused, the app judged the next setup
+//!   against the raw block, the whole rough larger; the column hull is at
+//!   most one cell larger. It holds what the columns hold: a feather edge
+//!   thinner than a cell, between two cut column centres, is below the
+//!   grid, as it is before the turn. The hull keeps the retained cuts,
+//!   unread, and the next setup's cuts join them: the next turn reads
+//!   them all again, so a hole the hull filled is open when the program
+//!   turns back to it.
 //!
 //! - **Only the sixteen side-on quarter turns.** A rotation that is a
 //!   signed permutation of the axes and puts the old X or Y on the new
@@ -49,9 +60,11 @@
 //!   came along the tool axis.
 
 use super::carried::CarriedStock;
+use super::carry_exact::READ_BUDGET;
+use super::carry_history::RAY_SPENT;
 use super::carry::{unit, Body, LatticeTurn, CARRY_TURN_REFUSAL};
 use super::dexel::Dexel;
-use super::kernel::MAX_CELLS_PER_AXIS;
+use super::kernel::{cells_across, MAX_CELLS_PER_AXIS};
 use crate::geometry::Point3;
 
 /// The field arm's refusal of a side-on turn (the module law).
@@ -202,13 +215,27 @@ impl Body {
     /// The same body seen through a side-on quarter turn (the module
     /// law): never smaller than the body the columns hold, at most one
     /// cell larger on a turned face without retained cuts. Retained cuts
-    /// use their continuous geometry. The floor is not judged after it.
+    /// use their continuous geometry; past the exact read's budgets they
+    /// take the column hull, which keeps them for the next turn to read.
+    /// The floor is not judged after it.
     ///
     /// # Errors
     /// A body too tall for the turned lattice, or an exact read that
-    /// exceeds its budget or cannot prove finite bounds, by name.
+    /// cannot prove finite bounds, by name.
     pub fn carry_side(&self, turn: &SideTurn) -> Result<Body, String> {
-        if let Some(body) = self.exact_side(turn) { return body; }
+        match self.exact_side(turn) {
+            Some(Err(e)) if e == READ_BUDGET || e == RAY_SPENT => {
+                let mut hull = self.column_side(turn)?;
+                hull.dex.history = self.history_through(turn);
+                Ok(hull)
+            }
+            Some(body) => body,
+            None => self.column_side(turn),
+        }
+    }
+
+    /// The column hull of a side-on turn (the module law's column rules).
+    pub(super) fn column_side(&self, turn: &SideTurn) -> Result<Body, String> {
         let d = &self.dex;
         let c = d.cell;
         let (src, sgn) = turn.axes();
@@ -228,7 +255,9 @@ impl Body {
         }
         let any = z0.is_finite() && z1.is_finite();
         let (z0, z1) = if any { (z0, z1) } else { (0.0, 0.0) };
-        let slabs_f = ((z1 - z0) / c).ceil().max(1.0);
+        // `cells_across` (#4012): a height a few ulps over a whole number
+        // of cells is that many slabs, as the exact carry counts it.
+        let slabs_f = cells_across(z1 - z0, c).max(1) as f64;
         if !(slabs_f.is_finite() && slabs_f <= MAX_CELLS_PER_AXIS as f64) {
             return Err(format!(
                 "the machined stock is {slabs_f} cells tall - turned side-on its lattice would pass {MAX_CELLS_PER_AXIS} cells on one axis"
@@ -236,7 +265,8 @@ impl Body {
         }
         let nh = slabs_f as usize;
         // The slabs are centred on the range: each end slab's centre is
-        // inside it, and the slabs cover it whole.
+        // inside it, and the slabs cover it whole (to rounding: a range a
+        // few ulps over whole slabs is short by those ulps, never a slab).
         let z0 = z0 - 0.5 * (slabs_f * c - (z1 - z0));
         // Per new column (iu, slab): the first and last old `v` cell whose
         // span reaches into the slab.
@@ -279,3 +309,7 @@ impl Body {
         Body::from_parts(Dexel::from_grid(x0, y0, c, nx, ny, stock_z, top), floor, false)
     }
 }
+
+#[cfg(test)]
+#[path = "carry_side_tests.rs"]
+mod tests;

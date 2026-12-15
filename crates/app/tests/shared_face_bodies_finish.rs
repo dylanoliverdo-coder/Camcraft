@@ -4,9 +4,11 @@
 //! in release, so the span is cut into `BANDS` level bands: each test
 //! generates S1 over one band (top and bottom heights from the model) and
 //! verifies it. The bands tile the model's whole Z span, and libtest runs
-//! them in parallel. Each band's level ladder starts at its own top, so
-//! levels can shift by less than one stepdown at a band boundary compared
-//! with the whole-span program. Links between bands are not generated or
+//! them in parallel. The band edges (`EDGES`) are set from release
+//! readings so that each band takes about the same time (#3513). Each
+//! band's level ladder starts at its own top, so levels can shift by less
+//! than one stepdown at a band boundary compared with the whole-span
+//! program. Links between bands are not generated or
 //! verified. Sibling of `shared_face_bodies.rs` (its other tests stay there).
 //!
 //! Gate map: covers app::operation::material (from_slice), app::mcp's
@@ -14,13 +16,23 @@
 //! fallback, camcraft_motion::finishing3d and camcraft_motion::machining3d.
 //!
 //! Provenance: the issue's own MCP reproduction (#1407), cut into bands
-//! as issue #1715 asks.
+//! as issue #1715 asks, and re-banded from measured times as issue #3513 asks.
 
 use camcraft_app::mcp::Server;
 use serde_json::{Value, json};
 
-/// The number of level bands. Six is the release gate's test threads.
-const BANDS: u32 = 6;
+/// The span is measured in `PARTS` equal parts, from the model's top down.
+const PARTS: u32 = 48;
+
+/// The band edges, in parts from the model's top (#3513). The upper half
+/// is fast and is one band; it holds the first `shank_hit` levels, so it
+/// must start at the top. Below the half, the generate time per level is
+/// high and uneven, so the bands there are 1 to 3 parts deep. Each band
+/// took 35-72 s alone in release (readings in the #3513 PR).
+const EDGES: [u32; 13] = [0, 26, 29, 30, 32, 33, 35, 37, 39, 41, 43, 45, PARTS];
+
+/// The number of level bands.
+const BANDS: u32 = EDGES.len() as u32 - 1;
 
 struct Client {
     server: Server,
@@ -89,20 +101,21 @@ fn gate_problems(v: &Value) -> Vec<String> {
 }
 
 /// The heights of band `k` (0 is the top band): offsets down from the
-/// model's top, `span / BANDS` deep. The last band ends on the model's
-/// bottom itself, so no level below the last cut is lost to rounding.
-/// Adjacent bands share their boundary level: the bands overlap there,
-/// they never leave a gap.
+/// model's top, from `EDGES[k]` to `EDGES[k + 1]` parts of `span / PARTS`.
+/// The last band ends on the model's bottom itself, so no level below the
+/// last cut is lost to rounding. Adjacent bands share their boundary
+/// level: the bands overlap there, they never leave a gap.
 fn band_heights(k: u32) -> Value {
     let m = camcraft_app::geometry::import::load_model(std::path::Path::new(&model("sample_ap214.step")))
         .expect("the sample imports");
     let b = m.bounds().expect("bounds");
-    let step = (b.max.z - b.min.z) / f64::from(BANDS);
-    let top = json!({ "reference": "top_of_model", "offset": -step * f64::from(k) });
-    let bottom = if k + 1 >= BANDS {
+    let step = (b.max.z - b.min.z) / f64::from(PARTS);
+    let edge = |i: u32| *EDGES.get(i as usize).expect("a band edge");
+    let top = json!({ "reference": "top_of_model", "offset": -step * f64::from(edge(k)) });
+    let bottom = if edge(k + 1) >= PARTS {
         json!({ "reference": "bottom_of_model", "offset": 0.0 })
     } else {
-        json!({ "reference": "top_of_model", "offset": -step * f64::from(k + 1) })
+        json!({ "reference": "top_of_model", "offset": -step * f64::from(edge(k + 1)) })
     };
     json!({ "top_z": top, "bottom_z": bottom })
 }
@@ -136,19 +149,28 @@ fn the_3d_finish_band_generates_with_no_gouge(k: u32) {
 macro_rules! band {
     ($name:ident, $k:expr) => {
         #[test]
-        #[ignore = "heavy lane (#1407): 3D Finish over one sixth of the as-imported sample's 118 mm Z span - run at the cut with -- --ignored"]
+        #[ignore = "heavy lane (#1407): 3D Finish over one band (EDGES, #3513) of the as-imported sample's 118 mm Z span - run at the cut with -- --ignored"]
         fn $name() {
             the_3d_finish_band_generates_with_no_gouge($k);
         }
     };
 }
 
-band!(the_sample_as_imported_3d_finish_band_1_of_6_has_no_gouge, 0);
-band!(the_sample_as_imported_3d_finish_band_2_of_6_has_no_gouge, 1);
-band!(the_sample_as_imported_3d_finish_band_3_of_6_has_no_gouge, 2);
-band!(the_sample_as_imported_3d_finish_band_4_of_6_has_no_gouge, 3);
-band!(the_sample_as_imported_3d_finish_band_5_of_6_has_no_gouge, 4);
-band!(the_sample_as_imported_3d_finish_band_6_of_6_has_no_gouge, 5);
+// One test for each band: a change to `EDGES` must change this list too.
+const _: () = assert!(BANDS == 12, "one band! line for each band of EDGES");
+
+band!(the_sample_as_imported_3d_finish_band_1_of_12_has_no_gouge, 0);
+band!(the_sample_as_imported_3d_finish_band_2_of_12_has_no_gouge, 1);
+band!(the_sample_as_imported_3d_finish_band_3_of_12_has_no_gouge, 2);
+band!(the_sample_as_imported_3d_finish_band_4_of_12_has_no_gouge, 3);
+band!(the_sample_as_imported_3d_finish_band_5_of_12_has_no_gouge, 4);
+band!(the_sample_as_imported_3d_finish_band_6_of_12_has_no_gouge, 5);
+band!(the_sample_as_imported_3d_finish_band_7_of_12_has_no_gouge, 6);
+band!(the_sample_as_imported_3d_finish_band_8_of_12_has_no_gouge, 7);
+band!(the_sample_as_imported_3d_finish_band_9_of_12_has_no_gouge, 8);
+band!(the_sample_as_imported_3d_finish_band_10_of_12_has_no_gouge, 9);
+band!(the_sample_as_imported_3d_finish_band_11_of_12_has_no_gouge, 10);
+band!(the_sample_as_imported_3d_finish_band_12_of_12_has_no_gouge, 11);
 
 /// The bands tile the model's span: band 1 starts at the model's top,
 /// the last ends at its bottom, and each band starts where the one above
@@ -161,6 +183,35 @@ fn the_3d_finish_bands_tile_the_whole_span() {
     assert_eq!(last["bottom_z"], json!({ "reference": "bottom_of_model", "offset": 0.0 }), "{last}");
     for k in 1..BANDS {
         assert_eq!(band_heights(k - 1)["bottom_z"], band_heights(k)["top_z"], "band {k} starts where band {} ends", k - 1);
+    }
+}
+
+/// #3513: the generate time per level is not even over the span. The
+/// lower half of the sample (below the cylinder axis) holds almost all of
+/// it, and an equal sixth there took 559 s against 7 s for a sixth above.
+/// So each band that starts in the lower half spans no more than 3/48 of
+/// the model's Z span, and each band in the upper half starts at the top.
+#[test]
+fn the_3d_finish_bands_are_narrow_where_the_levels_are_slow() {
+    let m = camcraft_app::geometry::import::load_model(std::path::Path::new(&model("sample_ap214.step")))
+        .expect("the sample imports");
+    let b = m.bounds().expect("bounds");
+    let span = b.max.z - b.min.z;
+    let depth = |h: &Value| match h["reference"].as_str() {
+        Some("top_of_model") => -h["offset"].as_f64().expect("offset"),
+        Some("bottom_of_model") => span - h["offset"].as_f64().expect("offset"),
+        other => panic!("unexpected reference {other:?}: {h}"),
+    };
+    let eps = 1e-9 * span;
+    for k in 0..BANDS {
+        let h = band_heights(k);
+        let (top, bottom) = (depth(&h["top_z"]), depth(&h["bottom_z"]));
+        assert!(bottom - top > eps, "band {k} is not empty: {h}");
+        if top + eps >= span / 2.0 {
+            assert!(bottom - top <= span * 3.0 / 48.0 + eps, "band {k} in the slow lower half is too wide: {h}");
+        } else {
+            assert!(top <= eps, "band {k} in the fast upper half starts at the model's top: {h}");
+        }
     }
 }
 
@@ -194,6 +245,7 @@ fn milling_test_finish_band(
         .find(|&i| KindInfo::ALL.get(i).is_some_and(|k| k.label == "3D Finish"))
         .expect("3D Finish kind");
     let seed = OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         tilt: None,
         stepover: 3.0,

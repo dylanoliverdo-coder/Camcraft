@@ -7,7 +7,7 @@ use crate::machining2d::GenError;
 
 use super::ladder::levels;
 use super::params::{
-    Finish3DParams, FinishPattern, SPLIT_MZ, WATERLINES_OFF_NOTE, dirs, refinement_floor,
+    Finish3DParams, FinishPattern, SPLIT_MZ, WATERLINES_OFF_NOTE, chord_budget, dirs, refinement_floor,
     scallop_stepdown, scallop_stepover, validate,
 };
 use super::grid::SupSet;
@@ -16,6 +16,8 @@ use super::march::{emit_runs, march_curve};
 use super::raster_bridge::bridge_line;
 use super::rim::rim_rows;
 use super::rings::emit_rings_with_trim;
+use super::raster_seam::{order, Pass, RasterEnds, RasterSeam};
+use super::finish_seam::parallel_direction;
 /// One Z-following raster pass: lines along the unit vector `(ux, uy)`
 /// across the shallow facets' padded bounds, stepped by the cos-law
 /// (or an explicit `stepover`), each walked by `march_curve`'s laws
@@ -50,6 +52,24 @@ pub(super) fn raster_pass_spaced(
     continuing: bool,
     spacing_tol: f64,
 ) -> Result<bool, GenError> {
+    let seam = RasterSeam::default();
+    raster_pass_seamed(b, p, r, sups, (ux, uy), continuing, spacing_tol, &seam).map(|e| e.is_some())
+}
+
+/// [`raster_pass_spaced`] with the user's start and exit points (#3330,
+/// `raster_seam::order`): the passes ordered for the picks before they
+/// are linked. `None` when nothing was emitted, else the ordered ends.
+#[allow(clippy::too_many_arguments)] // the pass's flat inputs plus the seam
+pub(super) fn raster_pass_seamed(
+    b: &mut PathBuilder,
+    p: &Finish3DParams,
+    r: f64,
+    sups: &SupSet,
+    (ux, uy): (f64, f64),
+    continuing: bool,
+    spacing_tol: f64,
+    seam: &RasterSeam,
+) -> Result<Option<RasterEnds>, GenError> {
     let (mut umin, mut umax, mut vmin, mut vmax) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
     let mut mz_min = 1.0f64;
     for s in sups.iter().filter(|s| s.shallow) {
@@ -68,7 +88,7 @@ pub(super) fn raster_pass_spaced(
         mz_min = mz_min.min(s.m.z);
     }
     if umin > umax {
-        return Ok(false); // all-steep model: the rings alone carry it
+        return Ok(None); // all-steep model: the rings alone carry it
     }
     let (vx, vy) = (-uy, ux);
     let step = p.stepover.unwrap_or(scallop_stepover(r, spacing_tol) * mz_min);
@@ -88,8 +108,11 @@ pub(super) fn raster_pass_spaced(
     let delta0 = scallop_stepdown(r, p.tolerance).max(1e-6);
     // Midpoint chord checks miss up to 2x on off-center convex facet kinks, and
     // stock simulation holds DEV_TOL (0.01 mm). Capping eps_chord at 0.005 mm
-    // (half DEV_TOL) keeps convex ridge chords within DEV_TOL.
-    let eps_chord = (p.tolerance * 0.25).min(0.005);
+    // (half DEV_TOL) keeps convex ridge chords within DEV_TOL - for a stated
+    // #4627 chord tolerance too: the cap is the simulator's law, not the
+    // finish promise, and a coarser chord the user asked for still rides the
+    // ring arcs and the verdict.
+    let eps_chord = chord_budget(p).min(0.005);
     let at = |t: f64, v: f64| Point2::new(ux * t + vx * v, uy * t + vy * v);
     // Ground a vertical plunge can actually REACH: a tangent center
     // under a canopy is not a floor the tool may promise (support's
@@ -123,12 +146,13 @@ pub(super) fn raster_pass_spaced(
     // grid index's, so a rim row (#46, `rim`) takes its empty
     // neighbour's parity and every grid line keeps its own.
     type Line = (f64, Vec<Vec<(Point2, f64)>>, bool);
+    crate::progress::expect(usize::try_from(n_lines.max(1)).unwrap_or(1)); // #4444: one progress step per line
     let mut lines: Vec<Line> = (0..n_lines.max(1))
         .map(|j| {
             let v = vmin + step * j.min(n_lines - 1) as f64;
-            (v, line(v), j % 2 == 1)
+            crate::cancel::check().map(|()| (v, line(v), j % 2 == 1)) // #3035: a cancel point before each line's march
         })
-        .collect();
+        .collect::<Result<_, GenError>>()?;
     let vs: Vec<f64> = lines.iter().map(|l| l.0).collect();
     let filled: Vec<bool> = lines.iter().map(|l| !l.1.is_empty()).collect();
     // The probes are questions, not cuts: their trimmed samples are
@@ -144,7 +168,7 @@ pub(super) fn raster_pass_spaced(
         let jf = filled.iter().position(|f| *f).unwrap_or(0);
         lines.insert(jf, (v, line(v), jf % 2 == 0));
     }
-    let mut runs: Vec<Vec<(Point2, f64)>> = Vec::new();
+    let mut passes: Vec<Pass> = Vec::with_capacity(lines.len());
     for (_, pieces, back) in lines {
         // #2431: a hole the ball cannot enter is crossed, not hopped.
         let mut pieces = bridge_line(pieces, r, p.tolerance, eps_chord, sups);
@@ -164,8 +188,10 @@ pub(super) fn raster_pass_spaced(
                 pc.reverse();
             }
         }
-        runs.extend(pieces);
+        passes.push(pieces);
     }
+    let ends = order(seam, &mut passes, r, p.tool_diameter)?;
+    let runs: Vec<Vec<(Point2, f64)>> = passes.into_iter().flatten().collect();
     if trimmed.get() > 0 {
         b.note(format!(
             "raster: {} ground samples refused - their plunge column from clearance crosses the solid; what hides there stands as rest, reported not cut",
@@ -173,10 +199,10 @@ pub(super) fn raster_pass_spaced(
         ));
     }
     if runs.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
     emit_runs(b, p, r, sups, &runs, continuing);
-    Ok(true)
+    Ok(ends)
 }
 
 /// Return the input diagnostic for an angle outside one turn.
@@ -222,16 +248,7 @@ pub fn parallel_with_angle(
         FinishPattern::Scallop => (d, d, d, -d),
         FinishPattern::ParallelMulti => (1.0, 0.0, 0.0, 1.0),
         FinishPattern::Parallel => {
-            let (ux, uy) = match direction_angle {
-                0.0 => (1.0, 0.0),
-                90.0 => (0.0, 1.0),
-                180.0 => (-1.0, 0.0),
-                270.0 => (0.0, -1.0),
-                _ => {
-                    let (sin, cos) = direction_angle.to_radians().sin_cos();
-                    (cos, sin)
-                }
-            };
+            let (ux, uy) = parallel_direction(direction_angle);
             (ux, uy, 0.0, 0.0)
         }
         _ => (1.0, 0.0, 0.0, 0.0),
@@ -365,30 +382,6 @@ pub(super) fn rings_and_tail_with_trim(
         return Err(GenError::Invalid("path left the finite horizon".into()));
     }
     Ok(path)
-}
-
-/// The shallow terrain's polar stage: its footprint center, the
-/// circumscribed radius over the bbox corner (one stepover of
-/// margin added by the caller, so the rim's ground is reached),
-/// and the smallest shallow tilt - the cos-law's `m_z`. `None`
-/// when every facet is steep: the rings alone carry the model,
-/// exactly as the raster answers to that case.
-pub(super) fn shallow_footprint(sups: &SupSet) -> Option<(Point2, f64, f64)> {
-    let (mut x0, mut x1, mut y0, mut y1) =
-        (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
-    let mut mz = 1.0f64;
-    for s in sups.iter().filter(|s| s.shallow) {
-        x0 = x0.min(s.xmin);
-        x1 = x1.max(s.xmax);
-        y0 = y0.min(s.ymin);
-        y1 = y1.max(s.ymax);
-        mz = mz.min(s.m.z);
-    }
-    if x0 > x1 {
-        return None;
-    }
-    let c = Point2::new((x0 + x1) * 0.5, (y0 + y1) * 0.5);
-    Some((c, (x1 - c.x).hypot(y1 - c.y), mz))
 }
 
 /// The placement refusals, shared: a spacing without a number is

@@ -31,6 +31,7 @@ use serde_json::{json, Value};
 
 fn contour_op(pick: Option<Point2>) -> OpParams {
     OpParams::Contour {
+        floor_stock: 0.0,
         stock_to_leave: 0.0,
         clearance_z: Height::of(HeightReference::TopOfStock, 10.0),
         retract_z: Height::of(HeightReference::TopOfStock, 5.0),
@@ -52,6 +53,8 @@ fn contour_op(pick: Option<Point2>) -> OpParams {
         tilt: None,
         links: Links::PLANAR,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: PathPicks { start: pick.map(PathPick::xy).into_iter().collect(), exit: Vec::new() },
     }
 }

@@ -193,7 +193,7 @@ impl State {
             Ok(command) => {
                 self.history.execute(&self.world, command);
                 self.doc_version += 1;
-                self.status = if clearing {
+                *self.status = if clearing {
                     format!("tool {name}: cutter drawn from its numbers")
                 } else {
                     format!("tool {name}: cutter profile set")
@@ -210,7 +210,7 @@ impl State {
             Ok(command) => {
                 self.history.execute(&self.world, command);
                 self.doc_version += 1;
-                self.status = format!("tool {name} updated with its cutter profile");
+                *self.status = format!("tool {name} updated with its cutter profile");
             }
             Err(err) => self.refuse(ErrorScope::Tool, format!("{RESHAPE_REFUSED}{err}")),
         }

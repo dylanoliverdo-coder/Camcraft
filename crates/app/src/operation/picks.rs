@@ -92,6 +92,7 @@ pub fn selection_account(
 /// whose picked face is too steep are refused before a costly generation.
 /// Other errors stay with generation (an open run mid-pick is normal while
 /// building a chain edge by edge).
+/// A pocket-family selection of DXF sketch chains is judged by `area_sketch` (#1867).
 #[must_use]
 pub fn selection_refusal(
     world: &World,
@@ -102,15 +103,29 @@ pub fn selection_refusal(
     let SrcRef::Selection(items) = src else {
         return None;
     };
+    // #1867: picked DXF sketch chains of a pocket-family op are judged by
+    // the same resolver that Generate uses. An open chain or a partial
+    // overlap is refused here, at the pick, by name.
+    if super::area_sketch::is_sketch_area(world, src, params) {
+        return super::area_sketch::account(world, src, params).1;
+    }
     let facing_face = matches!(params, OpParams::Face { .. })
         && items.iter().any(|g| matches!(g.feature, FeatureSel::Face(_)));
     if !(pocket_family(params) || facing_face) || items.is_empty() {
         return None;
     }
-    selection_geometry_impl(world, setup, items, params, None)
+    let refusal = selection_geometry_impl(world, setup, items, params, None)
         .err()
         .and_then(|err| door_refusal(params, err))
-        .filter(|msg| !stitched_collapse(msg))
+        .filter(|msg| !stitched_collapse(msg));
+    // #5640: under a 3+2 index this walk judges the picks along world Z,
+    // not the tool axis, so the collapse it names may not be there. The
+    // pick is refused all the same - generation refuses any tilted
+    // selection - but by the generator's own words.
+    match refusal {
+        Some(_) if params.tilt().is_some() => Some(TILTED_SELECTION.to_owned()),
+        other => other,
+    }
 }
 
 /// #1726: whether a door refusal is the collapse of a ring that only the

@@ -206,7 +206,8 @@ pub fn analytic_tri_bound(s: &brep::Surface, tri: [P3; 3], d_corners: [f64; 3]) 
         S::Spline { .. }
         | S::RationalSpline { .. }
         | S::PlacedRevolution { .. }
-        | S::Blend { .. } => return None,
+        | S::Blend { .. }
+        | S::Sweep { .. } => return None,
     };
     b.is_finite().then_some(b.max(dmax))
 }

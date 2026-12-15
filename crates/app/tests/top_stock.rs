@@ -44,6 +44,7 @@ fn scene(stock_top: f64, face: Option<f64>) -> World {
     );
     if let Some(cut) = face {
         let params = OpParams::Face {
+            floor_stock: 0.0,
             holes: Default::default(),
             blend_turns: false, blend_radius: None,
             tilt: None,
@@ -67,6 +68,7 @@ fn scene(stock_top: f64, face: Option<f64>) -> World {
         );
     }
     let params = OpParams::Contour {
+        floor_stock: 0.0,
         tilt: None,
         stock_to_leave: 0.0,
         clearance_z: Height::fixed(20.0),
@@ -88,6 +90,8 @@ fn scene(stock_top: f64, face: Option<f64>) -> World {
         blend_turns: false, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: Default::default(),
     };
     history.execute(
@@ -158,6 +162,7 @@ fn a_slot_does_not_carry_the_stock_and_keeps_the_note_and_the_rapid_gate() {
         tilt: None,
         extend_start: 0.0,
         extend_end: 0.0,
+        floor_radius: 0.0,
         picks: Default::default(),
     };
     history.execute(&world, CreateOperation::new(&world, "Op3Slot", "mill", SrcRef::Stock, slot).expect("slot"));
@@ -257,6 +262,7 @@ fn a_narrow_mesh_stock_feature_is_not_acquitted_by_an_unsampled_prior() {
         ),
     );
     let face = OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         blend_turns: false, blend_radius: None,
         tilt: None,

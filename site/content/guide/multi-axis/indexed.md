@@ -34,28 +34,60 @@ set a different tilt on each operation. Changing the tilt is an ordinary
 undoable parameter edit.
 
 **3+1** is a tilt with A set and B at zero on a machine with one A table
-(`doosan-dnm.mch`, `tormach-770mx-microarc4.mch`). **3+2** sets both A and B
+(`doosan-dnm.mch`, `haas-vf2-hrt210.mch`, `tormach-770mx-microarc4.mch`). **3+2** sets both A and B
 on a machine with two rotaries (`tilthead.mch`).
 
 ## The work offset at each index
 
 On a machine with a table rotary, the work offset is placed in the
 setup frame, and the indexed post turns the table about the rotary's
-centreline. `tormach.cps` writes its tilted path in the indexed frame, so the
-work offset's Y0 and Z0 must lie on the A centreline; it says so in a note
-at the first index. The index swing check makes the same assumption: the
-WCS origin sits on the rotary's line.
+centreline. `tormach.cps` and `haas.cps` write their tilted path in the
+indexed frame, so the work offset's Y0 and Z0 must lie on the A centreline;
+each says so in a note at the first index. The index swing check makes the same assumption: the
+WCS origin sits on the rotary's line. A setup whose WCS origin is somewhere
+else (a first side with its work zero on the stock top) states how far the
+origin is from the pivot, and the check measures from there
+([Index swing](@/guide/multi-axis/checks.md#index-swing)).
 
 How an index posts depends on the post:
 
 - `tormach.cps` writes A alone, as `G0 A..` after a retract to the machine's
-  safe Z, at the start of a section. It writes no A word on a cutting move. It
-  refuses a B or C tilt, an A past the stated travel, an A that changes
-  inside an operation, an arc under a tilt (a tilted path is chords) and
-  a tilt on a machine with no A about X.
+  safe Z, at the start of a section. On an indexed face it writes no A word
+  on a cutting move. It refuses a B or C tilt, an A past the stated travel,
+  an arc under a tilt (a tilted path is chords), a move other than a
+  straight `G0` / `G1` that turns A, and a tilt on a machine with no A about
+  X. An A that turns inside an operation is written in `G93` (see
+  [Continuous 4-axis](@/guide/multi-axis/continuous-4-axis.md)).
+- `haas.cps` writes A the same way, as `G53 G0 Z` to the machine's safe Z
+  and then `G0 A..` alone, at the start of a section, with `M11` before it
+  and `M10` after it when the **Use rotary brake codes** option is on. It
+  turns A back to 0 at the end of the program. It refuses a B or C tilt, an
+  A past the stated travel, an arc, a canned cycle or a probe move on an
+  indexed A or one that turns A, an A that turns inside an operation on a
+  machine that states no A rate, and a tilt on a machine with no A about X.
+  An A that turns inside an operation is written in `G93` (see
+  [Continuous 4-axis](@/guide/multi-axis/continuous-4-axis.md)).
 - `fanuc.cps` and `doosan-dnm.cps` with `machine.rtcp` true arm `G43.4` and
   write the angles (see [Machines, kinematics and TCP](@/guide/multi-axis/machines-and-tcp.md)).
+- `mach4.cps` supports indexed AC table-table work with measured pivot
+  data. It refuses simultaneous rotary motion. Use the example trunnion
+  only after replacing its invented dimensions with measured values.
 - Other posts refuse the tilt.
+
+## A DXF in a 3+2 setup
+
+When a second setup carries the stock from the model and turns it with a
+part alignment (for example A -90), the old top face of the stock stands on
+its side. `import_dxf` into that setup lies the profile on the setup's own
+top plane: the height is the highest Z of the turned stock in the setup
+frame, which is the stock top that `get_job` shows. The plane must be flat
+in the setup frame, so the turn is about Z only. The XY origin and the turn
+about Z are those of the stock before the alignment, so the alignment does
+not move the profile. A model stock that is tilted without an alignment that
+explains the tilt, and a stock with no finite top, are refused by name.
+`import_svg`, `insert_text` and `insert_outline_text` name the same reason
+when the stock has no flat top. An upright stock and each plain 3-axis
+setup keep their placement.
 
 ## What is checked
 
@@ -101,10 +133,10 @@ On a machine with an A table (for example the Tormach microARC 4 file).
 4. Op 3: the same with A = -90.
 5. Run each operation, then Post.
 
-The tilt letters stop at +-90 degrees, so an index reaches the top and the two
-sides, not the face opposite the top. For that face, flip the part: set the
-setup's part alignment to **Flip over X** in a second setup. (A part
-alignment is supported on Face, 2D Contour, 2D Pocket and 2D Adaptive.)
+On a one-A-axis table, this tilted-plane control reaches A angles from
+-90 to 90 degrees. To reach the opposite face, use a second setup with
+**Flip over X** part alignment. Use planar operations without a tilted plane
+in that aligned setup; combining setup alignment with a tilted plane is refused.
 
 ## Recipe: an angled hole, 3+2
 

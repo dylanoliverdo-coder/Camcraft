@@ -108,27 +108,27 @@ pub(crate) fn toggle_deviate(state: &mut State) {
     state.field_view = None; // either way, the old traced stock retires
     if state.program_sim.is_some() {
         state.program_sim = None;
-        state.status = String::from("deviate off");
+        *state.status = String::from("deviate off");
         return;
     }
     match camcraft_app::stock_sim::simulate_document(&state.world) {
         Ok(sim) => {
-            let u = state.units();
-            state.status = deviate_readout(&sim.dev, u);
+            let u = state.units(); state.clear_reason("Deviate");
+            *state.status = deviate_readout(&sim.dev, u);
             // The machine's vote joins the verdict when a machine is
             // mounted (stage C) - the clause law lives in `machine_vote`.
             if let Some(vote) = machine_vote(&state.world) {
-                state.status += &vote;
+                *state.status += &vote;
             }
             if let Some(note) = camcraft_app::stock_sim::carry_engine_note() {
-                state.status += &format!(" - {note}"); // #1168: never silent
+                *state.status += &format!(" - {note}"); // #1168: never silent
             }
             state.program_sim = Some(sim);
             state.doc_version += 1; // the sheet is a new GPU part
         }
         Err(err) => {
             state.program_sim = None;
-            state.status = format!("deviate refused: {err}");
+            state.fail("Deviate", "deviate refused", err.to_string());
         }
     }
 }
@@ -169,7 +169,7 @@ fn walk_whole_program(state: &mut State) {
     match camcraft_app::stock_view::field_view(&state.world) {
         Ok(fv) => {
             if let Some(note) = &fv.target_note {
-                state.status += &format!(" | traced stock unjudged: {note}");
+                *state.status += &format!(" | traced stock unjudged: {note}");
             }
             state.field_view = Some(Ok(std::sync::Arc::new(fv)));
             // The viewer's mesh rides the same view (M13.1 owed): one
@@ -254,7 +254,7 @@ pub fn machine_vote(world: &flecs_ecs::prelude::World) -> Option<String> {
 /// The Deviate verdict in one line: the clean program says so; a
 /// judged-worse program names both truths with their counts, volumes,
 /// worst depth and located XY + sim Z - the sentence a user acts on,
-/// and the test-pinned string law (`sim_readout`'s sibling). Pure, so
+/// and the test-pinned string law (`sim_place`'s sibling). Pure, so
 /// the ui tests keep its shape without a window.
 #[must_use]
 pub fn deviate_readout(dev: &camcraft_app::stock_sim::Deviation, unit: camcraft_app::units::Unit) -> String {
@@ -306,7 +306,7 @@ pub(crate) fn orient_view(state: &mut State, d: [f64; 3]) {
 /// View: the house isometric (yaw 0.9, pitch 0.5) - what `FrameAll`
 /// lands on, spelled as an orientation for the nav bar.
 pub(crate) fn view_iso(state: &mut State) {
-    state.cam = state.cam.oriented(0.9, 0.5);
+    state.cam = state.cam.oriented(-0.9, 0.5);
 }
 
 /// View: flip perspective and orthographic (parallel) projection
@@ -319,7 +319,7 @@ pub(crate) fn toggle_projection(state: &mut State) {
         ProjectionMode::Perspective => ProjectionMode::Orthographic,
         ProjectionMode::Orthographic => ProjectionMode::Perspective,
     };
-    state.status = match state.cam.projection {
+    *state.status = match state.cam.projection {
         ProjectionMode::Perspective => "perspective projection".to_owned(),
         ProjectionMode::Orthographic => "orthographic projection".to_owned(),
     };
@@ -343,6 +343,9 @@ pub(crate) fn target(state: &mut State, t: UiTarget) {
         if state.tool_shape_editor.is_some() {
             state.close_tool_shape_editor();
         }
+        state.layout_request = Some(LayoutRequest::Show(Panel::Properties));
+    }
+    if matches!(&t, UiTarget::ModelGroup(_)) {
         state.layout_request = Some(LayoutRequest::Show(Panel::Properties));
     }
     state.ui_target = t;
@@ -394,19 +397,15 @@ pub(crate) fn add_operation(state: &mut State, kind: usize) {
     let toolless = camcraft_app::operation::KindInfo::ALL.get(kind).is_some_and(|k| !k.mounts_tool());
     let picked = if toolless { Some(String::new()) } else { fitting.last().cloned().or_else(|| state.tool_names().pop()) };
     let Some(tool) = picked else {
-        state.status = String::from("cannot add an operation: no tool in the document");
+        *state.status = String::from("cannot add an operation: no tool in the document");
         return;
     };
     let label = camcraft_app::operation::KindInfo::ALL
         .get(kind)
         .map_or("Operation", |k| k.label);
-    let mut n = 1;
-    let name = loop {
-        let candidate = format!("{label}{n}");
-        if camcraft_app::model::find_by_name(&state.world, &candidate).is_none() {
-            break candidate;
-        }
-        n += 1;
+    let Some(name) = state.next_operation_name(label) else {
+        *state.status = format!("cannot add an operation: no free name for {label}");
+        return;
     };
     let mut params = quick_params(kind);
     // #535 / #2011: a quick-add wire contour picks the first condition compatible
@@ -433,6 +432,8 @@ pub(crate) fn add_operation(state: &mut State, kind: usize) {
         camcraft_app::operation::seed_helix_for_tool(&mut params, t.diameter);
         // #3475: a new Slot is at least as wide as its tool.
         camcraft_app::operation::seed_slot_for_tool(&mut params, t.diameter);
+        // #1531: a flat end mill or bull-nose 3D Finish starts on Waterline.
+        camcraft_app::operation::finish3d_tool::seed_finish3d_for_tool(&mut params, t.kind);
         // #890: and its feed, from the tool's row for the document material.
         camcraft_app::cutting_rows::seed_feed_for_tool(&state.world, &mut params, &t);
     }
@@ -451,6 +452,6 @@ pub(crate) fn add_operation(state: &mut State, kind: usize) {
 /// so a visible dirty draft is applied before generating from here too.
 pub(crate) fn generate_selected(state: &mut State) {
     if let Some(name) = state.selected_operation() {
-        state.generate_operation(&name);
+        state.pending.push_back(CommandKind::GenerateOperationDraft(name));
     }
 }

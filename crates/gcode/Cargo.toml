@@ -1,6 +1,6 @@
 [package]
 name = "camcraft-gcode"
-description = "Pure-Rust RS-274/NGC and ISO 6983 3-axis milling G-code parser into camcraft-cl Toolpath sections and 1-based line maps. Clean-room implementation, public sources only."
+description = "Pure-Rust RS-274/NGC and ISO 6983 3-axis milling G-code parser into camcraft-cl Toolpath sections and 1-based line maps, and the read-back of a posted program against the plan of its CL path. Clean-room implementation, public sources only."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

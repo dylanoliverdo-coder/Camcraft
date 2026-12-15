@@ -104,7 +104,11 @@ fn burn(e: &ElectrodeBox, pass: SinkerPass, condition: &str) -> OpParams {
         pass,
         cavity_x: e.cavity.0,
         cavity_y: e.cavity.1,
-        cavity_outline: if e.body { e.ring.iter().map(|p| [p.x - e.center.0, p.y - e.center.1]).collect() } else { Vec::new() },
+        cavity_outline: if e.body && pass != SinkerPass::Single {
+            e.ring.iter().map(|p| [p.x - e.center.0, p.y - e.center.1]).collect()
+        } else {
+            Vec::new()
+        },
         orbit: None,
         layer: None,
         wear_lost: None,
@@ -183,13 +187,15 @@ fn a_rounded_pockets_faces_yield_an_electrode_whose_burn_is_judged_clean() {
 #[test]
 fn a_rounded_pockets_corners_picked_as_welded_faces_yield_the_strips_electrode() {
     // #1808: the floor and the wall picked as its welded (curved) face -
-    // what a click on a rounded corner gives: the tangent flat walls and
-    // corner strips weld into one face - make the electrode of the
+    // what a double-click on a rounded corner gives: the tangent flat walls
+    // and corner strips weld into one face - make the electrode of the
     // planar-strip pick.
     let (world, mut h) = doc(rounded());
     let strips = faces_in(&world, (-10.0, -6.0), (10.0, 6.0));
     let f = model::features_of(&world, &model::find_by_name(&world, "part").expect("part")).expect("features");
-    let welds = feature::patches(&f);
+    // #5890: a plain click takes one face; the tangent band is the
+    // double-click pick, the one this test takes.
+    let welds = feature::tangent_patches(&f);
     assert_eq!(welds.len(), 1, "the tangent wall band welds into one face");
     let welded: Vec<u64> = welds.iter().flat_map(|p| p.faces.iter().copied()).collect();
     assert_eq!(welded.len(), 20, "four flat walls and sixteen corner strips");
@@ -285,7 +291,7 @@ fn an_l_cavitys_electrode_keeps_its_notch_and_gouges_nothing() {
 }
 
 #[test]
-fn a_cavity_turned_from_the_axes_is_judged_on_its_outlines_extents() {
+fn a_diamond_cavity_refuses_a_rectangular_electrode_of_the_same_extents() {
     // A diamond: its corners are sharp and not square to the axes, so
     // the inward offset moves them further than the undersize and the
     // electrode's two sizes are under "cavity less twice the undersize".
@@ -389,4 +395,79 @@ fn a_body_electrode_survives_the_project_file_and_a_recut_outline_restales_its_b
     assert!(why.to_string().contains("the outline's X and Y extents"), "{why}");
     let Err(why) = AddTool::new(&world, "E-wide", wide) else { panic!("a size off its outline was admitted") };
     assert!(why.to_string().contains("the outline's X and Y extents"), "{why}");
+}
+
+/// #3613: a Single burn and a Sinker Side Burn do not judge `cavity_outline`,
+/// so setting it is refused by name; `list_operation_types` omits it from
+/// `sinker_side_burn`.
+#[test]
+fn single_burn_and_side_burn_refuse_cavity_outline_by_name() {
+    use camcraft_app::mcp::Server;
+    use camcraft_app::operation::{SinkerBurnOp, SinkerSideBurnOp, SinkerSideDirection};
+    use serde_json::json;
+
+    let outline = vec![[10.0, 0.0], [0.0, 6.0], [-10.0, 0.0], [0.0, -6.0]];
+    let single = SinkerBurnOp {
+        clearance_z: Height::fixed(10.0),
+        top_z: Height::fixed(0.0),
+        floor_z: Height::fixed(-5.0),
+        datum: SinkerDatum::WorkTop,
+        depth: 5.0,
+        x: 0.0,
+        y: 0.0,
+        feed: 40.0,
+        condition: "R1".into(),
+        pass: SinkerPass::Single,
+        cavity_x: 0.0,
+        cavity_y: 0.0,
+        cavity_outline: outline,
+        orbit: None,
+        layer: None,
+        wear_lost: None,
+        wear_over: None,
+        picks: Default::default(),
+    };
+    let msg = single.pass_refusal().expect("Single burn refuses cavity_outline");
+    assert!(msg.contains("cavity_outline"), "{msg}");
+
+    let side = SinkerSideBurnOp {
+        burn: single,
+        direction: SinkerSideDirection::PlusX,
+        amount: 0.2,
+        undersize: 0.3,
+    };
+    let smsg = side.refusal().expect("SinkerSideBurnOp refuses cavity_outline");
+    assert!(smsg.contains("cavity_outline"), "{smsg}");
+
+    let mut srv = Server::new();
+    let req = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "list_operation_types", "arguments": { "kind": "sinker_side_burn" } } });
+    let resp = srv.handle(&req).expect("reply");
+    let fields = resp["result"]["structuredContent"]["kinds"][0]["fields"].as_array().expect("fields");
+    assert!(!fields.iter().any(|f| f["name"] == "cavity_outline"), "sinker_side_burn must not advertise cavity_outline: {fields:?}");
+}
+
+/// #3613: `same_cavity` compares `cavity_outline` vertices within `SIZE_SLACK`,
+/// so float noise does not hide the rough burn of an inverted finish.
+#[test]
+fn finish_matches_rough_cavity_outline_within_size_slack() {
+    let ring = [(10.0, 0.0), (0.0, 6.0), (-10.0, 0.0), (0.0, -6.0)];
+    let (world, mut h) = doc(block_with_pocket(30.0, 30.0, &ring, FLOOR, TOP));
+    let picks = faces_in(&world, (-10.0, -6.0), (10.0, 6.0));
+    let e = electrode_and_burn(&world, &mut h, &picks, "E-SL", "R1", SinkerPass::Rough);
+
+    // Build a finish burn for the same cavity with 1e-4 mm float noise on the outline (< SIZE_SLACK).
+    let mut finish = burn(&e, SinkerPass::Finish, "R1");
+    if let OpParams::SinkerBurn(p) = &mut finish {
+        for pt in &mut p.cavity_outline {
+            pt[0] += 1e-4;
+            pt[1] -= 1e-4;
+        }
+    }
+    h.execute(&world, CreateOperation::new(&world, "Finish E-SL", "E-SL", SrcRef::Stock, finish).expect("finish op"));
+    let op = model::find_by_name(&world, "Finish E-SL").expect("finish entity");
+    let OpParams::SinkerBurn(fp) = &model::operation_of(&world, &op).expect("op").params else { panic!("burn") };
+    let read = camcraft_app::operation::sinker_pass::read_pass(&world, "Finish E-SL", None, fp)
+        .expect("finish read")
+        .expect("condition read");
+    assert_eq!(read.rough.as_ref().map(|(n, _)| n.as_str()), Some("Burn E-SL"), "rough must match within SIZE_SLACK: {read:?}");
 }

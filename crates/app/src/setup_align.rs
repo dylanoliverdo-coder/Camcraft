@@ -206,11 +206,7 @@ pub(crate) fn bounds(points: impl Iterator<Item = Point3>) -> Option<Aabb> {
 /// One entity's bounds in a setup's frame.
 #[must_use]
 pub fn entity_aabb_in(world: &World, entity: &Entity, declared: Option<&str>) -> Option<Aabb> {
-    if alignment(world, declared).is_none() {
-        return model::entity_world_aabb(world, entity);
-    }
-    let tris = facets_in(world, entity, declared)?;
-    bounds(tris.iter().flat_map(|t| [t.a, t.b, t.c]))
+    memo::entity_aabb_in(world, entity, declared)
 }
 
 /// [`model::solid_world_aabb`] in a setup's frame: the same entity set
@@ -220,7 +216,7 @@ pub fn solid_aabb_in(world: &World, declared: Option<&str>) -> Option<Aabb> {
     if alignment(world, declared).is_none() {
         return model::solid_world_aabb(world);
     }
-    models_aabb_in(world, declared, |_| true)
+    models_aabb_in(world, declared, Kept::Every, |_| true)
 }
 
 /// The PARTS' bounds in a setup's frame - every model but the fixtures
@@ -229,18 +225,18 @@ pub fn solid_aabb_in(world: &World, declared: Option<&str>) -> Option<Aabb> {
 /// by the collision laws, never measured as the part.
 #[must_use]
 pub fn part_aabb_in(world: &World, declared: Option<&str>) -> Option<Aabb> {
-    models_aabb_in(world, declared, |e| !model::is_fixture(world, e))
+    models_aabb_in(world, declared, Kept::Parts, |e| !model::is_fixture(world, e))
 }
 
-fn models_aabb_in(world: &World, declared: Option<&str>, keep: impl Fn(&Entity) -> bool) -> Option<Aabb> {
-    let tris: Vec<Triangle> = model::model_entities(world)
-        .into_iter()
-        .filter(|(_, e)| keep(e))
-        .filter_map(|(_, e)| facets_in(world, &e, declared))
-        .flatten()
-        .collect();
-    bounds(tris.iter().flat_map(|t| [t.a, t.b, t.c]))
-}
+use memo::{Kept, models_aabb_in};
+pub(crate) use memo::{holds as bounds_memo_holds, prune as prune_bounds_memo};
+
+#[path = "setup_align_memo.rs"]
+mod memo;
+
+#[cfg(test)]
+#[path = "setup_align_bounds_tests.rs"]
+mod bounds_tests;
 
 /// [`model::solid_world_radius_about`] in a setup's frame.
 #[must_use]
@@ -450,6 +446,7 @@ fn verified_multiaxis(params: &crate::operation::OpParams) -> bool {
             // The flow band verifies under the same radial law
             // (#2826).
             | OpParams::RotaryFlow { .. }
+            | OpParams::RotaryGuided { .. }
     )
 }
 
@@ -474,7 +471,7 @@ fn verified_for_machine(kind: crate::machine::Kind, params: &crate::operation::O
         Kind::Plasma => matches!(params, OpParams::PlasmaProfile(_)),
         Kind::WireEdm => matches!(params, OpParams::WireContour(_)),
         Kind::SinkerEdm => matches!(params, OpParams::SinkerBurn(_)),
-        Kind::Waterjet => false,
+        Kind::Waterjet | Kind::Laser => false,
     }
 }
 

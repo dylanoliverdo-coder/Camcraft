@@ -35,7 +35,7 @@ pub(super) fn orientation_row(ui: &mut Ui, state: &mut State) {
         "where the touched-off tip sits on the nose (LinuxCNC tool table chart) - the lathe posts write that point"
     };
     prop_row_hint(ui, if blade { "Touched-off corner" } else { "Lathe orientation" }, help, |ui| {
-        egui::ComboBox::from_id_salt("tool_lathe_orientation")
+        let picker = egui::ComboBox::from_id_salt("tool_lathe_orientation")
             .selected_text(shown)
             .width(super::layout::CTRL_W * 2.0)
             .show_ui(ui, |ui| {
@@ -50,6 +50,7 @@ pub(super) fn orientation_row(ui: &mut Ui, state: &mut State) {
                     }
                 }
             });
+        super::layout::name_by_row(ui, picker.response);
     });
 }
 

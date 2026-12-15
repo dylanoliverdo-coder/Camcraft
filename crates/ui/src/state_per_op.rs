@@ -30,13 +30,13 @@ impl State {
                 self.doc_version += 1;
                 self.pending.push_back(super::CommandKind::Select(Some(name.clone())));
                 self.ui_target = super::UiTarget::Operation(name.clone());
-                self.status = format!("{name} created for nominal inspection with no machining condition");
+                *self.status = format!("{name} created for nominal inspection with no machining condition");
             }
             Err(why) => self.refuse(ErrorScope::Operation, format!("Inspection opening refused: {why}")),
         }
     }
 
-    pub(super) fn import_agie_drawing(&mut self) {
+    pub(super) fn import_inspection_drawing(&mut self) {
         let Some(path) = crate::file_dialog::FileDialog::new().set_title("Import inspection drawing")
             .add_filter("DXF", &["dxf"]).pick_file() else { return; };
         let setup = camcraft_app::setup::active(&self.world);
@@ -45,7 +45,7 @@ impl State {
                 let name = cmd.name().to_owned();
                 self.history.execute(&self.world, cmd);
                 self.doc_version += 1;
-                self.status = format!("Imported DXF drawing {name}");
+                *self.status = format!("Imported DXF drawing {name}");
             }
             Err(why) => self.refuse(ErrorScope::Operation, format!("Drawing import refused: {why}")),
         }
@@ -63,7 +63,7 @@ impl State {
     }
 
     pub(crate) fn export_agie_inspection_to(&mut self, name: &str, path: &Path) {
-        self.status = match camcraft_app::operation::export_agie_inspection(&self.world, name, path) {
+        *self.status = match camcraft_app::operation::export_agie_inspection(&self.world, name, path) {
             Ok(r) => format!(
                 "{} {} • {} nominal spans • chain {} • {}",
                 r.review, path.display(), r.nominal_blocks, r.chain, r.setup
@@ -104,17 +104,30 @@ impl State {
     pub(super) fn post_program_folder_named(&mut self, dir: PathBuf, program: &str) {
         match posting::post_per_op(&self.world, &dir, program) {
             Ok(files) => {
+                // #5955: a program went out; an earlier refusal is retired.
+                self.post_refusal = None;
+                self.clear_reason("Post warning");
                 self.post_last_dir = Some(dir.clone());
                 let lines: usize = files.iter().map(|f| f.posted.lines).sum();
-                self.status = format!(
+                let leftover = posting::leftover_files(&dir, program, &files);
+                *self.status = format!(
                     "posted {} file(s), one per operation, {lines} lines in {} to {}",
                     files.len(),
                     posting::unit_word(self.units()),
                     dir.display()
                 );
-                if let Some(line) = files.first().and_then(|f| f.posted.not_judged.clone()) {
-                    self.status = format!("{} - WARNING: {line}", self.status);
+                if !leftover.is_empty() {
+                    let names: Vec<String> = leftover
+                        .iter()
+                        .filter_map(|p| p.file_name().and_then(|s| s.to_str()).map(str::to_owned))
+                        .collect();
+                    self.status = format!("{}; {} earlier file(s) left: {}", self.status, leftover.len(), names.join(", ")).into();
                 }
+                if let Some(line) = files.first().and_then(|f| f.posted.not_judged.clone()) {
+                    self.warn_post(&line);
+                }
+                let warnings: Vec<String> = files.iter().flat_map(|f| f.posted.warnings.iter().cloned()).collect();
+                self.append_post_warnings(warnings.iter().map(String::as_str));
                 if let Some(first) = files.into_iter().next() {
                     let p = first.posted;
                     self.post_view = Some(PostView {
@@ -129,7 +142,11 @@ impl State {
                     });
                 }
             }
-            Err(err) => self.status = format!("post refused: {err}"),
+            Err(err) => {
+                // #6185: the line is the word; the reason is the refusal window and the Issues card.
+                *self.status = camcraft_app::post_refusal_note::status_line(&err);
+                self.post_refusal = Some(crate::egui_app::post_refusal::PostRefusal::new(self, dir, err));
+            }
         }
     }
 
@@ -143,10 +160,12 @@ impl State {
                 format!("{file} ({})", f.mount.setups.join(", "))
             })
             .collect();
-        self.status = format!("posted {} file(s) in {}, one per machine and post: {}", files.len(), posting::unit_word(self.units()), names.join("; "));
+        *self.status = format!("posted {} file(s) in {}, one per machine and post: {}", files.len(), posting::unit_word(self.units()), names.join("; "));
         if let Some(line) = files.first().and_then(|f| f.posted.not_judged.clone()) {
-            self.status = format!("{} - WARNING: {line}", self.status);
+            self.warn_post(&line);
         }
+        let warnings: Vec<String> = files.iter().flat_map(|f| f.posted.warnings.iter().cloned()).collect();
+        self.append_post_warnings(warnings.iter().map(String::as_str));
         if let Some(first) = files.into_iter().next() {
             let p = first.posted;
             self.post_view = Some(PostView {

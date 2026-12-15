@@ -154,8 +154,11 @@ fn turning_feed(tilt: f64) -> Vec<Move> {
 fn the_mid_turn_sweep_dips_by_the_rim_too() {
     let g = r12_holder();
     // 0.01 degrees: no pose of the turn dips the rim more than 0.002 mm.
-    // Before #1303 every tilted pose of the sweep stood 12 mm lower.
-    assert_eq!(beside_wall(turning_feed(0.01f64.to_radians()), &g), Vec::new());
+    // Before #1303 every tilted pose of the sweep stood 12 mm lower. The
+    // feed's 2 mm step does put the r 4 shank, no wider than the cutter,
+    // in stock 5.9 mm above the 8 mm flutes: law (c4)'s word (#5448),
+    // stock only, and no sweep hit.
+    assert_eq!(beside_wall(turning_feed(0.01f64.to_radians()), &g), vec![Warning::ShankHit { at: 3, part: false }]);
     // 1 degree: the turn starts with the rim 0.11 mm into the part.
     let w = beside_wall(turning_feed(1f64.to_radians()), &g);
     assert!(w.contains(&Warning::SweepHit { at: 3, part: true }), "the swing's rim in the part: {w:?}");

@@ -209,8 +209,21 @@ pub(super) fn extend_open(
     (entry, lead, lead_off)
 }
 
+/// The unsigned sweep (radians in `[0, TAU)`) of an arc from `from` to
+/// `to` about `center` in `ccw`, guarding coincident endpoints against a
+/// spurious `TAU` from floating-point wraparound.
+pub(super) fn arc_sweep(from: Point2, center: Point2, ccw: bool, to: Point2) -> f64 {
+    if dist(from, to) <= 1e-9 {
+        return 0.0;
+    }
+    let a0 = (from.y - center.y).atan2(from.x - center.x);
+    let a1 = (to.y - center.y).atan2(to.x - center.x);
+    let sw = if ccw { a1 - a0 } else { a0 - a1 }.rem_euclid(std::f64::consts::TAU);
+    if sw > std::f64::consts::TAU - 1e-9 { 0.0 } else { sw }
+}
+
 /// The length of `segs` walked from `from`.
-fn length(from: Point2, segs: &[Seg]) -> f64 {
+pub(super) fn length(from: Point2, segs: &[Seg]) -> f64 {
     let mut at = from;
     let mut l = 0.0;
     for seg in segs {
@@ -223,9 +236,7 @@ fn length(from: Point2, segs: &[Seg]) -> f64 {
             }
             Seg::Arc { center, ccw, to } => {
                 let r = dist(at, *center);
-                let a0 = (at.y - center.y).atan2(at.x - center.x);
-                let a1 = (to.y - center.y).atan2(to.x - center.x);
-                let sw = if *ccw { a1 - a0 } else { a0 - a1 }.rem_euclid(std::f64::consts::TAU);
+                let sw = arc_sweep(at, *center, *ccw, *to);
                 l += r * sw;
                 at = *to;
             }

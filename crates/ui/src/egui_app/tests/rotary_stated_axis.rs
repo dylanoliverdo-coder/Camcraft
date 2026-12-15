@@ -75,7 +75,7 @@ fn opened_rotary(kind: usize) -> State {
 
 /// The group's unnamed header checkbox: the one on the title's row.
 fn group_checkbox<'a>(h: &'a Harness<'static, State>) -> egui_kittest::Node<'a> {
-    let row = h.get_by_label(GROUP).rect();
+    let row = h.get_by_role_and_label(egui::accesskit::Role::Label, GROUP).rect();
     h.query_all_by(move |n| n.role() == Role::CheckBox)
         .find(|n| {
             let c = n.rect().center().y;
@@ -109,7 +109,7 @@ fn live_axis(state: &State) -> Option<[f64; 3]> {
 /// The control on `label`'s row: the node of `role` whose vertical
 /// centre falls inside the label's rect (the dialog's own `on_row`).
 fn on_row<'a>(h: &'a Harness<'static, State>, label: &str, role: Role) -> egui_kittest::Node<'a> {
-    let lab = h.get_by_label(label).rect();
+    let lab = h.get_by_role_and_label(egui::accesskit::Role::Label, label).rect();
     h.query_all_by(move |n| n.role() == role)
         .find(|n| {
             let c = n.rect().center().y;
@@ -127,6 +127,7 @@ fn the_stated_axis_group_arms_edits_and_undoes_on_every_rotary_kind() {
     ] {
         let mut h = page(opened_rotary(kind));
         h.run();
+        assert!(h.query_by_label("Resolved rotation axis").is_some(), "kind {kind}: the readback is drawn");
         // Disarmed: the group is named, its checkbox is enabled and
         // off, and no direction row is drawn.
         assert!(h.query_by_label(GROUP).is_some(), "kind {kind}: the group is drawn");
@@ -151,6 +152,8 @@ fn the_stated_axis_group_arms_edits_and_undoes_on_every_rotary_kind() {
         h.run();
         on_row(&h, "Direction Y", Role::SpinButton).type_text("1");
         h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
         assert_eq!(draft_axis(&h), Some([1.0, 1.0, 0.0]), "kind {kind}: the draft took the typed Y");
         assert_eq!(live_axis(h.state()), None, "kind {kind}: a staged edit must not write the document");
         // Apply writes one command; one undo restores the unstated op.
@@ -165,6 +168,90 @@ fn the_stated_axis_group_arms_edits_and_undoes_on_every_rotary_kind() {
 }
 
 #[test]
+fn the_rotary_readback_uses_the_current_draft_and_reuses_the_still_frame() {
+    use camcraft_app::commands::{AlignPartToSetup, CreateSetup, LoadMachine, MoveModel, SetWcsOrigin};
+    use camcraft_app::geometry::cylinder;
+    use camcraft_app::schema::Location;
+    use camcraft_app::setup_turn::TurnPivot;
+
+    let mut state = opened_rotary(OpType::RotaryParallel as usize);
+    state.history.execute(&state.world, ImportModel::from_mesh("bar", cylinder(12.0, 32.0, 64)));
+    state.history.execute(&state.world, CreateSetup::new(&state.world, None, None).expect("setup"));
+    state.op_ui.src_kind = 1;
+    state.op_ui.src_name = "missing".into();
+    let mut h = page(state);
+    h.run();
+    h.get_by_role_and_label(Role::Label, "Unavailable");
+    assert!(h.query_by_label("Axis direction").is_none());
+
+    // The header falls back to Stock when the named source is missing.
+    h.state_mut().op_ui.src_kind = 1;
+    h.state_mut().op_ui.src_name = "bar".into();
+    h.run();
+    h.get_by_role_and_label(Role::Label, "Fitted from model");
+    h.get_by_role_and_label(Role::Label, "Axis point (setup frame)");
+    h.get_by_role_and_label(Role::Label, "Axis direction");
+    let builds = h.state().frame_cache.rotary_axis.builds();
+    h.run_steps(3);
+    assert_eq!(h.state().frame_cache.rotary_axis.builds(), builds);
+
+    let st = h.state_mut();
+    st.history.execute(&st.world, LoadMachine::builtin(&st.world, "Mill-turn").expect("machine"));
+    h.run();
+    h.get_by_role_and_label(Role::Label, "Stated by machine");
+    let machine_builds = h.state().frame_cache.rotary_axis.builds();
+    assert!(machine_builds > builds);
+    h.run_steps(3);
+    assert_eq!(h.state().frame_cache.rotary_axis.builds(), machine_builds);
+
+    let st = h.state_mut();
+    let (path, machine) = camcraft_app::machine::document_of(&st.world);
+    let mut machine = machine.expect("mounted machine");
+    let rotary = machine.axes.iter_mut().find(|axis| axis.rotary && axis.name == "C").expect("machine C axis");
+    rotary.axis = Some([1.0, 0.0, 1.0]);
+    st.history.execute(&st.world, LoadMachine::new(&st.world, path, Some(machine)).expect("machine with a leaning C axis"));
+    h.run();
+    h.get_by_role_and_label(Role::Label, "Unavailable");
+    let leaning_builds = h.state().frame_cache.rotary_axis.builds();
+    assert!(leaning_builds > machine_builds);
+    h.run_steps(3);
+    assert_eq!(h.state().frame_cache.rotary_axis.builds(), leaning_builds);
+    let st = h.state_mut();
+    assert!(st.history.undo(&st.world));
+    h.run();
+    h.get_by_role_and_label(Role::Label, "Stated by machine");
+
+    group_checkbox(&h).click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Label, "Unavailable");
+    if let OpParams::RotaryParallel { stated_axis, .. } = &mut h.state_mut().op_ui.params {
+        *stated_axis = Some([0.0, 0.0, 2.0]);
+    }
+    h.run();
+    h.get_by_role_and_label(Role::Label, "Stated by operation");
+    h.get_by_role_and_label(Role::Label, "(0.0000, 0.0000, 1.0000)");
+    assert_eq!(live_axis(h.state()), None);
+
+    let st = h.state_mut();
+    let offset = Location { pos: Point3::new(4.0, 0.0, 0.0), ..Location::default() };
+    st.history.execute(&st.world, MoveModel::locating(&st.world, "bar", offset).expect("move the model"));
+    h.run();
+    h.get_by_role_and_label(Role::Label, "Unavailable");
+    let st = h.state_mut();
+    st.history.execute(&st.world, SetWcsOrigin::new(&st.world, offset).expect("move the offset"));
+    h.run();
+    h.get_by_role_and_label(Role::Label, "Stated by operation");
+    h.get_by_role_and_label(Role::Label, "(4.000, 0.000, 0.000) mm");
+
+    let st = h.state_mut();
+    let turn = AlignPartToSetup::turn(&st.world, "Setup1", [0.0, 90.0, 0.0], TurnPivot::WcsOrigin)
+        .expect("turn the setup about its work offset");
+    st.history.execute(&st.world, turn);
+    h.run();
+    h.get_by_role_and_label(Role::Label, "Unavailable");
+}
+
+#[test]
 fn the_help_text_follows_the_resolver_machine_line_first() {
     // The resolver reads the machine's stated line before the fit
     // (`rotary_stated::lines_of`); the visible help says the same
@@ -175,9 +262,13 @@ fn the_help_text_follows_the_resolver_machine_line_first() {
     group_checkbox(&h).click();
     h.run_steps(2);
     assert!(h.query_by_label("Direction Z").is_some(), "the armed group draws its rows");
+    // A hint given after its row reaches the kit row's label one frame
+    // later (#5962), and egui shows no tooltip just after a click: let a
+    // few frames pass before the hover.
+    h.run_steps(10);
     h.ctx
         .style_mut_of(h.ctx.theme(), |s| s.interaction.tooltip_delay = 0.0);
-    h.hover_at(h.get_by_label("Direction Z").rect().center());
+    h.hover_at(h.get_by_role_and_label(egui::accesskit::Role::Label, "Direction Z").rect().center());
     h.run_steps(2);
     let texts = painted_texts(&h);
     assert!(

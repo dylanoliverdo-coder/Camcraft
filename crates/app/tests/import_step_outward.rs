@@ -8,6 +8,10 @@
 //! step_outward), app::commands::import_model (notes), app::script::api
 //! (v_import notes) through app::mcp (import_model).
 //!
+//! #6594 adds the B-rep face table pins at the same import: the table of a
+//! solid turned outward still tiles its facets, a STEP import carries a
+//! table that keeps the import chord, an STL or OBJ carries none.
+//!
 //! Provenance: our own box and dome fixtures with their senses reversed
 //! by hand; signed volume by the divergence theorem. No vendor material.
 
@@ -114,4 +118,43 @@ fn the_mcp_import_result_carries_the_note() {
     let plain = call(&mut server, "import_model", json!({ "path": good.display().to_string() }));
     assert_eq!(plain["notes"], json!(["length unit: mm (stated by the file)"]), "nothing changed, only the unit said: {plain}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #6594: turning a solid outward changes the winding only, so the table
+/// of the facets still tiles them and every vertex still lies on its face.
+#[test]
+fn a_solid_turned_outward_keeps_its_face_table() {
+    let inward = reversed(&read("box.step"));
+    let got = parse_model_graded(inward.as_bytes(), Format::Step).expect("inward box imports");
+    assert!(got.notes.first().is_some_and(|n| n.contains("turned outward")), "{:?}", got.notes);
+    let table = got.brep_faces.expect("the turned solid keeps its table");
+    assert!(table.tiles(got.mesh.facets.len()));
+    assert_eq!(table.vertex_check(&got.mesh.facets), Ok(()));
+}
+
+/// #6594: the public interface plate (117k facets, edges off their
+/// surfaces, a loosened chord possible) carries a table that tiles its
+/// facets, holds cylinder faces, passes the vertex check and keeps the
+/// chord the import was made at.
+#[test]
+fn the_plate_import_carries_a_table_at_the_import_chord() {
+    let data = std::fs::read(fixture("plate/interface_plate_y.step")).expect("plate fixture");
+    let got = parse_model_graded(&data, Format::Step).expect("the plate imports");
+    let table = got.brep_faces.expect("a STEP import carries its table");
+    assert!(got.mesh.facets.len() > 100_000, "{}", got.mesh.facets.len());
+    assert!(table.tiles(got.mesh.facets.len()), "the table tiles the facets");
+    let cylinders = table.faces.iter().filter(|f| matches!(f.surface, camcraft_app::geometry::brep_faces::FaceSurface::Cylinder { .. })).count();
+    assert!(cylinders > 0, "the plate has cylinder faces");
+    let chord = got.coarse_mm.unwrap_or(camcraft_app::geometry::import::step::CHORD_CAP);
+    assert_eq!(table.chord_mm, chord, "the table keeps the import chord");
+    assert_eq!(table.vertex_check(&got.mesh.facets), Ok(()), "every vertex lies on its face");
+}
+
+/// #6594: STL and OBJ have no surface behind the mesh, so no table.
+#[test]
+fn an_stl_or_an_obj_carries_no_table() {
+    let stl = std::fs::read(fixture("cube.stl")).expect("cube.stl");
+    assert!(parse_model_graded(&stl, Format::Stl).expect("stl").brep_faces.is_none());
+    let obj = std::fs::read(fixture("box.obj")).expect("box.obj");
+    assert!(parse_model_graded(&obj, Format::Obj).expect("obj").brep_faces.is_none());
 }

@@ -12,7 +12,7 @@
 //! picture within the twin's claim margin, and a layer fault falls back
 //! to the field picture.
 //!
-//! Gate map (M4.4): covers app::stock_play, app::stock_play_cut, app::stock_play_worker, app::stock_play_worker_frame, app::stock_play_worker_precalc, app::stock_view.
+//! Gate map (M4.4): covers app::stock_play, app::stock_play_worker, camcraft_sim::play, camcraft_sim::play_cut, camcraft_sim::play_worker, camcraft_sim::play_worker_frame, camcraft_sim::play_worker_precalc, camcraft_sim::field_view, app::stock_view.
 
 use std::time::{Duration, Instant};
 
@@ -20,25 +20,27 @@ use flecs_ecs::prelude::World;
 
 use camcraft_app::commands::{AddTool, CreateOperation, GenerateOperation, History, ImportModel, SetStock};
 use camcraft_app::geometry::{cube, Point3, IDENTITY_Q};
+use camcraft_app::links::Links;
+use camcraft_app::machining3d::Entry3D;
+use camcraft_app::machining2d::{Lead, Side};
 use camcraft_app::operation::{Height, OpParams, SrcRef};
 use camcraft_app::schema::Location;
 use camcraft_app::stock::StockShape;
 use camcraft_app::stock_play::{FieldPlay, PlaySeed, Precalc, PRECALC_BUDGET};
 use camcraft_app::stock_play_worker::{PlayFrame, PlayWorker};
 use camcraft_app::stock_sim::preview::pack_cut;
-use camcraft_app::stock_sim::{cpu_layer_cutter, LayerCutter};
+use camcraft_app::stock_sim::{cpu_layer_cutter, LayerCutter, ARC_TWIN_SAG_CELLS};
 use camcraft_app::stock_view::{field_view_with, CutLayer, PackedBase};
 use camcraft_app::tools::catalog;
 use camcraft_app::world::new_world;
 
+#[path = "stock_play_picture/drilled.rs"]
+mod drilled;
+use drilled::drilled_doc;
+
 /// A staged face over a `side` x `side` block (the `stock_play_precalc`
 /// fixture).
 fn faced_doc(side: f64, stepover: f64, stepdown: Option<f64>) -> World {
-    faced_doc_with(side, stepover, stepdown, false)
-}
-
-/// `faced_doc`; `blend` joins the passes with arcs (no f32 twin, #2628).
-fn faced_doc_with(side: f64, stepover: f64, stepdown: Option<f64>, blend: bool) -> World {
     let world = new_world();
     let mut history = History::default();
     let half = side / 2.0;
@@ -50,6 +52,7 @@ fn faced_doc_with(side: f64, stepover: f64, stepdown: Option<f64>, blend: bool) 
     let (lo, hi) = (Point3::new(-half, -half, 0.0), Point3::new(half, half, 14.0));
     history.execute(&world, ImportModel::from_mesh("part", cube(lo, hi)));
     let params = OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         tilt: None,
         stepover,
@@ -60,12 +63,50 @@ fn faced_doc_with(side: f64, stepover: f64, stepdown: Option<f64>, blend: bool) 
         feed: 1200.0,
         plunge_feed: 300.0,
         climb: true,
-        blend_turns: blend, blend_radius: None,
+        blend_turns: false, blend_radius: None,
         picks: Default::default(),
     };
     let cmd = CreateOperation::new(&world, "Face1", "EM-0400-2FL", SrcRef::Stock, params);
     history.execute(&world, cmd.expect("create face"));
     history.execute(&world, GenerateOperation::new(&world, "Face1").expect("generate face"));
+    world
+}
+
+/// A contour round an 8 x 8 boss in a 16 x 16 block: the tool rolls each
+/// corner on an XY arc, and the arc cuts stock.
+fn contour_doc() -> World {
+    let world = new_world();
+    let mut history = History::default();
+    let loc = Location { pos: Point3::ZERO, rot: IDENTITY_Q };
+    let cmd = SetStock::new(&world, StockShape::Box { dx: 16.0, dy: 16.0, dz: 20.0 }, loc);
+    history.execute(&world, cmd.expect("box stock"));
+    let tool = catalog().into_iter().find(|(n, _)| *n == "EM-0400-2FL").map(|(_, t)| t).expect("catalog entry");
+    history.execute(&world, AddTool::new(&world, "EM-0400-2FL", tool).expect("catalog tool"));
+    let boss = cube(Point3::new(-4.0, -4.0, 0.0), Point3::new(4.0, 4.0, 19.0));
+    history.execute(&world, ImportModel::from_mesh("part", boss));
+    let params = OpParams::Contour {
+        floor_stock: 0.0,
+        tilt: None, stock_to_leave: 0.0,
+        clearance_z: Height::fixed(25.0),
+        retract_z: Height::fixed(22.0),
+        top_z: Height::fixed(19.0),
+        bottom_z: Height::fixed(14.0),
+        stepdown: 2.5,
+        feed: 800.0, plunge_feed: 200.0, climb: true,
+        side: Side::Auto,
+        lead: Lead::None,
+        tolerance: 0.01,
+        tab_count: 0, tab_width: 0.0, tab_height: 0.0,
+        entry: Entry3D::Plunge, helix_radius: 1.0,
+        blend_turns: false, blend_radius: None,
+        links: Links::PLANAR,
+        chain_overrides: Vec::new(),
+        finish: None, finish_feed: None,
+        picks: Default::default(),
+    };
+    let cmd = CreateOperation::new(&world, "Contour1", "EM-0400-2FL", SrcRef::Entity("part".into()), params);
+    history.execute(&world, cmd.expect("create contour"));
+    history.execute(&world, GenerateOperation::new(&world, "Contour1").expect("generate contour"));
     world
 }
 
@@ -307,17 +348,52 @@ fn the_layer_playback_with_the_calculation_before_playback_draws_the_field_pictu
 
 /// #3336: a program with no op for the layer keeps the layer mode off.
 /// A layer frame is always the whole layer; the field's play frames are
-/// patches. An arc has no f32 twin until #2628.
+/// patches. A drill cycle has no twin (the drill op stays on the field).
 #[test]
 fn a_program_with_no_twin_op_keeps_the_layer_mode_off() {
-    let world = faced_doc_with(12.0, 1.5, Some(2.5), true);
+    let world = drilled_doc(12.0);
     let seed = PlaySeed::gather(&world, false, 12.0 * 12.0 * 20.0).expect("seed");
     let mut play = FieldPlay::from_seed(seed).expect("play");
     let (base, _) = PackedBase::of(&play.view().stock, None).expect("packs");
     let kept = play.set_layer(base.meta.clone(), failing_after(0)).expect("the layer mode is asked");
-    assert_eq!(kept.len(), 1, "the blended face stays on the field: {kept:?}");
-    assert!(kept[0].contains("arc"), "the reason names the arc: {kept:?}");
+    assert_eq!(kept.len(), 1, "the drill stays on the field: {kept:?}");
+    assert!(kept[0].contains("Drill1") && kept[0].contains("drill op has no twin"), "the reason names the op: {kept:?}");
     assert!(!play.layer_on(), "no op for the layer: the mode is off");
     play.seek_to(play.total() / 2, 0.0).expect("seek");
     assert!(play.layer_frame().expect("no layer, no fault").is_none(), "the frame is the field's own");
+}
+
+/// #2628, #6147: a program with XY arcs is cut by the layer. At each
+/// move, half travelled, the layer never draws more removal than the
+/// field, and lags it by at most twice the arc chords' claim margin.
+#[test]
+fn the_layer_playback_of_an_arc_program_never_removes_more_than_the_field() {
+    let world = contour_doc();
+    let seed = || PlaySeed::gather(&world, false, 16.0 * 16.0 * 20.0).expect("seed");
+    let mut play = FieldPlay::from_seed(seed()).expect("play");
+    let (base, _) = PackedBase::of(&play.view().stock, None).expect("packs");
+    let kept = play.set_layer(base.meta.clone(), cpu_layer_cutter()).expect("the layer mode");
+    assert!(kept.is_empty() && play.layer_on(), "the contour is cut by the layer: {kept:?}");
+    // A chord's margin is its sagitta (ARC_TWIN_SAG_CELLS of a cell at
+    // most) plus R (b - sin b), under 0.27 of it up to a quarter turn.
+    let bound = 2.0 * 1.27 * (ARC_TWIN_SAG_CELLS * base.meta.cell) as f32 + TWIN_TOL;
+    let field = PlayWorker::spawn(seed()).expect("the field worker");
+    let layered = PlayWorker::spawn_layered(seed(), cpu_layer_cutter()).expect("the layer worker");
+    let total = field.index().total();
+    let (mut fres, mut lres) = (None, None);
+    let mut widest = 0.0f32;
+    // forward through each move, then the end and a backward seek
+    for (k, f) in (0..total).map(|k| (k, 0.5)).chain([(total, 0.0), (total / 3, 0.0)]) {
+        play_through(&field, &[(k, f)], &mut fres);
+        let landed = play_through(&layered, &[(k, f)], &mut lres);
+        let packed = landed.last().and_then(|(_, f)| f.view.packed.clone()).expect("a packed layer frame");
+        assert!(matches!(packed.cut, CutLayer::Full(_)), "move {k}+{f}: the layer stays on");
+        let (fc, lc) = (&fres.as_ref().expect("field").cut, &lres.as_ref().expect("layer").cut);
+        let (gap, over) = gaps(&packed.base.mesh, lc, fc, packed.base.meta.cap as f32);
+        assert!(over <= 1e-6, "move {k}+{f}: the layer removes {over} mm more than the field");
+        assert!(gap <= bound, "move {k}+{f}: the layer lags the field by {gap} mm (bound {bound})");
+        widest = widest.max(gap);
+    }
+    // Only an arc chord lags by more than a straight move's margin.
+    assert!(widest > TWIN_TOL, "an arc cuts visible stock: the widest gap is {widest} mm");
 }

@@ -56,7 +56,7 @@ impl State {
             Ok(command) => {
                 self.history.execute(&self.world, command);
                 self.doc_version += 1;
-                self.status = String::from("stock set");
+                *self.status = String::from("stock set");
             }
             Err(err) => self.refuse(ErrorScope::Setup, format!("stock not set: {err}")),
         }

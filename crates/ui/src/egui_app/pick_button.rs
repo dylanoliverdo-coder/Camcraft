@@ -29,7 +29,7 @@ pub(super) fn pick_widget<'a>(ui: &Ui, armed: bool, text: impl Into<egui::Widget
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::Harness;
+    use crate::egui_app::test_harness::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
 
     #[test]

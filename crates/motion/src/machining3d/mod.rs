@@ -29,7 +29,12 @@
 //! most `stepdown` above T on anything raised (the rest-material bullet,
 //! M2.1's simulation work, is what reads that staircase later; a flat
 //! floor at `bottom_z` comes out exact, the last level snapped there by
-//! the same `cut_levels` law the 2.5-D pockets use). The ε probe means a
+//! the same `cut_levels` law the 2.5-D pockets use). A flat up-facing face
+//! adds its own level at `face + stock_to_leave` (#2088). That level cuts
+//! only the face plus the tool's radial reach, and the air outside the
+//! stock outlines, where it is entered from (#5446). A ladder plane within
+//! one axial allowance under the flat gives that band
+//! to the flat level and keeps the stepdown everywhere else. The ε probe means a
 //! shelf within one lattice micron of the plane is cut tangentially -
 //! quantization noise, never a silent gouge: the reach law verifies the
 //! chords at their Z.
@@ -97,6 +102,8 @@
 
 mod descent;
 mod descent_place;
+mod descent_retry;
+mod empty_reason;
 mod entry;
 mod feed;
 mod floor_levels;
@@ -104,12 +111,19 @@ mod hsm;
 mod level_side;
 mod ladder;
 mod level_ctx;
+mod level_columns;
+mod level_seam;
 mod open_side;
 mod params;
+mod picked;
+mod predrilled;
 mod reentry;
 mod rest;
 mod shell;
 mod short_moves;
+mod skin_lift;
+mod thin_rest;
+mod tool_fit;
 mod troch;
 
 #[cfg(test)]
@@ -118,15 +132,25 @@ use {entry::*, feed::*, ladder::*, params::*, rest::*};
 #[cfg(test)]
 mod tests;
 
+pub use empty_reason::{masked_empty, MACHINED_AHEAD};
 pub use entry::{
     pocket3d, pocket3d_air_split, pocket3d_avoid, pocket3d_offset, pocket3d_offset_prev,
     pocket3d_offset_with_rest, pocket3d_offset_with_rest_prev, pocket3d_open_avoid,
     pocket3d_open_prev, pocket3d_prev, pocket3d_with_rest, pocket3d_with_rest_prev,
 };
 pub use feed::{engagement_on, optimize_feed, FFO_FLOOR};
-pub use open_side::{open_sides, stock_band, ADAPTIVE_BAND_PER_R, OPEN_SLACK};
+pub use open_side::{open_sides, stock_band, OpenStock, ADAPTIVE_BAND_PER_R, OPEN_SLACK};
 pub use hsm::{AIR_ENTRY, NARROW_HELIX, REST_RINGS, SHELL_RINGS};
+pub use reentry::OPEN_SIDE_ENTRY;
 pub use level_side::PASS_START_ADAPTIVE_NOTE;
+pub use level_seam::{LevelSeam, PICK_Z_UNREAD};
+pub(crate) use level_seam::{first_ring_end, last_ring_start, reach as seam_reach, seat_level};
 pub use params::{engagement_step, Entry3D, Pocket3DParams};
+pub use picked::pocket3d_picked;
+pub use predrilled::{PREDRILLED_HSM, PREDRILLED_NOT_CENTER_CUTTING, PREDRILLED_PASS_START, pocket3d_predrilled};
 pub use rest::material_above;
+pub use skin_lift::{feed_through_skin, SkinFeeds, SKIN_CLEAR, SKIN_FED};
+pub use thin_rest::THIN_REST;
+pub(crate) use tool_fit::name_skips;
+pub use tool_fit::{FIT_STEP, NO_LEVEL_ON_MODEL, SKIPPED_LEVELS, SKIPPED_WORDS};
 pub use troch::{TROCH_SETTINGS, pocket3d_trochoidal};

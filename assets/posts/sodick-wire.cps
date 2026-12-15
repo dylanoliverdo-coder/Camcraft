@@ -26,6 +26,9 @@
 // flushing for the finish passes; the T84 / T85 words are the 1998
 // manual's. Where the word stands (before the skim's C word) is our
 // choice: docs/decisions/2686-sodick-skim-flushing.md.
+// Short condition ids (#4662): the same LN manual's taper program example
+// writes C1 (p. 67); the post takes C and one to three digits as the
+// three-digit word (C1 -> C001): docs/decisions/4662-sodick-short-condition-ids.md.
 //
 // Written: G21 / G20, G90, the setup's G54-G59, G00 to the threading
 // point, T91 (thread the wire) and T90 (cut the wire) on a machine with
@@ -42,7 +45,7 @@
 // (G41 / G42, H - the path is the wire-centre path with the kerf in it),
 // G92 and G29, the tank fill / drain, flushing pump and wire-drive T codes
 // (T80-T83, T86 / T87, T96 / T97), M03, M33 / M43.
-description = "Sodick wire EDM, 2-axis (Mark 21 / EX21 words from the 1998 operation manual; not verified on a control)";
+description = "Sodick wire EDM, 2-axis (Mark 21 / EX21 control, words from the 1998 operation manual; not verified on a control). LN1W/LN2W: not supported - G21 alarms (E00170) and the taper words differ - use the Sodick Wire EDM (LN2W) post";
 vendor = "Camcraft";
 legal = "Original clean-room work; public documentation only";
 certificationLevel = 1;
@@ -73,7 +76,7 @@ var inch = false;
 var wcsWord = "";
 var orgX = 0, orgY = 0;
 var opName = "", opKind = "", setupName = "";
-var condition = "", side = "", afterOp = "";
+var condition = "", conditionId = "", side = "", afterOp = "";
 var inSection = false;     // between onSection and onSectionEnd
 var sectionOk = false;     // the section is one this post can write
 var threaded = false;      // the wire is threaded through the work
@@ -127,22 +130,58 @@ function clean(s) {
 }
 // #3213: the control rejects hashes, brackets and escapes in every comment.
 function note(s) { block(["(" + String(s).replace(/[#\[\]\\]/g, " ") + ")"]); }
+// #4662: a condition id of C and one to three digits is that C word,
+// zero-padded to three digits (C1 -> C001, C2 -> C002): the LN1W / LN2W
+// training manual's program example writes C1 (p. 67), its word list
+// C001 / C002 (p. 56). Any other id is returned as it is, and the C word
+// check refuses it by name.
+function conditionWord(id) {
+  var s = String(id === null || id === undefined ? "" : id);
+  var m = /^C([0-9]{1,3})$/.exec(s);
+  return m ? "C" + ("00" + m[1]).slice(-3) : s;
+}
 // #3214: the posted condition's row in the machine file. The path's kerf
 // offset used its gap; the program states that gap so the operator can
 // compare it with the control's own row, and says so loudly when the row
 // is an example (notes starting "EXAMPLE"). A note, not a message(): any
 // message blocks the post, and the program itself must carry the warning.
-function conditionRow(id) {
+function conditionKey(id) { return String(id === null || id === undefined ? "" : id).replace(/\s+/g, "").toUpperCase(); }
+function conditionRows() {
   var e = typeof machine !== "undefined" && machine ? machine.edm : null;
-  var list = e && e.conditions ? e.conditions : [];
-  var key = String(id).replace(/\s+/g, "").toUpperCase();
+  return e && e.conditions ? e.conditions : [];
+}
+// #4662: the row whose id is the operation's own id comes first (the app
+// picks the row by its exact id); the padded word finds a row only when
+// none has that id.
+function conditionRow(id) {
+  var list = conditionRows();
+  var raw = conditionKey(id);
   for (var i = 0; i < list.length; i++) {
-    if (list[i] && String(list[i].id).replace(/\s+/g, "").toUpperCase() === key) return list[i];
+    if (list[i] && conditionKey(list[i].id) === raw) return list[i];
+  }
+  var key = conditionWord(raw);
+  for (var j = 0; j < list.length; j++) {
+    if (list[j] && conditionWord(conditionKey(list[j].id)) === key) return list[j];
   }
   return null;
 }
+// #4662: the machine file may hold C1 and C001 as two rows; the control
+// has one row C001. An operation on C1 posts C001 only when no other row
+// pads to C001 too; else it names the rows (an operation on C001 itself
+// is that row, as before #4662). Returns the clashing ids, or null.
+function conditionTwins() {
+  if (conditionKey(conditionId) === condition) return null;
+  var list = conditionRows(), ids = [];
+  for (var i = 0; i < list.length; i++) {
+    if (list[i] && conditionWord(conditionKey(list[i].id)) === condition) ids.push(JSON.stringify(String(list[i].id)));
+  }
+  return ids.length > 1 ? ids : null;
+}
+function twinText(ids) {
+  return "condition ids " + ids.join(" and ") + " of machine " + machineName() + " all post as " + condition + " - the control has one row " + condition + "; rename one in the machine file";
+}
 function conditionNotes() {
-  var c = conditionRow(condition);
+  var c = conditionRow(conditionId);
   if (!c) return;
   var gap = has(c.gap) ? Number(c.gap).toFixed(3) + " MM" : "NOT STATED";
   if (/^\s*EXAMPLE/i.test(String(c.notes || ""))) {
@@ -154,6 +193,16 @@ function conditionNotes() {
 // Program notes use this dialect without truncating the stated bound.
 function onComment(s) { note(commentText(s)); }
 
+// #3597: a value the machine file marks as an example (edm.example_values).
+// A post that uses one says so in the program, as a note: a message() would
+// block the post, and the operator reads the program.
+function exampleValue(n) {
+  var e = typeof machine !== "undefined" && machine ? machine.edm : null;
+  return !!(e && e.example_values && e.example_values.indexOf(n) >= 0);
+}
+function exampleAwtNote() {
+  if (awt && exampleValue("awt")) note("WARNING AUTOMATIC WIRE THREADING IS AN EXAMPLE VALUE OF THE MACHINE FILE - THE PROGRAM THREADS WITH IT - REPLACE IT BEFORE CUTTING");
+}
 // ------------------------------------------------------------- machine
 function machineName() {
   var m = typeof machine !== "undefined" ? machine : null;
@@ -233,14 +282,20 @@ function dielectricNotes() {
 
 // -------------------------------------------------------------- header
 // The unit and absolute positions. The program starts with the wire NOT
-// threaded, and it states what it leaves to the operator.
+// threaded, and it states what it leaves to the operator. #4046: it names
+// the control its words are for and warns an LN1W / LN2W owner (G21 is an
+// E00170 alarm there, taper is G50-G52 A; owner report on #4046). #4044:
+// the threading line states the word that threads (T91), or the M00 stop.
+// A comment holds no parenthesis: the first ")" would end it.
 function onOpen() {
   inch = typeof postOptions !== "undefined" && postOptions && postOptions.Units === "inch"; // #902: the document's unit, never the machine file's
   machineGood = machineOk();
   approach = typeof postOptions !== "undefined" && postOptions && postOptions.approachCondition === true;
   note(clean(machineName()));
-  note("SODICK MARK 21 WORDS - NOT VERIFIED ON A CONTROL - CHECK BEFORE CUTTING");
-  note("WIRE NOT THREADED AT START");
+  note("SODICK MARK 21 / EX21 CONTROL WORDS - NOT VERIFIED ON A CONTROL - CHECK BEFORE CUTTING");
+  note("LN1W/LN2W: NOT SUPPORTED - G21 ALARMS E00170 AND THE TAPER WORDS DIFFER - USE THE SODICK WIRE EDM LN2W POST");
+  note(awt ? "PROGRAM THREADS THE WIRE WITH T91 AT START" : "WIRE NOT THREADED AT START - THE OPERATOR THREADS IT AT THE M00");
+  exampleAwtNote();
   note("WORK OFFSET SET AT THE CONTROL - NO G92 IS WRITTEN");
   dielectricNotes();
   note("WIRE-CENTRE PATH - NO WIRE OFFSET G41 G42 IS USED");
@@ -263,7 +318,8 @@ function onParameter(name, value) {
     // threading point). The LN manual's program example selects the
     // next pass's C word there, before its first move, the wire left
     // threaded: startSkim writes it.
-    condition = String(value === null || value === undefined ? "" : value);
+    conditionId = String(value === null || value === undefined ? "" : value);
+    condition = conditionWord(conditionId);
     if (inSection && threaded) skimPending = true;
   }
   else if (name === "WireSide") side = clean(value);
@@ -313,9 +369,15 @@ function onSection() {
   }
   var ok = machineGood && !controlOffset;
   // The manual's condition word: C and three digits (C000 to C999). The
-  // operation's condition id is that word; anything else is refused.
+  // operation's condition id is that word; anything else is refused (C1 has come
+  // here as C001: conditionWord, #4662).
   if (!/^C[0-9]{3}$/.test(condition)) {
     refuse("cid" + opName, who() + "condition id " + JSON.stringify(condition) + " is not a Sodick condition word (C and three digits, C000 to C999) - name the machine file's condition that way");
+    ok = false;
+  }
+  var twins = conditionTwins();
+  if (twins) {
+    refuse("ctwin" + opName, who() + twinText(twins));
     ok = false;
   }
   if (fourAxis !== "") {
@@ -403,6 +465,12 @@ function startSkim() {
   approachPending = false;
   if (!/^C[0-9]{3}$/.test(condition)) {
     refuse("skim" + opName, who() + "skim condition id " + JSON.stringify(condition) + " is not a Sodick condition word (C and three digits, C000 to C999) - name the machine file's condition that way");
+    sectionOk = false;
+    return false;
+  }
+  var twins = conditionTwins();
+  if (twins) {
+    refuse("skimtwin" + opName + condition, who() + "skim " + twinText(twins));
     sectionOk = false;
     return false;
   }
@@ -535,6 +603,7 @@ function onSectionEnd() {
   skimPending = false;
   approachPending = false;
   condition = "";
+  conditionId = "";
   side = "";
   afterOp = "";
   taper = 0;

@@ -257,7 +257,12 @@ fn every_tormach_machine_states_its_manuals_figures() {
             .iter()
             .map(|c| (c.name.as_str(), c.m_code.as_str()))
             .collect();
-        assert_eq!(codes, [("Flood", "M8"), ("Mist", "M7")], "{n} coolant");
+        // #4519: only the 1500MX states through-spindle coolant (M207).
+        let mut want = vec![("Flood", "M8"), ("Mist", "M7")];
+        if s.name == "Tormach 1500MX" {
+            want.push(("Through-spindle", "M207"));
+        }
+        assert_eq!(codes, want, "{n} coolant");
     }
 }
 
@@ -480,9 +485,11 @@ fn a_tap_job_posts_on_the_1100mx_and_is_refused_on_the_770m() {
             &world,
             SelectPost::new(&world, PostRef::Named("Tormach PathPilot".into())).expect("post"),
         );
-        let stock = StockShape::Cylinder { diameter: 40.0, height: 10.0 };
-        h.execute(&world, SetStock::new(&world, stock, Location::default()).expect("stock"));
+        // #5180: the stock is the puck itself, so its hole is open and the tap
+        // needs no drill ahead.
         h.execute(&world, ImportModel::from_mesh("puck", tapped_puck()));
+        let stock = StockShape::FromModel { source: "puck".into() };
+        h.execute(&world, SetStock::new(&world, stock, Location::default()).expect("stock"));
         let tap = catalog().into_iter().find(|(n, _)| *n == "TAP-M6").map(|(_, t)| t).expect("tap");
         h.execute(&world, AddTool::new(&world, "TAP-M6", tap).expect("add tap"));
         let drill = OpParams::Drill {

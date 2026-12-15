@@ -1,5 +1,5 @@
 //! The "Add built-in vise…" dialog body (#788), drawn inside the fixture
-//! library's modal: pick a size from the table, edit any figure to match
+//! library's window: pick a size from the table, edit any figure to match
 //! the shop's own vise, then either fit it to the setup's stock (fixed
 //! jaw on the stock's +Y side, centred, floor under it, jaws opened to
 //! the stock) or type where its frame goes. Place queues one undoable
@@ -18,19 +18,12 @@ use camcraft_app::vise_fit::VisePreview;
 
 use crate::state::{CommandKind, ViseDraft};
 
-use super::fields::{num_by, num_plain_by};
+use super::fields::{num_plain_row, num_row};
+use super::layout::{prop_row, prop_row_hint};
 
 const LIP_TIP: &str = "A dovetail jaw: a lip standing above the jaw top at each clamping face. 0 for none. A jaw is a dovetail or a grip jaw, not both.";
 const GRIP_DEPTH_TIP: &str = "A grip jaw: how far below the jaw top the step's ledge sits - the stock rests on the ledge and is gripped over this depth only (typically 3 mm). 0 for no step; set the dovetail lip to 0 to use it.";
 const GRIP_WIDTH_TIP: &str = "A grip jaw: how far the ledge reaches in from each clamping face, under the stock's edge (typically 1.5 mm). Less than the jaw thickness; 0 for no step.";
-
-/// What the body's buttons asked for.
-pub(crate) enum ViseAct {
-    Close,
-    Place(Box<CommandKind>),
-    /// Close the dialog and open the Stock page.
-    OpenStock,
-}
 
 /// The Place button's command for this draft.
 #[must_use]
@@ -52,36 +45,39 @@ fn fitting(d: &ViseDraft) -> bool {
 /// The plain lines under the Fit checkbox: what the vise grips, and where
 /// it lands with a stock (all from `vise_fit::preview`, the command's own
 /// derivation).
-fn fit_lines(ui: &mut Ui, u: Unit, d: &ViseDraft) -> Option<ViseAct> {
-    let mut act = None;
+fn fit_lines(ui: &mut Ui, u: Unit, d: &ViseDraft) {
     match &d.fit {
         Some(VisePreview::NoStock) => {
             ui.label(
                 "This setup has no stock yet. A vise grips the stock - the block the part is cut from -                  not the imported model. Set the stock on the Stock page to fit the vise to it,                  or place the vise by position below.",
             );
-            if ui.button("Open the Stock page").clicked() {
-                act = Some(ViseAct::OpenStock);
-            }
         }
-        Some(VisePreview::Fits { opening, at, centred }) if d.fit_stock => {
+        Some(VisePreview::Fits { opening, at, centred, turn_deg }) if d.fit_stock => {
             ui.label(RichText::new("The vise grips the stock (set on the Stock page), not the imported model.").small());
             let l = |v: f64| format!("{} {}", len(v, u, 3), u.suffix());
             let (x, y, z) = (l(at.x), l(at.y), l(at.z));
             let seat = d.params.seat_height();
+            let width_axis = if *turn_deg == 90 || *turn_deg == 270 { "X" } else { "Y" };
             if *centred && seat > 0.0 {
                 ui.label(format!(
-                    "Centred on the stock at X {x}, Y {y}; the jaws close on its {} Y width; the stock sits on the grip steps (Z {z}), {} above the vise floor.",
+                    "Centred on the stock at X {x}, Y {y}; the jaws close on its {} {width_axis} width; the stock sits on the grip steps (Z {z}), {} above the vise floor.",
                     l(*opening),
                     l(seat)
                 ));
             } else if *centred {
                 ui.label(format!(
-                    "Centred on the stock at X {x}, Y {y}; the jaws close on its {} Y width; the stock sits on the jaw floor (Z {z}).",
+                    "Centred on the stock at X {x}, Y {y}; the jaws close on its {} {width_axis} width; the stock sits on the jaw floor (Z {z}).",
                     l(*opening)
                 ));
             } else {
+                let (side, fixed_at, centre_axis, centre_at) = match *turn_deg {
+                    90 => ("-X", format!("X {x}"), "Y", y.as_str()),
+                    180 => ("-Y", format!("Y {y}"), "X", x.as_str()),
+                    270 => ("+X", format!("X {x}"), "Y", y.as_str()),
+                    _ => ("+Y", format!("Y {y}"), "X", x.as_str()),
+                };
                 ui.label(format!(
-                    "Opens to {} on the stock's Y width; the fixed jaw sits against the stock's +Y side (Y {y}), centred in X ({x}); the stock sits on the jaw floor (Z {z}).",
+                    "Opens to {} on the stock's {width_axis} width; the fixed jaw sits against the stock's {side} side ({fixed_at}), centred in {centre_axis} ({centre_at}); the stock sits on the jaw floor (Z {z}).",
                     l(*opening)
                 ));
             }
@@ -93,12 +89,16 @@ fn fit_lines(ui: &mut Ui, u: Unit, d: &ViseDraft) -> Option<ViseAct> {
             ui.label(RichText::new("The vise grips the stock (set on the Stock page), not the imported model.").small());
         }
     }
-    act
 }
 
-pub(crate) fn body(ui: &mut Ui, u: Unit, d: &mut ViseDraft) -> Option<ViseAct> {
-    let mut act = None;
-    ui.heading("Add built-in vise");
+/// The setup has no stock: the footer offers the Stock page (the refusal's
+/// action stays reachable, #6191).
+#[must_use]
+pub(crate) fn no_stock(d: &ViseDraft) -> bool {
+    matches!(d.fit, Some(VisePreview::NoStock))
+}
+
+pub(crate) fn body(ui: &mut Ui, u: Unit, d: &mut ViseDraft) {
     ui.label(RichText::new("A generic vise built from these figures; edit them to match yours.").small());
     ui.add_space(4.0);
     let mut picked = None;
@@ -118,7 +118,7 @@ pub(crate) fn body(ui: &mut Ui, u: Unit, d: &mut ViseDraft) -> Option<ViseAct> {
         d.pick(k);
     }
     let p = &mut d.params;
-    egui::Grid::new("builtin-vise-dims").num_columns(2).show(ui, |ui| {
+    ui.push_id("builtin-vise-dims", |ui| {
         let mut rows: Vec<(&str, Option<&str>, &mut f64)> = vec![
             ("Jaw width", None, &mut p.jaw_width),
             ("Jaw height", None, &mut p.jaw_height),
@@ -143,13 +143,10 @@ pub(crate) fn body(ui: &mut Ui, u: Unit, d: &mut ViseDraft) -> Option<ViseAct> {
             }
         }
         for (label, tip, v) in rows {
-            let l = ui.label(label);
-            let id = l.id;
-            if let Some(tip) = tip {
-                l.on_hover_text(tip);
+            match tip {
+                Some(tip) => prop_row_hint(ui, label, tip, |ui| num_row(ui, u, v)),
+                None => prop_row(ui, label, |ui| num_row(ui, u, v)),
             }
-            num_by(ui, u, v, id);
-            ui.end_row();
         }
     });
     let centred = matches!(d.params.style, ViseStyle::SelfCentering(_));
@@ -161,36 +158,23 @@ pub(crate) fn body(ui: &mut Ui, u: Unit, d: &mut ViseDraft) -> Option<ViseAct> {
     } else {
         ui.checkbox(&mut d.fit_stock, fit);
     }
-    if let Some(a) = fit_lines(ui, u, d) {
-        act = Some(a);
+    fit_lines(ui, u, d);
+    let fit_on = fitting(d);
+    if !fit_on {
+        prop_row(ui, "Jaw opening", |ui| num_row(ui, u, &mut d.params.opening));
+        let axes = if centred { ["Centre X", "Centre Y", "Floor Z"] } else { ["Fixed jaw X", "Fixed jaw Y", "Floor Z"] };
+        for (k, axis) in axes.iter().enumerate() {
+            prop_row(ui, axis, |ui| num_row(ui, u, &mut d.pos[k]));
+        }
     }
-    if !fitting(d) {
-        egui::Grid::new("builtin-vise-place").num_columns(2).show(ui, |ui| {
-            let l = ui.label("Jaw opening");
-            num_by(ui, u, &mut d.params.opening, l.id);
-            ui.end_row();
-            let axes = if centred { ["Centre X", "Centre Y", "Floor Z"] } else { ["Fixed jaw X", "Fixed jaw Y", "Floor Z"] };
-            for (k, axis) in axes.iter().enumerate() {
-                let l = ui.label(*axis);
-                num_by(ui, u, &mut d.pos[k], l.id);
-                ui.end_row();
-            }
-            let l = ui.label("Turn about Z (yaw)");
-            num_plain_by(ui, &mut d.yaw_deg, l.id);
-            ui.end_row();
+    if fit_on {
+        prop_row_hint(ui, "Turn about Z (yaw)", "Quarter turn (0, 90, 180 or 270 degrees) while Fit to the stock is on.", |ui| {
+            num_plain_row(ui, &mut d.yaw_deg)
         });
+    } else {
+        prop_row(ui, "Turn about Z (yaw)", |ui| num_plain_row(ui, &mut d.yaw_deg));
     }
     if let Some(err) = &d.error {
         super::error_text::error_text(ui, ui.visuals().error_fg_color, err);
     }
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        if ui.button("Place").clicked() {
-            act = Some(ViseAct::Place(Box::new(place_command(d))));
-        }
-        if ui.button("Cancel").clicked() {
-            act = Some(ViseAct::Close);
-        }
-    });
-    act
 }

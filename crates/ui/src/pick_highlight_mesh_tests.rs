@@ -351,3 +351,37 @@ fn highlight_near_clip_keeps_a_segment_crossing_the_positive_w_boundary() {
     assert!(paths[0].0[0].x > 1_000_000.0, "clip at the positive-w limit");
     assert!(paths[0].0[1].distance(pos2(500.0, 300.0)) < 0.01);
 }
+
+// A picked face seen almost edge-on projects to a needle-thin closed outline.
+#[test]
+fn highlight_acute_closed_outline_has_no_unbounded_stroke_vertices() {
+    let ctx = egui::Context::default();
+    let painter = ctx.layer_painter(egui::LayerId::background()).with_clip_rect(PANE);
+    for corners in [
+        vec![[-0.5, 0.0, 2.0], [0.5, 0.0, 2.0], [-0.5, 0.0001, 2.0]],
+        vec![[-0.5, 0.0, 2.0], [0.0, 0.0001, 2.0], [0.5, 0.0, 2.0], [0.0, -0.0001, 2.0]],
+    ] {
+        for seam in 0..corners.len() {
+            let mut pts = corners.clone();
+            pts.rotate_left(seam);
+            let poly = crate::pick_highlight::WorldPolyline { pts, closed: true };
+            let mut paths = Vec::new();
+            super::push_screen_polyline_runs(&poly, &CLIP_MVP, &clip_to_px, &mut paths);
+            let outline = &paths[0].0;
+            let resolved = crate::pick_highlight::ResolvedHighlights {
+                polylines: vec![poly], ..Default::default()
+            };
+            let mesh = super::build_batched_mesh(
+                &painter, &resolved, false, &CLIP_MVP, 4.0 / 3.0, &clip_to_px,
+                2.0, 4.0, INK, HALO,
+            ).expect("the edge-on outline still paints");
+            for vertex in &mesh.vertices {
+                let distance = (0..outline.len()).map(|i| {
+                    distance_to_segment(vertex.pos, outline[i], outline[(i + 1) % outline.len()])
+                }).fold(f32::INFINITY, f32::min);
+                assert!(distance <= 4.0,
+                    "seam {seam}: stroke vertex {:?} is {distance} points from the outline", vertex.pos);
+            }
+        }
+    }
+}

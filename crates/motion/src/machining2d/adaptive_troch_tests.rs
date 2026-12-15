@@ -214,6 +214,75 @@ fn cleanup_front_respects_custom_engagement_limit() {
     assert!(first_extent <= 1.98 + angle_step + 2e-3, "custom angle cleanup advanced too far: {first_extent}");
 }
 
+#[test]
+fn plan_cleanup_checked_reports_exceeded_when_even_stepdown_cannot_hold_limit() {
+    let center = rect(-3.0, -3.0, 3.0, 3.0);
+    let cleared = rect(-5.0, -5.0, 5.0, 5.0);
+    let reach = rect(-6.0, -6.0, 6.0, 6.0);
+    let used = rect(-1.98, -1.98, 1.98, 1.98);
+    let t = AdaptiveTrochParams { max_engagement: 30.0, ..AdaptiveTrochParams::default() };
+    let plan = super::super::adaptive_troch_check::plan_cleanup_checked(
+        &reach,
+        &center,
+        &reach,
+        &[],
+        &used,
+        &cleared,
+        &PocketParams { bottom_z: -3.0, ..params() },
+        &t,
+    )
+    .expect("checked cleanup");
+    assert!(!plan.chains.is_empty(), "expected cleanup chains");
+    let (deg, _) = plan.exceeded.expect("expected exceeded measurement at 30 deg limit");
+    assert!(deg > 30.0, "expected > 30 deg, got {deg}");
+}
+
+#[test]
+fn straight_feed_across_l_notch_is_caught_even_when_both_ends_are_inside() {
+    let l_region = Region::new(vec![poly(&[(0.0, 0.0), (10.0, 0.0), (10.0, 2.0), (2.0, 2.0), (2.0, 10.0), (0.0, 10.0)])])
+        .expect("L region");
+    let mut across = PathBuilder::new(Point3::new(8.0, 1.0, -1.0));
+    across.push(MoveKind::Feed, Point3::new(1.0, 8.0, -1.0), Some(800.0));
+    let path = across.finish();
+    let at = confined(&path, &l_region).expect("confined").expect("segment crossing L notch must be flagged");
+    assert!(!l_region.offset(CONFINE_TOL).expect("grown").contains(Point2::new(at.x, at.y)), "flagged point must be outside: {at:?}");
+    let err = check_path(&path, &l_region).expect_err("check_path must refuse segment crossing notch");
+    assert!(err.to_string().contains("would leave the region"), "{err}");
+    assert!(err.location().is_some() && err.ghost().is_some());
+
+    let mut inside = PathBuilder::new(Point3::new(1.0, 9.0, -1.0));
+    inside.push(MoveKind::Feed, Point3::new(1.0, 1.0, -1.0), Some(800.0));
+    inside.push(MoveKind::Feed, Point3::new(9.0, 1.0, -1.0), Some(800.0));
+    assert_eq!(confined(&inside.finish(), &l_region).expect("inside"), None);
+
+    let mut rapid = PathBuilder::new(Point3::new(8.0, 1.0, 2.0));
+    rapid.push(MoveKind::Rapid, Point3::new(1.0, 8.0, 2.0), None);
+    assert_eq!(confined(&rapid.finish(), &l_region).expect("rapid"), None);
+}
+
+#[test]
+fn thin_wedge_crossing_and_outside_vertical_plunge_are_caught_by_confined() {
+    let wedged = Region::new(vec![poly(&[
+        (0.0, 0.0),
+        (10.0, 0.0),
+        (10.0, 10.0),
+        (5.1, 10.0),
+        (5.0, 2.0),
+        (4.9, 10.0),
+        (0.0, 10.0),
+    ])])
+    .expect("wedged region");
+    for (x0, y) in [(0.52, 3.0), (0.645, 9.0)] {
+        let mut bld = PathBuilder::new(Point3::new(x0, y, -1.0));
+        bld.push(MoveKind::Feed, Point3::new(x0 + 9.0, y, -1.0), Some(800.0));
+        let at = confined(&bld.finish(), &wedged).expect("confined").expect("wedge crossing must be caught");
+        assert!(!wedged.offset(CONFINE_TOL).expect("grown").contains(Point2::new(at.x, at.y)), "y={y}: {at:?}");
+    }
+    let mut plunge = PathBuilder::new(Point3::new(15.0, 15.0, 0.0));
+    plunge.push(MoveKind::Feed, Point3::new(15.0, 15.0, -2.0), Some(200.0));
+    assert!(confined(&plunge.finish(), &wedged).expect("plunge").is_some());
+}
+
 // The slow tests of this module and their light twins (#3514).
 #[path = "adaptive_troch_heavy_tests.rs"]
 mod heavy;

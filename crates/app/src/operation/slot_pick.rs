@@ -190,6 +190,9 @@ pub fn slot_fit_of(world: &World, op: &Operation) -> Option<Result<String, Strin
         return Some(Err(e.to_string()));
     }
     let (l, w) = bound.room();
+    if let Some(path) = bound.center_path() {
+        return Some(Ok(format!("From selection: curved centerline {:.3} mm long - the slot follows it at the typed width", path.length())));
+    }
     if bound.centerline().is_some() {
         return Some(Ok(format!("From selection: centerline {l:.3} mm long - the slot follows it at the typed width")));
     }

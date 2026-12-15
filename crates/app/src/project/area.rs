@@ -60,6 +60,8 @@ pub struct ExtraBoundaryDto {
 pub enum ChainSideDto {
     Inside,
     Outside,
+    Left,
+    Right,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -142,6 +144,8 @@ pub(super) fn chain_side_dto(s: ChainSide) -> ChainSideDto {
     match s {
         ChainSide::Inside => ChainSideDto::Inside,
         ChainSide::Outside => ChainSideDto::Outside,
+        ChainSide::Left => ChainSideDto::Left,
+        ChainSide::Right => ChainSideDto::Right,
     }
 }
 
@@ -149,6 +153,8 @@ pub(super) fn chain_side_of(s: ChainSideDto) -> ChainSide {
     match s {
         ChainSideDto::Inside => ChainSide::Inside,
         ChainSideDto::Outside => ChainSide::Outside,
+        ChainSideDto::Left => ChainSide::Left,
+        ChainSideDto::Right => ChainSide::Right,
     }
 }
 
@@ -202,6 +208,8 @@ impl AreaDto {
                 side: match o.side {
                     ChainSide::Inside => ChainSideDto::Inside,
                     ChainSide::Outside => ChainSideDto::Outside,
+                    ChainSide::Left => ChainSideDto::Left,
+                    ChainSide::Right => ChainSideDto::Right,
                 },
             }),
             do_not_touch: DoNotTouchDto {
@@ -246,6 +254,8 @@ impl AreaDto {
                 side: match o.side {
                     ChainSideDto::Inside => ChainSide::Inside,
                     ChainSideDto::Outside => ChainSide::Outside,
+                    ChainSideDto::Left => ChainSide::Left,
+                    ChainSideDto::Right => ChainSide::Right,
                 },
             }),
             do_not_touch: DoNotTouch {

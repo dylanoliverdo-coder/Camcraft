@@ -16,8 +16,10 @@
 //! - A model reads whole or not at all: a file with one refused solid is
 //!   refused, never handed out with a body missing.
 //! - The mesh of each solid is watertight and measured inside its chord
-//!   tolerance, or refused by name. A model over the facet budget is meshed
-//!   again at a coarser chord, and that chord is reported (#864, #1054).
+//!   tolerance, or refused by name. A model that meshes but together passes
+//!   the facet budget is meshed again at a coarser chord, and that chord is
+//!   reported (#864, #1054). A model whose plan is already past the kernel's
+//!   facet cap is refused by name, never coarsened (#6906).
 //! - A time bound (a watchdog thread) cancels a read that runs too long.
 
 use super::{ImportError, MAX_FACETS};
@@ -89,11 +91,14 @@ pub fn parse_noted(data: &[u8], budget: usize) -> Result<(Mesh, f64, Vec<String>
 /// its hole named (#1610): every left-out face with the mesher's reason.
 /// For the model import, which lands it incomplete; never a whole model.
 pub fn parse_open(data: &[u8], budget: usize) -> Result<(Mesh, f64, Vec<String>, Option<String>), ImportError> {
-    parse_with_cause(data, budget).map(|(mesh, chord, notes, open, _)| (mesh, chord, notes, open))
+    parse_with_cause(data, budget).map(|(mesh, chord, notes, open, _, _)| (mesh, chord, notes, open))
 }
 
 /// The complete import result, including the recorded reason for its chord.
-pub type GradedStep = (Mesh, f64, Vec<String>, Option<String>, bool);
+///
+/// The last part is the B-rep face table behind the mesh (#6594), `None`
+/// when it could not be built.
+pub type GradedStep = (Mesh, f64, Vec<String>, Option<String>, bool, Option<std::sync::Arc<camcraft_geometry::brep_faces::BrepFaces>>);
 
 /// Parse the mesh together with its chord, notes, hole and recorded cause.
 /// A file that states no length unit is refused (#1874).
@@ -121,6 +126,8 @@ pub fn parse_with_cause_in(data: &[u8], budget: usize, units: Option<Unit>) -> R
         camcraft_geometry::step::StepError::TooLarge => ImportError::TooLarge,
         camcraft_geometry::step::StepError::MissingUnits => ImportError::StepUnitsMissing,
         camcraft_geometry::step::StepError::Refused(reason) => ImportError::Step(reason),
+        // #5792: the file was read; the mesher refused a body of it.
+        camcraft_geometry::step::StepError::NotMeshed(reason) => ImportError::StepNotMeshed(reason),
     })?;
     let chord = read.chord_mm;
     if !(chord.is_finite() && chord > 0.0) {
@@ -139,7 +146,7 @@ pub fn parse_with_cause_in(data: &[u8], budget: usize, units: Option<Unit>) -> R
         first.push(' ');
         first.push_str(consequence(chord, read.file_tolerance));
     }
-    Ok((read.mesh, chord, notes, read.open, read.file_tolerance))
+    Ok((read.mesh, chord, notes, read.open, read.file_tolerance, read.faces.map(std::sync::Arc::new)))
 }
 
 /// Millimetres in one `unit`.

@@ -73,6 +73,9 @@ impl ProbeSeed {
                 if self.mode == ProbeMode::Bore { "Bore" } else { "Boss" },
                 self.radius.unwrap_or(0.0)
             ),
+            ProbeMode::RectBoss | ProbeMode::RectPocket => {
+                format!("Rectangle centre {at}, size in X and Y on the op page")
+            }
         }
     }
 }

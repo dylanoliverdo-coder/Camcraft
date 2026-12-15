@@ -6,8 +6,8 @@ use std::fmt::Write as _;
 
 use crate::geo2d::{COORD_LIMIT, Point2};
 
+use super::Unit;
 use super::types::{DxfError, TextAnnotation, error};
-use super::units::Unit;
 
 /// An entity to serialize into the DXF ENTITIES section.
 #[derive(Clone, Debug, PartialEq)]

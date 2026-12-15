@@ -115,3 +115,80 @@ fn rotary_flow_lists_creates_edits_and_takes_only_chain_picks() {
     assert_eq!(g["source"]["picks"][0]["id"], json!(chain), "{g}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn the_link_style_edit_sets_spiral_refuses_unknown_words_and_is_one_undo_step() {
+    // The camcraft-mcp skill row (#5084), pinned: `link_style`
+    // `"spiral"` sets the style, any other word is refused by name,
+    // and one undo step restores the Lift default (the review of
+    // PR #5090, finding 5).
+    let (mut c, dir) = job("link");
+    // An unknown word is refused by name - no edit lands in the
+    // History.
+    let why = c.refused(
+        "edit_operation",
+        json!({ "name": "F1", "params": { "link_style": "wobble" } }),
+    );
+    assert!(why.contains("unknown variant") && why.contains("wobble"), "{why}");
+    // `spiral` sets the style.
+    let edit = c.ok(
+        "edit_operation",
+        json!({ "name": "F1", "params": { "link_style": "spiral" } }),
+    );
+    assert!(
+        edit["params"].to_string().contains("\"link_style\":\"spiral\""),
+        "the edit did not set the style: {edit}"
+    );
+    // One undo step restores the Lift default: the key rides the
+    // file only for the non-default words, so the parameter read back
+    // names no link_style at all.
+    let undone = c.ok("undo", json!({}));
+    assert_eq!(undone["undone"], json!(true), "{undone}");
+    let back = c.ok("get_job", json!({})).to_string();
+    assert!(
+        !back.contains("\"link_style\""),
+        "one undo did not restore the Lift default: {back}"
+    );
+    // #5584: the lap+link ramp kept selectable edits the same way,
+    // and one undo restores the Lift default again.
+    let edit = c.ok(
+        "edit_operation",
+        json!({ "name": "F1", "params": { "link_style": "spiral_lap" } }),
+    );
+    assert!(
+        edit["params"].to_string().contains("\"link_style\":\"spiral_lap\""),
+        "the edit did not set the style: {edit}"
+    );
+    let undone = c.ok("undo", json!({}));
+    assert_eq!(undone["undone"], json!(true), "{undone}");
+    let back = c.ok("get_job", json!({})).to_string();
+    assert!(
+        !back.contains("\"link_style\""),
+        "one undo did not restore the Lift default: {back}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_lateral_shift_edits_through_mcp_and_refuses_a_fitted_axis() {
+    // #6037: `lateral_shift` edits through the generic params door, one
+    // undo step restores 0 (the key rides only when it is set), and a
+    // shift on a fitted axis is refused by name at generation - a
+    // fitted axis states no front or back.
+    let (mut c, dir) = job("shift");
+    let f = c.ok("list_features", json!({ "model": "part", "kinds": ["chains"] }));
+    let chain = f["chains"][0]["id"].as_str().expect("a chain id").to_owned();
+    c.ok("set_operation_geometry", json!({ "operation": "F1", "picks": [{ "model": "part", "id": chain }] }));
+    let edit = c.ok("edit_operation", json!({ "name": "F1", "params": { "lateral_shift": 2.5 } }));
+    assert!(edit["params"].to_string().contains("\"lateral_shift\":2.5"), "{edit}");
+    let why = c.refused("generate", json!({ "name": "F1" }));
+    assert!(why.contains("lateral shift needs a stated rotation axis"), "{why}");
+    // #6876: the refusal is recorded as one undo step, as in the app; the
+    // next undo takes the edit back.
+    c.ok("undo", json!({}));
+    let undone = c.ok("undo", json!({}));
+    assert_eq!(undone["undone"], json!(true), "{undone}");
+    let back = c.ok("get_job", json!({})).to_string();
+    assert!(!back.contains("\"lateral_shift\""), "one undo did not restore 0: {back}");
+    let _ = std::fs::remove_dir_all(dir);
+}

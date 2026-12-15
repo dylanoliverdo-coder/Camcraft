@@ -167,11 +167,11 @@ impl AvoidSpec {
             if !grow.is_finite() {
                 return Err(format!("move {mi} has non-finite arc geometry"));
             }
-            let mut hit: Option<(usize, FixturePart, f64)> = None;
             for (ii, item) in self.items.iter().enumerate() {
+                let mut hit: Option<(FixturePart, f64)> = None;
                 for (a, b) in &segs {
                     let fr = Frame::new(*a, axis);
-                    check_frame_item(&fr, fr.local(*b), item, &atoms, req + grow, tol, fl, sl, &mut pts, ii + 1, &mut hit)?;
+                    check_frame_item(&fr, fr.local(*b), item, &atoms, req + grow, tol, fl, sl, &mut pts, &mut hit)?;
                 }
                 for iv in &mid {
                     let ax = normalize_axis(iv.am).filter(|v| *v != [0.0, 0.0, 1.0]);
@@ -192,20 +192,18 @@ impl AvoidSpec {
                         fl,
                         sl,
                         &mut pts,
-                        ii + 1,
                         &mut hit,
                     )?;
                 }
-            }
-            if let Some((item_idx, part, short_mm)) = hit {
-                let label = self.items[item_idx - 1].label.clone();
-                let w = Warning::AvoidHit {
-                    at: mi,
-                    item: item_idx as u32,
-                    part,
-                    short_mm: short_mm.max(0.0),
-                };
-                out.push((w, label));
+                if let Some((part, short_mm)) = hit {
+                    let w = Warning::AvoidHit {
+                        at: mi,
+                        item: (ii + 1) as u32,
+                        part,
+                        short_mm: short_mm.max(0.0),
+                    };
+                    out.push((w, item.label.clone()));
+                }
             }
         }
         Ok(out)
@@ -237,8 +235,7 @@ fn check_frame_item(
     fl: f64,
     sl: f64,
     pts: &mut Vec<[f64; 2]>,
-    item_idx: usize,
-    best: &mut Option<(usize, FixturePart, f64)>,
+    best: &mut Option<(FixturePart, f64)>,
 ) -> Result<(), String> {
     let part_of = |a: &Atom| {
         if a.z0 < fl {
@@ -254,8 +251,8 @@ fn check_frame_item(
             let pen = swept::pen_3d(body, atom, m, -tol, pts);
             if pen >= -tol {
                 let short = pen.max(0.0);
-                if best.is_none_or(|(_, _, prev)| short > prev) {
-                    *best = Some((item_idx, part_of(atom), short));
+                if best.is_none_or(|(_, prev)| short > prev) {
+                    *best = Some((part_of(atom), short));
                 }
             }
         }

@@ -8,6 +8,33 @@
 use crate::post::work_offset;
 use crate::setup_offsets::MAX_SLOT;
 
+/// #6132: document-level work offset on a setup-free document (v99).
+/// Absent is offset 1 (every older file); an older reader must refuse a
+/// v99 file rather than silently post a picked preset at offset 1.
+pub const DOC_WORK_OFFSET_PROJECT_VERSION: u32 = 99;
+const _: () = assert!(
+    DOC_WORK_OFFSET_PROJECT_VERSION > super::floor_stock_version::FLOOR_STOCK_PROJECT_VERSION,
+    "v99 (#6132) must stand above v98"
+);
+
+/// Normalize conditional project version step (v99) onto `PROJECT_VERSION`.
+pub(super) fn normalize_conditional_versions(version: &mut u32) {
+    let base = super::file::PROJECT_VERSION;
+    if *version == DOC_WORK_OFFSET_PROJECT_VERSION && *version > base {
+        *version = base;
+    }
+}
+
+/// Parse the top-level document `work_offset` field on load (#6132).
+pub(super) fn parse_doc_work_offset(raw: Option<&str>) -> Result<Option<usize>, String> {
+    match raw {
+        None => Ok(None),
+        Some(w) => work_offset_pick(w).map(Some).ok_or_else(|| {
+            format!("unknown document work offset {w:?} - expected a whole number 1-255 or G54-G59")
+        }),
+    }
+}
+
 /// The file text of a 0-based pick.
 pub(crate) fn work_offset_text(slot: usize) -> String {
     let n = u32::try_from(slot).map_or(u32::MAX, |s| s.saturating_add(1));

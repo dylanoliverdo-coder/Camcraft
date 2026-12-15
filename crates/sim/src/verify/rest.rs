@@ -74,8 +74,10 @@ pub(super) struct Rest<'c, 'a> {
     /// The model sections sliced so far (#3831), counted always - one
     /// integer add - and read only by the tests.
     sliced: Cell<usize>,
-    /// Cutting (non-rapid) XY segments with the level they cut at: a
-    /// segment's whole disc sweep clears its column down to `to.z`
+    /// Cutting (non-rapid) XY segments with the level they cut at
+    /// ([`move_cuts`]): a flat move's whole disc sweep clears its column
+    /// down to its Z; a ramp or a helix claims only its shallower end
+    /// over its span, and its deeper end point at that end's Z (#4695)
     /// (plunges are degenerate segments at their XY, arcs contribute
     /// their chords - all within chord_tol of the true arc).
     /// Deepest plane first, so `surface`'s first reach is its deepest
@@ -100,6 +102,28 @@ pub(super) struct Rest<'c, 'a> {
     overhead_cache: RefCell<HashMap<u64, Option<Rc<Region>>>>,
 }
 
+/// The cuts one cutting move `m` (move index `i`) proves. A flat move
+/// cleared each column its disc swept down to its Z. A move whose Z
+/// changes (a ramp, a helix, a plunge) was at its deeper Z only near its
+/// deeper end (#4695): over its whole XY span it proves only its
+/// shallower Z, and the disc at the deeper end point proves that end's
+/// Z. Both readings are true positions of the tool, so the column only
+/// rises against the exact sweep: a verdict can gain a conviction from
+/// this, never lose one. A non-finite Z keeps the old end-Z reading,
+/// which `CutIndex` and the laws already fail closed on.
+fn move_cuts(m: &crate::cl::Move, chord_tol: f64, i: usize) -> Vec<Cut> {
+    let (z0, z1) = (m.from.z, m.to.z);
+    let sloped = z0.is_finite() && z1.is_finite() && z0 != z1;
+    let span = if sloped { z0.max(z1) } else { z1 };
+    let mut cuts: Vec<Cut> = m.chords(chord_tol).into_iter().map(|(a, b)| (a, b, span, i)).collect();
+    if sloped {
+        let deep = if z1 < z0 { m.to } else { m.from };
+        let p = Point2::new(deep.x, deep.y);
+        cuts.push((p, p, deep.z, i));
+    }
+    cuts
+}
+
 impl<'c, 'a> Rest<'c, 'a> {
     pub(super) fn new(
         path: &'c Toolpath,
@@ -114,11 +138,7 @@ impl<'c, 'a> Rest<'c, 'a> {
             .iter()
             .enumerate()
             .filter(|(_, m)| clears && m.kind != MoveKind::Rapid)
-            .flat_map(|(i, m)| {
-                m.chords(chord_tol)
-                    .into_iter()
-                    .map(move |(a, b)| (a, b, m.to.z, i))
-            })
+            .flat_map(|(i, m)| move_cuts(m, chord_tol, i))
             .collect();
         cut.sort_by(|a, b| a.2.total_cmp(&b.2));
         let index = CutIndex::new(&cut, cx.tool.radius + 1e-9);
@@ -313,6 +333,32 @@ impl<'c, 'a> Rest<'c, 'a> {
             .find(|c| c.3 < upto && self.clears(c, q))
             .map_or(f64::INFINITY, |c| c.2);
         cleared.min(self.cx.stock_top_z)
+    }
+
+    /// Surface after completed moves plus the current straight prefix.
+    /// Material ahead of the sampled tip must still stand (#4696). The
+    /// prefix holds up to two cuts (#5074): its span at the shallower Z
+    /// and the tip's own position at its own Z, both from [`reach_cut`]
+    /// in [`super::reach_points`]; each column reads the deepest one
+    /// that reaches it, so a verdict can gain a conviction, never lose
+    /// one.
+    pub(super) fn surface_before_partial(
+        &self,
+        q: Point2,
+        upto: usize,
+        partial: Option<&[Cut]>,
+    ) -> f64 {
+        let previous = self.surface_before(q, upto);
+        match partial {
+            Some(cuts) => cuts.iter().fold(previous, |acc, c| {
+                if self.clears(c, q) {
+                    acc.min(c.2)
+                } else {
+                    acc
+                }
+            }),
+            None => previous,
+        }
     }
 
     /// q's whole cut-order staircase (see [`Steps`]), for a reader that

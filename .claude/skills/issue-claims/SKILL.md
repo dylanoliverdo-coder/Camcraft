@@ -5,6 +5,8 @@ description: Decide if a claim on a NeoTech/Camcraft issue is live, stale, withd
 
 # issue-claims - who holds an issue, and when it is free again
 
+Read first: `docs/process/issues.md` (AGENTS.md **Process layers**).
+
 The rules are in AGENTS.md: "Claim before any code", "A claim comment is a
 claim", "A claim must be live", "`needs-research` is research, not code".
 This skill has the steps and the fixed texts. If the two disagree, AGENTS.md
@@ -21,6 +23,10 @@ Never change the labels of a `P?` issue, stale claim or not. Report it to
 the maintainer.
 
 ## 1. Check before you claim
+
+For branch writers and PR reviewers, also read the shared
+[ownership guard](references/ownership.md). The dispatch skills use its
+public records; the claim lifetime and release rules below still apply.
 
 1. `gh issue view N --comments`.
 2. Find the newest claim line and its author.

@@ -91,18 +91,24 @@ pub fn unwind_c(path: &Toolpath, center: [f64; 2], travel: (f64, f64), tol: f64,
     // cuts; and a feed a rapid follows ENDED at rest - the retract's
     // arrival on the link cylinder (#2828's flow shape) - not in a
     // cut: the cut reach is every non-rapid end plus every feed
-    // start, minus each such rest point.
+    // start, minus each such rest point. #6323: so is the program's
+    // last feed when it arrives on the outermost rapid radius - the
+    // Rotary Flow exit feeding out to its clearance, where nothing
+    // follows.
     let rapid_ends = || moves.iter().filter(|m| m.kind == MoveKind::Rapid).flat_map(|m| [m.from, m.to]);
+    let r_rapid = rapid_ends().map(radius).fold(f64::NEG_INFINITY, f64::max);
     let cut_ends = || {
         moves.iter().enumerate().filter(|(_, m)| m.kind != MoveKind::Rapid).flat_map(|(i, m)| {
-            let ended_at_rest = m.kind == MoveKind::Feed && moves.get(i + 1).is_some_and(|n| n.kind == MoveKind::Rapid);
+            let exit = i + 1 == moves.len() && radius(m.to) >= r_rapid - CLEAR_EPS;
+            let ended_at_rest = m.kind == MoveKind::Feed
+                && (exit || moves.get(i + 1).is_some_and(|n| n.kind == MoveKind::Rapid));
             let end = if ended_at_rest { None } else { Some(m.to) };
             let start = (m.kind == MoveKind::Feed).then_some(m.from);
             end.into_iter().chain(start)
         })
     };
     let zmax = rapid_ends().map(|p| p.z).fold(f64::NEG_INFINITY, f64::max);
-    let rmax = rapid_ends().map(radius).fold(f64::NEG_INFINITY, f64::max);
+    let rmax = r_rapid;
     let z_cut = cut_ends().map(|p| p.z).fold(f64::NEG_INFINITY, f64::max);
     let r_cut = cut_ends().map(radius).fold(f64::NEG_INFINITY, f64::max);
     let clear = |p: Point3| {

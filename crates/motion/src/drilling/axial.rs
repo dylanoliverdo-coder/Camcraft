@@ -134,8 +134,9 @@ pub fn axial_doors(
 /// centre. Gouge (by name, at the cycle's first move) where the
 /// drill is wider than the modeled bore, deeper than its floor plus
 /// the through exit, or stands where the model has no hole at all;
-/// rest ([`Warning::Envelope`]) where a blind hole's floor is left
-/// above the modeled one by more than `tol`. A model the recognition
+/// rest ([`Warning::Envelope`]) where the bottom is left above the
+/// modeled floor (a blind floor or a through hole's far face) by more
+/// than `tol`. A model the recognition
 /// cannot read reports as a gouge at the first cut - a judge that
 /// cannot measure never reports silence.
 pub fn axial_warnings(facets: &[Triangle], path: &Toolpath, tool_d: f64, tol: f64, through_clear: f64) -> Vec<Warning> {
@@ -166,8 +167,9 @@ pub fn axial_warnings(facets: &[Triangle], path: &Toolpath, tool_d: f64, tol: f6
             continue;
         }
         // A spot dimple is shallow by promise; every other cycle owes
-        // the floor.
-        if c.kind != CycleKind::Spot && !h.through && c.bottom_z > h.floor_z + tol {
+        // the floor. #4757: a through hole that stops above its far face
+        // (a depth override) has rest too.
+        if c.kind != CycleKind::Spot && c.bottom_z > h.floor_z + tol {
             warns.push(Warning::Envelope { at, gouge_mm: 0.0, rest_mm: c.bottom_z - h.floor_z });
         }
     }

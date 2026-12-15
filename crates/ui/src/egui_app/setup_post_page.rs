@@ -58,3 +58,14 @@ pub(super) fn tool_list_export(ui: &mut Ui, state: &mut State, ctx: Option<&str>
         ui.label(RichText::new("(this setup's tools: CSV or text)").weak());
     });
 }
+
+/// #4590: the setup's sheet job report export row.
+pub(super) fn sheet_report_export(ui: &mut Ui, state: &mut State, ctx: Option<&str>) {
+    ui.horizontal(|ui| {
+        let why = state.browser_refusal_of(&CommandKind::SheetReportExport { setup: None, path: None });
+        if crate::browser_files::button(ui, why, "Export job report…", "") {
+            state.pending.push_back(CommandKind::SheetReportExport { setup: ctx.map(str::to_owned), path: None });
+        }
+        ui.label(RichText::new("(pierces, lengths and cycle time: CSV, HTML or JSON)").weak());
+    });
+}

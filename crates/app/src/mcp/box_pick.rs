@@ -4,6 +4,7 @@
 //! to an operation's picks through `SetOperationGeometry`: one undo step,
 //! the #692 one pick rule (feature chains only; nothing hidden unless
 //! `through`, the viewport's Pick through toggle, asks for it).
+//! #5176: this table holds the read-only Measure row beside it.
 //!
 //! Provenance: our own tool surface over this repo's pick commands.
 
@@ -18,12 +19,15 @@ use crate::operation::{GeoSel, SrcRef};
 use crate::pick::{BoxMode, PickKinds, box_select_top};
 use crate::script::Env;
 
-pub(super) const TOOLS: &[Tool] = &[Tool {
-    name: "pick_in_box",
-    description: "Box-select features into an operation's picks, seen from straight above (+Z, like the Top view): every visible feature edge chain (kind \"chains\", the default) or face (kind \"faces\") whose outline lies inside the world X/Y box (mode \"window\", the default) or touches it (mode \"crossing\"). Without \"through\" the box is visible-only: hidden edges and faces (under the top face) are left out; \"through\": true takes them too, like the viewport's Pick through toggle. Mesh triangulation edges are never taken. Adds to the current picks unless replace is true. One undo step.",
-    schema: s_pick_in_box,
-    run: pick_in_box,
-}];
+pub(super) const TOOLS: &[Tool] = &[
+    Tool {
+        name: "pick_in_box",
+        description: "Box-select features into an operation's picks, seen from straight above (+Z, like the Top view): every visible feature edge chain (kind \"chains\", the default) or face (kind \"faces\") whose outline lies inside the world X/Y box (mode \"window\", the default) or touches it (mode \"crossing\"). Without \"through\" the box is visible-only: hidden edges and faces (under the top face) are left out; \"through\": true takes them too, like the viewport's Pick through toggle. Mesh triangulation edges are never taken. Adds to the current picks unless replace is true. One undo step.",
+        schema: s_pick_in_box,
+        run: pick_in_box,
+    },
+    super::measure_tools::MEASURE,
+];
 
 fn num(v: Option<&Value>, k: &str) -> Result<f64, String> {
     v.and_then(Value::as_f64)

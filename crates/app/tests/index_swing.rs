@@ -12,8 +12,8 @@
 //! (swing_note, #813), app::posting::swing_standing (#1107).
 
 use camcraft_app::commands::{
-    AddTool, CreateOperation, GenerateOperation, History, ImportModel, LoadMachine, SelectPost, SetFixtureFixed, SetStock,
-    TagFixture,
+    AddTool, CreateOperation, CreateSetup, GenerateOperation, History, ImportModel, LoadMachine, SelectPost,
+    SetFixtureFixed, SetSetupWcsFromPivot, SetStock, TagFixture,
 };
 use camcraft_app::geometry::{Point3, cube};
 use camcraft_app::geo2d::Point2;
@@ -57,6 +57,9 @@ fn doc(machine: Machine, len: f64, a: Option<f64>) -> World {
         Location { pos: Point3::new(-STICK / 2.0, 0.0, -R), ..Location::default() },
     );
     h.execute(&world, ok(stock, "stock"));
+    // #5455: the bar is centred on the A line, so the WCS origin is on it.
+    h.execute(&world, ok(CreateSetup::new(&world, None, None), "setup"));
+    h.execute(&world, ok(SetSetupWcsFromPivot::new(&world, "Setup1", Some([0.0; 3])), "pivot"));
     let mut t = catalog().into_iter().find(|(n, _)| *n == "EM-0600-4FL").map(|(_, t)| t).expect("catalog");
     t.diameter = 0.25 * IN;
     t.shank_d = t.diameter;
@@ -86,6 +89,7 @@ fn doc(machine: Machine, len: f64, a: Option<f64>) -> World {
         tilt,
         extend_start: 0.0,
         extend_end: 0.0,
+        floor_radius: 0.0,
         picks: Default::default(),
     };
     h.execute(&world, ok(CreateOperation::new(&world, "FLAT", "EM 1/4", SrcRef::Stock, flat), "op"));

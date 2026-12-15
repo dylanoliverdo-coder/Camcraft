@@ -1,5 +1,6 @@
-//! #889: the Tool library page's "Import tool holders" toggle. It
-//! stands beside Import library as a checkbox, ticked by default; a
+//! #889: the Tool library page's "Import tool holders" toggle. #4494: it
+//! stands in the Settings window's "Tools and import" section, and the
+//! Import… menu links there. It is a checkbox, ticked by default; a
 //! click flips the choice the import passes to `ImportTools` as its
 //! `holders` parameter and writes it to the per-user preferences (never
 //! the document or the history). Unticked, a library carrying a holder
@@ -8,7 +9,7 @@
 //! Provenance: our own page law over our own `camcraft-tools` format.
 //!
 //! Gate map (M4.4): covers ui::state (state_tool_library, state_prefs),
-//! ui::egui_app::pages (tool_page).
+//! ui::egui_app::pages (tool_page), ui::egui_app::settings_moved.
 
 use super::*;
 use camcraft_app::commands::{AddTool, SetToolBody};
@@ -17,7 +18,9 @@ use camcraft_app::tool_library;
 use egui::accesskit::Toggled;
 use egui_kittest::kittest::NodeT;
 
-const LABEL: &str = "Import tool holders";
+const LABEL: &str = crate::egui_app::settings_moved::IMPORT_HOLDERS;
+const LINK: &str = crate::egui_app::settings_moved::LINK_HOLDERS;
+const IMPORT: &str = crate::egui_app::tool_library_dialog::list_header::IMPORT;
 const TOOL: &str = "Lib6";
 
 fn temp_dir(tag: &str) -> std::path::PathBuf {
@@ -62,20 +65,28 @@ fn the_toggle_stands_on_the_page_ticked_and_is_remembered_per_user() {
     let store = temp_dir("pref").join(FILE_NAME);
     harness.state_mut().state.load_prefs_from(store.clone());
     harness.run();
-    assert!(harness.query_by_label("Import library…").is_some(), "the import button stands");
+    assert!(harness.query_by_label(IMPORT).is_some(), "the import button stands");
+    // #4494: the Import… menu links to the choice in the Settings window.
+    harness.get_by_label(IMPORT).click();
+    harness.run();
+    harness.run();
+    assert!(harness.query_by_label(LABEL).is_none(), "the choice left the Import… menu");
+    harness.get_by_label(LINK).click();
+    harness.run_steps(4);
+    assert!(harness.state().state.settings.open, "the link opens the Settings window");
     let dirty = harness.state().state.history.is_dirty();
-    let node = harness.get_by_label(LABEL);
-    assert_eq!(node.accesskit_node().role(), egui::accesskit::Role::CheckBox);
+    let node = super::settings_window::row_check(&harness, LABEL);
     assert_eq!(node.accesskit_node().toggled(), Some(Toggled::True), "ticked by default");
-    node.click();
+    harness.get_by_label(LABEL).click();
     harness.run();
     harness.run();
-    assert_eq!(harness.get_by_label(LABEL).accesskit_node().toggled(), Some(Toggled::False));
+    assert_eq!(super::settings_window::row_check(&harness, LABEL).accesskit_node().toggled(), Some(Toggled::False));
     let st = &harness.state().state;
     assert!(!st.import_tool_holders);
     assert_eq!(st.history.is_dirty(), dirty, "a preference is not an unsaved change");
+    super::settings_window::apply(&mut harness);
     let (saved, _) = prefs::load(&store);
-    assert!(saved.skip_tool_holders, "written to the per-user file at the click");
+    assert!(saved.skip_tool_holders, "written to the per-user file on Apply");
     let mut restarted = State::new();
     restarted.load_prefs_from(store);
     assert!(!restarted.import_tool_holders, "the choice survives a restart");

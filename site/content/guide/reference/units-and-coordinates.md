@@ -18,27 +18,21 @@ quote them. A value typed in inches is converted to millimetres when it is
 entered, and the stored geometry and parameters do not change when you
 switch the lens back.
 
-The **program's unit** is the one the post writes. On main today the
-document unit does not decide it:
+The **program's unit** is the one the post writes, and it is the
+document's unit: each post is told that choice, never the machine file's.
 
-- The Fanuc, Haas, Mazak, Doosan, Fanuc Lathe and Carvera posts write
-  `G21` and millimetre numbers; the Siemens 840D post writes `G710`
-  (metric) and the Heidenhain post a `G71` (mm) program header. The Carvera post states that its firmware
-  runs in millimetres only and asks for a metric machine file.
-- The Tormach mill, lathe and plasma posts follow the **machine file**: a
-  machine whose `kinematics.default.units.length` is `inch` gets `G20`, and
-  every length and feed in the program is divided by 25.4. Any other
-  machine gets `G21`.
+- Most posts write millimetre or inch programs. Set the document to inches
+  and generate the program in inches.
+- The Carvera, Heidenhain, Heidenhain Klartext, RichAuto, Siemens 810M, Agie
+  Wire EDM and Sodick LN2W posts write millimetres only, and refuse an inch
+  document by name.
 - The **Post** page's end-units choice ("Program's unit", "Inch (G20)",
-  "mm (G21)") only sets which unit word a post that supports it (Tormach)
-  writes before the program end, so the control is not left in the other
-  unit. The default leaves the program's own unit in force.
+  "mm (G21)") only sets which unit word a post that supports it writes
+  before the program end, so the control is not left in the other unit. The
+  default leaves the program's own unit in force.
 
-Making the document unit the unit every post writes is open work (pull
-request #981, not on main when this page was written); until it lands,
-switching the document to inches does not change what a Fanuc-style post
-writes. Check the `G20`/`G21` line and a few coordinates of your first
-program before you run it.
+Check the unit word and a few coordinates of your first program before you
+run it.
 
 ## Imported models
 
@@ -71,7 +65,8 @@ program before you run it.
   the drawing looks as it does in Inkscape or Illustrator. Circular arcs
   stay arcs; Beziers and other ellipses become short lines within
   0.005 mm. Import applies group transforms and uses top-level group
-  labels or IDs as sketch layers. For an SVG without a physical size,
+  labels or IDs as sketch layers. The unit
+  suffix of a size such as `10MM` is read without regard to case. For an SVG without a physical size,
   pass `units: "mm"` or `units: "in"` in the import options. For a
   sized SVG, omit `units`. Import skips text, images, clip paths, masks
   and markers and counts them in the reply. Convert text to paths in
@@ -134,9 +129,12 @@ program before you run it.
    and the control adds its stored `G54` value back at run time. The
    machine zero is whatever you set in the control by touching off.
 
-The post carries translation only. A WCS that carries a rotation is
-refused by name (it would post a program turned against the part); rotate
-the part with the setup's part alignment instead.
+The post carries translation, and a work offset rotated about Z on the
+posts and operations that support it (baked into XY, or the control's own
+rotation). A tilted work offset is refused by name. A rotation about Z is
+also refused where it is not verified, for example probing, EDM, turning,
+rotary, multi-axis and 3+2 tilted work; use the setup's part alignment
+there.
 
 **Why Z zero matters.** Every posted Z is relative to the WCS origin. If
 the origin is on the stock top, a depth of 5 mm posts as `Z-5`; if it
@@ -170,14 +168,12 @@ A second setup can instead take the material the previous setup leaves.
   would have placed the holder 25.4 times off: tool and MCP numbers are
   millimetres, whatever the document shows.
 - An inch STL or OBJ imported without a size check (25.4 times too small).
-- Expecting the document's inch unit to produce a `G20` program from a
-  Fanuc-style post (see above).
 - Measuring Z zero from the wrong place, or labelling a setup `G55` while
   the control's `G55` was never touched off.
 - Reading a machine file's numbers as millimetres when the file says
   `inch`.
 - Reading a lathe X word as a radius.
-- Reading generator refusals in millimetres in an inch document: some
-  refusal messages still print millimetres (tracked as issue #740).
+- Reading a number in a refusal in the wrong unit: check the unit that the
+  message states.
 
 See also [Setups](@/guide/set-up/setups.md) and [Posting](@/guide/check-and-post/posting.md).

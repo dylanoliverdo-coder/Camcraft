@@ -115,7 +115,8 @@ pub fn check_stream(machine: &super::Machine, text: &str) -> Result<(), String> 
             }
             Record::Move(_) | Record::Cycle(_) | Record::Thread(Some(_))
             | Record::Touch(_) | Record::Retreat(_) | Record::Guard(_)
-            | Record::Probe { .. } | Record::Found(_) | Record::Torch(_) | Record::Jet(_) => {
+            | Record::Probe { .. } | Record::Found(_) | Record::Torch(_) | Record::Signal(_)
+            | Record::Mark | Record::Jet(_) => {
                 if tool.is_none() {
                     return Err("TOOL selector is not stated; declare TOOL before motion on a machine with reserved tools".into());
                 }
@@ -157,7 +158,9 @@ fn check_tool(
         if !(entry.usage == "probe" && probe) {
             return Err(format!(
                 "tool '{name}' (T{number}) is reserved for {} on {}; a probe requires ToolKind touch probe",
-                entry.usage, selectors.machine.model
+                // #3667: the plain name, not the file word `tool_setter`.
+                if entry.usage == "tool_setter" { "tool setter" } else { entry.usage.as_str() },
+                selectors.machine.model
             ));
         }
     }

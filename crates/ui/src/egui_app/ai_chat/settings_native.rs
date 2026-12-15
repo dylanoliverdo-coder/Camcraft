@@ -5,24 +5,29 @@ use std::time::Duration;
 
 use camcraft_app::ai::http::{Client, Timeouts, probe_ollama, send_chat};
 use camcraft_app::ai::wire::{ChatMessage, ChatRequest};
-use camcraft_app::ai::{ApiKey, Endpoint, KeySource, by_id, keychain, secret};
+use camcraft_app::ai::models::{ModelRow, list_cloud, list_ollama};
+use camcraft_app::ai::{ApiKey, Endpoint, KeySource, ProviderEndpoint, by_id, keychain, secret};
 
 use super::settings::{SettingsAction, SettingsBackend, SettingsRequest};
 use super::settings_text::{NO_KEY, ollama_status, test_failure};
 
 pub(crate) struct NativeSettings;
 
+fn endpoint_of(request: &SettingsRequest) -> Result<&'static ProviderEndpoint, String> {
+    by_id(&request.preset_id)
+        .or_else(|| {
+            request
+                .preset_id
+                .starts_with("local-")
+                .then(|| by_id("ollama"))
+                .flatten()
+        })
+        .ok_or_else(|| "This provider has no configured endpoint.".into())
+}
+
 impl SettingsBackend for NativeSettings {
     fn run(&self, request: &SettingsRequest, action: SettingsAction) -> Result<String, String> {
-        let endpoint = by_id(&request.preset_id)
-            .or_else(|| {
-                request
-                    .preset_id
-                    .starts_with("local-")
-                    .then(|| by_id("ollama"))
-                    .flatten()
-            })
-            .ok_or("This provider has no configured endpoint.")?;
+        let endpoint = endpoint_of(request)?;
         let ep = Endpoint::parse(endpoint.base_url)?;
         let client = Client {
             offline_only: request.offline_only,
@@ -73,6 +78,30 @@ impl SettingsBackend for NativeSettings {
             ));
         }
         Ok(format!("Ready (key from {source})"))
+    }
+
+    fn models(&self, request: &SettingsRequest) -> Result<Vec<ModelRow>, String> {
+        let endpoint = endpoint_of(request)?;
+        let ep = Endpoint::parse(endpoint.base_url)?;
+        let client = Client {
+            offline_only: request.offline_only,
+            timeouts: Timeouts {
+                connect: Duration::from_secs(3),
+                total: Duration::from_secs(15),
+            },
+        };
+        let cancel = AtomicBool::new(false);
+        // Each reason is one sentence: the list adds what to do after it.
+        let rows = match endpoint.key {
+            None => list_ollama(&client, &ep, &cancel),
+            Some(name) => {
+                let key = secret::lookup(name, |v| std::env::var(v).ok(), keychain::load)
+                    .map_err(|_| "the key could not be read.")?;
+                let (key, _) = key.ok_or("set an API key first.")?;
+                list_cloud(&client, &ep, endpoint.provider, &key, &cancel)
+            }
+        };
+        rows.map_err(|why| format!("{why}."))
     }
 }
 

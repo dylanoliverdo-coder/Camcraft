@@ -40,6 +40,13 @@ pub struct AxisLimits {
     /// does not say (which is every stock vendor file - see the
     /// module's travel note). Rotary: the turning range, degrees.
     pub travel: Option<(f64, f64)>,
+    /// The physical length of a linear slide, mm (#5767): the most that
+    /// a program may span along the axis in one set-up. `travel` judges each
+    /// position against `-L..L` about the work origin because the preset is
+    /// not known; `stroke` judges the whole excursion (`machine::span`).
+    /// `None` = the file does not say, and no span is judged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke: Option<f64>,
     /// Positioning resolution (stage C's "the numbers"): the smallest
     /// step the axis states it can hold, mm or degrees. A display
     /// and sheet number; nothing in a toolpath is judged against it -
@@ -150,6 +157,20 @@ pub struct Machine {
     pub axes: Vec<AxisLimits>,
     pub max_tool_length: Option<f64>,
     pub max_tool_diameter: Option<f64>,
+    /// The changer's drop, `tool_station.change_drop`: how far an
+    /// automatic change pulls a tool's gauge line below the spindle nose
+    /// at the bottom of its stroke, mm (a side-mount arm pulls the tool
+    /// down out of the taper before it turns). With a rotary that turns
+    /// the work, every change happens over the work: the program gate
+    /// judges the dropped tool against it (`posting_index_swing`).
+    /// Unstated: tool changes are not judged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_drop: Option<f64>,
+    /// `tool_station.change_reach`: how far the changer's own steel (the
+    /// arm and its grippers) stands below the spindle nose at the bottom
+    /// of its stroke, mm. Judged with `change_drop`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_reach: Option<f64>,
     /// The spindle BODY (M3.2 stage B): diameter, and how far the
     /// housing stands proud above the tool holder, mm. Not the speed
     /// range above - the geometry the rotating house occupies, for the
@@ -215,6 +236,11 @@ pub struct Machine {
     /// `Some(false)` refuses a fine-bore cycle by name. Unstated: not limited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spindle_orientation: Option<bool>,
+    /// Whether the control has a spindle direction output (#4292,
+    /// `spindle.direction_output`): only `Some(true)` lets the Grbl 1.1
+    /// post write M4. Unstated is not a yes - the post refuses by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spindle_direction_output: Option<bool>,
     /// The builder's codes for C-axis live-tool work (issue #33), or
     /// None - unstated, and a post refuses a C-axis section by name
     /// rather than guess a builder-specific M word.
@@ -228,6 +254,13 @@ pub struct Machine {
     /// post that needs it refuses rather than guess where up is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub safe_retract_z: Option<f64>,
+    /// Arc endpoint tolerance in millimeters (#4086), e.g. MP 7431 on Heidenhain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arc_tolerance: Option<f64>,
+    /// `controller.path_tolerance` (#5763): the largest corner blending the work allows, mm.
+    /// Read by the post read-back only; not mirrored to a script, so posted output cannot change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_tolerance: Option<f64>,
     /// `general.operator_side` (#2632): the stated side; `None` takes the kind's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operator_side: Option<super::operator_side::OperatorSide>,
@@ -250,6 +283,12 @@ pub struct Machine {
     /// tool with no holder body, as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_holder: Option<String>,
+    /// The marking head of a 2D sheet machine (#4587):
+    /// `tooling.marking_head`, its offset from the cutting head (mm)
+    /// and its on / off M codes. `None` = the machine states none, and
+    /// a path that marks with one is refused by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marking_head: Option<super::marking_head::MarkingHead>,
     /// Controller pockets and names reserved for probes or tool setters (#2604).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reserved_tools: Vec<super::reservations::ReservedTool>,
@@ -262,9 +301,32 @@ pub struct Machine {
     /// Installed controller and NC software release, exactly as recorded at the machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub controller_identity: Option<super::ControllerIdentity>,
+    /// Optional control generation for the Haas post.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub haas_control: Option<super::HaasControl>,
+    /// `controller.g_code_system` (#6321): Fanuc lathe G code system A, B
+    /// or C. `None` means unstated. The Fanuc lathe post reads unstated
+    /// as system A and refuses B and C by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub g_code_system: Option<super::GCodeSystem>,
     /// Tool-changing procedure supported by this particular installation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_change: Option<super::ToolChangeMode>,
+    /// `tooling.manual_change_verified` (#5258): the installation facts that
+    /// a manual-retract-top sequence depends on. `None` when unstated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_change_verified: Option<super::ManualChangeVerified>,
+    /// `tooling.max_tool_number` (#4087): the highest tool number the
+    /// control's tool table holds. `None` when the file states none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tool_number: Option<u32>,
+    /// `controller.work_offset_max` (#4088): the highest work offset the
+    /// control holds. `None` keeps the post's own limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_offset_max: Option<u32>,
+    /// `tooling.d_number` (#4143): how the control numbers the tool call's D word.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub d_number: Option<super::DNumberRule>,
     /// Explicit `controller.rtcp` capability flag (#1962); `None` infers from tilt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub controller_rtcp: Option<bool>,
@@ -290,133 +352,5 @@ pub struct LiveToolCodes {
     pub c_axis_off: String,
     pub spindle_on: String,
     pub spindle_off: String,
-}
-
-impl Machine {
-    /// Is every stated limit statable: finite rates, and strokes that
-    /// run somewhere. The project reader gates on this BEFORE writing
-    /// the world - a hand-edited machine that means nothing is a
-    /// corrupt file, refused, never a checker that fails backwards.
-    #[must_use]
-    pub fn is_sane(&self) -> bool {
-        self.tooling_refusal(None).is_none() && self.limits_sane()
-    }
-
-    /// #828: why the stored `tooling` keys cannot be meant, as
-    /// `"key: rule"` (a default holder that no longer resolves in
-    /// `lookup`, the caller's holder library; one off the stated mount),
-    /// so a refusal names the key, not "a limit". With no lookup only
-    /// the words are judged ([`Self::is_sane`]); every app door that
-    /// stores a machine passes its library.
-    #[must_use]
-    pub fn tooling_refusal(&self, lookup: Option<super::HolderLookup>) -> Option<String> {
-        super::mount_check(self.spindle_mount.as_deref(), self.default_holder.as_deref(), lookup).err()
-            .or_else(|| super::reservations::validate(&self.reserved_tools).err())
-    }
-
-    fn limits_sane(&self) -> bool {
-        let rate_ok = |r: Option<f64>| r.is_none_or(|x| x.is_finite() && x > 0.0);
-        rate_ok(self.spindle_min)
-            && rate_ok(self.spindle_max)
-            && rate_ok(self.spindle_power)
-            && rate_ok(self.max_tool_length)
-            && rate_ok(self.max_tool_diameter)
-            && rate_ok(self.spindle_d)
-            && rate_ok(self.spindle_len)
-            && self
-                .kind
-                .as_deref()
-                .is_none_or(|w| Kind::from_word(w).is_some())
-            && self.controller_identity.as_ref().is_none_or(|c| c.validate().is_ok())
-            && self.coolants.iter().all(|c| !c.name.is_empty())
-            && self.waterjet_sane()
-            && self.plasma_sane()
-            && self.edm_sane()
-            && self.axes.iter().all(|a| {
-                rate_ok(a.feed) && rate_ok(a.rapid) && rate_ok(a.resolution) && a.travel.is_none_or(|(lo, hi)| lo.is_finite() && hi.is_finite() && hi > lo)
-                    && a.axis.is_none_or(|d| d.iter().all(|x| x.is_finite()))
-                    && rate_ok(a.nose_to_axis)
-                    && rate_ok(a.axis_to_table)
-            })
-            && match (self.spindle_min, self.spindle_max) {
-                (Some(lo), Some(hi)) => hi >= lo,
-                _ => true,
-            }
-            && self.edm.as_ref().is_none_or(super::edm::Edm::is_sane)
-            && super::edm_codes::codes_sane(&self.edm_codes)
-            && self.trunnion_sane()
-    }
-
-    /// The one-line identity for the Setup pane and the stage E sheet.
-    /// The declared kind leads when the file states one (M3.3 C) -
-    /// the word the ribbon's families follow, so a name that promises
-    /// "turning" cannot be a surprise three lines down.
-    #[must_use]
-    pub fn summary(&self) -> String {
-        let n = self.axes.iter().filter(|a| a.travel.is_some()).count();
-        let lead = self
-            .kind
-            .as_deref()
-            .and_then(Kind::from_word)
-            .map_or(String::new(), |k| format!("{} machine - ", k.label()));
-        // #669: a plasma table has a torch, not a spindle - "spindle ?-?"
-        // would read as an unstated range rather than an absent spindle.
-        let head = if kind(Some(self)) == Kind::Plasma {
-            "torch, no spindle".to_owned()
-        } else if kind(Some(self)) == Kind::Waterjet {
-            "waterjet nozzle, no spindle".to_owned()
-        } else {
-            format!(
-                "spindle {}-{} rpm",
-                self.spindle_min.map_or_else(|| "?".into(), |x| format!("{x:.0}")),
-                self.spindle_max.map_or_else(|| "?".into(), |x| format!("{x:.0}")),
-            )
-        };
-        let mut s = format!(
-            "{lead}{} {} - {head}, {} axes ({} with a known stroke)",
-            self.vendor,
-            self.model,
-            self.axes.len(),
-            n,
-        );
-        if let Some(p) = self.spindle_power {
-            s.push_str(&format!(", {p:.1} kW"));
-        }
-        if let Some(n) = self.tool_count {
-            s.push_str(&format!(", {n}-slot changer"));
-        }
-        if !self.coolants.is_empty() {
-            let list: Vec<&str> = self.coolants.iter().map(|c| c.name.as_str()).collect();
-            s.push_str(&format!(", coolant {}", list.join("/")));
-        }
-        s
-    }
-
-    /// The limits of the coordinate `k` (0=X, 1=Y, 2=Z), found BY NAME.
-    /// Positional indexing would silently check the wrong stroke when a
-    /// file names a subset of axes or leads with a U - the table is
-    /// ordered for display, names are what make a limit mean something.
-    pub fn axis(&self, k: usize) -> Option<&AxisLimits> {
-        let n = ["X", "Y", "Z"].get(k)?.to_ascii_uppercase();
-        self.axes
-            .iter()
-            .find(|a| a.name.to_ascii_uppercase() == n)
-    }
-
-    /// The feed ceiling of a coordinated move: the slowest stated
-    /// ceiling among the axes the move actually drives. `None` when
-    /// no driven axis states one - nothing to violate.
-    pub fn feed_ceiling(&self, d: [f64; 3]) -> Option<f64> {
-        let mut best: Option<f64> = None;
-        for (k, moved) in d.map(|x| x.abs() > 0.0).iter().enumerate() {
-            if !*moved {
-                continue;
-            }
-            if let Some(f) = self.axis(k).and_then(|a| a.feed) {
-                best = Some(best.map_or(f, |b: f64| b.min(f)));
-            }
-        }
-        best
-    }
 }
 

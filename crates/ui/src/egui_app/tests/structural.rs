@@ -14,8 +14,14 @@ use egui_kittest::kittest::NodeT;
 
 use super::*;
 
+#[path = "structural/tips.rs"]
+mod tips;
+
 #[path = "structural/corner_relief.rs"]
 mod corner_relief;
+
+#[path = "structural/pocket_fit.rs"]
+mod pocket_fit;
 
 #[path = "structural/finish3d_direction.rs"]
 mod finish3d_direction;
@@ -26,6 +32,9 @@ mod tool_properties;
 #[path = "structural/thread_repeat.rs"]
 mod thread_repeat;
 
+#[path = "structural/plane_labels.rs"]
+mod plane_labels;
+
 #[path = "structural/folder_refresh.rs"]
 mod folder_refresh;
 
@@ -35,8 +44,11 @@ mod break_through;
 #[path = "structural/donate.rs"]
 mod donate;
 
-#[path = "structural/ops_count.rs"]
-mod ops_count;
+#[path = "structural/status_chips.rs"]
+mod status_chips;
+
+#[path = "structural/trace_centerline.rs"]
+mod trace_centerline;
 
 /// Every painted text of the last frame with its top-left, in paint order.
 pub(super) fn painted(h: &Harness<'static, ShellUi>) -> Vec<(String, egui::Pos2)> {
@@ -89,47 +101,47 @@ fn assert_shell_skeleton(h: &Harness<'static, ShellUi>) {
     let texts = painted(h);
     let shows = |want: &str| texts.iter().any(|(t, _)| t == want);
     let shows_prefix = |want: &str, has: &str| texts.iter().any(|(t, _)| t.starts_with(want) && t.contains(has));
-    for t in ["New", "Open", "Save", "Post", "Stock", "Origin", "Undo", "Redo", "Simulate"] {
-        assert!(shows(t), "the ribbon paints {t:?}");
+    for t in ["New", "Open", "Save", "Stock", "Origin", "Undo", "Redo", "Tools", "Panels"] {
+        assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, t).is_some(), "the ribbon has {t:?} (#5889: named, icon-only)");
     }
     // The build identity's version, from the same helper the toolbar paints
     // (#556): tests pin it (#449), so the real CARGO_PKG_VERSION never shows
     // here; the ribbon paints "v… · test" or the version alone.
     let ver = crate::build_info::toolbar_version();
     assert!(shows_prefix(&ver, ""), "no painted build identity starting {ver:?}");
-    for t in ["Browser", "Viewport", "Properties"] {
-        assert!(shows(t), "the dock paints the {t:?} tab title");
+    for t in ["Browser", "Properties"] {
+        assert!(shows(t), "the workspace paints the {t:?} card title");
     }
-    // #343: each setup owns its WCS, Stock, Machine, Post, Fixtures and
-    // Tool list rows; a row paints its name and value as one text.
-    for row in ["Setups", "SETUP", "Stock", "Fixtures", "MODELS", "Block", "TOOLS"] {
+    // #5229 (revD): the view is no card and has no tab title.
+    assert!(!shows("Viewport"), "no \"Viewport\" tab title over the view");
+    // #343: each setup owns its WCS, Stock, Machine, Post, Fixtures and Tool list rows; the kit row (#5952) paints its name, then its value.
+    for row in ["Setups", "SETUP", "Stock", "Fixtures", "MODELS", "Block", "Project tools"] {
         assert!(shows(row), "the browser paints the {row:?} row");
     }
     assert!(shows_prefix("Operations", ""), "the setup's Operations row must show in the browser");
-    for (name, value) in [("WCS", "G54"), ("Machine", ""), ("Post", ""), ("Tool list", "")] {
-        assert!(shows_prefix(name, value), "the setup's {name} row ({value:?}) must show in the browser");
+    for (name, value) in [("WCS", "G54"), ("Machine", ""), ("Post", ""), ("Tools in this setup", "")] {
+        let value_shows = value.is_empty() || texts.iter().any(|(t, _)| t.contains(value));
+        assert!(shows_prefix(name, "") && value_shows, "the setup's {name} row ({value:?}) must show in the browser");
     }
-    assert!(shows_prefix("Contour1", "2D Contour"), "the seed's operation row must show in the browser");
-    for t in ["TOP", "RIGHT", "BACK"] {
-        assert!(shows(t), "the view cube paints its {t:?} face");
-    }
+    assert!(shows_prefix("Contour1", ""), "the seed's operation row must show in the browser");
+    assert!(shows("G54 \u{b7} Top front right"), "the view compass's caption names the WCS and the view");
     // View switches live behind the browser's View door now.
     assert!(h.query_by_label("View").is_some(), "browser View door");
     // Properties: the seed's page, its sections, and the draft law's
     // disabled Apply (nothing staged on a fresh frame).
-    for label in ["Operation: Contour1", "Type: 2D Contour", "Geometry", "Heights", "Passes", "Lead in / Lead out", "Feeds"] {
+    for label in ["Operation: Contour1", "Type: 2D Contour", "Tool and cutting data", "Geometry", "Heights", "Passes", "Lead in / Lead out", "Accuracy and output"] {
         assert!(h.query_by_label(label).is_some(), "property page must show {label:?}");
     }
     assert!(!disabled(h, "Generate"), "Generate is live on a valid op");
     assert!(disabled(h, "Apply"), "Apply waits for a staged edit");
     assert!(disabled(h, "Align WCS (3-2-1)"), "3-2-1 waits for three picks");
-    // Status strip: the status line and the Debug info door.
+    // The status (#5955: a kit toast over the view) and the Debug info door.
     let status = h.state().state.status.clone();
     assert!(status.starts_with("generated Contour1"), "seed status: {status}");
     // #1696: the Report door stands beside it. The window it opens stays
     // closed by the next pin (no floating window open by default).
     assert!(h.get_by_label("Report an issue").rect().min.y > 600.0, "the Report door is on the status strip");
-    assert!(shows(&status), "the status line paints {status:?}");
+    assert!(shows_prefix(&status.chars().take(40).collect::<String>(), ""), "the status toast paints {status:?}");
     assert!(h.query_by_label("Debug info").is_some(), "the Debug info door");
     // Every floating surface is closed by default.
     let titled: Vec<_> = h
@@ -157,6 +169,43 @@ fn shell_structure_dark() {
     let fill = harness.ctx.global_style().visuals.panel_fill;
     assert_eq!(fill, theme::Tokens::DARK.ink, "egui's visuals follow the dark table");
     assert_shell_skeleton(&harness);
+}
+
+#[test]
+fn shell_structure_model_group() {
+    let _g = snapshot_guard();
+    let mut harness = shell_harness();
+    harness
+        .state_mut()
+        .state
+        .pending
+        .push_back(CommandKind::ModelGroup(crate::state::ModelGroupAction::Create {
+            label: None,
+            members: vec!["Block".into()],
+        }));
+    harness.run_steps(5);
+    for label in [
+        "Model Group: ModelGroup1",
+        "Stable key: ModelGroup1",
+        "Rename group",
+        "1 member(s)",
+        "Add models…",
+        "Delete group (keep models)",
+    ] {
+        assert!(
+            harness.query_by_label(label).is_some(),
+            "model-group page has {label:?}"
+        );
+    }
+    let texts = painted(&harness);
+    assert!(
+        texts.iter().any(|(text, _)| text == "ModelGroup1"),
+        "the Browser paints the group label",
+    );
+    assert!(
+        texts.iter().any(|(text, _)| text == "Block"),
+        "the expanded group paints its member",
+    );
 }
 
 /// `egui_app_light.png`'s intent: the light column lands through the
@@ -222,10 +271,10 @@ fn tool_editor_structure() {
     let wr = win.rect();
     // The window owns the shape surface: the Body / Profile tabs, then
     // Close. The holder pick is not here (#3930).
-    for label in ["Body", "Profile", "Close"] {
+    for label in ["Body", "Profile"] {
         assert!(win.query_by_label(label).is_some(), "the shape window shows {label:?}");
     }
-    for label in ["Holder library", "Library holder"] {
+    for label in ["Apply holder", "Holder gauge length"] {
         assert!(win.query_by_label(label).is_none(), "the shape window has no {label:?}");
     }
     assert!(
@@ -330,9 +379,7 @@ fn setup_page_alignment_rows_structure() {
     let pane = h
         .state()
         .dock
-        .iter_leaves()
-        .find(|(_, l)| l.tabs.contains(&Tab::Properties))
-        .map(|(_, l)| l.viewport)
+        .body_of(&Tab::Properties)
         .expect("the properties leaf");
     assert!(pane.width() > 100.0 && pane.width() < 640.0, "the pane is the narrow right leaf: {pane:?}");
     for label in ["+Y by Two points", "Pick +Y edge", "Flip +Y", "+X by Two points", "Pick +X edge", "Flip +X", "Place origin"] {
@@ -425,7 +472,8 @@ fn setup_page_workholding_rpm_row_structure() {
 #[test]
 fn ribbon_labels_whole_and_captions_painted() {
     let _g = snapshot_guard();
-    let mut h = shell_harness();
+    // #5889: the button labels paint from an 800-point window.
+    let mut h = Harness::builder().with_size(Vec2::new(1920.0, 1080.0)).build_ui_state(frame, ShellUi::seeded());
     h.run_steps(3);
     // (text, top-left, elided) of every painted galley, in paint order.
     fn walk(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2, bool)>) {
@@ -437,45 +485,53 @@ fn ribbon_labels_whole_and_captions_painted() {
             _ => {}
         }
     }
-    let mut all = Vec::new();
-    for s in &h.output().shapes {
-        walk(&s.shape, &mut all);
-    }
-    let tab_y = at(&painted(&h), "Browser").y;
-    let ribbon: Vec<_> = all.iter().filter(|(_, p, _)| p.y < tab_y).cloned().collect();
-    assert!(!ribbon.is_empty(), "the ribbon paints text");
-    for (t, _, elided) in &ribbon {
-        assert!(!elided, "ribbon text {t:?} is elided at 1280 px");
-    }
-    // Every button is identifiable: the cell words, the four doors, each
-    // once - no two buttons share a label.
-    let words = [
-        "New", "Model", "Open", "Save", "Save As", "Post", "Setups", "Stock", "Origin", "Tools",
-        "Undo", "Redo", "Run", "Delete", "Frame", "Paths", "Simulate", "Deviate", "Panels",
-        "Theme", "2D", "3D", "Drill", "Multi",
+    // #5500: each workflow tab shows its own groups; check two of them.
+    use crate::ribbon_tabs::WorkTab;
+    let tabs: [(WorkTab, &[&str], &[&str]); 2] = [
+        (
+            WorkTab::Setup,
+            &["New", "Model", "Open", "Save", "Save As", "Setups", "Stock", "Origin", "Tools", "Undo", "Redo", "Panels", "Theme"],
+            &["File", "Setup", "Edit", "View"],
+        ),
+        (
+            WorkTab::Ops(camcraft_app::operation::Section::Mill2D),
+            &["Face", "Contour", "Pocket", "Generate", "Regenerate stale", "Regenerate all", "Delete", "Frame", "Paths"],
+            &["Create", "Toolpath", "Inspect", "Output"],
+        ),
     ];
-    for w in words {
-        let n = ribbon.iter().filter(|(t, _, _)| t == w).count();
-        assert_eq!(n, 1, "ribbon button {w:?} must be painted exactly once, found {n}");
-    }
-    // The captions are back: one under each multi-cell group, in left to
-    // right order, below the cell row and above the dock.
-    let caps: Vec<(&str, egui::Pos2)> = ["FILE", "SETUP", "MODIFY", "INSPECT", "VIEW"]
-        .into_iter()
-        .map(|c| {
-            let hit = ribbon.iter().find(|(t, _, _)| t == c);
-            match hit {
-                Some((_, p, _)) => (c, *p),
-                None => panic!("caption {c:?} missing; ribbon: {ribbon:?}"),
-            }
-        })
-        .collect();
-    let new_y = ribbon.iter().find(|(t, _, _)| t == "New").map(|(_, p, _)| p.y).unwrap_or(0.0);
-    for (c, p) in &caps {
-        assert!(p.y > new_y, "caption {c:?} sits under the cell labels");
-    }
-    for pair in caps.windows(2) {
-        assert!(pair[0].1.x < pair[1].1.x, "captions run left to right: {pair:?}");
+    for (tab, words, captions) in tabs {
+        panes::select_tab(&mut h.state_mut().state, tab);
+        h.run_steps(2);
+        let mut all = Vec::new();
+        for s in &h.output().shapes {
+            walk(&s.shape, &mut all);
+        }
+        let tab_y = at(&painted(&h), "Browser").y;
+        let ribbon: Vec<_> = all.iter().filter(|(_, p, _)| p.y < tab_y).cloned().collect();
+        assert!(!ribbon.is_empty(), "the ribbon paints text");
+        for (t, _, elided) in &ribbon {
+            assert!(!elided, "{tab:?}: ribbon text {t:?} is elided at 1920 px");
+        }
+        // Every button is identifiable: each cell word once.
+        for w in words {
+            let n = ribbon.iter().filter(|(t, _, _)| t.replace('\n', " ") == *w).count();
+            assert_eq!(n, 1, "{tab:?}: ribbon button {w:?} must be painted exactly once, found {n}");
+        }
+        // The group names stand under the cells, left to right.
+        let caps: Vec<(&str, egui::Pos2)> = captions
+            .iter()
+            .map(|c| match ribbon.iter().rev().find(|(t, _, _)| t == c) {
+                Some((_, p, _)) => (*c, *p),
+                None => panic!("{tab:?}: caption {c:?} missing; ribbon: {ribbon:?}"),
+            })
+            .collect();
+        let first_y = ribbon.iter().find(|(t, _, _)| t == words[0]).map(|(_, p, _)| p.y).unwrap_or(0.0);
+        for (c, p) in &caps {
+            assert!(p.y > first_y, "{tab:?}: caption {c:?} sits under the cell labels");
+        }
+        for pair in caps.windows(2) {
+            assert!(pair[0].1.x < pair[1].1.x, "{tab:?}: captions run left to right: {pair:?}");
+        }
     }
 }
 
@@ -489,7 +545,8 @@ fn ribbon_labels_whole_and_captions_painted() {
 /// paints. The properties pane's WCS row also reads "G54", so the
 /// painted probe stays inside the viewport, as the view-cube check does.
 /// The re-review also pins the checkbox's AccessKit checked state, in
-/// both states: `toggled()` is AccessKit 0.24's name for it.
+/// both states: `toggled()` is AccessKit 0.24's name for it. #4494: the
+/// switch is in the Settings window's Graphics section now.
 #[test]
 fn origin_names_paint_on_and_quiet_off_letters_and_lines_always() {
     let _g = snapshot_guard();
@@ -506,9 +563,9 @@ fn origin_names_paint_on_and_quiet_off_letters_and_lines_always() {
     // On: the painted frame shows the offset's name row in the viewport,
     // and the shared projection law agrees.
     h.run_steps(2);
-    super::open_view_menu(&mut h);
     let texts = painted(&h);
-    let v = at(&texts, "Viewport").x;
+    // #5229: the view has no tab title; its room is the seam's.
+    let v = h.state().dock.rect_of(&Tab::Viewport).expect("the view").left();
     let p = at(&texts, "Properties").x;
     let in_viewport = |(t, q): &(String, egui::Pos2)| t == "G54" && q.x > v && q.x < p;
     let letters = |labels: &[([f32; 2], [f32; 3], String)]| -> Vec<String> {
@@ -521,11 +578,6 @@ fn origin_names_paint_on_and_quiet_off_letters_and_lines_always() {
     let (segs_on, letters_on) = {
         let st = &h.state().state;
         assert!(st.show_gizmo_names, "the #727 default is on");
-        assert_eq!(
-            h.get_by_label("Show origin names").accesskit_node().toggled(),
-            Some(egui::accesskit::Toggled::True),
-            "the checkbox reads checked in the default state"
-        );
         let labels = interact::overlay_labels(st, 1.0);
         assert!(
             labels.iter().any(|(_, _, t)| t == "G54"),
@@ -541,15 +593,24 @@ fn origin_names_paint_on_and_quiet_off_letters_and_lines_always() {
     };
 
     // Off: click the switch; letters and lines stay, the name row goes.
-    h.get_by_label("Show origin names").click();
+    let names = crate::egui_app::settings_moved::SHOW_ORIGIN_NAMES;
+    crate::egui_app::settings_window::open_at(&mut h.state_mut().state, crate::egui_app::settings_window::Section::Graphics);
+    h.run_steps(4);
+    assert_eq!(
+        super::settings_window::row_check(&h, names).accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True),
+        "the checkbox reads checked in the default state"
+    );
+    h.get_by_label(names).click();
     h.run_steps(2);
     assert!(!h.state().state.show_gizmo_names, "the click flipped the flag");
-    super::open_view_menu(&mut h);
     assert_eq!(
-        h.get_by_label("Show origin names").accesskit_node().toggled(),
+        super::settings_window::row_check(&h, names).accesskit_node().toggled(),
         Some(egui::accesskit::Toggled::False),
         "the checkbox reads unchecked after the click"
     );
+    h.state_mut().state.settings.open = false;
+    h.run_steps(2);
     let texts = painted(&h);
     let st = &h.state().state;
     let labels = interact::overlay_labels(st, 1.0);
@@ -570,7 +631,7 @@ fn origin_names_paint_on_and_quiet_off_letters_and_lines_always() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
-/// #1450: a file hovering the window puts the plain "Drop to load model"
+/// #1450: a file hovering the window puts the plain "Drop to import model"
 /// hint over the viewport; without one the hint is absent.
 #[test]
 fn the_drop_hint_shows_only_while_a_file_hovers() {
@@ -580,7 +641,7 @@ fn the_drop_hint_shows_only_while_a_file_hovers() {
     h.input_mut().hovered_files.push(egui::HoveredFile::default());
     h.run_steps(2);
     let texts = painted(&h);
-    let p = at(&texts, super::super::file_drop::HINT);
+    let p = at(&texts, "Drop to import model");
     assert!(p.x > 0.0 && p.y > 0.0, "the hint sits over the viewport: {p:?}");
     h.input_mut().hovered_files.clear();
     h.run_steps(2);

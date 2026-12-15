@@ -26,10 +26,17 @@
 //! circle. No vendor material consulted.
 
 use super::*;
+use super::boundary_reach::{connected_to, reach_past_edge};
 use super::boundary_turn::{grow_apart, sides_of_chain, snap_turn};
 
 /// Below this (mm^2) an area is nothing - the island law's noise floor.
 const AREA_EPS: f64 = 1e-4;
+
+/// #5445: how far an open boundary's air reach stands past the tool and
+/// the leave, so its outer pass clears the stock and a ring trimmed back
+/// to the metal can still be led in from the air (the 3D ladder's lead
+/// stands `AIR_GAP` = 0.5 off the stock; this is twice that).
+const OPEN_AIR: f64 = 1.0;
 
 /// What a kind's generator does natively with its region: where the
 /// TOOL stands - the shared prefix is the law's own word, and `ToolOn`
@@ -82,6 +89,8 @@ pub struct AreaCtx {
     pub(super) family: Family,
     pub(super) native: Native,
     pub(super) tool_r: f64,
+    /// #5445: the radial leave the generator keeps inside the region.
+    pub(super) leave: f64,
     pub(super) stock: Option<Region>,
     /// Part material standing above the cut plane(s), when the op cuts a
     /// part: extension never floods it, the clearing island law takes it
@@ -164,38 +173,6 @@ pub(super) fn containment_delta(native: Native, want: Containment, r: f64) -> f6
     t - n
 }
 
-/// Containment past the edge (user hand test 2026-11-06; #2232): let a
-/// clearing tool pass the outer edge only (keeping selection holes out
-/// and dropping unreached voids). With setup stock (`stock_reach`),
-/// `Outside` clears out to `stock + 2r` unless walls enclose `pre`.
-fn reach_past_edge(
-    pre: &Region,
-    d: f64,
-    stock_reach: Option<&Region>,
-    islands: &dyn Fn(Region) -> Result<Region, GenError>,
-) -> Result<Region, GenError> {
-    let shells: Vec<Loop> = pre.loops().iter().filter(|l| l.is_ccw()).cloned().collect();
-    let filled = Region::union_all(shells)?;
-    let holes = filled.difference(pre)?;
-    let local_grown = grow(&filled, d, CornerStyle::Round)?.difference(&holes)?;
-    let band = local_grown.difference(pre)?;
-    let pick = |cand: Region| -> Result<(Region, Region), GenError> {
-        let area = islands(cand)?;
-        Ok((connected_to(&area, &band)?, area))
-    };
-    if let Some(sr) = stock_reach {
-        let pre_free = islands(pre.clone())?;
-        let rim = islands(grow(&filled, 1e-2, CornerStyle::Round)?.difference(&filled)?)?;
-        if pre_free.area().abs() > AREA_EPS && rim.area().abs() <= AREA_EPS {
-            return Ok(pre_free);
-        }
-        let (reached, _) = pick(local_grown.union(sr)?.difference(&holes)?)?;
-        if reached.area().abs() > AREA_EPS { return Ok(reached); }
-    }
-    let (reached, area) = pick(local_grown)?;
-    Ok(if reached.area().abs() > AREA_EPS { reached } else { area })
-}
-
 /// The families whose exclude boundaries shape the ring they ride,
 /// before containment: the contour and the outline rides.
 fn rides(f: Family) -> bool {
@@ -233,10 +210,14 @@ pub(super) fn resolve(base: Region, ctx: &AreaCtx) -> Result<AreaApplied, GenErr
             };
             // Face's own overrun is its air start; the clearing kinds
             // reach a tool diameter past the stock so their outer
-            // passes run in air.
+            // passes run in air - #5445: past the leave they keep from
+            // the region's edge too, else the outer pass shaves the
+            // leave off the stock's side and its start is not in the
+            // air (a ramp or helix into the stock where a plunge in
+            // the air past it would do).
             let reach = match ctx.family {
                 Family::Face => stock.clone(),
-                _ => stock.offset_sharp(2.0 * r)?,
+                _ => stock.offset_sharp(2.0 * r + ctx.leave.max(0.0) + OPEN_AIR)?,
             };
             let (left, right, dir, laid) = match geom {
                 OpenGeom::Chain(pts) => {
@@ -252,7 +233,7 @@ pub(super) fn resolve(base: Region, ctx: &AreaCtx) -> Result<AreaApplied, GenErr
             outer = Some(reach);
             // Separate chains name their Inside themselves (between them).
             let left_inside = laid.is_some() || pick_side_left(&base, &left, &right)?;
-            let keep_left = (*side == ChainSide::Inside) == left_inside;
+            let keep_left = super::boundary_turn::material_inside(*side)? == left_inside;
             let (keep, drop) = if keep_left { (left, right) } else { (right, left) };
             if let Some(theta) = dir {
                 // Rows parallel to the chain, the machined side below it:
@@ -298,12 +279,9 @@ pub(super) fn resolve(base: Region, ctx: &AreaCtx) -> Result<AreaApplied, GenErr
     if let Some(l) = &ctx.lane {
         area = check(area.intersect(l)?, "open-edge band")?;
     }
-    // 4. Includes, then the part's own material back out.
-    for (mode, b) in &ctx.extra {
-        if *mode == BoundaryMode::Include {
-            area = area.union(b)?;
-        }
-    }
+    // 4. Includes (one that adds nothing refuses, #5640), then the
+    //    part's own material back out.
+    area = super::boundary_include::apply_includes(area, ctx)?;
     let islands = |a: Region| -> Result<Region, GenError> {
         match (&ctx.blocked, ctx.islands) {
             (Some(b), true) => Ok(a.difference(b)?),
@@ -343,7 +321,11 @@ pub(super) fn resolve(base: Region, ctx: &AreaCtx) -> Result<AreaApplied, GenErr
                 .then(|| ctx.stock.as_ref().map(|s| s.offset(2.0 * r)))
                 .flatten()
                 .transpose()?;
-            area = check(reach_past_edge(&pre_islands, d, sr.as_ref(), &islands)?, "tool containment (the part fills the area)")?;
+            let part = ctx.blocked.as_ref().filter(|_| !ctx.islands);
+            area = check(
+                reach_past_edge(&pre_islands, d, sr.as_ref(), part, &islands)?,
+                "tool containment (the part fills the area)",
+            )?;
         } else {
             area = check(grow(&area, d, CornerStyle::Round)?, "tool containment")?;
             if !rides(ctx.family) {
@@ -383,24 +365,4 @@ pub(super) fn pick_side_left(base: &Region, left: &Region, right: &Region) -> Re
     let in_l = left.intersect(base)?.area().abs();
     let in_r = right.intersect(base)?.area().abs();
     Ok((in_l - in_r).abs() <= 0.01 * in_l.max(in_r) || in_l > in_r)
-}
-
-/// The pieces of `all` that overlap `seed` - extension never jumps to a
-/// pocket of reach the original area does not touch.
-fn connected_to(all: &Region, seed: &Region) -> Result<Region, GenError> {
-    let outers: Vec<&Loop> = all.loops().iter().filter(|l| l.is_ccw()).collect();
-    let mut kept: Vec<Loop> = Vec::new();
-    for o in outers {
-        let one = Region::new(vec![o.clone()])?;
-        if one.intersect(seed)?.area().abs() > AREA_EPS {
-            kept.push(o.clone());
-        }
-    }
-    let shells = Region::new(kept.clone())?;
-    for h in all.loops().iter().filter(|l| !l.is_ccw()) {
-        if h.points().first().is_some_and(|p| shells.contains(*p)) {
-            kept.push(h.clone());
-        }
-    }
-    Ok(Region::new(kept)?)
 }

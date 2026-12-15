@@ -23,7 +23,7 @@ use camcraft_app::{machine, posting};
 
 use crate::state::{CommandKind, State};
 
-use super::layout::{group, prop_grid};
+use super::layout::{button, button_sized, group, list_row, prop_grid};
 use super::setup_pages::{ownership, Mount};
 use super::wcs_page::{cell_w, even_row};
 
@@ -33,10 +33,12 @@ const BUTTON_H: f32 = 24.0;
 /// the action row below the visible bottom of a 720 px window: the page
 /// draws three titled groups, two radios, two help lines and eight
 /// overview rows in a 274 px pane, so its rows sit one px closer.
-const ROW_GAP: f32 = 2.0;
+/// #655: SolidCraft's IBM Plex has a taller line; one px more comes off.
+const ROW_GAP: f32 = 1.0;
 /// #2105: the row gap of the machine overview readout (its own, not the
 /// form grid's: eight rows in a short pane).
-const OVERVIEW_GAP: f32 = 2.0;
+/// #655: the readout rows touch (Plex's own line gap separates them).
+const OVERVIEW_GAP: f32 = 0.0;
 /// The group titles (the structural twin reads them).
 pub(super) const GROUPS: [&str; 3] = ["Which machine", "Machine file", "Change machine"];
 /// The one line under "Machine file" saying what the group does.
@@ -60,7 +62,7 @@ pub(super) fn machine_page(ui: &mut Ui, state: &mut State, ctx: Option<&str>) {
     let (path, m) = machine::of(&state.world);
     let names: Vec<&str> = posting::MACHINES.iter().map(|(n, _)| *n).collect();
     group(ui, GROUPS[1], None, |ui| {
-        ui.label(RichText::new(FILE_HELP).small().weak());
+        list_row(ui, RichText::new(FILE_HELP).small().weak());
         library_row(ui, state, &path);
         match &m {
             Some(m) => {
@@ -75,7 +77,7 @@ pub(super) fn machine_page(ui: &mut Ui, state: &mut State, ctx: Option<&str>) {
                 super::machine_grid::machine_grid(ui, "machine_overview", m, state.units(), &[("Source", source)], OVERVIEW_GAP);
             }
             None => {
-                ui.label(NO_MACHINE);
+                list_row(ui, NO_MACHINE);
             }
         }
     });
@@ -84,13 +86,16 @@ pub(super) fn machine_page(ui: &mut Ui, state: &mut State, ctx: Option<&str>) {
 
 /// A library entry's words (#2358): a shipped machine by its name; a
 /// file by its name and file name, so it cannot pass for a shipped one,
-/// and a refused file with its first refusal.
+/// and a refused file with the word "refused" (its reasons are rows of
+/// the Issues card, #6185).
 pub(crate) fn library_label(e: &MachineEntry) -> String {
     let MachineSource::File(p) = &e.source else { return e.name.clone() };
     let file = p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
-    match e.refusals.first() {
-        None => format!("{} ({file})", e.name),
-        Some(first) => format!("{} ({file}) - refused: {first}", e.name),
+    let session = super::machines_pane::session_suffix(&e.source);
+    if e.refusals.is_empty() {
+        format!("{} ({file}){session}", e.name)
+    } else {
+        format!("{} ({file}){session} - refused", e.name)
     }
 }
 
@@ -115,34 +120,42 @@ fn library_row(ui: &mut Ui, state: &mut State, path: &str) {
     // button first, so the combo (which fills the remaining width) cannot
     // push the button out of the cell.
     prop_grid(ui, "machine_library_grid", |ui| {
-        ui.label("Library");
+        list_row(ui, "Library");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let refresh = ui.button("Refresh").on_hover_text("Read the machine folder again");
+            let refresh = button(ui, "Refresh").on_hover_text("Read the machine folder again");
             if super::fields::named(refresh, REFRESH_MACHINES).clicked() {
                 // #2380: read the shipped folder again, then list the
                 // catalogue again (its shipped part is that scan).
                 posting::rescan();
                 reread = true;
             }
-            let cb = egui::ComboBox::from_id_salt("machine_library").selected_text(text).show_ui(ui, |ui| {
-                for (i, group) in [&mine, &shipped].into_iter().enumerate() {
-                    if i == 1 && !mine.is_empty() && !shipped.is_empty() {
-                        ui.separator();
-                    }
-                    for e in group {
-                        let on = current.is_some_and(|c| c.source == e.source);
-                        let r = ui.add_enabled(e.is_valid(), egui::Button::selectable(on, library_label(e)));
-                        if r.clicked() && !on {
-                            pick = Some(e.source.clone());
-                        }
-                    }
+            // #5000: the combo takes the width that is left in the cell and
+            // truncates a longer label (full text on hover). Without the
+            // cap, a long label grows the row to the left, out of the pane,
+            // and each row under it follows.
+            let cell = ui.available_width().max(0.0);
+            let mut items = Vec::new();
+            let mut sources = Vec::new();
+            for (i, group) in [&mine, &shipped].into_iter().enumerate() {
+                for (k, e) in group.iter().enumerate() {
+                    let on = current.is_some_and(|c| c.source == e.source);
+                    let mut it = super::layout::SearchItem::new(library_label(e), on);
+                    it.enabled = e.is_valid();
+                    it.sep_before = i == 1 && k == 0 && !mine.is_empty();
+                    items.push(it);
+                    sources.push((on, e.source.clone()));
                 }
-            });
+            }
+            let (resp, chosen) = super::layout::searchable_combo(ui, "machine_library", &text, cell, &items);
+            if let Some((on, src)) = chosen.and_then(|i| sources.get(i)) && !on {
+                pick = Some(src.clone());
+            }
+            let cb = egui::InnerResponse::new((), resp);
             // Opening the list reads the folder again: a file saved outside
             // the app shows up without a remount. Keep (never overwrite)
             // the `true` the Refresh button just set.
             reread |= cb.response.clicked();
-            super::fields::named(cb.response, "Machine library");
+            super::fields::named(cb.response.on_hover_text(text), "Machine library");
         });
         ui.end_row();
     });
@@ -174,7 +187,7 @@ fn actions(ui: &mut Ui, state: &mut State, has_machine: bool) {
                         hit = Some(0);
                     }
                     for (i, label) in ["Edit", "Clear"].iter().enumerate() {
-                        if ui.add_sized(size, egui::Button::new(*label)).clicked() {
+                        if button_sized(ui, size, *label).clicked() {
                             hit = Some(i + 1);
                         }
                     }

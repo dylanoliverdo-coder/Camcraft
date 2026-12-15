@@ -6,6 +6,19 @@ use camcraft_geometry::geometry::Point3;
 
 use crate::parse_in_time;
 
+#[test]
+fn move_budget_counts_closed_sections_and_accepts_an_exact_fit() {
+    use camcraft_gcode::{parse_with, parse_with_move_limit};
+
+    let nc = "G21 G90\nT1 M6\nG0 X1\nT2 M6\nG0 X2\n";
+    let opts = ParseOptions::default();
+    let parsed = parse_with(nc, &opts).expect("unbounded parse");
+    assert_eq!(parse_with_move_limit(nc, &opts, 2).expect("exact fit"), parsed);
+    let error = parse_with_move_limit(nc, &opts, 1).expect_err("cumulative budget");
+    assert_eq!(error.line(), 5);
+    assert!(error.to_string().contains("1-move budget"), "{error}");
+}
+
 /// The review input: `S1000 M3` after the first move of tool 1.
 #[test]
 fn spindle_start_after_the_first_move_starts_a_section() {

@@ -98,6 +98,7 @@ fn contour_path(region: &Region, material_top: Option<f64>) -> Toolpath {
             blend_turns: false, blend_radius: None,
             links,
             picks: Default::default(),
+            stock_footprint: None,
         },
     )
     .expect("contour")

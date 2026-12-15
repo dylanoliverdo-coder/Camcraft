@@ -46,7 +46,7 @@ pub(crate) struct EntryRoom {
 /// piece of `center` that reaches past it is cut from the air
 /// (`adaptive::plan_from_air`) on the material clipped to the stock.
 pub(crate) fn adaptive_passes(center: &Region, p: &PocketParams, what: &str, trochoid: bool, stock: Option<&Region>) -> Result<Planned, GenError> {
-    adaptive_ordered(None, center, p, what, trochoid, stock, PassStart::Auto, false)
+    adaptive_ordered(None, center, p, what, trochoid, stock, PassStart::Auto, false, None)
 }
 
 /// [`adaptive_passes`] under a pass start (#3355). `Auto` is that
@@ -58,8 +58,8 @@ pub(crate) fn adaptive_passes(center: &Region, p: &PocketParams, what: &str, tro
 /// the Auto callers pass `None`. `around_part` says the area surrounds
 /// the part (an Outside band), which names the start wall.
 #[allow(clippy::too_many_arguments)] // the HSM plan, its stock, and the #3316/#3355 start drawn from both
-pub(super) fn adaptive_ordered(region: Option<&Region>, center: &Region, p: &PocketParams, what: &str, trochoid: bool, stock: Option<&Region>, start: PassStart, around_part: bool) -> Result<Planned, GenError> {
-    let (passes, notes, rest, room, joins, travel, refused) = hsm_passes(center, p, stock, start == PassStart::Outside)?;
+pub(super) fn adaptive_ordered(region: Option<&Region>, center: &Region, p: &PocketParams, what: &str, trochoid: bool, stock: Option<&Region>, start: PassStart, around_part: bool, seat: Option<EntryRoom>) -> Result<Planned, GenError> {
+    let (passes, notes, rest, room, joins, travel, refused) = hsm_passes(center, p, stock, start == PassStart::Outside, seat)?;
     // A plan that would cross itself is never posted (the verifier's
     // crossing law, asked of the plan first); one refused past its
     // planning budget (issue #13) has no passes to judge.
@@ -99,9 +99,7 @@ pub(super) fn adaptive_ordered(region: Option<&Region>, center: &Region, p: &Poc
             (plan_passes(center, step, p.climb, s)?, Vec::new())
         }
     };
-    let mut notes = vec![note];
-    notes.extend(ring_notes);
-    Ok((passes, notes, s, None, Vec::new()))
+    Ok((passes, super::pocket_hsm_start::area_notes(note, ring_notes), s, None, Vec::new()))
 }
 
 /// The words of each note that says the Offset rings cut an area in
@@ -245,14 +243,14 @@ pub(crate) fn choose_entry(center: &Region, p: &PocketParams, notes: &mut Vec<St
 /// `air_only` (#3355, Pass starts at Outside) a piece that the air plan
 /// cannot start refuses the plan by name: the growth spiral would start
 /// it inside, not at its outer edge.
-fn hsm_passes(center: &Region, p: &PocketParams, stock: Option<&Region>, air_only: bool) -> Result<HsmPlanned, GenError> {
+fn hsm_passes(center: &Region, p: &PocketParams, stock: Option<&Region>, air_only: bool, seat: Option<EntryRoom>) -> Result<HsmPlanned, GenError> {
     let r = p.tool_diameter * 0.5;
     let mut notes = Vec::new();
     let mut passes = Vec::new();
     let mut joins = Vec::new();
     let mut travel = Travel::default();
     let (mut rest, mut area) = (0.0, 0.0);
-    let room = choose_entry(center, p, &mut notes)?;
+    let room = if seat.is_some() { seat } else { choose_entry(center, p, &mut notes)? };
     // Where the entry law stands the tool (`run_level_walks`): the room
     // the plan chose, or the ladder's own - a helix orbits the widest
     // room's center and ends on its west side; every other arm dives

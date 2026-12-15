@@ -59,7 +59,6 @@ pub(super) fn well_formed(p: &PlasmaProgram) -> Result<Vec<Option<u32>>, String>
                 }
                 Some(_) => {}
             },
-            None if c.role == CutRole::Inner => return Err(format!("inner contour {} has no parent", c.contour)),
             None => {}
         }
     }

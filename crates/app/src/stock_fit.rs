@@ -136,6 +136,17 @@ pub fn fit_command(world: &World, kind: FitKind) -> Result<(SetStock, StockShape
     let rot = model::find_by_name(world, &stock_name)
         .and_then(|e| model::transform_of(world, &e))
         .map_or_else(|| Location::default().rot, |loc| loc.rot);
+    fit_command_turned(world, kind, rot)
+}
+
+/// [`fit_command`] for a stock turned `rot` whether the world's stock
+/// holds that turn yet (#5271): the Stock page checks its drafted pose
+/// and the fit against the DRAFTED turn before it queues either command,
+/// so a refused pair queues nothing and the fit is never built on a turn
+/// the document does not hold. The GUI and MCP fits keep the world's own
+/// turn through [`fit_command`].
+pub fn fit_command_turned(world: &World, kind: FitKind, rot: [f64; 4]) -> Result<(SetStock, StockShape), String> {
+    let active = crate::setup::active(world);
     let (shape, pos) = fitted_turned(world, active.as_deref(), kind, rot)?;
     SetStock::new(world, shape.clone(), Location { pos, rot })
         .map(|cmd| (cmd, shape))

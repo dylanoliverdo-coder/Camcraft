@@ -95,13 +95,28 @@ point:
   stock (a collision)". Because the check reads the earlier operations' stock,
   moving the drill after a pocket that lowered the surface can clear it, and
   moving it before the pocket can bring it back.
+- A shank or holder that stands in air, because an earlier operation of the
+  setup cleared the material there, is not convicted. CamCraft re-reads each
+  shank or holder conviction against what the earlier operations left
+  standing, as it does for rapids and plunges. A conviction stands for a
+  rapid, a leaning move and the first move of a cycle, and wherever the
+  earlier material cannot be read. A holder over material that is still
+  standing is still refused.
 - A tap is judged at its thread core. A tap whose pitch is too coarse to
   leave a core is refused by name ("tap leaves no thread core").
 
-Checks that look at the order itself (for example, refusing to thread mill a
-hole the program has not yet drilled) are not part of this release. Until
-they land, sequence spot, drill, then thread or tap yourself, and use the
+The order is judged too. A tap or a thread mill is read against the stock
+that the program ahead of it leaves: a hole that no earlier operation of
+the setup opened deep enough is refused by name ("the hole at (x, y) is not
+drilled yet"). Sequence spot, drill, then thread or tap, and use the
 simulation to confirm.
+
+A through hole can run out into open air below the part. When the drill
+went through a lug into a gap, such as the gap between the two lugs of a
+clevis or the air under an overhang, the tap or thread mill may run down
+into that gap. The check reads the material that the earlier operations
+really left over the hole, not only the top surface. Stock that no drill
+opened is still refused.
 
 ### The simulation as the check
 

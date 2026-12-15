@@ -9,7 +9,12 @@
 //! viewport's Pick through toggle.
 //!
 //! Gate map (#979): covers app::pick::box_pick, app::pick::feature_pick
-//! (occluded), app::mcp::box_pick, app::commands (SetOperationGeometry).
+//! (occluded), app::mcp::box_pick, app::commands (SetOperationGeometry),
+//! app::pick::measure, app::mcp::measure_tools (#5176, `box_pick/measure.rs`).
+
+// #5176: the MCP `measure` tool, beside the other pick tools of this suite.
+#[path = "box_pick/measure.rs"]
+mod measure;
 
 use std::path::PathBuf;
 use std::sync::Arc;

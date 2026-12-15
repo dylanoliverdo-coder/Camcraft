@@ -17,8 +17,9 @@
 //! the chosen world axis's slot, the other columns from the world
 //! axis least aligned with it (so the frame is never degenerate),
 //! and the typed angle turns the result about the world axis it
-//! landed on. The part turns about the centre of its bounds, as the
-//! setup holds them, so it stays on its spot of the table. Pure:
+//! landed on. The part turns about the centre of the picked model's
+//! bounds, as the setup holds them, so unrelated models do not move
+//! the pivot. Pure:
 //! the result is the setup's new part alignment, handed to
 //! `AlignPartToSetup`; the work offset is never touched.
 //!
@@ -121,9 +122,24 @@ pub fn align_from_cylinder(
     // The typed angle, about the world axis it landed on, after the
     // landing: the landed axis stays put, the rest swings by it.
     let rot = swing_about(target, angle_deg, rot);
-    // Turn about the centre of the parts' bounds, as the setup holds
-    // them, so the part stays on its spot of the table.
-    let c = setup_align::part_centre(world).ok_or("there is no part to align - import a model first")?;
+    // Turn about the picked model's bounds, as the setup holds them.
+    // Stock and unrelated models must not change this pivot.
+    let entity = model::find_by_name(world, &pick.entity)
+        .ok_or_else(|| format!("'{}' is no longer in the model - re-pick it", pick.entity))?;
+    let bounds = model::entity_world_aabb(world, &entity)
+        .ok_or_else(|| format!("'{}' carries no geometry - re-pick it", pick.entity))?;
+    let min = [bounds.min.x, bounds.min.y, bounds.min.z];
+    let max = [bounds.max.x, bounds.max.y, bounds.max.z];
+    if min.iter().chain(&max).any(|v| !v.is_finite())
+        || min.iter().zip(&max).any(|(lo, hi)| lo > hi)
+    {
+        return Err(format!("'{}' has no finite model bounds - re-pick it", pick.entity));
+    }
+    let c = Point3::new(
+        0.5 * bounds.min.x + 0.5 * bounds.max.x,
+        0.5 * bounds.min.y + 0.5 * bounds.max.y,
+        0.5 * bounds.min.z + 0.5 * bounds.max.z,
+    );
     let c = transform_point(c, held.pos, held.rot);
     let rc = quat_rotate_point(rot, c);
     let turn = Location { pos: Point3::new(c.x - rc.x, c.y - rc.y, c.z - rc.z), rot };
@@ -148,7 +164,7 @@ pub fn align_from_cylinder(
 /// turns things into (the held alignment while the frame is built,
 /// the resulting alignment while the landing is proved). A flat face
 /// or a non-wall pick is refused by name.
-fn axis_through(world: &World, rot: [f64; 4], g: &GeoSel) -> Result<[f64; 3], String> {
+pub(super) fn axis_through(world: &World, rot: [f64; 4], g: &GeoSel) -> Result<[f64; 3], String> {
     let label = || super::geo_label(world, g);
     let e = model::find_by_name(world, &g.entity)
         .ok_or_else(|| format!("{} is no longer in the model - re-pick it", label()))?;

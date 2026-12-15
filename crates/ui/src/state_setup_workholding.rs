@@ -15,7 +15,7 @@ impl State {
             Ok(c) => {
                 self.history.execute(&self.world, c);
                 self.doc_version += 1;
-                self.status = match max_rpm {
+                *self.status = match max_rpm {
                     Some(r) => format!("{setup}: workholding maximum {r:.0} rpm"),
                     None => format!("{setup} states no workholding maximum rpm"),
                 };

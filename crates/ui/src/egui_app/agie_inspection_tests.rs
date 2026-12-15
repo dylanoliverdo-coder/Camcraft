@@ -7,7 +7,8 @@ use camcraft_app::commands::{DxfOptions, GenerateOperation, ImportDxf};
 use camcraft_app::operation::OpParams;
 use camcraft_app::{machine, model, project, sketch, stock::StockShape, wire_tools};
 use egui::accesskit::Role;
-use egui_kittest::{Harness, kittest::Queryable};
+use crate::egui_app::test_harness::Harness;
+use egui_kittest::kittest::Queryable;
 
 const BUTTON: &str = "Export Agie inspection setup";
 const DXF: &str = "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n\
@@ -202,6 +203,7 @@ fn plain_dxf_wire_page() -> State {
     let (mut st, id) = drawing_state(WIRE_ISO_MCH);
     let params = OpParams::WireContour(WireContourOp {
         condition: "C110".into(),
+        overlap: 0.0,
         top_z: Height::of(HeightReference::TopOfStock, 0.0),
         bottom_z: Height::of(HeightReference::BottomOfStock, 0.0),
         side: WireSide::Die,
@@ -220,6 +222,7 @@ fn plain_dxf_wire_page() -> State {
         four_axis: None,
         sharp_corners: false,
         lead_arc_radius: None,
+        compensation: Default::default(),
     });
     let src = SrcRef::Selection(vec![GeoSel { entity: "shape".into(), feature: FeatureSel::SketchChain(id) }]);
     let cmd = camcraft_app::commands::CreateOperation::new(&st.world, "Die", "Wire", src, params).expect("die cut");

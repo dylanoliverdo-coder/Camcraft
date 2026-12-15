@@ -27,9 +27,11 @@
 //! as an undersize part.
 
 mod after_op;
+pub mod arc_start;
 pub mod cnc;
 pub mod cnc_arc_lattice;
 pub mod cnc_thread;
+pub mod cnc_signal;
 pub mod cnc_torch;
 pub mod cnc_jet;
 mod coolant;
@@ -39,6 +41,8 @@ pub mod engine;
 pub mod explain;
 mod fine_bore;
 pub mod g93;
+pub mod heidenhain_dialect;
+mod heidenhain_profiles;
 pub mod invert;
 pub mod js;
 mod js_host;
@@ -48,21 +52,37 @@ pub mod machine;
 mod machine_rotary;
 mod machine_installation;
 mod machine_travel;
+mod manual_change;
 pub mod nose_tip;
 pub mod options;
 mod options_parse;
 pub mod probe_rec;
+mod probe_size;
 mod program_bounds;
 mod program;
 mod tool_change;
+mod tool_number;
+pub mod trunnion_config;
+mod trunnion_dogleg;
+mod trunnion_frame;
+mod trunnion_ik;
+mod trunnion_opening;
+pub mod trunnion_mount;
 pub mod rotary_cap;
+pub mod arc_fit;
 pub mod arc_guard;
+pub mod cut_resume;
+mod repeat_move;
 pub mod section_mode;
+pub mod table_station;
+pub mod tap_hand;
+pub mod tilt_chain;
 mod upright_after_tilt;
 pub mod work_offset;
 pub mod units;
 pub mod wcs_flip;
 pub mod wcs_rotate;
+pub mod wire_offset;
 
 pub use after_op::AfterOperation;
 pub use coolant::CoolantMode;
@@ -115,8 +135,14 @@ pub struct Dump<'a> {
     pub setup_name: &'a str,
     pub tool_kind: &'a str,
     pub tool_corner_r: f64,
-    /// A flat taper's physical tip diameter in mm and included angle in degrees.
-    pub tool_flat_tip: Option<(f64, f64)>,
+    /// Commentary too (#3372): a tip-formed taper's tip form ("flat",
+    /// "ball") and flat tip diameter (mm), a form mill's preset name.
+    /// Empty / 0 writes no PARAM.
+    pub tool_tip_form: &'a str,
+    pub tool_tip_diameter: f64,
+    /// Included angle in degrees for a square flat taper.
+    pub tool_tip_angle: Option<f64>,
+    pub tool_form_preset: &'a str,
     /// Commentary too (#630): the lathe tool orientation the section's
     /// moves were converted for ([`nose_tip`]) - the code the operator
     /// touches the tool off by. None writes no PARAM.
@@ -140,6 +166,13 @@ pub struct Dump<'a> {
     /// `PARAM WcsFlip` with the letters; none writes nothing, so every
     /// stream of an unflipped setup stays byte-identical.
     pub wcs_flip: [bool; 3],
+    /// The setup's part turn (#326 alignment): the 3x3 rotation row by
+    /// row, then its translation, both document frame to setup frame.
+    /// `Some` only for a turned setup: it writes `PARAM PartTurn` and
+    /// `PARAM PartShift`, so a trunnion post can index the table to the
+    /// very turn the toolpaths were made on. `None` writes nothing, so
+    /// every stream of an unturned setup stays byte-identical.
+    pub part_turn: Option<[f64; 12]>,
     /// Stock bounds in mm: left, right, front, back (XY), plus top Z.
     pub stock: [f64; 4],
     pub stock_top_z: f64,
@@ -235,7 +268,10 @@ impl<'a> Default for Dump<'a> {
             setup_name: "",
             tool_kind: "",
             tool_corner_r: 0.0,
-            tool_flat_tip: None,
+            tool_tip_form: "",
+            tool_tip_diameter: 0.0,
+            tool_tip_angle: None,
+            tool_form_preset: "",
             tool_orientation: None,
             rpm: 0.0,
             clearance_z: 0.0,
@@ -246,6 +282,7 @@ impl<'a> Default for Dump<'a> {
             wcs_yaw: None,
             wcs_rotation_control: false,
             wcs_flip: [false; 3],
+            part_turn: None,
             stock: [0.0; 4],
             stock_top_z: 0.0,
             stock_bottom_z: None,
@@ -302,6 +339,11 @@ pub fn dump(t: &Toolpath, d: &Dump) -> Vec<Record> {
     out.push(Record::Param { name: "OriginX".into(), value: json!(d.origin[0]) });
     out.push(Record::Param { name: "OriginY".into(), value: json!(d.origin[1]) });
     out.push(Record::Param { name: "OriginZ".into(), value: json!(d.origin[2]) });
+    if let Some(t) = d.part_turn {
+        let words = |v: &[f64]| v.iter().map(|x| format!("{x:.9}")).collect::<Vec<_>>().join(" ");
+        out.push(Record::Param { name: "PartTurn".into(), value: json!(words(&t[..9])) });
+        out.push(Record::Param { name: "PartShift".into(), value: json!(words(&t[9..])) });
+    }
     if let Some(yaw) = d.wcs_yaw.filter(|y| y.is_finite() && y.to_radians().abs() > 1e-9) {
         out.push(Record::Param { name: "WcsYaw".into(), value: json!(yaw) });
         out.push(Record::Param {
@@ -478,6 +520,10 @@ pub fn dump(t: &Toolpath, d: &Dump) -> Vec<Record> {
         {
             out.push(Record::Torch(cnc_torch::TorchRec::on(sp)));
         }
+        // #4583: the THC locks and signals that open at this move.
+        if let Some(p) = plasma.filter(|_| k == 0 || anchors[k - 1] < mi) {
+            out.extend(cnc_signal::signals_at(p, mi, false).into_iter().map(Record::Signal));
+        }
         while ci < cycles.len() && cycles[ci].first_move <= mi {
             out.push(Record::Cycle(cycles[ci].clone()));
             ci += 1;
@@ -581,6 +627,9 @@ pub fn dump(t: &Toolpath, d: &Dump) -> Vec<Record> {
             out.push(Record::Thread(None));
             open_thread = None;
         }
+        if let Some(p) = plasma.filter(|_| anchors.get(k + 1).is_none_or(|n| *n > mi)) {
+            out.extend(cnc_signal::signals_at(p, mi, true).into_iter().map(Record::Signal));
+        }
         // ...and put out after the last record of its span (a control-
         // compensated span's programmed moves all anchor on its end).
         if let Some(sp) = plasma.and_then(|p| p.torches.get(lit_next))
@@ -590,6 +639,12 @@ pub fn dump(t: &Toolpath, d: &Dump) -> Vec<Record> {
         {
             out.push(Record::Torch(cnc_torch::TorchRec::off(sp.contour)));
             lit_next += 1;
+        }
+        // #4587: a mark follows the last record of its rapid.
+        if plasma.and_then(|p| p.marks.as_ref()).is_some_and(|ms| ms.at.contains(&mi))
+            && anchors.get(k + 1).is_none_or(|n| *n != mi)
+        {
+            out.push(Record::Mark);
         }
     }
     if open_thread.is_some() {
@@ -610,7 +665,8 @@ pub fn dump(t: &Toolpath, d: &Dump) -> Vec<Record> {
         if axes.is_empty() {
             out.push(Record::Warn { text: "probing: no measuring touch finds an axis - refused".into() });
         } else {
-            out.push(Record::Found(probe_rec::FoundRec { set_wcs: r.set_wcs, tol_mm: r.tol_mm, axes }));
+            let sizes = probe_rec::found_sizes(t);
+            out.push(Record::Found(probe_rec::FoundRec { set_wcs: r.set_wcs, tol_mm: r.tol_mm, axes, sizes }));
         }
     }
     if let Some(t) = d.probe_tol {
@@ -633,7 +689,13 @@ pub fn dump(t: &Toolpath, d: &Dump) -> Vec<Record> {
 /// stated, so a stream without them reads exactly as before and a
 /// script that does not know them ignores them.
 fn comment_params(d: &Dump, out: &mut Vec<Record>) {
-    let texts = [("OperationKind", d.op_kind), ("SetupName", d.setup_name), ("ToolKind", d.tool_kind)];
+    let texts = [
+        ("OperationKind", d.op_kind),
+        ("SetupName", d.setup_name),
+        ("ToolKind", d.tool_kind),
+        ("ToolTipForm", d.tool_tip_form),
+        ("ToolFormPreset", d.tool_form_preset),
+    ];
     for (name, v) in texts {
         if !v.is_empty() {
             out.push(Record::Param { name: name.into(), value: json!(v) });
@@ -642,10 +704,11 @@ fn comment_params(d: &Dump, out: &mut Vec<Record>) {
     if d.tool_corner_r.is_finite() && d.tool_corner_r > 0.0 {
         out.push(Record::Param { name: "ToolCornerRadius".into(), value: json!(d.tool_corner_r) });
     }
-    if let Some((diameter, angle)) = d.tool_flat_tip {
-        out.push(Record::Param { name: "ToolTipForm".into(), value: json!("flat") });
-        out.push(Record::Param { name: "ToolTipDiameter".into(), value: json!(diameter) });
+    if let Some(angle) = d.tool_tip_angle {
         out.push(Record::Param { name: "ToolTipAngle".into(), value: json!(angle) });
+    }
+    if d.tool_tip_diameter.is_finite() && d.tool_tip_diameter > 0.0 {
+        out.push(Record::Param { name: "ToolTipDiameter".into(), value: json!(d.tool_tip_diameter) });
     }
     if let Some(q) = d.tool_orientation {
         out.push(Record::Param { name: "ToolOrientation".into(), value: json!(q) });

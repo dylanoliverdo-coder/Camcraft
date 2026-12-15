@@ -1,8 +1,8 @@
 //! Where the user's cut recipe library lives and how it is edited
 //! (#3073): one `recipes.camrecipes` in the user recipes folder,
 //! resolved like the fixtures folder: `CAMCRAFT_RECIPES`, else
-//! `<platform data dir>/camcraft/recipes`. Saving a recipe is a file
-//! edit, not a document command: nothing here touches a world or the
+//! `<platform data dir>/camcraft/recipes`. Saving, renaming and
+//! deleting a recipe (#6301) are file edits, not document commands: nothing here touches a world or the
 //! undo history, and every write is all or nothing.
 //!
 //! Provenance: our own resolver from the platforms' published per-user
@@ -100,6 +100,43 @@ pub fn add(path: &Path, recipe: CutRecipe, replace: bool) -> Result<(), LibraryE
         lib.retain(|r| r.name != recipe.name);
     }
     lib.push(recipe);
+    save(path, &lib)
+}
+
+/// Delete the recipe `name` from the library at `path`. A name not there
+/// is refused as `NotFound`; nothing is written then.
+pub fn remove(path: &Path, name: &str) -> Result<(), LibraryError> {
+    let mut lib = load(path)?;
+    let before = lib.len();
+    lib.retain(|r| r.name != name);
+    if lib.len() == before {
+        return Err(LibraryError::NotFound(name.to_owned()));
+    }
+    save(path, &lib)
+}
+
+/// Rename the recipe `from` to `to` in the library at `path`. `to` is
+/// trimmed; an empty name is refused, and a name that another recipe
+/// has is refused as `Exists` (a rename never replaces). The same name
+/// writes nothing.
+pub fn rename(path: &Path, from: &str, to: &str) -> Result<(), LibraryError> {
+    let to = to.trim();
+    if to.is_empty() {
+        return Err(LibraryError::Refused("a cut recipe needs a name".to_owned()));
+    }
+    let mut lib = load(path)?;
+    if !lib.iter().any(|r| r.name == from) {
+        return Err(LibraryError::NotFound(from.to_owned()));
+    }
+    if to == from {
+        return Ok(());
+    }
+    if lib.iter().any(|r| r.name == to) {
+        return Err(LibraryError::Exists(to.to_owned()));
+    }
+    for r in lib.iter_mut().filter(|r| r.name == from) {
+        to.clone_into(&mut r.name);
+    }
     save(path, &lib)
 }
 

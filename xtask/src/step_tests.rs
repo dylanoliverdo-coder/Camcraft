@@ -81,7 +81,12 @@ fn batch_prebuilds_each_crate_without_mixing_feature_sets() {
     let root = root();
     let p = plan::batch(&root);
     let builds: Vec<&Step> = p.steps.iter().take_while(|s| crate::lanes::is_build(s)).collect();
-    let want: Vec<String> = BATCH_CRATES.iter().chain(&["ui"]).map(|d| plan::pkg(d)).collect();
+    let want: Vec<String> = BATCH_CRATES
+        .iter()
+        .chain(&["ui"])
+        .map(|d| plan::pkg(d))
+        .chain(std::iter::once("xtask".to_string()))
+        .collect();
     assert_eq!(builds.len(), want.len(), "each batch crate gets its own prebuild step so features match its test steps: {builds:?}");
     for (s, pkg) in builds.iter().zip(&want) {
         let pkgs: Vec<&str> = s.args.windows(2).filter(|w| w[0] == "-p").map(|w| w[1].as_str()).collect();
@@ -105,13 +110,14 @@ fn batch_prebuild_leaves_suite_steps_fresh_with_truck_dev_dep() {
         std::fs::create_dir_all(p.parent().expect("parent")).expect("dir");
         std::fs::write(p, body).expect("write");
     };
-    let members: Vec<String> = ALL_CRATES.iter().map(|d| format!("\"crates/{d}\"")).collect();
+    let mut members: Vec<String> = ALL_CRATES.iter().map(|d| format!("\"crates/{d}\"")).collect();
+    members.push("\"xtask\"".to_string());
     write("Cargo.toml", &format!("[workspace]\nmembers = [{}]\nresolver = \"3\"\n", members.join(", ")));
     write("crates/kernel/Cargo.toml", "[package]\nname = \"camcraft-kernel\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[features]\ndefault = []\ntruck = []\n[dev-dependencies]\ncamcraft-kernel = { path = \".\", features = [\"truck\"] }\n");
     write("crates/kernel/src/lib.rs", "pub fn k() -> bool { cfg!(feature = \"truck\") }\n");
     write("crates/geometry/Cargo.toml", "[package]\nname = \"camcraft-geometry\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\ncamcraft-kernel = { path = \"../kernel\" }\n");
     write("crates/geometry/src/lib.rs", "pub fn g() -> bool { camcraft_kernel::k() }\n");
-    for d in ["cl", "gcode", "tools", "post", "sim", "motion", "gpu"] {
+    for d in ["pathkernel", "cl", "gcode", "tools", "post", "sim", "simview", "motion", "gpu", "ui-kit", "i18n"] {
         write(&format!("crates/{d}/Cargo.toml"), &format!("[package]\nname = \"camcraft-{d}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"));
         write(&format!("crates/{d}/src/lib.rs"), "");
     }
@@ -120,6 +126,8 @@ fn batch_prebuild_leaves_suite_steps_fresh_with_truck_dev_dep() {
     write("crates/app/tests/smoke.rs", "#[test]\nfn smoke_ok() { assert!(!camcraft_app::a()); }\n");
     write("crates/ui/Cargo.toml", "[package]\nname = \"camcraft-ui\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\ncamcraft-app = { path = \"../app\" }\n");
     write("crates/ui/src/lib.rs", "");
+    write("xtask/Cargo.toml", "[package]\nname = \"xtask\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    write("xtask/src/main.rs", "fn main() {}\n");
 
     let p = plan::batch(&fx);
     for build in p.steps.iter().filter(|s| crate::lanes::is_build(s)) {

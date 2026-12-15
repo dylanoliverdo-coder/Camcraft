@@ -42,7 +42,7 @@ pub fn plan_operation(world: &World, p: &Pocket, tool: &str, name: Option<&str>)
         Some(n) => n.to_owned(),
         None => (1..)
             .map(|n| format!("{label}{n}"))
-            .find(|c| model::find_by_name(world, c).is_none())
+            .find(|c| model::name_is_free(world, c))
             .unwrap_or_else(|| label.to_owned()),
     };
     Ok(Planned { name, label, src, params })

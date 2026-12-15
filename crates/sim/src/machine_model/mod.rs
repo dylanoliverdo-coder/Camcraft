@@ -14,7 +14,8 @@
 //! Plain data of this module ([`MachineSpec`]). This crate has no edge
 //! to the machine-file reader: the caller maps its part tree into it.
 //! Parts are listed parent first. A part frame is its parent's frame,
-//! then the part's `offset`, then its own joint. A joint `axis` is the
+//! then the part's `offset`, then its fixed-axis X-Y-Z `rpy` turn (zero
+//! by default, #3640), then its own joint. A joint `axis` is the
 //! direction in which THE PART moves (linear) or turns right-handed
 //! (rotary) for a positive axis value. A part that moves the table runs
 //! against the program axis: its caller states the reversed direction.
@@ -49,18 +50,29 @@
 //! - [`MachineModel::pose`] does not judge travel limits. That is the
 //!   limit check's work; the pose shows where the stated values put the
 //!   bodies.
+//!
+//! ## A URDF model (#3640)
+//!
+//! [`urdf::load`] makes the model from a URDF file instead: one part for
+//! each link, the bodies that the file states (marked
+//! [`BodySource::Urdf`]), a pose by axis letter, and the URDF mechanical
+//! limits ([`MachineModel::limit_findings`]). The laws are in [`urdf`].
 
 use crate::geometry::{Point3, Triangle};
 
 mod check;
+mod generate;
+mod limits;
 mod pose;
-mod shape;
+pub mod shape;
+pub mod urdf;
 mod vec;
 
+pub use generate::generate;
+pub use limits::{LimitFinding, MechanicalLimit};
 pub use shape::SIDES;
 
-use check::{Joint, Link};
-use vec::{cross, unit, V3};
+use check::Link;
 
 /// No length past this (mm): a typo, never a real machine.
 pub const MAX_DIM: f64 = 100_000.0;
@@ -112,6 +124,10 @@ pub struct PartSpec {
     pub pivot: Option<[f64; 3]>,
     /// Where the part frame is in the frame of its parent (mm).
     pub offset: [f64; 3],
+    /// The turn of the part frame at its `offset`, in degrees: fixed-axis
+    /// X-Y-Z roll, pitch and yaw (`R = Rz(yaw) * Ry(pitch) * Rx(roll)`).
+    /// Zero (the default) is no turn.
+    pub rpy: [f64; 3],
     /// `(min, max)`: mm on a linear part, degrees on a rotary part.
     pub travel: Option<(f64, f64)>,
     /// `Some` on a head, with what the machine file states.
@@ -131,6 +147,7 @@ impl PartSpec {
             axis: None,
             pivot: None,
             offset: [0.0; 3],
+            rpy: [0.0; 3],
             travel: None,
             spindle: None,
             tool_station: None,
@@ -157,6 +174,8 @@ pub enum BodyKind {
     Spindle,
     /// The room of the largest tool below the spindle nose. Not steel.
     ToolEnvelope,
+    /// One `<collision>` (or `<visual>`) shape of a URDF link (#3640).
+    Link,
 }
 
 /// Where the shape of a body comes from.
@@ -164,6 +183,8 @@ pub enum BodyKind {
 pub enum BodySource {
     /// Made here from travel and spindle numbers: not the real steel.
     Generated,
+    /// The shape that a URDF file states for a link (#3640).
+    Urdf,
 }
 
 impl BodySource {
@@ -173,6 +194,7 @@ impl BodySource {
     pub fn judged_on(self) -> &'static str {
         match self {
             Self::Generated => "judged on a generated model",
+            Self::Urdf => "judged on a URDF machine model",
         }
     }
 }
@@ -188,24 +210,60 @@ pub struct Body {
     pub triangles: Vec<Triangle>,
 }
 
-/// The generated model: the bodies with each joint at zero, the notes,
-/// and the checked chain that [`MachineModel::pose`] moves them along.
+/// The machine model: the bodies, the notes, and the checked chain that
+/// [`MachineModel::pose`] moves them along.
 #[derive(Clone, Debug)]
 pub struct MachineModel {
-    /// The bodies with each axis value at zero, in part order.
+    /// The bodies in part order, each in the frame of its part (on a
+    /// generated model with no offset: the machine frame at axis zero).
     pub bodies: Vec<Body>,
-    /// One line for each body that was not made, with the part id.
+    /// One line for each body that was not made, with the part id; on a
+    /// URDF model also each `<visual>` fallback and each disagreement of
+    /// a URDF `<limit>` with the machine-file travel.
     pub notes: Vec<String>,
     links: Vec<Link>,
+    /// Empty on a generated model (a pose names part ids); one for each
+    /// driven axis on a URDF model (a pose names axis letters).
+    drives: Vec<pose::Drive>,
+    limits: Vec<MechanicalLimit>,
+    tool_part: Option<usize>,
+    table_part: Option<usize>,
 }
 
 impl MachineModel {
-    /// The bodies in the machine frame for `values`: one `(part id, axis
-    /// value)` for each linear part (mm) and each rotary part (degrees).
-    /// A joint with no value, a value for a fixed or unknown part, a
-    /// part stated two times and a non-finite value refuse by name.
+    /// The id of each part, in part order (a URDF link name on a URDF model).
+    pub fn part_ids(&self) -> impl Iterator<Item = &str> {
+        self.links.iter().map(|l| l.id.as_str())
+    }
+
+    /// The index of the parent of part `part` (lower than `part`); `None`
+    /// on a root and for an index that is not a part.
+    #[must_use]
+    pub fn part_parent(&self, part: usize) -> Option<usize> {
+        self.links.get(part).and_then(|l| l.parent)
+    }
+
+    /// The index of the part that carries the spindle (URDF `tool_link`).
+    #[must_use]
+    pub fn tool_part(&self) -> Option<usize> {
+        self.tool_part
+    }
+
+    /// The index of the part that carries the workpiece (URDF `table_link`).
+    #[must_use]
+    pub fn table_part(&self) -> Option<usize> {
+        self.table_part
+    }
+
+    /// The bodies in the machine frame for `values`. On a generated
+    /// model: one `(part id, axis value)` for each linear part (mm) and
+    /// each rotary part (degrees). On a URDF model: one `(axis letter,
+    /// axis value)` for each driven axis. A joint with no value, a value
+    /// for a fixed or unknown part or axis, a name stated two times and a
+    /// non-finite value refuse by name. No value is clamped to a limit.
     pub fn pose(&self, values: &[(&str, f64)]) -> Result<Vec<Body>, String> {
-        let frames = pose::frames(&self.links, values)?;
+        let stated = pose::joint_values(&self.links, &self.drives, values)?;
+        let frames = pose::frames(&self.links, stated)?;
         let mut out = Vec::with_capacity(self.bodies.len());
         for body in &self.bodies {
             let frame = frames
@@ -224,125 +282,4 @@ impl MachineModel {
         }
         Ok(out)
     }
-}
-
-fn note(id: &str, why: &str) -> String {
-    format!("machine model: part {id}: {why}; no body is generated")
-}
-
-/// The block of a slide with `span` of travel along the unit `axis`, and
-/// its height along z. A part that carries the head stands on `reach`
-/// (`up`); each other part hangs under `-reach`.
-fn slide(axis: V3, span: f64, up: bool, reach: f64) -> (Vec<Triangle>, f64) {
-    // The world axis least along the travel gives the section its square.
-    let least = (0..3).fold(0, |best, k| if axis[k].abs() < axis[best].abs() { k } else { best });
-    let mut world = [0.0; 3];
-    world[least] = 1.0;
-    let u = unit(cross(world, axis)).unwrap_or(world);
-    let v = cross(axis, u);
-    let side = span * SECTION_RATIO;
-    let height = span * axis[2].abs() + side * (u[2].abs() + v[2].abs());
-    let centre = if up { reach + 0.5 * height } else { -reach - 0.5 * height };
-    (shape::block([0.0, 0.0, centre], [axis, u, v], [0.5 * span, 0.5 * side, 0.5 * side]), height)
-}
-
-/// The bodies of a head: the spindle cylinder and the tool envelope, with
-/// a note for each that the numbers do not size. Gives the spindle length
-/// that the parts above stand on (zero with no spindle body).
-fn head(p: &PartSpec, made: &mut Vec<(BodyKind, Vec<Triangle>)>, notes: &mut Vec<String>) -> f64 {
-    let missing = |pairs: [(&str, Option<f64>); 2]| -> String {
-        let names: Vec<String> = pairs.iter().filter(|(_, v)| v.is_none()).map(|(n, _)| format!("no {n}")).collect();
-        names.join(" and ")
-    };
-    let spindle = p.spindle.unwrap_or_default();
-    let mut length = 0.0;
-    if let (Some(d), Some(len)) = (spindle.diameter, spindle.length) {
-        made.push((BodyKind::Spindle, shape::cylinder(0.5 * d, 0.0, len)));
-        length = len;
-    } else {
-        let what = missing([("spindle diameter", spindle.diameter), ("spindle length", spindle.length)]);
-        notes.push(format!("machine model: part {}: {what} is stated; no body is generated for the spindle", p.id));
-    }
-    let station = p.tool_station.unwrap_or_default();
-    if let (Some(len), Some(d)) = (station.max_tool_length, station.max_tool_diameter) {
-        made.push((BodyKind::ToolEnvelope, shape::cylinder(0.5 * d, -len, 0.0)));
-    } else {
-        let what = missing([("max tool length", station.max_tool_length), ("max tool diameter", station.max_tool_diameter)]);
-        notes.push(format!(
-            "machine model: part {}: the tool station states {what}; no body is generated for the tool envelope",
-            p.id
-        ));
-    }
-    length
-}
-
-/// Make the model of `spec`. Degenerate input refuses by the part id and
-/// the key. A part with no number to size it is not an error: it gets no
-/// body and a note.
-pub fn generate(spec: &MachineSpec) -> Result<MachineModel, String> {
-    let links = check::links(spec)?;
-    let n = links.len();
-    // `check::links` proved that each parent index is lower than its
-    // part's, so one pass from the last part up reads each child first.
-    let mut carries = vec![false; n];
-    // The linear travel of the machine along X and Y: the table's sizes.
-    let mut plan = [0.0_f64; 2];
-    for (i, (p, link)) in spec.parts.iter().zip(&links).enumerate().rev() {
-        carries[i] |= p.is_head();
-        if let (true, Some(parent)) = (carries[i], link.parent) {
-            carries[parent] = true;
-        }
-        if let (Joint::Linear { axis }, Some((lo, hi))) = (link.joint, p.travel) {
-            plan[0] += (hi - lo) * axis[0].abs();
-            plan[1] += (hi - lo) * axis[1].abs();
-        }
-    }
-    // How far the bodies that a part carries reach: over the nose plane
-    // for a part that carries the head (`up`), under z = 0 for the others.
-    let (mut up, mut down) = (vec![0.0_f64; n], vec![0.0_f64; n]);
-    let mut bodies = Vec::new();
-    let mut notes: Vec<(usize, String)> = Vec::new();
-    for (i, (p, link)) in spec.parts.iter().zip(&links).enumerate().rev() {
-        let mut made = Vec::new();
-        let mut said = Vec::new();
-        let mut height = if p.is_head() { head(p, &mut made, &mut said) } else { 0.0 };
-        match (link.joint, p.travel) {
-            (Joint::Linear { axis }, Some((lo, hi))) => {
-                let reach = if carries[i] { up[i] + height } else { down[i] };
-                let (triangles, h) = slide(axis, hi - lo, carries[i], reach);
-                made.push((BodyKind::Block, triangles));
-                height += h;
-            }
-            (Joint::Linear { .. }, None) => said.push(note(&p.id, "no travel is stated to size it")),
-            (Joint::Rotary { .. } | Joint::Fixed, _) if p.is_head() => {}
-            (Joint::Rotary { .. }, _) => said.push(note(&p.id, "a rotary part states an angle and no length")),
-            (Joint::Fixed, _) if link.parent.is_none() || !carries[i] => {
-                if plan[0] > 0.0 && plan[1] > 0.0 {
-                    height = BED_RATIO * plan[0].max(plan[1]);
-                    let centre = [0.0, 0.0, -down[i] - 0.5 * height];
-                    let dirs = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-                    made.push((BodyKind::Block, shape::block(centre, dirs, [0.5 * plan[0], 0.5 * plan[1], 0.5 * height])));
-                } else {
-                    said.push(note(&p.id, "no linear travel along both X and Y is stated to size it"));
-                }
-            }
-            (Joint::Fixed, _) => said.push(note(&p.id, "a fixed part between an axis and the head states no size")),
-        }
-        if let Some(parent) = link.parent {
-            let reach = if carries[i] { &mut up } else { &mut down };
-            reach[parent] = reach[parent].max(reach[i] + height);
-        }
-        notes.extend(said.into_iter().map(|s| (i, s)));
-        bodies.extend(made.into_iter().map(|(kind, triangles)| Body {
-            part: i,
-            part_id: p.id.clone(),
-            kind,
-            source: BodySource::Generated,
-            triangles,
-        }));
-    }
-    // The pass ran from the last part up: give the output in part order.
-    bodies.sort_by_key(|b| b.part);
-    notes.sort_by_key(|(i, _)| *i);
-    Ok(MachineModel { bodies, notes: notes.into_iter().map(|(_, s)| s).collect(), links })
 }

@@ -18,6 +18,11 @@
 
 use crate::machining2d::Lead;
 
+mod params;
+mod typed_hole;
+
+pub use typed_hole::{HOLE_EXISTS, TypedHole};
+
 /// Where the cutter radius is taken off the contour (M13.11). In the
 /// computer, the generator walks the cutter-centre path and the control
 /// runs it verbatim (every file before the option). In the control, the
@@ -107,12 +112,23 @@ pub struct Approach {
     /// holes themselves ride the generator call, never this flag.
     /// `false` - the default - never reads a hole.
     pub predrilled: bool,
+    /// "Pre-drilled only" (#1449), read with [`Self::predrilled`]: a
+    /// descent into material that no proved hole serves refuses the
+    /// operation by name ([`PREDRILLED_ONLY_REFUSAL`]); it never stands
+    /// down to the helix or ramp. `false` - the default - keeps the asked
+    /// entry there, named.
+    pub predrilled_only: bool,
     /// Height above the material (mm) a plunge rapids down to before it
     /// feeds (held under the retract plane); also where an angle-bounded
     /// ramp starts on the first level. `0` feeds the whole way from the
     /// traverse plane, as every pre-M11.3 path did; the default is
     /// [`DEFAULT_PLUNGE_HEIGHT`].
     pub plunge_height: f64,
+    /// Where a 2-D vertical plunge changes from rapid to feed (#4720):
+    /// `Auto` - the default - reads [`Self::plunge_height`]; a stated
+    /// offset or absolute Z replaces it for plunges only. Helix, ramp and
+    /// arc entries keep their own start heights.
+    pub feed_start: crate::feed_start::FeedStart,
     /// Approach distance (mm, #3745): how far outside the stock boundary
     /// the entry of a pass that starts Inside or Outside descends, in air,
     /// before it moves in the cut plane onto the first ring. The entry
@@ -132,12 +148,22 @@ pub struct Approach {
     /// the default, every earlier file - steps by the full stepdown and
     /// keeps the remainder in the last step.
     pub equal_steps: bool,
+    /// A typed pre-drilled entry point (#1449, the 2-D pocket only, read
+    /// with [`Self::predrilled`]): a hole that no drilling operation of
+    /// the program proves, taken on the user's explicit choice
+    /// [`TypedHole::exists`] only. `None` - the default - is no typed
+    /// point.
+    pub typed_hole: Option<TypedHole>,
     // --- D: feeds and engagement at entry ---
     /// Feed of ramp, helix and arc descents (mm/min); `0` is the cutting
     /// feed.
     pub ramp_feed: f64,
     /// Feed of the entry's plunges (mm/min); `0` is the op's plunge feed.
     pub plunge_feed: f64,
+    /// Optional feed rate (mm/min) for vertical retracts out of a cut level
+    /// up to that level's rapid-to-feed switch height (#4719, 2D Pocket only).
+    /// `None` (default) keeps rapid vertical retracts unchanged.
+    pub retract_feed: Option<f64>,
     /// Lead-in feed as a percentage of the cutting feed (the contour's
     /// lead-in, a ladder's dive link onto the first cut); `100` is today.
     pub lead_feed_pct: f64,
@@ -172,6 +198,15 @@ pub struct Approach {
     /// into the level's solid - the helix, then the ramp, stand in, or
     /// the operation is refused by name.
     pub center_cutting: bool,
+    /// The corner radius of the tool's tip (mm, #4739): 0 for a square
+    /// end, the radius for a ball, between for a bull nose. Not a saved
+    /// parameter: laid over from the tool for each generation, as
+    /// `center_cutting` is. The 3-D ladder's level fit reads it.
+    pub tool_corner: f64,
+    /// The tool's flute length (mm, #4976), laid over as `tool_corner`
+    /// is. The tip's corner arc stands only up to it: a shorter flute
+    /// has the body above it. Infinite: the arc is whole.
+    pub tool_flute: f64,
     /// The top of the material standing over the operation's region when
     /// it is above the top of the cut (#1559): the stock a Top set below
     /// the faced or raw top carries. Not a saved parameter: the
@@ -181,6 +216,13 @@ pub struct Approach {
     /// the first level - never a rapid into it. `None` (every stored op):
     /// the top of the cut is the material's top, as before.
     pub material_top: Option<f64>,
+    /// #6548: the contour's closed rings step down in place between levels
+    /// where the stay-down proof holds (`machining2d::contour_stay_default`).
+    /// Not a saved parameter: the application lays it over a 2D Contour
+    /// generation's copy where the stored level link is `Auto`, and reads
+    /// the link as `Clearance`. `false` - every other op - keeps the level
+    /// link as stated.
+    pub stay_down_closed: bool,
 }
 
 /// The note prefix of a non-centre-cutting fallback.
@@ -188,6 +230,15 @@ pub const NOT_CENTER_CUTTING: &str = "entry: the tool is not centre-cutting and 
 /// The note that refuses an operation: no legal entry arm for a tool
 /// that is not centre-cutting. Generators turn it into their error.
 pub const CENTER_CUT_REFUSAL: &str = "entry refused: the tool is not centre-cutting";
+
+/// #5612: an entry Ramp with no ramp angle rides the default angle
+/// (`links::DEFAULT_RAMP_ANGLE`) along the first cut; where that ramp is
+/// too short and no helix stands in, the operation is refused by name -
+/// never a steep chord or a plunge into solid. The text does not advise
+/// "set a ramp angle": with an angle set a pass restart with no clear ramp or
+/// helix still takes the old named plunge until #5730 lands.
+pub const RAMP_ENTRY_REFUSAL: &str =
+    "entry refused: no ramp at the default ramp angle and no helix fits; try a smaller helix radius or another entry";
 
 /// A low return crossed an earlier feed and has no proved rapid landing.
 pub const MICROLIFT_REFUSAL: &str = "entry refused: a crossing microlift has no proved rapid landing; use another entry or pocket strategy";
@@ -202,13 +253,27 @@ pub const AIR_ENTRY_REFUSAL: &str = "entry refused: the start-side pass has no s
 pub const OUTSIDE_AIR_REFUSAL: &str =
     "entry refused: no air room for an Outside entry: set a stock, or choose an Inside start or a Helix, Ramp or Plunge entry";
 
+/// #1449: "pre-drilled only" is on, and a descent into material has no
+/// proved hole to go down.
+pub const PREDRILLED_ONLY_REFUSAL: &str = "entry refused: pre-drilled only is on";
+
 /// The refusal a ladder raises for an unsafe entry or return.
 #[must_use]
 pub fn refusal(path: &crate::cl::Toolpath) -> Option<String> {
     path.notes
         .iter()
         .find(|n| {
-            [CENTER_CUT_REFUSAL, MICROLIFT_REFUSAL, AIR_ENTRY_REFUSAL, OUTSIDE_AIR_REFUSAL].iter().any(|r| n.starts_with(r))
+            [
+                CENTER_CUT_REFUSAL,
+                MICROLIFT_REFUSAL,
+                RAMP_ENTRY_REFUSAL,
+                AIR_ENTRY_REFUSAL,
+                OUTSIDE_AIR_REFUSAL,
+                PREDRILLED_ONLY_REFUSAL,
+                crate::feed_start::FEED_START_REFUSAL,
+            ]
+            .iter()
+            .any(|r| n.starts_with(r))
         })
         .cloned()
 }
@@ -239,229 +304,3 @@ impl Default for Approach {
 
 /// The note an over-limit entry leaves, said once.
 pub const ENGAGEMENT_NOTE: &str = "entry: a descent and the cut out of it engage the full tool diameter";
-
-impl Approach {
-    /// Every pre-M11.3 entry, lead and feed.
-    pub const DEFAULT: Approach = Approach {
-        ramp_angle: 0.0,
-        ramp_max_len: 0.0,
-        ramp_to_depth: false,
-        helix_min_radius: 0.0,
-        helix_pitch: 0.0,
-        helix_angle: 0.0,
-        helix_cw: false,
-        arc_radius: 0.0,
-        arc_sweep: 0.0,
-        arc_xy: false,
-        predrilled: false,
-        plunge_height: DEFAULT_PLUNGE_HEIGHT,
-        approach_distance: DEFAULT_APPROACH_DISTANCE,
-        stock_top: None,
-        equal_steps: false,
-        ramp_feed: 0.0,
-        plunge_feed: 0.0,
-        lead_feed_pct: 100.0,
-        max_engagement: 0.0,
-        lead_out: None,
-        ext_in: 0.0,
-        ext_out: 0.0,
-        lead_height: 0.0,
-        overlap: 0.0,
-        axis_start: false,
-        axis_tol: DEFAULT_AXIS_TOL,
-        compensation: Compensation::Computer,
-        center_cutting: true,
-        material_top: None,
-    };
-
-    /// The material's top over the first level (#1559): the top of the
-    /// cut, or the carried stock's top where the application stated one
-    /// above it.
-    #[must_use]
-    pub fn entry_top(&self, top_z: f64) -> f64 {
-        match self.material_top {
-            Some(m) if m.is_finite() && m > top_z => m,
-            _ => top_z,
-        }
-    }
-
-    /// Does the first descent feed through stock above the top of the
-    /// cut (#1559)?
-    #[must_use]
-    pub fn carries_stock(&self, top_z: f64) -> bool {
-        self.entry_top(top_z) > top_z
-    }
-
-    #[must_use]
-    pub fn is_default(&self) -> bool {
-        *self == Self::DEFAULT
-    }
-
-    /// The approach distance outside the stock (#3745), refused by name
-    /// when it is negative, not finite or past 10 m.
-    #[must_use]
-    pub fn approach_distance_refusal(&self) -> Option<&'static str> {
-        let d = self.approach_distance;
-        (!(d.is_finite() && (0.0..=10_000.0).contains(&d))).then_some(APPROACH_DISTANCE_REFUSAL)
-    }
-
-    /// Door sanity: `Err` names the field.
-    pub fn validate(&self) -> Result<(), &'static str> {
-        let len = |v: f64| v.is_finite() && (0.0..=10_000.0).contains(&v);
-        let ang = |v: f64| v.is_finite() && (0.0..90.0).contains(&v);
-        let feed = |v: f64| v.is_finite() && (0.0..=1.0e6).contains(&v);
-        if !ang(self.ramp_angle) {
-            return Err("the entry ramp angle must be 0 (one chord) or between 0 and 90 degrees");
-        }
-        if !len(self.ramp_max_len) {
-            return Err("the maximum ramp length must be zero (no limit) or positive");
-        }
-        if !len(self.helix_min_radius) || !len(self.helix_pitch) {
-            return Err("the helix minimum radius and pitch must be zero or positive");
-        }
-        if !ang(self.helix_angle) {
-            return Err("the helix angle must be 0 (by pitch) or between 0 and 90 degrees");
-        }
-        if !len(self.arc_radius) {
-            return Err("the arc entry radius must be zero (the tool diameter) or positive");
-        }
-        if !(self.arc_sweep.is_finite() && (0.0..=90.0).contains(&self.arc_sweep)) {
-            return Err("the arc sweep must be 0 (cover the drop) or up to 90 degrees");
-        }
-        if !len(self.plunge_height) || !len(self.lead_height) || !len(self.overlap) {
-            return Err("the plunge height, vertical lead-in height and overlap must be zero or positive");
-        }
-        if let Some(why) = self.approach_distance_refusal() {
-            return Err(why);
-        }
-        if !len(self.ext_in) || !len(self.ext_out) {
-            return Err("the lead extensions must be zero or positive");
-        }
-        if !feed(self.ramp_feed) || !feed(self.plunge_feed) {
-            return Err("the entry feeds must be zero (the op's feed) or positive");
-        }
-        if !(self.lead_feed_pct.is_finite() && self.lead_feed_pct > 0.0 && self.lead_feed_pct <= 100.0) {
-            return Err("the lead-in feed must be above 0 and at most 100 percent");
-        }
-        if !(self.max_engagement.is_finite() && (0.0..=1.0).contains(&self.max_engagement)) {
-            return Err("the entry engagement limit must be 0 (off) up to 100 percent of the tool diameter");
-        }
-        if !(self.axis_tol.is_finite() && (0.0..=45.0).contains(&self.axis_tol)) {
-            return Err("the axis tolerance must be between 0 and 45 degrees");
-        }
-        match self.lead_out {
-            None | Some(Lead::None) => {}
-            Some(Lead::Linear { length } | Lead::Perpendicular { length }) if len(length) => {}
-            Some(Lead::Arc { radius } | Lead::Tangential { radius }) if radius > 0.0 && len(radius) => {}
-            Some(_) => return Err("bad lead-out parameters"),
-        }
-        Ok(())
-    }
-
-    /// The feed scale the engagement limit asks of a full-diameter entry
-    /// cut: the limit itself, or `1` when off.
-    #[must_use]
-    pub fn engagement_scale(&self) -> f64 {
-        if self.max_engagement > 0.0 && self.max_engagement < 1.0 { self.max_engagement } else { 1.0 }
-    }
-
-    /// The feed of a ramp, helix or arc descent.
-    #[must_use]
-    pub fn descent_feed(&self, cut: f64) -> f64 {
-        let f = if self.ramp_feed > 0.0 { self.ramp_feed } else { cut };
-        let s = self.engagement_scale();
-        if s < 1.0 { f * s } else { f }
-    }
-
-    /// The feed of an entry plunge.
-    #[must_use]
-    pub fn plunge(&self, op_plunge: f64) -> f64 {
-        if self.plunge_feed > 0.0 { self.plunge_feed } else { op_plunge }
-    }
-
-    /// The feed of the lead-in / the cut out of a descent.
-    #[must_use]
-    pub fn lead_feed(&self, cut: f64) -> f64 {
-        let mut f = cut;
-        if self.lead_feed_pct < 100.0 {
-            f *= self.lead_feed_pct / 100.0;
-        }
-        let s = self.engagement_scale();
-        if s < 1.0 { f * s } else { f }
-    }
-
-    /// The named note when the engagement limit reduced the entry feeds.
-    #[must_use]
-    pub fn engagement_note(&self) -> Option<String> {
-        let s = self.engagement_scale();
-        (s < 1.0).then(|| {
-            format!(
-                "{ENGAGEMENT_NOTE} (100% of D) - over the {:.0}% limit, so their feeds are scaled to {:.0}%",
-                s * 100.0,
-                s * 100.0
-            )
-        })
-    }
-
-    /// The pitch of an entry helix at radius `r`: the angle's, the
-    /// pitch, or `0` (the entry's law).
-    #[must_use]
-    pub fn entry_pitch(&self, r: f64) -> f64 {
-        if self.helix_angle > 0.0 {
-            let p = std::f64::consts::TAU * r * self.helix_angle.to_radians().tan();
-            if p.is_finite() && p > 0.0 { p } else { 0.0 }
-        } else {
-            self.helix_pitch
-        }
-    }
-
-    /// The helix radii to try, largest first: the op's, halving down to
-    /// the minimum (inclusive), at most 16.
-    #[must_use]
-    pub fn helix_radii(&self, r: f64) -> Vec<f64> {
-        let mut out = vec![r];
-        let min = self.helix_min_radius;
-        if !(min > 0.0 && min < r) {
-            return out;
-        }
-        let mut q = r;
-        while out.len() < 16 && q > min {
-            q = (q * 0.5).max(min);
-            out.push(q);
-        }
-        out
-    }
-
-    /// The arc entry's nominal radius: the user's, else `nominal`.
-    #[must_use]
-    pub fn arc_nominal(&self, nominal: f64) -> f64 {
-        if self.arc_radius > 0.0 { self.arc_radius } else { nominal }
-    }
-
-    /// The arc's sweep cap in radians (`0` none).
-    #[must_use]
-    pub fn arc_sweep_rad(&self) -> f64 {
-        self.arc_sweep.to_radians()
-    }
-
-    /// Does the entry Ramp zig-zag (an angle is set)?
-    #[must_use]
-    pub fn ramp_zigs(&self) -> bool {
-        self.ramp_angle > 0.0
-    }
-
-    /// The point a ramp chord `leg -> e` starts at under the leg limit:
-    /// `leg` itself, or the point `ramp_max_len` back from `e` along the
-    /// chord (a sub-segment of the proved chord - proved with it).
-    #[must_use]
-    pub fn ramp_start(&self, leg: crate::geo2d::Point2, e: crate::geo2d::Point2) -> crate::geo2d::Point2 {
-        let (dx, dy) = (leg.x - e.x, leg.y - e.y);
-        let l = dx.hypot(dy);
-        if !(self.ramp_max_len > 0.0 && l.is_finite() && l > self.ramp_max_len) {
-            return leg;
-        }
-        let t = self.ramp_max_len / l;
-        let q = crate::geo2d::Point2::new(e.x + dx * t, e.y + dy * t);
-        crate::geo2d::Point2::new(crate::cl::lattice(q.x), crate::cl::lattice(q.y))
-    }
-}

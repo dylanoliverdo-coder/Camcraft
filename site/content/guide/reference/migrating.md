@@ -21,8 +21,10 @@ setup creation order and stored tool reservations.
 
 Generate each **part-off** operation again before posting an older
 project. The kerf now lies entirely on the bar side of the parting plane;
-an earlier cached path cannot post until it is regenerated
-([#3452](https://github.com/NeoTech/Camcraft/issues/3452)).
+an earlier cached path cannot post until it is regenerated.
+
+Later releases changed the project format again. The release notes list
+each change, and an older CamCraft refuses a newer project.
 
 For a **STEP** file with no length unit, the desktop app asks whether the
 model was drawn in **millimetres** or **inches**. Choose the intended
@@ -37,6 +39,10 @@ The route is: export your tool list from your current CAM system in a neutral
 form (most systems can write a CSV or spreadsheet tool list), map its columns
 onto CamCraft's tool fields, write a CamCraft tool library file, and import
 that.
+
+A Tormach PathPilot tool table (`.csv`) or a Hurco WinMax table (`.TCM`)
+needs no such file: CamCraft imports it directly. See
+[Machine tool tables](@/guide/set-up/tools.md#machine-tool-tables-tormach-pathpilot-and-hurco-winmax).
 
 ### The tool library file
 
@@ -55,7 +61,8 @@ too. It looks like this:
 }
 ```
 
-- `format` and `version` must be exactly as shown. `units` is optional, and
+- `format` must be exactly as shown. `version` is 1 for this simple form;
+  CamCraft reads versions 1 to 9. `units` is optional, and
   if present must be `"mm"`: every length in the file is in millimetres,
   whatever units the app displays. Convert inch tool sheets before writing
   the file.

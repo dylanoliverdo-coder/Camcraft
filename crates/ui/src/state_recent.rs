@@ -32,7 +32,7 @@ impl State {
         self.recent = lists;
         self.recent_store = Some(path);
         if let Some(why) = note {
-            self.status = why;
+            *self.status = why;
         }
     }
 
@@ -64,9 +64,10 @@ impl State {
     pub(crate) fn open_recent(&mut self, kind: RecentKind, path: PathBuf) {
         let entry = RecentEntry::of(&path);
         if entry.missing {
-            self.status = entry.refusal(kind);
+            self.fail("Open", "open refused", entry.refusal(kind));
             return;
         }
+        self.clear_reason("Open");
         match kind {
             RecentKind::Project => self.open_project_path(path),
             RecentKind::Model => self.import_path(path),
@@ -78,7 +79,7 @@ impl State {
         if self.recent.clear(kind) {
             self.persist_recent();
         }
-        self.status = format!("recent {}s cleared", kind.noun());
+        *self.status = format!("recent {}s cleared", kind.noun());
     }
 
     fn persist_recent(&self) {

@@ -32,7 +32,9 @@ use crate::geo2d::{Point2, Region};
 use crate::geometry::Point3;
 
 use super::adaptive::{Spine, medial_spine, widest_point};
-use super::adaptive_troch_clean::{emit_cleanup, plan_cleanup};
+pub(super) use super::adaptive_troch_check::confined;
+use super::adaptive_troch_check::{cleanup_engagement_note, plan_cleanup_checked};
+use super::adaptive_troch_clean::{cleanup_peck_count, emit_cleanup};
 use super::adaptive_troch_lanes::{clearance, narrow_err, plan_all_lanes, rest_share, straightened, trochoid_params};
 use super::face::GenError;
 use super::pocket::{PocketParams, PocketStrategy};
@@ -52,7 +54,7 @@ const WALL_MARGIN: f64 = 0.01;
 
 /// A cutter-centre point this far (mm) outside the area is outside it
 /// (the path's own lattice and the area's offset quantisation).
-const CONFINE_TOL: f64 = 2e-3;
+pub(super) const CONFINE_TOL: f64 = 2e-3;
 
 /// The share of the region the lane may leave out of reach before the
 /// method is refused; under it the rest is said in the notes ...
@@ -171,8 +173,9 @@ pub(super) fn trochoidal_inside(
     }
     let planned = plan_all_lanes(region, &center, p, t)?;
     let reach = if p.stock_to_leave > 0.0 { region.offset(-p.stock_to_leave)? } else { region.clone() };
-    let (clean, final_cleared) =
-        plan_cleanup(&center, &reach, &planned.used_center, &planned.cleared, p.tool_diameter, p.optimal_load, p.climb, t)?;
+    let clean =
+        plan_cleanup_checked(region, &center, &reach, &planned.layouts, &planned.used_center, &planned.cleared, p, t)?;
+    let final_cleared = clean.cleared;
 
     let zs = super::equal_steps::cut_levels_for(p.top_z, &p.links.approach,p.bottom_z, p.stepdown)?;
     let hop = p.retract_z.unwrap_or(p.clearance_z);
@@ -183,6 +186,9 @@ pub(super) fn trochoidal_inside(
     // #1559: over stock carried above the top of the cut, the first
     // level's entry starts at its plunge height and feeds down.
     let mut above = p.links.approach.entry_top(p.top_z);
+    if !clean.chains.is_empty() && let Some(&z0) = zs.first() {
+        cleanup_peck_count(above, z0, p.stepdown).map_err(renamed)?;
+    }
     for (zi, &z) in zs.iter().enumerate() {
         for (li, lay) in planned.layouts.iter().enumerate() {
             if zi > 0 || li > 0 {
@@ -196,7 +202,7 @@ pub(super) fn trochoidal_inside(
             bld.push(MoveKind::Rapid, p3(lay.entry, from), None);
             emit_level(&mut bld, &lay.lay, &lay.tp, z, from, true, lay.open).map_err(|e| renamed(e).with_ghost_moves(bld.moves()))?;
         }
-        emit_cleanup(&mut bld, &clean, p, z, above, hop);
+        emit_cleanup(&mut bld, &clean.chains, p, z, above, hop).map_err(|e| renamed(e).with_ghost_moves(bld.moves()))?;
         above = z;
     }
     let at = bld.at();
@@ -223,8 +229,17 @@ pub(super) fn trochoidal_inside(
             t.max_engagement
         ));
     }
-    if !clean.is_empty() {
-        bld.note(format!("{WHO}: {} corner/wall clean-up pass(es) emitted", clean.len()));
+    if !clean.chains.is_empty() {
+        bld.note(format!("{WHO}: {} corner/wall clean-up pass(es) emitted", clean.chains.len()));
+    }
+    if clean.step_reduced {
+        bld.note(format!(
+            "{WHO}: clean-up peel step was reduced to hold the {:.1} deg engagement limit (measured {:.1} deg)",
+            t.max_engagement, clean.max_deg
+        ));
+    }
+    if let Some((deg, at)) = clean.exceeded {
+        bld.note(cleanup_engagement_note(deg, at, t.max_engagement));
     }
     let rest = rest_share(&reach, &final_cleared);
     if rest > REST_NOTE {
@@ -240,6 +255,9 @@ pub(super) fn trochoidal_inside(
 
     let path = bld.finish();
     check_path(&path, &center)?;
+    // A custom limit is held by the WHOLE path - lanes, links, clean-up,
+    // every level - or the path is refused (#3849 keeps this refusal; the
+    // clean-up check above only steps the peel down first).
     if t.max_engagement != DEFAULT_MAX_ENGAGEMENT {
         let spec = crate::quality::QualitySpec::new(p.tool_diameter);
         let mut stock = crate::quality::stock_for(region, p.top_z, p.bottom_z, p.tool_diameter, &spec)
@@ -344,22 +362,6 @@ pub(super) fn cut_lane(center: &Region, chain: &[Point2], b: f64, p: &PocketPara
         path.notes.push(format!("{WHO}: the loops enter by their own bore helix at the lane's start - the Entry setting is not read"));
     }
     Ok(path)
-}
-
-/// The first cutter-centre point of a cutting move of `path` outside
-/// `center` (grown by [`CONFINE_TOL`]), if any.
-pub(super) fn confined(path: &Toolpath, center: &Region) -> Result<Option<Point3>, GenError> {
-    let grown = center.offset(CONFINE_TOL)?;
-    for m in path.moves.iter().filter(|m| m.kind != MoveKind::Rapid) {
-        for (a, b) in m.segments3(0.01) {
-            for q in [a, b] {
-                if !grown.contains(Point2::new(q.x, q.y)) {
-                    return Ok(Some(q));
-                }
-            }
-        }
-    }
-    Ok(None)
 }
 
 /// The slot planner's words under the method's name.

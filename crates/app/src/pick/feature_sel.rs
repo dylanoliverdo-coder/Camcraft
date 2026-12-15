@@ -16,8 +16,8 @@ use crate::geometry::feature::{self, Chain};
 use crate::model;
 use crate::operation::{FeatureSel, GeoSel};
 
-use super::feature_graph::{FeatureGraph, feature_graph_shared};
-use super::feature_pick::{FeaturePick, PickQuery, PickTarget, pick_feature};
+use super::feature_graph::{FeatureGraph, feature_graph_shared_in};
+use super::feature_pick::{FeaturePick, PickKinds, PickQuery, PickTarget, pick_bodies_of, pick_feature};
 
 /// What an edge pick selects.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -31,21 +31,29 @@ pub enum EdgeUnit {
     Segment,
 }
 
-/// The feature graph of the named entity's mounted facets (shared cache:
-/// a pointer compare on a hit).
+/// The feature graph of the named entity's mounted facets, with their
+/// source faces when the import knows them (#6582; shared cache: a pointer
+/// compare on a hit).
 #[must_use]
 pub fn graph_of(world: &World, entity: &str) -> Option<Arc<FeatureGraph>> {
     let e = model::find_by_name(world, entity)?;
     let tris = model::facets_of(world, &e)?;
-    Some(feature_graph_shared(&tris))
+    Some(feature_graph_shared_in(&tris, super::source_partition(world, &e).as_ref()))
 }
 
+/// The chain an edge pick stores: the unit asked for when it runs along
+/// feature edges only, else the next narrower unit that does (#6582: a
+/// tangent source seam whose topology chain or run wanders on into the
+/// facet seams of a fan) - Chain, then Run, then the one Segment. A unit
+/// that is already a feature chain keeps its id, so no stored pick moves.
 fn edge_selection(g: &FeatureGraph, edge: u32, unit: EdgeUnit) -> Option<FeatureSel> {
     let has = |c: &&Chain| c.edges.contains(&edge);
+    let clean = |cs: &[Chain]| cs.iter().find(has).filter(|c| is_feature_chain(g, c)).map(|c| c.id);
+    let segment = || feature::singleton_chain_id(&g.features, edge);
     let id = match unit {
-        EdgeUnit::Segment => feature::singleton_chain_id(&g.features, edge)?,
-        EdgeUnit::Run => g.runs().iter().find(has)?.id,
-        EdgeUnit::Chain => g.chains().iter().find(has)?.id,
+        EdgeUnit::Segment => segment()?,
+        EdgeUnit::Run => clean(g.runs()).or_else(segment)?,
+        EdgeUnit::Chain => clean(g.chains()).or_else(|| clean(g.runs())).or_else(segment)?,
     };
     Some(FeatureSel::Chain(id))
 }
@@ -154,4 +162,55 @@ pub fn check_pickable(world: &World, g: &GeoSel) -> Result<(), String> {
             g.entity
         )),
     }
+}
+
+/// What a double-click on a face takes (#5890): the tangent band the face
+/// belongs to, else what a plain click takes. A plain click picks the one
+/// face - a flat or one curved wall - never the band.
+#[must_use]
+pub fn tangent_selection(graph: &FeatureGraph, pick: &FeaturePick) -> Option<FeatureSel> {
+    let PickTarget::Face { face, sel, .. } = &pick.target else { return None };
+    graph.faces.get(*face as usize).and_then(|w| w.tangent.clone()).or_else(|| sel.clone())
+}
+
+/// Every pickable feature of the requested `kinds` across the visible part
+/// bodies (never stock, never fixtures, respecting `skip`), in body order,
+/// each once (#6099). Edge picks use individual runs (`EdgeUnit::Run`) so a
+/// modifier-click on one edge removes only that edge.
+#[must_use]
+pub fn all_pickable(world: &World, kinds: PickKinds, skip: impl Fn(&str) -> bool) -> Vec<GeoSel> {
+    let bodies = pick_bodies_of(world, skip);
+    let mut out: Vec<GeoSel> = Vec::new();
+    let mut push = |entity: &str, feature: FeatureSel| {
+        if !out.iter().any(|g| g.entity == entity && g.feature == feature) {
+            out.push(GeoSel { entity: entity.to_string(), feature });
+        }
+    };
+    for b in &bodies {
+        let is_part = !b.stock
+            && model::find_by_name(world, &b.name)
+                .is_some_and(|e| model::is_model(world, &e) && !model::is_fixture(world, &e));
+        if !is_part {
+            continue;
+        }
+        let g = &b.graph;
+        if kinds.faces {
+            for f in &g.faces {
+                if let Some(ref sel) = f.sel {
+                    push(&b.name, sel.clone());
+                }
+            }
+        }
+        if kinds.edges {
+            for c in g.runs().iter().filter(|c| is_feature_chain(g, c)) {
+                push(&b.name, FeatureSel::Chain(c.id));
+            }
+        }
+        if kinds.points {
+            for p in &g.points {
+                push(&b.name, FeatureSel::Vertex(p.id));
+            }
+        }
+    }
+    out
 }

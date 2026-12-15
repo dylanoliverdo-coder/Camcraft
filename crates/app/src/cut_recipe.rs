@@ -5,11 +5,11 @@
 //! one step (`commands::ApplyCutRecipe`). The geometry is not part of a
 //! recipe: the caller names the new source when it applies one.
 //!
-//! The library is one `recipes.camrecipes` file in a small
-//! `camcraft-recipes/1` envelope, the fixture library's shape: a strict
-//! reader that refuses the whole file by entry name, and a writer whose
-//! save -> load -> save is byte-stable. Parameters are written in the
-//! exact form a `.camproj` holds them (`project::ParamsDto`).
+//! The library is one `recipes.camrecipes` file. It uses version 1 unless
+//! any recipe has a nonzero floor allowance, in which case it uses
+//! version 2. An invalid entry causes the reader to refuse the whole file
+//! by entry name. Save -> load -> save is byte-stable. Parameters are
+//! written in the same form as in a `.camproj` (`project::ParamsDto`).
 //!
 //! Provenance: our own format and domain model; no vendor recipe,
 //! template or wording was consulted (#3066 clean-room boundary).
@@ -24,12 +24,13 @@ use crate::tools::WorkMaterial;
 
 mod store;
 
-pub use store::{ENV_VAR, LIBRARY_FILE, LibraryError, add, find, library_path, load, user_dir, user_dir_for};
+pub use store::{ENV_VAR, LIBRARY_FILE, LibraryError, add, find, library_path, load, remove, rename, user_dir, user_dir_for};
 
 /// The envelope's `format` tag.
 pub const FORMAT: &str = "camcraft-recipes";
-/// The envelope's `version`; a reader refuses any other.
+/// The original envelope version, also written for all-zero libraries.
 pub const VERSION: u64 = 1;
+const FLOOR_STOCK_VERSION: u64 = 2;
 
 /// One saved recipe.
 #[derive(Clone, Debug, PartialEq)]
@@ -73,12 +74,15 @@ impl CutRecipe {
     }
 }
 
-fn entry_to_json(r: &CutRecipe) -> Result<Value, String> {
-    let params = project::params_to_json(&r.params);
+fn entry_to_json(r: &CutRecipe) -> Result<(Value, bool), String> {
+    let dto = project::ParamsDto::from_params(&r.params);
+    let has_floor_stock = dto.has_nonzero_floor_stock();
+    let params = serde_json::to_value(dto).unwrap_or(Value::Null);
     if params.is_null() {
         return Err(format!("cut recipe '{}': its parameters cannot be written", r.name));
     }
-    Ok(json!({ "name": r.name, "tool": r.tool, "material": r.material, "params": params }))
+    let entry = json!({ "name": r.name, "tool": r.tool, "material": r.material, "params": params });
+    Ok((entry, has_floor_stock))
 }
 
 fn entry_from_json(v: &Value, index: usize) -> Result<CutRecipe, String> {
@@ -106,13 +110,18 @@ fn entry_from_json(v: &Value, index: usize) -> Result<CutRecipe, String> {
 /// The library text for `recipes`. Two recipes with one name are refused.
 pub fn to_text(recipes: &[CutRecipe]) -> Result<String, String> {
     let mut entries = Vec::with_capacity(recipes.len());
+    let mut version = VERSION;
     for (i, r) in recipes.iter().enumerate() {
         if recipes[..i].iter().any(|o| o.name == r.name) {
             return Err(format!("cut recipe '{}' is saved twice", r.name));
         }
-        entries.push(entry_to_json(r)?);
+        let (entry, has_floor_stock) = entry_to_json(r)?;
+        if has_floor_stock {
+            version = FLOOR_STOCK_VERSION;
+        }
+        entries.push(entry);
     }
-    let doc = json!({ "format": FORMAT, "version": VERSION, "recipes": entries });
+    let doc = json!({ "format": FORMAT, "version": version, "recipes": entries });
     serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())
 }
 
@@ -124,8 +133,8 @@ pub fn parse(text: &str) -> Result<Vec<CutRecipe>, String> {
         return Err(format!("not a cut recipe library (format is not '{FORMAT}')"));
     }
     match doc.get("version").and_then(Value::as_u64) {
-        Some(VERSION) => {}
-        other => return Err(format!("cut recipe library version {other:?} is not {VERSION}")),
+        Some(VERSION | FLOOR_STOCK_VERSION) => {}
+        other => return Err(format!("cut recipe library version {other:?} is not {VERSION} or {FLOOR_STOCK_VERSION}")),
     }
     let list = doc.get("recipes").and_then(Value::as_array).ok_or("cut recipe library has no recipes list")?;
     let mut out: Vec<CutRecipe> = Vec::with_capacity(list.len());

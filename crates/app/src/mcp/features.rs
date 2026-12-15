@@ -8,6 +8,9 @@
 //! Provenance: our own read-only view over `geometry::feature`'s topology
 //! (this repo's M1.5 / M13.4 design); no vendor material consulted.
 
+#[path = "features_sketch.rs"]
+mod features_sketch;
+
 use super::pick::{feature_id, req_model};
 use super::tools::req_str;
 use crate::geometry::feature::{self, FaceKind, Features, LoopKind};
@@ -15,11 +18,11 @@ use crate::geometry::{transform_point, Point3};
 use crate::model;
 use crate::operation::{FeatureSel, GeoSel};
 use crate::pick::align::outward_normal;
-use crate::pick::{FeatureGraph, feature_chains, feature_graph_shared};
+use crate::pick::{FeatureGraph, feature_chains, feature_graph_shared_in, source_partition};
 use crate::schema::Location;
 use crate::script::{fnum, Env};
 
-use flecs_ecs::prelude::{Entity, World};
+use flecs_ecs::prelude::World;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
@@ -31,7 +34,6 @@ const MAX_LIMIT: usize = 20_000;
 
 const KINDS: [&str; 4] = ["faces", "chains", "patches", "vertices"];
 const ALL_KINDS: [&str; 5] = ["faces", "chains", "patches", "vertices", "layers"];
-const SKETCH_KINDS: [&str; 2] = ["chains", "layers"];
 
 fn world_pt(loc: &Location, p: [f64; 3]) -> Point3 {
     transform_point(Point3::new(p[0], p[1], p[2]), loc.pos, loc.rot)
@@ -148,7 +150,9 @@ fn faces_view(
     let by_edge = edge_chains(g);
     // Strip -> welded smooth face, so a strip names the logical face too.
     let mut patch_of: HashMap<u64, u64> = HashMap::new();
-    for p in feature::patches(f) {
+    // A strip names its tangent band (the long-standing meaning), so the
+    // bands go in last and win over the single curved faces (#5890).
+    for p in feature::face_patches(f).into_iter().chain(feature::tangent_patches(f)) {
         for fid in p.faces {
             patch_of.insert(fid, p.id);
         }
@@ -194,14 +198,23 @@ fn chains_view(
         .take(limit)
         .map(|c| {
             let pts = feature::chain_points(f, c);
+            let distance = |a: &[f64; 3], b: &[f64; 3]| {
+                let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+            };
             let length: f64 = pts
                 .windows(2)
-                .map(|w| {
-                    let d = [w[1][0] - w[0][0], w[1][1] - w[0][1], w[1][2] - w[0][2]];
-                    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
-                })
+                .map(|w| distance(&w[0], &w[1]))
                 .filter(|l| l.is_finite())
-                .sum();
+                .sum::<f64>()
+                + if c.closed {
+                    pts.first().zip(pts.last()).map_or(0.0, |(first, last)| {
+                        let closing = distance(last, first);
+                        if closing.is_finite() { closing } else { 0.0 }
+                    })
+                } else {
+                    0.0
+                };
             json!({
                 "id": feature_id(&FeatureSel::Chain(c.id)),
                 "name": crate::pick::label_in_table(names, name, &FeatureSel::Chain(c.id)),
@@ -287,111 +300,11 @@ fn limit_of(a: &Map<String, Value>) -> Result<usize, String> {
     }
 }
 
-fn sketch_chains_view(
-    w: &World,
-    name: &str,
-    sketch: &crate::schema::Sketch,
-    pose: &Location,
-    limit: usize,
-) -> (Vec<Value>, usize) {
-    let all: Vec<_> = sketch.data.chains().all().collect();
-    let rows = all
-        .iter()
-        .take(limit)
-        .map(|c| {
-            let local = c.sample(0.05);
-            let pts_3d: Vec<[f64; 3]> = local.iter().map(|p| [p.x, p.y, 0.0]).collect();
-            let sel = FeatureSel::SketchChain(c.id());
-            let (nesting, nesting_error) = match c.nesting() {
-                Some(Ok(n)) => (
-                    json!(match n.role {
-                        crate::geometry::sketch_chains::LoopRole::Outer => "outer",
-                        crate::geometry::sketch_chains::LoopRole::Hole => "hole",
-                    }),
-                    Value::Null,
-                ),
-                Some(Err(e)) => (Value::Null, json!(e.to_string())),
-                None => (Value::Null, Value::Null),
-            };
-            json!({
-                "id": feature_id(&sel),
-                "name": crate::pick::geo_label(w, &GeoSel { entity: name.to_owned(), feature: sel }),
-                "layer": c.layer(),
-                "closed": c.is_closed(),
-                "nesting": nesting,
-                "nesting_error": nesting_error,
-                "primitives": c.segments().len(),
-                "length": fnum(c.length()),
-                "start": pts_3d.first().map(|p| pt(world_pt(pose, *p))),
-                "end": pts_3d.last().map(|p| pt(world_pt(pose, *p))),
-                "bounds": bounds(pose, pts_3d),
-            })
-        })
-        .collect();
-    (rows, all.len())
-}
-
-fn sketch_layers_view(w: &World, name: &str, sketch: &crate::schema::Sketch, limit: usize) -> (Vec<Value>, usize) {
-    let layers = sketch.data.layers();
-    let chains = sketch.data.chains();
-    let rows = layers
-        .iter()
-        .take(limit)
-        .map(|layer| {
-            let member = chains.by_layer(layer);
-            let closed_count = member.iter().filter(|c| c.is_closed()).count();
-            let open_count = member.len() - closed_count;
-            let chain_ids: Vec<String> = member
-                .iter()
-                .map(|c| feature_id(&FeatureSel::SketchChain(c.id())))
-                .collect();
-            let sel = FeatureSel::SketchLayer(layer.clone());
-            json!({
-                "id": feature_id(&sel),
-                "name": crate::pick::geo_label(w, &GeoSel { entity: name.to_owned(), feature: sel }),
-                "layer": layer,
-                "closed_count": closed_count,
-                "open_count": open_count,
-                "chains": chain_ids,
-            })
-        })
-        .collect();
-    (rows, layers.len())
-}
-
-fn sketch_features(
-    env: &Env,
-    name: &str,
-    e: Entity,
-    sketch: crate::schema::Sketch,
-    a: &Map<String, Value>,
-) -> Result<Value, String> {
-    let w = &env.world;
-    let pose = crate::sketch::world_pose(w, &e)
-        .ok_or_else(|| format!("DXF profile '{name}' has no stock to lie on - set up stock first"))?;
-    let kinds = wanted_kinds(a, &SKETCH_KINDS)?;
-    let limit = limit_of(a)?;
-    let mut out = json!({ "model": name, "kind": "sketch", "frame": "world", "truncated": false });
-    let mut truncated = false;
-    for k in kinds {
-        let (rows, total) = match k {
-            "chains" => sketch_chains_view(w, name, &sketch, &pose, limit),
-            "layers" => sketch_layers_view(w, name, &sketch, limit),
-            _ => (Vec::new(), 0),
-        };
-        truncated |= rows.len() < total;
-        out[k] = Value::Array(rows);
-        out[format!("{k}_total")] = json!(total);
-    }
-    out["truncated"] = json!(truncated);
-    Ok(out)
-}
-
 pub(super) fn list_features(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> {
     let name = req_str(a, "model")?;
     let w = &env.world;
     if let Some((e, sketch)) = crate::sketch::find(w, name) {
-        return sketch_features(env, name, e, sketch, a);
+        return features_sketch::list_features(env, name, e, sketch, a);
     }
     let kinds = wanted_kinds(a, &KINDS)?;
     // #1944: compact rows, and a chat-sized page unless `limit` says otherwise.
@@ -408,12 +321,14 @@ pub(super) fn list_features(env: &mut Env, a: &Map<String, Value>) -> Result<Val
         _ => req_model(env, name)?,
     };
     let tris = model::facets_of(w, &e).ok_or_else(|| format!("'{name}' has no geometry to pick from"))?;
-    let g = feature_graph_shared(&tris);
+    let g = feature_graph_shared_in(&tris, source_partition(w, &e).as_ref());
     let names = crate::pick::feature_names_of(w, &e);
     let f = &*g.features;
     let loc = model::transform_of(w, &e).unwrap_or_default();
     let mut out = json!({ "model": name, "frame": "world", "truncated": false });
     let mut truncated = false;
+    // #3915: SolidCraft names on the face and patch rows of a `.sc` model.
+    let source = super::source_names::Listing::of(w, &e, &kinds);
     for k in kinds {
         let (rows, total) = match k {
             "faces" => faces_view(w, name, names.as_deref(), &g, &loc, limit),
@@ -424,10 +339,16 @@ pub(super) fn list_features(env: &mut Env, a: &Map<String, Value>) -> Result<Val
         };
         truncated |= rows.len() < total;
         let rows = if compact { super::compact::compact_rows(k, rows) } else { rows };
+        let rows = source.annotate(k, rows);
         out[k] = Value::Array(rows);
         out[format!("{k}_total")] = json!(total);
     }
     out["truncated"] = json!(truncated);
+    // #6539: `faces_total` counts mesh planes, not the faces of the solid:
+    // a curved face of the model is one entry for each of its facets. Say
+    // so, and give the facet count and the smooth-face count beside it.
+    out["facets_total"] = json!(tris.len());
+    out["faces_basis"] = json!("mesh planes: a flat region counts once, a curved face once per facet; patches_total counts smooth faces");
     if compact {
         out["compact"] = json!(true);
     }

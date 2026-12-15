@@ -101,14 +101,14 @@ fn degenerate_moves_and_fractions_cut_nothing() {
 }
 
 fn seg(from: Point3, to: Point3, secs: f64, dwell: f64) -> Seg {
-    Seg { from, to, arc: None, secs, dwell, feed: Some(500.0), op: 0, abc: ([0.0; 3], [0.0; 3]), pl: secs, rl: 0.0 }
+    Seg { from, to, arc: None, secs, dwell, feed: Some(500.0), op: 0, abc: ([0.0; 3], [0.0; 3]), pl: secs, rl: 0.0, rot: None, work: None }
 }
 
 #[test]
 fn the_playhead_fraction_follows_the_drawn_tool() {
     let a = Point3::new(0.0, 0.0, 0.0);
     let b = Point3::new(10.0, 0.0, 0.0);
-    let sc = Script { ops: vec!["Op".into()], segs: vec![seg(a, b, 4.0, 1.0), seg(b, a, 2.0, 0.0)], cum: vec![5.0, 7.0], total: 7.0, truncated: false };
+    let sc = Script { ops: vec!["Op".into()], segs: vec![seg(a, b, 4.0, 1.0), seg(b, a, 2.0, 0.0)], cum: vec![5.0, 7.0], total: 7.0, ..Script::default() };
     assert_eq!(sc.travelled(1.0), 0.25);
     assert_eq!(sc.travelled(4.5), 1.0, "a dwell stands at the move's end");
     assert_eq!(sc.travelled(6.0), 0.5);

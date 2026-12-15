@@ -13,7 +13,7 @@ use crate::schema::{Location, Operation, OperationMeta, Toolpath};
 use crate::setup;
 use crate::verify::Warning;
 
-use super::gates::{area_gate, family_gate, heights_gate, infeed_plan_gate, sinker_gate, slot_gate, tool_door, tool_gate, valid_src, wire_gate};
+use super::gates::{area_gate, family_gate, heights_gate, infeed_plan_gate, rotary_radial_gate, sinker_gate, slot_gate, tool_door, tool_gate, valid_src, wire_gate};
 
 /// Create an operation entity. Deliberately does not generate: a new
 /// operation reads "never generated" until `GenerateOperation` runs, the
@@ -84,7 +84,20 @@ impl CreateOperation {
         params: OpParams,
         named_entry: bool,
     ) -> Result<Self, CommandError> {
-        Self::build(world, name, tool, src, params, false, named_entry)
+        Self::build(world, name, tool, src, params, false, named_entry, None)
+    }
+
+    /// Create an operation with an optional per-operation spindle speed override (#5172).
+    pub fn with_spindle_rpm(
+        world: &World,
+        name: &str,
+        tool: &str,
+        src: SrcRef,
+        params: OpParams,
+        spindle_rpm: Option<f64>,
+        named_entry: bool,
+    ) -> Result<Self, CommandError> {
+        Self::build(world, name, tool, src, params, false, named_entry, spindle_rpm)
     }
 
     /// Create a nominal inspection reference. Its empty condition refuses every machining generation.
@@ -120,11 +133,14 @@ impl CreateOperation {
             skims: Vec::new(),
             four_axis: None,
             sharp_corners: false,
+            overlap: 0.0,
             lead_arc_radius: None,
+            compensation: Default::default(),
         });
-        Self::build(world, name, tool, src, params, true, false)
+        Self::build(world, name, tool, src, params, true, false, None)
     }
 
+    #[expect(clippy::too_many_arguments)]
     fn build(
         world: &World,
         name: &str,
@@ -133,14 +149,18 @@ impl CreateOperation {
         params: OpParams,
         inspection: bool,
         named_entry: bool,
+        spindle_rpm: Option<f64>,
     ) -> Result<Self, CommandError> {
         if name.is_empty() {
             return Err(CommandError::Invalid("operation name must not be empty".into()));
         }
-        if model::find_by_name(world, name).is_some() {
+        if !model::name_is_free(world, name) {
             return Err(CommandError::NameConflict(name.to_string()));
         }
         tool_door(world, &params, tool)?;
+        if let Some(rpm) = spindle_rpm {
+            super::edit::validate_spindle_rpm(world, tool, &params, rpm)?;
+        }
         // The new operation JOINS the active setup (M3.2 A) - declared at
         // creation, never inferred later, so undo replays membership
         // exactly. With no setups the name is `None`: the implicit-setup
@@ -159,23 +179,24 @@ impl CreateOperation {
         if let Some(why) = params.named_refusal() {
             return Err(CommandError::Invalid(why));
         }
+        // #6144: a probed rectangle with no size or no room, by name.
+        crate::operation::probe_op::rect_gate(world, &params, tool).map_err(CommandError::Invalid)?;
         // #1445: a dwell that is not a time from 0 to the bound, or a fine
         // bore with no usable shift, by name.
-        if let Some(why) = params.dwell_refusal().or_else(|| params.fine_bore_refusal()) {
+        if let Some(why) = params.dwell_refusal().or_else(|| params.fine_bore_refusal()).or_else(|| params.edge_follow_refusal()) {
             return Err(CommandError::Invalid(why));
         }
         sinker_gate(world, setup.as_deref(), &params)?;
         if !params.is_sane() {
-            return Err(CommandError::Invalid(format!(
-                "operation parameters are not usable for a {} operation",
-                params.kind()
-            )));
+            return Err(CommandError::Invalid(super::field_refusal::unusable(&params)));
         }
         // Ordering needs resolved heights, and the world is in hand right
         // here: an operation that would cut upward is refused at creation
         // (AGENTS.md: validate early), not deep in the generator - and
         // so is a From: Selection height its source cannot answer.
         heights_gate(world, setup.as_deref(), &src, &params)?;
+        // #2774: a rotary height read as a radius must clear the bar.
+        rotary_radial_gate(world, setup.as_deref(), &src, &params)?;
         if let Some(msg) = crate::operation::side_sane(world, &params, &src) {
             return Err(CommandError::Invalid(msg));
         }
@@ -207,6 +228,7 @@ impl CreateOperation {
                 coolant,
                 after: Default::default(),
                 suppressed: false,
+                spindle_rpm,
             },
         };
         if inspection {
@@ -252,7 +274,7 @@ impl PasteOperation {
         mut operation: Operation,
         needs_review: Vec<String>,
     ) -> Result<Self, CommandError> {
-        if name.trim().is_empty() || model::find_by_name(world, name).is_some() {
+        if name.trim().is_empty() || !model::name_is_free(world, name) {
             return Err(CommandError::NameConflict(name.to_owned()));
         }
         if let Some(setup_name) = &operation.setup
@@ -262,6 +284,9 @@ impl PasteOperation {
         }
         let context = operation.setup.as_deref();
         tool_door(world, &operation.params, &operation.tool)?;
+        if let Some(rpm) = operation.spindle_rpm {
+            super::edit::validate_spindle_rpm(world, &operation.tool, &operation.params, rpm)?;
+        }
         valid_src(world, context, &operation.src, &operation.params)?;
         infeed_plan_gate(world, &operation.params, &operation.tool)?;
         sinker_gate(world, context, &operation.params)?;
@@ -272,11 +297,14 @@ impl PasteOperation {
             return Err(CommandError::Invalid("copied operation parameters are not usable".into()));
         }
         heights_gate(world, context, &operation.src, &operation.params)?;
+        // #2774: a rotary height read as a radius must clear the bar.
+        rotary_radial_gate(world, context, &operation.src, &operation.params)?;
         if let Some(msg) = crate::operation::side_sane(world, &operation.params, &operation.src) {
             return Err(CommandError::Invalid(msg));
         }
         family_gate(world, context, &operation.params)?;
         tool_gate(world, &operation.params, &operation.tool)?;
+        slot_gate(world, context, &operation.src, &operation.params, &operation.tool)?;
         wire_gate(world, context, &operation.tool, &operation.params)?;
         area_gate(world, context, &operation.src, &operation.params)?;
         operation.stamp = None;
@@ -316,6 +344,10 @@ pub struct DeleteOperation {
     cache: Option<(ClPath, Vec<Warning>)>,
     location: Location,
     meta: OperationMeta,
+    /// #3012: the operation leaves its pattern folder; undo puts it back.
+    member_drop: Option<crate::commands::pattern_folder::MemberDrop>,
+    /// #4480: undo brings the failure record back with the operation.
+    failure: Option<crate::operation::GenFailure>,
 }
 
 impl DeleteOperation {
@@ -332,18 +364,30 @@ impl DeleteOperation {
             cache,
             location: model::transform_of(world, &entity).unwrap_or_default(),
             meta: model::operation_meta_of(world, &entity),
+            member_drop: crate::commands::pattern_folder::MemberDrop::of(world, name),
+            failure: crate::operation::failure_of(world, &entity),
         })
     }
 }
 
 impl Command for DeleteOperation {
+    fn undo_refusal(&self) -> Option<&'static str> {
+        self.operation.params.face_floor_stock_refusal()
+    }
+
     fn apply(&self, world: &World) {
         if let Some(entity) = model::find_by_name(world, &self.name) {
             model::remove(world, &entity);
         }
+        if let Some(drop) = &self.member_drop {
+            drop.write(world, true);
+        }
     }
 
     fn invert(&self, world: &World) {
+        if let Some(drop) = &self.member_drop {
+            drop.write(world, false);
+        }
         if model::find_by_name(world, &self.name).is_some() {
             return; // already restored (idempotent redo path)
         }
@@ -353,6 +397,9 @@ impl Command for DeleteOperation {
         entity.entity_view(world).set(self.meta.clone());
         if let Some((path, warnings)) = &self.cache {
             entity.entity_view(world).set(Toolpath::new(path.clone(), warnings.clone()));
+        }
+        if let Some(f) = &self.failure {
+            entity.entity_view(world).set(f.clone());
         }
     }
 }

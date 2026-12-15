@@ -24,6 +24,9 @@ pub(super) struct Pipes {
     /// #2958: the overlay as wide anti-aliased quads, one instance per
     /// segment (`viewport::wide`).
     pub wide_pipeline: wgpu::RenderPipeline,
+    /// #2261: the paths' direction arrows, one filled triangle per
+    /// instance of the same segment layout (`viewport::arrow`).
+    pub arrow_pipeline: wgpu::RenderPipeline,
 }
 
 /// Translucent over what is there; the target's alpha stays as it is (the
@@ -153,6 +156,20 @@ pub(super) fn build(
             label: "viewport3d-wide",
             vs: "vs_wide",
             fs: "fs_wide",
+            buffer: SEGMENT_LAYOUT,
+            topology: tri,
+            cull: None,
+            depth_write: false,
+            compare: less_eq,
+            blend: Some(OVER),
+            writes: all,
+        }),
+        // Drawn after the overlay with the same depth law, so an arrow
+        // covers the path line under it.
+        arrow_pipeline: make(Spec {
+            label: "viewport3d-arrow",
+            vs: "vs_arrow",
+            fs: "fs_arrow",
             buffer: SEGMENT_LAYOUT,
             topology: tri,
             cull: None,

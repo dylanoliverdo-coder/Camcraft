@@ -2,27 +2,33 @@
 //! (projects) and Model (models) buttons. With a recent list on hand
 //! the button opens its list - the files newest first by name (full
 //! path on hover; a gone file greyed with "(missing)" and refused by
-//! name), "Clear recent", and "Browse…" for today's file dialog. With
+//! name), "Clear recent", and "Browse…" for today's file dialog ("Import…"
+//! on the Model list, #1876: a model is imported, not opened). With
 //! no recents the button opens the dialog, unless installed examples
 //! provide an "Open example" submenu. A pick queues `OpenRecent` / `ClearRecent`
 //! / the dialog command, so the unsaved-changes prompt and the import
 //! worker are Open's and Model's own; the door itself is view state.
-//! Provenance: our own code, the hand-drawn dropdown law of the Theme
-//! and View doors (theme_drop.rs, layout/mod.rs); no HSMWorks material.
+//! Since #5959 the list is SolidCraft's kit menu popup.
+//! Provenance: our own host code over SolidCraft's public kit API (used
+//! with the maintainers' permission, decision 655); no HSMWorks material.
 
 use std::path::{Path, PathBuf};
 
 use camcraft_app::recent::{RecentEntry, RecentKind};
-use egui::{Rect, Sense, Ui, Vec2};
+use egui::{Rect, Ui};
+use solidcraft_ui_kit::{Item, Menu, MenuAnchor};
 
 use super::panes::{Cell, Cmd};
-use super::theme::Tokens;
 use crate::actions;
 use crate::state::{CommandKind, State};
 
 /// The bottom rows' captions (also their AccessKit labels).
 pub(super) const CLEAR: &str = "Clear recent";
 pub(super) const BROWSE: &str = "Browse…";
+/// The hover of a greyed Open example row: the folder has no project.
+pub(super) const NO_EXAMPLES: &str = "No example projects";
+/// #1876: the Model list's dialog row.
+pub(super) const IMPORT: &str = "Import…";
 
 /// One row of a recent-files list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +39,8 @@ pub(super) enum RecentRow {
     Clear,
     /// Today's file dialog.
     Browse,
+    /// The Model list's import dialog (#1876).
+    Import,
     /// Installed projects beside the executable.
     Examples,
 }
@@ -45,13 +53,11 @@ impl RecentRow {
             RecentRow::Entry(e) => e.name.clone(),
             RecentRow::Clear => CLEAR.to_owned(),
             RecentRow::Browse => BROWSE.to_owned(),
+            RecentRow::Import => IMPORT.to_owned(),
             RecentRow::Examples => "Open example".to_owned(),
         }
     }
 
-    fn live(&self) -> bool {
-        !matches!(self, RecentRow::Entry(e) if e.missing)
-    }
 }
 
 /// Which list a ribbon cell carries.
@@ -93,158 +99,101 @@ pub(super) fn press(state: &mut State, kind: RecentKind) {
     }
     state.ribbon_recent_open = Some(kind);
     state.ribbon_more = None;
-    state.ribbon_mode_open = false;
     state.ribbon_view_open = false;
     state.ribbon_theme_open = false;
-    state.ribbon_settings_open = false;
 }
 
-/// The list's rows, pure geometry in the strip's global frame (the
-/// Theme door's law): hung under the button, pulled left so the list
-/// never runs off the strip's right edge. The tests click these rects.
-pub(super) fn rows_of(
-    state: &State,
-    kind: RecentKind,
-    button: Rect,
-    strip: Rect,
-    pal: &Tokens,
-) -> Vec<(RecentRow, Rect)> {
+/// The list's rows, in order: the files newest first, Clear recent, the
+/// dialog row, and Open example when examples are installed.
+pub(super) fn rows_of(state: &State, kind: RecentKind) -> Vec<RecentRow> {
     let mut rows: Vec<RecentRow> = state.recent_entries(kind).into_iter().map(RecentRow::Entry).collect();
     rows.push(RecentRow::Clear);
-    rows.push(RecentRow::Browse);
+    rows.push(match kind {
+        RecentKind::Project => RecentRow::Browse,
+        RecentKind::Model => RecentRow::Import,
+    });
     if has_examples(state, kind) {
         rows.push(RecentRow::Examples);
     }
-    let g = pal.dropdown();
-    let w = g.fit_width(g.recent_width, strip.width());
-    let left = g.fit_left(button.left(), strip, w);
-    rows.into_iter()
-        .enumerate()
-        .map(|(k, r)| {
-            let min = egui::Pos2::new(left, button.bottom() + g.gap + k as f32 * pal.row_height);
-            (r, Rect::from_min_size(min, Vec2::new(w, pal.row_height)))
-        })
-        .collect()
+    rows
 }
 
 /// Draw the open list, if any, under its button in `cells`. A list
 /// whose button or entries are gone closes itself.
-pub(super) fn draw(ui: &mut Ui, state: &mut State, pal: &Tokens, id: egui::Id, cells: &[Cell], strip: Rect) {
-    let Some(kind) = state.ribbon_recent_open else { return };
-    let button = cells.iter().find(|c| c.cmd == cmd_of(kind)).map(|c| c.rect);
-    match button {
-        Some(button) if !state.recent.list(kind).is_empty() || has_examples(state, kind) => {
-            let rows = rows_of(state, kind, button, strip, pal);
-            show(ui, state, kind, pal, id, button, &rows);
-        }
-        _ => state.ribbon_recent_open = None,
-    }
-}
-
-/// The open list: a foreground Area of rows. A press on a row acts and
-/// closes the list; an outside press closes it.
-fn show(
-    ui: &mut Ui,
-    state: &mut State,
-    kind: RecentKind,
-    pal: &Tokens,
-    id: egui::Id,
-    button: Rect,
-    rows: &[(RecentRow, Rect)],
-) {
-    let Some(top) = rows.first().map(|(_, r)| r.min) else {
+pub(super) fn draw(ui: &mut Ui, state: &mut State, id: egui::Id, cells: &[Cell], strip: Rect) {
+    let ctx = ui.ctx().clone();
+    let was = ctx.data(|d| d.get_temp::<Option<RecentKind>>(id.with("open"))).flatten();
+    let button = state.ribbon_recent_open.and_then(|kind| cells.iter().find(|c| c.cmd == cmd_of(kind)).map(|c| (kind, c.rect)));
+    let shown = button.filter(|(kind, _)| !state.recent.list(*kind).is_empty() || has_examples(state, *kind));
+    ctx.data_mut(|d| d.insert_temp(id.with("open"), shown.map(|(kind, _)| kind)));
+    let Some((kind, button)) = shown else {
         state.ribbon_recent_open = None;
+        Menu::dismiss(&ctx, id);
         return;
     };
-    let g = pal.dropdown();
-    let w = rows.first().map_or(g.recent_width, |(_, r)| r.width());
-    let panel = Rect::from_min_size(top, Vec2::new(w, rows.len() as f32 * pal.row_height));
-    let mut chose: Option<RecentRow> = None;
-    let mut example_pick = None;
-    let mut example_open = false;
-    egui::Area::new(id)
-        .fixed_pos(panel.min)
-        .order(egui::Order::Foreground)
-        .movable(false)
-        .show(ui.ctx(), |ui| {
-            let p = ui.painter().clone();
-            p.rect_filled(panel, pal.radius_menu, pal.ink);
-            p.rect_stroke(panel, pal.radius_menu, egui::Stroke::new(1.0, pal.border), egui::StrokeKind::Outside);
-            for (k, (row, r)) in rows.iter().enumerate() {
-                if matches!(row, RecentRow::Examples) {
-                    let result = ui.scope_builder(egui::UiBuilder::new().max_rect(*r), |ui| {
-                        ui.menu_button("Open example", |ui| {
-                            let paths = example_directory(state)
-                                .map(|dir| example_projects(&dir))
-                                .unwrap_or_default();
-                            if paths.is_empty() {
-                                ui.add_enabled(false, egui::Button::new("No example projects"));
-                            }
-                            for path in paths {
-                                let label = path.file_name().unwrap_or_default().to_string_lossy();
-                                if ui.button(label).clicked() {
-                                    example_pick = Some(path);
-                                    ui.close();
-                                }
-                            }
-                        })
-                    });
-                    example_open = result.inner.inner.is_some();
-                    continue;
-                }
-                let resp = ui.interact(*r, id.with(("recent-row", k)), Sense::click());
-                let (label, live) = (row.label(), row.live());
-                super::painted::menu_item(&resp, &label, live, None);
-                if resp.hovered() && live {
-                    p.rect_filled(*r, 0.0, pal.field_hover);
-                }
-                if matches!(row, RecentRow::Clear) {
-                    p.hline(r.x_range(), r.top(), egui::Stroke::new(1.0, pal.border));
-                }
-                p.with_clip_rect(r.shrink2(Vec2::new(g.clip_inset_x, 0.0))).text(
-                    r.left_center() + Vec2::new(g.pad_x, 0.0),
-                    egui::Align2::LEFT_CENTER,
-                    &label,
-                    egui::FontId::proportional(pal.font_row),
-                    if live { pal.text } else { pal.text_faint },
-                );
-                let clicked = resp.clicked();
-                if let RecentRow::Entry(e) = row {
-                    resp.on_hover_text(e.path.display().to_string());
-                }
-                if clicked {
-                    chose = Some(row.clone());
-                }
+    if was != Some(kind) {
+        Menu::dismiss(&ctx, id);
+    }
+    show(&ctx, state, kind, id, button, strip, was != Some(kind));
+}
+
+/// The id prefixes of the list's rows and of the example rows.
+const ROW: &str = "recent:";
+const EXAMPLE: &str = "recent-example:";
+
+/// The open list on the kit's menu popup (#5959), under the button. A pick
+/// acts and closes the list; Escape or a press outside it closes it.
+fn show(ctx: &egui::Context, state: &mut State, kind: RecentKind, id: egui::Id, button: Rect, strip: Rect, just_opened: bool) {
+    let rows = rows_of(state, kind);
+    let examples = if rows.contains(&RecentRow::Examples) {
+        example_directory(state).map(|dir| example_projects(&dir)).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let mut items = Vec::with_capacity(rows.len() + 1);
+    for (k, row) in rows.iter().enumerate() {
+        let row_id = format!("{ROW}{k}");
+        let item = match row {
+            RecentRow::Examples => {
+                let children: Vec<Item> = examples
+                    .iter()
+                    .enumerate()
+                    .map(|(k, path)| Item::action(&format!("{EXAMPLE}{k}"), &path.file_name().unwrap_or_default().to_string_lossy(), ""))
+                    .collect();
+                // An empty folder greys the row and says why on hover.
+                let empty = children.is_empty().then(|| NO_EXAMPLES.to_owned());
+                Item::submenu(&row_id, &row.label(), "", children).off_because(empty)
             }
-        });
-    if let Some(path) = example_pick {
+            // A gone file stays pickable: the pick refuses it by name.
+            RecentRow::Entry(e) => Item { tip: Some(e.path.display().to_string()), ..Item::action(&row_id, &row.label(), "") },
+            _ => Item::action(&row_id, &row.label(), ""),
+        };
+        if matches!(row, RecentRow::Clear) {
+            items.push(Item::sep());
+        }
+        items.push(item);
+    }
+    // The popup may grow below the ribbon strip, down the window.
+    let bounds = ctx.content_rect().intersect(Rect::everything_below(strip.top()));
+    let out = Menu::popup_with_bounds(ctx, id, MenuAnchor::Rect(button), &items, just_opened, bounds);
+    if out.close {
         state.ribbon_recent_open = None;
-        state.pending.push_back(CommandKind::OpenRecent(RecentKind::Project, path));
+    }
+    let Some(picked) = out.picked else { return };
+    if let Some(path) = picked.id.strip_prefix(EXAMPLE).and_then(|k| k.parse::<usize>().ok()).and_then(|k| examples.get(k)) {
+        state.ribbon_recent_open = None;
+        state.pending.push_back(CommandKind::OpenRecent(RecentKind::Project, path.clone()));
         return;
     }
-    match chose {
-        Some(row) => {
-            state.ribbon_recent_open = None;
-            match row {
-                // Refused by name, never a crash: the file is gone.
-                RecentRow::Entry(e) if e.missing => state.status = e.refusal(kind),
-                RecentRow::Entry(e) => state.pending.push_back(CommandKind::OpenRecent(kind, e.path)),
-                RecentRow::Clear => state.pending.push_back(CommandKind::ClearRecent(kind)),
-                RecentRow::Browse => browse(state, kind),
-                RecentRow::Examples => {},
-            }
-        }
-        None => {
-            let outside = ui.input(|i| {
-                i.pointer.button_pressed(egui::PointerButton::Primary)
-                    && i.pointer.interact_pos().is_none_or(|p| {
-                        !button.expand(g.gap).contains(p) && !rows.iter().any(|(_, r)| r.contains(p))
-                    })
-            });
-            if outside && !example_open {
-                state.ribbon_recent_open = None;
-            }
-        }
+    let Some(row) = picked.id.strip_prefix(ROW).and_then(|k| k.parse::<usize>().ok()).and_then(|k| rows.get(k)) else { return };
+    state.ribbon_recent_open = None;
+    match row.clone() {
+        // Refused by name, never a crash: the file is gone.
+        RecentRow::Entry(e) if e.missing => state.fail("Open", "open refused", e.refusal(kind)),
+        RecentRow::Entry(e) => state.pending.push_back(CommandKind::OpenRecent(kind, e.path)),
+        RecentRow::Clear => state.pending.push_back(CommandKind::ClearRecent(kind)),
+        RecentRow::Browse | RecentRow::Import => browse(state, kind),
+        RecentRow::Examples => {}
     }
 }
 

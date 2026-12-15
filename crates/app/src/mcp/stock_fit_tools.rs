@@ -21,9 +21,11 @@ pub(super) const TOOLS: &[Tool] = &[Tool {
 }];
 
 fn fit_stock(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> {
+    // Argument parsing only: the fit's own door (`stock_fit::fit_command`)
+    // refuses a non-finite or negative margin by name (#6883).
     let margin = match a.get("margin") {
         None | Some(Value::Null) => 2.0,
-        Some(v) => v.as_f64().filter(|m| m.is_finite()).ok_or("\"margin\" must be a finite number")?,
+        Some(v) => v.as_f64().ok_or("\"margin\" must be a finite number")?,
     };
     let sides = opt_nums::<6>(a, "sides")?;
     let kind = match (opt_str(a, "shape")?, sides) {

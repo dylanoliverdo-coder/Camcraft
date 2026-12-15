@@ -1,8 +1,12 @@
 //! Deterministic 2D true-shape nesting kernel (NFP/IFP and bottom-left-fill, #2158).
 //! Provenance: Bennell & Oliveira (EJOR 2008); Burke, Hellier, Kendall & Whitwell (OR 2006, EJOR 2007).
 
+// #1447: common-line cutting - shared edges of placed parts and their cut order.
+pub mod common_line;
 pub mod cut_order;
 pub mod raster;
+// #4588: remnant crop cuts and the skeleton cut-up over a sheet's waste.
+pub mod remnant;
 
 mod blf;
 mod candidates;

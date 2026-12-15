@@ -6,7 +6,8 @@
 //! previous mode back; a refused mode never enters the history).
 //! Provenance: our own tests over our own palettes.
 
-use camcraft_app::commands::color_vision_of;
+use camcraft_app::commands::{color_vision_of, theme_of};
+use camcraft_app::schema::ThemeRef;
 use camcraft_app::schema::ColorVision;
 
 use super::colorvision::{self, MIN_DE00, Semantic};
@@ -74,9 +75,9 @@ fn off_is_the_house_look_exactly() {
     assert_eq!(off.unjudged, [0.45, 0.46, 0.48]);
     assert_eq!(off.select_hot, [0.98, 0.72, 0.20]);
     assert_eq!(off.select_warm, [0.55, 0.35, 0.05]);
-    assert_eq!(off.feed, crate::interact::FEED_RGB);
-    assert_eq!(off.rapid, crate::interact::RAPID_RGB);
-    assert_eq!(off.plunge, crate::interact::PLUNGE_RGB);
+    assert_eq!(off.feed, [0.20, 0.85, 0.35]);
+    assert_eq!(off.rapid, [0.30, 0.50, 0.95]);
+    assert_eq!(off.plunge, [0.92, 0.30, 0.25]);
     assert_eq!(colorvision::ink(off.rest), egui::Color32::from_rgb(250, 184, 51));
     assert_eq!(colorvision::ink(off.gouge), egui::Color32::from_rgb(230, 46, 36));
     for t in [Tokens::DARK, Tokens::LIGHT] {
@@ -120,20 +121,130 @@ fn rgb(c: egui::Color32) -> [f64; 3] {
 fn every_remap_keeps_warning_and_error_text_readable_and_apart() {
     for mode in REMAPS {
         for (col, t) in [("dark", Tokens::DARK), ("light", Tokens::LIGHT)] {
-            assert_eq!(colorvision::text_gate(mode, &t), None, "{mode:?} {col}");
-            let inks = colorvision::palette(mode).text_on(t.ink);
-            for c in [inks.warn, inks.error, inks.missing] {
-                for bg in [t.ink, t.ink_alt] {
-                    let r = contrast::ratio(colorvision::seen_ink(c, mode), colorvision::seen_ink(bg, mode));
-                    assert!(r >= contrast::BODY, "{mode:?} {col}: {c:?} on {bg:?} reads {r:.2}:1");
-                }
-            }
-            for (name, a, b) in colorvision::palette(mode).text_pairs(&t) {
-                let d = cvd::seen_apart(rgb(a), rgb(b), mode);
-                assert!(d >= MIN_DE00, "{mode:?} {col} {name}: CIEDE2000 {d:.1}");
+            assert_eq!(text_failures(mode, col, &t), Vec::<String>::new());
+        }
+    }
+}
+
+/// The colour-vision text gate of one table under one remap: each failing
+/// check by name (WCAG body tier for the warning, refusal and missing inks
+/// on both page grounds; CIEDE2000 `MIN_DE00` for the text pairs).
+fn text_failures(mode: ColorVision, col: &str, t: &Tokens) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(why) = colorvision::text_gate(mode, t) {
+        out.push(format!("{mode:?} {col}: {why}"));
+    }
+    let inks = colorvision::palette(mode).text_on(t.ink);
+    for c in [inks.warn, inks.error, inks.missing] {
+        for bg in [t.ink, t.ink_alt] {
+            let r = contrast::ratio(colorvision::seen_ink(c, mode), colorvision::seen_ink(bg, mode));
+            if r < contrast::BODY {
+                out.push(format!("{mode:?} {col}: {c:?} on {bg:?} reads {r:.2}:1"));
             }
         }
     }
+    for (name, a, b) in colorvision::palette(mode).text_pairs(t) {
+        let d = cvd::seen_apart(rgb(a), rgb(b), mode);
+        if d < MIN_DE00 {
+            out.push(format!("{mode:?} {col} {name}: CIEDE2000 {d:.1}"));
+        }
+    }
+    out
+}
+
+/// #5964: the colour-vision gate holds on every theme the switcher can
+/// wear. Dark, Light and each committed theme file clear it under each
+/// remap; each kit theme reads in Off, and under a remap it either clears
+/// the gate or the shell refuses to wear it there, by name, keeping the
+/// current look (no kit colour is changed locally).
+#[test]
+fn every_theme_clears_the_colour_vision_gate() {
+    use super::theme_files;
+    theme_files::install();
+    let mut house: Vec<(String, Tokens)> = vec![("dark".into(), Tokens::DARK), ("light".into(), Tokens::LIGHT)];
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/themes");
+    let (files, _) = theme_files::discover(&dir);
+    assert!(files.len() >= 2, "the committed theme files are found in {dir:?}");
+    for path in files {
+        let theme = theme_files::load(&path).unwrap_or_else(|e| panic!("{e}"));
+        house.push((path.display().to_string(), theme.tokens));
+    }
+    let mut failures = Vec::new();
+    for mode in REMAPS {
+        for (col, t) in &house {
+            failures.extend(text_failures(mode, col, t));
+        }
+    }
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+
+    let kit = theme_files::kit_themes();
+    let refused = theme_files::builtin_refusals().len();
+    assert_eq!(kit.len() + refused, solidcraft_look::themes::BUILTIN.len(), "every kit theme is listed or refused");
+    let ctx = egui::Context::default();
+    for k in kit {
+        assert_eq!(colorvision::gate(ColorVision::Off, &k.tokens), None, "{} reads in Off", k.id);
+        for mode in REMAPS {
+            let mut state = State::new();
+            camcraft_app::commands::color_vision_set(&state.world, mode);
+            super::theme::set_current(&Tokens::DARK);
+            pick(&mut state, ThemeRef::Named(k.id.clone()));
+            state.sync_theme(&ctx);
+            if colorvision::gate(mode, &k.tokens).is_none() {
+                assert_eq!(theme_of(&state.world), ThemeRef::Named(k.id.clone()), "{} picked under {mode:?}", k.id);
+                assert_eq!(super::theme::current(), k.tokens, "{} worn under {mode:?}", k.id);
+            } else {
+                // Refused at the pick: nothing is set, the look stays,
+                // and the refusal is on the Issues card, by name.
+                assert_eq!(theme_of(&state.world), ThemeRef::Dark, "{} not set under {mode:?}", k.id);
+                assert_eq!(super::theme::current(), Tokens::DARK, "{} not worn under {mode:?}", k.id);
+                let Some((_, why)) = &state.feedback else { panic!("{} under {mode:?}: no refusal", k.id) };
+                assert!(why.starts_with("theme not selected: "), "{}: {why}", k.id);
+                assert_eq!(color_vision_of(&state.world), mode, "the remap stays");
+            }
+        }
+    }
+}
+
+/// Queue a theme pick through the real command, as the switcher does.
+fn pick(state: &mut State, theme: ThemeRef) {
+    state.pending.push_back(CommandKind::SelectTheme(theme));
+    state.drain_actions();
+}
+
+/// #5964: a kit theme is picked through `SelectTheme`, written to the
+/// preferences, and worn again after a restart (the document law knows
+/// the kit's ids); a refused pick under a remap writes nothing.
+#[test]
+fn a_kit_theme_is_picked_stored_and_restored() {
+    use super::theme_files;
+    theme_files::install();
+    let dir = std::env::temp_dir().join(format!("camcraft_kit_theme_prefs_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+    let path = dir.join(camcraft_app::prefs::FILE_NAME);
+    let Some(k) = theme_files::kit_themes().iter().find(|k| k.id == "nord") else { panic!("nord is listed") };
+    let mut state = State::new();
+    state.load_prefs_from(path.clone());
+    pick(&mut state, ThemeRef::Named(k.id.clone()));
+    assert_eq!(state.feedback, None, "{}", state.status);
+    assert_eq!(theme_of(&state.world), ThemeRef::Named("nord".into()));
+    let mut again = State::new();
+    again.load_prefs_from(path.clone());
+    assert_eq!(theme_of(&again.world), ThemeRef::Named("nord".into()), "restored: {}", again.status);
+    // Under Deutan nord's refusal text reads 4.3:1 on its panel header:
+    // the pick of nord from Dark is refused and the file keeps Dark.
+    let mut third = State::new();
+    third.load_prefs_from(path.clone());
+    pick(&mut third, ThemeRef::Dark);
+    third.pending.push_back(CommandKind::SelectColorVision(ColorVision::Deutan));
+    third.drain_actions();
+    assert_eq!(color_vision_of(&third.world), ColorVision::Deutan);
+    pick(&mut third, ThemeRef::Named("nord".into()));
+    assert_eq!(theme_of(&third.world), ThemeRef::Dark, "refused: nothing set");
+    let (stored, _) = camcraft_app::prefs::load(&path);
+    assert_eq!(stored.theme, ThemeRef::Dark, "refused: nothing stored");
+    assert_eq!(stored.color_vision, ColorVision::Deutan, "the remap is kept");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The text remap is not decoration either: the house warning orange and
@@ -154,10 +265,11 @@ fn the_house_text_inks_need_the_remap() {
 fn off_text_inks_are_the_house_literals() {
     let off = colorvision::palette(ColorVision::Off);
     assert_eq!(off.text_dark, colorvision::TextInks::HOUSE);
-    assert_eq!(off.text_light, colorvision::TextInks::HOUSE);
-    for t in [Tokens::DARK, Tokens::LIGHT] {
-        assert_eq!(off.text_on(t.ink), colorvision::TextInks::HOUSE);
-        assert_eq!(t.visuals().warn_fg_color, colorvision::TextInks::HOUSE.warn, "warn_fg is the house warn");
+    // #655: a light panel takes the light theme's darker warning ink.
+    assert_eq!(off.text_light, colorvision::TextInks::HOUSE_LIGHT);
+    for (t, house) in [(Tokens::DARK, colorvision::TextInks::HOUSE), (Tokens::LIGHT, colorvision::TextInks::HOUSE_LIGHT)] {
+        assert_eq!(off.text_on(t.ink), house);
+        assert_eq!(t.visuals().warn_fg_color, house.warn, "warn_fg is the house warn of its ground");
     }
     assert_eq!(colorvision::TextInks::HOUSE.error, egui::Color32::from_rgb(0xFF, 0x59, 0x59));
     assert_eq!(colorvision::TextInks::HOUSE.missing, egui::Color32::from_rgb(0xB8, 0xB8, 0xC8));

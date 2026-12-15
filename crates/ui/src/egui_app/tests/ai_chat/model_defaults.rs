@@ -11,8 +11,7 @@ fn empty_cloud_model_shows_table_default_and_local_hint_stays_local() {
     toggle_ai_chat_via_view_door(&mut h);
     for (label, model) in [
         ("Anthropic (Cloud)", "claude-sonnet-5-5"),
-        ("OpenAI Chat (Cloud)", "gpt-6.2-sol"),
-        ("OpenAI Responses (Cloud)", "gpt-6.2-sol"),
+        ("OpenAI (ChatGPT models)", "gpt-6.2-sol"),
         ("Gemini (Cloud)", "gemini-4-hydrogen"),
     ] {
         select_provider(&mut h, label);

@@ -7,7 +7,7 @@
 
 use egui::Vec2;
 use egui::accesskit::{Role, Toggled};
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
 use camcraft_app::commands::{AddTool, CreateOperation, ImportModel};
@@ -32,6 +32,7 @@ fn sec_index(name: &str) -> usize {
 
 fn pocket(rest: Option<RestParams>) -> OpParams {
     OpParams::Pocket {
+        floor_stock: 0.0,
         links: camcraft_app::links::Links::PLANAR,
         stepover: 1.5,
         stock_to_leave: 0.0,
@@ -162,6 +163,80 @@ fn the_pre_drilled_group_switch_edits_the_draft_and_apply_commits_an_undoable_ed
     assert!(live(st), "redo turns it on again");
 }
 
+const ONLY: &str = super::predrilled_page::PREDRILLED_ONLY;
+
+fn approach(state: &State, live_world: bool) -> camcraft_app::links::Approach {
+    let params = if live_world {
+        model::find_by_name(&state.world, "P1").and_then(|e| model::operation_of(&state.world, &e)).expect("P1").params
+    } else {
+        state.op_ui.params.clone()
+    };
+    params.links().expect("a pocket has links").approach
+}
+
+/// The check box on the row of the "Pre-drilled only" label.
+fn only_switch<'a>(h: &'a Harness<'static, State>) -> egui_kittest::Node<'a> {
+    let lab = h.get_by_label(ONLY).rect();
+    h.query_all_by(|n| n.role() == Role::CheckBox)
+        .find(|n| {
+            let c = n.rect().center().y;
+            c >= lab.top() - 2.0 && c <= lab.bottom() + 2.0
+        })
+        .expect("the row carries its check box")
+}
+
+#[test]
+fn the_pre_drilled_only_switch_is_in_the_group_and_commits_an_undoable_edit() {
+    let mut h = opened_pocket(None);
+    assert!(h.query_by_label(ONLY).is_none(), "the switch is hidden while the group is off");
+
+    switch(&h).click();
+    h.run();
+    assert_eq!(h.query_all_by_label(ONLY).count(), 1, "the group shows the switch once");
+    assert_eq!(only_switch(&h).accesskit_node().toggled(), Some(Toggled::False), "off by default");
+    assert!(h.query_by_label(super::predrilled_page::ONLY_CONSEQUENCE).is_none());
+    assert!(h.query_by_label(super::predrilled_page::FALLBACK_CONSEQUENCE).is_some(), "switch off: the fallback is said");
+
+    only_switch(&h).click();
+    h.run();
+    assert!(approach(h.state(), false).predrilled_only, "the switch edits the draft");
+    assert!(!approach(h.state(), true).predrilled_only, "the switch never writes the world");
+    assert!(h.query_by_label(super::predrilled_page::ONLY_CONSEQUENCE).is_some(), "the group says what a missing hole does");
+    h.run();
+    assert!(
+        h.query_by_label(super::predrilled_page::FALLBACK_CONSEQUENCE).is_none(),
+        "with the switch on, the group never promises the Entry as a fallback"
+    );
+
+    h.get_by_label("Apply").click();
+    h.run();
+    h.state_mut().drain_actions();
+    h.run();
+    let a = approach(h.state(), true);
+    assert!(a.predrilled && a.predrilled_only, "Apply commits the pair");
+
+    let st = h.state_mut();
+    assert!(st.history.undo(&st.world));
+    assert!(!approach(st, true).predrilled_only, "undo turns it off again");
+    assert!(st.history.redo(&st.world));
+    assert!(approach(st, true).predrilled_only, "redo turns it on again");
+}
+
+#[test]
+fn turning_the_pre_drilled_group_off_turns_pre_drilled_only_off() {
+    let mut h = opened_pocket(None);
+    switch(&h).click();
+    h.run();
+    only_switch(&h).click();
+    h.run();
+    assert!(approach(h.state(), false).predrilled_only);
+
+    switch(&h).click();
+    h.run();
+    let a = approach(h.state(), false);
+    assert!(!a.predrilled && !a.predrilled_only, "the draft never holds the switch alone (the door refuses it)");
+}
+
 #[test]
 fn the_pre_drilled_group_names_the_refusal_beside_rest_machining() {
     let rest = RestParams {
@@ -177,4 +252,38 @@ fn the_pre_drilled_group_names_the_refusal_beside_rest_machining() {
     switch(&h).click();
     h.run();
     assert!(h.query_by_label(REST_PREDRILLED).is_some(), "the group names the refusal that Apply will give");
+}
+
+#[test]
+fn the_pre_drilled_switch_carries_a_descriptive_tooltip() {
+    let mut h = opened_pocket(None);
+    h.ctx.all_styles_mut(|s| {
+        s.interaction.tooltip_delay = 0.0;
+        s.interaction.show_tooltips_only_when_still = false;
+    });
+    h.run_steps(2);
+
+    let pos = switch(&h).rect().center();
+    h.hover_at(pos);
+    h.run_steps(3);
+
+    fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let mut painted = Vec::new();
+    for clipped in &h.output().shapes {
+        walk(&clipped.shape, &mut painted);
+    }
+    assert!(
+        painted.iter().any(|s| s.contains("pre-drilled hole") && s.contains("drilling operation")),
+        "hovering the pre-drilled switch must explain what it does, got: {painted:?}"
+    );
+    assert!(
+        !painted.iter().any(|s| s == &format!("use {GROUP}")),
+        "the switch must not fall back to the generic 'use {GROUP}' tooltip, got: {painted:?}"
+    );
 }

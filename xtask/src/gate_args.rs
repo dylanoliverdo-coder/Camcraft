@@ -70,8 +70,11 @@ pub fn parse_gate(args: &[String]) -> Result<GateArgs, String> {
     if g.no_snapshots && g.tier != "release" {
         return Err(format!("--no-snapshots applies to the release tier only, not '{}'", g.tier));
     }
-    if g.lane.is_some() && g.tier != "batch" {
-        return Err(format!("--lane splits the batch tier only, not '{}'", g.tier));
+    if g.lane.is_some() && !matches!(g.tier.as_str(), "batch" | "release") {
+        return Err(format!(
+            "--lane splits the batch and release tiers only, not '{}'",
+            g.tier
+        ));
     }
     if !g.covers.is_empty() && g.tier != "heavy" {
         return Err(format!("--covers applies to the heavy tier only, not '{}'\n{USAGE}", g.tier));

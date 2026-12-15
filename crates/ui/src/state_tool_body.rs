@@ -232,7 +232,7 @@ impl State {
                         d.axis = axis;
                         d.offset = offset;
                         d.align_note = Some("aligned by ISO 13399 coordinate systems".into());
-                        self.status = format!(
+                        *self.status = format!(
                             "body {}: {} facets - aligned by ISO 13399 coordinate systems; Apply body",
                             d.source,
                             d.facets.len()
@@ -242,7 +242,7 @@ impl State {
                         d.axis = [0.0, 0.0, 1.0];
                         d.offset = 0.0;
                         d.align_note = Some(format!("numeric placement ({why})"));
-                        self.status = format!(
+                        *self.status = format!(
                             "body {}: {} facets - numeric placement ({why}); set axis and tip, then Apply body",
                             d.source,
                             d.facets.len()
@@ -285,24 +285,24 @@ impl State {
                     d.offset = o;
                     d.align_note = Some("manual placement".into());
                     let u = self.units();
-                    self.status = format!(
+                    *self.status = format!(
                         "tip picked: offset {} {} along the axis",
                         camcraft_app::units::len(o, u, 3),
                         u.suffix()
                     );
                 }
-                None => self.status = "tip not picked: set a usable axis first".into(),
+                None => *self.status = "tip not picked: set a usable axis first".into(),
             },
             BodyPickMode::Axis => match hit.normal {
                 Some(n) => {
                     d.axis = n;
                     d.align_note = Some("manual placement".into());
-                    self.status = format!(
+                    *self.status = format!(
                         "axis picked: {}",
                         tool_body_view::axis_label(n).map_or_else(|| format!("({:.3}, {:.3}, {:.3})", n[0], n[1], n[2]), str::to_owned)
                     );
                 }
-                None => self.status = "axis not picked: that facet has no area".into(),
+                None => *self.status = "axis not picked: that facet has no area".into(),
             },
         }
         self.tool_body_ui.pick = BodyPickMode::Off;
@@ -371,7 +371,7 @@ impl State {
             Ok(command) => {
                 self.history.execute(&self.world, command);
                 self.doc_version += 1;
-                self.status = if clearing {
+                *self.status = if clearing {
                     format!("tool {name}: body cleared")
                 } else {
                     format!("tool {name}: body set")

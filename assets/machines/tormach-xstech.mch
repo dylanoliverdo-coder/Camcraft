@@ -18,5 +18,6 @@
     "X": { "coordinate": 0, "max_normal_speed": 120.0, "max_rapid_speed": 120.0 },
     "Y": { "coordinate": 1, "max_normal_speed": 120.0, "max_rapid_speed": 120.0 },
     "Z": { "coordinate": 2, "max_normal_speed": 120.0, "max_rapid_speed": 120.0 }
-  } } }
+  } } },
+  "tooling": { "max_tool_number": 1000 }
 }

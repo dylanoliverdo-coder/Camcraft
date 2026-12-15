@@ -6,7 +6,7 @@
 
 use egui::Vec2;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 
 use camcraft_app::commands::{AddTool, CreateOperation, GenerateOperation, ImportModel};
 use camcraft_app::geometry::feature::FaceKind;
@@ -20,7 +20,7 @@ use camcraft_app::tools::catalog;
 use crate::state::{CommandKind, ErrorScope, State, UiTarget};
 
 fn pocket() -> OpParams {
-    OpParams::Pocket { pass_start: Default::default(), rest: None,
+    OpParams::Pocket { floor_stock: 0.0, pass_start: Default::default(), rest: None,
         blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         tilt: None,

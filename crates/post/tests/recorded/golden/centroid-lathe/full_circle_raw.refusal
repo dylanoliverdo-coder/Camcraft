@@ -1,0 +1,2 @@
+; centroid-lathe.cps refused full_circle_raw: 1 warning(s), the program is never released
+warning: operation Ring: XY arc that is not a thread half-turn about the spindle axis

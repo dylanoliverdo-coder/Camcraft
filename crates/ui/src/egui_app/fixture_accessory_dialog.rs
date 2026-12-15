@@ -1,5 +1,5 @@
 //! The "Add accessory…" dialog body (#789), drawn inside the fixture
-//! library's modal: pick a kind (parallels, 1-2-3 block, step block,
+//! library's window: pick a kind (parallels, 1-2-3 block, step block,
 //! strap clamp, soft jaw, rotary subplate, a lathe chuck), edit its
 //! figures, then type where its frame goes - or, for parallels, fit
 //! them under the stock in one of the setup's built-in vises, or, for
@@ -14,13 +14,8 @@ use camcraft_app::units::Unit;
 
 use crate::state::{AccessoryDraft, CommandKind};
 
-use super::fields::{num_by, num_plain_by};
-
-/// What the body's buttons asked for.
-pub(crate) enum AccessoryAct {
-    Close,
-    Place(Box<CommandKind>),
-}
+use super::fields::{num_plain_row, num_row};
+use super::layout::{name_by_row, prop_row};
 
 /// The Place button's command for this draft.
 #[must_use]
@@ -60,10 +55,9 @@ pub(crate) fn fit_label(label: &str) -> String {
 /// fit sets (parallels' height, #812; a chuck's grip diameter or collet
 /// bore, #1468): shown, labelled so and not editable.
 pub(crate) fn dims_grid(ui: &mut Ui, u: Unit, id: &str, a: &mut Accessory, fitted: Option<&str>) {
-    egui::Grid::new(id).num_columns(2).show(ui, |ui| {
+    ui.push_id(id, |ui| {
         if let Some(grip) = a.grip_mut() {
-            ui.label("Grip");
-            ui.horizontal(|ui| {
+            prop_row(ui, "Grip", |ui| {
                 for key in accessory::chuck::Grip::KEYS {
                     let Some(g) = accessory::chuck::Grip::of(key) else { continue };
                     if ui.selectable_label(*grip == g, g.label()).clicked() {
@@ -71,29 +65,26 @@ pub(crate) fn dims_grid(ui: &mut Ui, u: Unit, id: &str, a: &mut Accessory, fitte
                     }
                 }
             });
-            ui.end_row();
         }
         if let Some(steps) = a.steps_mut() {
-            let l = ui.label("Steps");
-            ui.add(egui::DragValue::new(steps).range(1..=accessory::MAX_STEPS)).labelled_by(l.id);
-            ui.end_row();
+            prop_row(ui, "Steps", |ui| {
+                // #5038: the seam's commit policy - focus without typing writes nothing.
+                let field = super::fields::numeric::Field::new(1.0);
+                let r = super::fields::numeric::add(ui, steps, 1..=accessory::MAX_STEPS, field);
+                name_by_row(ui, r);
+            });
         }
         for d in a.dims_mut() {
             if fitted == Some(d.key) {
-                let l = ui.add_enabled(false, egui::Label::new(fit_label(d.label)));
-                ui.add_enabled_ui(false, |ui| num_by(ui, u, d.value, l.id));
+                prop_row(ui, &fit_label(d.label), |ui| ui.add_enabled_ui(false, |ui| num_row(ui, u, d.value)).inner);
             } else {
-                let l = ui.label(d.label);
-                num_by(ui, u, d.value, l.id);
+                prop_row(ui, d.label, |ui| num_row(ui, u, d.value));
             }
-            ui.end_row();
         }
     });
 }
 
-pub(crate) fn body(ui: &mut Ui, u: Unit, d: &mut AccessoryDraft) -> Option<AccessoryAct> {
-    let mut act = None;
-    ui.heading("Add accessory");
+pub(crate) fn body(ui: &mut Ui, u: Unit, d: &mut AccessoryDraft) {
     ui.label(RichText::new("Generic workholding built from these figures; edit them to match yours.").small());
     ui.add_space(4.0);
     let mut picked = None;
@@ -122,11 +113,7 @@ pub(crate) fn body(ui: &mut Ui, u: Unit, d: &mut AccessoryDraft) -> Option<Acces
                     }
                 }
             });
-            egui::Grid::new("accessory-fit").num_columns(2).show(ui, |ui| {
-                let l = ui.label("Stock top over the jaws");
-                num_by(ui, u, &mut d.above, l.id);
-                ui.end_row();
-            });
+            prop_row(ui, "Stock top over the jaws", |ui| num_row(ui, u, &mut d.above));
         }
     }
     let chuck = accessory::chuck::is_chuck(&d.params);
@@ -148,28 +135,12 @@ pub(crate) fn body(ui: &mut Ui, u: Unit, d: &mut AccessoryDraft) -> Option<Acces
     } else if on_stock {
         ui.label(RichText::new(FIT_STOCK_HINT).small());
     } else {
-        egui::Grid::new("accessory-place").num_columns(2).show(ui, |ui| {
-            for (k, axis) in ["Origin X", "Origin Y", "Origin Z"].iter().enumerate() {
-                let l = ui.label(*axis);
-                num_by(ui, u, &mut d.pos[k], l.id);
-                ui.end_row();
-            }
-            let l = ui.label("Turn about Z (yaw)");
-            num_plain_by(ui, &mut d.yaw_deg, l.id);
-            ui.end_row();
-        });
+        for (k, axis) in ["Origin X", "Origin Y", "Origin Z"].iter().enumerate() {
+            prop_row(ui, axis, |ui| num_row(ui, u, &mut d.pos[k]));
+        }
+        prop_row(ui, "Turn about Z (yaw)", |ui| num_plain_row(ui, &mut d.yaw_deg));
     }
     if let Some(err) = &d.error {
         super::error_text::error_text(ui, ui.visuals().error_fg_color, err);
     }
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        if ui.button("Place").clicked() {
-            act = Some(AccessoryAct::Place(Box::new(place_command(d))));
-        }
-        if ui.button("Cancel").clicked() {
-            act = Some(AccessoryAct::Close);
-        }
-    });
-    act
 }

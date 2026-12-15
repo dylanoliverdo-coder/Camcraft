@@ -18,7 +18,7 @@ use camcraft_app::tools::{ToolMaterial, WorkMaterial};
 use camcraft_app::units;
 
 use super::fields::combo;
-use super::layout::{group, hint, prop_row, prop_row_hint};
+use super::layout::{button_enabled, group, hint, list_row, list_row_wrapped, prop_row, prop_row_hint};
 use crate::state::{CommandKind, State};
 
 /// The flute counts the combo offers (a stated odd count outside it is
@@ -85,13 +85,21 @@ fn body(ui: &mut Ui, state: &mut State, name: &str, op: &camcraft_app::schema::O
             // (Skipped on a frame that already queued a tool change, so
             // two ChangeTools never race on one tool.)
             super::spindle_row::row(ui, state, &tool_name, &tool);
+            super::spindle_row::op_row(ui, state, name, op, &tool);
+            for note in cutting::spindle_override_notes(&state.world, op, &tool) {
+                hint(ui, &note);
+            }
+            // Vc and fz of this operation read the speed it runs at: its
+            // own spindle speed when set (#5172), else the tool's.
+            let op_tool = camcraft_app::tools::Tool { rpm: op.spindle_rpm.unwrap_or(tool.rpm), ..tool.clone() };
+            op_chip_load_rows(ui, state, &op_tool, u);
         }
     }
 
     // The suggestion readout, then the one explicit Apply.
     match cutting::suggest(&state.world, name) {
         Err(why) => {
-            ui.label(egui::RichText::new(format!("No suggestion: {why}")).weak());
+            list_row(ui, egui::RichText::new(format!("No suggestion: {why}")).weak());
         }
         Ok(s) => {
             let thin = s.thinning.map_or(String::new(), |f| {
@@ -114,7 +122,7 @@ fn body(ui: &mut Ui, state: &mut State, name: &str, op: &camcraft_app::schema::O
                 ui,
                 "Suggested",
                 &format!("{} ({}){thin}", s.material.label(), s.tool_material.label()),
-                |ui| ui.label(readout),
+                |ui| list_row_wrapped(ui, readout),
             );
             let feed_now = cutting::feed_of(&op.params)
                 .or_else(|| {
@@ -123,12 +131,16 @@ fn body(ui: &mut Ui, state: &mut State, name: &str, op: &camcraft_app::schema::O
                 })
                 .unwrap_or(0.0);
             let tool_now = model::find_by_name(&state.world, &tool_name).and_then(|t| model::tool_of(&state.world, &t));
-            let rpm_now = tool_now.as_ref().map_or(0.0, |t| t.rpm);
-            // A turning tool that already states this Vc and f/rev.
-            let data_same = s.turning.is_none()
+            let rpm_now = op.spindle_rpm.unwrap_or_else(|| tool_now.as_ref().map_or(0.0, |t| t.rpm));
+            // #5172: an operation that states its own spindle speed does not
+            // write the shared tool, so a tool whose Vc still differs is not
+            // a reason to offer Apply again. The feed and the rpm still have
+            // to match.
+            let data_same = op.spindle_rpm.is_some()
+                || s.turning.is_none()
                 || tool_now.and_then(|t| t.turning).is_some_and(|d| d.vc == s.vc && d.feed_per_rev == s.fz);
-            prop_row(ui, "Spindle", |ui| ui.label(format!("{rpm_now:.0} -> {:.0} rpm", s.rpm)));
-            prop_row(ui, "Feed", |ui| ui.label(format!("{} -> {}", units::feed(feed_now, u), units::feed(s.feed, u))));
+            prop_row(ui, "Spindle", |ui| list_row_wrapped(ui, format!("{rpm_now:.0} -> {:.0} rpm", s.rpm)));
+            prop_row(ui, "Feed", |ui| list_row_wrapped(ui, format!("{} -> {}", units::feed(feed_now, u), units::feed(s.feed, u))));
             for n in &s.notes {
                 hint(ui, n);
             }
@@ -141,8 +153,7 @@ fn body(ui: &mut Ui, state: &mut State, name: &str, op: &camcraft_app::schema::O
             } else {
                 None
             };
-            let mut ok = ui
-                .add_enabled(!dirty && !same, egui::Button::new("Apply suggestion"))
+            let mut ok = button_enabled(ui, !dirty && !same, "Apply suggestion")
                 .on_hover_text("write the suggested spindle and feed (one undoable command)");
             if let Some(w) = why {
                 ok = ok.on_disabled_hover_text(w);
@@ -153,3 +164,103 @@ fn body(ui: &mut Ui, state: &mut State, name: &str, op: &camcraft_app::schema::O
         }
     }
 }
+
+fn op_chip_load_rows(ui: &mut Ui, state: &mut State, tool: &camcraft_app::tools::Tool, u: units::Unit) {
+    use super::tool_library_dialog::{recipes_derived, recipes_fill, recipes_speeds};
+    let vc_line = recipes_fill::surface_speed(tool.diameter, tool.rpm).map_or_else(
+        || "not stated (needs tool diameter and spindle rpm)".to_owned(),
+        |vc| recipes_derived::vc_text(vc, u),
+    );
+    prop_row(ui, "Surface speed (Vc)", |ui| list_row(ui, vc_line));
+    let refusal = recipes_speeds::fz_refusal(tool.rpm, tool.flutes);
+    let (prec, speed) = match u {
+        units::Unit::Millimeters => (3, 0.001),
+        units::Unit::Inches => (4, 0.0001),
+    };
+    if let Some(feed_mut) = cutting::feed_mut(&mut state.op_ui.params) {
+        let fz = recipes_fill::feed_per_tooth(*feed_mut, tool.rpm, tool.flutes).unwrap_or_default();
+        let line = if let Some(why) = refusal {
+            why.to_owned()
+        } else {
+            format!("{} per tooth (edits cutting feed)", recipes_derived::fz_text(fz, u))
+        };
+        prop_row(ui, "Feed per tooth (fz)", |ui| {
+            if let Some(v) = recipes_speeds::field(
+                ui,
+                recipes_speeds::fz_display(fz, u),
+                recipes_speeds::fz_suffix(u),
+                prec,
+                speed,
+                refusal,
+                "Feed per tooth (fz)",
+                &line,
+            ) && let Ok(f) = recipes_speeds::feed_for(recipes_speeds::fz_metric(v, u), tool.rpm, tool.flutes)
+            {
+                *feed_mut = f;
+            }
+        });
+    }
+    if let Some(plunge_mut) = plunge_feed_mut(&mut state.op_ui.params) {
+        let pfz = recipes_fill::feed_per_tooth(*plunge_mut, tool.rpm, tool.flutes).unwrap_or_default();
+        let line = if let Some(why) = refusal {
+            why.to_owned()
+        } else {
+            format!("{} per tooth (edits plunge feed)", recipes_derived::fz_text(pfz, u))
+        };
+        prop_row(ui, "Plunge fz", |ui| {
+            if let Some(v) = recipes_speeds::field(
+                ui,
+                recipes_speeds::fz_display(pfz, u),
+                recipes_speeds::fz_suffix(u),
+                prec,
+                speed,
+                refusal,
+                "Plunge fz",
+                &line,
+            ) && let Ok(f) = recipes_speeds::feed_for(recipes_speeds::fz_metric(v, u), tool.rpm, tool.flutes)
+            {
+                *plunge_mut = f;
+            }
+        });
+    }
+}
+
+fn plunge_feed_mut(p: &mut camcraft_app::operation::OpParams) -> Option<&mut f64> {
+    use camcraft_app::operation::OpParams;
+    match p {
+        OpParams::Face { plunge_feed, .. }
+        | OpParams::Contour { plunge_feed, .. }
+        | OpParams::Pocket { plunge_feed, .. }
+        | OpParams::Adaptive2D { plunge_feed, .. }
+        | OpParams::Offset2D { plunge_feed, .. }
+        | OpParams::VCarve { plunge_feed, .. }
+        | OpParams::Engrave { plunge_feed, .. }
+        | OpParams::Chamfer2D { plunge_feed, .. }
+        | OpParams::Circular { plunge_feed, .. }
+        | OpParams::Slot { plunge_feed, .. }
+        | OpParams::TrochoidalSlot { plunge_feed, .. }
+        | OpParams::Trace { plunge_feed, .. }
+        | OpParams::Pocket3D { plunge_feed, .. }
+        | OpParams::Finish3D { plunge_feed, .. }
+        | OpParams::Deburr { plunge_feed, .. }
+        | OpParams::MultiAxisDeburr { plunge_feed, .. }
+        | OpParams::Contour5D { plunge_feed, .. }
+        | OpParams::Parallel5D { plunge_feed, .. }
+        | OpParams::Swarf { plunge_feed, .. }
+        | OpParams::AdvancedSwarf { plunge_feed, .. }
+        | OpParams::RotaryContour { plunge_feed, .. }
+        | OpParams::RotaryParallel { plunge_feed, .. }
+        | OpParams::RotaryOffset { plunge_feed, .. }
+        | OpParams::MultiAxisRough { plunge_feed, .. }
+        | OpParams::Flow5D { plunge_feed, .. }
+        | OpParams::MultiAxisContour { plunge_feed, .. }
+        | OpParams::RotaryFlow { plunge_feed, .. }
+        | OpParams::Bore { plunge_feed, .. }
+        | OpParams::Drill { plunge_feed, .. } => Some(plunge_feed),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[path = "feeds_page_tests.rs"]
+mod tests;

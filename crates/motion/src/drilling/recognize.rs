@@ -30,13 +30,13 @@ use std::collections::HashMap;
 use crate::geometry::{Point3, Triangle};
 
 /// Facets with a normal-component at or above this along the
-/// candidate axis are caps of that axis, or too steep to be one of
-/// its walls. A 45-degree chamfer sits at 0.707 - outside by
-/// design; a shallower chamfer ring is caught and merged below.
-/// The same filter the pre-F2 Z-only recognition stood on, read of
-/// the candidate's coordinate: a cap never welds, so a plate's two
-/// face sheets can never bridge its holes into one blob.
-pub(super) const WALL_NZ: f64 = 0.7;
+/// candidate axis are caps or cones of that axis, not one of its
+/// cylindrical walls. A true cylinder wall has `|n_along| == 0`, while
+/// any real countersink or chamfer (e.g. 60 deg at 0.500, 82 deg at
+/// 0.656, 90 deg at 0.707) sits well above 0.1 (~5.7 deg) and is
+/// skipped so its cone facets never weld to the bore wall below it
+/// (#6163). Matches `thread_bore::WALL_NZ`.
+pub(super) const WALL_NZ: f64 = 0.1;
 
 /// Farthest a fitted vertex may sit from the shared circle before the
 /// component is "not a cylinder". 20 um: over the chord noise of our
@@ -98,7 +98,7 @@ pub fn recognize_cross(tris: &[Triangle]) -> Vec<CrossHole> {
     analyze(tris).1
 }
 
-/// Three candidate readings of one mesh: (Z holes, radial holes).
+/// Three candidate readings of one mesh: `(Z holes, radial holes, counterbores)`.
 /// The Z output is the law `recognize` shipped since M5.0.1 - the
 /// same wall filter, the same fit, the same vote - with the weld
 /// moved from bare vertex-sharing to shared-edge-plus-angle, which
@@ -106,7 +106,8 @@ pub fn recognize_cross(tris: &[Triangle]) -> Vec<CrossHole> {
 /// a through-slot's wall fitted no circle and dropped before too.
 /// A slot still drops (a racetrack fits no circle in any plane); a
 /// boss still votes away; a chamfer ring still folds into its hole.
-fn analyze(tris: &[Triangle]) -> (Vec<Hole>, Vec<CrossHole>) {
+#[must_use]
+pub fn analyze(tris: &[Triangle]) -> (Vec<Hole>, Vec<CrossHole>, Vec<super::counterbore::Counterbore>) {
     // Mesh extents: what makes a Z hole "through".
     let mut mins = [f64::INFINITY; 3];
     for t in tris {
@@ -121,7 +122,7 @@ fn analyze(tris: &[Triangle]) -> (Vec<Hole>, Vec<CrossHole>) {
         }
     }
     if !mins[2].is_finite() {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), Vec::new());
     }
 
     let mut found: [Vec<Found>; 3] = [Vec::new(), Vec::new(), Vec::new()];

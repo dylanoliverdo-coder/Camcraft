@@ -14,8 +14,8 @@ program on `main` and says plainly where a feature does not exist yet.
 |---|---|---|---|
 | 4-axis indexed (3+1) | One rotary turns to a fixed angle, then 3-axis cutting | A tilted plane (3+2) with the A angle only | [Indexed work](@/guide/multi-axis/indexed.md) |
 | 5-axis indexed (3+2) | Two rotaries hold a fixed orientation, then 3-axis cutting | A tilted plane (3+2) with A and B | [Indexed work](@/guide/multi-axis/indexed.md) |
-| 4-axis continuous | One rotary turns while cutting | Rotary Contour, Rotary Parallel, Rotary Offset | [Continuous 4-axis](@/guide/multi-axis/continuous-4-axis.md) |
-| 5-axis simultaneous | All axes move together | 5-Axis Contour, 5-Axis Parallel, Swarf, Advanced Swarf, 5-Axis Flow, Multi-Axis Rough, Multi-Axis Contour | [Simultaneous 5-axis](@/guide/multi-axis/simultaneous-5-axis.md) |
+| 4-axis continuous | One rotary turns while cutting | Rotary Contour, Rotary Parallel, Rotary Offset, Rotary Flow, Rotary Guided | [Continuous 4-axis](@/guide/multi-axis/continuous-4-axis.md) |
+| 5-axis simultaneous | All axes move together | 5-Axis Contour, 5-Axis Parallel, Swarf, Advanced Swarf, 5-Axis Flow, Multi-Axis Rough, Multi-Axis Contour, Multi-Axis Deburr | [Simultaneous 5-axis](@/guide/multi-axis/simultaneous-5-axis.md) |
 
 Read first [Machines, kinematics and TCP](@/guide/multi-axis/machines-and-tcp.md):
 which machine file you mount decides what is allowed, and the post you pick
@@ -24,14 +24,16 @@ decides whether tilted moves post at all. The list of
 
 ## Machines that ship with a rotary axis
 
-Of the machine files in `assets/machines/`, four state a rotary axis. Every
+Of the machine files in `assets/machines/`, six state a rotary axis. Every
 other shipped machine is 3-axis (or a lathe).
 
 | Machine file | Rotary axes | Notes |
 |---|---|---|
-| `doosan-dnm.mch` (Doosan DNM 5700 + rotary table) | A about X, travel stated as 360000 degrees, no `nose_to_axis` | A table. Pairs with `doosan-dnm.cps`. The catalog gives no nose-to-axis figure, so every op refuses until the setup states its own (`SetSetupNoseToAxis`). The plain 3-axis machine is `doosan-dnm-3axis.mch` (Doosan DNM 5700). |
-| `tormach-770mx-microarc4.mch` (Tormach 770MX + microARC 4) | A about X, no stated A travel limit, `nose_to_axis` 10.6 | A table. Pairs with `tormach.cps`, which indexes A and posts an A that turns inside an operation (`G93`). The file states an A rate of 360 degrees per minute. |
+| `doosan-dnm.mch` (Doosan DNM 5700 + rotary table) | A about X, travel from -360000 to 360000 degrees, no `nose_to_axis` | A table. Pairs with `doosan-dnm.cps`. The catalog gives no nose-to-axis figure, so every op refuses until the setup states its own (`SetSetupNoseToAxis`). The plain 3-axis machine is `doosan-dnm-3axis.mch` (Doosan DNM 5700). |
+| `tormach-770mx-microarc4.mch` (Tormach 770MX + microARC 4) | A about X, no stated A travel limit, `nose_to_axis` 10.6 inches | A table. Pairs with `tormach.cps`, which indexes A and posts an A that turns inside an operation (`G93`). The file states an A rate of 360 degrees per minute. |
+| `haas-vf2-hrt210.mch` (Haas VF-2 + HRT210) | A about X (`table_rh`), no stated A travel limit, `nose_to_axis` 457.6 mm | A table. Pairs with `haas.cps`, which indexes A and posts an A that turns inside an operation (`G93`). The file states an A rate of 4500 degrees per minute. The plain 3-axis machine is `haas-vf2.mch` (Haas VF-2). |
 | `tilthead.mch` (Tilt-head 5-axis) | A about X and B about Y, each -120 to 120 degrees, carrying the head | Head-head tilt. The 5-axis machine in the set. |
+| `ac-trunnion-mach4.mch` (AC trunnion 5-axis (Mach4, example)) | A about X, -120 to 30 degrees, carrying C about Z, -720 to 720 degrees | Table-table trunnion for `mach4.cps`, with no tool-tip control. An example: every number is invented, so replace the travels, the A pivot and the C offset with your machine's measured values. |
 | `millturn.mch` (Multitasking 5-axis) | C about Z, -360 to 360 degrees | Mill-turn (live tooling); a C axis tilts nothing. |
 
 To add a rotary to your own machine file, follow

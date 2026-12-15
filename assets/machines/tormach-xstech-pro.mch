@@ -19,5 +19,5 @@
     "Y": { "coordinate": 1 },
     "Z": { "coordinate": 2 }
   } } },
-  "tooling": { "number_of_tools": 4 }
+  "tooling": { "max_tool_number": 1000, "number_of_tools": 4 }
 }

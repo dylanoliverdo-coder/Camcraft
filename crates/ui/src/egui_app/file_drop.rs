@@ -1,7 +1,9 @@
 //! Drag and drop a model file onto the window (issue #1450). While a file
-//! is dragged over the window the viewport wears a plain "Drop to load
-//! model" hint; a single drop of a mesh the Model dialog reads (`stl`,
-//! `obj`, `step`, `stp`, and a Solidcraft `sc`, #1456) queues `CommandKind::ImportFile` - the Model
+//! is dragged over the window the viewport wears a plain "Drop to import
+//! model" hint (#1876); a single drop of a model file the Model dialog reads
+//! (`crate::model_files`: `stl`, `obj`, `step`, `stp`, a Solidcraft `sc`,
+//! #1456, and on the desktop each qualified native CAD format, #1876)
+//! queues `CommandKind::ImportFile` - the Model
 //! dialog's own import path, so the worker, the update-or-spawn decision
 //! and the one undoable command are shared, not copied. Several files, an
 //! unsupported extension, a folder or a path that is no file (the
@@ -13,16 +15,15 @@
 
 use std::path::{Path, PathBuf};
 
-use egui::{Align2, Color32, FontId, Rect, Stroke, Ui};
+use egui::{Align2, FontId, Rect, Stroke, Ui};
 
 use crate::state::{CommandKind, State};
 
 /// The hint painted over the viewport while a file hovers (also what the
 /// structural test reads).
-pub(super) const HINT: &str = "Drop to load model";
+pub(super) const HINT: &str = "Drop to import model";
 
-/// The extensions the Model dialog's filter offers, lower case.
-use crate::state::MODEL_EXTENSIONS as MESH_EXTENSIONS;
+use crate::model_files;
 
 fn label(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
@@ -37,11 +38,11 @@ pub(super) fn classify(paths: &[PathBuf]) -> Result<PathBuf, String> {
         };
     };
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    if !MESH_EXTENSIONS.contains(&ext.as_str()) {
+    if !model_files::accepts(&ext) {
         return Err(format!(
             "drop refused: {} is not a model file (read: .{})",
             label(path),
-            MESH_EXTENSIONS.join(", .")
+            model_files::extensions().join(", .")
         ));
     }
     if !path.is_file() {
@@ -59,9 +60,10 @@ pub(super) fn take_drop(ui: &Ui, state: &mut State) {
     if files.is_empty() {
         return;
     }
-    // #1863: one `.dxf` is a profile for the active setup's stock.
+    state.clear_reason("Drop");
+    // #1863, #5148: one `.dxf` or `.svg` is a profile for the active setup's stock.
     if let [file] = files.as_slice()
-        && super::dxf_drop::is_dxf(file.path())
+        && super::dxf_drop::is_drawing(file.path())
     {
         super::dxf_drop::take(state, file);
         return;
@@ -71,24 +73,31 @@ pub(super) fn take_drop(ui: &Ui, state: &mut State) {
         let paths: Vec<PathBuf> = files.iter().map(|f| f.path().to_path_buf()).collect();
         match classify(&paths) {
             Ok(path) => state.pending.push_back(CommandKind::ImportFile(path)),
-            Err(msg) => state.refuse_drop(msg),
+            Err(msg) => state.fail("Drop", "drop refused", msg.trim_start_matches("drop refused: ")),
         }
         return;
     }
     let [file] = files.as_slice() else {
-        state.refuse_drop(format!(
-            "drop refused: {} files were dropped; drop one model file at a time",
+        state.fail("Drop", "drop refused", format!(
+            "{} files were dropped; drop one model file at a time",
             files.len()
         ));
         return;
     };
     let path = file.path().to_path_buf();
     let name = label(&path);
+    // #1876: the browser cannot start cadmpeg; a qualified native file is
+    // refused with the way out, not as "not a model file".
+    #[cfg(target_arch = "wasm32")]
+    if let Some(why) = camcraft_app::geometry::import::native::browser_refusal(&path) {
+        state.fail("Drop", "drop refused", why.to_string());
+        return;
+    }
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    if !MESH_EXTENSIONS.contains(&ext.as_str()) {
-        state.refuse_drop(format!(
-            "drop refused: {name} is not a model file (read: .{})",
-            MESH_EXTENSIONS.join(", .")
+    if !model_files::accepts(&ext) {
+        state.fail("Drop", "drop refused", format!(
+            "{name} is not a model file (read: .{})",
+            model_files::extensions().join(", .")
         ));
         return;
     }
@@ -96,19 +105,19 @@ pub(super) fn take_drop(ui: &Ui, state: &mut State) {
     match file.bytes() {
         Ok(bytes) => match check_drop_bytes(&name, Ok(bytes)) {
             Ok(data) => deliver_model_bytes(ui.ctx(), name, Ok(data)),
-            Err(why) => state.refuse_drop(format!("drop refused: {why}")),
+            Err(why) => state.fail("Drop", "drop refused", why.to_string()),
         },
-        Err(why) => state.refuse_drop(format!("drop refused: {name} is not a readable file ({why})")),
+        Err(why) => state.fail("Drop", "drop refused", format!("{name} is not a readable file ({why})")),
     }
     #[cfg(target_arch = "wasm32")]
     {
         if let Some(wf) = file.web_file()
             && let Some(why) = crate::file_pick::too_big(&name, wf.size())
         {
-            state.refuse_drop(format!("drop refused: {why}"));
+            state.fail("Drop", "drop refused", why.to_string());
             return;
         }
-        state.status = format!("reading {name}…");
+        *state.status = format!("reading {name}…");
         let file = std::sync::Arc::clone(file);
         let ctx = ui.ctx().clone();
         wasm_bindgen_futures::spawn_local(async move {
@@ -147,14 +156,14 @@ pub(super) fn paint_hint(ui: &Ui, rect: Rect, pal: &super::theme::Tokens) {
     let radius = f32::from(pal.radius_window);
     let stroke_w = (pal.font_label / 5.5).clamp(1.0, 6.0);
     let font_px = (pal.font_label * 2.0).max(12.0);
-    painter.rect_filled(rect, 0.0, Color32::from_black_alpha(140));
+    painter.rect_filled(rect, 0.0, pal.drop_veil);
     painter.rect_stroke(
         rect.shrink(inset),
         radius,
-        Stroke::new(stroke_w, Color32::WHITE),
+        Stroke::new(stroke_w, pal.overlay_text),
         egui::StrokeKind::Inside,
     );
-    painter.text(rect.center(), Align2::CENTER_CENTER, HINT, FontId::proportional(font_px), Color32::WHITE);
+    painter.text(rect.center(), Align2::CENTER_CENTER, HINT, FontId::proportional(font_px), pal.overlay_text);
 }
 
 #[cfg(test)]

@@ -41,7 +41,9 @@ pub fn classify(params: &OpParams, path: &Toolpath) -> Option<SectionMode> {
         | OpParams::RotaryOffset { .. }
         // The flow band turns the work about the stated axis on
         // every pass (#2826): simultaneous, the twins' answer.
-        | OpParams::RotaryFlow { .. } => {
+        | OpParams::RotaryFlow { .. }
+        // #6462: the guided passes turn the work the same way.
+        | OpParams::RotaryGuided { .. } => {
             if post::dialect::states_live_tool(path) {
                 None
             } else {
@@ -90,7 +92,8 @@ pub fn classify(params: &OpParams, path: &Toolpath) -> Option<SectionMode> {
         | OpParams::MultiPassTurning { .. }
         | OpParams::FormTurning { .. }
         | OpParams::BoringTurning { .. }
-        | OpParams::PlasmaProfile(_) | OpParams::WaterjetProfile(_)
+        | OpParams::PlasmaProfile(_) | OpParams::WaterjetProfile(_) | OpParams::LaserProfile(_)
+        | OpParams::CenterPunch(_)
         | OpParams::WireContour(_)
         | OpParams::SinkerBurn(_)
         | OpParams::SlotUndercut(_)
@@ -115,6 +118,7 @@ mod tests {
 
     fn sample_face(tilt: Option<Tilt>) -> OpParams {
         OpParams::Face {
+            floor_stock: 0.0,
             stepover: 3.0,
             clearance_z: Height::fixed(10.0),
             cut_z: Height::fixed(0.0),
@@ -143,6 +147,7 @@ mod tests {
         );
         let sim = OpParams::Flow5D {
             tolerance: 0.1,
+            chord_tolerance: None,
             stepover: Some(2.0),
             clearance_z: Height::fixed(20.0),
             retract_z: None,
@@ -171,10 +176,15 @@ mod tests {
         live_path.moves.push(m);
         let rotary_op = OpParams::RotaryContour {
             tolerance: 0.05,
+            chord_tolerance: None,
             clearance_z: Height::fixed(25.0),
             retract_z: None,
             top_z: Height::fixed(15.0),
             bottom_z: Height::fixed(10.0),
+            clearance_r: None,
+            retract_r: None,
+            top_r: None,
+            bottom_r: None,
             feed: 400.0,
             plunge_feed: 100.0,
             climb: true,

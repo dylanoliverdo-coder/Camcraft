@@ -37,7 +37,7 @@
 //! there, exactly in Z ([`super::hidden_span`]).
 
 use super::laws::dist2_seg;
-use super::rest::Rest;
+use super::rest::{Cut, Rest};
 
 use crate::geo2d::{Point2, Region};
 use std::rc::Rc;
@@ -188,8 +188,9 @@ impl<'a> Rest<'_, 'a> {
         r_in: f64,
         r_out: f64,
         h: f64,
-        upto: usize,
+        cut: (usize, Option<&[Cut]>),
     ) -> bool {
+        let (upto, partial) = cut;
         if !(r_out > 0.0 && pc.x.is_finite() && pc.y.is_finite() && tip.x.is_finite() && tip.y.is_finite()) {
             return false;
         }
@@ -222,7 +223,12 @@ impl<'a> Rest<'_, 'a> {
         rings
             .chain(hid.samples.iter().copied())
             .filter(in_ring)
-            .any(|q| self.uncut(&hid, q, h, upto))
+            .any(|q| {
+                self.uncut(&hid, q, h, upto)
+                    && !partial.is_some_and(|cuts| {
+                        cuts.iter().any(|c| c.2 <= h + self.cx().z_tol && self.clears(c, q))
+                    })
+            })
     }
 
     /// Law (c3) backstop (#1316): uncut hidden stock under a swept

@@ -42,6 +42,7 @@ pub fn pump(state: &mut State) {
 
 fn answer_request(state: &mut State, request: camcraft_app::mcp::Request, track_ai_turn: bool) {
     let before_entries = state.history.done_entry_ids();
+    let before_groups = camcraft_app::model_group::groups(&state.world);
     let approved = if track_ai_turn {
         state.ai_chat.take_approved_call()
     } else {
@@ -71,7 +72,10 @@ fn answer_request(state: &mut State, request: camcraft_app::mcp::Request, track_
         // A tool may have changed the document: every view keyed on
         // the document version refetches, the same as after an undo.
         state.doc_version += 1;
-        state.status = format!("agent: {tool}");
+        *state.status = format!("agent: {tool}");
+    }
+    if before_groups != camcraft_app::model_group::groups(&state.world) {
+        state.note_external_model_group_change();
     }
     // #3608: after an agent's save over the window's file, the window keeps
     // the new stamp, so its own next Save does not ask about our own write.

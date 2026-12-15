@@ -81,7 +81,7 @@ fn the_operation_menu_adds_an_entry_and_its_own_menu_edits_it() {
     harness.get_by_label("Browser: Pause1").click_secondary();
     harness.run();
     assert_eq!(harness.state().state.tree_menu, Some(TreeMenuTarget::Entry("Pause1".into())));
-    assert!(harness.query_by_label("Entry").is_some());
+    assert!(harness.query_by_label("Delete entry (undoable)").is_some(), "the kit menu is open");
     harness.get_by_label("Suppress entry").click();
     harness.run_steps(2);
     assert!(entry(&harness.state().state, "Pause1").is_some_and(|e| e.suppressed));

@@ -296,7 +296,7 @@ fn reentry(cut: &[(f64, f64, f64)], leg: Point2) -> super::super::descent::Desce
     };
     let passes = vec![ring(-36.0, -21.0, 36.0, 21.0), ring(0.0, 0.0, 4.0, 4.0)];
     let cert = Cert::Region(&center);
-    let l = Lvl { cen: &cert, passes: &passes, pass: &passes[1], walk: None, mat_top: TOP };
+    let l = Lvl { cen: &cert, passes: &passes, pass: &passes[1], walk: None, mat_top: TOP, lift_mat_top: TOP };
     let m = Motion::new(30.0, None, 1200.0, 300.0)
         .with_entry(Entry3D::Arc, 2.0)
         .with_arc_radius(2.0 * R)

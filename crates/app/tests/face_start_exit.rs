@@ -30,6 +30,7 @@ type Pt = Option<(f64, f64)>;
 fn face_op(stepover: f64, start: Pt, exit: Pt) -> OpParams {
     let of = |q: Pt| q.map(|(x, y)| PathPick::xy(Point2::new(x, y))).into_iter().collect();
     OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         blend_turns: false,
         blend_radius: None,
@@ -223,7 +224,7 @@ fn the_air_entry_runs_on_along_the_picked_first_row() {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     let (cc, _) = camcraft_app::operation::generate(&world, &on_part("CC"), "F").expect("centre-cutting face");
     assert_eq!(entry(&cc), (14.0, 6.0), "the picked corner, a radius out and a radius in");

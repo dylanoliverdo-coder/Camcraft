@@ -65,6 +65,9 @@ pub fn adaptive_load(p: &OpParams) -> Option<f64> {
 /// the honest one for a ceiling); a staged face bites its stepover.
 #[must_use]
 pub fn engagement(p: &OpParams, d: f64) -> Option<(f64, f64)> {
+    if !(d.is_finite() && d > 0.0) {
+        return None;
+    }
     if let Some(load) = adaptive_load(p) {
         let ap = match p {
             OpParams::Adaptive2D { stepdown, .. }
@@ -104,19 +107,76 @@ pub struct Power {
 /// law): an untabulated tool, unstated flutes, no fixed engagement.
 #[must_use]
 pub fn power_of(p: &OpParams, tool: &Tool, m: WorkMaterial) -> Option<Power> {
+    power_of_rpm(p, tool, m, tool.rpm)
+}
+
+/// [`power_of`] evaluated at a stated spindle speed `rpm` (#5172), so an
+/// operation overriding `Tool::rpm` judges power at its actual speed.
+#[must_use]
+pub fn power_of_rpm(p: &OpParams, tool: &Tool, m: WorkMaterial, rpm: f64) -> Option<Power> {
     if !tabulated(tool.kind) || tool.kind == ToolKind::Taper {
+        return None;
+    }
+    if !(tool.diameter.is_finite() && tool.diameter > 0.0 && rpm.is_finite() && rpm > 0.0) {
         return None;
     }
     let z = tool.flutes?;
     let (ap, ae) = engagement(p, tool.diameter)?;
     let ap = ap.min(tool.flute_len);
     let vf = feed_of(p)?;
-    let fz = vf / (tool.rpm * f64::from(z));
+    let fz = vf / (rpm * f64::from(z));
     let hm = cutting::mean_chip(fz, ae / tool.diameter)?;
     let kc = cutting::kc(m.row(), hm);
     let mrr = ae * ap * vf;
     let kw = cutting::power_kw(ae, ap, vf, kc);
     kw.is_finite().then_some(Power { kw, mrr, kc })
+}
+
+/// Cutting-data notes for an operation's spindle speed override (#5172):
+/// checks the setup's mounted machine range, the tool's turning maximum,
+/// and the setup's workholding rpm limit when `op.spindle_rpm` is set.
+#[must_use]
+pub fn spindle_override_notes(world: &World, op: &crate::schema::Operation, tool: &Tool) -> Vec<String> {
+    let Some(rpm) = op.spindle_rpm else {
+        return Vec::new();
+    };
+    let mut notes = Vec::new();
+    if let Some(hi) = tool.turning.and_then(|t| t.max_rpm)
+        && rpm > hi
+    {
+        notes.push(format!(
+            "operation spindle speed {rpm:.0} rpm is above tool {}'s maximum {hi:.0}",
+            op.tool
+        ));
+    }
+    if let Some(hold) = crate::setup_workholding::of(world, op.setup.as_deref())
+        && (crate::cutting_turn::css_op(&op.params)
+            || op.params.kind().info().family() == crate::operation::Family::Turn)
+        && rpm > hold
+    {
+        notes.push(format!(
+            "operation spindle speed {rpm:.0} rpm is above the setup's workholding maximum {hold:.0}"
+        ));
+    }
+    if let (_, Some(m)) = crate::machine::of_setup(world, op.setup.as_deref()) {
+        if let Some(hi) = m.spindle_max
+            && rpm > hi
+        {
+            notes.push(format!(
+                "operation spindle speed {rpm:.0} rpm is above {}'s maximum {hi:.0}",
+                m.model
+            ));
+        }
+        if let Some(lo) = m.spindle_min
+            && rpm < lo
+        {
+            notes.push(format!(
+                "operation spindle speed {rpm:.0} rpm is below {}'s minimum {lo:.0}",
+                m.model
+            ));
+        }
+    }
+    notes
 }
 
 /// What the page offers: the table's numbers for the op's tool on the
@@ -189,13 +249,36 @@ pub fn suggest(world: &World, name: &str) -> Result<Suggestion, String> {
         .tool_material
         .ok_or_else(|| format!("tool {} states no tool material (HSS or carbide)", op.tool))?;
     let z = tool.flutes.ok_or_else(|| format!("tool {} states no flute count", op.tool))?;
-    Ok(compute(&op.tool, &tool, z, tm, material, adaptive_load(&op.params), crate::machine::of_setup(world, op.setup.as_deref()).1.as_ref()))
+    let (machine, default) = judged_machine(world, op.setup.as_deref());
+    let mut s = compute(&op.tool, &tool, z, tm, material, adaptive_load(&op.params), machine.as_ref())?;
+    if default {
+        for n in &mut s.notes {
+            *n = n.replace("the machine's", "the default machine's");
+        }
+        if !s.notes.is_empty() {
+            s.notes.push("no machine is mounted on this setup: the post checks it against the default machine file".into());
+        }
+    }
+    Ok(s)
+}
+
+/// The machine a setup's milling data answers to (#6000): its mounted
+/// machine, or - with none mounted - the limits the default machine file
+/// states, which the post checks that setup's operations against (#2321).
+/// `true` when it is the default machine. A default file that does not
+/// read gives `None` (the post names that file itself).
+fn judged_machine(world: &World, setup: Option<&str>) -> (Option<crate::machine::Machine>, bool) {
+    match crate::machine::of_setup(world, setup).1 {
+        Some(m) => (Some(m), false),
+        None => (crate::posting::default_machine_checked().ok().map(|v| crate::posting::default_limits(&v)), true),
+    }
 }
 
 /// The arithmetic, pure: n = Vc*1000/(pi*D), fz scaled by diameter and
 /// raised by 1/sin(phi) under an optimal load, vf = fz*z*n - each
-/// clamped to what a stated machine allows.
-#[must_use]
+/// clamped to what a stated machine allows. Err names a tool diameter
+/// that is not positive and finite before any arithmetic, or a speed
+/// or feed that overflows to non-finite.
 pub fn compute(
     tool_name: &str,
     tool: &Tool,
@@ -204,7 +287,13 @@ pub fn compute(
     material: WorkMaterial,
     load: Option<f64>,
     machine: Option<&crate::machine::Machine>,
-) -> Suggestion {
+) -> Result<Suggestion, String> {
+    if !(tool.diameter.is_finite() && tool.diameter > 0.0) {
+        return Err(format!(
+            "tool {tool_name} has invalid diameter {} mm (must be positive and finite)",
+            tool.diameter
+        ));
+    }
     let win = material.window(tm);
     let vc = 0.5 * (win.vc.0 + win.vc.1);
     // #3068: a V-bit cuts mostly near its tip, so on a router material
@@ -216,6 +305,12 @@ pub fn compute(
     let fz_prog = fz / thinning.unwrap_or(1.0);
     let mut notes = Vec::new();
     let mut rpm = cutting::rpm_for(vc, tool.diameter).round();
+    if !rpm.is_finite() {
+        return Err(format!(
+            "tool {tool_name} diameter {} mm gives a non-finite spindle speed",
+            tool.diameter
+        ));
+    }
     if let Some(m) = machine {
         if let Some(hi) = m.spindle_max
             && rpm > hi
@@ -231,13 +326,19 @@ pub fn compute(
         }
     }
     let mut feed = cutting::feed_for(fz_prog, z, rpm).round();
+    if !feed.is_finite() {
+        return Err(format!(
+            "tool {tool_name} diameter {} mm gives a non-finite feed rate",
+            tool.diameter
+        ));
+    }
     if let Some(ceil) = machine.and_then(|m| m.feed_ceiling([1.0, 1.0, 0.0]))
         && feed > ceil
     {
         notes.push(format!("{feed:.0} mm/min held to the machine's {ceil:.0}"));
         feed = ceil.floor();
     }
-    Suggestion { tool: tool_name.to_owned(), material, tool_material: tm, vc, fz, thinning, rpm, feed, notes, turning: None }
+    Ok(Suggestion { tool: tool_name.to_owned(), material, tool_material: tm, vc, fz, thinning, rpm, feed, notes, turning: None })
 }
 
 /// The row a material reads (re-exported for the pages' readouts).
@@ -285,8 +386,13 @@ pub fn feed_mut(p: &mut OpParams) -> Option<&mut f64> {
         | OpParams::MultiAxisContour { feed, .. }
         // The flow passes feed along their lines (#2826).
         | OpParams::RotaryFlow { feed, .. }
+        | OpParams::RotaryGuided { feed, .. }
         | OpParams::Bore { feed, .. }
         | OpParams::Thread { feed, .. } => Some(feed),
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "cutting_tests.rs"]
+mod tests;

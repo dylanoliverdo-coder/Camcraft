@@ -19,7 +19,8 @@ pub const HOLE_PICK_TOL: f64 = 1.0e-6;
 /// The index of the hole that `pick` is on: the nearest centre whose
 /// circle holds the pick (the earlier hole wins a tie). `None` when the
 /// pick is on no hole.
-fn hole_under(holes: &[(Point2, f64)], pick: PathPick) -> Option<usize> {
+#[must_use]
+pub fn hole_under(holes: &[(Point2, f64)], pick: PathPick) -> Option<usize> {
     let mut best: Option<(usize, f64)> = None;
     for (i, (c, r)) in holes.iter().enumerate() {
         let d = (pick.xy.x - c.x).hypot(pick.xy.y - c.y);

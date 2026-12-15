@@ -30,17 +30,13 @@ pub struct PlanePick {
 /// click anywhere on a face - near its edge included - takes the face.
 /// A paused draft of the same setup resumes with its pick kept (#664).
 pub fn arm(state: &mut State, setup: &str) {
-    crate::axis_pick::disarm(state); // #557: one draft collects at a time
-    state.points_pick = None; // #555
-    state.cylinder_pick = None; // #771
-    state.origin_pick = None; // #771
-    crate::wcs_pick::disarm(state); // #701: one draft collects at a time
+    crate::pick_collectors::activate(state, crate::pick_collectors::Collector::Plane);
     match state.plane_pick.as_mut().filter(|d| d.setup == setup) {
         Some(d) => d.picking = true,
         None => state.plane_pick = Some(PlanePick { setup: setup.to_owned(), picks: Vec::new(), picking: true }),
     }
     state.geo_pick = GeoPick::Face;
-    state.status = format!("{setup}: pick a flat face to lay on the plane");
+    *state.status = format!("{setup}: pick a flat face to lay on the plane");
 }
 
 /// Stop collecting; the draft is dropped.
@@ -67,7 +63,7 @@ pub fn take(state: &mut State, pick: GeoSel) {
     let what = camcraft_app::pick::geo_label(&state.world, &pick);
     let Some(draft) = state.plane_pick.as_mut().filter(|d| d.picking) else { return };
     let setup = draft.setup.clone();
-    state.status = match &pick.feature {
+    *state.status = match &pick.feature {
         FeatureSel::Face(_) => {
             draft.picks = vec![pick];
             format!("{setup}: {what} picked for the plane")

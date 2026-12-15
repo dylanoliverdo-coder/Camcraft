@@ -50,17 +50,20 @@ fn check_guide_span(world: &World, setup: Option<&str>, lo: f64, hi: f64) -> Res
         let z = guide_z + origin[2];
         z.is_finite().then_some(z).ok_or("the wire guide height in the work frame is not finite")
     };
+    // #4039: work that meets a guide plane is in reach; only a gap past
+    // the guide-reach tolerance refuses, and its heights never read "-0.000".
+    use crate::machine::wire_edm::{above_guide, below_guide, guide_z, reach_z};
     if let Some(lower) = edm.lower_guide_z
-        && lo < world_z(lower)?
+        && below_guide(lo, world_z(lower)?)
     {
-        let bottom = lo - origin[2];
-        return Err(format!("work bottom Z{bottom:.3} is below the lower guide Z{lower:.3}, outside the guides' reach"));
+        let bottom = reach_z(lo - origin[2], lower);
+        return Err(format!("work bottom Z{bottom} is below the lower guide Z{}, outside the guides' reach", guide_z(lower)));
     }
     if let Some(upper) = edm.upper_guide_z
-        && hi > world_z(upper)?
+        && above_guide(hi, world_z(upper)?)
     {
-        let top = hi - origin[2];
-        return Err(format!("work top Z{top:.3} is above the upper guide Z{upper:.3}, outside the guides' reach"));
+        let top = reach_z(hi - origin[2], upper);
+        return Err(format!("work top Z{top} is above the upper guide Z{}, outside the guides' reach", guide_z(upper)));
     }
     Ok(())
 }
@@ -109,6 +112,9 @@ pub fn wire_verdict(world: &World, e: &Entity) -> Option<Result<WireVerdict, Str
             WireSide::Die => CutSide::Die,
             WireSide::Punch => CutSide::Punch,
             WireSide::Left | WireSide::Right => CutSide::Open,
+            // #3216: the centre slit is judged as an open run whose
+            // kerf burns both sides - the verify's centre reading.
+            WireSide::Centre => CutSide::Centre,
         };
         let start = w.picks.first(crate::path_picks::PickRole::Start).map(|p| p.xy);
         let cutoff_from = cutoff_from(w, &cache.path)?;
@@ -131,34 +137,39 @@ pub fn wire_verdict(world: &World, e: &Entity) -> Option<Result<WireVerdict, Str
             verify_tol: match &w.four_axis {
                 Some(f) => f.verify_tolerance,
                 None if facet_arcs => arc_chord(world, setup, &op.src)?,
-                None => taper_chord(world, &op.src, w),
+                None => taper_chord(world, &op.src, w)?,
             },
             taper_chord: w.four_axis.is_none() && (w.taper_deg != 0.0 || facet_arcs),
         }))
     })())
 }
 
-/// The verify tolerance of a constant-taper cut (#3210): the coarsest
-/// chord its source models were meshed at - the importer's promise, or
-/// the coarser chord a reduced-fidelity model records. The generator
-/// lays the wire from one height's section, and the facets at the other
-/// heights stand off the true wall by up to that chord. 0 for a cut
-/// that states no taper.
-fn taper_chord(world: &World, src: &SrcRef, w: &super::types::WireContourOp) -> f64 {
+/// The verify tolerance of a constant-taper cut (#3210): the chord the
+/// importer promises. The generator lays the wire from one height's
+/// section, and the facets at the other heights stand off the true wall
+/// by up to that chord. A reduced-fidelity source model never widens it
+/// (#3281, the rule of #864: a coarse model makes a check stricter,
+/// never looser), and a source model of unknown fidelity is refused by
+/// the words of its note, never by its sentinel chord as a number. 0 for
+/// a cut that states no taper.
+fn taper_chord(world: &World, src: &SrcRef, w: &super::types::WireContourOp) -> Result<f64, String> {
     if w.taper_deg == 0.0 {
-        return 0.0;
+        return Ok(0.0);
     }
     let names: Vec<&str> = match src {
         SrcRef::Entity(name) => vec![name.as_str()],
         SrcRef::Selection(items) => items.iter().map(|g| g.entity.as_str()).collect(),
         SrcRef::Stock => Vec::new(),
     };
-    let cap = crate::geometry::import::step::CHORD_CAP;
-    names
-        .into_iter()
-        .filter_map(|n| model::find_by_name(world, n))
-        .filter_map(|e| crate::model_fidelity::chord_of(world, &e))
-        .fold(cap, f64::max)
+    for n in names {
+        let unknown = model::find_by_name(world, n)
+            .and_then(|e| crate::model_fidelity::chord_of(world, &e))
+            .is_some_and(crate::model_fidelity::is_unknown);
+        if unknown {
+            return Err(format!("the wire laws cannot judge the taper against model '{n}': {}", crate::mesh_open::unknown_note(world, n)));
+        }
+    }
+    Ok(crate::geometry::import::step::CHORD_CAP)
 }
 
 /// The tolerance a model's read-back arcs are judged under (#3215): the

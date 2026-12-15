@@ -130,10 +130,10 @@ impl UndercutParams {
         self.width * 0.5 - self.cutter.contact().0
     }
 
-    fn validate(&self) -> Result<(), GenError> {
+    fn validate(&self, entry_neck_r: f64) -> Result<(), GenError> {
         let c = &self.cutter;
         let nums = [
-            c.r, c.height, c.neck_r, self.width, self.bulge, self.run_in, self.neck_slot, self.clearance_z,
+            c.r, c.height, c.neck_r, entry_neck_r, self.width, self.bulge, self.run_in, self.neck_slot, self.clearance_z,
             self.retract_z.unwrap_or(self.clearance_z), self.bottom_z, self.stepover, self.feed, self.plunge_feed,
         ];
         let bad = |why: String| Err(GenError::Invalid(why));
@@ -165,12 +165,13 @@ impl UndercutParams {
         if self.neck_slot < 0.0 {
             return bad("entry slot width must not be negative".into());
         }
-        let need = 2.0 * (c.neck_r + h.max(0.0));
+        let entry_neck_r = entry_neck_r.max(c.neck_r);
+        let need = 2.0 * (entry_neck_r + h.max(0.0));
         if self.neck_slot > 0.0 && self.neck_slot < need - 1e-9 {
             return bad(format!(
                 "entry slot {} mm is too narrow for the {} mm cutter neck: the passes shift the neck {:.3} mm to each side, so it needs {:.3} mm",
                 self.neck_slot,
-                2.0 * c.neck_r,
+                2.0 * entry_neck_r,
                 h.max(0.0),
                 need
             ));
@@ -225,7 +226,13 @@ pub fn undercut_band(a: Point2, b: Point2, bulge: f64, half: f64) -> Result<Vec<
 
 /// Cut the undercut of the slot whose centreline runs `a` -> `b`.
 pub fn undercut(a: Point2, b: Point2, p: &UndercutParams) -> Result<Toolpath, GenError> {
-    p.validate()?;
+    undercut_with_entry_neck(a, b, p, p.cutter.neck_r)
+}
+
+/// Cut the undercut with the entry slot sized for the largest neck
+/// radius within the material, with the nominal neck radius as a minimum.
+pub fn undercut_with_entry_neck(a: Point2, b: Point2, p: &UndercutParams, entry_neck_r: f64) -> Result<Toolpath, GenError> {
+    p.validate(entry_neck_r)?;
     if !(a.x.is_finite() && a.y.is_finite() && b.x.is_finite() && b.y.is_finite()) {
         return Err(GenError::Invalid("slot endpoints must be finite".into()));
     }

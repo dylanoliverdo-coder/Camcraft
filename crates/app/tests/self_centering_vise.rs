@@ -272,3 +272,28 @@ fn placing_and_editing_are_one_undo_each_and_survive_a_save() {
     assert!(history.redo(&world));
     assert_eq!(model::find_by_name(&world, &name).and_then(|e| model::facets_of(&world, &e)).map(|f| f.to_vec()), Some(after), "redo both");
 }
+
+#[test]
+fn self_centering_fit_turns_90_degrees_and_reopens_to_stock() {
+    let world = new_world();
+    let mut history = History::default();
+    let sc = row("52 mm self-centering");
+    stock(&world, &mut history, 20.0, 80.0, 10.0, -5.0);
+
+    let err = InsertVise::new(&world, &sc, None, VisePlacement::FitStock).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(err.contains("90 degrees"), "too wide along Y suggests 90 deg: {err}");
+
+    let cmd = InsertVise::new(&world, &sc, None, VisePlacement::FitStockTurned(90.0)).expect("fits at 90");
+    let name = cmd.name().to_owned();
+    assert!((cmd.params().expect("p").opening - 20.0).abs() < 1e-9);
+    assert!((cmd.location().pos.x - 10.0).abs() < 1e-9 && (cmd.location().pos.y - -5.0).abs() < 1e-9);
+    history.execute(&world, cmd);
+    let reopen = SetVise::opening_from_stock(&world, &name).expect("reopen turned self-centering");
+    assert!((reopen.params().expect("p").opening - 20.0).abs() < 1e-9);
+
+    // Too narrow along Y also suggests 90 degrees when X is in range.
+    stock(&world, &mut history, 20.0, 2.0, 10.0, -5.0);
+    let narrow = InsertVise::new(&world, &sc, None, VisePlacement::FitStock).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(narrow.contains("narrower") && narrow.contains("90 degrees"), "{narrow}");
+    assert!(InsertVise::new(&world, &sc, None, VisePlacement::FitStockTurned(270.0)).is_ok());
+}

@@ -48,3 +48,20 @@ fn tools_bin_refuses_bad_input() {
         assert!(err.starts_with("camcraft-tools: ") && !err.contains("panicked"), "{args:?}: {err}");
     }
 }
+
+#[test]
+fn tools_bin_speeds_refuses_non_positive_or_non_finite_diameter() {
+    for (tool, label) in [("hss", "HSS"), ("carbide", "Carbide")] {
+        for bad in ["0", "-0", "-4", "NaN", "inf", "-inf", "1e-320"] {
+            let o = run(&["speeds", "brass", tool, bad, "3"]);
+            let out = String::from_utf8_lossy(&o.stdout);
+            let err = String::from_utf8_lossy(&o.stderr);
+            assert_eq!(o.status.code(), Some(1), "{tool}/{bad}: {err}");
+            assert!(out.is_empty(), "{tool}/{bad}: unexpected stdout {out:?}");
+            assert!(err.starts_with("camcraft-tools: ") && !err.contains("panicked"), "{tool}/{bad}: {err}");
+            assert!(err.contains(label), "{tool}/{bad}: missing tool label: {err}");
+            assert!(err.contains("diameter"), "{tool}/{bad}: missing diameter word: {err}");
+            assert!(err.contains(bad), "{tool}/{bad}: missing diameter value: {err}");
+        }
+    }
+}

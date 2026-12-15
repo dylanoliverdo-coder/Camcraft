@@ -1,0 +1,17 @@
+{
+  "format": "camcraft-soft-jaws",
+  "version": 1,
+  "note": "Common machinable soft-jaw blank sizes, by vise size. A convenience list, not a vendor catalog. Lengths are in `unit` (in or mm). bolt_centres and screw are optional: leave one out when the size is not published.",
+  "unit": "in",
+  "presets": [
+    { "id": "4in-4x2x1", "vise": "4 in", "length": 4.0, "height": 2.0, "thickness": 1.0, "bolt_centres": 2.5, "screw": "3/8 in" },
+    { "id": "4in-4x1.5x1", "vise": "4 in", "length": 4.0, "height": 1.5, "thickness": 1.0 },
+    { "id": "5in-5.2x2x1", "vise": "5 in", "length": 5.2, "height": 2.0, "thickness": 1.0, "bolt_centres": 3.125, "screw": "3/8 in or M10" },
+    { "id": "6in-6x2x0.75", "vise": "6 in", "length": 6.0, "height": 2.0, "thickness": 0.75, "bolt_centres": 3.875, "screw": "1/2 in or M12" },
+    { "id": "6in-6x2x1", "vise": "6 in", "length": 6.0, "height": 2.0, "thickness": 1.0, "bolt_centres": 3.875, "screw": "1/2 in or M12" },
+    { "id": "6in-6x2x1.5", "vise": "6 in", "length": 6.0, "height": 2.0, "thickness": 1.5, "bolt_centres": 3.875, "screw": "1/2 in or M12" },
+    { "id": "6in-6x2.5x1", "vise": "6 in", "length": 6.0, "height": 2.5, "thickness": 1.0, "bolt_centres": 3.875, "screw": "1/2 in or M12" },
+    { "id": "8in-8x3x1", "vise": "8 in", "length": 8.0, "height": 3.0, "thickness": 1.0, "bolt_centres": 4.75, "screw": "5/8 in" },
+    { "id": "8in-8x3x1.5", "vise": "8 in", "length": 8.0, "height": 3.0, "thickness": 1.5, "bolt_centres": 4.75, "screw": "5/8 in" }
+  ]
+}

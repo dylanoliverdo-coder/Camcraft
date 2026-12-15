@@ -11,7 +11,7 @@
 // effect is a cam verb, so every world write rides the command
 // history and nothing happens the batch report cannot show.
 
-type OpStatus = "ok" | "stale" | "never";
+type OpStatus = "ok" | "stale" | "never" | "failed";
 
 interface OperationInfo {
   name: string;
@@ -19,8 +19,12 @@ interface OperationInfo {
   /** null for the implicit first setup (the document's own law). */
   setup: string | null;
   status: OpStatus;
+  /** Per-operation spindle speed override in rpm, when stated. */
+  spindle_rpm?: number;
   /** Generation warnings carried by the cached path, if any. */
   warnings?: string[];
+  /** Why the last generation failed; present only when status is "failed". */
+  failure?: { message: string; at: [number, number, number] | null };
 }
 
 /** A DXF profile placed on the stock of a setup (not a model). */
@@ -58,13 +62,18 @@ interface DocumentInfo {
 
 interface VerifyReport {
   /** The post's whole verdict: every op in scope fresh, the gate passed,
-   *  and no op in scope holding the post with its own warnings. */
+   *  and no op in scope holding the post with its own warnings. A
+   *  suppressed op holds nothing; named by the caller it makes this false. */
   ok: boolean;
-  operations: OperationInfo[];
-  /** The program-level gate; skipped (with reason) while anything is stale. */
+  /** Every op in scope; a suppressed one carries `suppressed: true`. */
+  operations: (OperationInfo & { suppressed?: true })[];
+  /** The gate over the program (the ops that are not suppressed); skipped
+   *  (with reason) while an op of the program is stale. */
   gate: { ok: boolean; problems: string[]; skipped?: string };
   /** Ops in scope whose own cached warnings refuse the post (#722). */
   held_by: string[];
+  /** Suppressed ops in scope: in the document, not in the program (#5855). */
+  not_in_program: string[];
 }
 
 interface PostOptions {
@@ -92,6 +101,8 @@ interface PostResult {
   mounts?: PostedMountInfo[];
   /** One file per operation (`per_op` enabled): per-operation summaries when multiple files are written. */
   operations?: PostedOpInfo[];
+  /** One file per operation (`per_op` enabled): existing matching NC files in the folder not written by this post. */
+  leftover_files?: string[];
 }
 
 interface PostedMountInfo {

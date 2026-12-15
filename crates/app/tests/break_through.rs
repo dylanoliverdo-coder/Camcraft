@@ -86,6 +86,7 @@ fn drill_from(break_through: Option<f64>, break_through_from: BreakThroughFrom) 
 
 fn bore(break_through: Option<f64>) -> OpParams {
     OpParams::Bore {
+        entry: camcraft_app::machining3d::Entry3D::Plunge,
         pass_start: camcraft_app::machining2d::PassStart::Auto,
         links: camcraft_app::links::Links::PLANAR,
         clearance_z: Height::fixed(30.0),
@@ -100,6 +101,7 @@ fn bore(break_through: Option<f64>) -> OpParams {
         tolerance: 0.01,
         holes: vec![hole()],
         break_through,
+        strategy: Default::default(),
         picks: Default::default(),
     }
 }
@@ -140,6 +142,9 @@ fn the_default_is_today_s_millimetre_and_is_said() {
         assert!((deepest(&t) + exit_mm).abs() < 1e-6, "{name}: deepest {}", deepest(&t));
         let txt = format!("{exit_mm:.3}");
         assert!(said(&t, &format!("through holes run {txt} mm past the part bottom")) && said(&t, &format!("Z-{txt}")), "{name}: {:?}", t.notes);
+        // #2528: the note agrees with the field - 1 mm, and the point apart.
+        let why = if name == "D" { format!("(Break-through 1.000 mm from the full diameter, plus the {:.3} mm drill point)", dr6_point()) } else { "(Break-through)".into() };
+        assert!(said(&t, &why), "{name}: {:?}", t.notes);
         // Nothing is modelled under the stock: the exit is named, the
         // program still posts as it always has.
         assert!(t.notes.iter().any(|n| n.starts_with(BELOW_STOCK_NOTE) && n.contains(&format!("{txt} mm under the stock bottom Z0.000"))), "{name}: {:?}", t.notes);
@@ -379,7 +384,7 @@ fn issue_2441_through_hole_drill_adds_point_length_and_posts_full_breakthrough()
     let (world, mut h) = plate_10_with_d6_hole();
     let mill = catalog().into_iter().find(|(n, _)| *n == "EM-1000-4FL").map(|(_, t)| t).expect("EM-1000-4FL");
     h.execute(&world, AddTool::new(&world, "EM-1000-4FL", mill).expect("mill"));
-    let face = OpParams::Face {
+    let face = OpParams::Face { floor_stock: 0.0,
         holes: camcraft_app::machining2d::FaceHoles::CutAir,
         tilt: None,
         blend_turns: false, blend_radius: None,

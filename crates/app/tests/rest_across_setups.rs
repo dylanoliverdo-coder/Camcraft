@@ -12,7 +12,11 @@
 //! app::operation (job, stamp), app::posting_suppressed,
 //! app::commands (SetSetupRelative, AlignPartToSetup, EditOperationParams,
 //! SetSetupStockSource - #320's pick decides the chain).
+//! #5855: app::active_program, app::script, app::mcp (verify).
 //! Lane shape (M4.4): all tests here run in seconds.
+
+#[allow(dead_code)]
+mod verify_paths;
 
 use flecs_ecs::prelude::World;
 
@@ -191,6 +195,41 @@ fn a_suppressed_first_setup_cut_refuses_the_second_setups_rest_by_name() {
     assert!(problems.iter().any(|p| p == want), "{problems:?}");
 }
 
+/// #5855: the script, MCP and the post report the same dependency when an
+/// active cut relies on the stock a suppressed predecessor left - also
+/// when that predecessor is stale, which is no reason to skip the gate.
+#[test]
+fn a_suppressed_predecessor_is_reported_by_script_mcp_and_post() {
+    let want = "operation Rest2 was generated against the cut of suppressed Rough1; unsuppress Rough1 or suppress Rest2 too";
+    for stale in [false, true] {
+        let (world, mut h) = program(Second::SameAs);
+        if stale {
+            // Rough1's inputs move, its cached cut stays: Rest2 still
+            // reads that cut and stays fresh.
+            h.execute(&world, EditOperationParams::new(&world, "Rough1", pocket(14.0, 4.0, false)).expect("edit"));
+        }
+        h.execute(&world, EditOperationParams::with_suppressed(&world, "Rough1", true).expect("suppress"));
+        let tag = if stale { "dep-stale" } else { "dep-fresh" };
+        let doc = verify_paths::saved(&world, tag);
+        let rows = verify_paths::script_operations(&doc);
+        let rough = if stale { "stale" } else { "ok" };
+        assert_eq!(rows, vec![("Rough1".to_owned(), rough.to_owned()), ("Rest2".to_owned(), "ok".to_owned())]);
+
+        let err = verify_paths::script_post(&doc, tag).expect_err("the post refuses the dependency");
+        assert!(err.contains(want), "stale={stale}: {err}");
+
+        let script = verify_paths::script_verify(&doc, &[]);
+        assert_eq!(script["ok"], serde_json::json!(false), "stale={stale}: {script}");
+        let problems = verify_paths::gate_problems(&script);
+        assert!(problems.iter().any(|p| p == want), "stale={stale}: {script}");
+
+        let mcp = verify_paths::mcp_verify(&doc, None).expect("verify answers");
+        assert_eq!(mcp["ok"], serde_json::json!(false), "stale={stale}: {mcp}");
+        assert!(verify_paths::gate_findings(&mcp).iter().any(|p| p == want), "stale={stale}: {mcp}");
+        let _ = std::fs::remove_file(&doc);
+    }
+}
+
 #[test]
 fn a_clip_entered_setup_does_not_read_the_first_setups_cuts() {
     // Not carried: suppressing Rough1 leaves Setup2's rest posting, and
@@ -217,6 +256,7 @@ fn a_carry_the_lattice_refuses_refuses_the_rest_reading_by_name() {
     h.execute(&world, CreateSetup::new(&world, None, None).expect("Setup1"));
     let face = |name: &str| {
         let p = OpParams::Face {
+            floor_stock: 0.0,
             holes: Default::default(),
             tilt: None,
             blend_turns: false, blend_radius: None,
@@ -264,6 +304,7 @@ fn faced_then_turned(deg: f64) -> (World, History) {
     h.execute(&world, CreateSetup::new(&world, None, None).expect("Setup1"));
     let face = |name: &str| {
         let p = OpParams::Face {
+            floor_stock: 0.0,
             holes: Default::default(),
             tilt: None,
             blend_turns: false, blend_radius: None,

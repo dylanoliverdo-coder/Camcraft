@@ -8,10 +8,13 @@
 //! setup; a relabel never reaches another origin.
 //! Provenance: our own fixtures over RS-274 work-offset semantics.
 //!
+//! #6372: the playback readout's program Z (`posting_program_z::program_z`)
+//! against the real posted G-code, at two WCS origins and a flipped X.
+//!
 //! Gate map (#342): covers app::project (open_noted, the v53 -> v54
 //! one-WCS rung), app::setup (wcs_entity, wcs_entity_name, wcs_label),
 //! app::commands (SetWcsOrigin, SetSetupWorkOffset, CreateSetup),
-//! app::posting (post_setup).
+//! app::posting (post_setup), app::posting_program_z (program_z).
 //! Lane shape (M4.4): all tests here run in seconds.
 
 use flecs_ecs::prelude::World;
@@ -21,7 +24,10 @@ use camcraft_app::commands::{
     AddTool, CreateOperation, CreateSetup, GenerateOperation, History, SetSetupWorkOffset, SetStock,
     SetWcsOrigin,
 };
+use camcraft_app::cl::MoveKind;
+use camcraft_app::commands::SetWcsFlip;
 use camcraft_app::geometry::{IDENTITY_Q, Point3};
+use camcraft_app::posting_program_z::program_z;
 use camcraft_app::operation::{Height, OpParams, SrcRef};
 use camcraft_app::project::{self, ProjectError};
 use camcraft_app::schema::Location;
@@ -39,6 +45,7 @@ fn at(x: f64, y: f64, z: f64) -> Location {
 
 fn face() -> OpParams {
     OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         blend_turns: false, blend_radius: None,
         tilt: None,
@@ -276,4 +283,63 @@ fn a_v53_posted_slot_with_a_degenerate_rotation_is_refused_after_the_rung() {
         err.to_string().contains("WCS 'G55' has a non-finite or degenerate placement"),
         "named refusal, got: {err}"
     );
+}
+
+/// The lowest world Z any fed move of Face1 reaches (rapids excluded).
+fn deepest_world(world: &World) -> f64 {
+    let e = model::find_by_name(world, "Face1").expect("Face1");
+    let path = model::toolpath_of(world, &e).expect("a path");
+    path.path.moves.iter().filter(|m| m.kind != MoveKind::Rapid).flat_map(|m| [m.from.z, m.to.z]).fold(f64::INFINITY, f64::min)
+}
+
+/// The lowest Z word of a feed move (G1, G2, G3; modal) of a posted program.
+fn lowest_feed_z(program: &str) -> f64 {
+    let mut feed = false;
+    let mut low = f64::INFINITY;
+    for line in program.lines() {
+        for w in line.split(['(', ';']).next().unwrap_or_default().split_whitespace() {
+            match w {
+                "G0" | "G00" => feed = false,
+                "G1" | "G01" | "G2" | "G02" | "G3" | "G03" => feed = true,
+                _ => {}
+            }
+            if feed && let Some(z) = w.strip_prefix('Z').and_then(|v| v.parse::<f64>().ok()) {
+                low = low.min(z);
+            }
+        }
+    }
+    low
+}
+
+#[test]
+fn the_program_z_is_the_lowest_posted_feed_z_at_two_wcs_origins() {
+    let (world, mut h) = block(true, None);
+    let mut seen = Vec::new();
+    for origin_z in [-2.0, 7.5] {
+        if origin_z > 0.0 {
+            h.execute(&world, SetWcsOrigin::new(&world, at(10.0, 0.0, origin_z)).expect("move the WCS"));
+            h.execute(&world, GenerateOperation::new(&world, "Face1").expect("generate again"));
+        }
+        let want = program_z(&world, Some("Setup1"), deepest_world(&world)).expect("a square WCS");
+        let program = post(&world, "pz-origin");
+        let got = lowest_feed_z(&program);
+        assert!((got - want).abs() < 1e-3, "origin z {origin_z}: the program reads Z{got}, the law says {want}\n{program}");
+        seen.push(got);
+    }
+    // The origin really moves the word: 9.5 mm of origin is 9.5 mm of Z.
+    assert!((seen[0] - seen[1] - 9.5).abs() < 1e-3, "{seen:?}");
+}
+
+#[test]
+fn a_flipped_x_leaves_the_program_z_and_a_flipped_z_has_none() {
+    let (world, mut h) = block(true, None);
+    let world_z = deepest_world(&world);
+    let plain = program_z(&world, Some("Setup1"), world_z).expect("plain");
+    h.execute(&world, SetWcsFlip::for_setup(&world, Some("Setup1"), [true, false, false]).expect("flip X"));
+    assert_eq!(program_z(&world, Some("Setup1"), world_z), Some(plain), "X does not move Z");
+    let program = post(&world, "pz-flipx");
+    assert!((lowest_feed_z(&program) - plain).abs() < 1e-3, "a flipped X posts the same Z\n{program}");
+    h.execute(&world, SetWcsFlip::for_setup(&world, Some("Setup1"), [false, false, true]).expect("flip Z"));
+    assert_eq!(program_z(&world, Some("Setup1"), world_z), None, "a flipped Z is not carried: named, not guessed");
+    assert_eq!(program_z(&world, Some("Setup1"), f64::NAN), None, "a non-finite Z has no program Z");
 }
