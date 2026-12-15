@@ -112,6 +112,10 @@ impl PriorCell {
         self.sure.read(self.plan.as_ref(), self.yaw, PriorPlan::simulate_sure)
     }
 
+    pub(super) fn contour_covers(&self, m: &crate::cl::Move, radius: f64, limit: f64) -> bool {
+        self.yaw.is_none() && self.plan.as_ref().is_some_and(|p| p.contour_covers(m, radius, limit))
+    }
+
     pub(super) fn indexed_plunge_grid(&self) -> Option<Dexel> {
         if self.yaw.is_some() {
             return None;

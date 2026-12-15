@@ -33,6 +33,7 @@ pub(super) struct Ahead {
     /// #3902: true when the tool is a 180-degree flat-bottom drill (an
     /// explicit flat point, distinct from an unstated tip angle 0).
     pub(super) flat_drill: bool,
+    pub(super) flat_contour: bool,
     /// The bull nose's corner radius (M13.1, `stock_sim::bull_corner`):
     /// the rest grid sweeps the same corner the program sim does, so a
     /// bull predecessor's fillet ring reads as the rest it is.
@@ -120,15 +121,15 @@ fn collect(world: &World, name: &str, with_moves: bool, keep: impl Fn(&Option<St
                     | crate::tools::ToolKind::Wire
             )
         });
-        let (cut, sig, moves) = if probe {
-            (false, 0, Vec::new())
+        let (cut, sig, moves, uncompensated) = if probe {
+            (false, 0, Vec::new(), false)
         } else {
             e.entity_view(world)
                 .try_get::<&crate::schema::Toolpath>(|t| {
                     let cut = !t.path.moves.is_empty();
-                    (cut, t.path_sig(), if cut && with_moves { t.path.moves.clone() } else { Vec::new() })
+                    (cut, t.path_sig(), if cut && with_moves { t.path.moves.clone() } else { Vec::new() }, t.path.comps.is_empty())
                 })
-                .unwrap_or((false, 0, Vec::new()))
+                .unwrap_or((false, 0, Vec::new(), false))
         };
         let flat_drill = tool.as_ref().is_some_and(|t| {
             t.kind == crate::tools::ToolKind::Drill && (t.tip_angle - 180.0).abs() <= 1e-9
@@ -153,6 +154,10 @@ fn collect(world: &World, name: &str, with_moves: bool, keep: impl Fn(&Option<St
             cone,
             drill,
             flat_drill,
+            flat_contour: uncompensated && op.params.kind() == crate::operation::OpType::Contour
+                && op.params.tilt().is_none() && tool.as_ref().is_some_and(|t| {
+                    t.kind == crate::tools::ToolKind::EndMill && t.corner_r == 0.0 && t.is_sane()
+                }),
             // A nonsense corner falls back to the disc: over-reported
             // removal, the side `Tool::is_sane` keeps unreachable.
             corner: tool
@@ -201,6 +206,9 @@ pub(super) fn digest_of(ahead: &[Ahead]) -> u64 {
             h.write_u64(a.path);
             h.write(&a.radius.to_bits().to_le_bytes());
             h.write_u8(u8::from(a.ball));
+            if a.flat_contour {
+                h.write(b"straight-contour-proof-v1");
+            }
             // The cone's slope is part of the atom the grid depends
             // on, so a re-coned chamfer mill churns the stamp.
             match a.cone {

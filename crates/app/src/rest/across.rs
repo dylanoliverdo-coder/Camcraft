@@ -33,8 +33,15 @@ use flecs_ecs::prelude::World;
 
 #[path = "approach.rs"]
 mod approach;
+#[path = "plunge_cover.rs"]
+mod plunge_cover;
 
 impl super::PriorPlan {
+    pub(crate) fn contour_covers(&self, m: &crate::cl::Move, radius: f64, limit: f64) -> bool {
+        self.carried.last().is_some_and(|(_, ahead)| ahead.iter().any(|a|
+            a.flat_contour && a.cut && plunge_cover::backed(m, radius, limit, &a.moves, a.radius)))
+    }
+
     /// Upper bound for vertical rapids only. Start from the whole original
     /// blank in this setup. Never substitute the raster hull or inherit a
     /// previous setup's cut as evidence of through clearance.

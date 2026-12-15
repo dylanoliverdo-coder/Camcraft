@@ -43,6 +43,16 @@ pub(super) fn acquit_dives(path: &Toolpath, prior: &mut PriorCell, tool_r: f64, 
             // centre is outside. Never use this proof to clear a rapid.
             let reach = tool_r + Z_TOL + grid.cell * std::f64::consts::FRAC_1_SQRT_2;
             verify::acquit_plunge_by_prior(path, &Columns::of_grid(&grid), reach, Z_TOL, warns);
+            // Cells straddling an earlier wall cannot prove a narrow margin.
+            // Check the *whole* footprint against the recorded straight feeds.
+            // Never suppress a rapid, tool-body finding or uncertain approach.
+            if path.comps.is_empty() {
+                warns.retain(|w| match *w {
+                    Warning::PlungeTooDeep { at, limit_mm, .. } =>
+                        !path.moves.get(at).is_some_and(|m| prior.contour_covers(m, tool_r, limit_mm)),
+                    _ => true,
+                });
+            }
         }
         return;
     };
