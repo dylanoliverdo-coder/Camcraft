@@ -138,14 +138,54 @@ fn scan(
     worst
 }
 
+/// One fixture proof borrows exactly one immutable body. The box, mesh
+/// lines and adjacent prisms repeatedly need the same centre ray. Share
+/// its material spans, never the overlap, mesh budget or a verdict.
+/// Off-centre boundary samples still use the continuous proof directly.
+struct Columns<'a> {
+    body: &'a Body,
+    saved: std::collections::HashMap<usize, Box<[(f64, f64)]>>,
+    remaining: usize,
+}
+
+impl<'a> Columns<'a> {
+    fn new(body: &'a Body) -> Self {
+        // Bound both keys (including empty columns) and interval storage.
+        // Exhaustion only costs another identical read.
+        Self { body, saved: Default::default(), remaining: 1 << 20 }
+    }
+
+    fn at(&mut self, k: usize) -> std::borrow::Cow<'_, [(f64, f64)]> {
+        use std::borrow::Cow;
+        use std::collections::hash_map::Entry;
+        if !self.body.needs_continuous_column(k) {
+            return Cow::Owned(material(self.body, k));
+        }
+        match self.saved.entry(k) {
+            Entry::Occupied(slot) => Cow::Borrowed(slot.into_mut()),
+            Entry::Vacant(slot) => {
+                let spans = material(self.body, k);
+                let cost = 1 + spans.len();
+                if cost > self.remaining {
+                    return Cow::Owned(spans);
+                }
+                self.remaining -= cost;
+                Cow::Borrowed(slot.insert(spans.into_boxed_slice()))
+            }
+        }
+    }
+}
+
 /// Column `k`'s material overlap with the box's Z span.
-fn box_depth(body: &Body, b: &FixtureBox, k: usize) -> f64 {
+fn box_depth(columns: &mut Columns<'_>, b: &FixtureBox, k: usize) -> f64 {
     let (bz0, bz1) = (b.min.z.min(b.max.z), b.max.z.max(b.min.z));
-    overlap(&material(body, k), bz0, bz1)
+    overlap(&columns.at(k), bz0, bz1)
 }
 
 /// An unread exact ray keeps the conservative column hull.
 fn material(body: &Body, k: usize) -> Vec<(f64, f64)> {
+    #[cfg(test)]
+    COLUMN_READS.with(|reads| reads.set(reads.get() + 1));
     if body.needs_continuous_column(k) {
         let c = body.dex.center(k % body.dex.nx, k / body.dex.nx);
         if let Ok(spans) = body.continuous_spans_at(c.x, c.y) {
@@ -167,7 +207,12 @@ fn shared_spans(a: &[(f64, f64)], b: &[(f64, f64)]) -> Vec<(f64, f64)> {
 /// `None` when no column overlaps beyond [`FIXTURE_HIT_TOL`].
 #[must_use]
 pub fn penetration(body: &Body, b: &FixtureBox) -> Option<f64> {
-    let worst = scan(body, b, |k, _, _, _| Some(box_depth(body, b, k)).filter(|d| d.is_finite() && *d > FIXTURE_HIT_TOL));
+    box_proof(&mut Columns::new(body), b)
+}
+
+fn box_proof(columns: &mut Columns<'_>, b: &FixtureBox) -> Option<f64> {
+    let body = columns.body;
+    let worst = scan(body, b, |k, _, _, _| Some(box_depth(columns, b, k)).filter(|d| d.is_finite() && *d > FIXTURE_HIT_TOL));
     boundary_box_penetration(body, b, worst)
 }
 
@@ -190,8 +235,13 @@ pub const MESH_VISIT_BUDGET: u64 = 50_000_000;
 /// leaves unread keeps the box's depth.
 #[must_use]
 pub fn mesh_penetration(body: &Body, b: &FixtureBox, mesh: &FixtureMesh, budget: &mut u64) -> Option<f64> {
-    let worst = on_columns(body, b, mesh, budget);
-    let between = between_columns(body, b, mesh, budget, worst);
+    mesh_proof(&mut Columns::new(body), b, mesh, budget)
+}
+
+fn mesh_proof(columns: &mut Columns<'_>, b: &FixtureBox, mesh: &FixtureMesh, budget: &mut u64) -> Option<f64> {
+    let body = columns.body;
+    let worst = on_columns(columns, b, mesh, budget);
+    let between = between_columns(columns, b, mesh, budget, worst);
     let coarse = match (worst, between) {
         (Some(w), Some(d)) => Some(w.max(d)),
         (w, d) => w.or(d),
@@ -205,17 +255,17 @@ pub fn mesh_penetration(body: &Body, b: &FixtureBox, mesh: &FixtureMesh, budget:
 /// spent budget, and a footprint narrower than a cell keep the box's
 /// depth. A column whose box depth cannot beat the worst depth already
 /// found is not read: the verdict and its depth stand.
-fn on_columns(body: &Body, b: &FixtureBox, mesh: &FixtureMesh, budget: &mut u64) -> Option<f64> {
+fn on_columns(columns: &mut Columns<'_>, b: &FixtureBox, mesh: &FixtureMesh, budget: &mut u64) -> Option<f64> {
     let t = CARRIED_CONTACT_TOL;
-    scan(body, b, |k, c, inside, worst| {
-        let boxed = box_depth(body, b, k);
+    scan(columns.body, b, |k, c, inside, worst| {
+        let boxed = box_depth(columns, b, k);
         if !(boxed.is_finite() && boxed > t) || worst.is_some_and(|w| boxed <= w) {
             return None; // the box acquits, or cannot deepen the verdict
         }
         if !inside {
             return Some(boxed);
         }
-        let stock = material(body, k);
+        let stock = columns.at(k);
         let mut depth = f64::INFINITY;
         for (dx, dy) in [(0.0, 0.0), (t, 0.0), (-t, 0.0), (0.0, t), (0.0, -t)] {
             let d = mesh.steel_on_line(c.x + dx, c.y + dy, budget)
@@ -237,8 +287,9 @@ fn on_columns(body: &Body, b: &FixtureBox, mesh: &FixtureMesh, budget: &mut u64)
 /// the pitch slips between the column lines. An unread rectangle keeps
 /// the box's depth over that shared material. `worst` is the depth
 /// already found; a rectangle that cannot beat it is not read.
-fn between_columns(body: &Body, b: &FixtureBox, mesh: &FixtureMesh, budget: &mut u64, mut worst: Option<f64>) -> Option<f64> {
+fn between_columns(columns: &mut Columns<'_>, b: &FixtureBox, mesh: &FixtureMesh, budget: &mut u64, mut worst: Option<f64>) -> Option<f64> {
     let t = CARRIED_CONTACT_TOL;
+    let body = columns.body;
     let dex = &body.dex;
     let (bx0, bx1, by0, by1) = footprint(b)?;
     let (bz0, bz1) = (b.min.z.min(b.max.z), b.max.z.max(b.min.z));
@@ -250,7 +301,7 @@ fn between_columns(body: &Body, b: &FixtureBox, mesh: &FixtureMesh, budget: &mut
             if ks.iter().any(|&k| body.empty_at(k)) {
                 continue; // a boundary of the material: judged on its columns
             }
-            let shared = ks.iter().skip(1).fold(material(body, ks[0]), |s, &k| shared_spans(&s, &material(body, k)));
+            let shared = ks.iter().skip(1).fold(columns.at(ks[0]).into_owned(), |s, &k| shared_spans(&s, &columns.at(k)));
             for (lo, hi) in shared {
                 let reach = hi.min(bz1) - lo.max(bz0);
                 if !(reach.is_finite() && reach > t) || worst.is_some_and(|w| reach <= w) {
@@ -286,7 +337,8 @@ fn between_columns(body: &Body, b: &FixtureBox, mesh: &FixtureMesh, budget: &mut
 fn fixture_depth(world: &World, fname: &str, fe: &Entity, body: &Body) -> Option<f64> {
     let a = model::entity_world_aabb(world, fe)?;
     let b = FixtureBox { min: a.min, max: a.max };
-    let boxed = penetration(body, &b)?;
+    let mut columns = Columns::new(body);
+    let boxed = box_proof(&mut columns, &b)?;
     if crate::model_fidelity::chord_of(world, fe).is_some() {
         return Some(boxed);
     }
@@ -294,7 +346,7 @@ fn fixture_depth(world: &World, fname: &str, fe: &Entity, body: &Body) -> Option
     match FixtureMesh::build(&tris) {
         Ok(mesh) => {
             let mut budget = MESH_VISIT_BUDGET;
-            let d = mesh_penetration(body, &b, &mesh, &mut budget);
+            let d = mesh_proof(&mut columns, &b, &mesh, &mut budget);
             if budget == 0 {
                 tracing::info!(fixture = %fname, "carried-stock hold partly judged by the bounding box: the mesh visit budget ran out");
             }
@@ -344,4 +396,43 @@ pub fn carried_fixture_problems(world: &World) -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static COLUMN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn fixture_proof_reuses_columns_only_on_the_body_being_judged() {
+    use crate::geometry::{Point3, cube};
+    use crate::stock_sim::Dexel;
+    let p = Point3::new;
+    let b = FixtureBox { min: p(0., 0., 1.), max: p(4., 4., 2.) };
+    let mesh = FixtureMesh::build(&cube(b.min, b.max).facets).expect("fixture");
+    for (top, expected) in [(2.5, Some(1.0)), (0.5, None), (1.5, Some(0.5))] {
+        let stock = cube(p(0., 0., 0.), p(4., 4., top));
+        let body = Body::on_mesh(Dexel::block(0., 0., 4., 4., top, 1.).expect("grid"), &stock.facets);
+        COLUMN_READS.with(|reads| reads.set(0));
+        let mut budget = MESH_VISIT_BUDGET;
+        let hit = mesh_penetration(&body, &b, &mesh, &mut budget);
+        assert_eq!(hit, expected);
+        let reads = COLUMN_READS.with(std::cell::Cell::get);
+        assert_eq!(reads, 16, "each of the sixteen occupied columns is read once");
+
+        let mut shared = Columns::new(&body);
+        let mut shared_budget = MESH_VISIT_BUDGET;
+        COLUMN_READS.with(|reads| reads.set(0));
+        assert_eq!(box_proof(&mut shared, &b), expected);
+        assert_eq!(mesh_proof(&mut shared, &b, &mesh, &mut shared_budget), hit);
+        assert_eq!(budget, shared_budget);
+        assert_eq!(COLUMN_READS.with(std::cell::Cell::get), 16);
+
+        let mut fresh = Columns::new(&body);
+        fresh.remaining = 0;
+        let mut without_cache = MESH_VISIT_BUDGET;
+        assert_eq!(hit, mesh_proof(&mut fresh, &b, &mesh, &mut without_cache));
+        assert_eq!(budget, without_cache);
+        assert!(fresh.saved.is_empty());
+    }
 }
