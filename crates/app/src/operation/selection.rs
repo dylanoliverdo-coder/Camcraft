@@ -60,20 +60,7 @@ pub(super) fn selection_geometry(
 
 /// [`side_sane`]'s question, answered for one concrete source.
 pub(crate) fn side_sane(world: &World, params: &OpParams, src: &SrcRef) -> Option<String> {
-    let OpParams::Contour { side, .. } = params else {
-        return None;
-    };
-    if *side != Side::Inside
-        || matches!(src, SrcRef::Selection(_))
-        || !crate::sketch_model::source_profiles(world, src).is_empty()
-    {
-        return None;
-    }
-    Some(
-        "Side 'Inside' needs picked rings: this source machines the whole model section, whose \
-         hole walls are already cut from inside - switch Side to Auto, or pick the wall's edges"
-            .into(),
-    )
+    super::contour_sketch_open::side_refusal(world, src, params)
 }
 
 /// The side [`Side::Auto`] resolves to for this operation's contour,
@@ -92,6 +79,8 @@ pub fn contour_auto_side(
     params: &OpParams,
 ) -> Option<bool> {
     if !super::contour_sketch::is_sketch_contour(world, src, params)
+        && !super::chamfer_sketch::is_sketch_chamfer(world, src, params)
+        && !super::plasma_sketch::is_sketch_plasma(world, src, params)
         && matches!(src, SrcRef::Stock | SrcRef::Entity(_))
     {
         return Some(false);
@@ -101,83 +90,11 @@ pub fn contour_auto_side(
     super::selection_memo::answer(world, setup, src, params).inside
 }
 
-/// The drive chains, in WORLD 3D (M5.1 J): the same entity/name/
-/// hash-id resolution [`selection_geometry_impl`]'s walk does, read
-/// through the transform instead of projected to XY - for the
-/// drive-curve kinds the chain is the path where it STANDS, and a
-/// shadow of a space curve is not the curve. A closed chain and an
-/// open run are both welcome: the ball rides the points either way,
-/// and the kernel's winding law reads the rest. Face and Patch picks
-/// are refused by name - these kinds ask for curves, not boundaries.
-/// Resolution errors quote the same labels the 2D walk quotes, so a
-/// re-pick instruction reads identically in both.
-pub(super) fn drive_chains(
-    world: &World,
-    setup: Option<&str>,
-    items: &[GeoSel],
-    kind: &str,
-) -> Result<Vec<Vec<Point3>>, GenError> {
-    let mut out: Vec<Vec<Point3>> = Vec::new();
-    for g in items {
-        let Some(entity) = model::find_by_name(world, &g.entity) else {
-            return Err(GenError::Invalid(format!(
-                "the selection names '{}', which is gone",
-                g.entity
-            )));
-        };
-        let Some(features) = model::features_of(world, &entity) else {
-            return Err(GenError::Invalid(format!(
-                "'{}' has no geometry to select from",
-                g.entity
-            )));
-        };
-        let loc = crate::setup_align::pose_in(world, &entity, setup).unwrap_or_default();
-        let label = crate::pick::geo_label(world, g);
-        match g.feature {
-            FeatureSel::Chain(cid) => {
-                let Some(c) = crate::model::resolve_chain(&features, cid) else {
-                    return Err(GenError::Invalid(format!(
-                        "{label} is no longer in the model: re-pick it"
-                    )));
-                };
-                let pts: Vec<Point3> = feature::chain_points(&features, &c)
-                    .iter()
-                    .map(|p| transform_point(Point3::new(p[0], p[1], p[2]), loc.pos, loc.rot))
-                    .collect();
-                if pts.len() < 2 {
-                    // A one-point chain cannot carry a pass: the
-                    // kernel's refusal would speak of drive curves
-                    // while the pick is the one to blame - name it here.
-                    return Err(GenError::Invalid(format!(
-                        "{label} holds a single point - re-pick a real edge"
-                    )));
-                }
-                out.push(pts);
-            }
-            FeatureSel::Face(_) | FeatureSel::Patch(_) => {
-                return Err(GenError::Invalid(format!(
-                    "{label} is a face - {kind} machines the picked EDGE CHAINS where they stand; machine this face's boundary as a chain, or use 5-Axis Contour for the model's own pattern"
-                )));
-            }
-            FeatureSel::Vertex(_) => {
-                return Err(GenError::Invalid(format!(
-                    "{label} is a point - {kind} machines picked EDGE CHAINS; pick the edges through it"
-                )));
-            }
-            FeatureSel::SketchChain(_) | FeatureSel::SketchLayer(_) => {
-                return Err(GenError::Invalid(format!(
-                    "{label} is a DXF sketch feature, not a 3D model edge chain"
-                )));
-            }
-        }
-    }
-    if out.is_empty() {
-        return Err(GenError::Empty(format!(
-            "{kind} machines picked edge chains - pick edges in the Geometry section"
-        )));
-    }
-    Ok(out)
-}
+// #6509 review: the 3D drive-chain reader lives in its own file (the
+// 400-line law).
+#[path = "selection_chains.rs"]
+mod chains;
+pub(super) use chains::drive_chains;
 
 /// [`selection_geometry`] with a human-readable account of what the
 /// selection resolved to (`notes`) accumulated on the side, so the
@@ -197,7 +114,7 @@ pub(super) fn selection_geometry_impl(
         params,
         OpParams::Contour { .. }
             | OpParams::PlasmaProfile(_)
-            | OpParams::WaterjetProfile(_)
+            | OpParams::WaterjetProfile(_) | OpParams::LaserProfile(_)
             | OpParams::WireContour(_)
             | OpParams::Chamfer2D { .. }
     )
@@ -247,7 +164,9 @@ pub(super) fn selection_geometry_in(
         params,
         OpParams::Contour { .. }
             | OpParams::PlasmaProfile(_)
-            | OpParams::WaterjetProfile(_)
+            | OpParams::WaterjetProfile(_) | OpParams::LaserProfile(_)
+            // #4587: the center punch reads its picked circles as rings.
+            | OpParams::CenterPunch(_)
             | OpParams::WireContour(_)
             | OpParams::Chamfer2D { .. }
     );
@@ -463,7 +382,7 @@ pub(super) fn selection_geometry_in(
                             plane_xy(transform_point(Point3::new(p[0], p[1], p[2]), loc.pos, loc.rot), frame)
                         })
                         .collect();
-                    push_loop(&label, pts, &mut loops, &mut rims)?;
+                    push_patch_ring(&label, (&features, pid), pts, &mut loops, &mut rims)?;
                     drew = true;
                 }
                 if !drew {
@@ -518,13 +437,21 @@ pub(super) fn selection_geometry_in(
         loops = region.loops().to_vec();
     }
     let mut auto = machining2d::AutoSide::Outside;
-    if matches!(params, OpParams::Contour { side: Side::Auto, .. }) && !loops.is_empty() {
+    if matches!(params, OpParams::Contour { side: Side::Auto, .. } | OpParams::Chamfer2D { side: Side::Auto, .. }) && !loops.is_empty() {
         // #1933: Auto asks which side of the rings holds the material AT
         // THE RINGS' OWN LEVEL - a blind bore's floor fills the XY
         // silhouette, never the section at the mouth. The loop count and
         // winding are untouched either way (M1.5.4 issue 2).
-        auto = super::contour_auto_pick::auto_side_of_picks(world, setup, items, &loops, &stitched, frame)?;
-        if let (machining2d::AutoSide::Inside, Some(n)) = (&auto, &mut notes) {
+        auto = super::contour_auto_pick::auto_side_of_picks(
+            world,
+            setup,
+            items,
+            &loops,
+            &stitched,
+            frame,
+            matches!(params, OpParams::Chamfer2D { .. } | OpParams::Contour { .. }),
+        )?;
+        if let (machining2d::AutoSide::Inside, Some(n), OpParams::Contour { .. }) = (&auto, &mut notes, params) {
             n.push("machining inside the ring - the selection bounds air".into());
         }
     }

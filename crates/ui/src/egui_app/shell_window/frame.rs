@@ -4,16 +4,12 @@
 //! Provenance: our own code, moved unchanged from shell.rs (M-a, from our
 //! own spike), specced from the winit/egui-winit/egui-wgpu docs.
 
-use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, ControlFlow};
-use winit::window::WindowId;
-
 use egui_wgpu::wgpu;
 use egui_wgpu::{Renderer, ScreenDescriptor};
 
 use super::super::shell::*;
-use super::super::{icons, view_pass, world};
-use super::{eye_boot, resize_frame_deadline, Shell};
+use super::super::{icons, report, ui_scale, view_pass, world};
+use super::{capture, eye_boot, Shell};
 
 
 impl Shell {
@@ -70,7 +66,7 @@ impl Shell {
             icons,
             viewport_points,
             left_press,
-            scene_digest,
+            scene_gate,
             exit_requested,
             frame_watch,
             next_repaint,
@@ -103,16 +99,19 @@ impl Shell {
             return;
         };
 
-        view_pass::sync_scene(view, device, queue, &scene, scene_digest);
+        view_pass::sync_scene(view, device, queue, &scene, scene_gate);
 
-        let scale = window.scale_factor().clamp(0.1, 8.0);
-        let mut raw_input = winit_state.take_egui_input(window);
-        // #1696: pictures the capture read-back finished arrive as egui's
-        // own Screenshot event, so the door that asked can match its token.
-        raw_input.events.extend(capture.drain_events());
+        // #4563: the user's UI scale reaches egui before this frame starts.
+        ui_scale::apply(egui_ctx, state.ui_scale);
+        let scale = view_pass::shell_scale(window.scale_factor(), state.ui_scale.factor());
+        let raw_input = winit_state.take_egui_input(window);
+        // #1696: deliver the finished pictures before drawing the report.
+        capture.drain(state);
 
-        // Size the 3D target from last frame's layout, like the imgui shell.
-        let want = view_pass::target_extent(*viewport_points, scale);
+        // Size the 3D target from last frame's layout, like the imgui shell:
+        // the ground under the cards when the view lies in it (#5354).
+        let points = super::super::view_lens::target_points(state.viewport_rect, state.ground_rect, *viewport_points);
+        let want = view_pass::target_extent(points, scale);
         if view_pass::fit_target(view, device, want) {
             // Rebind the SAME egui texture id to the recreated view.
             renderer.update_egui_texture_from_wgpu_texture(
@@ -122,6 +121,8 @@ impl Shell {
                 tex_id,
             );
         }
+        // #5354 review: the frame's ONE lens decision, for the target as sized.
+        super::super::view_lens::settle(state, view.extent());
 
         // Icons decode once, on the first frame that reaches this point -
         // the GPU-backed one. The deltas they queue ride the drain below
@@ -155,13 +156,20 @@ impl Shell {
         let delay = view_pass::state_redraw_delay(state, egui_delay, followup_redraw);
         *next_repaint = delay.and_then(|d| now().checked_add(d));
         // #1696: the Report door asked egui for a window picture. Record
-        // its token; this same frame's egui pass is the subject, so the
+        // its callback; this same frame's egui pass is the subject, so the
         // dialog the user just pressed is in the picture too - the whole
         // window, the picture a triage needs.
+        let report_callbacks = report::take_screenshot_callbacks(egui_ctx);
         if let Some(root) = full_output.viewport_output.get(&egui::ViewportId::ROOT) {
             for cmd in &root.commands {
-                if let egui::ViewportCommand::Screenshot(token) = cmd {
-                    capture.want(token.clone(), now());
+                if let egui::ViewportCommand::Screenshot(callback) = cmd {
+                    capture.want(
+                        capture::Request {
+                            callback: callback.clone(),
+                            for_report: report_callbacks.contains(callback),
+                        },
+                        now(),
+                    );
                 }
             }
         }
@@ -209,7 +217,7 @@ impl Shell {
         // Pass 2: egui over the surface.
         let sd = ScreenDescriptor {
             size_in_pixels: [conf.width, conf.height],
-            pixels_per_point: scale as f32,
+            pixels_per_point: full_output.pixels_per_point,
         };
         let mut buffer_encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("egui-shell-buffers"),
@@ -315,126 +323,4 @@ fn drain_textures(
     }
 }
 
-impl winit::application::ApplicationHandler for Shell {
-    fn resumed(&mut self, el: &ActiveEventLoop) {
-        if self.window.is_none() && !self.failed {
-            self.init_gpu(el);
-            if let Some(window) = &self.window {
-                window.request_redraw();
-            }
-        }
-    }
-
-    /// #183: the MCP listener's wake-up - draw a frame, which answers it.
-    fn user_event(&mut self, _el: &ActiveEventLoop, _event: ()) {
-        if let Some(window) = &self.window {
-            window.request_redraw();
-        }
-    }
-
-    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        if let WindowEvent::Occluded(occluded) = &event {
-            self.occluded = *occluded;
-        }
-        // Feed egui first (pointer/keyboard/text/scale), like the imgui
-        // shell's platform.prepare_frame; the EventResponse (child-viewport
-        // control flow) is inert for our single root viewport.
-        let repaint = match (self.winit_state.as_mut(), self.window.as_ref()) {
-            (Some(winit_state), Some(window)) => winit_state.on_window_event(window, &event).repaint,
-            _ => false,
-        };
-        if repaint && !self.occluded
-            && !matches!(event, WindowEvent::RedrawRequested | WindowEvent::Resized(_))
-            && let Some(window) = &self.window
-        {
-            self.followup_redraw = true;
-            window.request_redraw();
-        }
-        match &event {
-            // #107: the window X is a Quit like Ctrl+Q, so unsaved changes
-            // ask first. A shell whose GPU failed draws (and drains)
-            // nothing, so it closes at once.
-            WindowEvent::CloseRequested if self.failed => el.exit(),
-            WindowEvent::CloseRequested => {
-                crate::actions::quit(&mut self.state);
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
-            }
-            WindowEvent::Resized(size) => {
-                self.pending_resize = Some(*size);
-            }
-            WindowEvent::Occluded(false) | WindowEvent::Focused(true) => {
-                if let Some(window) = &self.window && !self.occluded {
-                    self.followup_redraw = true;
-                    window.request_redraw();
-                }
-            }
-            WindowEvent::RedrawRequested => {
-                let resized = if let Some(size) = self.pending_resize {
-                    let deadline = resize_frame_deadline(self.last_resize_frame);
-                    if std::time::Instant::now() < deadline {
-                        return;
-                    }
-                    self.pending_resize = None;
-                    self.on_resize(size);
-                    self.followup_redraw = true;
-                    true
-                } else {
-                    false
-                };
-                self.draw();
-                if resized {
-                    let done = std::time::Instant::now();
-                    self.last_resize_frame = Some(done);
-                    // The layout's View3D size lands on a follow-up frame.
-                    // Keep that frame from immediately blocking the next
-                    // batch of pointer and resize events.
-                    if let (Some(next), Some(earliest)) = (
-                        self.next_repaint.as_mut(),
-                        done.checked_add(std::time::Duration::from_millis(16)),
-                    ) {
-                        *next = (*next).max(earliest);
-                    }
-                }
-                if self.exit_requested || self.state.request_quit {
-                    el.exit();
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        // #144: an OS quit (macOS Cmd+Q / app-menu Quit) is a Quit like
-        // the window X; the window comes forward so the prompt is seen.
-        if super::super::os_quit::route_pending(&mut self.state) {
-            if self.failed {
-                el.exit();
-                return;
-            }
-            if let Some(window) = &self.window {
-                window.set_minimized(false);
-                window.focus_window();
-                window.request_redraw();
-            }
-        }
-        if self.occluded {
-            el.set_control_flow(ControlFlow::Wait);
-            return;
-        }
-        let resize_due = self.pending_resize.map(|_| resize_frame_deadline(self.last_resize_frame));
-        // A pending resize carries the repaint too. Its frame deadline
-        // supersedes older egui timers, including an immediate follow-up.
-        let next = resize_due.or(self.next_repaint);
-        match (next, self.window.as_ref()) {
-            (Some(deadline), Some(window)) if deadline <= std::time::Instant::now() => {
-                self.next_repaint = None;
-                window.request_redraw();
-                el.set_control_flow(ControlFlow::Wait);
-            }
-            (Some(deadline), Some(_)) => el.set_control_flow(ControlFlow::WaitUntil(deadline)),
-            _ => el.set_control_flow(ControlFlow::Wait),
-        }
-    }
-}
+mod events;

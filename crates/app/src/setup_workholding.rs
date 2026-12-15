@@ -95,8 +95,9 @@ fn work_speed(world: &World, declared: Option<&str>, voice: WorkVoice, e: &flecs
     use crate::machine::Kind;
     let section = crate::lathe_voice::voice_of(world, e);
     let kind = crate::machine::kind_of_setup(world, declared);
-    // A lathe or mill-turn has a work spindle holding the chuck.
-    let chucked = matches!(kind, Kind::Lathe | Kind::MillTurn);
+    // A lathe or mill-turn has a work spindle holding the chuck; a
+    // part-in-spindle mill (#3406) holds the work in its own collet.
+    let chucked = matches!(kind, Kind::Lathe | Kind::MillTurn) || crate::part_in_spindle::active(world, declared);
     match (voice, section) {
         (_, None) => WorkSpeed::Not,
         // A C section turns the work on C; only a milling post on a
@@ -227,17 +228,21 @@ pub fn program_problems_by(world: &World, voice: &dyn Fn(Option<&str>) -> WorkVo
                 let Some(tool) = model::find_by_name(world, &op.tool).and_then(|t| model::tool_of(world, &t)) else {
                     continue; // the tool gate names a missing tool
                 };
-                if crate::cutting_turn::css_of(&op.params, &tool).is_some() {
+                if !crate::posting::is_g97(&op, &tool) {
                     continue; // G96: clamped by css_of above
                 }
-                let rpm = crate::posting::posted_rpm(&tool);
+                let rpm = crate::posting::posted_rpm_for(&op, &tool);
                 if rpm > hold {
                     let label = model::operation_label(world, &name, &e);
                     let (r, h) = shown(rpm, hold);
+                    let fix = if op.spindle_rpm.is_some() {
+                        format!("lower the operation's spindle speed, lower tool {}'s rpm, or state the chuck's real rating", op.tool)
+                    } else {
+                        format!("lower tool {}'s rpm or state the chuck's real rating", op.tool)
+                    };
                     out.push(format!(
-                        "{label}: turns the work at {r} rpm (G97), over setup '{}''s workholding maximum of {h} rpm - lower tool {}'s rpm or state the chuck's real rating",
+                        "{label}: turns the work at {r} rpm (G97), over setup '{}''s workholding maximum of {h} rpm - {fix}",
                         setup_name(),
-                        op.tool
                     ));
                 }
             }

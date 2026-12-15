@@ -31,7 +31,7 @@ use crate::operation::Family;
 fn cuts_plasma(op: &crate::schema::Operation) -> bool {
     match op.params.kind().info().family() {
         Family::Plasma => true,
-        Family::Mill | Family::Turn | Family::WireEdm | Family::Sinker | Family::Waterjet => false,
+        Family::Mill | Family::Turn | Family::WireEdm | Family::Sinker | Family::Waterjet | Family::Laser => false,
     }
 }
 
@@ -86,19 +86,41 @@ pub(super) fn check_plasma_ops(
             .ok_or_else(|| format!("{name}: tool {} is not in the library", op.tool))?;
         let tool = model::tool_of(world, &tool_entity)
             .ok_or_else(|| format!("{name}: tool {} is not in the library", op.tool))?;
-        // The spindle word: today every op posts its tool's rpm, so a
-        // tool stating one asks the program for an S/M3 a torch has not.
-        if tool.rpm > 0.0 {
+        // The spindle word: an op posts its own override or its tool's rpm, so
+        // stating one asks the program for an S/M3 a torch has not.
+        let rpm = op.spindle_rpm.unwrap_or(tool.rpm);
+        if rpm > 0.0 {
             say(
                 &mut out,
                 format!(
-                    "{name}: tool {} states {:.0} rpm - a plasma table has no spindle to turn",
-                    op.tool, tool.rpm
+                    "{name}: tool {} states {rpm:.0} rpm - a plasma table has no spindle to turn",
+                    op.tool
                 ),
             );
         }
         let cache = model::toolpath_of(world, e).ok_or_else(|| format!("{name}: lost its toolpath"))?;
         let (_, origin) = crate::posting::wcs_context(world, op.setup.as_deref());
+        // #4587: a path that marks with the marking head sends the
+        // torch to each point minus the head's offset - the post's own
+        // subtraction, judged here against the strokes. A machine that
+        // states no head is refused by name: no offset is invented.
+        let marker = cache.path.plasma.as_ref().and_then(|p| p.marks.as_ref()).is_some_and(|m| m.head);
+        let shift = match (marker, machine.marking_head) {
+            (true, Some(h)) => [h.dx, h.dy],
+            (true, None) => {
+                say(&mut out, format!(
+                    "{name}: the operation marks with the marking head, but {} states no marking head (tooling.marking_head: dx, dy, on_code, off_code)",
+                    machine.model
+                ));
+                [0.0, 0.0]
+            }
+            (false, _) => [0.0, 0.0],
+        };
+        let shifted = if marker && machine.marking_head.is_some() {
+            format!(" with the marking head offset ({:.3}, {:.3}) applied", shift[0], shift[1])
+        } else {
+            String::new()
+        };
         for (i, mv) in cache.path.moves.iter().enumerate() {
             if mv.rotary.is_some() || mv.axis.is_some_and(|a| !crate::cl::is_vertical(&a)) {
                 say(&mut out, format!("{name}: move {i} tilts or turns the tool - {} states no rotary axis", machine.model));
@@ -120,10 +142,10 @@ pub(super) fn check_plasma_ops(
                 for (k, w) in [p.x, p.y].iter().enumerate() {
                     let Some(ax) = machine.axis(k) else { continue };
                     let Some((lo, hi)) = ax.travel else { continue };
-                    let v = (w - origin[k]) * ax.direction.sign();
+                    let v = (w - origin[k]) * ax.direction.sign() - shift[k];
                     if v < lo || v > hi {
                         say(&mut out, format!(
-                            "{name}: move {i} reaches {v:.3} in {}, the stroke is {lo:.3}..{hi:.3}",
+                            "{name}: move {i} reaches {v:.3} in {}{shifted}, the stroke is {lo:.3}..{hi:.3}",
                             ax.name
                         ));
                     }

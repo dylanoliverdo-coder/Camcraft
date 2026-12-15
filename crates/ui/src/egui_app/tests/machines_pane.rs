@@ -5,17 +5,22 @@
 //! pane is view state) except "Use for this setup" (#384), which queues
 //! the undoable machine assignment and is disabled, with its reason
 //! shown, for a refused machine.
-//! Provenance: our own tests, specced from the issue and the egui_dock /
+//! Provenance: our own tests, specced from the issue and the
 //! egui_kittest vendored sources; no HSMWorks material involved.
 //!
 //! Gate map (M4.4): covers ui::egui_app::machines_pane, ui::egui_app::layout, ui::state, app::machine::library, app::machine::validate, app::commands::load_machine, ui::state_setup_mount.
 
-use super::super::layout;
 use super::super::machines_pane::{row_label, verdict, USE_FOR_SETUP};
 use super::*;
 
 #[path = "machines_pane/assign.rs"]
 mod assign;
+#[path = "machines_pane/marking_head.rs"]
+mod marking_head;
+#[path = "machines_pane/order.rs"]
+mod order;
+#[path = "machines_pane/reasons_6300.rs"]
+mod reasons_6300;
 
 fn blank_harness() -> Harness<'static, ShellUi> {
     harness_with_user_dir(None)
@@ -29,6 +34,14 @@ pub(super) fn harness_with_user_dir(dir: Option<std::path::PathBuf>) -> Harness<
     Harness::builder()
         .with_size(Vec2::new(1280.0, 720.0))
         .build_ui_state(frame, sh)
+}
+
+/// #5987: a sorted list can put a row below the pane's clip edge, where a
+/// click lands on nothing: scroll the row into view, then click it.
+pub(super) fn click_row(h: &mut Harness<'static, ShellUi>, label: &str) {
+    h.get_by_label(label).scroll_to_me();
+    h.run();
+    h.get_by_label(label).click();
 }
 
 pub(super) fn click(h: &mut Harness<'static, ShellUi>, at: egui::Pos2) {
@@ -57,12 +70,12 @@ pub(super) fn assert_no_commands(h: &Harness<'static, ShellUi>) {
 fn the_view_door_opens_the_machines_pane_beside_properties() {
     let mut h = blank_harness();
     h.run();
-    assert!(!layout::is_open(&h.state().dock, &Tab::Machines), "closed by default");
+    assert!(!h.state().dock.is_open(&Tab::Machines), "closed by default");
     open_machines(&mut h);
     let dock = &h.state().dock;
-    let m = dock.find_tab(&Tab::Machines).expect("the pane opened");
-    let p = dock.find_tab(&Tab::Properties).expect("properties still open");
-    assert_eq!(m.node_path(), p.node_path(), "a tab in the properties pane's leaf");
+    assert!(dock.is_open(&Tab::Machines), "the pane opened");
+    assert!(dock.is_open(&Tab::Properties), "properties still open");
+    assert!(dock.same_pane(&Tab::Machines, &Tab::Properties), "a tab in the properties pane's leaf");
     assert!(h.state().state.panels_open.machines);
     // The pane read the catalogue: the whole shipped library, in order.
     let names: Vec<String> = h
@@ -79,7 +92,7 @@ fn the_view_door_opens_the_machines_pane_beside_properties() {
     assert_eq!(names, want);
     // The same door closes it.
     open_machines(&mut h);
-    assert!(!layout::is_open(&h.state().dock, &Tab::Machines));
+    assert!(!h.state().dock.is_open(&Tab::Machines));
     assert_no_commands(&h);
 }
 
@@ -96,7 +109,7 @@ fn selecting_a_shipped_machine_shows_its_sheet_and_a_clean_validation() {
         .as_ref()
         .and_then(|l| l.iter().find(|e| e.name == "Lathe").cloned())
         .expect("the library lists the lathe");
-    h.get_by_label(&row_label(&lathe)).click();
+    click_row(&mut h, &row_label(&lathe));
     h.run_steps(2);
     let sel = h.state().state.machines_pane.selected;
     let picked = h.state().state.machines_pane.list.as_ref().and_then(|l| sel.and_then(|i| l.get(i)));
@@ -127,7 +140,7 @@ fn the_sheet_states_rigid_tapping_in_words() {
     assert!(h.query_by_label(&row_label(&m)).is_some(), "the pane shows the 770M row");
     h.get_by_label(&row_label(&m)).scroll_to_me();
     h.run();
-    h.get_by_label(&row_label(&m)).click();
+    click_row(&mut h, &row_label(&m));
     h.run_steps(2);
     h.get_by_label("Rigid tapping");
     h.get_by_label("no - tap cycles are refused");
@@ -146,7 +159,13 @@ fn a_refused_machine_file_shows_each_refusal_by_name() {
     let path = std::env::temp_dir().join(format!("camcraft_ui_machines_pane_{}.mch", std::process::id()));
     std::fs::write(&path, text).expect("write the fixture file");
     let mut h = blank_harness();
-    let m = camcraft_app::machine::parse_mch(text).expect("the reader takes it (it drops the travel)");
+    // #4681: the reader now refuses the inverted travel by axis name, so the
+    // document holds the same file with a proper travel. The pane re-reads
+    // the bad text from the path and must still name the refusal.
+    let refused = camcraft_app::machine::parse_mch(text).expect_err("the reader refuses the inverted travel");
+    assert!(refused.contains("axis X"), "{refused}");
+    let m = camcraft_app::machine::parse_mch(&text.replace("\"min\": 10.0, \"max\": 5.0", "\"min\": 0.0, \"max\": 5.0"))
+        .expect("the same file with a proper travel parses");
     camcraft_app::machine::set(&h.state().state.world, &path.display().to_string(), Some(&m));
     h.run();
     open_machines(&mut h);
@@ -158,7 +177,9 @@ fn a_refused_machine_file_shows_each_refusal_by_name() {
         .as_ref()
         .and_then(|l| l.last().cloned())
         .expect("the document's file is listed last");
-    assert_eq!(bad.name, "BACKWARDS MILL");
+    // The pane cannot read a model from the refused text, so the row shows
+    // the file name.
+    assert_eq!(Some(bad.name.as_str()), path.file_name().and_then(|n| n.to_str()));
     let label = row_label(&bad);
     // The document's row is last, below the list's fold: scroll it in,
     // let the scroll settle, then press it with the real pointer.
@@ -168,7 +189,11 @@ fn a_refused_machine_file_shows_each_refusal_by_name() {
     click(&mut h, at);
     assert_eq!(verdict(&bad), "Validation: 1 refusal");
     h.get_by_label("Validation: 1 refusal");
-    h.get_by_label("X travel: min 10 must be below max 5");
+    // #6300: the pane says only "See Issues"; the refusal is an Issues row.
+    assert_eq!(h.query_all_by_label_contains("X travel: min 10 must be below max 5").count(), 0);
+    h.get_by_label("See Issues");
+    let rows = super::super::issues_card::rows::collect(&h.state().state);
+    assert!(rows.iter().any(|r| r.cause.contains("X travel: min 10 must be below max 5")), "{rows:?}");
     assert_no_commands(&h);
     let _ = std::fs::remove_file(&path);
 }
@@ -206,7 +231,7 @@ fn use_for_this_setup_assigns_the_selected_machine_and_undo_restores_it() {
         .as_ref()
         .and_then(|l| l.iter().find(|e| e.name == "Lathe").cloned())
         .expect("the library lists the lathe");
-    h.get_by_label(&row_label(&lathe)).click();
+    click_row(&mut h, &row_label(&lathe));
     h.run_steps(2);
     assert!(!button_disabled(&h), "a valid, unmounted machine can be assigned");
     h.get_by_label(USE_FOR_SETUP).click();
@@ -251,7 +276,7 @@ fn a_refused_machine_cannot_be_assigned_and_names_why() {
     }
     h.run_steps(2);
     assert!(button_disabled(&h), "a refused machine's button is disabled");
-    h.get_by_label("Cannot assign: fails validation - X travel: min 10 must be below max 5");
+    h.get_by_label("Cannot assign - fails validation");
     // Pressing the disabled button does nothing.
     let at = h.get_by_label(USE_FOR_SETUP).rect().center();
     click(&mut h, at);
@@ -297,7 +322,7 @@ fn use_for_this_setup_replaces_an_own_machine_and_leaves_the_document_alone() {
         .as_ref()
         .and_then(|l| l.iter().find(|e| e.name == "Lathe").cloned())
         .expect("the library lists the lathe");
-    h.get_by_label(&row_label(&lathe)).click();
+    click_row(&mut h, &row_label(&lathe));
     h.run_steps(2);
     h.get_by_label(USE_FOR_SETUP).click();
     h.run_steps(3);
@@ -331,7 +356,7 @@ fn the_kind_filter_offers_every_machine_kind_and_filters_its_rows() {
     use egui::accesskit::Role;
     let kinds = [
         Kind::Mill, Kind::Lathe, Kind::MillTurn, Kind::Plasma,
-        Kind::Waterjet, Kind::WireEdm, Kind::SinkerEdm,
+        Kind::Waterjet, Kind::Laser, Kind::WireEdm, Kind::SinkerEdm,
     ];
     let mut h = blank_harness();
     h.run();

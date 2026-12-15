@@ -9,7 +9,7 @@
 
 use egui::accesskit::Role;
 use egui::{Rect, Vec2};
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
 use camcraft_app::geometry::{Point3, quat_from_euler, transform_point};
@@ -47,6 +47,14 @@ fn rect(h: &Harness<'static, State>, label: &str) -> Rect {
     h.get_by_label(label).rect()
 }
 
+/// The rect of the visible text `label` itself: since #1119 the field of
+/// a row takes its label's text as its name, so a by-label query can also
+/// find the field.
+fn label_rect(h: &Harness<'static, State>, label: &str) -> Rect {
+    h.get_by(|n| n.role() == Role::Label && (n.label().as_deref() == Some(label) || n.value().as_deref() == Some(label)))
+        .rect()
+}
+
 fn live(h: &Harness<'static, State>, label: &str) -> bool {
     !h.get_by_label(label).accesskit_node().is_disabled()
 }
@@ -74,7 +82,7 @@ fn the_page_has_three_sections_and_one_row_fields_in_one_column() {
         "Tilt about Y (pitch)",
         "Turn about Z (yaw)",
     ] {
-        let l = rect(&h, label);
+        let l = label_rect(&h, label);
         let field = spins
             .iter()
             .find(|s| (s.center().y - l.center().y).abs() <= l.height() * 0.5 + 1.0 && s.min.x > l.max.x)
@@ -244,7 +252,7 @@ fn quarter_turns_follow_each_oblique_setup_axis_in_both_directions() {
 }
 
 fn spin_live(h: &Harness<'static, State>, label: &str) -> bool {
-    let l = rect(h, label);
+    let l = label_rect(h, label);
     let spin = h
         .get_all_by_role(Role::SpinButton)
         .find(|s| (s.rect().center().y - l.center().y).abs() < 4.0 && s.rect().min.x > l.max.x)
@@ -331,4 +339,21 @@ fn non_mill_setup_keeps_xy_wcs_tilt_and_turns_live() {
     h.run();
     let loc = location(h.state(), "G54");
     assert!(loc.rot[0].abs() > 0.1 || loc.rot[1].abs() > 0.1, "Turn X+ tilts non-mill WCS: {:?}", loc.rot);
+}
+
+#[test]
+fn each_disabled_quarter_turn_states_why() {
+    // #5494: on a milling setup the X and Y turns are disabled; each says
+    // why in its accessible description (the hover text says the same).
+    let h = page(with_stock());
+    for label in ["Turn X+", "Turn X-", "Turn Y+", "Turn Y-"] {
+        let node = h.get_by_label(label).accesskit_node();
+        assert!(node.is_disabled(), "{label} is disabled on a milling setup");
+        let why = node.description().unwrap_or_default();
+        assert!(why.contains("Part alignment") && why.contains("Setup page"), "{label}: {why:?}");
+    }
+    for label in ["Turn Z+", "Turn Z-"] {
+        let why = h.get_by_label(label).accesskit_node().description();
+        assert!(why.is_none(), "{label} is live and needs no reason: {why:?}");
+    }
 }

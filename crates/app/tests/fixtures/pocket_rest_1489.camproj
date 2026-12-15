@@ -1,0 +1,113 @@
+{
+  "version": 88,
+  "entities": [
+    {
+      "name": "EM-0400-2FL",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "kind": "tool",
+      "tool": {
+        "kind": "end_mill",
+        "diameter": 4.0,
+        "corner_r": 0.0,
+        "tip_angle": 0.0,
+        "pitch": 0.0,
+        "nose_radius": 0.0,
+        "width": 0.0,
+        "flute_len": 12.0,
+        "shank_d": 6.0,
+        "shank_len": 40.0,
+        "holder_d": 44.0,
+        "holder_len": 35.0,
+        "material_group": "aluminum",
+        "rpm": 12000.0,
+        "feed": 1200.0,
+        "tool_material": "carbide",
+        "flutes": 2,
+        "number": 1
+      }
+    },
+    {
+      "name": "P",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "kind": "operation",
+      "operation": {
+        "order": 0,
+        "tool": "EM-0400-2FL",
+        "src": "stock",
+        "params": {
+          "pocket": {
+            "stepover": 3.0,
+            "stock_to_leave": 0.0,
+            "clearance_z": {
+              "reference": "top_of_stock",
+              "offset": 25.0
+            },
+            "top_z": {
+              "reference": "fixed",
+              "offset": 10.0
+            },
+            "bottom_z": {
+              "reference": "fixed",
+              "offset": 6.0
+            },
+            "stepdown": 5.0,
+            "feed": 1200.0,
+            "plunge_feed": 300.0,
+            "climb": true,
+            "strategy": "auto",
+            "entry": "helix",
+            "helix_radius": 0.8,
+            "optimal_load": 0.1464466094067262,
+            "rest": {
+              "previous_tool_diameter": 10.0,
+              "allowance": 0.2
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Stock",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rev": 1,
+      "kind": "stock",
+      "stock": {
+        "box": {
+          "dx": 40.0,
+          "dy": 40.0,
+          "dz": 10.0
+        }
+      }
+    }
+  ]
+}

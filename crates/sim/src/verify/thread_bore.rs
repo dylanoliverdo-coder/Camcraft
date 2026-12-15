@@ -11,19 +11,23 @@
 //!   (near-vertical, every vertex on the declared minor circle within
 //!   [`WALL_BAND`]), the face the hole opens through (a facet with a
 //!   vertex on the minor circle, wholly at or above the hole's entry
-//!   height, where the thread breaks out at its mouth), or - for a
-//!   through hole - the exit face where it opens out of the bottom
-//!   (no vertex above the exit height, and every on-circle vertex at
-//!   the exit height). Either way the
-//!   facet's NEAREST POINT to the axis must be on the band too, not only
-//!   its vertices: a chord between two on-circle vertices (a D-bore's
+//!   height, where the thread breaks out at its mouth), or - for a through
+//!   hole - the exit face where it opens out of the bottom (no vertex above
+//!   the exit height, and every on-circle vertex at the exit height).
+//!   A planar mouth facet can also start between the minor and major
+//!   circles; that one is granted only to the cutting edge on a cutting
+//!   arc, and only when [`super::thread_opening`] proves it faces up and
+//!   is edge-linked to this bore's rim ([`ThreadBore::holds_mouth`]).
+//!   For a facet that shares the rim, the NEAREST POINT to the axis must be
+//!   on the band as well as the vertices: a chord between two on-circle vertices (a D-bore's
 //!   flat, a coarse polygon's side) dips inside the circle by its
 //!   sagitta, and is read as a wall only when that dip fits the band
 //!   (PR #1099 third review). The wall then stands at that nearest point,
 //!   credited at most [`CHORD_CREDIT`] of the dip - tessellation of a
 //!   round hole, never a flat. A floor, a wall of another radius, another
-//!   hole, or anything below the entry that is not the wall is never
-//!   excused;
+//!   hole, or an unproved interruption is never excused. A blind bore can
+//!   open into a slot; those faces are proved by the edge links in
+//!   [`super::thread_opening`];
 //! - the swept cutter piece stays inside the major cylinder OF THE MODEL'S
 //!   OWN WALL: the farther tip end's distance from the axis plus the
 //!   atom's radius is at most the hit facet's own nearest distance to the
@@ -56,6 +60,9 @@ pub const CHORD_CREDIT: f64 = crate::stock_sim::DEV_TOL;
 /// The most a wall facet's unit normal may lean out of the XY plane.
 const WALL_NZ: f64 = 0.1;
 
+/// Models can carry a round rim and its planar mouth in separate facets.
+const MOUTH_PLANE_TOL: f64 = 1.0e-6;
+
 /// One threaded hole: its axis in XY, the declared minor radius (the
 /// model's wall), the major radius the helix is cut to, the height
 /// the hole opens at (its entry), and - for a through hole - the height
@@ -67,10 +74,12 @@ pub struct ThreadBore {
     pub major: f64,
     pub top: f64,
     pub exit: Option<f64>,
+    /// Bottom of the programmed blind thread, for proving a side opening.
+    pub opening_floor: Option<f64>,
 }
 
 impl ThreadBore {
-    fn rho(&self, p: Point3) -> f64 {
+    pub(super) fn rho(&self, p: Point3) -> f64 {
         (p.x - self.xy.x).hypot(p.y - self.xy.y)
     }
 
@@ -82,8 +91,8 @@ impl ThreadBore {
     fn wall_radius(&self, t: &Triangle) -> Option<f64> {
         let band = (WALL_BAND_SHARE * self.minor).max(WALL_BAND);
         let on = |r: f64| (r - self.minor).abs() <= band;
-        let ons: Vec<f64> = [t.a, t.b, t.c].iter().map(|p| self.rho(*p)).filter(|r| on(*r)).collect();
         let plan = self.plan_nearest(t);
+        let ons: Vec<f64> = [t.a, t.b, t.c].iter().map(|p| self.rho(*p)).filter(|r| on(*r)).collect();
         if ons.is_empty() || !on(plan) {
             return None;
         }
@@ -120,7 +129,7 @@ impl ThreadBore {
     /// falls inside its plan, else the nearest of its edges (a chord's
     /// middle, not its ends). Non-finite input reads as infinite, which no
     /// band holds.
-    fn plan_nearest(&self, t: &Triangle) -> f64 {
+    pub(super) fn plan_nearest(&self, t: &Triangle) -> f64 {
         let (a, b, c) = (Point2::new(t.a.x, t.a.y), Point2::new(t.b.x, t.b.y), Point2::new(t.c.x, t.c.y));
         let o = self.xy;
         let side = |u: Point2, v: Point2| (v.x - u.x) * (o.y - u.y) - (v.y - u.y) * (o.x - u.x);
@@ -141,17 +150,38 @@ impl ThreadBore {
     fn holds(&self, wall: f64, p: Point3, q: Point3, rho: f64, allow: f64) -> bool {
         self.rho(p).max(self.rho(q)) + rho <= wall + (self.major - self.minor) + allow
     }
+
+    pub(super) fn valid(&self) -> bool {
+        self.xy.x.is_finite() && self.xy.y.is_finite() && self.minor.is_finite()
+            && self.minor > 0.0 && self.major.is_finite() && self.major >= self.minor
+            && self.top.is_finite() && self.exit.is_none_or(|e| e.is_finite() && e <= self.top)
+    }
+
+    pub(super) fn holds_opening(&self, p: Point3, q: Point3, rho: f64, allow: f64) -> bool {
+        self.holds(self.minor, p, q, rho, allow)
+    }
+
+    /// The mouth grant (#5260) for a facet the caller has already proved
+    /// faces up and is edge-linked to this bore's rim
+    /// ([`super::thread_opening::mouth_facets`]): the facet lies in the
+    /// entry plane, between the minor and major circles in plan, and the
+    /// sweep stays inside the declared major circle. The top face can
+    /// carry such triangles in the crest's path with no vertex on the rim.
+    pub(super) fn holds_mouth(&self, t: &Triangle, p: Point3, q: Point3, rho: f64, allow: f64) -> bool {
+        let plan = self.plan_nearest(t);
+        self.valid()
+            && plan >= self.minor
+            && plan <= self.major
+            && [t.a, t.b, t.c].iter().all(|v| (v.z - self.top).abs() <= MOUTH_PLANE_TOL)
+            && self.holds(self.minor, p, q, rho, allow)
+    }
 }
 
 /// Whether the hit of an upright cutter disc of radius `rho`, swept
 /// between tips `p` and `q`, on facet `t` is a thread being cut.
 pub(super) fn excused(bores: &[ThreadBore], t: &Triangle, p: Point3, q: Point3, rho: f64, allow: f64) -> bool {
     bores.iter().any(|b| {
-        b.minor.is_finite()
-            && b.major >= b.minor
-            && b.top.is_finite()
-            && b.exit.is_none_or(|e| e.is_finite() && e <= b.top)
-            && b.wall_radius(t).is_some_and(|wall| b.holds(wall, p, q, rho, allow))
+        b.valid() && b.wall_radius(t).is_some_and(|wall| b.holds(wall, p, q, rho, allow))
     })
 }
 
@@ -160,7 +190,7 @@ mod tests {
     use super::*;
 
     fn bore(minor: f64) -> ThreadBore {
-        ThreadBore { xy: Point2::new(0.0, 0.0), minor, major: minor + 0.5413, top: 20.0, exit: None }
+        ThreadBore { xy: Point2::new(0.0, 0.0), minor, major: minor + 0.5413, top: 20.0, exit: None, opening_floor: None }
     }
 
     /// A vertical wall facet on the chord between plan points `a` and `b`.
@@ -200,6 +230,30 @@ mod tests {
         // A mouth facet outside the circle still is.
         let m = Triangle::new(Point3::new(5.0, 0.0, 20.0), Point3::new(9.0, 1.0, 20.0), Point3::new(9.0, -1.0, 20.0));
         assert!(bore(5.0).wall_radius(&m).is_some());
+    }
+
+    /// #5267 review finding 1: a facet in the entry plane with no rim
+    /// vertex is not the bore's own material by its position alone. The
+    /// general law refuses it, whatever its facing; only the proved mouth
+    /// grant ([`ThreadBore::holds_mouth`]) may pass it, and that grant
+    /// keeps the major-circle cap and the entry plane.
+    #[test]
+    fn a_planar_mouth_facet_without_a_rim_vertex_needs_the_proved_mouth_grant() {
+        let b = bore(5.0);
+        let up = |z| Triangle::new(
+            Point3::new(5.25, -0.1, z), Point3::new(6.0, 0.0, z), Point3::new(5.25, 0.1, z),
+        );
+        let down = |z| Triangle::new(
+            Point3::new(5.25, -0.1, z), Point3::new(5.25, 0.1, z), Point3::new(6.0, 0.0, z),
+        );
+        let valid = Point3::new(2.5, 0.0, 19.0);
+        let oversize = Point3::new(2.6, 0.0, 19.0);
+        assert!(!excused(&[b], &up(20.0), valid, valid, 3.0, 0.01));
+        assert!(!excused(&[b], &down(20.0), valid, valid, 3.0, 0.01));
+        assert!(b.holds_mouth(&up(20.0), valid, valid, 3.0, 0.01));
+        assert!(!b.holds_mouth(&up(20.0), oversize, oversize, 3.0, 0.01));
+        assert!(!b.holds_mouth(&up(19.5), valid, valid, 3.0, 0.01));
+        assert!(!b.holds_mouth(&up(20.5), valid, valid, 3.0, 0.01));
     }
 
     #[test]

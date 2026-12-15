@@ -66,6 +66,8 @@ fn family_is_derived_not_forked() {
             Section::Sinker => Family::Sinker,
             // #1883: the Waterjet section is the waterjet family's.
             Section::Waterjet => Family::Waterjet,
+            // #4081: the Laser section is the laser family's.
+            Section::Laser => Family::Laser,
             _ => Family::Mill,
         };
         assert_eq!(k.family(), want, "row {i} ({}) family drifted", k.label);
@@ -83,15 +85,15 @@ fn family_is_derived_not_forked() {
 
 #[test]
 fn shown_for_is_the_machine_filter() {
-    // The hiding law in one table: a mill document shows the four
-    // mill sections in ORDER, a lathe Drilling (for the axial Drill
+    // The hiding law in one table: a mill document shows the five
+    // mill sections in ORDER (#6648: Probing beside Drilling), a lathe Drilling (for the axial Drill
     // the door admits since M13.5 A - re-blessed from `[Turning]`
     // when the ribbon started reading `KindInfo::admits`, M13.5 B)
     // and Turning, a mill-turn all five - and nothing else is ever
     // listed, whatever else changes.
     assert_eq!(
         operation::shown_for(Kind::Mill),
-        [Section::Mill2D, Section::Mill3D, Section::Drilling, Section::MultiAxis]
+        [Section::Mill2D, Section::Mill3D, Section::Drilling, Section::Probing, Section::MultiAxis]
     );
     assert_eq!(operation::shown_for(Kind::Lathe), [Section::Drilling, Section::Turning]);
     // A mill-turn shows every section but the plasma table's (#670):
@@ -99,7 +101,7 @@ fn shown_for_is_the_machine_filter() {
     // own section alone.
     assert_eq!(
         operation::shown_for(Kind::MillTurn),
-        [Section::Mill2D, Section::Mill3D, Section::Drilling, Section::MultiAxis, Section::Turning]
+        [Section::Mill2D, Section::Mill3D, Section::Drilling, Section::Probing, Section::MultiAxis, Section::Turning]
     );
     assert_eq!(operation::shown_for(Kind::Plasma), [Section::Plasma]);
     // The per-kind word behind the section list: a section shows
@@ -304,10 +306,10 @@ fn v47_pins_take_the_deburr_seat_shift() {
 }
 
 #[test]
-fn the_probe_appends_its_id_and_lists_in_drilling() {
+fn the_probe_appends_its_id_and_lists_in_probing() {
     // #108: stored kind ids never move - the probe takes the next id,
-    // every older row keeps its own - and the menu still shows it in
-    // the Drilling section, behind the hole cycles.
+    // every older row keeps its own. #6648: the menu lists it in its
+    // own Probing section, not with the hole cycles.
     assert_eq!(KindInfo::ALL.len(), KIND_COUNT);
     assert_eq!(KindInfo::ALL[38].ty, operation::OpType::Probe);
     // #670 appended the plasma profile behind it (39), #220 the trochoid
@@ -325,14 +327,23 @@ fn the_probe_appends_its_id_and_lists_in_drilling() {
     // #1883 appended the waterjet profile behind it (46).
     assert_eq!(KindInfo::ALL[46].ty, operation::OpType::WaterjetProfile);
     // #1894 appended the multi-axis deburr behind it (47); #2826 the
-    // Rotary Flow band behind that (48).
-    assert_eq!(KindInfo::ALL[KIND_COUNT - 1].ty, operation::OpType::RotaryFlow);
+    // Rotary Flow band behind that (48); #4081 the laser profile
+    // behind that (49); #4587 the center punch behind that (50); #6462
+    // Rotary Guided behind that (51).
+    assert_eq!(KindInfo::ALL[48].ty, operation::OpType::RotaryFlow);
+    assert_eq!(KindInfo::ALL[49].ty, operation::OpType::LaserProfile);
+    assert_eq!(KindInfo::ALL[50].ty, operation::OpType::CenterPunch);
+    assert_eq!(KindInfo::ALL[KIND_COUNT - 1].ty, operation::OpType::RotaryGuided);
     assert_eq!(KindInfo::ALL[13].ty, operation::OpType::Pocket3D, "Pocket3D keeps id 13");
     assert_eq!(KindInfo::ALL[37].ty, operation::OpType::BoringTurning, "the turning tail keeps 37");
-    let drilling: Vec<operation::OpType> = Section::Drilling.kinds().into_iter().map(|i| KindInfo::ALL[i].ty).collect();
-    assert_eq!(drilling, [operation::OpType::Drill, operation::OpType::Bore, operation::OpType::Probe]);
-    assert!(Section::Drilling.kinds_for(Kind::Mill).contains(&38));
-    assert!(!Section::Drilling.kinds_for(Kind::Lathe).contains(&38), "a lathe has no probe row");
+    let of = |s: Section| -> Vec<operation::OpType> { s.kinds().into_iter().map(|i| KindInfo::ALL[i].ty).collect() };
+    assert_eq!(of(Section::Drilling), [operation::OpType::Drill, operation::OpType::Bore]);
+    assert_eq!(of(Section::Probing), [operation::OpType::Probe], "Drill, Bore and Thread are not probing");
+    assert_eq!(Section::Probing.kinds_for(Kind::Mill), vec![38]);
+    assert!(Section::Probing.kinds_for(Kind::Lathe).is_empty(), "a lathe has no probe row");
+    assert!(!operation::shown_for(Kind::Plasma).contains(&Section::Probing), "a cutting table has none");
+    // #6552 (maintainer, 2026-12-11): the section never names a spindle.
+    assert_eq!(Section::Probing.label(), "Probing");
 }
 
 #[test]
@@ -383,8 +394,10 @@ fn the_multiaxis_deburr_appends_its_id_and_lists_in_multiaxis() {
     assert_eq!(KindInfo::ALL[47].section, Section::MultiAxis);
     assert_eq!(KindInfo::ALL[15].ty, operation::OpType::Deburr, "the 3D Deburr keeps id 15");
     let multi: Vec<operation::OpType> = Section::MultiAxis.kinds().into_iter().map(|i| KindInfo::ALL[i].ty).collect();
-    // #2826: the Rotary Flow band appends behind the deburr.
-    assert_eq!(multi.last(), Some(&operation::OpType::RotaryFlow), "{multi:?}");
+    // #2826: the Rotary Flow band appends behind the deburr, and #6462's
+    // Rotary Guided behind it - the ribbon lists the two side by side.
+    let n = multi.len();
+    assert_eq!(multi[n - 2..], [operation::OpType::RotaryFlow, operation::OpType::RotaryGuided], "{multi:?}");
     assert!(multi.contains(&operation::OpType::MultiAxisDeburr));
     assert!(multi.contains(&operation::OpType::MultiAxisContour));
 }

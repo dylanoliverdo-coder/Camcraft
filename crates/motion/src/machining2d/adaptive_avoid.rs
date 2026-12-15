@@ -105,7 +105,7 @@ pub fn adaptive_spiral_avoid_on(
             "cannot cut clear of protected 'Do not touch' {names}: no safe cutting room remains"
         )));
     }
-    let path = pocket_over_with_relief(region, &center, p, Vec::new(), false, &[], &plan.reliefs, side)
+    let path = pocket_over_with_relief(region, &center, p, Vec::new(), false, &[], &plan.reliefs, side, &crate::machining3d::LevelSeam::default())
         .map_err(|e| e.map_msg(|m| format!("{m} - the 'Do not touch' keep-out of {names} takes part of the region")))?;
     finish(path, avoid, "the passes")
 }

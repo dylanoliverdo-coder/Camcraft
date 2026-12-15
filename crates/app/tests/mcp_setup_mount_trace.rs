@@ -54,6 +54,7 @@ fn saved_project(dir: &std::path::Path) -> PathBuf {
             h.execute(&world, SetSetupWorkOffset::new(&world, "Setup2", Some(1)).expect("G55"));
         }
         let face = OpParams::Face {
+            floor_stock: 0.0,
             holes: Default::default(),
             blend_turns: false, blend_radius: None,
             tilt: None,
@@ -123,6 +124,8 @@ fn a_setups_own_machine_picked_over_mcp_reaches_its_own_posted_file_and_undoes()
     let out = dir.join("job.nc");
     let mut c = Client::new();
     c.ok("open_project", json!({ "path": project.display().to_string() }));
+    // #6542: the 770M names its own post; the user's pick of the document post keeps Fanuc for both mounts.
+    c.ok("select_post", json!({ "post": "Fanuc" }));
     c.ok("generate", json!({}));
     let before = c.post(&out);
     assert_eq!(before.len(), 1, "one mount, one file: {before:?}");

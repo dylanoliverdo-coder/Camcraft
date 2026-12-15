@@ -106,6 +106,7 @@ fn contour_params(d: f64, lead: Lead, side: Side) -> ContourParams {
         blend_turns: false, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         picks: Default::default(),
+        stock_footprint: None,
     }
 }
 
@@ -211,6 +212,7 @@ fn verdicts() -> Vec<(&'static str, Vec<Warning>)> {
         diameter: d,
         corner_r: 0.0,
         tip_angle: tip,
+        thread_form: Default::default(),
         pitch,
         nose_radius: 0.0,
         width: 0.0,
@@ -228,6 +230,7 @@ fn verdicts() -> Vec<(&'static str, Vec<Warning>)> {
         orientation: None,
         pitch_min: 0.0,
         thread_hand: Default::default(),
+        cutter_hand: Default::default(),
         catalog: camcraft_tools::catalog_fields::ToolCatalog::default(),
         cutting: Vec::new(),
         outline: Vec::new(),
@@ -235,10 +238,11 @@ fn verdicts() -> Vec<(&'static str, Vec<Warning>)> {
         tip_form: Default::default(),
         tip_diameter: 0.0,
         form: None,
+        indexable: None,
     };
     let hole = |x: f64, y: f64, r: f64, floor: f64, through: bool| Hole { xy: Point2::new(x, y), radius: r, entry_z: 0.0, floor_z: floor, through, stepped: false };
     let cycle = |holes: &[Hole], tool: &Tool, clear: f64| {
-        drill(&CycleParams { clearance_z: clear, r_z: 0.0, hop_z: None, bottom_z: None, cycle: CycleChoice::Auto, peck: 0.0, dwell: 0.0, feed: 200.0, plunge_feed: 60.0, tool, holes, through_clear: camcraft_app::drilling::THROUGH_CLEAR, break_through_from: camcraft_app::drilling::BreakThroughFrom::Tip })
+        drill(&CycleParams { material_top: &[], clearance_z: clear, r_z: 0.0, hop_z: None, bottom_z: None, cycle: CycleChoice::Auto, peck: 0.0, dwell: 0.0, feed: 200.0, plunge_feed: 60.0, tool, holes, through_clear: camcraft_app::drilling::THROUGH_CLEAR, break_through_from: camcraft_app::drilling::BreakThroughFrom::Tip })
             .expect("drill")
     };
     let dr6 = tool(ToolKind::Drill, 6.0, 118.0, 0.0);
@@ -285,32 +289,30 @@ fn every_depth_law_golden_verifies_exactly_as_before() {
 }
 
 #[test]
-fn a_lead_on_the_rings_own_circle_is_refused() {
+fn a_lead_on_the_rings_own_circle_is_shrunk_or_refused() {
     // Law (a), the XY crossing law the solid law never touches. The R6
-    // bore's r = 3 cutter-centre ring and 3 mm leads share one circle,
-    // so the leads cross the ring and the program is refused. Since
-    // #689 the ring closes on arcs and the lead-out leaves on its true
-    // tangent, so the leads meet the ring's arcs as well as each other.
+    // bore's r = 3 cutter-centre ring and 3 mm leads share one circle.
     // These were the contour_disc_hole / contour_tangential_lead
-    // goldens' programs until #862; no golden is kept for them, since
-    // no user can post them. #2004: the air level at Top Z is gone, so
-    // two levels (-2, -4) cross, 23 moves apart, and each still refuses.
+    // goldens' programs until #862, which pinned both as refused here.
+    // #6234: the lead fit refuses an arc lead that crosses its own ring
+    // and shrinks it (to 1.5 mm) - the program verifies clean and the
+    // notes name the shrink. The tangential lead's crossings are not the
+    // fit's to see (the lead-in and lead-out meet at the seam), so the
+    // gate still refuses it: since #689 the ring closes on arcs and the
+    // lead-out leaves on its true tangent; #2004: two levels (-2, -4)
+    // cross, 23 moves apart, and each still refuses.
     let (reg, part) = disc_hole_plate();
     let g = mill(6.0);
     let crossing = |pairs: &[[usize; 2]]| pairs.iter().map(|&moves| Warning::Crossing { moves }).collect::<Vec<_>>();
-    for (lead, want) in [
-        (Lead::Arc { radius: 3.0 }, crossing(&[[17, 20], [18, 21], [40, 43], [41, 44]])),
-        (
-            Lead::Tangential { radius: 3.0 },
-            crossing(&[
-                [17, 19], [17, 20], [18, 21], [19, 21],
-                [40, 42], [40, 43], [41, 44], [42, 44],
-            ]),
-        ),
-    ] {
-        let t = contour(&reg, &contour_params(6.0, lead, Side::Auto)).expect("contour");
-        assert_eq!(section_law(&t, &reg, &part, &g, Mode::Boundary, 0.0, 5.0), want, "{lead:?}");
-    }
+    let arc = Lead::Arc { radius: 3.0 };
+    let t = contour(&reg, &contour_params(6.0, arc, Side::Auto)).expect("contour");
+    assert_eq!(section_law(&t, &reg, &part, &g, Mode::Boundary, 0.0, 5.0), Vec::new(), "{arc:?}");
+    let shrunk = |end: &str| t.notes.iter().any(|n| n.starts_with(&format!("lead: the 3.000 mm arc lead-{end} ")) && n.ends_with("shrunk to 1.500 mm"));
+    assert!(shrunk("in") && shrunk("out"), "the shrink is named: {:?}", t.notes);
+    let tangential = Lead::Tangential { radius: 3.0 };
+    let want = crossing(&[[17, 19], [17, 20], [18, 21], [19, 21], [40, 42], [40, 43], [41, 44], [42, 44]]);
+    let t = contour(&reg, &contour_params(6.0, tangential, Side::Auto)).expect("contour");
+    assert_eq!(section_law(&t, &reg, &part, &g, Mode::Boundary, 0.0, 5.0), want, "{tangential:?}");
 }
 
 /// The first line a posted golden of a gate-refused program must carry

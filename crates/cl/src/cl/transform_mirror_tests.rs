@@ -71,7 +71,7 @@ fn mirror_refuses_tilted_moves() {
 #[test]
 fn preserve_climb_reverses_the_pass_between_entry_and_retract() {
     let src = contour();
-    let out = mirror_plane(&src, x5(), MirrorMode::PreserveClimb(PassFamily::Contour)).expect("a contour reverses");
+    let out = mirror_plane(&src, x5(), MirrorMode::PreserveClimb(PassFamily::Contour, PassEnds::Symmetric)).expect("a contour reverses");
     assert!(out.is_chained());
     assert_eq!(out.moves.len(), src.moves.len());
     // The approach now ends over the mirrored lead-out end, (10, -5).
@@ -106,7 +106,7 @@ fn preserve_climb_refuses_a_helical_entry() {
     b.push(MoveKind::Feed, p(5.0, 5.0, -2.0), Some(500.0));
     b.push(MoveKind::Rapid, p(5.0, 5.0, 20.0), None);
     let t = b.finish();
-    let got = mirror_plane(&t, x5(), MirrorMode::PreserveClimb(PassFamily::Contour));
+    let got = mirror_plane(&t, x5(), MirrorMode::PreserveClimb(PassFamily::Contour, PassEnds::Symmetric));
     assert!(matches!(got, Err(TransformError::NotReversible(ref why)) if why.contains("ramp or helical")), "{got:?}");
 }
 
@@ -117,7 +117,7 @@ fn preserve_climb_refuses_clearing_families_by_name() {
         (PassFamily::MultiPassRoughing, "roughing"),
         (PassFamily::HelicalRamp, "helical"),
     ] {
-        let got = mirror_plane(&contour(), x5(), MirrorMode::PreserveClimb(family));
+        let got = mirror_plane(&contour(), x5(), MirrorMode::PreserveClimb(family, PassEnds::Symmetric));
         assert!(matches!(got, Err(TransformError::NotReversible(ref why)) if why.contains(word)), "{got:?}");
     }
 }
@@ -138,7 +138,7 @@ fn preserve_climb_reverses_two_depths_linked_on_the_clearance_plane() {
     pass(&mut b, -1.0, 0.0, 10.0);
     pass(&mut b, -2.0, 0.0, 10.0);
     let src = b.finish();
-    let out = mirror_plane(&src, x5(), MirrorMode::PreserveClimb(PassFamily::Profile)).expect("reverses");
+    let out = mirror_plane(&src, x5(), MirrorMode::PreserveClimb(PassFamily::Profile, PassEnds::Symmetric)).expect("reverses");
     assert!(out.is_chained());
     let cuts: Vec<_> = out.moves.iter().filter(|m| m.kind == MoveKind::Feed && m.from.z == m.to.z).collect();
     assert_eq!(cuts.len(), 2);
@@ -157,7 +157,7 @@ fn preserve_climb_refuses_a_cut_before_the_first_pass() {
     b.push(MoveKind::Feed, p(3.0, 0.0, 15.0), Some(500.0));
     b.push(MoveKind::Rapid, p(3.0, 0.0, 20.0), None);
     pass(&mut b, -1.0, 0.0, 10.0);
-    let got = mirror_plane(&b.finish(), x5(), MirrorMode::PreserveClimb(PassFamily::Contour));
+    let got = mirror_plane(&b.finish(), x5(), MirrorMode::PreserveClimb(PassFamily::Contour, PassEnds::Symmetric));
     assert!(matches!(got, Err(TransformError::NotReversible(ref why)) if why.contains("before")), "{got:?}");
 }
 
@@ -170,7 +170,7 @@ fn preserve_climb_refuses_a_level_change_without_a_retract() {
     b.push(MoveKind::Plunge, p(10.0, 0.0, -2.0), Some(100.0));
     b.push(MoveKind::Feed, p(0.0, 0.0, -2.0), Some(500.0));
     b.push(MoveKind::Rapid, p(0.0, 0.0, 20.0), None);
-    let got = mirror_plane(&b.finish(), x5(), MirrorMode::PreserveClimb(PassFamily::Profile));
+    let got = mirror_plane(&b.finish(), x5(), MirrorMode::PreserveClimb(PassFamily::Profile, PassEnds::Symmetric));
     assert!(matches!(got, Err(TransformError::NotReversible(_))), "{got:?}");
 }
 
@@ -195,14 +195,55 @@ fn led_pass(lead_out: f64) -> Toolpath {
 fn preserve_climb_refuses_a_lead_in_without_a_lead_out() {
     // Reversed, the plunge would land at the old cut end (10, 0): on the
     // contour, at full depth.
-    let got = mirror_plane(&led_pass(0.0), x5(), MirrorMode::PreserveClimb(PassFamily::Contour));
+    let got = mirror_plane(&led_pass(0.0), x5(), MirrorMode::PreserveClimb(PassFamily::Contour, PassEnds::Symmetric));
     assert!(matches!(got, Err(TransformError::NotReversible(ref why)) if why.contains("lead-out")), "{got:?}");
     // A lead-out shorter than the lead-in stands closer to the contour.
-    let got = mirror_plane(&led_pass(2.0), x5(), MirrorMode::PreserveClimb(PassFamily::Contour));
+    let got = mirror_plane(&led_pass(2.0), x5(), MirrorMode::PreserveClimb(PassFamily::Contour, PassEnds::Symmetric));
     assert!(matches!(got, Err(TransformError::NotReversible(ref why)) if why.contains("lead-out")), "{got:?}");
     // A matching 5 mm lead-out: the reversed plunge is in the air at the
     // mirror of (15, 0).
-    let out = mirror_plane(&led_pass(5.0), x5(), MirrorMode::PreserveClimb(PassFamily::Contour)).expect("reverses");
+    let out = mirror_plane(&led_pass(5.0), x5(), MirrorMode::PreserveClimb(PassFamily::Contour, PassEnds::Symmetric)).expect("reverses");
     let plunge = out.moves.iter().find(|m| m.kind == MoveKind::Plunge).map(|m| m.to);
     assert_eq!(plunge, Some(p(-5.0, 0.0, -2.0)));
+}
+
+/// A pass at Z-2 with a 5 mm lead-in from (-5, 0) to (0, 0), then the
+/// closed 10 x 5 contour back to (0, 0), whose last edge is 5 mm long.
+/// `lead_out` ends the pass at (-5, 0) again.
+fn closed_pass(lead_out: bool) -> Toolpath {
+    let mut b = PathBuilder::new(p(-5.0, 0.0, 20.0));
+    b.push(MoveKind::Rapid, p(-5.0, 0.0, 2.0), None);
+    b.push(MoveKind::Plunge, p(-5.0, 0.0, -2.0), Some(100.0));
+    for (x, y) in [(0.0, 0.0), (10.0, 0.0), (10.0, 5.0), (0.0, 5.0), (0.0, 0.0)] {
+        b.push(MoveKind::Feed, p(x, y, -2.0), Some(500.0));
+    }
+    let end = if lead_out { -5.0 } else { 0.0 };
+    if lead_out {
+        b.push(MoveKind::Feed, p(end, 0.0, -2.0), Some(500.0));
+    }
+    b.push(MoveKind::Feed, p(end, 0.0, 2.0), Some(100.0));
+    b.push(MoveKind::Rapid, p(end, 0.0, 20.0), None);
+    b.finish()
+}
+
+#[test]
+fn preserve_climb_refuses_a_closed_contour_without_a_lead_out() {
+    // The lead-in and the last edge are both 5 mm straights (#3697).
+    // Reversed, the plunge would land at (0, 0), on the contour.
+    let mode = MirrorMode::PreserveClimb(PassFamily::Contour, PassEnds::Symmetric);
+    let got = mirror_plane(&closed_pass(false), x5(), mode);
+    assert!(matches!(got, Err(TransformError::NotReversible(ref why)) if why.contains("ends on its own cut")), "{got:?}");
+    // With the lead-out, the pass starts and ends at one point off the
+    // contour, and it reverses.
+    let out = mirror_plane(&closed_pass(true), x5(), mode).expect("reverses");
+    let plunge = out.moves.iter().find(|m| m.kind == MoveKind::Plunge).map(|m| m.to);
+    assert_eq!(plunge, Some(p(15.0, 0.0, -2.0)));
+}
+
+#[test]
+fn preserve_climb_needs_the_callers_statement_of_the_pass_ends() {
+    // An open pass: nothing in the moves tells a 5 mm lead-out from a
+    // 5 mm last edge of the contour (#3697).
+    let got = mirror_plane(&led_pass(5.0), x5(), MirrorMode::PreserveClimb(PassFamily::Contour, PassEnds::Unstated));
+    assert!(matches!(got, Err(TransformError::NotReversible(ref why)) if why.contains("no statement")), "{got:?}");
 }

@@ -156,9 +156,13 @@ impl Peel<'_> {
         let (d, z) = (2.0 * self.lv.r, self.lv.z);
         let (msg, at) = match why {
             Fail::Idle => return None,
+            // Issue 2108: a sharp corner and a narrow neck both end here,
+            // and both stay refused; the text names the two and only the
+            // remedies that a run proves (a smaller tool is not one: the
+            // pinned square pocket and neck stay refused with 2 and 1 mm).
             Fail::Load(deg, at) => (
                 format!(
-                    "rest Adaptive cannot hold the optimal load at ({:.2}, {:.2}), Z{z:.3}: the lightest step still loads the tool to {:.0}% of its diameter against {:.0}% - choose Waterline or Offset rings",
+                    "rest Adaptive cannot hold the optimal load at ({:.2}, {:.2}), Z{z:.3}: the lightest step still loads the tool to {:.1}% of its diameter against {:.1}% - a corner too sharp or a gap too narrow for this tool: use a larger corner radius, or choose Waterline or Offset rings",
                     at.x,
                     at.y,
                     load_at_rim(deg, d, self.rim) * 100.0,

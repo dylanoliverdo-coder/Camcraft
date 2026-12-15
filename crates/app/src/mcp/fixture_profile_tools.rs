@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use camcraft_geometry::dxf::Unit;
 use serde_json::{Map, Value, json};
 
 use super::setup_tools::{cmd_err, obj, opt_nums, point, setup_or_active};
@@ -19,7 +20,7 @@ use crate::script::Env;
 pub(super) const TOOLS: &[Tool] = &[
     Tool {
         name: "import_dxf_fixture",
-        description: "Import a spun (turning) or extruded (milling) fixture from an ASCII DXF file path or inline DXF text. Spun reads CENTRELINE + half-profile; extruded reads a closed profile + depth (from depth arg or DXF DEPTH annotation/layer) extruded along X/Y/Z. One undoable step.",
+        description: "Import a spun (turning) or extruded (milling) fixture from an ASCII DXF file path or inline DXF text. Spun reads CENTRELINE + half-profile; extruded reads a closed profile + depth (from depth arg or DXF DEPTH annotation/layer) extruded along X/Y/Z. A file that states no units ($INSUNITS absent or 0) is refused by name until \"units\" is stated (never guessed). One undoable step.",
         schema: s_import_dxf,
         run: import_dxf_fixture,
     },
@@ -88,15 +89,21 @@ fn import_dxf_fixture(env: &mut Env, a: &Map<String, Value>) -> Result<Value, St
     let pos = opt_nums::<3>(a, "position")?.map_or(camcraft_geometry::geometry::Point3::ZERO, point);
     let rot = opt_nums::<4>(a, "rotation")?.unwrap_or(IDENTITY_Q);
     let loc = Location { pos, rot };
+    let units = match opt_str(a, "units")?.map(|u| u.trim().to_ascii_lowercase()).as_deref() {
+        None => None,
+        Some("mm") => Some(Unit::Millimeters),
+        Some("in" | "inch") => Some(Unit::Inches),
+        Some(other) => return Err(format!("\"units\" must be \"mm\" or \"inch\", got \"{other}\"")),
+    };
     let cmd = match kind.trim().to_ascii_lowercase().as_str() {
-        "spun" => InsertProfileFixture::from_dxf_spun(&env.world, name, &bytes, setup.as_deref(), loc),
+        "spun" => InsertProfileFixture::from_dxf_spun(&env.world, name, &bytes, units, setup.as_deref(), loc),
         "extruded" => {
             let axis = match opt_str(a, "axis")? {
                 Some(ax) => ExtrudeAxis::parse(ax)?,
                 None => ExtrudeAxis::Z,
             };
             let depth = opt_f64(a, "depth")?;
-            InsertProfileFixture::from_dxf_extruded(&env.world, name, &bytes, setup.as_deref(), axis, depth, loc)
+            InsertProfileFixture::from_dxf_extruded(&env.world, name, &bytes, units, setup.as_deref(), axis, depth, loc)
         }
         other => return Err(format!("unknown DXF fixture kind '{other}' (expected \"spun\" or \"extruded\")")),
     }
@@ -166,6 +173,7 @@ fn s_import_dxf() -> Value {
             "path": { "type": "string", "description": "Path to ASCII DXF file." },
             "dxf": { "type": "string", "description": "Inline ASCII DXF text (alternative to path)." },
             "name": { "type": "string", "description": "Optional base name for the fixture model." },
+            "units": { "type": "string", "enum": ["mm", "inch"], "description": "The drawing unit of a file that states none ($INSUNITS absent or 0). A different unit than the file states is refused by name (#6559)." },
             "axis": { "type": "string", "enum": ["x", "y", "z"], "description": "Extrusion axis for extruded kind (default z)." },
             "depth": { "type": "number", "description": "Extrusion depth in mm (overrides DXF DEPTH annotation)." },
             "setup": { "type": "string", "description": "Target setup name; defaults to active setup." },

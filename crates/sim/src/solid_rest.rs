@@ -80,6 +80,7 @@ impl Crossings {
 /// for a BOUNDARY claim the CCW XY angular sector `[start, span]`
 /// covered around the column (`[NaN, NaN]` for an INTERIOR claim,
 /// keeping `Claim` at 40 bytes).
+#[derive(Clone, Copy)]
 pub(crate) struct Claim {
     pub(crate) z: f64,
     pub(crate) n: Point3,

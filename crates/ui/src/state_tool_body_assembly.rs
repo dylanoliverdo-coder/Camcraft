@@ -74,7 +74,7 @@ impl State {
             Ok(command) => {
                 self.history.execute(&self.world, command);
                 self.doc_version += 1;
-                self.status = format!("tool {name}: attached piece");
+                *self.status = format!("tool {name}: attached piece");
             }
             Err(err) => self.refuse(ErrorScope::Tool, format!("piece not attached: {err}")),
         }
@@ -85,7 +85,7 @@ impl State {
             Ok(command) => {
                 self.history.execute(&self.world, command);
                 self.doc_version += 1;
-                self.status = format!("tool {name}: removed piece {index}");
+                *self.status = format!("tool {name}: removed piece {index}");
             }
             Err(err) => self.refuse(ErrorScope::Tool, format!("piece not removed: {err}")),
         }

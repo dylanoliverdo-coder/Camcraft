@@ -6,11 +6,12 @@
 //! window of its last level one stepdown at a time and carries no
 //! finding (#3925). The law keeps its end-to-end pin on the same case
 //! with its top lowered 4 mm under the stock top (carried stock): the
-//! dives that land on Z 2 bite 4 mm against the 2 mm stepdown and are
+//! ring start dive to Z 2 bites 4 mm against the 2 mm stepdown and is
 //! named, advisory by the #3525 pattern - nothing gouges and nothing
-//! collides, the risk is the tool load, so the post is not held.
+//! collides, the risk is the tool load, so the post is not held. The
+//! later tab windows peck from the real stock top (#3926).
 //!
-//! Gate map (#3679, #3925): covers app::operation (generate, cutting_rows),
+//! Gate map (#3679, #3925, #3926): covers app::operation (generate, cutting_rows),
 //! app::model, app::project, app::commands (EditOperationParams), sim::verify,
 //! motion::machining2d (contour_peck).
 //! Provenance: clean-room test over the catalog case of #3453.
@@ -109,17 +110,31 @@ fn the_tabbed_contour_catalog_case_pecks_its_tab_window_dives() {
 #[test]
 fn a_tabbed_contour_under_carried_stock_names_its_deep_dives() {
     // Top 4 mm under the stock top, levels Z 2 and Z 0. The ring start
-    // dives to its first level (Z 2), which never pecks (#3678). Each
-    // later window of the last level pecks from the floor one stepdown
-    // over the first level (Z 4), so its first peck also lands on Z 2.
-    // The stock top is Z 6: each of these four dives bites 4 mm of stock
-    // against the 2 mm stepdown.
+    // dives to its first level (Z 2), which never pecks (#3678): it bites
+    // 4 mm of the Z 6 stock against the 2 mm stepdown and is named. Each
+    // later window of the last level pecks from the real stock top
+    // (#3926), one stepdown at a time: Z 4, Z 2, Z 0, and is not named.
     let tp = tabbed_contour(|p| match p {
         OpParams::Contour { top_z, .. } => top_z.offset = -4.0,
         other => panic!("the case holds a contour, not {other:?}"),
     });
+    // Window 0 at the ring start dives once per level (Z 2, 0).
+    let cols = last_level_columns(&tp.path);
+    assert_eq!(cols.len(), 4, "four tab window dive columns reach the last level: {cols:?}");
+    for (xy, depths) in &cols[1..] {
+        let mut floor = STOCK_TOP;
+        for z in depths {
+            assert!(
+                floor - z <= STEP + 1e-9,
+                "the window at {xy:?} bites {} mm below Z {floor} (stepdown {STEP}): {depths:?}",
+                floor - z
+            );
+            floor = *z;
+        }
+        assert!(floor.abs() < 1e-9, "the window at {xy:?} ends on the last level: {depths:?}");
+    }
     let dives = plunge_findings(&tp);
-    assert_eq!(dives.len(), 4, "the ring start and the three later windows are named: {:?}", tp.warnings);
+    assert_eq!(dives.len(), 1, "only the ring start dive is named: {:?}", tp.warnings);
     for (at, mm, limit_mm) in &dives {
         let m = tp.path.moves.get(*at)
             .unwrap_or_else(|| panic!("finding at move {at} names no move of a {}-move path", tp.path.moves.len()));
@@ -132,7 +147,4 @@ fn a_tabbed_contour_under_carried_stock_names_its_deep_dives() {
             "a tool-load note does not hold the post"
         );
     }
-    let mut ats: Vec<usize> = dives.iter().map(|d| d.0).collect();
-    ats.dedup();
-    assert_eq!(ats.len(), 4, "each dive is named once: {dives:?}");
 }

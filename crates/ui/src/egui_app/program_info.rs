@@ -23,30 +23,32 @@ pub(super) fn program_rows(ui: &mut Ui, state: &mut State) {
     let shown_number = number_text(info.number);
     let shown_comment = info.comment.clone().unwrap_or_default();
     ui.horizontal(|ui| {
-        ui.label("Program number");
-        if let Some(text) = field(ui, "program_number", &shown_number, 60.0, "1", "O0001 when blank (1 to 9999)") {
+        let lab = ui.label("Program number");
+        if let Some(text) = field(ui, lab.id, "program_number", &shown_number, 60.0, "1", "O0001 when blank (1 to 9999)") {
             state.pending.push_back(CommandKind::SetProgramNumber(text));
         }
     });
     ui.horizontal(|ui| {
-        ui.label("Program comment");
+        let lab = ui.label("Program comment");
         let hover = "the program's comment - its name on Heidenhain and SINUMERIK; the machine's name when blank. \
                      At most 40 characters, no ( ) % ; *";
-        if let Some(text) = field(ui, "program_comment", &shown_comment, 180.0, "machine name", hover) {
+        if let Some(text) = field(ui, lab.id, "program_comment", &shown_comment, 180.0, "machine name", hover) {
             state.pending.push_back(CommandKind::SetProgramComment(text));
         }
     });
 }
 
-/// One draft field: `Some(typed)` when a commit (Enter or focus loss)
+/// One draft field, named by its row's `label` (#1119): `Some(typed)` when a commit (Enter or focus loss)
 /// changed the value, else `None`. Unfocused, the field shows the
 /// document's value, so an undo is seen at once.
-fn field(ui: &mut Ui, salt: &str, shown: &str, width: f32, hint: &str, hover: &str) -> Option<String> {
-    let id = ui.id().with(salt);
+fn field(ui: &mut Ui, label: egui::Id, salt: &str, shown: &str, width: f32, hint: &str, hover: &str) -> Option<String> {
+    let id = ui.scope_id().with(salt);
     let mut draft: String = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| shown.to_owned());
     let resp = ui
         .add(TextEdit::singleline(&mut draft).id(id).desired_width(width).hint_text(hint))
-        .on_hover_text(hover);
+        .on_hover_text(hover)
+        // #1119: the row's label is the field's accessible name.
+        .labelled_by(label);
     if resp.has_focus() {
         ui.data_mut(|d| d.insert_temp(id, draft));
         return None;

@@ -43,3 +43,25 @@ mod catalog_probing_probe_face {
         run_case("probing", "probe-face", "rebuilds", rebuild);
     }
 }
+
+/// #6551: the probe cuts nothing in the rest chain, so it is no input of
+/// the face's stamp. Both ops of the shipped project load with their
+/// saved cache (status Ok); a stamp law that moves a saved stamp shows here.
+#[test]
+fn probe_face_case_loads_both_ops_with_their_saved_cache() {
+    use camcraft_app::{model, operation, project, setup, world};
+    let dir = repo("examples/catalog/probing/probe-face");
+    let w = world::new_world();
+    project::load_noted(&w, &dir.join("probe-face.camproj")).expect("probe-face project");
+    let ops = setup::operation_order(&w);
+    assert_eq!(ops.len(), 2, "the probe and the face");
+    for (name, entity) in &ops {
+        let op = model::operation_of(&w, entity).expect("operation");
+        assert_eq!(
+            operation::status_of(&w, entity),
+            operation::OpStatus::Ok,
+            "{name} saved cache; the stamp now is {:?}",
+            operation::op_stamp(&w, &op, name)
+        );
+    }
+}

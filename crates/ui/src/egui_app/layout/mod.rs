@@ -1,187 +1,64 @@
-//! The dock's layout law: the default three-pane split, the panel
-//! toggles the ribbon's View door asks for, and that door's dropdown.
-//! The viewport is permanent (the shell's TabViewer refuses to close it
-//! or float it); the browser and the properties pane may close, and the
-//! door reopens them at their default side or rebuilds the whole
-//! default dock. Layout is view state - immediate-mode, never a
-//! command, never written to the project file.
-//! Provenance: our own code, specced from the egui_dock 0.21 docs and
-//! vendored sources; no HSMWorks material involved.
+//! The ribbon's View door and its dropdown: the panel toggles it asks
+//! for, the Panel setups row and Reset layout. The door only files a
+//! `LayoutRequest`; the workspace seam (`egui_app::workspace`, #5228)
+//! carries it out. The viewport is permanent; the browser and the
+//! properties pane may close, and the door reopens them at their default
+//! side or rebuilds the whole default layout. Layout is view state -
+//! immediate-mode, never a command, never written to the project file.
+//! Provenance: our own code; no HSMWorks material involved.
 //! The property-page form helpers (`prop_row`, `group`, `auto_value`,
 //! `status_banner`, `action_bar`, ...) live in `form` and are re-exported
 //! here: one layout module for the dock and the pages alike.
 
 mod controls;
+pub(crate) mod guide;
+mod row_name;
 mod form;
+mod kit_row;
+// #5962 slice 2: the seam's fields fill a kit row's control column.
+mod kit_fill;
 mod scroll_gutter;
-/// #2339: the saved panel arrangements - the dock's JSON, the start load.
-pub(crate) mod setups;
+mod searchable_combo;
+mod solidcraft;
+// #655: the two icons that the kit paints inside its controls.
+mod kit_icons;
+// #5953: the words that the kit reads by id.
+mod kit_text;
 // #2516: Tab, Shift+Tab and Enter over the pane's value fields.
 pub mod field_ring;
+// #6443: the command search's find-a-field request.
+pub(crate) mod field_find;
+// #1122: the page status banner and the action bar (split from `form`).
+mod status;
 pub(crate) use controls::*;
 pub(crate) use form::*;
-pub(crate) use scroll_gutter::keep_scroll_gutter;
+pub(crate) use status::*;
+pub(crate) use row_name::*;
+pub(crate) use kit_fill::field_width;
+#[cfg(test)]
+pub(crate) use kit_fill::book_len as fill_book_len;
+pub(crate) use searchable_combo::{SearchItem, searchable_combo};
+pub(crate) use kit_icons::ensure_installed as ensure_kit_icons;
+#[cfg(test)]
+pub(crate) use kit_text::KIT_CLOSE;
+pub(crate) use scroll_gutter::{band_reserve, keep_scroll_gutter, note_band};
+pub(crate) use solidcraft::{kit_button, kit_checkbox, kit_choice, kit_dropdown, kit_menu, kit_frame_start, kit_number_field_preserving, kit_primary, solidcraft_check_row};
 #[cfg(test)]
 mod banner_tests;
 #[cfg(test)]
+mod form_seam_families;
+#[cfg(test)]
 mod form_seam_tests;
+#[cfg(test)]
+mod form_seam_ops_tests;
+#[cfg(test)]
+mod kit_section_tests;
 
 use egui::{Rect, Sense, Ui, Vec2};
-use egui_dock::{DockState, Node, NodePath, Split, SurfaceIndex};
 
-use crate::state::{LayoutRequest, Panel, PanelsOpen, State};
+use crate::state::{LayoutRequest, Panel, State};
 
-use super::shell::Tab;
 use super::theme::Tokens;
-
-/// The browser's share of the window, left (shell.rs's DockLayout ratio).
-const BROWSER_FRAC: f32 = 0.17;
-/// The viewport's share of what the browser leaves; the properties pane
-/// takes the rest at the right.
-const VIEWPORT_FRAC: f32 = 0.735;
-/// The share the rest of the dock keeps when the properties pane is
-/// reopened alone at the far right - 22% of the window for the pane,
-/// the default layout's width for it.
-const REOPEN_PROPS_FRAC: f32 = 0.78;
-
-/// The shell's default three-pane layout, as egui_dock splits: the browser
-/// takes 17% at the left and the properties pane 22% at the right of what
-/// remains. A fraction governs the TOP/LEFT child (SplitNode docs), and a
-/// `Left` split puts the NEW node left, a `Right` split the OLD one - so
-/// the first fraction is the browser's share, the second the viewport's.
-pub(crate) fn build_dock() -> DockState<Tab> {
-    let mut dock = DockState::new(vec![Tab::Viewport]);
-    let [vp, _browser] =
-        dock.split(NodePath::MAIN_ROOT, Split::Left, BROWSER_FRAC, Node::leaf(Tab::Browser));
-    dock.split(
-        NodePath::new(SurfaceIndex::main(), vp),
-        Split::Right,
-        VIEWPORT_FRAC,
-        Node::leaf(Tab::Properties),
-    );
-    dock
-}
-
-/// The permanence law: the viewport never closes and never floats; the
-/// other panes may do both. One predicate, read by the shell's TabViewer
-/// for `is_closeable` and `allowed_in_windows` alike.
-pub(crate) fn closeable(tab: &Tab) -> bool {
-    !matches!(tab, Tab::Viewport)
-}
-
-pub(crate) fn tab_of(p: Panel) -> Tab {
-    match p {
-        Panel::Browser => Tab::Browser,
-        Panel::Properties => Tab::Properties,
-        Panel::Machines => Tab::Machines,
-        Panel::AiChat => Tab::AiChat,
-    }
-}
-
-/// Whether the dock holds `tab` anywhere - main surface or a float.
-pub(crate) fn is_open(dock: &DockState<Tab>, tab: &Tab) -> bool {
-    dock.find_tab(tab).is_some()
-}
-
-/// Whether `tab` draws this frame (#667): in the dock, the active tab
-/// of its leaf, and that leaf not collapsed. A tab behind another in its
-/// leaf, or closed, does not.
-pub(crate) fn is_shown(dock: &DockState<Tab>, tab: &Tab) -> bool {
-    dock.find_tab(tab)
-        .is_some_and(|p| dock.leaf(p.node_path()).is_ok_and(|l| l.active == p.tab && !l.collapsed))
-}
-
-/// The closable panels' presence, for the View door's checkmarks.
-pub(crate) fn panels_open(dock: &DockState<Tab>) -> PanelsOpen {
-    PanelsOpen {
-        browser: is_open(dock, &Tab::Browser),
-        properties: is_open(dock, &Tab::Properties),
-        machines: is_open(dock, &Tab::Machines),
-        ai_chat: is_open(dock, &Tab::AiChat),
-    }
-}
-
-/// Reopen a closed panel at its default side of the whole main dock.
-/// A main surface with no usable root (egui_dock's `split` asserts on
-/// one) takes the panel as its first leaf instead - placed, not lost.
-fn reopen(dock: &mut DockState<Tab>, tab: Tab) {
-    if is_open(dock, &tab) {
-        return;
-    }
-    let rooted = dock
-        .main_surface()
-        .root_node()
-        .is_some_and(|n| n.is_leaf() || n.is_parent());
-    if !rooted {
-        dock.push_to_first_leaf(tab);
-        return;
-    }
-    // #287: the Machines pane opens as a tab beside the properties pane
-    // when that is open (same side, same width - one more context pane),
-    // else alone at the right like the properties pane would.
-    if matches!(tab, Tab::Machines | Tab::AiChat | Tab::DebugInfo)
-        && let Some(props) = dock.find_tab(&Tab::Properties)
-        && let Ok(leaf) = dock.leaf_mut(props.node_path())
-    {
-        leaf.append_tab(tab);
-        return;
-    }
-    let (side, frac) = match tab {
-        Tab::Browser => (Split::Left, BROWSER_FRAC),
-        _ => (Split::Right, REOPEN_PROPS_FRAC),
-    };
-    dock.split(NodePath::MAIN_ROOT, side, frac, Node::leaf(tab));
-}
-
-fn show(dock: &mut DockState<Tab>, tab: Tab) {
-    reopen(dock, tab.clone());
-    if let Some(path) = dock.find_tab(&tab)
-        && let Ok(leaf) = dock.leaf_mut(path.node_path())
-    {
-        leaf.active = path.tab;
-        leaf.collapsed = false;
-    }
-}
-
-fn close(dock: &mut DockState<Tab>, p: Panel) {
-    if let Some(path) = dock.find_tab(&tab_of(p)) {
-        dock.remove_tab(path);
-    }
-}
-
-/// Carry out one View-door ask on the dock.
-pub(crate) fn apply(dock: &mut DockState<Tab>, req: LayoutRequest) {
-    match req {
-        LayoutRequest::Show(p) => show(dock, tab_of(p)),
-        LayoutRequest::ToggleDebugInfo => match dock.find_tab(&Tab::DebugInfo) {
-            Some(path) => {
-                dock.remove_tab(path);
-            }
-            None => show(dock, Tab::DebugInfo),
-        },
-        LayoutRequest::Toggle(p) if is_open(dock, &tab_of(p)) => close(dock, p),
-        LayoutRequest::Toggle(p) => show(dock, tab_of(p)),
-        LayoutRequest::Reset => *dock = build_dock(),
-    }
-}
-
-/// The shell's per-frame seam: land any pending ask, then mirror the
-/// dock into `state.panels_open`. Called before the ribbon draws (so its
-/// checkmarks are current) and after (so a click lands before the dock
-/// lays out this same frame).
-pub(crate) fn settle(state: &mut State, dock: &mut DockState<Tab>) {
-    if let Some(req) = state.layout_request.take() {
-        apply(dock, req);
-    }
-    // #2339: the Panel setups window files one ask; the dock is read or
-    // swapped here, where the shell keeps it.
-    if let Some(ask) = state.panel_setup_ask.take() {
-        setups::apply_ask(state, dock, ask);
-    }
-    state.panels_open = panels_open(dock);
-    // #2262: the tab's own X closes the panel too, so the flag follows the dock.
-    state.debug_info_open = is_open(dock, &Tab::DebugInfo);
-}
 
 // ------------------------------------------------------------ View door
 
@@ -196,7 +73,7 @@ pub(crate) enum ViewRow {
     Reset,
 }
 
-const ROWS: [ViewRow; 7] = [
+pub(crate) const ROWS: [ViewRow; 7] = [
     ViewRow::Viewport,
     ViewRow::Panel(Panel::Browser),
     ViewRow::Panel(Panel::Properties),
@@ -206,7 +83,7 @@ const ROWS: [ViewRow; 7] = [
     ViewRow::Reset,
 ];
 
-fn row_label(r: ViewRow) -> &'static str {
+pub(crate) fn row_label(r: ViewRow) -> &'static str {
     match r {
         ViewRow::Viewport => "Viewport",
         ViewRow::Panel(Panel::Browser) => "Browser",
@@ -218,9 +95,7 @@ fn row_label(r: ViewRow) -> &'static str {
     }
 }
 
-/// The door's rows, pure geometry in the strip's global frame (the
-/// machine door's law): hung under the button, pulled left so the last
-/// cell's list never runs off the strip's right edge.
+/// The View dropdown rows sit under the button and fit within the strip.
 pub(super) fn view_rows(
     button: Rect,
     strip: Rect,

@@ -128,23 +128,35 @@ fn thread_number() -> usize {
 /// as it was. Machine files, preferences, recent files, view settings
 /// and project files all save through here.
 pub fn write_atomic(path: &Path, text: &str) -> Result<(), SaveError> {
-    use std::io::Write;
-    let io = |e: std::io::Error| SaveError::Io(e.to_string());
-    let dir = path.parent().ok_or_else(|| SaveError::Io(format!("{} has no folder", path.display())))?;
-    let tmp = temp_path_for(path).ok_or_else(|| SaveError::Io(format!("{} names no file", path.display())))?;
-    std::fs::create_dir_all(dir).map_err(io)?;
+    publish_atomic(path, text, |tmp, path| std::fs::rename(tmp, path))
+        .map_err(|e| SaveError::Io(e.to_string()))
+}
+
+/// Publish a complete file only if its name is still available. Linking
+/// the staged file checks for an existing name at the point of publication.
+pub(crate) fn write_atomic_new(path: &Path, text: &str) -> std::io::Result<()> {
+    publish_atomic(path, text, |tmp, path| std::fs::hard_link(tmp, path))
+}
+
+fn publish_atomic(
+    path: &Path,
+    text: &str,
+    publish: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind, Write};
+
+    let dir = path.parent().ok_or_else(|| Error::new(ErrorKind::InvalidInput, format!("{} has no folder", path.display())))?;
+    let tmp = temp_path_for(path).ok_or_else(|| Error::new(ErrorKind::InvalidInput, format!("{} names no file", path.display())))?;
+    std::fs::create_dir_all(dir)?;
+    let mut f = std::fs::File::create(&tmp)?;
     let wrote = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
         f.write_all(text.as_bytes())?;
         f.sync_all()?;
         drop(f);
-        std::fs::rename(&tmp, path)
+        publish(&tmp, path)
     })();
-    if let Err(e) = wrote {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(io(e));
-    }
-    Ok(())
+    let _ = std::fs::remove_file(&tmp);
+    wrote
 }
 
 /// Validate, then write atomically. A refused file is not written.

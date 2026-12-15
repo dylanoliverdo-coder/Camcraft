@@ -1,0 +1,6 @@
+; haas-lathe.cps refused arcs: 5 warning(s), the program is never released
+warning: arc in G17 (XY plane) requires live tooling - not supported on a 2-axis lathe
+warning: arc start off the spindle axis meridian (both X and Y move) - milling work or Y-axis work is not supported on this 2-axis lathe post
+warning: arc end off the spindle axis meridian (both X and Y move) - milling work or Y-axis work is not supported on this 2-axis lathe post
+warning: helical move is not supported on this Haas 2-axis lathe post
+warning: rapid off the spindle axis meridian (both X and Y move) - milling work or Y-axis work is not supported on this 2-axis lathe post

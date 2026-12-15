@@ -16,6 +16,8 @@
 // First, so every module below sees its macros (`diag_warn!`, `diag_info!`).
 #[macro_use]
 pub mod diag;
+pub mod status_reasons;
+pub mod status_text;
 pub mod display_mode;
 pub mod display_quality;
 pub mod draw_list;
@@ -30,28 +32,37 @@ pub mod cli_options;
 #[cfg(test)]
 mod cli_options_tests;
 pub mod launch_file;
+pub(crate) mod model_files;
 pub mod model_link_watch;
 #[cfg(test)]
 mod model_link_tests;
 #[cfg(test)]
 mod launch_file_tests;
+#[cfg(test)]
+mod law_floor_stock_tests;
 
 pub mod actions;
+pub(crate) mod regenerate_actions;
 pub mod play_precalc;
 pub mod play_layer;
 pub mod align_pick_viz;
 pub mod avoid_viz;
 pub(crate) mod machine_modes;
+pub(crate) mod ribbon_tabs;
 mod axis_note;
 mod build_info;
 pub mod boundary_draft;
 pub mod box_pick;
+mod state_geometry_pick;
+mod pick_overlap;
 pub mod browser_files;
 pub mod boundary_viz;
+pub(crate) mod chamfer_side_viz;
 pub mod slot_manual_viz;
 pub mod plate_viz;
 pub mod boundary_summary;
 pub mod edge_pick;
+pub(crate) mod body_extent;
 pub(crate) mod frame_cache;
 pub(crate) mod pick_highlight;
 pub(crate) mod pick_highlight_mesh;
@@ -60,6 +71,10 @@ pub mod feature_click;
 pub mod egui_app;
 pub mod feedback;
 pub mod gen_worker;
+pub mod gen_batch;
+pub mod operation_state;
+pub mod issues_view;
+pub mod op_groups;
 pub mod file_dialog;
 pub mod file_pick;
 pub mod frame_cost;
@@ -69,25 +84,44 @@ pub mod headless_gpu;
 #[cfg(not(target_arch = "wasm32"))]
 mod headless_open;
 pub mod interact;
+mod interact_heights;
+mod state_history;
+mod selection_undo;
+mod state_closed_document;
 pub(crate) mod sketch_overlay;
 mod height_display;
 mod height_memo;
+mod radial_view;
 pub mod locate_pick;
+pub mod model_align_pick;
+pub(crate) mod pick_collectors;
 pub mod move_drag;
 pub mod turn_drag;
 pub mod machined;
+pub(crate) mod sim_readout;
+// #4266: the playhead's work turn as the display reads it - membership
+// and the one shared transform.
+pub(crate) mod work_turn;
 mod setup_display;
+mod off_stock_memo;
 mod sketch_chip_memo;
 mod sketch_memo;
 mod floor;
+mod gizmo_label;
 mod work_envelope;
 mod operator_side;
 pub mod view_frame;
 pub mod mcp_host;
 pub mod operations;
+mod warning_fold;
 pub mod update_check;
 pub mod path_lines;
+// #2261: the filled direction arrows of a cached path.
+mod path_arrows;
 pub(crate) mod path_overlay;
+// #6441: the stale-path read behind the heights key's label.
+mod path_stale;
+pub mod overlay_parts;
 pub mod pick_line_memo;
 pub(crate) mod refusal_ghost;
 pub mod post_file;
@@ -96,8 +130,14 @@ pub mod pick_words;
 pub mod axis_pick;
 pub mod cylinder_pick;
 pub mod origin_pick;
+// #5176: the viewport Measure tool's picks and readings.
+pub mod measure_pick;
 pub mod points_pick;
 pub mod start_exit_pick;
+// #6098: the Geometry tab's hole pick (one hole in or out of the list).
+pub mod hole_pick;
+// #6099: modifier-click toggle and Select-all for geometry picks.
+pub mod geo_pick_toggle;
 pub mod wire_sync_pick;
 pub mod wcs_pick;
 pub mod shortcut_keys;
@@ -118,6 +158,8 @@ mod file_pick_tests;
 #[cfg(test)]
 mod step_units_tests;
 #[cfg(test)]
+mod import_frame_tests;
+#[cfg(test)]
 mod law_tests;
 #[cfg(test)]
 mod ortho_pick_tests;
@@ -126,6 +168,8 @@ mod refusal_focus_tests;
 #[cfg(test)]
 mod detect_holes_note_tests;
 #[cfg(test)]
+mod hole_groups_tests;
+#[cfg(test)]
 mod refusal_ghost_tests;
 #[cfg(test)]
 mod helix_view_tests;
@@ -133,6 +177,8 @@ mod helix_view_tests;
 mod field_view_tests;
 #[cfg(test)]
 mod play_precalc_tests;
+#[cfg(test)]
+mod sim_readout_tests;
 #[cfg(test)]
 mod play_layer_tests;
 #[cfg(test)]
@@ -147,6 +193,8 @@ mod centre_pick_tests;
 mod setup_chip_tests;
 #[cfg(test)]
 mod pockets_tests;
+#[cfg(test)]
+mod gizmo_label_tests;
 #[cfg(test)]
 mod wcs_gizmo_tests;
 #[cfg(test)]

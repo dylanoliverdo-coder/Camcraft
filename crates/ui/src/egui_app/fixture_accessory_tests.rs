@@ -10,7 +10,7 @@
 //! Provenance: our own tests over our own shell.
 
 use egui::Vec2;
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
 use camcraft_app::accessory::Accessory;
@@ -79,7 +79,8 @@ fn the_dialog_places_a_strap_clamp_in_one_undoable_step() {
     let mut h = dialog(state);
     h.run();
     for label in ["Add accessory", "Parallels", "1-2-3 block", "Step block", "Strap clamp", "Soft jaw", "Height", "Place"] {
-        assert!(h.query_by_label(label).is_some(), "the dialog shows {label}");
+        // The kit window's title is both a window and a label node (#5958).
+        assert!(h.query_all_by_label(label).next().is_some(), "the dialog shows {label}");
     }
     h.get_by_label("Strap clamp").click();
     h.run();
@@ -286,4 +287,26 @@ fn chuck_fit_is_off_by_pose_for_an_inside_grip_and_square_stock() {
     assert!(h.query_by_label("Grip diameter").is_some() && h.query_by_label("Origin X").is_some(), "by pose, the grip typed");
     assert!(matches!(draft(h.state()).placement(), AccessoryPlacement::At(_)));
     assert_eq!(draft(h.state()).params.grip(), Some(camcraft_app::accessory::chuck::Grip::Inside));
+}
+
+/// #5038: the step block's Steps field, clicked in and left by Tab without
+/// typing, keeps the draft and adds no history step.
+#[test]
+fn the_step_count_left_untouched_keeps_the_draft() {
+    use super::tests::untouched_fields::{Leave, click_in_and_out};
+    let mut state = with_stock();
+    state.pending.push_back(CommandKind::AccessoryDialog(String::new()));
+    let mut h = dialog(state);
+    h.run();
+    h.get_by_label("Step block").click();
+    h.run();
+    let steps = |h: &Harness<'static, State>| match &h.state().fixture_lib {
+        Some(FixtureLibDialog::Accessory(d)) => format!("{d:?}"),
+        _ => String::new(),
+    };
+    let before = steps(&h);
+    let done = h.state().history.done_len();
+    click_in_and_out(&mut h, "Steps", 0, Leave::Tab, "");
+    assert_eq!(steps(&h), before, "the draft");
+    assert_eq!(h.state().history.done_len(), done, "no history step");
 }

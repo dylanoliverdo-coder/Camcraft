@@ -105,7 +105,7 @@ fn part_problem(world: &World, name: &str, op: &Operation, path: &Toolpath, know
     };
     let budget = job.hs.top.zip(job.hs.bottom).map_or(0.0, |(t, b)| mark_law::budget(t, b, mark_law::cutter_depth_limit(&job.params, &job.tool)));
     // The thread grant generation gave (#1071 x #1205): only over round walls.
-    let thread_bores = if law == Law::Hole { super::thread_op::bores(&job.tool, &job.params, thread_round(&job)) } else { Vec::new() };
+    let thread_bores = if law == Law::Hole { thread_grant(&job) } else { Vec::new() };
     // The laws run in the frame generation judged in: a 3+2 op's local one.
     let local = job.frame.as_ref().map(|f| local_path(f, path));
     let judged = local.as_ref().unwrap_or(path);
@@ -131,7 +131,7 @@ fn part_problem(world: &World, name: &str, op: &Operation, path: &Toolpath, know
                 let mut warns = judge(&cutter, &thread_bores);
                 // #266: a tap's fluted edge is read at its thread's core,
                 // as at generation (the core takes no thread grant there).
-                super::tap_core::acquit(&mut warns, &job.tool, &job.params, |core| {
+                super::tap_core::acquit(&mut warns, &job.tool, &job.params, super::tap_pair::on_path(job.tap_pair.as_ref(), judged), |core| {
                     let g = core.geom();
                     judge(&verify::Cutter::of(core).with_body(&g, &crate::tool_body::stack(&g, job.body.as_ref()).with_neck(holder.neck.clone())), &[])
                 });
@@ -198,13 +198,14 @@ fn neighbour_cross_problem(path: &Toolpath, facets: &[crate::geometry::Triangle]
     super::cross_part::neighbours_clear(path, facets, &job.tool, cutter, cross, job.material.excess).err().map(|e| e.to_string())
 }
 
-/// Whether a Thread's holes stand in round walls, read as generation read
-/// them (`thread_op::walls_round` on its source material, in the op's
-/// frame). Any failure to read it is `false`: no thread grant, the teeth
-/// judged at full radius - the stricter law.
-fn thread_round(job: &super::GenJob) -> bool {
+/// A Thread's solid-law grant as generation gave it (`thread_op::bores`):
+/// its steps resolved (#6125) and its holes read for round walls
+/// (`thread_op::walls_round` on its source material, in the op's frame).
+/// Any failure to read it is no grant, the teeth judged at full radius -
+/// the stricter law.
+fn thread_grant(job: &super::GenJob) -> Vec<crate::verify::ThreadBore> {
     let crate::operation::OpParams::Thread { external: false, .. } = &job.params else {
-        return false;
+        return super::thread_op::bores(&job.tool, &job.params, false);
     };
     let oz = job.frame.as_ref().map_or(0.0, |f| f.origin.z);
     let hl = super::heights::ResolvedHeights {
@@ -214,11 +215,8 @@ fn thread_round(job: &super::GenJob) -> bool {
         face_top: job.hs.face_top.map(|v| v - oz),
         retract: job.hs.retract.map(|v| v - oz),
     };
-    let Ok(plan) = super::thread_op::kernel_params(&job.tool, &job.params, &hl) else {
-        return false;
-    };
     let facets = job.frame.as_ref().map_or_else(|| job.material.facets.clone(), |f| f.local_facets(&job.material.facets));
-    super::thread_op::walls_round(&facets, &plan)
+    super::thread_op::grant_of(&facets, &job.tool, &job.params, &hl)
 }
 
 /// A posted (world) path back in a 3+2 frame's local coordinates: every

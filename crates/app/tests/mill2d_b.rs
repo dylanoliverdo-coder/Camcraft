@@ -111,7 +111,7 @@ fn trace() -> OpParams {
         plunge_feed: 200.0,
         climb: true,
         tilt: None,
-        picks: Default::default(),
+        picks: Default::default(), edge: None,
     }
 }
 
@@ -182,7 +182,7 @@ fn refuse(world: &World, tool_name: &str, params: OpParams) -> String {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     match operation::generate(world, &op, "") {
         Ok((path, _)) => panic!("a door was meant to refuse, got {} moves", path.moves.len()),
@@ -301,6 +301,7 @@ fn taper(diameter: f64, tip_angle: f64, flute_len: f64) -> Tool {
         diameter,
         corner_r: 0.0,
         tip_angle,
+        thread_form: Default::default(),
         pitch: 0.0,
         nose_radius: 0.0,
         width: 0.0,
@@ -317,6 +318,7 @@ fn taper(diameter: f64, tip_angle: f64, flute_len: f64) -> Tool {
         orientation: None,
         pitch_min: 0.0,
         thread_hand: Default::default(),
+        cutter_hand: Default::default(),
         catalog: camcraft_tools::catalog_fields::ToolCatalog::default(),
         cutting: Vec::new(),
         outline: Vec::new(),
@@ -324,6 +326,7 @@ fn taper(diameter: f64, tip_angle: f64, flute_len: f64) -> Tool {
         tip_form: Default::default(),
         tip_diameter: 0.0,
         form: None,
+        indexable: None,
     }
 }
 
@@ -413,7 +416,7 @@ fn the_open_run_refusal_names_the_engrave_too() {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     let err = match operation::generate(&world, &op, "") {
         Ok((path, _)) => panic!("engrave generated from an open run: {} moves", path.moves.len()),

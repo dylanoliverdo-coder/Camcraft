@@ -270,11 +270,24 @@ pub(super) fn seg_seg(p0: Point2, p1: Point2, q0: Point2, q1: Point2) -> f64 {
     pt_seg(p0, q0, q1).min(pt_seg(p1, q0, q1)).min(pt_seg(q0, p0, p1)).min(pt_seg(q1, p0, p1))
 }
 
+/// The end of the note of a loop whose tabbed levels keep nothing: the loop stands whole under the tab top, so the
+/// part is held there, not freed. A caller that asks whether a path carries tabs reads it.
+pub const TABS_HELD_NOTE: &str = "the tabbed levels cut nothing on this loop";
+
 pub(super) fn held(p: &ContourParams, why: String) -> TabFit {
     TabFit {
         keeps: Vec::new(),
-        notes: vec![format!("tabs: {} tabs of {:.3} mm - {why}; the tabbed levels cut nothing on this loop", p.tab_count, p.tab_width)],
+        notes: vec![format!("tabs: {} tabs of {:.3} mm - {why}; {TABS_HELD_NOTE}", p.tab_count, p.tab_width)],
     }
+}
+
+/// #2734: the keep starts on the ring's seat (arc length 0, the pick on a
+/// picked ring). A first keep off the seat starts after a tab that grew
+/// over the pick (`moved_start`): the after-tab lead law holds there, not
+/// the picked start's (`contour_start::lead_held`).
+pub(super) fn at_seat(ring: &Ring, keep: (f64, f64)) -> bool {
+    let s = keep.0.rem_euclid(ring.len);
+    s.min(ring.len - s) <= ring.len * 1e-9
 }
 
 /// #2561: from a picked start the windows grow backward only, so the
@@ -282,11 +295,11 @@ pub(super) fn held(p: &ContourParams, why: String) -> TabFit {
 /// over the whole first cut takes the pick into a tab: the level then
 /// starts after that tab, and this note says so.
 fn moved_start(ring: &Ring, keeps: &[(f64, f64)], p: &ContourParams, picked: bool) -> Option<String> {
-    let first = keeps.first()?.0.rem_euclid(ring.len);
-    if !picked || first.min(ring.len - first) <= ring.len * 1e-9 {
+    let &first = keeps.first()?;
+    if !picked || at_seat(ring, first) {
         return None;
     }
-    let (pick, at) = (ring.at(0.0), ring.at(first));
+    let (pick, at) = (ring.at(0.0), ring.at(first.0.rem_euclid(ring.len)));
     Some(format!(
         "tabs: the first {:.3} mm tab after the start point ({:.3}, {:.3}) grew back over it to keep its width; \
          the tabbed levels start at ({:.3}, {:.3}) instead",

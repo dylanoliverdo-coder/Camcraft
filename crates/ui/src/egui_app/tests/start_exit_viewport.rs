@@ -166,7 +166,9 @@ fn leaving_the_lead_tab_disarms_the_viewport_pick() {
     let (px, _) = visible_side_wall(harness.state());
     press(&mut harness, "Pick start");
     assert!(harness.query_by_label_contains("Picking start point -").is_some(), "armed before switching tab");
-    harness.state_mut().state.op_tab = super::super::op_tabs::SEC_HEIGHTS;
+    let st = &mut harness.state_mut().state;
+    st.op_groups.show_only(st.op_ui.params.kind(), super::super::op_tabs::SEC_HEIGHTS); // #5502
+    st.op_tab = super::super::op_tabs::SEC_HEIGHTS;
     harness.run_steps(2);
 
     click_viewport(&mut harness, px);

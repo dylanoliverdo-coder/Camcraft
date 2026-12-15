@@ -6,7 +6,7 @@
 
 use egui::Vec2;
 use egui::accesskit::Role;
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 use egui_kittest::kittest::Queryable;
 
 use camcraft_app::model;
@@ -42,7 +42,13 @@ fn editor(mut state: State, name: &str) -> Harness<'static, State> {
     state.open_tool_in_library(name);
     let mut h = Harness::builder()
         .with_size(Vec2::new(1600.0, 1000.0))
-        .build_ui_state(|ui, st: &mut State| super::tool_library_dialog::tool_library_window(ui.ctx(), st), state);
+        .build_ui_state(
+            |ui, st: &mut State| {
+                themed(ui.ctx());
+                super::tool_library_dialog::tool_library_window(ui.ctx(), st);
+            },
+            state,
+        );
     h.run_steps(2);
     h
 }
@@ -94,4 +100,14 @@ fn properties_reads_a_ball_noses_corner_as_its_ball() {
 fn a_bull_nose_keeps_its_corner_field() {
     let h = editor(with_tool(BULL, catalog_tool(BULL)), BULL);
     assert_eq!(corner_fields(&h), 1, "the bull nose reads its corner, so it is edited");
+}
+
+/// The kit window draws kit faces: install the theme (and its faces) once
+/// per context, as the app does (#5958).
+fn themed(ctx: &egui::Context) {
+    let id = egui::Id::unique("tool-library-tests-theme");
+    if ctx.data(|d| d.get_temp::<bool>(id)).is_none() {
+        crate::egui_app::theme::apply(ctx);
+        ctx.data_mut(|d| d.insert_temp(id, true));
+    }
 }

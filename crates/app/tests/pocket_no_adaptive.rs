@@ -55,7 +55,7 @@ fn setup_world() -> (flecs_ecs::prelude::World, History) {
 }
 
 fn pocket_params(strategy: PocketStrategy) -> OpParams {
-    OpParams::Pocket { pass_start: Default::default(),
+    OpParams::Pocket { floor_stock: 0.0, pass_start: Default::default(),
         links: Links::PLANAR,
         stepover: 2.0,
         stock_to_leave: 0.0,
@@ -90,7 +90,7 @@ fn raw_operation(params: OpParams) -> camcraft_app::schema::Operation {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     }
 }
 
@@ -380,4 +380,38 @@ fn current_version_file_with_pocket_adaptive_is_refused_as_corrupt() {
         matches!(res, Err(ProjectError::Corrupt(_))),
         "current-version file carrying retired Pocket + Adaptive must be refused as corrupt, got: {res:?}"
     );
+}
+
+#[test]
+fn a_stated_stepover_under_a_load_strategy_is_refused_by_name() {
+    // #5619: offset rings and adaptive space passes by optimal_load, so a stepover
+    // that the call states would be stored and never read.
+    let mut s = Server::new();
+    assert!(!mcp_call(&mut s, 1, "set_stock", json!({ "box": { "dx": 12.0, "dy": 12.0, "dz": 20.0 } })).0);
+    assert!(!mcp_call(&mut s, 2, "add_tool", json!({ "catalog": "EM-0400-2FL" })).0);
+    let named = |body: &Value| body.as_str().is_some_and(|t| t.contains("stepover") && t.contains("optimal_load"));
+
+    let (err, body) = mcp_call(
+        &mut s, 3, "add_operation",
+        json!({ "kind": "pocket", "tool": "EM-0400-2FL", "name": "P1", "params": { "strategy": "offset_rings", "stepover": 1.0 } }),
+    );
+    assert!(err && named(&body), "add with offset_rings: {body}");
+    let (err, body) = mcp_call(
+        &mut s, 4, "add_operation",
+        json!({ "kind": "2D Adaptive", "tool": "EM-0400-2FL", "name": "A1", "params": { "stepover": 1.0 } }),
+    );
+    assert!(err && named(&body), "add 2D Adaptive: {body}");
+
+    // The load is the door that works; a stored stepover is not stated again.
+    let (err, body) = mcp_call(
+        &mut s, 5, "add_operation",
+        json!({ "kind": "pocket", "tool": "EM-0400-2FL", "name": "P1", "params": { "strategy": "offset_rings", "optimal_load": 0.3 } }),
+    );
+    assert!(!err, "{body}");
+    let (err, body) = mcp_call(&mut s, 6, "edit_operation", json!({ "name": "P1", "params": { "stepover": 1.0 } }));
+    assert!(err && named(&body), "edit with a stepover: {body}");
+    let (err, body) = mcp_call(&mut s, 7, "edit_operation", json!({ "name": "P1", "params": { "strategy": "zigzag", "stepover": 1.0 } }));
+    assert!(!err, "a strategy that reads the stepover takes it: {body}");
+    let (err, body) = mcp_call(&mut s, 8, "edit_operation", json!({ "name": "P1", "params": { "strategy": "adaptive" } }));
+    let _ = (err, body); // Pocket + Adaptive is its own refusal; not this law.
 }

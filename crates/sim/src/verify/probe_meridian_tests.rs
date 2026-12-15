@@ -21,11 +21,15 @@ fn cases() -> Vec<(&'static str, Tool)> {
         ("bull", mill(ToolKind::BullNose, 10.0, 2.0, 0.0, 20.0)),
         ("short bull", mill(ToolKind::BullNose, 10.0, 3.0, 0.0, 2.0)),
         ("drill", mill(ToolKind::Drill, 8.0, 0.0, 118.0, 30.0)),
+        ("flat-bottom drill", mill(ToolKind::Drill, 8.0, 0.0, 180.0, 30.0)),
         ("chamfer", mill(ToolKind::Taper, 10.0, 0.0, 90.0, 20.0)),
         ("tall cone", mill(ToolKind::Taper, 10.0, 0.0, 30.0, 5.0)),
         ("t-slot", cutter(ToolKind::TSlot, 20.0, 5.0, 10.0, 10.0, 0.0)),
         ("keyseat", cutter(ToolKind::Keyseat, 25.0, 3.0, 10.0, 15.0, 0.0)),
         ("dovetail", cutter(ToolKind::Dovetail, 20.0, 5.0, 8.0, 10.0, 60.0)),
+        ("dovetail 0.254", Tool { corner_r: 0.254, ..cutter(ToolKind::Dovetail, 19.05, 9.525, 8.0, 30.0, 60.0) }),
+        ("dovetail 3.0", Tool { corner_r: 3.0, ..cutter(ToolKind::Dovetail, 19.05, 9.525, 8.0, 30.0, 60.0) }),
+        ("dovetail arc-top", Tool { corner_r: 2.0, ..cutter(ToolKind::Dovetail, 20.0, 3.0, 8.0, 10.0, 60.0) }),
         ("lollipop", cutter(ToolKind::Lollipop, 10.0, 6.0, 4.0, 20.0, 0.0)),
     ]
 }
@@ -57,5 +61,24 @@ fn meridian_atoms_match_cutter_atoms_for_each_mill_kind() {
                 assert!(c.z0 >= tool.flute_len - TOL, "{name}: a cutting atom at {} is missing", c.z0);
             }
         }
+    }
+}
+
+/// #3902: pin BOTH `Cutter::of` (clears tip_angle on a 180-deg drill) and
+/// `Cutter::atoms` (treats tip_angle == 180.0 and >= 180.0 as flat even when
+/// constructed directly) so mutating either line alone fails.
+#[test]
+fn flat_bottom_drill_180_is_flat_in_of_and_in_direct_cutter() {
+    let flat_tool = mill(ToolKind::Drill, 8.0, 0.0, 180.0, 30.0);
+    let from_tool = Cutter::of(&flat_tool);
+    assert_eq!(from_tool.tip_angle, 0.0, "Cutter::of must clear tip_angle for 180-deg drill");
+    assert_eq!(from_tool.tip_height(), 0.0);
+    assert_eq!(from_tool.lift_at(3.0), 0.0);
+
+    let g = flat_tool.geom();
+    for angle in [180.0, 180.0 - 1e-10, 450.0] {
+        let direct = Cutter { tip_angle: angle, ..Cutter::flat(&g) };
+        assert_eq!(direct.tip_height(), 0.0, "direct Cutter with tip_angle={angle} must stay flat");
+        assert_eq!(direct.lift_at(3.0), 0.0, "direct Cutter lift_at with tip_angle={angle}");
     }
 }

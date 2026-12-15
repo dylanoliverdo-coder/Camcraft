@@ -1,8 +1,7 @@
 //! #1195: the ribbon's machine modes. Every machine kind with a shipped
 //! built-in machine has a mode row, every row mounts the shipped machine
-//! of its own kind, the door wears the plain caption while the menu rows
-//! carry the sections they add, the Plasma cutting mode puts the plasma
-//! section on the ribbon, and switching modes rides undo.
+//! of its own kind, Plasma cutting puts the plasma section on the ribbon,
+//! and switching modes rides undo.
 //! Provenance: our own tests over our own ribbon; no vendor material consulted.
 
 use camcraft_app::machine::{self, Kind, library};
@@ -49,66 +48,121 @@ fn the_sinker_template_has_its_own_mode_row() {
         MACHINE_MODES.contains(&(Kind::SinkerEdm, "Sinker EDM", "Sinker EDM 3-axis (template)")),
         "the sinker mode mounts the shipped template (#1135)"
     );
-    assert_eq!(machine_modes::short_caption(Kind::SinkerEdm), "Sinker");
-    assert!(machine_modes::modes_phrase().ends_with("Wire EDM or Sinker EDM"));
 }
 
 #[test]
-fn waterjet_without_a_mode_keeps_the_specific_door_caption() {
-    assert!(!MACHINE_MODES.iter().any(|(kind, _, _)| *kind == Kind::Waterjet));
-    assert_eq!(machine_modes::caption(Kind::Waterjet), "Machine");
-    assert_eq!(machine_modes::short_caption(Kind::Waterjet), "Waterjet");
-    let draft = machine::draft::MachineDraft::blank(Kind::Waterjet);
-    let machine = machine::parse_mch(&draft.value.to_string()).expect("waterjet draft parses");
+fn laser_cutting_mode_mounts_the_laser_template_and_shows_the_laser_profile() {
+    // #4081: the row, its shipped machine, and the ribbon section it opens.
+    assert!(MACHINE_MODES.contains(&(Kind::Laser, "Laser cutting", "Grbl laser cutter (template)")));
+    let laser = OpType::LaserProfile.ordinal();
     let mut state = State::new();
-    let load = camcraft_app::commands::LoadMachine::new(
-        &state.world, "waterjet.mch".into(), Some(machine),
-    ).expect("waterjet mounts");
-    state.history.execute(&state.world, load);
-    assert_eq!(machine::kind_of(&state.world), Kind::Waterjet);
-    assert_eq!(panes::text_of(Cmd::Machine, &state), "Waterjet");
+    assert!(!panes::enabled(Cmd::Create(laser), &state), "no laser cell on a mill");
+    machine_modes::set_machine_mode(&mut state, Kind::Laser);
+    state.drain_actions();
+    assert_eq!(machine::kind_of(&state.world), Kind::Laser);
+    let sections: Vec<Section> = ribbon_plan(Kind::Laser, &[]).into_iter().filter_map(|g| g.section).collect();
+    assert_eq!(sections, vec![Section::Laser], "the laser section shows");
+    run(&mut state, CommandKind::Undo);
+    assert_eq!(machine::kind_of(&state.world), Kind::Mill, "one undo: back to the mill");
 }
 
 #[test]
-fn a_menu_row_adds_only_the_sections_its_caption_does_not_name() {
-    assert_eq!(machine_modes::mode_label(Kind::Mill), "Milling");
-    assert_eq!(machine_modes::mode_label(Kind::Lathe), "Turning", "the caption names its section");
-    assert_eq!(machine_modes::mode_label(Kind::Plasma), "Plasma cutting", "the caption names its section");
+fn a_mode_switch_over_operations_asks_flags_the_misfits_and_undoes() {
+    // #5489: the seeded Contour1 (a milling op on the default mill).
+    let mut state = State::new();
+    crate::egui_app::world::seed(&mut state);
+    state.drain_actions();
+    let contour = camcraft_app::setup::operation_order(&state.world)
+        .into_iter()
+        .find_map(|(n, e)| (n == "Contour1").then_some(e))
+        .expect("the seed makes Contour1");
+    assert!(!crate::operation_state::OperationState::of(&state.world, &contour).misfit);
+
+    machine_modes::set_machine_mode(&mut state, Kind::WireEdm);
+    assert!(state.pending.is_empty(), "nothing mounts before the answer");
+    let held = state.mode_prompt.clone().expect("the tab asks first");
+    assert_eq!(held.unfit, vec!["Contour1".to_owned()]);
+    assert_eq!(held.post.as_deref(), Some("Fanuc"));
+    assert_eq!(held.question(), "Switch the document to Wire EDM (Sodick ALC400G)?");
     assert_eq!(
-        machine_modes::mode_label(Kind::MillTurn),
-        "Mill-turning - Turning",
-        "a mill-turn adds the turning section to a mill"
+        held.findings(),
+        vec![
+            "1 operation does not fit this machine: Contour1".to_owned(),
+            "The post Fanuc does not serve a wire EDM machine".to_owned(),
+        ]
     );
+
+    run(&mut state, CommandKind::ResolveMachineMode(false));
+    assert!(state.mode_prompt.is_none());
+    assert_eq!(machine::kind_of(&state.world), Kind::Mill, "Cancel keeps the machine");
+
+    machine_modes::set_machine_mode(&mut state, Kind::WireEdm);
+    run(&mut state, CommandKind::ResolveMachineMode(true));
+    assert_eq!(machine::kind_of(&state.world), Kind::WireEdm, "Switch mounts it");
+    let os = crate::operation_state::OperationState::of(&state.world, &contour);
+    assert!(os.misfit, "the Browser flags the milling op");
+    assert_eq!(os.word, crate::operation_state::Word::Blocked);
+    assert!(os.blocked.as_deref().is_some_and(|w| w.contains("wire EDM")), "{:?}", os.blocked);
+    assert_eq!(machine_modes::post_mismatch(&state.world).map(|(p, _)| p).as_deref(), Some("Fanuc"));
+
+    run(&mut state, CommandKind::Undo);
+    assert_eq!(machine::kind_of(&state.world), Kind::Mill, "one undo: the old machine");
+    assert!(!crate::operation_state::OperationState::of(&state.world, &contour).misfit);
+    assert!(machine_modes::post_mismatch(&state.world).is_none());
 }
 
 #[test]
-fn the_door_wears_the_plain_caption_for_every_mode() {
-    for (kind, _caption, name) in MACHINE_MODES {
-        let mut state = State::new();
-        run(&mut state, CommandKind::LoadBuiltinMachine(name.into()));
-        assert_eq!(machine::kind_of(&state.world), kind, "{name} mounted");
-        assert_eq!(
-            panes::text_of(Cmd::Machine, &state),
-            machine_modes::short_caption(kind).to_string(),
-            "the door's word is the short caption, never the menu row"
-        );
-    }
-}
+fn a_mode_switch_on_one_setup_ignores_unrelated_setups_and_part_in_spindle() {
+    let mut state = State::new();
+    crate::egui_app::world::seed(&mut state);
+    state.drain_actions();
+    let contour = camcraft_app::setup::operation_order(&state.world)
+        .into_iter()
+        .find_map(|(n, e)| (n == "Contour1").then_some(e))
+        .expect("the seed makes Contour1");
 
-#[test]
-fn the_door_tip_lists_every_mode() {
-    let state = State::new();
-    let tip = panes::tip_of(Cmd::Machine, &state);
-    for (_, caption, _) in MACHINE_MODES {
-        assert!(tip.contains(caption), "the door tip names '{caption}': {tip}");
-    }
-}
+    // Materialize Setup1 for Contour1, then add an empty Setup2: switching Setup2
+    // mounts at once without prompting over Setup1.
+    run(&mut state, CommandKind::CreateSetup { name: None, datum_from: None });
+    run(&mut state, CommandKind::CreateSetup { name: Some("Setup2".into()), datum_from: Some("Setup1".into()) });
+    machine_modes::set_machine_mode(&mut state, Kind::WireEdm);
+    assert!(state.mode_prompt.is_none(), "empty Setup2 switches without asking over Setup1");
+    state.drain_actions();
+    assert_eq!(machine::kind_of_setup(&state.world, Some("Setup2")), Kind::WireEdm);
+    assert_eq!(machine::kind_of_setup(&state.world, Some("Setup1")), Kind::Mill);
+    assert!(!crate::operation_state::OperationState::of(&state.world, &contour).misfit);
 
-#[test]
-fn the_menu_is_as_wide_as_its_longest_row_and_never_narrower_than_the_door_menu() {
-    let pal = super::theme::Tokens::DARK;
-    assert_eq!(panes::machine_menu_width(10.0, &pal), pal.menu_width, "short rows keep the usual width");
-    assert_eq!(panes::machine_menu_width(500.0, &pal), 516.0, "a long row sets the width, text not cut");
+    // Add an axial Drill operation on Setup2; switching Setup2 to WireEdm asks for Setup2 only.
+    run(&mut state, CommandKind::LoadBuiltinMachine("VMC 3-axis".into()));
+    let (drill_name, drill_tool) = camcraft_app::tools::catalog()
+        .into_iter()
+        .find(|(_, t)| t.kind == camcraft_app::tools::ToolKind::Drill)
+        .expect("catalog has a drill");
+    run(&mut state, CommandKind::AddTool { name: drill_name.to_owned(), tool: drill_tool });
+    crate::actions::add_operation(&mut state, OpType::Drill.ordinal());
+    state.drain_actions();
+    machine_modes::set_machine_mode(&mut state, Kind::WireEdm);
+    let held = state.mode_prompt.clone().expect("Setup2 now has an op, so it asks");
+    assert_eq!(held.question(), "Switch Setup2 to Wire EDM (Sodick ALC400G)?");
+    assert_eq!(held.unfit, vec!["Drill1".to_owned()]);
+    run(&mut state, CommandKind::ResolveMachineMode(false));
+
+    // A part-in-spindle setup answers through its own door and is not flagged as unfit.
+    let holding = camcraft_app::part_in_spindle::Holding { h_register: 255, stick_out: 40.0, collet_od: 30.0 };
+    let pis = camcraft_app::commands::SetPartInSpindle::new(&state.world, "Setup2", Some(holding)).expect("part-in-spindle on");
+    state.history.execute(&state.world, pis);
+    machine_modes::set_machine_mode(&mut state, Kind::WireEdm);
+    let held = state.mode_prompt.clone().expect("Setup2 still asks over its operation");
+    assert!(held.unfit.is_empty(), "part-in-spindle setup is not flagged in unfit: {:?}", held.unfit);
+    run(&mut state, CommandKind::ResolveMachineMode(false));
+
+    // Setup1 becomes active again: Contour1 misfits WireEdm, and Feeds warning skips a misfit.
+    run(&mut state, CommandKind::ActivateSetup(Some("Setup1".into())));
+    machine_modes::set_machine_mode(&mut state, Kind::WireEdm);
+    run(&mut state, CommandKind::ResolveMachineMode(true));
+    let os = crate::operation_state::OperationState::of(&state.world, &contour);
+    assert!(os.misfit);
+    assert!(super::op_page::feeds_warn(Some(&os)).is_none(), "a machine misfit is not a tool problem");
 }
 
 #[test]
@@ -147,23 +201,4 @@ fn plasma_cutting_mode_shows_the_plasma_profile_and_switching_back_restores_the_
     assert_eq!(machine::kind_of(&state.world), Kind::Plasma, "one undo: back to plasma");
     run(&mut state, CommandKind::Undo);
     assert_eq!(machine::kind_of(&state.world), Kind::Mill, "two undos: back to the mill");
-}
-
-#[test]
-fn every_machine_kind_has_a_short_caption() {
-    let kinds = [
-        Kind::Mill,
-        Kind::Lathe,
-        Kind::MillTurn,
-        Kind::Plasma,
-        Kind::Waterjet,
-        Kind::WireEdm,
-        Kind::SinkerEdm,
-    ];
-    for kind in kinds {
-        let short = machine_modes::short_caption(kind);
-        assert!(!short.is_empty(), "{kind:?} has a short caption");
-        assert!(!machine_modes::caption(kind).is_empty(), "{kind:?} has a caption");
-    }
-    assert_eq!(machine_modes::short_caption(Kind::Waterjet), "Waterjet");
 }

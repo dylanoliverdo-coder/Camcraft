@@ -94,6 +94,12 @@ fn groups(ui: &mut Ui, state: &mut State, ctx: Option<&str>) {
     if super::setup_sheet_job_row::shown(state, name) {
         group(ui, super::setup_sheet_job_row::GROUP, None, |ui| super::setup_sheet_job_row::row(ui, state, name));
     }
+    // #4487: part-in-spindle mode and table stations, on a milling setup.
+    if super::setup_part_in_spindle_row::shown(state, name) {
+        group(ui, super::setup_part_in_spindle_row::GROUP, None, |ui| {
+            super::setup_part_in_spindle_row::row(ui, state, name);
+        });
+    }
     group(ui, GROUPS[3], None, |ui| actions(ui, state, name));
     readout(ui, state, name);
 }

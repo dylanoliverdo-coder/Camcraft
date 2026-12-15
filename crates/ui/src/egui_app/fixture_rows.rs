@@ -83,9 +83,10 @@ pub(super) fn row(ui: &mut Ui, state: &mut State, name: &str, loc: &Location, fi
     if super::locate_form::armed_for(state, name, None) {
         super::locate_form::form(ui, state);
     }
-    // #339 slice 4: how the gate judges this steel, and why a box.
+    // #339 slice 4: how the gate judges this steel. #6185: the state word
+    // only; why a box is in the Issues card, once.
     if let Some(m) = state.fixture_mesh_state(name) {
-        ui.label(format!("Collision: {}", m.detail()));
+        ui.label(format!("Collision: {}", m.label()));
     }
     // Whether the steel turns with the part (M13.8 (2)): a chuck rides
     // the rotary, a tailstock or a table stands still and is judged in

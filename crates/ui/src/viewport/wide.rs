@@ -49,8 +49,15 @@ struct WideOut {
 
 // The world distance one pixel spans at clip depth w: the y row of the
 // projection scales world units to clip units (perspective and ortho).
+// The view lens (#5354) shifts clip y by a share of the w row; that share
+// is taken out of the y row, so the scale is the lens's own one whatever
+// the shift (the w row is at right angles to the y row without a lens).
 fn world_px(w: f32) -> f32 {
-    let p11 = length(vec3<f32>(u.mvp[0].y, u.mvp[1].y, u.mvp[2].y));
+    let yrow = vec3<f32>(u.mvp[0].y, u.mvp[1].y, u.mvp[2].y);
+    let wrow = vec3<f32>(u.mvp[0].w, u.mvp[1].w, u.mvp[2].w);
+    let ww = dot(wrow, wrow);
+    let lens_free = select(yrow, yrow - wrow * (dot(yrow, wrow) / ww), ww > 1e-24);
+    let p11 = length(lens_free);
     return max(w, 1e-6) / max(u.vp.y * 0.5 * p11, 1e-9);
 }
 

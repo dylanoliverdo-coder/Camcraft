@@ -33,11 +33,11 @@ use crate::geo2d::{Point2, Region};
 use crate::geometry::Point3;
 use crate::entry::Entry3D;
 use crate::machining2d::{
-    ARC_FIT_TOL, GenError, PocketParams, PocketStrategy, ProofTally, Return, Seg, adaptive_passes, choose_entry,
+    ARC_FIT_TOL, GenError, PassStart, PocketParams, PocketStrategy, ProofTally, Return, Seg, adaptive_passes, choose_entry,
     crossing_free, in_air, fit_proved, microlift_link, plan_passes, push_segs, zigzag_ringed_passes,
     SeamWrap,
 };
-use super::level_side::{side_rings, start_side};
+use super::level_side::{fallback_rings, ring_level, side_rings, start_side};
 
 /// Said once per path where the rest pass runs under Adaptive.
 pub const REST_RINGS: &str =
@@ -45,7 +45,7 @@ pub const REST_RINGS: &str =
 
 /// Said once per path where a level is entered by a plunge in the air
 /// outside the stock (issue #1950).
-pub const AIR_ENTRY: &str = "adaptive: the level is entered by a plunge in the air outside the stock, at the start of its first pass";
+pub const AIR_ENTRY: &str = "entry: the level is entered by a plunge in the air outside the stock, at the start of its first pass";
 
 /// Said per developed level whose area the rotary wrap's seam cuts.
 pub const SEAM_RINGS: &str =
@@ -106,7 +106,7 @@ pub(super) struct LevelPlan {
 }
 
 impl LevelPlan {
-    fn rings(passes: Vec<Vec<Point2>>, helix_r: f64) -> Self {
+    pub(super) fn rings(passes: Vec<Vec<Point2>>, helix_r: f64) -> Self {
         Self { passes, joins: Vec::new(), arcs: None, helix_r, hsm: false, air_entry: false }
     }
 
@@ -135,10 +135,11 @@ pub(super) fn plan_level(
     shell: bool,
     seam: Option<&Seam>,
     stock: Option<&Region>,
+    band: Option<&Region>,
 ) -> Result<LevelPlan, GenError> {
     let step = p.tiling_step();
     // #3361: Pass starts at (Waterline and Offset rings only).
-    let side = start_side(b, p, (rest, shell, seam.is_some()), stock);
+    let side = start_side(b, p, (rest, shell, seam.is_some()), stock, band);
     if matches!(p.strategy, PocketStrategy::Zigzag | PocketStrategy::Auto) {
         // #3129: the level's rows close with a ring on each boundary loop,
         // so no cusp stands between row ends on a wall or an island.
@@ -155,7 +156,8 @@ pub(super) fn plan_level(
         return Ok(LevelPlan::rings(zigzag_ringed_passes(center, step, p.climb, seam_wrap)?, p.helix_radius));
     }
     if p.strategy != PocketStrategy::Adaptive {
-        return Ok(LevelPlan::rings(side_rings(b, center, p, p.strategy, &side, z)?, p.helix_radius));
+        // Rings: entered from the air where the stock is known (#1950, #5445).
+        return ring_level(b, center, p, &side, z, stock, (seam.is_none(), rest));
     }
     if rest || shell {
         b.note_once(if rest { REST_RINGS } else { SHELL_RINGS });
@@ -214,7 +216,9 @@ pub(super) fn plan_level(
         b.note(n);
     }
     if fell {
-        return Ok(LevelPlan::rings(passes, p.helix_radius));
+        let passes = fallback_rings(b, center, p, &side, z, passes)?;
+        let air_entry = air_start(stock.filter(|_| side.start != PassStart::Auto), seam, &passes, p.tool_diameter * 0.5); // #3616; Auto has no stock here
+        return Ok(LevelPlan { air_entry, ..LevelPlan::rings(passes, p.helix_radius) });
     }
     let helix_r = room.as_ref().map_or(p.helix_radius, |e| e.helix_r);
     // The arc output (the 2-D pocket's law): fitted at the ring budget,
@@ -245,17 +249,29 @@ pub(super) fn plan_level(
             None => b.note(format!("Z {z:.3}: {n}")),
         }
     }
-    // Issue #1950: an air plan's first pass starts outside the stock; the
-    // entry plunges there only where the tool's disc is proved clear of
-    // the stock outline (a prism: clear at every height). Else the
-    // ladder's own entry law, as before.
-    let r = p.tool_diameter * 0.5;
-    let air_entry = seam.is_none()
-        && stock.is_some_and(|s| passes.first().and_then(|w| w.first()).is_some_and(|&e| in_air(s, e, r)));
-    if air_entry && p.links.approach.center_cutting {
+    let air_entry = air_start(stock, seam, &passes, p.tool_diameter * 0.5);
+    Ok(LevelPlan { passes, joins, arcs: Some(runs), helix_r, hsm: true, air_entry })
+}
+
+/// Issue #1950: an air plan's first pass starts outside the stock; the
+/// entry plunges there only where the tool's disc of radius `r` is proved
+/// clear of the stock outline (a prism: clear at every height). That
+/// plunge bores into nothing, so every tool takes it - one that is not
+/// centre-cutting too. Else the ladder's own entry law, as before.
+fn air_start(stock: Option<&Region>, seam: Option<&Seam>, passes: &[Vec<Point2>], r: f64) -> bool {
+    seam.is_none() && stock.is_some_and(|s| passes.first().and_then(|w| w.first()).is_some_and(|&e| in_air(s, e, r)))
+}
+
+/// Whether the level is entered from the air at `entry`, the point where
+/// the tool goes down: the plan's air entry (`planned`), proved again
+/// there. The picks (`level_seam::seat_plan`) can move the start off the
+/// plan's own air point and into the stock. Says [`AIR_ENTRY`] when true.
+pub(super) fn air_at(b: &mut PathBuilder, planned: bool, stock: Option<&Region>, entry: Point2, r: f64) -> bool {
+    let air = planned && stock.is_some_and(|s| in_air(s, entry, r));
+    if air {
         b.note_once(AIR_ENTRY);
     }
-    Ok(LevelPlan { passes, joins, arcs: Some(runs), helix_r, hsm: true, air_entry })
+    air
 }
 
 /// The tail every ring-cut level's note ends with (issue #983): the

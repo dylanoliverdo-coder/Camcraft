@@ -30,7 +30,7 @@ use camcraft_ui::interact::{Mods, queue_boundary_pick};
 use camcraft_ui::state::{BoundaryPick, CommandKind, OpUi, State};
 
 fn face_params() -> OpParams {
-    OpParams::Face { holes: Default::default(),
+    OpParams::Face { floor_stock: 0.0, holes: Default::default(),
         blend_turns: false, blend_radius: None,
         tilt: None,
         stepover: 3.0,
@@ -108,9 +108,9 @@ fn top_face(state: &State) -> GeoSel {
     GeoSel { entity: "part".into(), feature: FeatureSel::Face(face.id) }
 }
 
-const PLAIN: Mods = Mods { command: false, shift: false, alt: false };
-const CMD: Mods = Mods { command: true, shift: false, alt: false };
-const SHIFT: Mods = Mods { command: false, shift: true, alt: false };
+const PLAIN: Mods = Mods { command: false, shift: false, alt: false, double: false };
+const CMD: Mods = Mods { command: true, shift: false, alt: false, double: false };
+const SHIFT: Mods = Mods { command: false, shift: true, alt: false, double: false };
 
 fn live_area(state: &State) -> AreaControls {
     let e = model::find_by_name(&state.world, "Face1").expect("op");

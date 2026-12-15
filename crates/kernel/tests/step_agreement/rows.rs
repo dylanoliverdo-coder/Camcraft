@@ -164,6 +164,48 @@ pub const ROWS: &[Row] = &[
         import: "agree",
         mesh: "off: volume",
     },
+    // #5794: the made-up D50 x 80 drum with one wrapped pocket (our own
+    // fixture), which Rotary Offset's seam cut pins in crates/motion.
+    Row {
+        file: "drum_pocket.step",
+        mm_per_unit: 1.0,
+        truck: Truck::NotRecorded,
+        import: "no truck reading; unit agrees",
+        mesh: "watertight, within tolerance",
+    },
+    // #5175 (review of PR #5177): the made-up cylinder whose rim lies
+    // 0.009 mm inside its wall. `step_edge_gap` pins its tolerance law; the
+    // other edge_gap files stay in that bench alone.
+    Row {
+        file: "edge_gap/rim_0p009_inside_wall.step",
+        mm_per_unit: 1.0,
+        truck: Truck::NotRecorded,
+        import: "no truck reading; unit agrees",
+        mesh: "watertight, within tolerance",
+    },
+    // #4045 (review of PR #4065): the EDM test parts that the Sodick LN2W
+    // goldens are cut from (our own parts; testdata/models/edm/).
+    Row {
+        file: "edm/edm-test-2axis.step",
+        mm_per_unit: 1.0,
+        truck: Truck::NotRecorded,
+        import: "no truck reading; unit agrees",
+        mesh: "watertight, within tolerance",
+    },
+    Row {
+        file: "edm/edm-test-square.step",
+        mm_per_unit: 1.0,
+        truck: Truck::NotRecorded,
+        import: "no truck reading; unit agrees",
+        mesh: "watertight, within tolerance",
+    },
+    Row {
+        file: "edm/edm-test-taper.step",
+        mm_per_unit: 1.0,
+        truck: Truck::NotRecorded,
+        import: "no truck reading; unit agrees",
+        mesh: "watertight, within tolerance",
+    },
     Row {
         file: "empty_list.step",
         mm_per_unit: 1.0,
@@ -206,12 +248,38 @@ pub const ROWS: &[Row] = &[
         import: "disagree: volume, area",
         mesh: "watertight, within tolerance",
     },
+    // #2578: the STEP export of the SolidCraft 0.48.1 release fixture
+    // (filleted_block.sc), pinned against its .sc in solidcraft_import.
+    Row {
+        file: "filleted_block.step",
+        mm_per_unit: 1.0,
+        truck: Truck::NotRecorded,
+        import: "no truck reading; unit agrees",
+        mesh: "watertight, within tolerance",
+    },
     Row {
         file: "hole_on_pocket_wall.step",
         mm_per_unit: 1.0,
         truck: Truck::NotRecorded,
         import: "no truck reading; unit agrees",
         mesh: "off: area",
+    },
+    // #5189: two made-up blocks, a blind hole over a hole from the other
+    // side and a D-bore right through. `hole_over_opening` (crates/app)
+    // pins what Drill and Bore make of them.
+    Row {
+        file: "hole_over_opening/blind_over_lower_hole.step",
+        mm_per_unit: 1.0,
+        truck: Truck::NotRecorded,
+        import: "no truck reading; unit agrees",
+        mesh: "watertight, within tolerance",
+    },
+    Row {
+        file: "hole_over_opening/d_bore_through.step",
+        mm_per_unit: 1.0,
+        truck: Truck::NotRecorded,
+        import: "no truck reading; unit agrees",
+        mesh: "watertight, within tolerance",
     },
     Row {
         file: "lathe_holder_offset.step",
@@ -375,5 +443,16 @@ pub const ROWS: &[Row] = &[
         // refuses the solid (was "#117 at read: pcurves failed on").
         import: "solidcore refuses: #117 at check: a vertex sits",
         mesh: "no exact solid to judge against",
+    },
+    // #4200: the synthetic twisted rotor that stands in for the reporter's
+    // 3.7 MB file (our own fixture): 8 degree-3 B-spline side faces with
+    // radial camber, top cap rotated 25 deg, R 100 mm, H 80 mm. Pinned by
+    // crates/kernel/tests/twisted_rotor.rs.
+    Row {
+        file: "twisted_rotor.step",
+        mm_per_unit: 1.0,
+        truck: Truck::NotRecorded,
+        import: "no truck reading; unit agrees",
+        mesh: "watertight, within tolerance",
     },
 ];

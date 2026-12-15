@@ -51,8 +51,11 @@ fn a_hole_kind_off_the_stock_into_the_part_gouges_and_never_posts() {
     for (label, kind, model, cut) in &cases {
         for rotated in [false, true] {
             let (world, mut h) = job(*model, HALF, rotated);
-            if rotated && matches!(kind, Kind::Thread) {
-                let e = thread_refused_on_a_turned_stock(&world, &mut h, *cut);
+            if rotated && matches!(kind, Kind::Thread | Kind::Tap) {
+                let e = match kind {
+                    Kind::Tap => tap_refused_on_a_turned_stock(&world, &mut h, *cut),
+                    _ => thread_refused_on_a_turned_stock(&world, &mut h, *cut),
+                };
                 assert!(e.contains("is not drilled yet"), "{label}: refused by name: {e}");
                 assert_not_posted(&world, &format!("{label}-{rotated}"), "S1: no toolpath yet");
                 continue;
@@ -79,10 +82,10 @@ fn a_hole_kind_in_the_parts_own_hole_or_in_stock_only_material_posts() {
     ];
     for (label, kind, model, cut) in &cases {
         for rotated in [false, true] {
-            // A Thread off a turned stock never generates (#992's way-in
-            // law cannot read the program ahead there): the refusal case
-            // above pins it.
-            if rotated && matches!(kind, Kind::Thread) {
+            // A Thread or a Tap off a turned stock never generates (the
+            // way-in laws of #992 and #5180 cannot read the program ahead
+            // there): the refusal case above pins it.
+            if rotated && matches!(kind, Kind::Thread | Kind::Tap) {
                 continue;
             }
             let (world, mut h) = job(*model, HALF, rotated);
@@ -123,10 +126,14 @@ fn a_tap_through_a_neighbouring_part_is_not_acquitted_at_its_core() {
     // acquitted unread: an M6 tap fed through a lid that models no hole,
     // on its way into the tap-drill hole of the part under it, carried
     // no gouge on the op. The core now answers to every part law.
-    for rotated in [false, true] {
-        let warns = tap_through_a_lid(rotated);
-        assert!(gouges(&warns) > 0, "rotated {rotated}: the lid is convicted: {warns:?}");
-    }
+    // #5180 (by design): a tap drill goes ahead. This tap is part-source:
+    // on the turned stock its way-in law cannot read the program ahead
+    // (the column sim cuts only a stock square to the machine axes), so
+    // it is refused by name there.
+    let warns = tap_through_a_lid(false).unwrap_or_else(|e| panic!("the tap generates after its drill: {e}"));
+    assert!(gouges(&warns) > 0, "the lid is convicted: {warns:?}");
+    let e = tap_through_a_lid(true).expect_err("refused off a turned stock");
+    assert!(e.contains("is not drilled yet"), "{e}");
 }
 
 #[test]
@@ -258,6 +265,14 @@ fn framed_stock_chamfer_live_refusal_keeps_hint_without_local_move_number() {
     // right. At Z10 the plane and the corner plane Z9 cut only the walls.
     const MID: f64 = 10.0;
     let (world, mut h) = job_without_part(HALF);
+    // #4793: the catalog CM-0600-90 has its Ø8 shank 10 mm over the tip.
+    // At the tip's Z9 that shank stands up to 6.8 mm inside the stock wall
+    // above the cutting plane. Law (c) reads the whole straight move since
+    // #4696 and refuses it by name. The same cone with 25 mm of flute keeps
+    // the shank (Z34 along the axis) over the block's high corner (25.77).
+    const LONG: &str = "CM-0600-90-L25";
+    let cone = catalog().into_iter().find(|(n, _)| *n == CHAMFER).map(|(_, t)| t).expect("catalog chamfer");
+    h.execute(&world, AddTool::new(&world, LONG, Tool { flute_len: 25.0, ..cone }).expect("tool"));
     let mut params = chamfer(1.0);
     if let OpParams::Chamfer2D { tilt, top_z, clearance_z, .. } = &mut params {
         *tilt = Some(Tilt { basis_version: 1, a_deg: 0.0, b_deg: 10.0, origin: [0.0; 3] });
@@ -266,7 +281,7 @@ fn framed_stock_chamfer_live_refusal_keeps_hint_without_local_move_number() {
         // 25.77; the first traverse needs a clearance plane over it.
         *clearance_z = Height::fixed(30.0);
     }
-    let warns = generated(&world, &mut h, CHAMFER, params);
+    let warns = generated(&world, &mut h, LONG, params);
     assert!(warns.iter().all(|w| !w.blocks_post()), "previously clear chamfer: {warns:?}");
     let e = model::find_by_name(&world, "S1").expect("op");
     let op = model::operation_of(&world, &e).expect("operation");
@@ -286,4 +301,76 @@ fn framed_stock_chamfer_live_refusal_keeps_hint_without_local_move_number() {
     assert!(refusal.contains("chamfer with the part as source"), "{refusal}");
     assert!(!refusal.contains("move "), "local move numbers are not posted move numbers: {refusal}");
     assert_not_posted(&world, "framed-chamfer-live", "stock-source chamfer breaks into a part");
+}
+
+/// #4816, now part of #5645: catalog CM-0600-90 on the old tilted
+/// chamfer. The corner cap stands above the slab on the low side, so
+/// the column flags moves 7 and 8. The stock solid drops a stock hit
+/// only when the whole shank disc stands above the slab. Moves 2-6
+/// and 9 still meet it. Moves 7 and 8 clear. Move 1 is a plunge: the
+/// sampler has no annulus sample there, and it was already clear
+/// before this acquit.
+#[test]
+fn a_tilted_cm_0600_90_flags_the_real_shank_hits_and_clears_moves_7_and_8() {
+    use camcraft_app::operation::Tilt;
+    const MID: f64 = 10.0;
+    let (world, mut h) = job_without_part(HALF);
+    let mut params = chamfer(1.0);
+    if let OpParams::Chamfer2D { tilt, top_z, clearance_z, .. } = &mut params {
+        *tilt = Some(Tilt { basis_version: 1, a_deg: 0.0, b_deg: 10.0, origin: [0.0; 3] });
+        *top_z = Height::fixed(MID);
+        *clearance_z = Height::fixed(30.0);
+    }
+    let warns = generated(&world, &mut h, CHAMFER, params);
+    let flagged: Vec<usize> = warns
+        .iter()
+        .filter_map(|w| match w {
+            Warning::ShankHit { at, .. } | Warning::SweepHit { at, .. } | Warning::HolderHit { at, .. } => Some(*at),
+            _ => None,
+        })
+        .collect();
+    let enclosed: Vec<usize> = warns
+        .iter()
+        .filter_map(|w| match w {
+            Warning::ShankEnclosure { at, .. } => Some(*at),
+            _ => None,
+        })
+        .collect();
+    assert!(enclosed.is_empty(), "an enclosure must not replace a hit: {enclosed:?}");
+    assert_eq!(flagged, vec![2, 3, 4, 5, 6, 9], "shank hits: {flagged:?}");
+}
+
+/// #5645 review: the part stands taller than the stock. A 70 x 70 x 30
+/// part in a 10 mm slab, 100 or 70 mm square: the tilted chamfer rides
+/// the part's wall at Z10 with the Ø8 shank from 19 mm up, well under
+/// the part's lowest top corner (23.4 along the axis) and inside the
+/// wall. The corner cap reads the part too, and convicts moves 2-9. The
+/// low slab alone is no proof that the shank is clear: the part is one
+/// of the solids under the cap, and every hit stays.
+#[test]
+fn a_tilted_shank_inside_a_part_taller_than_the_stock_stays_convicted() {
+    use camcraft_app::operation::Tilt;
+    for half in [50.0, 35.0] {
+        let (world, mut h) = job_without_part(half);
+        let mut f = Vec::new();
+        common::solid_part::plate(&common::solid_part::rect(-35.0, -35.0, 35.0, 35.0), None, 0.0, 30.0, &mut f);
+        h.execute(&world, ImportModel::from_mesh("part", Mesh::from_facets(f)));
+        let at = Location { pos: Point3::new(0.0, 0.0, 0.0), rot: pocket_support::stock_turn(false) };
+        h.execute(&world, SetStock::new(&world, StockShape::Box { dx: 2.0 * half, dy: 2.0 * half, dz: 10.0 }, at).expect("stock"));
+        let mut params = chamfer(1.0);
+        if let OpParams::Chamfer2D { tilt, top_z, clearance_z, .. } = &mut params {
+            *tilt = Some(Tilt { basis_version: 1, a_deg: 0.0, b_deg: 10.0, origin: [0.0; 3] });
+            *top_z = Height::fixed(10.0);
+            *clearance_z = Height::fixed(45.0);
+        }
+        h.execute(&world, CreateOperation::new(&world, "S1", CHAMFER, SrcRef::Entity("part".into()), params).expect("create"));
+        h.execute(&world, GenerateOperation::new(&world, "S1").expect("generate"));
+        let e = model::find_by_name(&world, "S1").expect("op");
+        let warns = model::toolpath_of(&world, &e).expect("cached path").warnings;
+        let hits: Vec<usize> = warns.iter().filter_map(|w| match w {
+            Warning::ShankHit { at, .. } => Some(*at),
+            _ => None,
+        }).collect();
+        assert_eq!(hits, (2..=9).collect::<Vec<_>>(), "stock half {half}: the shank is inside the part: {warns:?}");
+    }
 }

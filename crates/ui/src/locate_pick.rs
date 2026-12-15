@@ -150,6 +150,7 @@ pub fn parts(state: &State) -> Vec<String> {
 /// takes a feature point near the cursor, else the face (#692's one rule);
 /// Vertex mode takes points only.
 pub fn arm(state: &mut State, fixture: &str, part: Option<&str>) {
+    crate::pick_collectors::activate(state, crate::pick_collectors::Collector::Locate);
     let part = part.map(str::to_owned).or_else(|| match parts(state).as_slice() {
         [only] => Some(only.clone()),
         _ => None,
@@ -158,7 +159,7 @@ pub fn arm(state: &mut State, fixture: &str, part: Option<&str>) {
     // when the fixture's setup has one.
     let body = if fixture_locate::stock_of(&state.world, fixture).is_some() { LocateBody::Stock } else { LocateBody::Part };
     let d = LocateDraft { fixture: fixture.to_owned(), part: part.unwrap_or_default(), body, ..LocateDraft::default() };
-    state.status = format!("{fixture}: pick a {} face or point, then the {fixture} face or point it sits on", noun(&d));
+    *state.status = format!("{fixture}: pick a {} face or point, then the {fixture} face or point it sits on", noun(&d));
     state.locate_pick = Some(d);
     if !matches!(state.geo_pick, GeoPick::Face | GeoPick::Vertex) {
         state.geo_pick = GeoPick::Face;
@@ -195,11 +196,11 @@ pub fn take(state: &mut State, pick: GeoSel) {
     let Some(d) = state.locate_pick.as_ref() else { return };
     let words = describe(state, &d.fixture, &pick);
     if matches!(pick.feature, FeatureSel::Chain(_) | FeatureSel::Patch(_)) {
-        state.status = format!("{words} is not a mate - pick a flat face or a vertex");
+        *state.status = format!("{words} is not a mate - pick a flat face or a vertex");
         return;
     }
     if d.mates.len() >= MAX_MATES && d.half.is_none() {
-        state.status = "three mates fully locate the part - Remove last to change one".into();
+        *state.status = "three mates fully locate the part - Remove last to change one".into();
         return;
     }
     let is_part = model::find_by_name(&state.world, &pick.entity)
@@ -209,7 +210,7 @@ pub fn take(state: &mut State, pick: GeoSel) {
     let stock = held(state, d);
     if pick.entity == fixture {
         let Some(d) = state.locate_pick.as_mut() else { return };
-        state.status = match d.half.take() {
+        *state.status = match d.half.take() {
             Some(part) => {
                 d.mates.push(Mate { part, fixture: pick });
                 let d = d.clone();
@@ -225,7 +226,7 @@ pub fn take(state: &mut State, pick: GeoSel) {
     }
     let Some(d) = state.locate_pick.as_mut() else { return };
     if body == LocateBody::Stock {
-        state.status = if stock.is_empty() {
+        *state.status = if stock.is_empty() {
             "the fixture's setup has no stock - set the stock first, or choose to locate the part".to_owned()
         } else if pick.entity != stock {
             format!("'{}' is neither the stock '{stock}' nor the fixture '{fixture}' - pick a stock face or point", pick.entity)
@@ -235,7 +236,7 @@ pub fn take(state: &mut State, pick: GeoSel) {
         };
         return;
     }
-    state.status = if !is_part {
+    *state.status = if !is_part {
         format!("'{}' is neither the part nor the fixture '{fixture}'", pick.entity)
     } else if !d.part.is_empty() && d.part != pick.entity && !d.mates.is_empty() {
         format!("the mates so far are on '{}' - finish or clear them before picking '{}'", d.part, pick.entity)

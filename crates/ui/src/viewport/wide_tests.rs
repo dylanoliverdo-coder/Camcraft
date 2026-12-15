@@ -59,3 +59,37 @@ fn the_shader_lifts_by_the_documented_widths() {
     let lift = format!("u.vp.w * {LIFT_WIDTHS:.1}");
     assert!(WIDE_SHADER.contains(&lift), "the shader's lift is LIFT_WIDTHS ({lift})");
 }
+
+/// The CPU twin of the shader's `world_px` scale: the y row of `mvp` with
+/// its share of the w row taken out.
+fn lens_free_y_scale(mvp: &[[f32; 4]; 4]) -> f32 {
+    let y = [mvp[0][1], mvp[1][1], mvp[2][1]];
+    let w = [mvp[0][3], mvp[1][3], mvp[2][3]];
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let ww = dot(w, w);
+    let k = if ww > 1e-24 { dot(y, w) / ww } else { 0.0 };
+    dot([y[0] - k * w[0], y[1] - k * w[1], y[2] - k * w[2]], [y[0] - k * w[0], y[1] - k * w[1], y[2] - k * w[2]]).sqrt()
+}
+
+/// #5354 review: the view lens shifts clip y by a share of the w row (a
+/// bottom card moves the view up). The lift's world-to-pixel scale must be
+/// the lens's own (`sy` times the plain one), never grown by the shift:
+/// the plain y-row length was about 9 % off with a bottom card.
+#[test]
+fn the_lift_scale_does_not_follow_the_view_lens_shift() {
+    use crate::egui_app::view_lens::{apply, lens};
+    // A ground with a 120 pt bottom card under the view.
+    let l = lens(([200.0, 60.0], [1000.0, 580.0]), ([0.0, 60.0], [1280.0, 700.0])).expect("lens");
+    assert!(l.ty.abs() > 0.1, "the view sits off the ground's middle: {l:?}");
+    for projection in [super::super::ProjectionMode::Perspective, super::super::ProjectionMode::Orthographic] {
+        let cam = super::super::Camera { projection, ..super::super::Camera::frame([0.0, 0.0, 0.0], 40.0).toward([0.5, -0.6, 0.62]) };
+        let plain = cam.mvp(800.0 / 520.0);
+        let lensed = apply(&plain, l);
+        let (want, got) = (l.sy * lens_free_y_scale(&plain), lens_free_y_scale(&lensed));
+        assert!((got - want).abs() <= want * 1e-4, "{projection:?}: {got} vs {want}");
+    }
+    assert!(
+        WIDE_SHADER.contains("yrow - wrow * (dot(yrow, wrow) / ww)") && WIDE_SHADER.contains("let p11 = length(lens_free);"),
+        "the shader takes the w row's share out of the y row"
+    );
+}

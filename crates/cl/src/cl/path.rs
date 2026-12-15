@@ -12,6 +12,7 @@ use super::torch::PlasmaCut;
 use super::touch::ProbeTouch;
 use super::moves::{lattice, Move, MoveKind};
 use super::plane::{z_extrema, ArcPlane};
+use super::arc_floor::arc_under_floor;
 use super::cycle::Cycle;
 
 #[path = "path_approach.rs"]
@@ -55,6 +56,9 @@ pub struct Toolpath {
     /// path but a plasma profile's - the kerf, the torch on / off per
     /// contour and the contours' nesting, in cut order.
     pub plasma: Option<PlasmaCut>,
+    /// The edge stretches that the generator skipped as out of reach
+    /// (#5942). More than 0 means that the path is incomplete.
+    pub skipped: u32,
 }
 
 impl Toolpath {
@@ -68,6 +72,7 @@ impl Toolpath {
             probes: Vec::new(),
             breaks: Vec::new(),
             plasma: None,
+            skipped: 0,
         }
     }
 
@@ -136,6 +141,14 @@ impl Toolpath {
     /// the path shows.
     #[must_use]
     pub fn status_summary(&self, name: &str, warnings: usize, unit: Unit) -> String {
+        self.status_summary_with(name, &format!("{warnings} warning(s)"), unit)
+    }
+
+    /// [`Self::status_summary`] with the warning part given as text, so a
+    /// caller that knows more than the count (#5488: how many stop the
+    /// post) builds it from its own fields, not by editing this line.
+    #[must_use]
+    pub fn status_summary_with(&self, name: &str, warnings_text: &str, unit: Unit) -> String {
         let n = self.moves.len();
         let p = self.moves.iter().filter(|m| m.kind == MoveKind::Plunge).count();
         let a = self.arc_count();
@@ -173,7 +186,7 @@ impl Toolpath {
             format!(" - {}", self.notes.join(" - "))
         };
         format!(
-            "generated {name}: {n} moves ({p} plunge(s){feed}, {} level(s), {a} arc(s)), {warnings} warning(s){notes}",
+            "generated {name}: {n} moves ({p} plunge(s){feed}, {} level(s), {a} arc(s)), {warnings_text}{notes}",
             levels.len()
         )
     }
@@ -314,10 +327,10 @@ impl PathBuilder {
     /// Refusals, never normalizations: a zero-sweep arc (no XY motion)
     /// is dropped like any no-motion move - which is why `fit_arcs`
     /// splits full circles before they reach this call, so a ring is
-    /// never silently erased - and a non-finite center falls back to the
+    /// never silently erased - and a non-finite center, or an arc under
+    /// the floor of [`super::arc_floor`] (#3463), falls back to the
     /// straight move: the motion always posts, only its exact shape gets
-    /// the honest simpler answer. A Z change between the endpoints is a
-    /// helix (M2.1); XY motion is what makes it an arc.
+    /// the honest simpler answer. A Z change is a helix (M2.1).
     pub fn push_arc(
         &mut self,
         kind: MoveKind,
@@ -326,10 +339,8 @@ impl PathBuilder {
         center: Point2,
         ccw: bool,
     ) {
-        let arcable = (to.x != self.at.x || to.y != self.at.y)
-            && center.x.is_finite()
-            && center.y.is_finite();
-        if !arcable {
+        let arcable = (to.x != self.at.x || to.y != self.at.y) && center.x.is_finite() && center.y.is_finite();
+        if !arcable || arc_under_floor(self.at, to, center, ccw, ArcPlane::Xy) {
             self.push(kind, to, feed);
             return;
         }
@@ -364,9 +375,8 @@ impl PathBuilder {
         }
         let (u0, v0, _) = plane.uvw(self.at);
         let (u1, v1, _) = plane.uvw(to);
-        let arcable =
-            (u0 != u1 || v0 != v1) && center.x.is_finite() && center.y.is_finite();
-        if !arcable {
+        let arcable = (u0 != u1 || v0 != v1) && center.x.is_finite() && center.y.is_finite();
+        if !arcable || arc_under_floor(self.at, to, center, ccw, plane) {
             self.push(kind, to, feed);
             return;
         }
@@ -413,6 +423,7 @@ impl PathBuilder {
             probes: Vec::new(),
             breaks: Vec::new(),
             plasma: None,
+            skipped: 0,
         }
     }
 }

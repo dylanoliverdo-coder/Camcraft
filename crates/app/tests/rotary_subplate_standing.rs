@@ -18,7 +18,7 @@ use camcraft_app::accessory::{Accessory, subplate};
 use camcraft_app::commands::{
     AccessoryPlacement, AddTool, CreateOperation, CreateSetup, DeleteFixture, GenerateOperation, History,
     InsertAccessory, InsertPlate, LoadMachine, PlaceOnPlate, PlatePlacement, SelectPost, SetFixtureFixed,
-    SetOperationSetup, SetSetupNoseToAxis, SetStock,
+    SetOperationSetup, SetSetupNoseToAxis, SetSetupWcsFromPivot, SetStock,
 };
 use camcraft_app::fixture;
 use camcraft_app::geo2d::Point2;
@@ -88,12 +88,20 @@ fn doc_on(m: Machine) -> (World, History) {
         tilt: Some(Tilt { basis_version: 1, a_deg: 90.0, b_deg: 0.0, origin: [0.0; 3] }),
         extend_start: 0.0,
         extend_end: 0.0,
+        floor_radius: 0.0,
         picks: Default::default(),
     };
     h.execute(&world, ok(CreateOperation::new(&world, "FLAT", "EM 1/4", SrcRef::Stock, flat), "op"));
     h.execute(&world, ok(GenerateOperation::new(&world, "FLAT"), "generate"));
     h.execute(&world, ok(CreateSetup::new(&world, Some("Setup1"), None), "setup"));
+    // #5455: the bar is centred on the A line, so the WCS origin is on the pivot.
+    on_pivot(&world, &mut h, "Setup1");
     (world, h)
+}
+
+/// #5455: the setup states its WCS origin on the rotary's line.
+fn on_pivot(world: &World, h: &mut History, setup: &str) {
+    h.execute(world, ok(SetSetupWcsFromPivot::new(world, setup, Some([0.0; 3])), "pivot"));
 }
 
 fn doc() -> (World, History) {
@@ -248,6 +256,9 @@ fn a_transferred_stated_figure_is_rechecked_against_the_new_setup_s_stack() {
     // Setup2 takes Setup1's datum - and its stated figure - but stands
     // its subplate on a plate: 39.05 mm, taller than the figure allows.
     h.execute(&world, ok(CreateSetup::new(&world, Some("Setup2"), Some("Setup1")), "transfer"));
+    // The transfer keeps Setup1's WCS, still on the A line (a new clamping
+    // states its own figure).
+    on_pivot(&world, &mut h, "Setup2");
     assert_eq!(rotary_stack::stated(&world, Some("Setup2")), Some(NOSE - SUB_T), "the figure rides the transfer");
     let p = plate_in(&world, &mut h, Some("Setup2"));
     let s2 = subplate_at(&world, &mut h, Some("Setup2"), table_top(&world, Some("Setup2")));

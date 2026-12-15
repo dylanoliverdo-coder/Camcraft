@@ -69,11 +69,13 @@ pub fn is_read_only_tool(name: &str) -> bool {
     matches!(
         name,
         "get_job"
+            | "list_tips"
             | "get_selection"
             | "list_operation_types"
             | "list_tool_catalog"
             | "list_holder_library"
             | "list_features"
+            | "measure"
             | "get_operation_geometry"
             | "get_tool_cutter_profile"
             | "suggest_cutting_data"
@@ -111,7 +113,7 @@ pub fn prompt_context(project: &Value) -> Value {
         "{}\n\nReturn exactly one JSON object: {{\"tool\":\"name\",\"arguments\":{{}}}}. Use only the listed tools. Mutating edits require user confirmation before execution.",
         super::catalog::RULES
     );
-    json!({"instructions":instructions,"project":project,"tools":tools::list()})
+    json!({"instructions":instructions,"project":project,"tools":tools::list(false)})
 }
 
 /// Context for an ordinary text answer, with no executable tools attached.

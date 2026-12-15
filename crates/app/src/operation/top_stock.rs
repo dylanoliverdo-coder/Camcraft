@@ -44,22 +44,35 @@ pub(super) fn carried(
     prior: Option<&mut PriorCell>,
 ) -> Option<f64> {
     let top = top.filter(|z| z.is_finite())?;
-    let raw = match raw_top(region, stock) {
-        Ok(Some(z)) if z > top + Z_TOL => z,
-        Ok(_) => return None,
-        Err(e) => {
-            tracing::warn!("Top/stock reading could not read the region: {e}");
-            return None;
-        }
-    };
+    let raw = regional_top(region, stock).filter(|z| *z > top + Z_TOL)?;
     // Simulate only when the raw comparison finds stock above the top;
     // share the same lazy prior used by reach/rapid laws. Unknown
     // removal never counts as air.
-    let remaining = prior
-        .and_then(PriorCell::get)
-        .and_then(|dex| prior_top(region, &Columns::of_grid(dex)))
-        .map_or(raw, |z| raw.min(z));
+    let remaining = prior.and_then(|p| lowered_top(raw, region, p)).unwrap_or(raw);
     (remaining > top + Z_TOL).then_some(remaining)
+}
+
+/// #5641: a readable prior surface can lower the stock top used by a 2D
+/// depth ladder, including when it is at or below the operation's Top.
+/// Unknown removal leaves the generator's original stock top unchanged.
+pub(super) fn remaining(region: &Region, stock: &[Triangle], prior: &mut PriorCell) -> Option<f64> {
+    let raw = regional_top(region, stock)?;
+    lowered_top(raw, region, prior)
+}
+
+fn lowered_top(raw: f64, region: &Region, prior: &mut PriorCell) -> Option<f64> {
+    let dex = prior.get()?;
+    prior_top(region, &Columns::of_grid(dex)).map(|z| raw.min(z))
+}
+
+fn regional_top(region: &Region, stock: &[Triangle]) -> Option<f64> {
+    match raw_top(region, stock) {
+        Ok(z) => z,
+        Err(e) => {
+            tracing::warn!("Top/stock reading could not read the region: {e}");
+            None
+        }
+    }
 }
 
 /// #1559: does any plain entry of `path` (generated with nothing carried)

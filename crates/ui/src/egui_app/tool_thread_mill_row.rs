@@ -28,9 +28,11 @@ pub(super) fn seed(draft: &mut ToolUi) {
         return;
     }
     if draft.tip_angle.is_nan() || !(draft.tip_angle > 0.0 && draft.tip_angle < 180.0) {
-        draft.tip_angle = thread_mill::FORM_ANGLE;
+        // #987: the angle of the form that the draft carries.
+        draft.tip_angle = draft.thread_form.angle_deg();
     }
-    let core = |p: f64| draft.diameter * 0.5 > thread_mill::EXTERNAL_DEPTH_PER_PITCH * p;
+    let form = draft.thread_form;
+    let core = |p: f64| draft.diameter * 0.5 > form.tooth_height(p);
     if draft.pitch.is_nan() || draft.pitch <= 0.0 || !core(draft.pitch) {
         draft.pitch = if core(1.0) { 1.0 } else { (draft.diameter * 0.5).max(0.0) };
     }
@@ -96,5 +98,21 @@ mod tests {
         let mut draft = ToolUi::from_tool("S", &single, true);
         seed(&mut draft);
         assert_eq!(draft.to_tool(), single);
+    }
+
+    /// #987: the editor has no form row yet, so a draft must carry a
+    /// Whitworth mill's form through an edit and seed its own angle.
+    #[test]
+    fn a_whitworth_mill_keeps_its_form_through_the_draft() {
+        use camcraft_app::thread_mill::ThreadForm;
+        let multi = catalog().into_iter().find(|(n, _)| *n == "TM-0600-P125").map(|(_, t)| t).expect("catalog");
+        let whitworth = camcraft_app::tools::Tool { tip_angle: 55.0, thread_form: ThreadForm::Whitworth55, ..multi };
+        let mut draft = ToolUi::from_tool("W", &whitworth, true);
+        seed(&mut draft);
+        assert_eq!(draft.to_tool(), whitworth);
+        // A lost angle is seeded from the carried form, not from the ISO one.
+        draft.tip_angle = 0.0;
+        seed(&mut draft);
+        assert_eq!(draft.to_tool(), whitworth);
     }
 }

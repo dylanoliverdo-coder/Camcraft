@@ -64,6 +64,10 @@ pub(super) fn waterline_passes(center: &Region, stepover: f64, climb: bool) -> R
         Some(b) => b,
         None => return Err(GenError::Empty("empty pocket region".into())),
     };
+    // #6069: the ring count is known before a single ring is offset -
+    // refuse a plan past the pass budget by name, as the face, levels
+    // and circular ladders do, before the loop allocates.
+    ring_budget(center, lo, hi, stepover)?;
     // Erosion by more than the diagonal can never be non-empty; the cap
     // only fires if some Clipper path stops shrinking.
     let cap = (dist(lo, hi) / stepover + 10.0).max(16.0) as u32;
@@ -210,6 +214,20 @@ pub(super) fn waterline_passes(center: &Region, stepover: f64, climb: bool) -> R
     Ok(passes)
 }
 
+/// Refuses a `stepover` that would tile `center` (bounds `lo`..`hi`) in
+/// more rings than [`super::MAX_PASSES`] (#6069). Ring k is non-empty
+/// only while `k * stepover` is under the area's inradius, so the ring
+/// count is the inradius over the step, plus the area itself. The
+/// inradius is bounded twice: the inscribed disc fits the bounding box
+/// (half its smaller side) and its area fits the region's (`pi r^2 <=
+/// area`); the smaller bound keeps a long thin diagonal slot, whose box
+/// is large, from being refused for rings it never tiles.
+pub(super) fn ring_budget(center: &Region, lo: Point2, hi: Point2, stepover: f64) -> Result<(), GenError> {
+    let boxed = 0.5 * (hi.x - lo.x).min(hi.y - lo.y);
+    let disc = (center.area().abs() / std::f64::consts::PI).sqrt();
+    super::face::pass_budget("stepover", boxed.min(disc), stepover)
+}
+
 /// The join chords of a chain: one per consecutive loop pair, running
 /// from the closing point of the earlier loop - its entry point - to
 /// the entry point of the next. These are cut paths exactly like the
@@ -257,4 +275,41 @@ pub(super) fn scan_row(region: &Region, y: f64, upper_inclusive: bool) -> Vec<(f
         k += 2;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(pts: [(f64, f64); 4]) -> Region {
+        let l = Loop::new(pts.iter().map(|&(x, y)| Point2::new(x, y)).collect()).expect("loop");
+        Region::new(vec![l]).expect("region")
+    }
+
+    fn budget(c: &Region, step: f64) -> Result<(), GenError> {
+        let (lo, hi) = c.bounds().expect("bounds");
+        ring_budget(c, lo, hi, step)
+    }
+
+    // #6069 boundary: a square of side s has inradius s / 2, so at a
+    // 0.001 mm step s = 200 mm is exactly MAX_PASSES rings.
+    #[test]
+    fn the_ring_budget_holds_just_under_and_refuses_just_over() {
+        let sq = |s: f64| rect([(0.0, 0.0), (s, 0.0), (s, s), (0.0, s)]);
+        assert!(budget(&sq(199.998), 0.001).is_ok(), "99 999 rings is inside the budget");
+        match budget(&sq(200.002), 0.001) {
+            Err(GenError::Invalid(m)) => assert!(m.contains("stepover") && m.contains("passes"), "{m}"),
+            other => panic!("100 001 rings was not refused by name: {other:?}"),
+        }
+    }
+
+    // A 300 x 0.5 mm slot laid at 45 degrees: its box is ~212 mm square,
+    // but its inradius is 0.25 mm - 250 rings at 0.001 mm, not 106 000.
+    #[test]
+    fn a_thin_diagonal_slot_is_not_refused_for_its_bounding_box() {
+        let (c, s) = (std::f64::consts::FRAC_1_SQRT_2, 300.0);
+        let w = 0.5;
+        let slot = rect([(0.0, 0.0), (s * c, s * c), (s * c - w * c, s * c + w * c), (-w * c, w * c)]);
+        assert!(budget(&slot, 0.001).is_ok(), "{:?}", budget(&slot, 0.001));
+    }
 }

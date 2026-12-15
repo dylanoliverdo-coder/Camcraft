@@ -120,6 +120,18 @@ fn bounds(min: [f64; 3], max: [f64; 3]) -> Value {
     json!({ "min": min.map(fnum), "max": max.map(fnum) })
 }
 
+/// #6539: the machine table as a readout. Its X/Y span and its top Z come
+/// from the machine file; its underside is a slab of `MAX_FIXTURE_DIM` that
+/// the collision law uses so nothing can pass below the table. That depth is
+/// no travel limit, so the readout says `null` for it: not stated.
+pub(super) fn table_view(b: &fixture::FixtureBox) -> Value {
+    json!({
+        "min": [fnum(b.min.x), fnum(b.min.y), Value::Null],
+        "max": [fnum(b.max.x), fnum(b.max.y), fnum(b.max.z)],
+        "underside": "not stated",
+    })
+}
+
 /// Every setup context's steel: the tagged models, then the table.
 fn workholding_view(env: &Env) -> Vec<Value> {
     let w = &env.world;
@@ -142,7 +154,7 @@ fn workholding_view(env: &Env) -> Vec<Value> {
                     })
                 })
                 .collect();
-            let table = fixture::table_box(w, d).map(|b| bounds([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z]));
+            let table = fixture::table_box(w, d).map(|b| table_view(&b));
             let machine = crate::machine::of_setup(w, d).1.map(|m| m.model);
             json!({ "setup": s, "machine": machine, "fixtures": fixtures, "table": table })
         })

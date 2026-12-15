@@ -15,7 +15,10 @@ use crate::cl::Toolpath;
 use crate::geo2d::{Point2, Region};
 
 use super::contour::ContourParams;
-use super::contour_chain::contour_along_chain;
+use super::contour_chain::contour_along_sided_chain;
+use super::contour_comp;
+use super::contour_comp_open::{OpenRide, open_wall_at_leave};
+use super::contour_run_pick::source_start;
 use super::face::GenError;
 
 /// How far (mm) beside the run the side probes read the section: well
@@ -42,10 +45,11 @@ const CUT_AREA: f64 = 1e-4;
 /// material at that height.
 pub type SectionAt<'a> = dyn Fn(f64) -> Result<Option<Region>, GenError> + 'a;
 
-/// Contour along the open run `pts`, the tool on the run's air side read
-/// from `section`. A run with no part material beside it at any level is
-/// ridden on its own line (nothing is there to cut), and the path says so.
-pub fn contour_open_run(pts: &[Point2], p: &ContourParams, section: &SectionAt) -> Result<Toolpath, GenError> {
+pub(super) fn open_run_ride(
+    pts: &[Point2],
+    p: &ContourParams,
+    section: &SectionAt,
+) -> Result<OpenRide, GenError> {
     p.validate()?;
     let run = simple(pts)?;
     let zs = p.levels()?;
@@ -58,9 +62,20 @@ pub fn contour_open_run(pts: &[Point2], p: &ContourParams, section: &SectionAt) 
         }
     }
     let Some(material_left) = material_side(&run, &levels, &PART_WORDS)? else {
-        let mut path = contour_along_chain(&run, p)?;
-        path.notes.push("contour: no part material beside the open run at any level - the tool centre rides its line".into());
-        return Ok(path);
+        if contour_comp::wanted(p) {
+            return Err(contour_comp::refused_as(
+                p,
+                "needs part material beside the open run - no part wall stands beside it at any cut level; choose In computer",
+            ));
+        }
+        if !levels.is_empty() {
+            clear_of_part(&run, p.tool_diameter * 0.5, &levels)?;
+        }
+        return Ok(OpenRide {
+            ride: run,
+            wall: None,
+            note: "contour: no part material beside the open run at any level - the tool centre rides its line".into(),
+        });
     };
     let d = p.tool_diameter * 0.5 + p.stock_to_leave;
     if !(d.is_finite() && d > TOL) {
@@ -68,16 +83,31 @@ pub fn contour_open_run(pts: &[Point2], p: &ContourParams, section: &SectionAt) 
             "the open run's offset (tool radius plus stock to leave) is {d:.3} mm - it must be positive"
         )));
     }
-    // The tool stands on the side without material. The offset comes back
-    // with the run (the material's side) on its left; climb travels with
-    // the material on its RIGHT (#1555), so it turns round.
-    let mut ride = offset_run(&run, d, !material_left)?;
+    let tool_left = !material_left;
+    let mut ride = offset_run(&run, d, tool_left)?;
     ride.reverse();
     clear_of_part(&ride, p.tool_diameter * 0.5, &levels)?;
-    let mut path = contour_along_chain(&ride, p)?;
-    path.notes.push(format!(
-        "contour: the open run is cut on its air side - the tool centre {d:.3} mm off it (tool radius plus stock to leave); Side applies to closed rings only"
-    ));
+    let wall = (contour_comp::wanted(p) && !contour_comp::wear(p))
+        .then(|| open_wall_at_leave(&run, p.stock_to_leave, tool_left))
+        .transpose()?;
+    Ok(OpenRide {
+        ride,
+        wall,
+        note: format!(
+            "contour: the open run is cut on its air side - the tool centre {d:.3} mm off it (tool radius plus stock to leave); Side applies to closed rings only"
+        ),
+    })
+}
+
+/// Contour along the open run `pts`, the tool on the run's air side read
+/// from `section`. If no level has material beside the run and the tool
+/// clears the part, the tool rides the run's line and the path says so.
+pub fn contour_open_run(pts: &[Point2], p: &ContourParams, section: &SectionAt) -> Result<Toolpath, GenError> {
+    let r = open_run_ride(pts, p, section)?;
+    let (cp, picked) = source_start(&simple(pts)?, &r.ride, p.tool_diameter * 0.5 + p.stock_to_leave, p)?;
+    let mut path = contour_along_sided_chain(&r.ride, r.wall.as_deref(), &cp)?;
+    path.notes.push(r.note);
+    path.notes.extend(picked);
     Ok(path)
 }
 

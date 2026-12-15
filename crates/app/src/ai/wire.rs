@@ -64,8 +64,9 @@ pub fn check_model(model: &str) -> Result<(), String> {
 }
 
 /// Split the chat panel's tools payload: `{"tools":[...]}` is native
-/// tools; a fallback context (`{"instructions", ...}`) goes into the
-/// system prompt as JSON, with no tools sent.
+/// tools, with the Native system prompt in `"system"` (#3425); a fallback
+/// context (`{"instructions", ...}`) goes into the system prompt as JSON,
+/// with no tools sent.
 #[must_use]
 pub fn split_payload(payload: &Value) -> (Vec<Value>, Option<String>) {
     if payload.get("instructions").is_some() {
@@ -73,7 +74,8 @@ pub fn split_payload(payload: &Value) -> (Vec<Value>, Option<String>) {
         return (Vec::new(), Some(format!("{instructions}\n\nContext (JSON):\n{payload}")));
     }
     let tools = payload.get("tools").and_then(Value::as_array).cloned().unwrap_or_default();
-    (tools, None)
+    let system = payload.get("system").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
+    (tools, system)
 }
 
 /// Build the request for `req.provider`.

@@ -45,6 +45,7 @@ fn ride() -> Toolpath {
         through_run: None,
         holes: vec![ThreadHole { xy: Point2::new(0.0, 0.0), radius: 4.0, top_z: 20.0, floor_z: 10.0, stepped: false, through: false }],
         pitch: 1.25,
+        form: Default::default(),
         tool_diameter: 6.0,
         rows: 10,
         infeed: 0.25,

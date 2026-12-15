@@ -23,7 +23,7 @@ use crate::interact;
 use crate::state::{CommandKind, State, quat_yaw_deg};
 
 use super::fields::{num, num_plain};
-use super::layout::{group, prop_grid};
+use super::layout::{grid_row, group, name_by_row, prop_grid};
 
 /// The "Anchor on" choices; index 2 is the #739 circle centre.
 pub(super) const SOURCES: [&str; 3] = ["Stock box", "Model bounds", "Circle centre"];
@@ -31,7 +31,35 @@ const CIRCLE: usize = 2;
 /// A button row's height, and the compass cells' size cap.
 const BUTTON_H: f32 = 24.0;
 /// The group holding the setup's work offset picker (#1648; drawn by `pages.rs`).
+#[cfg(test)]
 pub(super) const OFFSET_GROUP: &str = "Work offset (G54-G59)";
+
+/// The WCS page's work-offset group title using the post's own offset words (#6132):
+/// e.g. `"Work offset (G54-G59)"` on Fanuc, `"Work offset (preset 1-6)"` on Heidenhain Klartext.
+pub(super) fn offset_group_title(
+    world: &flecs_ecs::prelude::World,
+    setup: Option<&str>,
+) -> String {
+    let table = camcraft_app::setup::work_offset_names(world, setup);
+    let first = table.names.first().map(String::as_str).unwrap_or("");
+    let last = table.names.last().map(String::as_str).unwrap_or("");
+    if first.is_empty() || last.is_empty() {
+        return if table.max > 0 {
+            format!("Work offset (1-{})", table.max)
+        } else {
+            "Work offset".to_owned()
+        };
+    }
+    if first == last {
+        return format!("Work offset ({first})");
+    }
+    if let Some((prefix, _)) = first.rsplit_once(' ')
+        && let Some(suffix) = last.strip_prefix(prefix).and_then(|s| s.strip_prefix(' '))
+    {
+        return format!("Work offset ({first}-{suffix})");
+    }
+    format!("Work offset ({first}-{last})")
+}
 const CELL_MAX: Vec2 = Vec2::new(72.0, 30.0);
 
 /// The quarter turns, two rows of three: (label, setup axis, sign).
@@ -60,6 +88,7 @@ pub(super) fn wcs_page(ui: &mut Ui, state: &mut State) {
             .color(ui.visuals().warn_fg_color),
         );
     }
+    super::wcs_footer::bake_yaw_warning(ui, state, active.as_deref());
     group(ui, "Origin and orientation", None, |ui| origin_fields(ui, state, u, is_mill));
     group(ui, "Quarter turns", None, |ui| quarter_turns(ui, state, is_mill));
     group(ui, "Anchor on", None, |ui| anchor_section(ui, state));
@@ -71,21 +100,19 @@ fn origin_fields(ui: &mut Ui, state: &mut State, u: Unit, is_mill: bool) {
     let w = &mut state.wcs_ui;
     prop_grid(ui, "wcs_origin_grid", |ui| {
         for (label, v) in [("X origin", &mut w.x), ("Y origin", &mut w.y), ("Z origin", &mut w.z)] {
-            ui.label(label);
-            num(ui, u, v);
-            ui.end_row();
+            grid_row(ui, label, |ui| num(ui, u, v));
         }
         for (label, v, tilt_axis) in [
             ("Tilt about X (roll)", &mut w.roll_deg, true),
             ("Tilt about Y (pitch)", &mut w.pitch_deg, true),
             ("Turn about Z (yaw)", &mut w.yaw_deg, false),
         ] {
-            ui.label(label);
-            let enabled = !is_mill || !tilt_axis;
-            ui.add_enabled_ui(enabled, |ui| num_plain(ui, v))
-                .response
-                .on_disabled_hover_text(MILL_TILT_HINT);
-            ui.end_row();
+            grid_row(ui, label, |ui| {
+                let enabled = !is_mill || !tilt_axis;
+                ui.add_enabled_ui(enabled, |ui| num_plain(ui, v))
+                    .response
+                    .on_disabled_hover_text(MILL_TILT_HINT);
+            });
         }
     });
     if is_mill {
@@ -120,8 +147,13 @@ fn turn_row(ui: &mut Ui, row: &[(&str, usize, f64); 3], size: Vec2, is_mill: boo
             let enabled = !is_mill || axis == 2;
             let resp = ui
                 .add_enabled_ui(enabled, |ui| ui.add_sized(size, Button::new(label)))
-                .inner
-                .on_disabled_hover_text(MILL_TILT_HINT);
+                .inner;
+            if !enabled {
+                // #5494: the reason is the hover text and, as for the
+                // #1119 names, the button's accessible description.
+                resp.ctx.accesskit_node_builder(resp.id, |b| b.set_description(MILL_TILT_HINT));
+            }
+            let resp = resp.on_disabled_hover_text(MILL_TILT_HINT);
             if resp.clicked() {
                 hit = Some(i);
             }
@@ -162,7 +194,7 @@ fn flip_row(ui: &mut Ui, state: &mut State, size: Vec2) {
     ui.horizontal(|ui| {
         for (i, label) in FLIPS.iter().enumerate() {
             let on = flip.get(i).copied().unwrap_or(false);
-            if ui.add_sized(size, Button::selectable(on, *label)).clicked() {
+            if ui.add_sized(size, Button::new(*label).selected(on)).clicked() {
                 hit = Some(i);
             }
         }
@@ -174,9 +206,11 @@ fn flip_row(ui: &mut Ui, state: &mut State, size: Vec2) {
         }
         state.pending.push_back(CommandKind::SetWcsFlip { flip: next });
     }
-    // #1649: the post mirrors X and Y; a flipped Z and probing are refused.
-    let note = if flip.get(2).copied().unwrap_or(false) {
-        Some("A flipped Z does not post yet: clear Flip Z before you post.")
+    // #2497: name the same refusal as the status, without loading a post
+    // again on an unchanged frame. This cache is display-only.
+    let note = if let Some(why) = state.wcs_flip_refusal() {
+        ui.label(RichText::new(format!("The post refuses this flip: {why}")).small().color(ui.visuals().warn_fg_color));
+        None
     } else if flip.iter().any(|f| *f) {
         Some(
             "The posted program is mirrored: the machine control must run the flipped axis reversed. \
@@ -201,13 +235,14 @@ fn flip_row(ui: &mut Ui, state: &mut State, size: Vec2) {
 fn anchor_section(ui: &mut Ui, state: &mut State) {
     let src = state.wcs_ui.anchor_source.min(CIRCLE);
     prop_grid(ui, "wcs_anchor_grid", |ui| {
-        ui.label("Anchor on");
-        ComboBox::from_id_salt("wcs_src").selected_text(SOURCES[src]).show_ui(ui, |ui| {
-            for (i, s) in SOURCES.iter().enumerate() {
-                ui.selectable_value(&mut state.wcs_ui.anchor_source, i, *s);
-            }
+        grid_row(ui, "Anchor on", |ui| {
+            let r = ComboBox::from_id_salt("wcs_src").selected_text(SOURCES[src]).show_ui(ui, |ui| {
+                for (i, s) in SOURCES.iter().enumerate() {
+                    ui.selectable_value(&mut state.wcs_ui.anchor_source, i, *s);
+                }
+            });
+            name_by_row(ui, r.response);
         });
-        ui.end_row();
     });
     // One armed viewport pick at a time: each choice disarms the other's.
     if state.wcs_ui.anchor_source.min(CIRCLE) == CIRCLE {
@@ -236,7 +271,9 @@ fn box_anchor(ui: &mut Ui, state: &mut State) {
             ui.radio_value(&mut state.wcs_ui.anchor_z, i, *name);
         }
     });
-    ui.checkbox(&mut state.wcs_ui.pick_anchor, "Pick markers in viewport");
+    if ui.checkbox(&mut state.wcs_ui.pick_anchor, "Pick markers in viewport").changed() && state.wcs_ui.pick_anchor {
+        crate::wcs_circle_pick::arm_anchor(state);
+    }
     if state.wcs_ui.pick_anchor {
         ui.label("Click a yellow marker, a corner or a circle centre of the part in the viewport to set the origin.");
     }
@@ -300,7 +337,11 @@ fn circle_anchor(ui: &mut Ui, state: &mut State) {
     let avail = ui.available_width();
     let armed = state.wcs_ui.pick_circle;
     if ui.add_sized(Vec2::new(avail, BUTTON_H), super::pick_button::pick_widget(ui, armed, "Pick a circular edge")).clicked() {
-        state.wcs_ui.pick_circle = !armed;
+        if armed {
+            state.wcs_ui.pick_circle = false;
+        } else {
+            crate::wcs_circle_pick::arm_circle(state);
+        }
     }
     if state.wcs_ui.pick_circle {
         ui.label("Click a hole rim or a boss edge in the viewport: the origin goes to its centre.");

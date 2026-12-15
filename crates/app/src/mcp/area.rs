@@ -8,7 +8,7 @@
 //! (this repo's M11.5 design); no vendor material consulted.
 
 use super::edit::find_op;
-use super::pick::{picks_of, picks_view, pick_list_schema};
+use super::pick::{boundary_picks_of, picks_of, picks_view, pick_list_schema};
 use super::tools::req_str;
 use crate::commands::EditOperationParams;
 use crate::model;
@@ -42,7 +42,7 @@ pub(super) fn area_view(w: &World, a: &AreaControls) -> Value {
         }).collect::<Vec<_>>(),
         "open": a.open.as_ref().map(|o| json!({
             "picks": picks_view(w, &o.picks),
-            "side": match o.side { ChainSide::Inside => "inside", ChainSide::Outside => "outside" },
+            "side": o.side.word(),
         })),
     })
 }
@@ -86,7 +86,7 @@ fn extra_of(env: &Env, v: &Value) -> Result<ExtraBoundary, String> {
         }
         "stock" => BoundaryShape::Stock,
         "silhouette" => BoundaryShape::Silhouette,
-        _ => BoundaryShape::Picks(picks_of(env, m.get("picks"), "picks")?),
+        _ => BoundaryShape::Picks(boundary_picks_of(env, m.get("picks"), "picks")?),
     };
     Ok(ExtraBoundary { mode, shape })
 }
@@ -174,7 +174,7 @@ pub(super) fn s_set_area() -> Value {
                         "properties": {
                             "mode": { "type": "string", "enum": ["include", "exclude"] },
                             "from": { "type": "string", "enum": ["picks", "stock", "silhouette"], "description": "Default picks." },
-                            "picks": pick_list_schema("The boundary's features (from: picks).")
+                            "picks": pick_list_schema("The boundary's features (from: picks): model faces or edge chains, or the closed sketch chains or layers of a placed DXF profile.")
                         },
                         "required": ["mode"],
                         "additionalProperties": false

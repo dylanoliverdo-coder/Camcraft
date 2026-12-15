@@ -29,10 +29,13 @@ pub enum VisePlacement {
     /// the floor or, with a grip step, at its ledge, #1274) at this pose,
     /// the opening as given.
     At(Location),
-    /// Against the setup's stock: fixed jaw on the stock's +y side,
-    /// centred in x, floor under it, the opening the stock's y extent (a
-    /// self-centering vise: centred on the stock in x and y).
+    /// Against the setup's stock at 0 degrees: fixed jaw on the stock's +y
+    /// side, centred in x, floor under it, the opening the stock's y extent
+    /// (a self-centering vise: centred on the stock in x and y).
     FitStock,
+    /// Against the setup's stock, turned by a quarter turn about +Z (0, 90,
+    /// 180 or 270 degrees).
+    FitStockTurned(f64),
 }
 
 /// Place built-in vise `params` into setup context `setup` (`None` - the
@@ -44,7 +47,8 @@ pub struct InsertVise {
 impl InsertVise {
     /// Refused when the vise breaks the vise law (named), the setup is
     /// gone, the pose is not a finite rigid frame, or - fitting - the
-    /// setup has no stock or the stock is wider than the vise opens.
+    /// setup has no stock, the turn is not a quarter turn, or the stock
+    /// does not fit the jaws.
     pub fn new(
         world: &World,
         params: &ViseParams,
@@ -54,7 +58,10 @@ impl InsertVise {
         let (params, pick) = match placement {
             VisePlacement::At(loc) => (params.clone(), loc),
             VisePlacement::FitStock => {
-                vise_fit::fit(world, params, setup).map_err(|e| CommandError::Needs(e.message().to_owned()))?
+                vise_fit::fit(world, params, setup, 0.0).map_err(|e| CommandError::Needs(e.message().to_owned()))?
+            }
+            VisePlacement::FitStockTurned(turn_deg) => {
+                vise_fit::fit(world, params, setup, turn_deg).map_err(|e| CommandError::Needs(e.message().to_owned()))?
             }
         };
         let facets = params.mesh().map_err(CommandError::Invalid)?;

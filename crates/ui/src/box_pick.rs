@@ -25,17 +25,16 @@ use crate::viewport::ProjectionMode;
 /// Does a left drag with these modifiers draw a pick box rather than
 /// orbit? Only when it would add operation geometry: Ctrl or Shift held
 /// (the add-to-selection keys), Edge or Face mode, an operation open, and
-/// no other pick draft (boundary, locate, plane, axis, points) collecting.
+/// the drag left to the ordinary operation pick: no pick collector
+/// (Start/Exit, boundary, the setup drafts) collecting, since none of them
+/// takes the box (#5866; `pick_collectors::Collector::accepts`).
 pub(crate) fn armed(state: &State, mods: Mods) -> bool {
+    use crate::pick_collectors::{Gesture, owner_accepts};
     (mods.command || mods.shift)
         && matches!(state.geo_pick, GeoPick::Edge | GeoPick::Face)
         && !state.op_ui.name.is_empty()
         && !crate::interact::op_pick_locked(state)
-        && state.boundary_pick.is_none()
-        && state.locate_pick.is_none()
-        && state.points_pick.is_none()
-        && !crate::plane_pick::collecting(state)
-        && !crate::axis_pick::collecting(state)
+        && owner_accepts(state, Gesture::BoxDrag).unwrap_or(true)
 }
 
 /// Window or crossing, by the drag's direction.
@@ -87,7 +86,7 @@ pub(crate) fn picks_in(state: &State, b: [[f32; 2]; 2]) -> Vec<GeoSel> {
 pub(crate) fn finish(state: &mut State, b: [[f32; 2]; 2]) {
     let name = state.op_ui.name.clone();
     if name.is_empty() {
-        state.status = String::from("open an operation first - geometry picks fill the open one");
+        *state.status = String::from("open an operation first - geometry picks fill the open one");
         return;
     }
     let what = if state.geo_pick == GeoPick::Face { "face" } else { "edge chain" };
@@ -98,7 +97,7 @@ pub(crate) fn finish(state: &mut State, b: [[f32; 2]; 2]) {
     let found = picks_in(state, b);
     if found.is_empty() {
         let seen = if state.pick_through { "" } else { "visible " };
-        state.status = format!("no {seen}{what} {how} the box");
+        *state.status = format!("no {seen}{what} {how} the box");
         return;
     }
     let mut items: Vec<GeoSel> = model::find_by_name(&state.world, &name)
@@ -115,10 +114,10 @@ pub(crate) fn finish(state: &mut State, b: [[f32; 2]; 2]) {
     }
     let added = items.len() - before;
     if added == 0 {
-        state.status = format!("every {what} {how} the box is already selected in {name}");
+        *state.status = format!("every {what} {how} the box is already selected in {name}");
         return;
     }
-    state.status = format!("{added} {what}(s) {how} the box added to {name}");
+    *state.status = format!("{added} {what}(s) {how} the box added to {name}");
     state.pending.push_back(CommandKind::SetOperationGeometry { name, items });
 }
 

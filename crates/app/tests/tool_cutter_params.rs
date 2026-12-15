@@ -132,7 +132,8 @@ fn the_tool_is_edited_by_its_parameters_over_mcp() {
     let e = call("set_tool_cutter_params", json!({ "tool": TOOL, "neck": { "diameter": 14.0, "length": 8.0 } })).expect_err("wide neck");
     assert!(e.contains("neck:") && e.contains("below the shank"), "{e}");
     let e = call("set_tool_cutter_params", json!({ "tool": TOOL, "params": { "rpm": 1.0 } })).expect_err("not a shape number");
-    assert!(e.contains("params.rpm is not a cutter parameter"), "{e}");
+    // #4783: the dispatch refuses a nested key that the schema does not list.
+    assert!(e.contains("unknown argument \"params.rpm\""), "{e}");
     assert!(call("set_tool_cutter_params", json!({ "tool": TOOL, "params": { "diameter": "x" } })).is_err());
     // One undo takes the carried edit back; null drops the drawing.
     call("undo", json!({})).expect("undo");

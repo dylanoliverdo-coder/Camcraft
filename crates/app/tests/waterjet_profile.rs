@@ -26,6 +26,10 @@ use camcraft_app::stock::StockShape;
 use camcraft_app::waterjet_tools::waterjet_tool;
 use camcraft_app::world::new_world;
 
+// #5858: the Waterjet Profile over a directly prepared profile.
+#[path = "waterjet_profile/prepared.rs"]
+mod prepared;
+
 const NOZZLE: &str = "Nozzle";
 
 fn ring(h: f64, z: f64) -> [Point3; 4] {
@@ -79,8 +83,11 @@ fn waterjet_op() -> WaterjetOp {
         feed: 250.0,
         pierce_time: 1.5,
         abrasive_delay: 0.5,
+        use_recipe: false,
         linearize: None,
         picks: Default::default(),
+        finish: Default::default(),
+        leads: Default::default(),
     }
 }
 
@@ -147,11 +154,37 @@ fn a_holed_plate_cuts_its_hole_first_with_every_pierce_in_the_scrap() {
 #[test]
 fn tabs_split_the_outline_into_led_in_stretches() {
     let (world, mut h) = waterjet_doc();
-    let tabs = JetTabsOp { count: 2, width: 2.0, at: vec![[0.0, -20.0], [0.0, 20.0]] };
+    let tabs = JetTabsOp { count: 2, width: 2.0, at: vec![[0.0, -20.0], [0.0, 20.0]], ..Default::default() };
     cut(&world, &mut h, OpParams::WaterjetProfile(WaterjetOp { tabs: Some(tabs), ..waterjet_op() }));
     let p = path(&world);
     assert_eq!(pierces(&p).len(), 3, "the hole, then two stretches of the outline");
     assert!(p.notes.iter().any(|n| n.contains("2 tab(s)), 3 pierce(s)")), "{:?}", p.notes);
+}
+
+/// #4585: automatic tabs by count go around the outline with no stated
+/// position, beside a manual tab; a hole takes tabs only by an override;
+/// a tab count the contour cannot hold is refused by name.
+#[test]
+fn automatic_tabs_hold_the_outline_and_an_override_holds_the_hole() {
+    use camcraft_app::operation::TabOverrideOp;
+    use camcraft_app::waterjet::AutoTabs;
+    let (world, mut h) = waterjet_doc();
+    let auto = JetTabsOp { width: 2.0, auto: Some(AutoTabs::Count(4)), ..Default::default() };
+    cut(&world, &mut h, OpParams::WaterjetProfile(WaterjetOp { tabs: Some(auto.clone()), ..waterjet_op() }));
+    let p = path(&world);
+    assert_eq!(pierces(&p).len(), 5, "the hole, then four stretches of the outline");
+    assert!(p.notes.iter().any(|n| n.contains("4 tab(s)), 5 pierce(s)")), "{:?}", p.notes);
+    // A manual tab on the bottom edge and two automatic tabs on the hole.
+    let hole = TabOverrideOp { near: [5.0, 0.0], auto: Some(AutoTabs::Count(2)) };
+    let mixed = JetTabsOp { count: 1, at: vec![[10.0, -20.0]], overrides: vec![hole], ..auto.clone() };
+    let edit = EditOperationParams::new(&world, "Jet1", OpParams::WaterjetProfile(WaterjetOp { tabs: Some(mixed), ..waterjet_op() })).expect("edit");
+    h.execute(&world, edit);
+    h.execute(&world, GenerateOperation::new(&world, "Jet1").expect("generates"));
+    let p = path(&world);
+    assert!(p.notes.iter().any(|n| n.contains("7 tab(s)), 7 pierce(s)")), "{:?}", p.notes);
+    // The command door refuses a bad automatic number.
+    let bad = JetTabsOp { auto: Some(AutoTabs::Spacing(0.0)), ..auto };
+    assert!(EditOperationParams::new(&world, "Jet1", OpParams::WaterjetProfile(WaterjetOp { tabs: Some(bad), ..waterjet_op() })).is_err());
 }
 
 #[test]
@@ -192,7 +225,7 @@ fn create_and_edit_undo_and_redo() {
 #[test]
 fn the_op_round_trips_byte_identically() {
     let (world, mut h) = waterjet_doc();
-    let tabs = JetTabsOp { count: 1, width: 1.5, at: vec![[20.0, 0.0]] };
+    let tabs = JetTabsOp { count: 1, width: 1.5, at: vec![[20.0, 0.0]], ..Default::default() };
     let op = WaterjetOp { kerf: Some(0.9), control_comp: true, open_side: JetSide::Left, tabs: Some(tabs), linearize: Some(0.02), ..waterjet_op() };
     cut(&world, &mut h, OpParams::WaterjetProfile(op.clone()));
     let file = std::env::temp_dir().join(format!("camcraft_waterjet_op_rt_{}.ccam", std::process::id()));
@@ -276,4 +309,74 @@ fn waterjet_zero_lead_in_reports_the_pierce_on_the_kerf_ring() {
     cut(&world, &mut h, OpParams::WaterjetProfile(WaterjetOp { lead_in: 0.0, ..waterjet_op() }));
     let p = path(&world);
     assert!(p.notes.iter().any(|n| n.contains("zero lead-in") && n.contains("kerf ring")), "{:?}", p.notes);
+}
+
+/// #4584: corner loops and the overcut ride the command history, the
+/// stale stamp, the generator and the project file; a bad number and
+/// the control's offset are refused at the command door by name.
+#[test]
+fn corner_loops_and_the_overcut_edit_undo_generate_and_round_trip() {
+    use camcraft_app::sheet::{ContourFinish, CornerLoops, LoopShape};
+    let (world, mut h) = waterjet_doc();
+    let p0 = OpParams::WaterjetProfile(waterjet_op());
+    cut(&world, &mut h, p0.clone());
+    let file = std::env::temp_dir().join(format!("camcraft_waterjet_finish_{}.ccam", std::process::id()));
+    camcraft_app::project::save(&world, &file).expect("save");
+    let plain = std::fs::read_to_string(&file).expect("read");
+    assert!(!plain.contains("corner_loops") && !plain.contains("overcut"), "a plain cut writes neither key");
+    let finish = ContourFinish { corner_loops: Some(CornerLoops { min_angle: 60.0, size: 3.0, shape: LoopShape::Arc }), overcut: 2.0 };
+    let p1 = OpParams::WaterjetProfile(WaterjetOp { finish, ..waterjet_op() });
+    h.execute(&world, EditOperationParams::new(&world, "Jet1", p1.clone()).expect("edit"));
+    let e = model::find_by_name(&world, "Jet1").expect("op");
+    let params = |w: &World| model::find_by_name(w, "Jet1").and_then(|e| model::operation_of(w, &e)).map(|o| o.params);
+    assert!(camcraft_app::operation::stale_reason(&world, &e).is_some(), "the edit makes the cached path stale");
+    // The stamp digests the overcut, the loops and their shape.
+    let stamp = |finish| {
+        let p = OpParams::WaterjetProfile(WaterjetOp { finish, ..waterjet_op() });
+        camcraft_app::operation::current_stamp(&world, NOZZLE, &SrcRef::Entity("plate".into()), &p, "Jet1", None).map(|g| g.0).expect("stamp")
+    };
+    let triangle = ContourFinish { corner_loops: Some(CornerLoops { min_angle: 60.0, size: 3.0, shape: LoopShape::Triangle }), overcut: 2.0 };
+    let stamps = [stamp(ContourFinish::default()), stamp(finish), stamp(triangle), stamp(ContourFinish { overcut: 2.5, ..finish }), stamp(ContourFinish { corner_loops: None, ..finish })];
+    for (i, a) in stamps.iter().enumerate() {
+        assert!(stamps[i + 1..].iter().all(|b| a != b), "stamp {i} is shared: {stamps:?}");
+    }
+    assert!(h.undo(&world));
+    assert_eq!(params(&world), Some(p0));
+    assert!(h.redo(&world));
+    assert_eq!(params(&world), Some(p1.clone()));
+    h.execute(&world, GenerateOperation::new(&world, "Jet1").expect("generates"));
+    let notes = path(&world).notes;
+    assert!(notes.iter().any(|n| n.contains("takes 4 corner loop(s) in the scrap (arc, maximum reach 7.243 mm from the offset-edge intersection)")), "{notes:?}");
+    assert!(notes.iter().any(|n| n.contains("is cut on 2.000 mm past its start (overcut)")), "{notes:?}");
+    camcraft_app::project::save(&world, &file).expect("save");
+    let first = std::fs::read_to_string(&file).expect("read");
+    let again = new_world();
+    camcraft_app::project::load(&again, &file).expect("load");
+    assert_eq!(params(&again), Some(p1));
+    camcraft_app::project::save(&again, &file).expect("resave");
+    let second = std::fs::read_to_string(&file).expect("reread");
+    let _ = std::fs::remove_file(&file);
+    assert!(first.contains("\"corner_loops\"") && first.contains("\"shape\": \"arc\"") && first.contains("\"overcut\": 2.0"), "the words are written");
+    assert_eq!(first, second, "byte-identical");
+    let refused = |op: WaterjetOp| format!("{:?}", EditOperationParams::new(&world, "Jet1", OpParams::WaterjetProfile(op)).err().expect("refused"));
+    let why = refused(WaterjetOp { finish: ContourFinish { overcut: -1.0, ..finish }, ..waterjet_op() });
+    assert!(why.contains("Waterjet Profile: the overcut must be zero or more"), "{why}");
+    let why = refused(WaterjetOp { control_comp: true, finish, ..waterjet_op() });
+    assert!(why.contains("Waterjet Profile: corner loops and the overcut are cut on the computer's kerf offset"), "{why}");
+}
+
+/// #5107: the stamp of the default waterjet op over the plate, recorded
+/// on the code before the lead plan (main 2b473cab0). A default plan adds
+/// nothing to the stamp, so a project saved before the plan opens with
+/// its cached path current. Re-record only with a change that is meant to
+/// stale every waterjet path (a `GENERATOR_OUTPUT_VERSION` bump).
+/// Re-recorded at `GENERATOR_OUTPUT_VERSION` 7 (#6138).
+const WATERJET_STAMP_BEFORE_5107: u64 = 12_620_912_522_874_122_599;
+
+#[test]
+fn a_default_lead_plan_keeps_the_stamp_of_each_earlier_waterjet_op() {
+    let (world, _h) = waterjet_doc();
+    let p = OpParams::WaterjetProfile(waterjet_op());
+    let got = camcraft_app::operation::current_stamp(&world, NOZZLE, &SrcRef::Entity("plate".into()), &p, "Jet1", None).map(|g| g.0);
+    assert_eq!(got, Some(WATERJET_STAMP_BEFORE_5107));
 }

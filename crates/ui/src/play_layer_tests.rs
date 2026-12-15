@@ -180,20 +180,33 @@ fn a_twin_item_maps_to_the_kernel_item_field_by_field() {
     use camcraft_app::geometry::Point3;
     use camcraft_app::stock_sim::SdfTool;
     let meta = LatticeMeta { cell: 0.5, origin: [0; 3], dims: [24, 24, 24], solid: ([0.0; 3], [12.0; 3]), cap: 2.0 };
-    let tool = SdfTool::Ball { r: 2.0 };
     let (from, to) = (Point3::new(3.0, 3.0, 6.0), Point3::new(9.0, 8.0, 5.0));
     let moves = [Move { rotary: None, kind: MoveKind::Feed, from, to, feed: Some(600.0), arc: None, axis: None }];
-    let work = twin_work(&moves, &tool, &meta).expect("the twin cuts a ball move");
-    let items = twin_items(&work, &meta).expect("items");
-    assert!(!items.is_empty());
-    let input = cut_input(&meta, &items);
-    assert_eq!((input.grid.dims, input.grid.cell, input.grid.cap), ([24, 24, 24], 0.5, 2.0));
-    assert_eq!(input.items.len(), items.len());
-    input.check().expect("the kernel takes the batch");
-    for (t, k) in items.iter().zip(&input.items) {
-        assert_eq!(*k, cut_item(t));
-        assert_eq!((k.a, k.b, k.r, k.flank, k.margin, k.ball), (t.tile.a, t.tile.b, t.tile.r, t.tile.flank, t.tile.margin, t.tile.ball));
-        assert_eq!((k.base, k.lo, k.hi), (t.base, t.lo, t.hi));
+    for tool in [
+        SdfTool::Ball { r: 2.0 },
+        SdfTool::BullNose { r: 2.5, corner: 0.75, flank: 8.0 },
+        SdfTool::Drill { r: 2.0, cot: 0.6, flank: 8.0 },
+        SdfTool::Shanked { r: 2.0, shank: 6.0 },
+    ] {
+        let work = twin_work(&moves, &tool, &meta).expect("the twin cuts the move");
+        let items = twin_items(&work, &meta).expect("items");
+        assert!(!items.is_empty());
+        let input = cut_input(&meta, &items);
+        assert_eq!((input.grid.dims, input.grid.cell, input.grid.cap), ([24, 24, 24], 0.5, 2.0));
+        assert_eq!(input.items.len(), items.len());
+        input.check().expect("the kernel takes the batch");
+        for (t, k) in items.iter().zip(&input.items) {
+            assert_eq!(*k, cut_item(t));
+            assert_eq!((k.a, k.b, k.r, k.flank, k.margin, k.kind), (t.tile.a, t.tile.b, t.tile.r, t.tile.flank, t.tile.margin, t.tile.kind));
+            assert_eq!((k.cot, k.corner, k.shank), (t.tile.cot, t.tile.corner, t.tile.shank));
+            assert_eq!((k.base, k.lo, k.hi), (t.base, t.lo, t.hi));
+        }
+        match tool {
+            SdfTool::BullNose { corner, .. } => assert!(input.items.iter().all(|k| (k.corner - corner as f32).abs() < 1e-6)),
+            SdfTool::Drill { cot, .. } => assert!(input.items.iter().all(|k| (k.cot - cot as f32).abs() < 1e-6)),
+            SdfTool::Shanked { shank, .. } => assert!(input.items.iter().all(|k| (k.shank - shank as f32).abs() < 1e-6)),
+            _ => {}
+        }
     }
 }
 

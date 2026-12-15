@@ -1,18 +1,17 @@
-//! Project donation link in the ribbon's top row (#2385).
+//! Project donation link (#2385): since #5232 a pill in the application
+//! bar (`panes/app_bar.rs`).
 //! Provenance: our own UI; the link comes from .github/FUNDING.yml.
 
-use egui::{Button, Image, Rect, RichText, Ui, Vec2};
+use egui::Ui;
 
 use super::browser_open;
-use super::icons::{Icon, IconSet};
-use super::theme::Tokens;
 use crate::state::State;
 
 /// The project funding link, also published in README.md and FUNDING.yml.
 pub(super) const DONATION_URL: &str = "https://buy.stripe.com/8x2dR93Up10S6eP0FO4c800";
 
 fn result_id() -> egui::Id {
-    egui::Id::new("donate-browser-result")
+    egui::Id::unique("donate-browser-result")
 }
 
 /// The native worker reports back without holding or changing the document.
@@ -21,64 +20,30 @@ pub(super) fn record_result(ctx: &egui::Context, result: Result<(), String>) {
     browser_open::record_result(ctx, result_id(), result);
 }
 
-/// The button stays available for an empty document and in the browser.
-/// Returns its left edge: the Home button (#2384) sits left of it.
-pub(super) fn draw(
-    ui: &mut Ui,
-    state: &mut State,
-    pal: &Tokens,
-    icons: Option<&IconSet>,
-    band: Rect,
-) -> f32 {
-    if let Some(result) = browser_open::take_result(ui.ctx(), result_id()) {
+/// The link's name: the application bar's pill and its AccessKit label.
+pub(super) const DONATE: &str = "Donate";
+/// The pill's hover text.
+pub(super) const TIP: &str = "Support CamCraft";
+
+/// Turn the browser worker's answer into the status line. Runs each frame
+/// while the application bar is drawn, so a late answer still lands.
+pub(super) fn poll(ctx: &egui::Context, state: &mut State) {
+    if let Some(result) = browser_open::take_result(ctx, result_id()) {
         match result {
-            Ok(()) => state.status = "Donate: Opened the donation link in the browser".into(),
+            Ok(()) => *state.status = "Donate: Opened the donation link in the browser".into(),
             Err(error) => {
-                state.status =
+                *state.status =
                     format!("Donate: Could not open the browser: {error}. Open {DONATION_URL}");
                 diag_warn!("{}", state.status);
             }
         }
     }
-    let label = RichText::new("Donate").size(pal.font_label).color(pal.text);
-    let button = match icons.and_then(|set| set.texture(Icon::Donate)) {
-        Some(texture) => Button::image_and_text(
-            Image::new(texture)
-                .fit_to_exact_size(Vec2::splat(16.0))
-                .tint(pal.text),
-            label,
-        ),
-        None => Button::new(label),
-    };
-    let width = ui
-        .painter()
-        .layout_no_wrap(
-            "Donate".into(),
-            egui::FontId::proportional(pal.font_label),
-            pal.text,
-        )
-        .size()
-        .x
-        + 24.0
-        + 2.0 * pal.button_padding_x;
-    let rect = Rect::from_min_max(
-        egui::pos2(band.right() - pal.item_spacing_x - width, band.top() + 2.0),
-        egui::pos2(band.right() - pal.item_spacing_x, band.bottom() - 2.0),
-    );
-    if ui
-        .put(rect, button)
-        .on_hover_text("Support CamCraft")
-        .clicked()
-    {
-        browser_open::open(
-            ui,
-            state.browser_build,
-            "donate-browser",
-            result_id(),
-            DONATION_URL,
-        );
-    }
-    rect.left()
+}
+
+/// Open the donation link: a new tab in the browser build, the system
+/// browser on the desktop. No document change.
+pub(super) fn open(ui: &Ui, state: &State) {
+    browser_open::open(ui, state.browser_build, "donate-browser", result_id(), DONATION_URL);
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

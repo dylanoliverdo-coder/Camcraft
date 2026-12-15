@@ -37,6 +37,12 @@ pub fn facts(world: &World, chord_mm: f64) -> serde_json::Value {
 /// MCP facts with the same cause used by the verdict.
 #[must_use]
 pub fn facts_with_cause(world: &World, chord_mm: f64, file_tolerance: bool) -> serde_json::Value {
+    facts_with_reason(world, chord_mm, file_tolerance, crate::schema::CoarseCause::General)
+}
+
+/// MCP facts with [`CoarseCause`] (#4670).
+#[must_use]
+pub fn facts_with_reason(world: &World, chord_mm: f64, file_tolerance: bool, cause: crate::schema::CoarseCause) -> serde_json::Value {
     if is_unknown(chord_mm) {
         return serde_json::json!({
             "fidelity_unknown": true,
@@ -50,11 +56,18 @@ pub fn facts_with_cause(world: &World, chord_mm: f64, file_tolerance: bool) -> s
     } else {
         "Gouge checks against this model are stricter; if it is too coarse to check, its operations are refused at the post"
     };
+    let advice = match cause {
+        crate::schema::CoarseCause::General if file_tolerance => format!("To clear this, {}.", super::advice_with_tolerance(cause, true)),
+        crate::schema::CoarseCause::General => {
+            "Re-import with a larger STEP facet budget, or export the file again with a tighter tolerance, to clear this.".to_owned()
+        }
+        _ => format!("To clear this, {}.", super::advice_for(cause)),
+    };
     serde_json::json!({
         "approximation_mm": chord_mm,
         "promised_mm": step::CHORD_CAP,
         "note": format!(
-            "{}. {checks}. Re-import with a larger STEP facet budget, or export the file again with a tighter tolerance, to clear this.",
+            "{}. {checks}. {advice}",
             summary_with_cause(world, chord_mm, file_tolerance)
         ),
     })

@@ -18,6 +18,7 @@ use super::level_rings::ring_plan;
 use super::levels::{Cert, Motion, WalkState, walk_one_level};
 use super::pass_start::StartSide;
 use super::pocket::{PocketParams, PocketStrategy, non_sliver_center, pocket_over_with_relief};
+use crate::machining3d::LevelSeam;
 use super::pocket_avoid::{AvoidSource, pocket_avoid_over};
 use super::pocket_emit::{PocketWalks, emit_pocket_passes};
 use super::pocket_hsm::EntryRoom;
@@ -78,28 +79,33 @@ pub(super) fn plan_avoid_level(
                 // #3744: Auto round a part cuts the one ring set from one side.
                 let side = &super::ring_side::resolve(level_center, strategy, p.tool_diameter * 0.5, side)?;
                 let (ps, pnotes) = ring_plan(region, level_center, p, strategy, side)?;
-                notes.extend(pnotes.into_iter().filter(|n| !notes.contains(n)).collect::<Vec<_>>());
+                // #3622: a guard fallback is said for its level, so each level counts.
+                super::pass_start::add_level_notes(notes, pnotes, z);
                 Ok(Some((ps, strategy, None, Vec::new(), level_center.clone())))
             }
         }
         AvoidSource::Rest(plan) => {
+            let own = plan.own_center.intersect(level_center)?;
+            let level_plan = RestPlan {
+                rest: plan.rest.clone(),
+                center: level_center.clone(),
+                own_center: own,
+                previous_fits: true,
+                entry: plan.entry.clone(),
+            };
             if strategy == PocketStrategy::Zigzag {
-                Ok(Some((
-                    rest_passes(level_center, p.tiling_step(), p.climb)?,
-                    strategy,
-                    None,
-                    Vec::new(),
-                    level_center.clone(),
-                )))
+                let mut ps = rest_passes(level_center, p.tiling_step(), p.climb)?;
+                if p.entry == crate::entry::Entry3D::Plunge {
+                    super::rest_entry::seat_passes(&mut ps, &level_plan, p.tool_diameter * 0.5, super::rest_entry::Guards::ALL)?;
+                }
+                Ok(Some((ps, strategy, None, Vec::new(), level_center.clone())))
             } else {
-                let level_plan = RestPlan {
-                    rest: plan.rest.clone(),
-                    center: level_center.clone(),
-                    previous_fits: true,
-                };
                 match super::rest_rings::rest_passes(&level_plan, p.tool_diameter, p.tiling_step(), p.climb) {
                     Ok((mut ps, cut_center)) => {
                         super::rest_anchor::anchor_first_pass(&mut ps, &level_plan, p);
+                        if p.entry == crate::entry::Entry3D::Plunge {
+                            super::rest_entry::seat_passes(&mut ps, &level_plan, p.tool_diameter * 0.5, super::rest_entry::Guards::ALL)?;
+                        }
                         Ok(Some((ps, strategy, None, Vec::new(), cut_center)))
                     }
                     Err(GenError::Empty(_)) => Ok(None),
@@ -159,10 +165,24 @@ pub(super) fn emit_rest_avoid(
     region: &Region,
     p: &PocketParams,
     plan: &RestPlan,
-    mut notes: Vec<String>,
+    notes: Vec<String>,
     relief: &CornerRelief,
     avoid: Option<&AvoidSpec>,
 ) -> Result<Toolpath, GenError> {
+    emit_rest_avoid_guarded(region, p, plan, notes, relief, avoid, super::rest_entry::Guards::ALL)
+}
+
+/// [`emit_rest_avoid`] with one entry guard off, for the pinning tests (#2032).
+pub(super) fn emit_rest_avoid_guarded(
+    region: &Region,
+    p: &PocketParams,
+    plan: &RestPlan,
+    mut notes: Vec<String>,
+    relief: &CornerRelief,
+    avoid: Option<&AvoidSpec>,
+    guards: super::rest_entry::Guards,
+) -> Result<Toolpath, GenError> {
+    super::rest_entry::refuse_stock(&plan.entry, guards)?;
     relief.validate()?;
     let off = p.tool_diameter * 0.5 + p.stock_to_leave;
     let auto_side = StartSide::default();
@@ -176,7 +196,7 @@ pub(super) fn emit_rest_avoid(
                 true,
                 &cr.reliefs,
                 spec,
-                AvoidSource::Plain { region, side: &auto_side, holes: &[] },
+                AvoidSource::Plain { region, side: &auto_side, holes: &[], seam: LevelSeam::default() },
             );
         }
         return pocket_over_with_relief(
@@ -188,6 +208,7 @@ pub(super) fn emit_rest_avoid(
             &[],
             &cr.reliefs,
             &auto_side,
+            &LevelSeam::default(),
         );
     }
     let corner_reliefs: Vec<ResolvedRelief> = if relief.is_off() {
@@ -205,6 +226,13 @@ pub(super) fn emit_rest_avoid(
         }
         kept
     };
+    // A helix or a ramp needs a radius of floor the cleared band beside a
+    // corner ring does not have: swinging one there cuts the wall. Those
+    // entries keep the rest center's own dive (#2032).
+    let plunge = p.entry == crate::entry::Entry3D::Plunge;
+    if plunge {
+        notes.push("rest entry plunges where the full cutter is proved clear of the previous cut, then feeds into the rest".into());
+    }
     if let Some(spec) = avoid.filter(|a| !a.is_empty()) {
         return pocket_avoid_over(
             &plan.center,
@@ -221,6 +249,13 @@ pub(super) fn emit_rest_avoid(
         passes = rest_passes(&plan.center, p.tiling_step(), p.climb)?;
     }
     super::rest_anchor::anchor_first_pass(&mut passes, plan, p);
+    if plunge {
+        super::rest_entry::seat_passes(&mut passes, plan, p.tool_diameter * 0.5, guards)?;
+    }
+    // The dive refuses a point within its wall margin of the certificate boundary and walks back into the rest.
+    // Widen the legal centers by that margin so the cleared plunge, on their boundary, is accepted. The plunge stays inside `own_center`.
+    let dive_pad = (p.tool_diameter * 0.05).max(0.01) + 0.02;
+    let entry_cert = if plunge { Some(plan.own_center.offset(dive_pad)?) } else { None };
     let mut b = PathBuilder::approached(Point3::new(0.0, 0.0, p.clearance_z));
     notes.into_iter().for_each(|n| b.note(n));
     emit_pocket_passes(
@@ -228,6 +263,7 @@ pub(super) fn emit_rest_avoid(
         p,
         PocketWalks {
             center: &plan.center,
+            entry_area: entry_cert.as_ref(),
             links_center: &cut_center,
             strategy: p.strategy,
             passes,
@@ -239,6 +275,8 @@ pub(super) fn emit_rest_avoid(
             cleared_links: false,
             ring_links: None,
             air: None,
+            seam: LevelSeam::default(),
+            stock_footprint: None,
         },
     )
 }

@@ -29,7 +29,7 @@ use flecs_ecs::prelude::World;
 const TOOL: &str = "EM-1000-4FL";
 
 fn contour_op(links: Links) -> OpParams {
-    OpParams::Contour {
+    OpParams::Contour { floor_stock: 0.0,
         stock_to_leave: 0.0,
         clearance_z: Height::of(HeightReference::TopOfStock, 20.5),
         retract_z: Height::of(HeightReference::TopOfStock, 13.5),
@@ -51,6 +51,8 @@ fn contour_op(links: Links) -> OpParams {
         tilt: None,
         links,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: Default::default(),
     }
 }
@@ -141,9 +143,29 @@ fn top(ms: &[Move]) -> f64 {
 // case is its own test now, in a module with the old test's name, so
 // libtest runs the cases in parallel. Each case builds its own world.
 
+/// #6262: the one warning a silent Contour may carry is the stand-in
+/// dive advice (#5730) for a named axial drop into uncut stock at a wall
+/// arc's start (as `wall_arc_entry::hazards`). Every other warning still
+/// fails. Checks that the advice, when present, is one warning whose dive
+/// count matches the named dives in the notes, and returns the rest.
+fn hazards(t: &Toolpath, warns: Vec<String>) -> Vec<String> {
+    let named = t.notes.iter().filter(|n| n.contains("axial dive into uncut stock instead")).count();
+    let advice: Vec<&String> = warns.iter().filter(|w| w.starts_with("StandInDive {")).collect();
+    match advice.as_slice() {
+        [] => assert_eq!(named, 0, "a named dive with no StandInDive warning: {:?}", t.notes),
+        [w] => {
+            let dives = w.split("dives: ").nth(1).and_then(|s| s.trim_end_matches(" }").parse::<usize>().ok());
+            assert_eq!(dives, Some(named), "{w} / {:?}", t.notes);
+        }
+        _ => panic!("more than one StandInDive warning: {advice:?}"),
+    }
+    warns.into_iter().filter(|w| !w.starts_with("StandInDive {")).collect()
+}
+
 /// One contour case. Stock top 20: clearance 40.5, retract 33.5.
 fn contours_clean(links: Links) {
     let (_w, _h, t, warns) = user_job(contour_op(links));
+    let warns = hazards(&t, warns);
     assert!(warns.is_empty(), "{links:?}: {warns:?} / {:?}", t.notes);
     assert!(t.is_chained() && t.all_finite());
     let tr = transitions(&t);

@@ -10,7 +10,8 @@
 //! - **The names are display.** [`work_offset_names`] reads the post
 //!   crate's table (`camcraft_post::post::work_offset::work_offsets`),
 //!   cached per resolved post and script text, so no script runs per
-//!   frame. Labels, the setup sheet and refusal texts read it; it never
+//!   frame; a post file is read once per file stamp, so no file is read
+//!   per frame either. Labels, the setup sheet and refusal texts read it; it never
 //!   feeds the stream.
 //!
 //! Provenance: our own design (issue #931) over RS-274 / ISO 6983 work
@@ -19,6 +20,7 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use flecs_ecs::prelude::World;
 
@@ -46,10 +48,87 @@ pub fn table(world: &World, setup: Option<&str>) -> Result<WorkOffsets, String> 
     table_of(&post)
 }
 
-/// [`table`] for one post reference.
+/// [`table`] for one post reference. A post file that this session does
+/// not retain is read from disk at most once per file stamp ([`file_table`]),
+/// so a frame that names the offset does no file I/O.
 pub fn table_of(post: &PostRef) -> Result<WorkOffsets, String> {
+    if let PostRef::File(path) = post
+        && crate::session_files::post_text(path).is_none()
+    {
+        return file_table(path, post);
+    }
     let (label, text) = crate::posting::script_of(post)?;
     table_for(&label, &text)
+}
+
+/// How long a file post's stamp is trusted before the next look at the
+/// disk: the view cube caption and the status chip ask every frame.
+const RESTAT: Duration = Duration::from_secs(1);
+
+/// A file's change stamp: modified time and length. `None`: absent.
+type Stamp = Option<(SystemTime, u64)>;
+
+struct FileEntry {
+    stamp: Stamp,
+    /// When the stamp was last read; `None`: read it at the next ask.
+    checked: Option<Instant>,
+    /// Disk reads of this path so far.
+    reads: usize,
+    table: Result<WorkOffsets, String>,
+}
+
+static FILES: OnceLock<Mutex<HashMap<String, FileEntry>>> = OnceLock::new();
+
+fn stamp_of(path: &str) -> Stamp {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// The table of a file post, memoised by its path and file stamp. A
+/// missing or unreadable file keeps its error, hence the same fallback
+/// name as before, until the stamp changes.
+fn file_table(path: &str, post: &PostRef) -> Result<WorkOffsets, String> {
+    let files = FILES.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = files.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(e) = map.get(path)
+        && e.checked.is_some_and(|t| t.elapsed() < RESTAT)
+    {
+        return e.table.clone();
+    }
+    let stamp = stamp_of(path);
+    if let Some(e) = map.get_mut(path)
+        && e.stamp == stamp
+    {
+        e.checked = Some(Instant::now());
+        return e.table.clone();
+    }
+    let reads = map.get(path).map_or(0, |e| e.reads).saturating_add(1);
+    let table = crate::posting::script_of(post).and_then(|(label, text)| table_for(&label, &text));
+    if map.len() >= CACHE_CAP {
+        map.clear();
+    }
+    map.insert(path.to_owned(), FileEntry { stamp, checked: Some(Instant::now()), reads, table: table.clone() });
+    table
+}
+
+/// How many times the post file `path` was read for its offset table. A
+/// probe for the tests: a frame must not raise it.
+#[doc(hidden)]
+#[must_use]
+pub fn file_reads(path: &str) -> usize {
+    let Some(files) = FILES.get() else { return 0 };
+    files.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(path).map_or(0, |e| e.reads)
+}
+
+/// Make every memoised file post look at its stamp at the next ask, as
+/// if [`RESTAT`] had passed. A hook for the tests.
+#[doc(hidden)]
+pub fn expire_file_stamps() {
+    if let Some(files) = FILES.get() {
+        for e in files.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values_mut() {
+            e.checked = None;
+        }
+    }
 }
 
 /// The table of a script text, cached by (label, text).
@@ -171,12 +250,22 @@ pub fn legacy_slot(word: &str) -> Option<usize> {
 /// naming the setup and the post: an offset above the post's maximum,
 /// or above 6 on a post that cannot be read.
 pub fn check(world: &World, setup: &str, n: u32) -> Result<(), String> {
-    let post = crate::setup_mount::post_of(world, Some(setup));
+    check_context(world, Some(setup), n)
+}
+
+/// [`check`] for a declared setup (`Some(name)`) or a setup-free document
+/// (`None`, #6132).
+pub fn check_context(world: &World, setup: Option<&str>, n: u32) -> Result<(), String> {
+    let post = crate::setup_mount::post_of(world, setup);
+    let who = match setup {
+        Some(s) => format!("setup {s}"),
+        None => "the document".to_owned(),
+    };
     let max = match table_of(&post) {
         Ok(t) => t.max,
         Err(why) if n > work_offset::DEFAULT_MAX => {
             return Err(format!(
-                "setup {setup} uses work offset {n}, but its post cannot be read to confirm it has that many ({why})"
+                "{who} uses work offset {n}, but its post cannot be read to confirm it has that many ({why})"
             ));
         }
         Err(_) => return Ok(()),
@@ -184,19 +273,20 @@ pub fn check(world: &World, setup: &str, n: u32) -> Result<(), String> {
     if n == 0 || n > max {
         let label = crate::posting::post_ref_label(&post);
         return Err(format!(
-            "setup {setup} uses work offset {n}, but its post {label} expresses work offsets 1-{max} only - \
-             pick one of those on the Setups page or use a post with more offsets"
+            "{who} uses work offset {n}, but its post {label} expresses work offsets 1-{max} only - \
+             pick one of those or use a post with more offsets"
         ));
     }
     Ok(())
 }
 
-/// The post-time gate (#931): every setup with an operation in the
-/// program, judged against its own post. An index the post cannot
-/// express blocks the post by setup name - never posted at offset 1.
+/// The post-time gate (#931, #6132): every setup (or the setup-free
+/// document) with an operation in the program, judged against its own
+/// post. An index the post cannot express blocks the post by name -
+/// never posted at offset 1.
 #[must_use]
 pub fn range_problems(world: &World) -> Vec<String> {
-    let mut seen: Vec<String> = Vec::new();
+    let mut seen: Vec<Option<String>> = Vec::new();
     let mut out = Vec::new();
     for (_, e) in crate::setup::operation_order(world) {
         let Some(op) = crate::model::operation_of(world, &e) else {
@@ -205,14 +295,12 @@ pub fn range_problems(world: &World) -> Vec<String> {
         if op.suppressed {
             continue;
         }
-        let Some(name) = crate::setup::effective(world, op.setup.as_deref()) else {
-            continue; // no setup: the unset pick, offset 1
-        };
+        let name = crate::setup::effective(world, op.setup.as_deref());
         if seen.contains(&name) {
             continue;
         }
         seen.push(name.clone());
-        if let Err(why) = check(world, &name, index(world, Some(&name))) {
+        if let Err(why) = check_context(world, name.as_deref(), index(world, name.as_deref())) {
             out.push(why);
         }
     }

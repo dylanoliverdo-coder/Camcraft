@@ -190,12 +190,20 @@ fn no_marks_when_properties_is_closed_or_hidden() {
 #[test]
 fn shell_updates_slot_marks_when_properties_is_hidden_and_closed() {
     use super::shell::Tab;
+    use super::workspace::Workspace;
     use crate::state::{LayoutRequest, Panel};
 
-    let mut harness = egui_kittest::Harness::builder()
+    // The view compass paints axis letters in the kit's bold face, so the theme (its fonts) is
+    // applied on the first frame, as the shell's own frame does.
+    let mut themed = false;
+    let mut harness = crate::egui_app::test_harness::Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
         .build_ui_state(
-            |ui, (state, dock): &mut (State, egui_dock::DockState<Tab>)| {
+            |ui, (state, dock): &mut (State, super::workspace::Workspace)| {
+                if !themed {
+                    super::theme::apply(&ui.ctx().clone());
+                    themed = true;
+                }
                 super::shell::shell_layout(
                     ui,
                     state,
@@ -206,16 +214,13 @@ fn shell_updates_slot_marks_when_properties_is_hidden_and_closed() {
                     &mut None,
                 );
             },
-            (opened(), super::layout::build_dock()),
+            (opened(), Workspace::default_layout()),
         );
     harness.run();
     assert!(!slot_marks(&harness.state().0, 1.5).is_empty());
     {
         let (state, dock) = harness.state_mut();
-        let props = dock.find_tab(&Tab::Properties).expect("Properties tab");
-        dock.leaf_mut(props.node_path())
-            .expect("Properties leaf")
-            .append_tab(Tab::Machines);
+        dock.add_tab_beside(&Tab::Properties, Tab::Machines);
         state.properties_shown = true;
     }
     harness.run();
@@ -226,8 +231,7 @@ fn shell_updates_slot_marks_when_properties_is_hidden_and_closed() {
     assert!(slot_marks(&harness.state().0, 1.5).is_empty());
     {
         let (_, dock) = harness.state_mut();
-        let props = dock.find_tab(&Tab::Properties).expect("Properties tab");
-        dock.leaf_mut(props.node_path()).expect("Properties leaf").active = props.tab;
+        dock.activate(&Tab::Properties);
     }
     harness.run();
     assert!(!slot_marks(&harness.state().0, 1.5).is_empty());

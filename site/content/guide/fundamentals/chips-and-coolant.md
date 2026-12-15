@@ -27,8 +27,10 @@ of a deep hole.
 
 ## What CamCraft does
 
-- **Peck and deep drilling.** The drill kind offers spot, drill, peck, deep,
-  tap and bore cycles, with a peck depth, and a dwell at the bottom.
+- **Peck drilling.** The drill operation's **Cycle** offers **Peck** for
+  chip breaking and **Deep peck (full retract)** for full withdrawal between
+  pecks, alongside drilling, tapping and boring cycles. **Peck depth** sets
+  the increment. **Dwell at bottom** applies to cycles that support it.
 - **Stepdown** limits depth per level in pockets and slots.
 - **Coolant** is a per-operation choice: **Off**, **Flood** (the default),
   **Mist**, **Air** or **Through tool**. The post switches the machine's own
@@ -36,7 +38,8 @@ of a deep hole.
   without a fluid. A choice the machine states no code for, such as air on a
   machine with no air entry, or through-tool coolant on a machine without
   it, blocks the post by name, rather than being written as a guess. Coolant
-  modes are declared by the machine file; see Machine types. A machine whose
+  modes are declared by the machine file; see
+  [Machine types](@/guide/check-and-post/machines.md). A machine whose
   only coolant is air starts new operations on **Air**.
 
 CamCraft does not model chips, so it cannot tell you that a slot will pack. Read the

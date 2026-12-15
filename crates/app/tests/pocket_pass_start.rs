@@ -1,9 +1,10 @@
 //! #3354: 2D Pocket takes the shared "Pass starts at" (Auto / Inside /
 //! Outside) of #3316. On `fig8.step` with EM-0800-4FL and an Outside
-//! containment, the ring strategies (Waterline, Offset rings) cut each
-//! level core-first on Auto: the first ring is in the middle of the band.
-//! Outside starts every level at the stock edge and ends it on the part
-//! wall; Inside starts on the part wall. Zigzag rows have no ring order
+//! containment, the area's outer loop lies past the stock, so Auto cuts
+//! as Outside does (#5608): Outside starts every level at the stock edge
+//! and ends it on the part wall; Inside starts on the part wall. A pocket
+//! whose outer loop stands on stock keeps the core-first Auto. Zigzag
+//! rows have no ring order
 //! and say so by name. The option rides EditOperationParams through MCP
 //! `edit_operation` and the project file; Auto is absent from both and
 //! from the cache digest.
@@ -16,6 +17,12 @@
 
 mod area_support;
 mod common;
+#[path = "pocket_pass_start/kernel_baseline.rs"]
+mod kernel_baseline;
+#[path = "pocket_pass_start/air_outer_loop.rs"]
+mod air_outer_loop;
+#[path = "pocket_pass_start/golden_arch.rs"]
+mod golden_arch;
 
 use area_support::*;
 use camcraft_app::machining2d::{PASS_START_REST_NOTE, PASS_START_ZIGZAG_NOTE, PassStart, RestParams, RestSource};
@@ -190,18 +197,25 @@ fn fig8_pocket_inside_starts_each_level_on_the_part_wall() {
     }
 }
 
-/// Auto keeps the core-first order (the first ring is not at the stock
-/// edge) and adds no note.
+/// #5608 (was #3354's core-first pin): the area round the part runs past
+/// the stock, so its outer loop is in open air all round. A core-first
+/// order would cut through next to the part first and free the skin at
+/// the stock edge; Auto starts each level at the stock edge and ends it on
+/// the part wall, as Outside does, and reads that edge as open air (no
+/// wall note).
 #[test]
-fn fig8_pocket_auto_keeps_the_core_first_order() {
+fn fig8_pocket_auto_starts_at_an_outer_loop_in_open_air() {
     let (world, mut h, name, stock) = fig8_world();
     let path = pocket_op(&world, &mut h, &name, stock.0.z, PocketStrategy::Waterline, PassStart::Auto, None);
     let levels = level_ends(&path);
-    assert!(
-        levels.iter().all(|(_, first, _)| outside_box(*first, stock) < R8 - 0.05),
-        "Auto moved to the stock edge: {levels:?}"
-    );
-    assert!(!path.notes.iter().any(|n| n.starts_with("Pass starts at")), "Auto says nothing: {:?}", path.notes);
+    assert!(levels.len() >= 2, "levels: {levels:?}");
+    for (z, first, last) in &levels {
+        let out = outside_box(*first, stock);
+        assert!(out >= R8 - 0.05, "Auto Z {z:.3}: the first ring starts {out:.3} mm outside the stock");
+        let d = to_part(&world, &name, *last);
+        assert!((d - R8).abs() < 0.05, "Auto Z {z:.3}: the level ends {d:.3} mm from the part");
+    }
+    assert!(!path.notes.iter().any(|n| n.contains("is a wall in the stock")), "the open edge is no wall: {:?}", path.notes);
 }
 
 /// Zigzag rows have no ring order: Inside is not dropped silently, the

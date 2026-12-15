@@ -79,9 +79,8 @@ fn incomplete_model_page_and_import_status_name_the_hole_and_post_refusal() {
         );
     }
     let imported = format!("imported {name}");
-    // #1953: the status strip's node is the one that shows the status
-    // line itself (an alert line gets a "! " marker), found by its text,
-    // not by where the strip sits.
+    // #1953: the node that shows the status itself, found by its text,
+    // not by where it sits (#5955: the status toast over the view).
     let line = h.state().state.status.clone();
     let status_node = h
         .query_all_by_label_contains(&imported)
@@ -90,7 +89,7 @@ fn incomplete_model_page_and_import_status_name_the_hole_and_post_refusal() {
                 .value()
                 .is_some_and(|v| v.trim_start_matches("! ") == line)
         })
-        .expect("the real import status is accessible in the status strip");
+        .expect("the real import status is accessible in the status toast");
     let status = status_node.accesskit_node().value().expect("status text");
     for said in [
         SAID,

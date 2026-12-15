@@ -22,7 +22,7 @@
 //! which side that is (a cap face, a rim edge) and by the continuity
 //! rule ([`ruled_sign`]) where it does not (the tube's end columns,
 //! where the ruling lies in the flank). Either pose is stated only
-//! with its flank proved in air ([`flank_clear`]); a row where no
+//! with its flank proved in air ([`pose_clear`]); a row where no
 //! pose clears refuses the path by name - never upright in the wall.
 //!
 //! Provenance: the lean law is `tilt`'s (ISO 10791-10 tradition); the
@@ -35,7 +35,8 @@ use crate::machining2d::GenError;
 
 use super::retip::UP;
 use super::stamp::Station;
-use super::stamp_link::{flank_clear, ruled_sign, turn_deg, LINK_TURN_DEG, SIN_MIN};
+use super::stamp_link::{ruled_sign, turn_deg, LINK_TURN_DEG, SIN_MIN};
+use super::stamp_twist::pose_clear;
 use super::tilt::{command_axis, AxisControl};
 
 /// The facet list, its AABB shells, and the whole shell's box (the
@@ -46,11 +47,32 @@ pub(super) struct Mesh<'a> {
     pub(super) bounds: [f64; 6],
 }
 
+/// The AABB shell of each facet (min x, y, z, then max), in facet order.
+pub(super) fn facet_boxes(facets: &[Triangle]) -> Vec<[f64; 6]> {
+    facets
+        .iter()
+        .map(|f| {
+            [
+                f.a.x.min(f.b.x.min(f.c.x)),
+                f.a.y.min(f.b.y.min(f.c.y)),
+                f.a.z.min(f.b.z.min(f.c.z)),
+                f.a.x.max(f.b.x.max(f.c.x)),
+                f.a.y.max(f.b.y.max(f.c.y)),
+                f.a.z.max(f.b.z.max(f.c.z)),
+            ]
+        })
+        .collect()
+}
+
 impl<'a> Mesh<'a> {
     pub(super) fn new(facets: &'a [Triangle], boxes: &'a [[f64; 6]]) -> Self {
         let mut bounds = [f64::INFINITY; 6];
         bounds[3..].fill(f64::NEG_INFINITY);
         for b in boxes {
+            if !b.iter().all(|v| v.is_finite()) {
+                bounds = [f64::NAN; 6];
+                break;
+            }
             for i in 0..3 {
                 bounds[i] = bounds[i].min(b[i]);
                 bounds[i + 3] = bounds[i + 3].max(b[i + 3]);
@@ -61,12 +83,14 @@ impl<'a> Mesh<'a> {
 }
 
 /// The swarf read of a stamp: the region's unit XY ruling, the
-/// per-facet verdict of [`super::ruling::analyze`], and the plan's
-/// tolerance - the band a swarf station is read as contact to.
+/// per-facet verdict of [`super::ruling::analyze`], the per-facet
+/// twisted ruling (#5793; empty where the region holds none), and the
+/// plan's tolerance - the band a swarf station is read as contact to.
 #[derive(Clone, Copy)]
 pub(super) struct Ruled<'a> {
     pub(super) dir: Point3,
     pub(super) ruled: &'a [bool],
+    pub(super) twist: &'a [Option<[f64; 3]>],
     pub(super) tol: f64,
 }
 
@@ -143,14 +167,33 @@ pub(super) fn pose_law(
     // EDGE under the ball, not the flank) holds no ruling at all:
     // the projection would turn with the edge as the ball rolls over
     // it, and the lean law speaks for an edge as it does for a cap.
+    // #5793: a facet that holds a TWISTED ruling poses on it, lifted
+    // until its flank is proved in air (`stamp_twist`).
+    if let Some((rl, d)) = ruling.and_then(|rl| rl.twist.get(fi).copied().flatten().map(|d| (rl, d)))
+        && let Some(a) = super::stamp_twist::pose(s, mesh, r, rl, n, d, held, last_lean)?
+    {
+        return Ok((Some(a), n, false));
+    }
     if let Some(rl) = ruling.filter(|rl| rl.ruled.get(fi).copied().unwrap_or(false)) {
         let dn = rl.dir.dot(n);
         let d3 = Point3::new(rl.dir.x - n.x * dn, rl.dir.y - n.y * dn, rl.dir.z - n.z * dn);
         let l = tl(d3);
         if l > SIN_MIN && dn.abs() <= SIN_MIN {
             let a = ruled_sign(Point3::new(d3.x / l, d3.y / l, d3.z / l), held, last_lean);
-            let a = if a[2] < -1e-9 { level_ruling(s, mesh, r, rl, fi, held, last_lean).unwrap_or(a) } else { a };
-            return Ok((Some(a), n, false));
+            // A level reading comes back with its flank already proved.
+            if a[2] < -1e-9
+                && let Some(b) = level_ruling(s, mesh, r, rl, fi, held, last_lean)
+            {
+                return Ok((Some(b), n, false));
+            }
+            // #6021: the ruling is surface truth only on a developable
+            // flank, and the analysis accepts a region on a share of its
+            // area. A ruled pose is stated only with its flank proved in
+            // air; an unproved one falls to the lean law and its proven
+            // ladder (`swarf_fallback`), which refuses where none clears.
+            if pose_clear(s.to, a, r, rl, mesh) {
+                return Ok((Some(a), n, false));
+            }
         }
     }
     // The feed direction: this station's travel; a vertical entry has
@@ -193,7 +236,7 @@ pub(super) fn pose_law(
 /// plane the facet does not lie in, and the pose dips under level by
 /// as much. The facet's own plane holds the ruling exactly; where that
 /// reading is level or above and its flank is proved in air
-/// ([`flank_clear`]), it is the pose. None leaves the contact's
+/// ([`pose_clear`]), it is the pose. None leaves the contact's
 /// projection standing (still inside the band the laws allow).
 #[allow(clippy::too_many_arguments)] // one station's flat read
 fn level_ruling(
@@ -219,7 +262,7 @@ fn level_ruling(
         return None;
     }
     let a = ruled_sign(Point3::new(d3.x / l, d3.y / l, d3.z / l), held, last_lean);
-    (a[2] >= -1e-9 && flank_clear(s.to, a, r, rl.tol, mesh.facets, mesh.boxes, &mesh.bounds)).then_some(a)
+    (a[2] >= -1e-9 && pose_clear(s.to, a, r, rl, mesh)).then_some(a)
 }
 
 /// The swarf hold (#17): wherever the ball is in contact but the ruling
@@ -227,7 +270,7 @@ fn level_ruling(
 /// every contact station the lean law answers), a pose that would turn past
 /// the link threshold off the pose held coming in keeps the held pose
 /// instead, when that pose is a lean (not upright), not under level,
-/// and its flank is proved in air at this station ([`flank_clear`]).
+/// and its flank is proved in air at this station ([`pose_clear`]).
 /// The ball cuts the same surface under any pose about its centre, so
 /// the contact is unchanged; only the flank could differ, and it is
 /// proved. What it saves is the rim station's turn at a raster's ends
@@ -253,7 +296,7 @@ fn hold(
     if turn_deg(held, law.unwrap_or(UP)) <= LINK_TURN_DEG {
         return None;
     }
-    flank_clear(s.to, held, r, rl.tol, mesh.facets, mesh.boxes, &mesh.bounds).then_some(held)
+    pose_clear(s.to, held, r, rl, mesh).then_some(held)
 }
 
 /// The swarf kinds' second opinion on a lean-law pose (module
@@ -273,7 +316,7 @@ fn swarf_fallback(
     held: [f64; 3],
     last_lean: Option<[f64; 3]>,
 ) -> Result<[f64; 3], GenError> {
-    let clear = |b: [f64; 3]| flank_clear(s.to, b, r, rl.tol, mesh.facets, mesh.boxes, &mesh.bounds);
+    let clear = |b: [f64; 3]| pose_clear(s.to, b, r, rl, mesh);
     if a[2] >= 0.0 && clear(a) {
         return Ok(a);
     }

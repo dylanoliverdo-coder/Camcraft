@@ -12,11 +12,20 @@
 //! Provenance: our own operation laws over this project's rest
 //! generator; no other CAM product's code, text or output consulted.
 
-use crate::machining2d::{AdaptiveMethod, GenError, REST_ADAPTIVE_ENTERED, RestParams, RestSource, rest_strategy};
+use crate::cl::Toolpath;
+use crate::machining2d::{
+    AdaptiveMethod, GenError, PASS_START_REST_NOTE, PassStart, REST_ADAPTIVE_ENTERED, RestParams, RestSource,
+    rest_held_back_move, rest_strategy,
+};
+use crate::machining3d::Entry3D;
 use crate::model;
 use flecs_ecs::prelude::World;
 
 use super::{OpParams, OpStatus};
+
+/// #5857: the group as a typed edit, shared by the page and MCP.
+#[path = "rest_edit.rs"]
+pub mod edit;
 
 /// Previous-operations rest mode on a tilted plane (#2033): the stock
 /// grid is read along the setup's Z only, so the plane's own depths are
@@ -51,11 +60,20 @@ pub fn reads_previous_ops(p: &OpParams) -> bool {
     rest_of(p).is_some_and(|r| r.source == RestSource::PreviousOperations)
 }
 
+/// #4480: is `op` (named `name`) a previous-operations rest pass whose
+/// program ahead is not ready now (no current toolpath, a failure, a
+/// suppressed cut)? A failure recorded for that reason applies only
+/// while this stays true.
+#[must_use]
+pub fn ahead_not_ready(world: &World, name: &str, op: &crate::schema::Operation) -> bool {
+    reads_previous_ops(&op.params) && previous_ops_refusal(world, name, op.setup.as_deref(), &op.params).is_some()
+}
+
 /// Why the stock ahead of `name` cannot be established for
 /// previous-operations rest mode (#2033): an earlier operation of its
 /// setup has no current toolpath, or is suppressed with a cut on record.
 /// The stock is then not guessed: generation refuses by this name.
-pub(super) fn previous_ops_refusal(world: &World, name: &str, setup: Option<&str>) -> Option<String> {
+pub(super) fn previous_ops_refusal(world: &World, name: &str, setup: Option<&str>, p: &OpParams) -> Option<String> {
     let consumer = crate::setup::effective(world, setup);
     let head = "rest machining from the previous operations";
     for (n, e) in crate::setup::operation_order(world) {
@@ -71,9 +89,12 @@ pub(super) fn previous_ops_refusal(world: &World, name: &str, setup: Option<&str
         if op.suppressed {
             // A suppressed cut is never made: it proves nothing.
             if model::toolpath_nonempty(world, &e) {
-                return Some(format!(
-                    "{head}: operation '{n}' ahead is suppressed, so its cut is not made - unsuppress it, or use the entered previous tool"
-                ));
+                let fix = if matches!(p, OpParams::Adaptive2D { .. }) {
+                    "unsuppress it, or turn rest machining off"
+                } else {
+                    "unsuppress it, or use the entered previous tool"
+                };
+                return Some(format!("{head}: operation '{n}' ahead is suppressed, so its cut is not made - {fix}"));
             }
             continue;
         }
@@ -85,6 +106,11 @@ pub(super) fn previous_ops_refusal(world: &World, name: &str, setup: Option<&str
             OpStatus::Stale => {
                 return Some(format!(
                     "{head}: the toolpath of operation '{n}' ahead is stale - regenerate the program in order"
+                ));
+            }
+            OpStatus::Failed => {
+                return Some(format!(
+                    "{head}: the last generation of operation '{n}' ahead failed - fix it and generate the program in order"
                 ));
             }
         }
@@ -165,4 +191,53 @@ pub fn rest_refusal(p: &OpParams) -> Option<String> {
 /// previous tool must be larger than `tool_diameter`.
 pub fn rest_tool_refusal(p: &OpParams, tool_diameter: f64) -> Option<String> {
     rest_of(p).and_then(|r| r.validate(tool_diameter).err()).map(said)
+}
+
+/// #3696: 2D Adaptive rest machining plunges only into space the prior
+/// stock proves clear, so a selected Helix entry is ignored.
+pub const REST_ADAPTIVE_HELIX_ENTRY_NOTE: &str =
+    "entry: Helix entry is ignored by 2D Adaptive rest machining - the rest pass plunges only where the previous operations proved the cutter clear";
+
+/// #3696: 2D Adaptive rest machining plunges only into space the prior
+/// stock proves clear, so a selected Ramp entry is ignored.
+pub const REST_ADAPTIVE_RAMP_ENTRY_NOTE: &str =
+    "entry: Ramp entry is ignored by 2D Adaptive rest machining - the rest pass plunges only where the previous operations proved the cutter clear";
+
+/// #3696: 2D Adaptive rest machining plunges only into space the prior
+/// stock proves clear, so a selected Arc entry is ignored.
+pub const REST_ADAPTIVE_ARC_ENTRY_NOTE: &str =
+    "entry: Arc entry is ignored by 2D Adaptive rest machining - the rest pass plunges only where the previous operations proved the cutter clear";
+
+/// The path note when 2D Adaptive rest machining ignores the selected
+/// entry (`Helix`, `Ramp` or `Arc`). `None` for `Plunge`.
+#[must_use]
+pub fn adaptive_rest_entry_note(entry: Entry3D) -> Option<&'static str> {
+    match entry {
+        Entry3D::Plunge => None,
+        Entry3D::Helix => Some(REST_ADAPTIVE_HELIX_ENTRY_NOTE),
+        Entry3D::Ramp => Some(REST_ADAPTIVE_RAMP_ENTRY_NOTE),
+        Entry3D::Arc => Some(REST_ADAPTIVE_ARC_ENTRY_NOTE),
+    }
+}
+
+/// #1446 / #3355 / #3696: the 2D Adaptive rest pass keeps its own order
+/// and plunges only into proved-clear space; name ignored options rather
+/// than dropping them silently.
+pub(super) fn say_adaptive_rest_ignored(path: &mut Toolpath, pass_start: PassStart, entry: Entry3D) {
+    let mut notes = Vec::new();
+    if pass_start != PassStart::Auto {
+        notes.push(PASS_START_REST_NOTE.to_owned());
+    }
+    if let Some(note) = adaptive_rest_entry_note(entry) {
+        notes.push(note.to_owned());
+    }
+    super::predrilled_entry::say(path, notes);
+}
+
+/// #3696: surface held-back rest material from a 2D Adaptive rest pass
+/// as an advisory warning in operation status too.
+#[must_use]
+pub fn rest_material_left_warning(path: &Toolpath) -> Option<crate::verify::Warning> {
+    let (at, area_mm2) = rest_held_back_move(path)?;
+    Some(crate::verify::Warning::RestMaterialLeft { at, area_mm2 })
 }

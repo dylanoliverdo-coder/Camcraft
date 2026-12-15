@@ -89,3 +89,51 @@ fn g89_feeds_to_the_clear_level_and_g85_feeds_to_r() {
     assert_eq!(run("G98", "G85"), vec![(Plunge, -5.0), (Feed, 2.0), (Rapid, 10.0)]);
     assert_eq!(run("G99", "G85"), vec![(Plunge, -5.0), (Feed, 2.0)]);
 }
+
+/// #5072: the FANUC tapping cycle states a bottom dwell `P` (`G84 X_ Y_ Z_ R_ P_ F_ K_`, milliseconds).
+mod g84_dwell {
+    use camcraft_cl::cl::{CycleKind, MoveKind};
+    use camcraft_gcode::{Dialect, GcodeError, ParseOptions};
+    use camcraft_geometry::geometry::units::Unit;
+
+    use crate::parse_in_time;
+
+    /// The program of the issue: invented values.
+    const TAP: &str = "G21 G90 G54 G0 X0 Y0 Z25.\nS500 M3\nG99 G84 X10. Y10. Z-12. R2. P200 F625.\nX20.\nG80\n";
+
+    fn options(dialect: Dialect) -> ParseOptions {
+        ParseOptions { dialect: Dialect { default_unit: Some(Unit::Millimeters), ..dialect }, ..Default::default() }
+    }
+
+    #[test]
+    fn a_fanuc_g84_reads_its_p_as_the_bottom_dwell_and_keeps_it_for_the_series() {
+        let p = parse_in_time(TAP, &options(Dialect::fanuc())).unwrap_or_else(|e| panic!("fanuc refused: {e:?}"));
+        // The spindle start opens the section that holds the holes.
+        let tp = &p.sections.last().expect("a section").toolpath;
+        assert_eq!(tp.cycles.len(), 2);
+        for (c, x) in tp.cycles.iter().zip([10.0, 20.0]) {
+            assert_eq!(c.kind, CycleKind::Tap);
+            assert_eq!((c.xy.x, c.xy.y, c.r_z, c.bottom_z), (x, 10.0, 2.0, -12.0));
+            // P200 is 200 ms; the second hole states no P and keeps the series' dwell.
+            assert!((c.dwell - 0.2).abs() < 1e-12, "dwell {} s at X{x}", c.dwell);
+        }
+        // G99: each hole feeds down to Z-12 and back out to R2, and ends there.
+        let first = tp.cycles[0].first_move;
+        let moves: Vec<(MoveKind, f64)> = tp.moves[first..first + 2].iter().map(|m| (m.kind, m.to.z)).collect();
+        assert_eq!(moves, [(MoveKind::Feed, -12.0), (MoveKind::Feed, 2.0)]);
+    }
+
+    #[test]
+    fn a_g84_with_p_is_still_refused_by_line_in_the_ngc_dialect() {
+        let e = parse_in_time(TAP, &options(Dialect::rs274()));
+        assert!(matches!(e, Err(GcodeError::InvalidCycle { line: 3, .. })), "{e:?}");
+    }
+
+    #[test]
+    fn a_fanuc_g84_without_p_has_no_dwell() {
+        let nc = "G21 G90 G0 X0 Y0 Z25.\nS500 M3\nG99 G84 X10. Y10. Z-12. R2. F625.\nG80\n";
+        let p = parse_in_time(nc, &options(Dialect::fanuc())).unwrap_or_else(|e| panic!("fanuc refused: {e:?}"));
+        let cycles = &p.sections.last().expect("a section").toolpath.cycles;
+        assert_eq!((cycles.len(), cycles[0].kind, cycles[0].dwell), (1, CycleKind::Tap, 0.0));
+    }
+}

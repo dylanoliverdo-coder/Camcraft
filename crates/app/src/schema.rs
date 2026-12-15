@@ -11,7 +11,7 @@ use flecs_ecs::prelude::*;
 
 use crate::cl::Toolpath as ClPath;
 use crate::geometry::{IDENTITY_Q, Point3, Triangle};
-use crate::operation::types::{AfterOperation, AreaControls, CoolantMode, GenStamp, OpParams, SrcRef};
+use crate::operation::types::{AfterOperation, AreaControls, CoolantMode, GenStamp, GeoSel, OpParams, SrcRef};
 use crate::stock::StockShape;
 use crate::tools::Tool;
 use crate::verify::Warning;
@@ -49,29 +49,22 @@ pub struct Facets {
     pub tris: std::sync::Arc<[Triangle]>,
 }
 
-/// How many times geometry has landed on this model. M3.1's shape was
-/// `1` at import, `+1` per `UpdateModel`; M5.3 A moved the increment
-/// into `model::set_facets`, so EVERY landing moves it - a write can
-/// never leave a fresh-looking memo entry behind, because the memo key
-/// moves with the write. Restore commands (`UpdateModel::invert`, the
-/// project loader) pin the counter back to a past value while landing
-/// the exact bytes that value carried - the pairing the memo trusts.
-/// Staleness is still derived from the stamp against the live facets,
-/// never from this counter (AGENTS.md: no stored stale flags); the
-/// counter only says when a derived digest may be REUSED, not what is
-/// true. Entities without the component read as revision 0, which is
-/// exactly what pre-v20 project files meant.
+/// How many times geometry has landed on this model. M3.1's shape was `1` at import, `+1` per
+/// `UpdateModel`; M5.3 A moved the increment into `model::set_facets`, so EVERY landing moves it - a
+/// write can never leave a fresh-looking memo entry behind, because the memo key moves with the write.
+/// Restore commands (`UpdateModel::invert`, the project loader) pin the counter back to a past value
+/// while landing the exact bytes that value carried - the pairing the memo trusts. Staleness is still
+/// derived from the stamp against the live facets, never from this counter (AGENTS.md: no stored stale
+/// flags); the counter only says when a derived digest may be REUSED, not what is true. Entities
+/// without the component read as revision 0, which is exactly what pre-v20 project files meant.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Revision(pub u64);
 
-/// The newest derived geometry signature of a model, paired with the
-/// revision it describes (M5.3 A). Valid exactly while `rev` is the live
-/// revision counter (which `set_facets` moves with every landing) and
-/// gated on the facets still being mounted. Derived state, never a
-/// stored stale flag: correctness is independent of hits (the
-/// FEATURES_CACHE law), and as a component it dies with the entity it
-/// describes - no cache outlives its subject. Not serialized: a fresh
-/// world re-derives on first read.
+/// The newest derived geometry signature of a model, paired with the revision it describes (M5.3 A).
+/// Valid exactly while `rev` is the live revision counter (which `set_facets` moves with every landing)
+/// and gated on the facets still being mounted. Derived state, never a stored stale flag: correctness
+/// is independent of hits (the FEATURES_CACHE law), and as a component it dies with the entity it
+/// describes - no cache outlives its subject. Not serialized: a fresh world re-derives on first read.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GeoSig {
     pub rev: u64,
@@ -89,6 +82,26 @@ pub struct FeatureNamesMemo {
     pub table: std::sync::Arc<crate::geometry::feature::FeatureNames>,
 }
 
+/// Why a STEP import kept a coarser mesh than `step::CHORD_CAP` (#4670).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoarseCause {
+    /// Budget-limited or file tolerance; advising a larger STEP facet budget can help.
+    #[default]
+    General,
+    /// A face hit the refinement evaluation cap (#1592); a larger facet budget does not help.
+    EvalCap,
+    /// A curved face could not be measured (#2733); a larger facet budget does not help.
+    Unmeasured,
+}
+
+impl CoarseCause {
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::General)
+    }
+}
+
 /// A model whose mesh stands for its curved surfaces more coarsely than
 /// the STEP importer promises (#864): `chord_mm` is the chord error the
 /// import actually kept, always above `step::CHORD_CAP`. Present ONLY on
@@ -103,6 +116,8 @@ pub struct ReducedFidelity {
     pub chord_mm: f64,
     /// File tolerance alone caused this chord; false keeps the strict law.
     pub file_tolerance: bool,
+    /// Why the STEP import kept a coarser mesh (#4670).
+    pub cause: CoarseCause,
 }
 
 /// A person vouched for this model's mesh while it was of unknown fidelity
@@ -139,6 +154,13 @@ pub struct StepSource(pub String);
 pub struct ModelSource {
     pub path: String,
     pub sha256: String,
+    /// #3691: the folder that a relative `path` is read against. `None`
+    /// is the folder of the open project file (#3686), which is what each
+    /// loaded or new link means. A save into another folder writes the
+    /// text again and records the folder here, so an undo, a redo or a
+    /// save from another door (live MCP) reads the same file. Never saved:
+    /// the project file holds the text, read against its own folder.
+    pub base: Option<std::path::PathBuf>,
 }
 
 /// The hole of a model imported from a STEP closed shell that meshes open
@@ -164,6 +186,23 @@ pub struct SolidRanges {
     pub len: usize,
     pub ranges: std::sync::Arc<[std::ops::Range<usize>]>,
 }
+
+/// The SolidCraft source faces of a model's facets (#3915): the name of
+/// each face of the design's body and the facets it became. Valid only at
+/// the `Revision` and the facet count it was landed with (`rev`, `len`);
+/// any other landing makes it stale. Saved under `source_faces`. Written by
+/// the import, update and delete commands, read and written only through
+/// `source_faces::{of, set}`.
+#[derive(Component, Debug, Clone)]
+pub struct SourceFaces {
+    pub rev: u64,
+    pub len: usize,
+    pub record: std::sync::Arc<crate::geometry::source_faces::SourceFaces>,
+}
+
+/// The B-rep face table of a STEP model (#6594): valid at (`rev`, `len`) as `SourceFaces` is, saved under the optional project key `brep_faces`; read and written only through `brep_faces::{of, set}`.
+#[derive(Component, Debug, Clone)]
+pub struct BrepFaces { pub rev: u64, pub len: usize, pub table: std::sync::Arc<crate::geometry::brep_faces::BrepFaces> }
 
 /// Selection marker (tag). Only `SelectEntity` writes it (AGENTS.md: changes
 /// go through commands); the tree and viewport read it to highlight.
@@ -192,6 +231,9 @@ pub struct StockDef {
 pub struct StockSourceOnly {
     pub source: String,
     pub print: GeomPrint,
+    /// Per-session acknowledgement to report unchanged deficits in
+    /// this incoming stock separately. Opening a project clears it.
+    pub incoming_stock_print: Option<GeomPrint>,
 }
 
 /// #2015: the workpiece material a setup's stock states. Rides the stock
@@ -234,11 +276,16 @@ pub struct GeomPrintMemo {
 /// source units, the join tolerance, the chains and the import summary;
 /// it is shared (`Arc`) and freed when the last holder goes. Written only
 /// by `ImportDxf`, `InsertText` (#2679: typed text as engraving strokes),
-/// `MoveSketch`, `DeleteEntity` and the project loader.
+/// `MoveSketch`, `CreateSketchRecipe` and `EditSketchRecipe` (#3194),
+/// `MoveChainsToLayer` and `SplitSketch` (#4581), `DeleteEntity` and the
+/// project loader. `recipe` is the shape a
+/// recipe profile was made from; `data` is always that recipe's outline.
+/// A drawing or a text has no recipe.
 #[derive(Component, Debug, Clone, PartialEq)]
 pub struct Sketch {
     pub setup: Option<String>,
     pub data: std::sync::Arc<crate::sketch_data::SketchData>,
+    pub recipe: Option<crate::sketch_recipe::SketchRecipe>,
 }
 
 /// Unit tag marking an entity as a work coordinate system origin: a
@@ -269,6 +316,25 @@ pub struct ToolDef {
     /// import to the lowest unused number in `1-99999` and frozen at legacy
     /// list position on pre-#2442 load; changed only through `SetToolNumber`.
     pub number: Option<u32>,
+}
+
+/// Signals writes to the tool picker inputs. The observers start on first
+/// use; neither the counters nor the observers are saved.
+#[derive(Component, Clone, Default)]
+pub struct ToolPickerRevisions {
+    pub(crate) tools: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pub(crate) machines: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+pub(crate) type FirstTraverseSlots =
+    std::sync::Mutex<(u64, std::collections::HashMap<(u64, u64), std::sync::Arc<Vec<crate::verify::Warning>>>)>;
+
+/// Revision-keyed cache of live first-traverse clearance warnings (#5886),
+/// shared across UI frames so unchanged frames do not clone meshes.
+#[derive(Component, Clone, Default)]
+pub struct FirstTraverseCache {
+    pub(crate) rev: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pub(crate) slots: std::sync::Arc<FirstTraverseSlots>,
 }
 
 /// A tool's modelled body (#368): a holder or assembly mesh (a vendor
@@ -333,6 +399,96 @@ impl ToolBody {
     }
 }
 
+/// #3644: one shared tool component of the document: the catalog fact
+/// (`ToolComponent`, checked when made) and where its ports, cutting
+/// point and body sit (`ComponentGeometry`). Not a component itself: the
+/// rows of [`DocumentComponents`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct DocumentComponent {
+    pub component: camcraft_tools::component::ToolComponent,
+    pub geometry: camcraft_tools::component_geometry::ComponentGeometry,
+    /// #3645: the user library copy this row was taken from, if any.
+    /// The row itself is what the document judges and posts; the link
+    /// only lets the sync status compare it with the library.
+    pub library_ref: Option<LibraryRef>,
+    /// #3646: the catalog facts of a multi-seat cutter body (`DC`,
+    /// `KAPR`, `APMX`, centre cutting, seat count). Only on a tool item;
+    /// a tool whose insert sits on such a body takes its whole milling
+    /// record from it.
+    pub milling: Option<camcraft_tools::milling_cutter::MillingBody>,
+    /// #3646: an insert's own tool material and cutting rows. Only on
+    /// an insert; each tool that cuts with it takes them.
+    pub running: Option<InsertRunning>,
+    /// #3643: a lathe component's body (boxes or facets in its own
+    /// frame) for a turning stack. A spindle stack refuses a row that
+    /// has one by name; it is never dropped in silence.
+    pub lathe_body: Option<camcraft_tools::lathe_assembly::LatheBody>,
+    /// #3643: the mesh file the row's body was read from. The body itself
+    /// is in `geometry` (spindle) or `lathe_body` (lathe); this record
+    /// only says where it came from, and holds while those are unchanged.
+    pub mesh: Option<ComponentMesh>,
+}
+
+impl DocumentComponent {
+    /// A row with no library link, no cutter facts, no running data, no
+    /// lathe body and no mesh record.
+    #[must_use]
+    pub fn new(
+        component: camcraft_tools::component::ToolComponent,
+        geometry: camcraft_tools::component_geometry::ComponentGeometry,
+    ) -> Self {
+        Self { component, geometry, library_ref: None, milling: None, running: None, lathe_body: None, mesh: None }
+    }
+}
+
+/// #3643: where a component's body came from: the mesh file's name (for
+/// display only; the file is not read again) and the frames the user
+/// stored for an STL or OBJ (none for a STEP, which states its own).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ComponentMesh {
+    pub source: String,
+    pub frames: Vec<(String, camcraft_tools::frame::Frame)>,
+}
+
+/// #3645: a document component's link to the user component library:
+/// the library id and the content hash of the copy that was taken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryRef {
+    pub id: String,
+    pub content_hash: String,
+}
+
+/// #3646: what an insert gives each tool that cuts with it, over the
+/// tool's own running data.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct InsertRunning {
+    pub tool_material: Option<camcraft_tools::cutting::ToolMaterial>,
+    /// #6120: insert grade (kept separate from the cutter body material).
+    pub insert_grade: Option<String>,
+    pub cutting: Vec<camcraft_tools::cutting_rows::CuttingRow>,
+}
+
+/// #3644: the document's component table, one row for each id (the
+/// singleton). Written only through the component commands
+/// (`crate::commands::tool_assembly`) and the project loader.
+#[derive(Component, Debug, Clone, Default, PartialEq)]
+pub struct DocumentComponents(pub Vec<DocumentComponent>);
+
+/// #3644: one node of a tool's component stack: the id of a row of
+/// [`DocumentComponents`] and how it sits on its parent (`None`: the
+/// root, on the spindle).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AssemblyLink {
+    pub component: String,
+    pub mount: Option<camcraft_tools::tool_assembly::Mount>,
+}
+
+/// #3644: the component stack a tool is built from. The tool's
+/// `ToolDef` and `ToolBody` are derived from it by `SetToolAssembly` and
+/// `EditDocumentComponent`, in the same undo step, never apart.
+#[derive(Component, Debug, Clone, PartialEq)]
+pub struct ToolAssembly(pub Vec<AssemblyLink>);
+
 /// One machine setup (M3.2 stage A): the named context that says WHICH
 /// raw material and WHICH work coordinate system an operation is
 /// machined against. The strings are entity NAMES, resolved through
@@ -394,11 +550,33 @@ impl ToolBody {
 /// through-cut allowance, XY zero, clamp clearance); `None`, the default
 /// and every earlier file, states none. Read through [`crate::sheet_job`];
 /// written only by `SetSheetJob` and the project loader.
+/// `part_in_spindle` (#3406) is a mill setup's part-in-spindle mode: the
+/// mill spindle holds the stock, and lathe tools stand on the table at
+/// their own work offsets. `None`, the default and every earlier file,
+/// states none. Read through [`crate::part_in_spindle`]; written only by
+/// `SetPartInSpindle`, `SetTableStation` and the project loader.
+/// `trunnion_pivot` and `work_datum` (#3592) are the setup's trunnion
+/// mount: where the AC trunnion's `A` pivot stands on the table for this
+/// setup (machine coordinates, mm; it wins over the machine file's
+/// `A.pivot`), and the point the work offset is set on. `None`, the
+/// default and every earlier file, states none: the machine file's pivot,
+/// the datum on the `C` platter centre. Read through
+/// [`crate::setup_trunnion`]; written only by `SetSetupTrunnion`, the
+/// datum transfer and the project loader.
+/// `wcs_from_pivot` (#5455) is the setup's WCS origin from the point its
+/// work-turning rotary pivots about (a point of the rotary line; for two
+/// rotaries, where their lines meet), mm along the document axes: the
+/// swing clauses measure the sweep from `origin - wcs_from_pivot`.
+/// `None`, the default and every earlier file, states none: the clauses
+/// read the WCS origin as the pivot, and the post says so. Read through
+/// [`crate::posting::swing_pivot`]; written only by
+/// `SetSetupWcsFromPivot`, `SetWcsOrigin` (which restates it by the
+/// origin's move, so the pivot stays put) and the project loader.
 /// `order` (#3447) is the setup's place in the program: `CreateSetup`
 /// writes the next number, so a setup added later posts later whatever
 /// its name. `None`, every earlier file, sorts first and by name
-/// ([`crate::setup::setups`]). Written only by `CreateSetup` and the
-/// project loader.
+/// ([`crate::setup::setups`]). Written only by `CreateSetup`,
+/// `ReorderSetup` (#3484) and the project loader.
 #[derive(Component, Debug, Clone, PartialEq)]
 pub struct SetupDef {
     pub stock: String,
@@ -408,6 +586,8 @@ pub struct SetupDef {
     pub part_alignment: Option<Location>,
     pub machine: Option<MachineDef>,
     pub post: Option<PostRef>,
+    /// #6542: who chose `post` (`Default` for every earlier file with a built-in post).
+    pub post_source: crate::post_source::PostSource,
     pub relative_to: Option<String>,
     pub stock_source: Option<crate::setup_stock::StockSource>,
     pub post_options: Option<PostOptions>,
@@ -415,6 +595,10 @@ pub struct SetupDef {
     pub nose_to_axis: Option<f64>,
     pub workholding_max_rpm: Option<f64>,
     pub sheet_job: Option<crate::sheet_job::SheetJob>,
+    pub part_in_spindle: Option<crate::part_in_spindle::PartInSpindle>,
+    pub trunnion_pivot: Option<[f64; 3]>,
+    pub work_datum: Option<crate::setup_trunnion::WorkDatum>,
+    pub wcs_from_pivot: Option<[f64; 3]>,
     pub order: Option<u32>,
 }
 
@@ -491,6 +675,30 @@ pub struct Operation {
     /// the post (and the program sim that judges it) skip it; it still
     /// generates, and un-suppressing restores it as it was.
     pub suppressed: bool,
+    /// Optional per-operation spindle speed override in rpm (#5172).
+    /// `None` uses the mounted tool's `Tool::rpm` (byte-identical to
+    /// existing documents).
+    pub spindle_rpm: Option<f64>,
+}
+
+/// Why the last generation of an operation failed (#4480). Written only by
+/// the `RecordGenerationFailure` command; a successful `GenerateOperation`
+/// removes it. The old cache (if any) stays for reference, but the post
+/// refuses the operation while the record applies. The record applies only
+/// while the live inputs still have its stamp (see `operation::failure`).
+#[derive(Component, Debug, Clone, PartialEq)]
+pub struct GenFailure {
+    /// The stamp of the inputs that the failed run read. Inputs that
+    /// cannot be stamped (the stock or the source is gone) get no record.
+    pub stamp: GenStamp,
+    /// The refusal, in the generator's words.
+    pub message: String,
+    /// The spot that the refusal names, world coordinates, if any.
+    pub at: Option<[f64; 3]>,
+    /// The program ahead was not ready (previous-operations rest mode):
+    /// the record then applies only while that stays true, so a repair of
+    /// the operation ahead ends it, also when it gives the same path.
+    pub ahead: bool,
 }
 
 /// User-facing operation label, explicit position within its setup, and
@@ -517,6 +725,71 @@ pub struct ProgramEntry {
     pub setup: Option<String>,
     /// Left out of the posted program, like a suppressed operation.
     pub suppressed: bool,
+}
+
+/// How a pattern folder (#3012) puts its copies in the program.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PatternOrder {
+    /// Each member operation cuts every enabled copy in one section,
+    /// so its tool changes once.
+    #[default]
+    ByTool,
+    /// Every member operation cuts one copy, then the next copy.
+    ByPart,
+}
+
+/// The copies of a pattern folder (#3012). Directions are unit vectors
+/// in the XY plane of the setup's WCS; spacings are millimetres. Copy 1
+/// is the members' own place.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PatternKind {
+    Linear { dir: [f64; 3], count: u32, spacing: f64 },
+    Grid { dir1: [f64; 3], count1: u32, spacing1: f64, dir2: [f64; 3], count2: u32, spacing2: f64 },
+}
+
+/// A pattern folder in the operation list (#3012): member operations of
+/// one setup, posted again at each enabled copy, all in the setup's WCS.
+/// Like a `ProgramEntry` it is not an `Operation` and takes its row by
+/// `OperationMeta::order`; its members stand directly after it.
+#[derive(Component, Debug, Clone, PartialEq)]
+pub struct PatternDef {
+    /// The setup it stands in, the `Operation::setup` law.
+    pub setup: Option<String>,
+    /// Suppressed: no copies; the members post once, as plain operations.
+    pub suppressed: bool,
+    pub order_mode: PatternOrder,
+    pub kind: PatternKind,
+    /// Member operation keys, in folder order.
+    pub members: Vec<String>,
+    /// 1-based copy numbers left out of the program.
+    pub disabled_instances: Vec<u32>,
+}
+
+/// Persistent organisation for ordinary part models. The entity's [`Name`]
+/// is the stable key; the label and member list are document data, not CAM
+/// geometry. A group has one membership owner and no transform of its own.
+#[derive(Component, Debug, Clone, PartialEq, Eq)]
+pub struct ModelGroupDef {
+    /// User-facing Browser label.
+    pub label: String,
+    /// Stable display position among model groups.
+    pub order: u32,
+    /// Member model keys, in Browser order.
+    pub members: Vec<String>,
+}
+
+/// A named pick list of the document (#5985), shared by reference. The
+/// entity's [`Name`] is the stable key `GeometryN`; the label is what a
+/// person sees. It belongs to the document, not to a setup, and has no
+/// type: each operation's kind decides what the picks mean.
+#[derive(Component, Debug, Clone, PartialEq)]
+pub struct GeometryDef {
+    /// User-facing label, unique among geometries.
+    pub label: String,
+    /// Stable display position among geometries.
+    pub order: u32,
+    /// The picks, never empty, without repeats.
+    pub items: Vec<GeoSel>,
 }
 
 /// The cached result of generating an operation: the path plus the
@@ -572,24 +845,7 @@ pub struct MachineDef {
     pub machine: Option<crate::machine::def::Machine>,
 }
 
-/// Which post script the document runs (M3.3 A/B), a flecs singleton
-/// like `MachineDef`: setup furniture, never a browser row.
-/// `Builtin` is the app's own shipped default - the first registry
-/// entry, and the meaning of a project file with no post choice at
-/// all; `Named` addresses a shipped registry entry by name (M3.3 B:
-/// names are stable across registry growth, indices are not, so the
-/// document stores the name); `File` names the user's `.cps` by path -
-/// all validated when selected (the `SelectPost` constructor compiles
-/// files, checks names against the registry), re-read at post time and
-/// refused by name if they went missing, never silently swapped back
-/// to the default.
-#[derive(Component, Debug, Clone, Default, PartialEq)]
-pub enum PostRef {
-    #[default]
-    Builtin,
-    Named(String),
-    File(String),
-}
+pub use crate::post_source::PostRef; // moved with its source record (#6542)
 
 /// Per-post declared script option overrides (`declaredOptions`), keyed by
 /// canonical post key (`builtin:<Name>` or `file:<Path>`). Empty maps are pruned
@@ -643,12 +899,12 @@ impl PostScriptOptions {
         let aliased: Vec<String> = self
             .by_post
             .keys()
-            .filter(|k| crate::posting::agie::current_key(k) != **k)
+            .filter(|k| crate::posting::aliases::current_key(k) != **k)
             .cloned()
             .collect();
         for old in aliased {
             if let Some(v) = self.by_post.remove(&old) {
-                self.by_post.entry(crate::posting::agie::current_key(&old)).or_insert(v);
+                self.by_post.entry(crate::posting::aliases::current_key(&old)).or_insert(v);
             }
         }
     }
@@ -822,15 +1078,13 @@ pub struct ProgramInfo {
     pub comment: Option<String>,
 }
 
-/// The thread-output choice of [`PostOptions`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum ThreadingOutput {
-    /// Every pass as synchronized G32 moves - the stream's own passes.
-    #[default]
-    G32Passes,
-    /// One G76 multi-pass threading cycle per thread record.
-    G76Cycle,
-}
+/// Document work-offset pick when no setup is declared (#6132; 0-based, `None` = offset 1).
+#[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DocumentWorkOffset(pub Option<usize>);
+
+#[path = "schema_post_enums.rs"]
+mod post_enums;
+pub use post_enums::ThreadingOutput;
 
 /// Which theme the user wears (M6.1 C), a flecs singleton. Since #877 a
 /// user preference, not a document setting: `app::prefs` keeps it per
@@ -868,22 +1122,8 @@ pub enum ColorVision {
     Tritan,
 }
 
-impl ColorVision {
-    /// Every mode, Off first - the picker's row order.
-    pub const ALL: [ColorVision; 4] =
-        [ColorVision::Off, ColorVision::Protan, ColorVision::Deutan, ColorVision::Tritan];
-
-    /// The picker's label.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            ColorVision::Off => "Off",
-            ColorVision::Protan => "Protanopia",
-            ColorVision::Deutan => "Deuteranopia",
-            ColorVision::Tritan => "Tritanopia",
-        }
-    }
-}
+#[path = "schema_color_vision.rs"]
+mod color_vision;
 
 /// The document's workpiece material (M13.2), a flecs singleton set
 /// by `SetWorkMaterial` and saved with the project. `None` (and an
@@ -927,6 +1167,8 @@ pub fn register_schema(world: &World) {
     world.component::<ModelSource>();
     world.component::<MeshOpen>();
     world.component::<SolidRanges>();
+    world.component::<SourceFaces>();
+    world.component::<BrepFaces>();
     world.component::<Selected>();
     world.component::<StockDef>();
     world.component::<StockSourceOnly>();
@@ -936,20 +1178,29 @@ pub fn register_schema(world: &World) {
     world.component::<Sketch>();
     world.component::<WcsFlip>();
     world.component::<ToolDef>();
+    world.component::<ToolPickerRevisions>();
+    world.component::<FirstTraverseCache>();
     world.component::<ToolBody>();
     world.component::<ToolCutter>();
+    world.component::<DocumentComponents>();
+    world.component::<ToolAssembly>();
     world.component::<Operation>();
     world.component::<OperationMeta>();
     world.component::<ProgramEntry>();
+    world.component::<PatternDef>();
+    world.component::<ModelGroupDef>();
+    world.component::<GeometryDef>();
     world.component::<Toolpath>();
+    world.component::<GenFailure>();
     world.component::<Units>();
     world.component::<MachineDef>();
     world.component::<PostRef>();
+    world.component::<crate::post_source::PostSource>();
     world.component::<PostOptions>();
     world.component::<ThemeRef>();
-    world.component::<PostOptions>();
     world.component::<PostScriptOptions>();
     world.component::<ProgramInfo>();
+    world.component::<DocumentWorkOffset>();
     world.component::<ColorVision>();
     world.component::<WorkMaterialDef>();
     world.component::<RibbonPins>();

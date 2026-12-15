@@ -104,6 +104,28 @@ pub(crate) fn disc_clears(region: &Region, c: Point2, margin: f64) -> bool {
     c.x.is_finite() && c.y.is_finite() && region.contains(c) && boundary_clears(region, c, margin)
 }
 
+/// The one helix-radius law (#4704), asked by every operation that can
+/// enter on a helix (its entry, or its level transition): the radius
+/// must be positive, because a helix of radius 0 is an axial plunge in
+/// disguise that slips past the centre-cutting refusal. `cap` is the
+/// roughing ladders' bound (the tool radius, so the helix cuts its own
+/// core); `None` where the fit is certified per level against the room
+/// instead (contour, slot, bore). `None` is a clean pass; `Some` is the
+/// refusal text. Our own law, from the Prime Directive.
+#[must_use]
+pub fn helix_radius_refusal(entry: Entry3D, links: &crate::links::Links, radius: f64, cap: Option<f64>) -> Option<String> {
+    if entry != Entry3D::Helix && links.transition != Some(Entry3D::Helix) {
+        return None;
+    }
+    let bound = cap.map_or(String::new(), |c| format!(" and at most the tool radius {c} mm"));
+    if !(radius.is_finite() && radius > 0.0) {
+        return Some(format!(
+            "helix radius must be positive{bound} (got {radius} mm): a helix of radius 0 is an axial plunge"
+        ));
+    }
+    cap.filter(|&c| radius > c).map(|_| format!("helix radius must be positive{bound} (got {radius} mm)"))
+}
+
 /// The engagement law, in one line of trigonometry: a pass that bites
 /// a wall face radially by `a` with a disc of radius `r` contacts it
 /// over a half-angle `theta` with `a = r (1 - cos theta)` - the sagitta

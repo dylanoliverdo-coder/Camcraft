@@ -12,7 +12,10 @@
 
 use flecs_ecs::prelude::World;
 
-use camcraft_app::commands::{AddTool, CreateOperation, GenerateOperation, History, ImportModel, LoadMachine, SetStock};
+use camcraft_app::commands::{
+    AddTool, CreateOperation, CreateSetup, GenerateOperation, History, ImportModel, LoadMachine, SetSetupWcsFromPivot,
+    SetStock,
+};
 use camcraft_app::geo2d::Point2;
 use camcraft_app::geometry::{Mesh, Point3, Triangle, IDENTITY_Q};
 use camcraft_app::machining3d::Entry3D;
@@ -73,6 +76,7 @@ fn slot(tilt: Option<Tilt>) -> OpParams {
         tilt,
         extend_start: 0.0,
         extend_end: 0.0,
+        floor_radius: 0.0,
         picks: Default::default(),
     }
 }
@@ -94,6 +98,9 @@ fn world_with(bar: ImportModel) -> World {
     let loc = Location { pos: Point3::new(LEN * 0.5, 0.0, -R), rot: IDENTITY_Q };
     let stock = StockShape::Box { dx: LEN, dy: 2.0 * R, dz: 2.0 * R };
     history.execute(&world, SetStock::new(&world, stock, loc).expect("stock"));
+    // #5455: the bar lies on the A line, so the WCS origin is on the pivot.
+    history.execute(&world, CreateSetup::new(&world, None, None).expect("setup"));
+    history.execute(&world, SetSetupWcsFromPivot::new(&world, "Setup1", Some([0.0; 3])).expect("pivot"));
     for (op, tilt) in [("S0", None), ("S90", tilt(90.0)), ("S-90", tilt(-90.0))] {
         history.execute(&world, CreateOperation::new(&world, op, "EM-0600-4FL", SrcRef::Stock, slot(tilt)).expect("create"));
         history.execute(&world, GenerateOperation::new(&world, op).expect("generate"));

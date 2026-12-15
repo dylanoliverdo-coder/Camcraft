@@ -9,9 +9,11 @@
 //! in one revolution; the tool enters and leaves on a tangential arc;
 //! the depth may be taken in several radial passes; the feed is stated
 //! at the cutting edge and programmed at the tool centre, scaled by
-//! centre-circle over edge-circle. Thread depths are the ISO metric
-//! profile's (ISO 724: internal 0.5413 x pitch; ISO 965-1 / DIN 13:
-//! external 0.6134 x pitch). Screw handedness and the G2/G3 sense are
+//! centre-circle over edge-circle. Thread depths are those of the mill's
+//! form (#987, `camcraft_tools::thread_form`): the ISO metric profile's
+//! (ISO 724: internal 0.5413 x pitch; ISO 965-1 / DIN 13: external
+//! 0.6134 x pitch), or the Whitworth profile's (BS 84 / ISO 228-1:
+//! 0.640327 x pitch). Screw handedness and the G2/G3 sense are
 //! RS-274 / ISO 6983's ([`ThreadHand`]). Written clean-room from those
 //! statements; no CAM product's output was consulted.
 //!
@@ -31,6 +33,14 @@
 //! semicircle from the axis, which by the inscribed-angle theorem is on
 //! the helix at every point).
 //!
+//! Starts (#4740). A multi-start thread's lead is `starts x pitch`
+//! (Machinery's Handbook, "Screw thread systems"): the helix travels one
+//! lead per turn, and each start is the whole pass ladder turned by
+//! `360 / starts` degrees about the axis - a turn of that angle moves a
+//! helix of that lead by exactly one pitch along the axis, so the rides
+//! lay `starts` grooves one pitch apart. A multi-form mill's rows stand
+//! one pitch apart, so on every turned ride each row lies in a groove.
+//!
 //! Prime Directive: the tool tip never goes below the feature's floor
 //! (a through hole's floor is one pitch below its exit); no rapid runs
 //! below the feature's top - every move in the bore or beside the boss
@@ -45,10 +55,10 @@ use crate::geo2d::Point2;
 use crate::geometry::Point3;
 
 use super::face::GenError;
-pub use super::thread_passes::{PassSchedule, ThreadPasses, MAX_SPRING_PASSES};
+pub use super::thread_passes::{PassSchedule, ThreadPasses, MAX_SPRING_PASSES, MAX_THREAD_STARTS};
 
 pub use camcraft_tools::thread_mill::{
-    EXTERNAL_DEPTH_PER_PITCH as EXTERNAL_THREAD_DEPTH_PER_PITCH, INTERNAL_DEPTH_PER_PITCH as THREAD_DEPTH_PER_PITCH,
+    ThreadForm, EXTERNAL_DEPTH_PER_PITCH as EXTERNAL_THREAD_DEPTH_PER_PITCH, INTERNAL_DEPTH_PER_PITCH as THREAD_DEPTH_PER_PITCH,
 };
 
 /// One feature to thread, depths in world Z. On a hole `radius` is the
@@ -78,6 +88,9 @@ pub struct ThreadParams {
     pub holes: Vec<ThreadHole>,
     /// The thread's lead per turn, mm.
     pub pitch: f64,
+    /// The profile the mill's teeth are ground to (#987): it decides the
+    /// thread depth this ride cuts to.
+    pub form: ThreadForm,
     /// Across the tooth crests.
     pub tool_diameter: f64,
     /// Rows of teeth along the axis: 1 rides one turn per thread (a
@@ -114,10 +127,18 @@ pub struct ThreadParams {
 }
 
 impl ThreadParams {
-    /// The radial thread depth this ride cuts, mm.
+    /// The radial thread depth this ride cuts, mm: the depth law of the
+    /// mill's form (#987).
     #[must_use]
     pub fn depth(&self) -> f64 {
-        self.pitch * if self.external { EXTERNAL_THREAD_DEPTH_PER_PITCH } else { THREAD_DEPTH_PER_PITCH }
+        self.form.depth(self.pitch, self.external)
+    }
+
+    /// The helix's axial travel per turn, mm (#4740): `starts x pitch`.
+    /// A single-start thread's lead is its pitch.
+    #[must_use]
+    pub fn lead(&self) -> f64 {
+        f64::from(self.passes.starts.max(1)) * self.pitch
     }
 
     /// Orbit sense: counter-clockwise seen from +Z when true. Climb
@@ -235,7 +256,10 @@ impl ThreadParams {
                     x.xy.y
                 ));
             }
-            return Ok(());
+            // #987: the lead arcs keep the form of the lead they ride.
+            let depths = self.passes.depths(h, self.infeed);
+            let lead = super::boss_lead_refusal(self.form, self.pitch, self.passes.starts, self.tool_diameter, x.xy, x.radius, &depths);
+            return lead.map_or(Ok(()), at);
         }
         if x.stepped {
             return at(format!(
@@ -291,6 +315,9 @@ impl HolePlan {
     pub(super) fn of(p: &ThreadParams, x: &ThreadHole) -> Result<Self, GenError> {
         let r = p.tool_diameter * 0.5;
         let h = p.depth();
+        // #4740: the helix travels one LEAD per turn; the thread depth
+        // and the rows of a multi-form mill stay at the pitch.
+        let lead = p.lead();
         let passes: Vec<Pass> = p
             .passes
             .depths(h, p.infeed)
@@ -300,11 +327,11 @@ impl HolePlan {
                     let rho = x.radius + r - d;
                     // A quarter arc of the tool's own radius: its axial
                     // travel at the helix's rate per unit of path.
-                    (rho, p.pitch * r / (4.0 * rho), rho / (rho - r))
+                    (rho, lead * r / (4.0 * rho), rho / (rho - r))
                 } else {
                     let rho = x.radius - r + d;
-                    // The semicircle from the axis: a quarter pitch.
-                    (rho, p.pitch * 0.25, rho / (rho + r))
+                    // The semicircle from the axis: a quarter lead.
+                    (rho, lead * 0.25, rho / (rho + r))
                 };
                 Pass { rho, lead_z, feed: (p.feed * scale * 1000.0).round() / 1000.0 }
             })
@@ -314,13 +341,13 @@ impl HolePlan {
         let span = x.top_z - floor - lead_max;
         let per_level = f64::from(p.rows) * p.pitch;
         let (turns, levels) = if p.rows == 1 {
-            (((span / p.pitch) - 1e-9).ceil().clamp(1.0, 100_000.0) as u32, 1)
+            (((span / lead) - 1e-9).ceil().clamp(1.0, 100_000.0) as u32, 1)
         } else {
             (1, ((span / per_level) - 1e-9).ceil().clamp(1.0, 100_000.0) as u32)
         };
         let lows: Vec<f64> = (0..levels).map(|k| floor + f64::from(k) * per_level).collect();
         let last = lows.last().copied().unwrap_or(floor);
-        let run_out = last + 2.0 * lead_max + f64::from(turns) * p.pitch;
+        let run_out = last + 2.0 * lead_max + f64::from(turns) * lead;
         if !(run_out.is_finite() && passes.iter().all(|q| q.rho.is_finite() && q.rho > 0.0 && q.feed > 0.0)) {
             return Err(GenError::Invalid("thread ride left the finite horizon".into()));
         }

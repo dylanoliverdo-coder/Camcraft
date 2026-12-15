@@ -6,7 +6,7 @@
 //! lathe or a mill-turn), and on any setup that already states a limit.
 //! Provenance: our own page law (issue #1031); no vendor material consulted.
 
-use egui::{DragValue, Ui};
+use egui::Ui;
 
 use camcraft_app::machine::Kind;
 use camcraft_app::{setup_mount, setup_workholding};
@@ -29,12 +29,15 @@ pub(super) fn row(ui: &mut Ui, state: &mut State, name: &str) {
         return;
     }
     let held = setup_workholding::of(&state.world, Some(name));
-    let id = ui.id().with(("setup_workholding_draft", name));
+    let id = ui.scope_id().with(("setup_workholding_draft", name));
     let mut draft: f64 = ui.data_mut(|d| *d.get_temp_mut_or_insert_with(id, || held.unwrap_or(2000.0)));
     let mut queued: Option<Option<f64>> = None;
     ui.horizontal(|ui| {
-        ui.label(ROW_LABEL);
-        ui.add(DragValue::new(&mut draft).speed(10.0).range(1.0..=setup_workholding::MAX_STATED_RPM).suffix(" rpm"));
+        // #1119: the row's label is the field's accessible name.
+        let lab = ui.label(ROW_LABEL);
+        // #5038: the seam's commit policy - focus without typing writes nothing.
+        let field = super::fields::numeric::Field { suffix: " rpm", ..super::fields::numeric::Field::new(10.0) };
+        super::fields::numeric::add(ui, &mut draft, 1.0..=setup_workholding::MAX_STATED_RPM, field).labelled_by(lab.id);
         let hover = "The chuck's or collet's rated maximum rpm. Constant surface speed is clamped to it \
                      (with the machine's and the tool's), and a constant-rpm turning operation over it is \
                      refused at the post.";

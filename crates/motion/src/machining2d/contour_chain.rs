@@ -17,6 +17,8 @@ use crate::plunge_law;
 
 use super::arcs::{fit_arcs_sided, lead_in, lead_out, push_segs, walk_tangent};
 use super::contour::{ContourParams, air_side};
+use super::contour_comp;
+use super::contour_comp_open;
 use super::face::GenError;
 
 /// Contour along an open chain: a run whose ends stop mid-edge instead of
@@ -31,11 +33,36 @@ use super::face::GenError;
 /// reused. Between levels the tool lifts to clearance, or to the retract
 /// plane when that is the level link; a keep-down link has no area to be
 /// proved against here and lifts to the retract plane, named.
+/// A start pick must equal the endpoint selected by climb; it does not
+/// reverse or trim the run. Callers that offset a source run must prove
+/// its pick mapping or refuse the source pick before calling this function.
 ///
 /// Half the tool overhangs the run on either side; a verifier told about
 /// a surrounding region reads that as the wall it is, and says so.
 pub fn contour_along_chain(
     pts: &[Point2],
+    p: &ContourParams,
+) -> Result<Toolpath, GenError> {
+    contour_comp_open::refuse_centerline(p)?;
+    walk_open_chain(pts, None, p)
+}
+
+/// Contour along a sided open chain (`ride` already offset to the air side
+/// in climb order, material on its RIGHT). Supports `Compensation::Wear`
+/// and `Compensation::Control` (when `wall`, the part contour at stock to
+/// leave in climb order, is supplied).
+pub fn contour_along_sided_chain(
+    ride: &[Point2],
+    wall: Option<&[Point2]>,
+    p: &ContourParams,
+) -> Result<Toolpath, GenError> {
+    contour_comp_open::door(p)?;
+    walk_open_chain(ride, wall, p)
+}
+
+fn walk_open_chain(
+    pts: &[Point2],
+    wall: Option<&[Point2]>,
     p: &ContourParams,
 ) -> Result<Toolpath, GenError> {
     p.validate()?;
@@ -45,13 +72,14 @@ pub fn contour_along_chain(
         ));
     }
     if let Some(q) = p.picks.first(PickRole::Start).map(|k| k.xy) {
-        // #1448: an open run starts at one of its ends; a picked start
-        // there is a later slice - refused by name, never ignored.
-        return Err(GenError::Invalid(format!(
-            "start point ({:.3}, {:.3}): an open chain starts at its end - a picked start is \
-             taken only on closed contours yet; clear the start point",
-            q.x, q.y
-        )));
+        let start = if p.climb { pts[0] } else { pts[pts.len() - 1] };
+        if q != start {
+            return Err(GenError::Invalid(format!(
+                "start point ({:.3}, {:.3}): an open chain starts at the endpoint chosen by climb; \
+                 pick that exact endpoint or clear the start point",
+                q.x, q.y
+            )));
+        }
     }
     if let Some(q) = p.picks.first(PickRole::Exit).map(|k| k.xy) {
         // #1473: likewise an open run leaves at its other end.
@@ -106,7 +134,7 @@ pub fn contour_along_chain(
     }
     let hop = p.retract_z.min(p.clearance_z);
     let lift_z = match p.links.level {
-        Link::Clearance => p.clearance_z,
+        Link::Clearance | Link::Auto => p.clearance_z,
         Link::Retract => hop,
         Link::KeepDown => {
             if zs.len() > 1 {
@@ -125,14 +153,18 @@ pub fn contour_along_chain(
         }
         let cur = b.at();
         b.push(MoveKind::Rapid, Point3::new(entry.x, entry.y, cur.z), None);
-        // The stock beside the run is not proved cleared: the one plunge
-        // law refuses a tool that is not centre-cutting by name.
-        let cc = p.links.approach.center_cutting;
-        plunge_law::guard(&mut b, cc, p.tool_diameter * 0.5, entry, z, p.entry_top(), "the dive at the lead-in");
-        b.push(MoveKind::Plunge, Point3::new(entry.x, entry.y, z), Some(p.plunge_feed));
+        plunge_open_chain(&mut b, p, entry, z);
+        let lead_at = b.moves_len();
         push_segs(&mut b, &lead, z, p.feed);
+        let walk_at = b.moves_len();
         push_segs(&mut b, &walk, z, p.feed);
+        let out_at = b.moves_len();
         push_segs(&mut b, &out, z, p.feed);
+        let out_end = b.moves_len();
+        if contour_comp::wanted(p) {
+            contour_comp_open::push_span(&mut b, p, wall, lead_at, walk_at, out_at, out_end)
+                .map_err(|e| e.with_ghost_moves(b.moves()))?;
+        }
     }
     let cur = b.at();
     b.push(MoveKind::Rapid, Point3::new(cur.x, cur.y, p.clearance_z), None);
@@ -146,4 +178,17 @@ pub fn contour_along_chain(
         return Err(GenError::Invalid("path left the finite horizon".into()));
     }
     Ok(path)
+}
+
+/// Feed down at the start of an open run or a protected piece of that run.
+pub(super) fn plunge_open_chain(b: &mut PathBuilder, p: &ContourParams, entry: Point2, z: f64) {
+    // The stock beside the run is not proved cleared: the one plunge
+    // law refuses a tool that is not centre-cutting by name unless its
+    // dive disc clears the setup's stock (#5438).
+    let a = &p.links.approach;
+    let mat_top = p.entry_top();
+    let cc = a.center_cutting || !p.over_stock(entry);
+    plunge_law::guard(b, cc, p.tool_diameter * 0.5, entry, z, mat_top, "the dive at the lead-in");
+    // Open runs in Auto feed from the lift plane.
+    super::axial_entry::plunge_contour(b, p, entry, z, p.plunge_feed);
 }

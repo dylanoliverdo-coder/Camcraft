@@ -1,6 +1,7 @@
 //! Undoable commands for DXF/profile fixtures and STEP profile derivation (#744).
 //! Provenance: clean-room composition of `FixtureProfile` with app command history.
 
+use camcraft_geometry::dxf::Unit;
 use flecs_ecs::prelude::World;
 
 use crate::commands::fixture::{check_location, require_writable};
@@ -62,28 +63,35 @@ impl InsertProfileFixture {
     }
 
     /// Import a turning spun fixture (chuck, jaw, collet, faceplate) from ASCII DXF bytes.
+    /// `units` is the drawing unit of a file that states none; without it
+    /// such a file is refused by name (#4711).
     pub fn from_dxf_spun(
         world: &World,
         base_name: &str,
         bytes: &[u8],
+        units: Option<Unit>,
         setup_name: Option<&str>,
         location: Location,
     ) -> Result<Self, CommandError> {
-        let profile = FixtureProfile::spun_from_dxf(bytes).map_err(CommandError::Invalid)?;
+        let profile = FixtureProfile::spun_from_dxf_with_units(bytes, units)
+            .map_err(CommandError::Invalid)?;
         Self::new(world, base_name, profile, setup_name, location)
     }
 
     /// Import a milling extruded fixture from ASCII DXF bytes along `axis`.
+    /// `units` is the drawing unit of a file that states none (#4711).
+    #[allow(clippy::too_many_arguments)]
     pub fn from_dxf_extruded(
         world: &World,
         base_name: &str,
         bytes: &[u8],
+        units: Option<Unit>,
         setup_name: Option<&str>,
         axis: ExtrudeAxis,
         depth_mm: Option<f64>,
         location: Location,
     ) -> Result<Self, CommandError> {
-        let profile = FixtureProfile::extruded_from_dxf(bytes, axis, depth_mm)
+        let profile = FixtureProfile::extruded_from_dxf_with_units(bytes, axis, depth_mm, units)
             .map_err(CommandError::Invalid)?;
         Self::new(world, base_name, profile, setup_name, location)
     }

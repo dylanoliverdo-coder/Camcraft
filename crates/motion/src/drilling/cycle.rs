@@ -1,7 +1,7 @@
 //! Split from `drilling.rs` by M5.0.1; structure only.
 
 use super::hole::{
-    auto_kind, through_tip_run, CHIP_BREAK, CycleChoice, CycleParams, FIT_TOL, Hole, SPOT_DEPTH,
+    auto_kind, peck_step, through_tip_run, CHIP_BREAK, CycleChoice, CycleParams, FIT_TOL, Hole, SPOT_DEPTH,
 };
 
 use crate::cl::{lattice, Cycle, CycleKind, MoveKind, PathBuilder, Toolpath};
@@ -18,10 +18,13 @@ pub fn drill(p: &CycleParams) -> Result<Toolpath, GenError> {
     if !(d.is_finite() && d > 0.0) || !p.r_z.is_finite() || !p.clearance_z.is_finite() {
         return Err(GenError::Invalid("drill tool or heights not usable".into()));
     }
+    if p.hop_z.is_some_and(|z| !z.is_finite()) || p.bottom_z.is_some_and(|z| !z.is_finite()) {
+        return Err(GenError::Invalid("drill override heights not usable".into()));
+    }
     if !p.holes.iter().all(|h| h.all_finite() && h.radius > 0.0 && h.floor_z < h.entry_z) {
         return Err(GenError::Invalid("malformed hole list".into()));
     }
-    if !(p.feed.is_finite() && p.plunge_feed.is_finite() && p.dwell.is_finite() && p.dwell >= 0.0) {
+    if !(p.peck.is_finite() && p.feed.is_finite() && p.plunge_feed.is_finite() && p.dwell.is_finite() && p.dwell >= 0.0) {
         return Err(GenError::Invalid("cycle parameters not usable".into()));
     }
     if !(p.through_clear.is_finite() && p.through_clear >= 0.0) {
@@ -80,17 +83,34 @@ pub fn drill(p: &CycleParams) -> Result<Toolpath, GenError> {
         };
         // #261 part 2: every refusal about this hole points at its mouth.
         let mouth = Point3::new(h.xy.x, h.xy.y, h.entry_z);
-        if bottom >= p.r_z {
+        if !bottom.is_finite() || bottom >= p.r_z {
             return Err(GenError::invalid_at(
                 format!("hole at ({}, {}) bottoms at {bottom}, not below the R plane {}", h.xy.x, h.xy.y, p.r_z),
                 mouth,
             ));
         }
         let kind = match p.cycle {
-            CycleChoice::Auto => auto_kind(p.tool.kind, p.r_z - bottom, d),
+            // #2443: the depth in material - from the higher of the mouth
+            // and the material over it (`material_top`), never above the
+            // R plane: the air between them is not depth, uncut stock is.
+            CycleChoice::Auto => auto_kind(p.tool.kind, material_top(p, i, h) - bottom, d),
             _ => resolve_choice(p),
         };
         refuse_solid_cycle(p.tool, kind, mouth)?;
+        // #3573: a counterbore wider than the hole is cut to a stated
+        // depth. With none it would follow the narrow hole to its floor.
+        if p.tool.kind == ToolKind::Counterbore && p.bottom_z.is_none() && (h.stepped || 0.5 * d > h.radius + FIT_TOL) {
+            return Err(GenError::invalid_at(
+                format!(
+                    "counterbore dia. {d} is wider than the dia. {} hole at ({}, {}): state the counterbore depth \
+                     (the hole bottom) - without it the cycle would run to the hole's floor",
+                    2.0 * h.radius,
+                    h.xy.x,
+                    h.xy.y
+                ),
+                mouth,
+            ));
+        }
         // The bore door (M8.3): the slide's whole cutting diameter
         // travels inside the hole's wall, so a tool wider than the
         // wall's radius is a wall-cutting plunge. And a stepped hole
@@ -132,9 +152,9 @@ pub fn drill(p: &CycleParams) -> Result<Toolpath, GenError> {
                 b.push(MoveKind::Rapid, Point3::new(h.xy.x, h.xy.y, p.r_z), None);
             }
             CycleKind::Peck | CycleKind::Deep => {
-                let auto = if kind == CycleKind::Peck { 3.0 * d } else { d };
-                let step = if p.peck > 0.0 { p.peck } else { auto }.max(0.25 * d);
-                if !(step.is_finite() && step > 0.0) || (p.r_z - bottom) / step > 4096.0 {
+                let step = peck_step(p.peck, kind, d);
+                let travel = p.r_z - bottom;
+                if !(step.is_finite() && step > 0.0 && travel.is_finite()) || travel / step > 4096.0 {
                     return Err(GenError::Invalid("peck plan unusable".into()));
                 }
                 peck = step;
@@ -153,7 +173,11 @@ pub fn drill(p: &CycleParams) -> Result<Toolpath, GenError> {
                         p.r_z
                     };
                     b.push(MoveKind::Rapid, Point3::new(h.xy.x, h.xy.y, up), None);
-                    t = (t - step).max(bottom);
+                    let next = (t - step).max(bottom);
+                    if next >= t {
+                        return Err(GenError::Invalid("peck plan unusable: a peck makes no progress".into()));
+                    }
+                    t = next;
                 }
                 if kind == CycleKind::Peck {
                     b.push(MoveKind::Rapid, Point3::new(h.xy.x, h.xy.y, p.r_z), None);
@@ -241,6 +265,10 @@ pub fn drill(p: &CycleParams) -> Result<Toolpath, GenError> {
 /// `at` is the hole's mouth: the sentence names its X and Y, the
 /// refusal points at it (#261 part 2).
 pub(super) fn refuse_solid_cycle(tool: &crate::tools::Tool, kind: CycleKind, at: Point3) -> Result<(), GenError> {
+    // #3573: no check reads a counterbore's pilot yet, on any cycle.
+    if let Some(why) = camcraft_tools::hole_kinds::cycle_refusal(tool) {
+        return Err(GenError::invalid_at(why, at));
+    }
     if tool.center_cutting
         || matches!(kind, CycleKind::Tap | CycleKind::FloatingTap | CycleKind::Bore | CycleKind::BackBore | CycleKind::Ream | CycleKind::FineBore)
     {
@@ -257,12 +285,20 @@ pub(super) fn refuse_solid_cycle(tool: &crate::tools::Tool, kind: CycleKind, at:
     ))
 }
 
+/// The top of the material over hole `i` (#2443): the higher of its mouth
+/// and the caller's material top there, clamped to the R plane.
+fn material_top(p: &CycleParams, i: usize, h: &Hole) -> f64 {
+    let over = p.material_top.get(i).copied().filter(|z| z.is_finite());
+    over.map_or(h.entry_z, |z| z.max(h.entry_z)).min(p.r_z)
+}
+
 pub(super) fn resolve_choice(p: &CycleParams) -> CycleKind {
     match p.cycle {
         CycleChoice::Auto => CycleKind::Drill, // never taken: drill() routes Auto through auto_kind
         CycleChoice::Spot => CycleKind::Spot,
         CycleChoice::Drill => CycleKind::Drill,
         CycleChoice::Peck => CycleKind::Peck,
+        CycleChoice::Deep => CycleKind::Deep,
         CycleChoice::Tap => CycleKind::Tap,
         CycleChoice::FloatingTap => CycleKind::FloatingTap,
         CycleChoice::Bore => CycleKind::Bore,

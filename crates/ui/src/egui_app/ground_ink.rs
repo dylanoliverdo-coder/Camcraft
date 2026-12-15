@@ -1,79 +1,29 @@
 //! The light-viewport inks (#698): on a light ground the viewport's
 //! overlay, wire and palette inks flip to darker sets that clear 3:1
 //! (WCAG 1.4.11) against the ground, while the dark set stays the house
-//! look byte for byte. The dark values are the consts they already were
-//! (interact.rs, boundary_viz.rs, colorvision's EDGE_WIRE); the light
-//! values are ours, pinned by `viewport_ground_tests`.
+//! look byte for byte. The overlay and wire inks of both grounds are in
+//! the line-ink table (`theme/line_inks.rs`, #4209), pinned by
+//! `viewport_ground_tests`. The light-ground palettes are in the token
+//! table (`theme/verdict.rs`, #1120).
 //! Provenance: our own palette, specced from the WCAG 2.x contrast
 //! definition `contrast` implements; no HSMWorks material consulted.
 
 use egui::Color32;
 
-use super::colorvision::{EDGE_WIRE, Semantic};
-use super::{contrast, theme};
+use super::theme;
+use super::theme::LineInks;
 
-/// The luminance past which a ground counts as light (mid-grey sits at
-/// 0.18; dark's ink is 0.02, light's 0.85).
-const LIGHT_GROUND: f64 = 0.18;
+/// Whether a ground reads light. The test and its threshold moved to the
+/// UI kit with the theme (#4394); the old path stays for the viewport.
+pub use super::contrast::light_ground;
 
-/// Whether a ground reads light.
-#[must_use]
-pub fn light_ground(ground: Color32) -> bool {
-    contrast::luma(ground) > LIGHT_GROUND
-}
-
-/// The wireframe line on a light viewport: the dark ground's cool gray
-/// vanishes on paper, so the light ground gets a dark ink (8:1 on the
-/// light viewport, pinned).
-const EDGE_WIRE_LIGHT: [f32; 3] = [0.20, 0.23, 0.28];
-
-/// The wireframe edge ink for a ground (viewport `fs_edge`'s `gray`).
+/// The wireframe edge ink for a ground (viewport `fs_edge`'s `gray`). On
+/// a light viewport the dark ground's cool gray vanishes on paper, so the
+/// light set has a dark ink (8:1 on the light viewport, pinned). The
+/// values are in the line-ink table (#4209).
 #[must_use]
 pub const fn wire_ink(light: bool) -> [f32; 3] {
-    if light { EDGE_WIRE_LIGHT } else { EDGE_WIRE }
-}
-
-impl Semantic {
-    /// The house palette on a light viewport: the move kinds and the
-    /// boundary roles as tuned on screen (#698). Verdict and selection
-    /// inks are unchanged: they paint the stock and the selected part,
-    /// not lines on the ground.
-    pub const OFF_LIGHT_GROUND: Semantic = Semantic {
-        feed: [0.08, 0.36, 0.12],
-        rapid: [0.01, 0.31, 0.90],
-        plunge: [0.90, 0.13, 0.13],
-        bound_include: [0.10, 0.80, 1.00],
-        bound_exclude: [1.00, 0.20, 0.70],
-        bound_open: [1.00, 0.65, 0.05],
-        ..Semantic::OFF
-    };
-
-    /// Protan/deutan on a light viewport: the same blue-yellow axis as
-    /// `RED_GREEN`, darkened to clear 3:1 - gold feed and exclude against
-    /// the blue rapid and include; plunge and open go near-black, the
-    /// lightness end the dark ground's white open and pale inks held.
-    pub const RED_GREEN_LIGHT_GROUND: Semantic = Semantic {
-        feed: [0.55, 0.42, 0.00],
-        rapid: [0.01, 0.31, 0.90],
-        plunge: [0.22, 0.08, 0.00],
-        bound_include: [0.00, 0.30, 0.85],
-        bound_exclude: [0.55, 0.42, 0.00],
-        bound_open: [0.12, 0.12, 0.12],
-        ..Semantic::RED_GREEN
-    };
-
-    /// Tritan on a light viewport: red-cyan survives - the deep green
-    /// feed, red plunge and exclude, a teal include; rapid and open go
-    /// near-black so lightness parts them from the green.
-    pub const TRITAN_LIGHT_GROUND: Semantic = Semantic {
-        feed: [0.08, 0.36, 0.12],
-        rapid: [0.05, 0.05, 0.12],
-        plunge: [0.90, 0.13, 0.13],
-        bound_include: [0.00, 0.40, 0.45],
-        bound_exclude: [0.80, 0.05, 0.10],
-        bound_open: [0.12, 0.12, 0.12],
-        ..Semantic::TRITAN
-    };
+    LineInks::for_ground(light).edge_wire
 }
 
 /// The viewport overlay inks that were tuned against the dark ground.
@@ -88,23 +38,19 @@ pub enum Overlay {
     RowHover,
 }
 
-/// An overlay ink on a ground: the dark consts as they were, or the
-/// light set (each clears 3:1 on the light viewport; the test pins it).
+/// An overlay ink on a ground: the dark set as it was, or the light set
+/// (each clears 3:1 on the light viewport; the test pins it). The values
+/// are in the line-ink table (#4209).
 #[must_use]
 pub fn overlay_ink(o: Overlay, light: bool) -> [f32; 3] {
-    match (o, light) {
-        (Overlay::Region, false) => crate::interact::REGION_RGB,
-        (Overlay::Region, true) => [0.70, 0.35, 0.00],
-        (Overlay::Retract, false) => crate::interact::RETRACT_RGB,
-        (Overlay::Retract, true) => [0.05, 0.40, 0.75],
-        (Overlay::Cut, false) => crate::interact::CUT_RGB,
-        (Overlay::Cut, true) => [0.70, 0.12, 0.10],
-        (Overlay::Pick, false) => crate::interact::PICK_RGB,
-        (Overlay::Pick, true) => [0.45, 0.15, 0.62],
-        (Overlay::Hover, false) => crate::boundary_viz::HOVER_RGB,
-        (Overlay::Hover, true) => [0.70, 0.40, 0.00],
-        (Overlay::RowHover, false) => [1.00, 0.25, 0.75],
-        (Overlay::RowHover, true) => [0.85, 0.00, 0.50],
+    let inks = LineInks::for_ground(light);
+    match o {
+        Overlay::Region => inks.region,
+        Overlay::Retract => inks.retract,
+        Overlay::Cut => inks.cut,
+        Overlay::Pick => inks.pick,
+        Overlay::Hover => inks.hover,
+        Overlay::RowHover => inks.row_hover,
     }
 }
 
@@ -114,24 +60,22 @@ pub fn overlay(o: Overlay) -> [f32; 3] {
     overlay_ink(o, light_ground(theme::current().viewport))
 }
 
-/// The viewport furniture's greys: the view cube, its nav buttons, the
-/// corner hint and the playback tool marker. On the dark ground they
-/// are the values the cube always drew; on a light ground the faces are
-/// a grey a step darker than the viewport, the edges darker still, and
-/// the labels and button glyphs dark ink.
+/// The viewport furniture's inks: the view cube, its nav buttons, the
+/// corner hint and the playback tool marker. The surfaces wear the UI
+/// kit's tokens (#5425): the cube sits on a panel-ink disc like the
+/// kit's navigation card, its faces shade between the panel header and
+/// the border ink, a hovered face takes the selection ink, and the nav
+/// buttons are kit control fills. Edge, label, glyph, hint and marker
+/// inks stay the theme keys that name them (#1120).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CubeInk {
-    /// Face grey at the darkest head-light angle, and its span.
-    pub face_base: f32,
-    pub face_span: f32,
-    /// Added to a hovered face (or button) grey.
-    pub hover_lift: u8,
-    /// Face and button outline.
-    pub edge: Color32,
-    /// Face label.
-    pub label: Color32,
-    /// Button fill, and whether the button wears the edge outline.
-    pub button: u8,
+    /// The bar's outline and handle rim.
+    pub rim: Color32,
+    /// The ribbon's ground, a button's fill, its hovered fill, and
+    /// whether the button wears the rim outline.
+    pub bar: Color32,
+    pub button: Color32,
+    pub button_hover: Color32,
     pub outline_buttons: bool,
     /// Button glyph when its toggle is on, and when off.
     pub glyph_on: Color32,
@@ -144,46 +88,114 @@ pub struct CubeInk {
     pub triad: [Color32; 3],
 }
 
-/// The cube greys for a ground.
+/// The cube greys for a ground, with the inks of that ground's built-in
+/// table.
 #[must_use]
 pub fn cube_ink(light: bool) -> CubeInk {
-    if light {
-        CubeInk {
-            face_base: 165.0,
-            face_span: 40.0,
-            hover_lift: 30,
-            edge: Color32::from_gray(90),
-            label: Color32::from_gray(20),
-            button: 185,
-            outline_buttons: true,
-            glyph_on: Color32::from_gray(10),
-            glyph_off: Color32::from_gray(60),
-            hint: Color32::from_gray(60),
-            marker: [Color32::from_gray(50), Color32::from_gray(40), Color32::from_gray(20)],
-            triad: [Color32::from_rgb(215, 20, 20), Color32::from_rgb(0, 140, 30), Color32::from_rgb(20, 70, 230)],
-        }
-    } else {
-        CubeInk {
-            face_base: 46.0,
-            face_span: 46.0,
-            hover_lift: 52,
-            edge: Color32::from_white_alpha(170),
-            label: Color32::from_white_alpha(230),
-            button: 46,
-            outline_buttons: false,
-            glyph_on: Color32::WHITE,
-            glyph_off: Color32::from_white_alpha(160),
-            hint: Color32::from_white_alpha(200),
-            marker: [Color32::from_gray(225), Color32::from_gray(240), Color32::WHITE],
-            triad: [Color32::from_rgb(245, 70, 70), Color32::from_rgb(60, 220, 80), Color32::from_rgb(90, 140, 255)],
-        }
+    cube_ink_on(if light { &theme::Tokens::LIGHT } else { &theme::Tokens::DARK }, light)
+}
+
+/// The cube inks for a ground, from a token table (#1120, #5425): the
+/// kit's border and control tokens for the bar and handles, and the
+/// remaining ink keys.
+#[must_use]
+pub fn cube_ink_on(t: &theme::Tokens, light: bool) -> CubeInk {
+    CubeInk {
+        rim: if light { t.border } else { theme::with_alpha(t.border, DARK_RIM_ALPHA) },
+        bar: theme::with_alpha(t.ink, BAR_ALPHA),
+        button: t.field_bg,
+        button_hover: t.field_hover,
+        outline_buttons: light,
+        glyph_on: t.cube_glyph_on,
+        glyph_off: t.cube_glyph_off,
+        hint: t.viewport_hint,
+        marker: [t.marker_stem, t.marker_ring, t.marker_dot],
+        triad: [t.axis_x, t.axis_y, t.axis_z],
     }
 }
 
-/// The cube greys for the live theme's viewport ground.
+/// The dark rim's alpha: a quiet line, not a bright ring (revD).
+pub(crate) const DARK_RIM_ALPHA: u8 = 150;
+
+/// The opacity of the nav ribbon's panel ground over the 3D view.
+const BAR_ALPHA: u8 = 235;
+
+/// The cube greys and inks for the live theme's viewport ground.
 #[must_use]
 pub fn cube() -> CubeInk {
-    cube_ink(light_ground(theme::current().viewport))
+    let t = theme::current();
+    cube_ink_on(&t, light_ground(t.viewport))
+}
+
+/// The ink of the viewport's hint line (#5231): chosen against the
+/// viewport ground that the line sits on, never against the panels. The
+/// table's hint ink, laid over the ground, when it reads at the body tier
+/// (`contrast::BODY`, 4.5:1); else the more readable of white and black on
+/// that ground. A theme whose viewport differs from its panels so keeps a
+/// readable hint.
+#[must_use]
+pub fn hint_ink(t: &theme::Tokens) -> Color32 {
+    let ground = t.viewport;
+    let ink = over(t.viewport_hint, ground);
+    if super::contrast::ratio(ink, ground) >= super::contrast::BODY { ink } else { super::contrast::on_fill(ground) }
+}
+
+/// Text drawn on the 3D view (#5545) takes its ink from the line or mark
+/// it labels, then clears the body tier (`contrast::BODY`, 4.5:1) against
+/// the viewport ground, where the line itself only needs 3:1 (WCAG 1.4.11).
+/// `text_ink` is the one door for the plane labels and the axis letters;
+/// the corner hint has its own (`hint_ink`).
+/// A line ink as text on `ground`: unchanged when it already reads at the
+/// body tier, else blended toward the better pole (white or black) in
+/// small steps until it does. Pure and finite: at the pole it stops.
+#[must_use]
+pub fn text_ink_on(ink: [f32; 3], ground: Color32) -> Color32 {
+    let to8 = |v: f32| (v * 255.0).clamp(0.0, 255.0) as u8;
+    let base = Color32::from_rgb(to8(ink[0]), to8(ink[1]), to8(ink[2]));
+    if super::contrast::ratio(base, ground) >= super::contrast::BODY {
+        return base;
+    }
+    let pole = super::contrast::on_fill(ground);
+    let mix = |a: u8, b: u8, k: u16| {
+        let v = (u16::from(a) * (64 - k) + u16::from(b) * k + 32) / 64;
+        u8::try_from(v.min(255)).unwrap_or(u8::MAX)
+    };
+    let mut best = base;
+    for k in 1..=64u16 {
+        best = Color32::from_rgb(mix(base.r(), pole.r(), k), mix(base.g(), pole.g(), k), mix(base.b(), pole.b(), k));
+        if super::contrast::ratio(best, ground) >= super::contrast::BODY {
+            break;
+        }
+    }
+    best
+}
+
+/// A line ink as text on the live theme's viewport ground.
+#[must_use]
+pub fn text_ink(ink: [f32; 3]) -> Color32 {
+    text_ink_on(ink, theme::current().viewport)
+}
+
+/// `ink` (premultiplied, maybe translucent) laid over the opaque `ground`.
+fn over(ink: Color32, ground: Color32) -> Color32 {
+    let keep = 255 - u16::from(ink.a());
+    let ch = |i: u8, g: u8| {
+        let v = u16::from(i) + (u16::from(g) * keep + 127) / 255;
+        u8::try_from(v.min(255)).unwrap_or(u8::MAX)
+    };
+    Color32::from_rgb(ch(ink.r(), ground.r()), ch(ink.g(), ground.g()), ch(ink.b(), ground.b()))
+}
+
+/// The alpha of the veil over a hovered facet of the machined part.
+const FACET_VEIL_ALPHA: u8 = 90;
+
+/// The veil over a hovered facet: the hover ink's own colour at
+/// `FACET_VEIL_ALPHA`. `Color32` keeps its channels multiplied by alpha,
+/// so the colour is read unmultiplied first: a theme's semi-transparent
+/// `viewport_hover` must not darken twice (#3993 review).
+#[must_use]
+pub fn facet_veil(ink: Color32) -> Color32 {
+    theme::with_alpha(ink, FACET_VEIL_ALPHA)
 }
 
 /// How much of its own colour an unselected path keeps on a light

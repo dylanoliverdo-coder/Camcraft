@@ -28,7 +28,7 @@ pub(super) fn button(ui: &mut Ui, icons: Option<&IconSet>) -> Response {
         }
         None => ui.small_button("Debug info"),
     };
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Debug info"));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Debug info"));
     resp
 }
 
@@ -78,7 +78,7 @@ fn report_with(state: &State, names_only: bool) -> String {
     let ops: Vec<_> = entities.iter().filter(|(_, e)| model::is_operation(world, e)).collect();
     let status = |s: operation::OpStatus| ops.iter().filter(|(_, e)| operation::status_of(world, e) == s).count();
     lines.push(format!(
-        "Document: {} setup(s), {} model(s), {} tool(s), {} operation(s) ({} ok, {} stale, {} never generated)",
+        "Document: {} setup(s), {} model(s), {} tool(s), {} operation(s) ({} ok, {} stale, {} never generated, {} failed)",
         setup::names(world).len(),
         models,
         tools,
@@ -86,6 +86,7 @@ fn report_with(state: &State, names_only: bool) -> String {
         status(operation::OpStatus::Ok),
         status(operation::OpStatus::Stale),
         status(operation::OpStatus::Never),
+        status(operation::OpStatus::Failed),
     ));
     lines.push(state.frame_rate.report_line(camcraft_app::clock::Instant::now()));
     // The shared form scrubs the paths of the status (`shared_report`).
@@ -104,7 +105,7 @@ pub(crate) fn draw(ui: &mut Ui, state: &mut State) {
     let text = report(state);
     if ui.button("Copy").clicked() {
         ui.ctx().copy_text(text.clone());
-        state.status = "debug info copied to the clipboard".into();
+        *state.status = "debug info copied to the clipboard".into();
     }
     ui.separator();
     egui::ScrollArea::both().show(ui, |ui| {

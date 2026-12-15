@@ -43,6 +43,7 @@ fn at(x: f64, y: f64, z: f64) -> Location {
 
 fn contour(bottom_z: Height) -> OpParams {
     OpParams::Contour {
+        floor_stock: 0.0,
         stock_to_leave: 0.0,
         clearance_z: Height::fixed(30.0),
         retract_z: Height::fixed(20.0),
@@ -64,6 +65,8 @@ fn contour(bottom_z: Height) -> OpParams {
         tilt: None,
         links: camcraft_app::links::Links::PLANAR,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: Default::default(),
     }
 }

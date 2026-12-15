@@ -298,9 +298,9 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
             if tab == SEC_PASSES {
                 prop_row(ui, "Tolerance", |ui| num(ui, u, tolerance));
                 hint(ui, "the chord budget the kerf band settles at; through-axis cuts are the cut, not a gouge - the verdict reads the separation");
-                // #3469: the piece kept and the back stock, by name. The
-                // row lays right to left: Chuck first reads "Cut-off
-                // piece  Chuck piece" on screen.
+                // #3469: the piece kept and the back stock, by name.
+                // `radio_pair` puts its first choice on the right: Chuck
+                // first reads "Cut-off piece  Chuck piece" on screen.
                 prop_row(ui, "The part is", |ui| {
                     radio_pair(
                         ui,

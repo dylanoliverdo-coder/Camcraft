@@ -34,7 +34,7 @@ fn tall() -> H {
     Harness::builder().with_size(Vec2::new(1800.0, 2600.0)).build_ui_state(frame, ShellUi::blank())
 }
 
-fn setups(n: usize, active: &str) -> H {
+pub(super) fn setups(n: usize, active: &str) -> H {
     let mut h = tall();
     for _ in 0..n {
         h.state_mut().state.pending.push_back(CommandKind::CreateSetup { name: None, datum_from: None });
@@ -45,7 +45,7 @@ fn setups(n: usize, active: &str) -> H {
     h
 }
 
-fn open(h: &mut H, setup: &str) {
+pub(super) fn open(h: &mut H, setup: &str) {
     crate::actions::target(&mut h.state_mut().state, UiTarget::SetupNode(setup.into(), SetupPage::Settings));
     h.run_steps(3);
 }

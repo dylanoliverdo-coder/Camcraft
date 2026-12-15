@@ -30,6 +30,7 @@
 
 use super::dexel::fy0;
 use super::scan_arc::{seg_dist, ScanArc};
+use super::scan_hidden_stock::StockGrid;
 use super::scan_near::SegGrid;
 use super::scan_turned::TurnedBand;
 
@@ -72,13 +73,13 @@ pub enum HiddenRest {
 
 /// Why one pass stopped: too many claims to hold, or the walk's work
 /// (with the claims counted by then).
-enum Stop {
+pub(super) enum Stop {
     Claims,
     Work(usize),
 }
 
 /// A facet's column span `(i0, i1, j0, j1)`.
-type Span = Option<(usize, usize, usize, usize)>;
+pub(super) type Span = Option<(usize, usize, usize, usize)>;
 
 /// The scan's geometry frame, threaded once.
 struct Frame<'a> {
@@ -97,6 +98,9 @@ struct Frame<'a> {
     /// A turning path's spindle band (#1408, `scan_turned`); `None`
     /// for a mill path.
     band: Option<&'a TurnedBand<'a>>,
+    /// Setup stock solid for milling hidden-rest (#5617); `None` when
+    /// absent or unjudged.
+    stock: Option<StockGrid<'a>>,
 }
 
 impl Frame<'_> {
@@ -164,6 +168,7 @@ pub(super) fn hidden_rest(
     floor: f64,
     budget: ScanBudget,
     band: Option<&TurnedBand<'_>>,
+    stock: Option<&[Triangle]>,
 ) -> Result<(f64, Point2), HiddenRest> {
     if segs.is_empty() || facets.is_empty() || nx == 0 || ny == 0 {
         return Ok((0.0, Point2::new(0.0, 0.0))); // nothing swept, or nothing to hide: judged
@@ -173,12 +178,15 @@ pub(super) fn hidden_rest(
         return Err(HiddenRest::OverBudget { cells, claims: 0 }); // no ground to judge on
     }
     let grid = SegGrid::new(segs, arcs, r.max(cell * 4.0));
-    let f = Frame { facets, segs, arcs, grid, part, x0, y0, cell, nx, ny, r, floor, band };
+    let stock = stock.and_then(|s| StockGrid::new(s, (x0, y0, cell), nx, ny));
+    let f = Frame { facets, segs, arcs, grid, part, x0, y0, cell, nx, ny, r, floor, band, stock };
     let spans: Vec<Span> = facets.iter().map(|t| f.span(t)).collect();
     let mut work = 0usize;
-    if cells <= budget.cells {
+    let held_cells = if f.stock.is_some() { cells.saturating_mul(3) } else { cells };
+    if held_cells <= budget.cells {
         let all: Vec<usize> = (0..facets.len()).filter(|&k| spans[k].is_some()).collect();
-        match judge_rows(&f, &spans, &all, (0, ny), budget, &mut work) {
+        let s_all = f.stock.as_ref().map(StockGrid::all_active).unwrap_or_default();
+        match judge_rows(&f, &spans, &all, &s_all, (0, ny), budget, &mut work) {
             Ok(v) => return Ok(v),
             Err(Stop::Work(claims)) => return Err(HiddenRest::OverBudget { cells, claims }),
             Err(Stop::Claims) => {} // too many to hold at once: stream the bands
@@ -197,7 +205,7 @@ fn banded(
 ) -> Result<(f64, Point2), HiddenRest> {
     let cells = f.nx.saturating_mul(f.ny);
     let over = |claims| HiddenRest::OverBudget { cells, claims };
-    let rows_cap = budget.cells / f.nx;
+    let rows_cap = budget.cells / f.nx.saturating_mul(if f.stock.is_some() { 3 } else { 1 });
     if rows_cap == 0 {
         return Err(over(0)); // one row of bin headers cannot be held
     }
@@ -219,13 +227,18 @@ fn banded(
             }
         }
     }
+    if let Some(sg) = &f.stock {
+        sg.count_rows((f.x0, f.y0, f.cell), &mut per_row, &mut total, budget, work).map_err(over)?;
+    }
     if let Some(&row) = per_row.iter().find(|&&n| n > budget.claims) {
         return Err(over(row)); // a single row cannot be held
     }
     // Facets by first row: a sweep keeps only those a band can touch.
     let mut order: Vec<usize> = (0..f.facets.len()).filter(|&k| spans[k].is_some()).collect();
     order.sort_by_key(|&k| spans[k].map_or(0, |s| s.2));
+    let s_order = f.stock.as_ref().map(StockGrid::order_by_row).unwrap_or_default();
     let (mut next, mut active) = (0usize, Vec::<usize>::new());
+    let (mut s_next, mut s_active) = (0usize, Vec::<usize>::new());
     let (mut best, mut at) = (0.0f64, Point2::new(0.0, 0.0));
     let mut ja = 0usize;
     while ja < f.ny {
@@ -242,7 +255,17 @@ fn banded(
             next += 1;
         }
         active.retain(|&k| spans[k].is_some_and(|s| s.3 >= ja));
-        match judge_rows(f, spans, &active, (ja, jb), budget, work) {
+        if let Some(sg) = &f.stock {
+            while let Some(&k) = s_order.get(s_next) {
+                if !sg.span(k).is_some_and(|s| s.2 < jb) {
+                    break;
+                }
+                s_active.push(k);
+                s_next += 1;
+            }
+            s_active.retain(|&k| sg.span(k).is_some_and(|s| s.3 >= ja));
+        }
+        match judge_rows(f, spans, &active, &s_active, (ja, jb), budget, work) {
             Ok((rest, p)) => {
                 if rest > best {
                     best = rest;
@@ -262,6 +285,7 @@ fn judge_rows(
     f: &Frame,
     spans: &[Span],
     active: &[usize],
+    stock_active: &[usize],
     (ja, jb): (usize, usize),
     budget: ScanBudget,
     work: &mut usize,
@@ -290,6 +314,11 @@ fn judge_rows(
             }
         }
     }
+    let stock_bins = f
+        .stock
+        .as_ref()
+        .map(|sg| sg.bin_rows(stock_active, (f.x0, f.y0, f.cell), nx, (ja, jb), budget, &mut claims, work))
+        .transpose()?;
     let mut best = 0.0;
     let mut at = Point2::new(0.0, 0.0);
     let mut hint = None;
@@ -328,6 +357,12 @@ fn judge_rows(
                 if f.band.is_some_and(|b| b.excuses(p, roof)) {
                     continue;
                 }
+                let stock_cap = f.stock.as_ref().zip(stock_bins.as_ref()).and_then(|(sg, sb)| {
+                    sg.recess_thickness(sb, ix + (iy - ja) * nx, (ix, iy), (hi, roof), f.facets, spans, active, stock_active, work)
+                });
+                if stock_cap.is_some_and(|cap| cap <= best) {
+                    continue;
+                }
                 // The nearest ball center, exact (`scan_near`); a top
                 // that cannot raise the worst is let go at its first
                 // proof, which can never change the answer. A turning
@@ -339,6 +374,7 @@ fn judge_rows(
                 // A turning op's leave is its promise (#1408, `scan_turned`).
                 let leave = f.band.map_or(0.0, TurnedBand::leave);
                 let rest = (dmin - f.r - f.floor - leave).max(0.0);
+                let rest = stock_cap.map_or(rest, |cap| rest.min(cap));
                 // #1408: a crease narrower than a turning nose is no
                 // pass's of this insert (`scan_turned`), asked only
                 // where it could raise the worst.

@@ -36,7 +36,7 @@ impl State {
                     Mover::Part => format!("located {} in {}", spec.part, spec.fixture),
                     Mover::Fixture => format!("located {} on {}", spec.fixture, spec.part),
                 };
-                self.status = with_warning(moved, warning);
+                *self.status = with_warning(moved, warning);
             }
             Err(err) => self.refuse(ErrorScope::Setup, format!("not located: {err}")),
         }

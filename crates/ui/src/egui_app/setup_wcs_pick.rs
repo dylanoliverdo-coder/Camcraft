@@ -11,12 +11,17 @@
 //! Provenance: our own UI over RS-274 / ISO 6983 work-offset selection;
 //! no vendor material consulted.
 
-use egui::{ComboBox, Ui};
+use egui::Ui;
+
+use super::layout::kit_menu;
 
 use camcraft_app::post::work_offset::WorkOffsets;
 use camcraft_app::setup_offsets;
 
 use crate::state::{CommandKind, State};
+
+/// The least width of this page's dropdowns; one grows to fit its text (#6302).
+const PICK_W: f32 = 190.0;
 
 /// The 1-based offset of a stored pick (unset = offset 1).
 fn offset_of(slot: Option<usize>) -> u32 {
@@ -63,33 +68,45 @@ fn normalized(slot: Option<usize>) -> Option<usize> {
     slot.filter(|i| *i != 0)
 }
 
-/// One setup row's picker: label, combo, and the queued command when the
-/// user picks a different entry.
-pub(super) fn picker(ui: &mut Ui, state: &mut State, setup: &str) {
-    let current = normalized(camcraft_app::setup::work_offset(&state.world, setup));
-    let table = camcraft_app::setup::work_offset_names(&state.world, Some(setup));
+/// One setup (or setup-free document, #6132) work-offset picker: label,
+/// combo, and the queued command when the user picks a different entry.
+pub(super) fn picker(ui: &mut Ui, state: &mut State, setup: Option<&str>) {
+    let current = normalized(match setup {
+        Some(s) => camcraft_app::setup::work_offset(&state.world, s),
+        None => camcraft_app::setup::document_work_offset(&state.world),
+    });
+    let table = camcraft_app::setup::work_offset_names(&state.world, setup);
     let mut chosen = current;
     ui.horizontal(|ui| {
         // #1648: no indent - the row now sits in its own titled group on the WCS page.
-        ui.label("Work offset");
-        ComboBox::from_id_salt(("setup_wcs", setup))
-            .selected_text(entry_text(&table, current))
-            .show_ui(ui, |ui| {
-                for i in entries(&table, current) {
-                    let w = entry_text(&table, Some(i));
-                    ui.selectable_value(&mut chosen, normalized(Some(i)), w);
+        let lab = ui.label("Work offset");
+        // The rows are built only while the popup is open (#6302).
+        // Fit the card width on small screens (#6132).
+        let width = PICK_W.min(ui.available_width()).max(0.0);
+        let r = kit_menu(ui, ("setup_wcs", setup.unwrap_or("")), &entry_text(&table, current), width, |ui| {
+            for i in entries(&table, current) {
+                let w = entry_text(&table, Some(i));
+                if ui.selectable_label(chosen == normalized(Some(i)), w).clicked() {
+                    chosen = normalized(Some(i));
                 }
-            })
-            .response
+            }
+        })
             .on_hover_text(
                 "Which work offset the posted program uses for this setup, as this setup's post \
                  names it. It only names the controller's register - the origin stays where it is placed.",
             );
+        // #1119: the row's label is the combo's accessible name.
+        let _ = r.labelled_by(lab.id);
     });
     if chosen != current {
-        state.pending.push_back(CommandKind::SetSetupWorkOffset {
-            setup: setup.to_owned(),
-            slot: chosen,
-        });
+        match setup {
+            Some(s) => state.pending.push_back(CommandKind::SetSetupWorkOffset {
+                setup: s.to_owned(),
+                slot: chosen,
+            }),
+            None => state.pending.push_back(CommandKind::SetDocumentWorkOffset {
+                slot: chosen,
+            }),
+        }
     }
 }

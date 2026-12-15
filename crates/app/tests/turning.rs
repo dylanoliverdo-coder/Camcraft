@@ -18,8 +18,54 @@
 //! generate/heights/material, the seed), camcraft_app::posting-free
 //! generation path.
 //! Lane shape (M4.4): all tests here run in seconds.
+//!
+//! Directory suite (#3190): the turned kinds' other suites are submodules
+//! in `turning/`. Each keeps its own Gate map and its old binary name as
+//! its module name, so `turning_bore::x` names the same test as before.
 
 mod common;
+#[path = "turning/axial_rapids.rs"]
+mod turning_axial_rapids;
+#[path = "turning/blade.rs"]
+mod turning_blade;
+#[path = "turning/bore.rs"]
+mod turning_bore;
+#[path = "turning/bore_feeds.rs"]
+mod turning_bore_feeds;
+#[path = "turning/contour.rs"]
+mod turning_contour;
+#[path = "turning/contour_stock.rs"]
+mod turning_contour_stock;
+#[path = "turning/face_approach.rs"]
+mod turning_face_approach;
+#[path = "turning/face_seed.rs"]
+mod turning_face_seed;
+#[path = "turning/form.rs"]
+mod turning_form;
+#[path = "turning/final_picks.rs"]
+mod final_picks;
+#[path = "turning/haas_lathe_dry_run.rs"]
+mod turning_haas_lathe_dry_run;
+#[path = "turning/hidden_floor.rs"]
+mod turning_hidden_floor;
+#[path = "turning/holder.rs"]
+mod turning_holder;
+#[path = "turning/holder_steel.rs"]
+mod turning_holder_steel;
+#[path = "turning/insert_zone.rs"]
+mod turning_insert_zone;
+#[path = "turning/profile.rs"]
+mod turning_profile;
+#[path = "turning/stock_approach.rs"]
+mod turning_stock_approach;
+#[path = "turning/thread.rs"]
+mod turning_thread;
+#[path = "turning/thread_fit.rs"]
+mod turning_thread_fit;
+#[path = "turning/thread_helical.rs"]
+mod turning_thread_helical;
+#[path = "turning/thread_infeed.rs"]
+mod turning_thread_infeed;
 
 use flecs_ecs::prelude::World;
 
@@ -182,6 +228,7 @@ fn a_lathe_shuts_the_mill_door_and_a_millturn_opens_both() {
     mount(&world, &mut history, "lathe");
     add_tool(&world, &mut history, "EM-0400-2FL");
     let contour = OpParams::Contour {
+        floor_stock: 0.0,
         tilt: None,
         stock_to_leave: 0.0,
         clearance_z: Height::fixed(10.0),
@@ -203,6 +250,8 @@ fn a_lathe_shuts_the_mill_door_and_a_millturn_opens_both() {
         blend_turns: false, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: Default::default(),
     };
     let Err(err) = CreateOperation::new(&world, "C1", "EM-0400-2FL", SrcRef::Stock, contour.clone())

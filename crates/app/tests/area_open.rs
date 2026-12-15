@@ -16,6 +16,26 @@
 //! motion::machining2d (contour_chain, lead_ext).
 
 mod area_support;
+#[path = "area_open/start_point.rs"]
+mod start_point;
+// #5611: an open boundary cuts no tabs, and its path says so.
+#[path = "area_open/contour_tabs.rs"]
+mod contour_tabs;
+// #4734: the 3D Finish keeps to its picked faces.
+#[path = "area_open/finish3d_faces.rs"]
+mod finish3d_faces;
+// #5184: the 3D Pocket keeps to its picked faces.
+#[path = "area_open/pocket3d_faces.rs"]
+mod pocket3d_faces;
+// #5640: boundaries on a 2D Pocket in every frame, or refused by name.
+#[path = "area_open/tilted_boundary.rs"]
+mod tilted_boundary;
+// #5433: Control and wear cutter compensation on open boundaries and open runs.
+#[path = "area_open/open_comp.rs"]
+mod open_comp;
+// #5448: law (c4) reads a turned stock as it stands, not by its world box.
+#[path = "area_open/kerf_tilted_stock.rs"]
+mod kerf_tilted_stock;
 
 use area_support::*;
 
@@ -314,6 +334,8 @@ fn the_footprint_of_an_open_contour_is_the_band_its_pass_sweeps() {
         match side {
             ChainSide::Outside => assert!(lo.y > 20.0 - 1e-2 && hi.y > 20.0 + R, "{lo:?} {hi:?}"),
             ChainSide::Inside => assert!(hi.y < 20.0 + 1e-2 && lo.y < 20.0 - R, "{lo:?} {hi:?}"),
+            ChainSide::Left => panic!("Left is not a material-side fixture for an OpenBoundary"),
+            ChainSide::Right => panic!("Right is not a material-side fixture for an OpenBoundary"),
         }
         // Past both ends by the extension, as the pass runs.
         assert!((hi.x - (23.0 + R)).abs() < 1e-2 && (lo.x + 23.0 + R).abs() < 1e-2, "{lo:?} {hi:?}");

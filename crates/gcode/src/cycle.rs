@@ -14,9 +14,9 @@ use crate::block::DecodedBlock;
 use crate::block_codes::check_unused_words;
 use crate::cycle_expand::{expand_hole, moves_per_hole, peck_count, Hole};
 use crate::domain::{check_len, check_point};
-use crate::interp::Interpreter;
+use crate::interp::{Interpreter, check_move_budget};
 use crate::motion::dwell_to_seconds;
-use crate::types::{CycleReturnMode, CycleType, DistanceMode, GcodeError};
+use crate::types::{CycleReturnMode, CycleType, DistanceMode, GcodeError, SpindleDir};
 
 /// Most moves that one cycle block (all holes of its `L` repeats) can emit.
 pub const MAX_BLOCK_MOVES: usize = 100_000;
@@ -48,6 +48,8 @@ pub struct CycleBlockInput {
     pub repeat: u32,
     pub feed_mm_min: f64,
     pub chip_break_retract_mm: f64,
+    /// `Dialect::tap_dwell` (#5072).
+    pub tap_dwell: bool,
 }
 
 fn invalid(line: usize, message: String) -> GcodeError {
@@ -58,21 +60,23 @@ fn is_peck(kind: CycleType) -> bool {
     matches!(kind, CycleType::ChipBreakPeck | CycleType::DeepPeck)
 }
 
-fn allows_dwell(kind: CycleType) -> bool {
+/// `tap_dwell` (#5072): the dialect reads `P` on `G84` as its bottom dwell.
+fn allows_dwell(kind: CycleType, tap_dwell: bool) -> bool {
     matches!(
         kind,
         CycleType::DwellDrill | CycleType::DeepPeck | CycleType::Bore | CycleType::BackBore
-    )
+    ) || (tap_dwell && kind == CycleType::Tap)
 }
 
-/// Validate and expand one canned-cycle block (with optional `L` repeats) onto `builder`.
-pub fn execute_cycle_block(
+/// Validate and expand one canned-cycle block, returning its estimated move count.
+fn execute_cycle_block(
     input: CycleBlockInput,
     active: &mut Option<ActiveCycle>,
     cur: &mut Point3,
     builder: &mut PathBuilder,
     move_lines: &mut Vec<usize>,
-) -> Result<(), GcodeError> {
+    check_budget: impl FnOnce(usize) -> Result<(), GcodeError>,
+) -> Result<usize, GcodeError> {
     let line = input.line;
     let prev = *active;
     let initial_z = prev.map_or(cur.z, |a| a.initial_z);
@@ -113,6 +117,7 @@ pub fn execute_cycle_block(
             format!("cycle block expands to {total} moves; the limit is {MAX_BLOCK_MOVES}"),
         ));
     }
+    check_budget(total)?;
 
     *active = Some(ActiveCycle { kind: input.kind, initial_z, r_z, bottom_z, peck_mm, dwell_s });
 
@@ -141,7 +146,7 @@ pub fn execute_cycle_block(
         };
         expand_hole(&hole, cur, builder, move_lines)?;
     }
-    Ok(())
+    Ok(total)
 }
 
 fn resolve_peck(input: CycleBlockInput, prev: Option<ActiveCycle>) -> Result<f64, GcodeError> {
@@ -167,13 +172,13 @@ fn resolve_peck(input: CycleBlockInput, prev: Option<ActiveCycle>) -> Result<f64
 
 fn resolve_dwell(input: CycleBlockInput, prev: Option<ActiveCycle>) -> Result<f64, GcodeError> {
     let line = input.line;
-    if !allows_dwell(input.kind) {
+    if !allows_dwell(input.kind, input.tap_dwell) {
         if input.p_sec.is_some() {
             return Err(invalid(line, format!("P dwell is not valid for {:?}", input.kind)));
         }
         return Ok(0.0);
     }
-    let sticky = prev.filter(|a| allows_dwell(a.kind)).map(|a| a.dwell_s);
+    let sticky = prev.filter(|a| allows_dwell(a.kind, input.tap_dwell)).map(|a| a.dwell_s);
     match input.p_sec {
         Some(v) => Ok(v),
         None if input.kind == CycleType::DwellDrill => {
@@ -181,6 +186,31 @@ fn resolve_dwell(input: CycleBlockInput, prev: Option<ActiveCycle>) -> Result<f6
         }
         None => Ok(sticky.unwrap_or(0.0)),
     }
+}
+
+/// #5365: the tap hand and the spindle direction must agree. `G84` taps right-hand with the
+/// spindle turning clockwise (`M3`) and `G74` taps left-hand with it turning counter-clockwise
+/// (`M4`); the other pairing turns the tap against the thread the block asks for, which the
+/// control runs without an alarm (Haas Mill NGC Operator's Manual 2025, Tapping Cycles p. 224
+/// and G74 p. 371). The refusal is named and visible: `G74` under `M3` or `G84` under `M4` never
+/// passes. A spindle that no word of the program has started (`M5`, or no spindle word yet)
+/// states no direction that the cycle could contradict, so it is not refused here.
+fn refuse_reversed_tap(line: usize, kind: CycleType, spindle: SpindleDir) -> Result<(), GcodeError> {
+    let (word, hand, taps) = match kind {
+        CycleType::TapLeft => ("G74", "left-hand", SpindleDir::Ccw),
+        CycleType::Tap => ("G84", "right-hand", SpindleDir::Cw),
+        _ => return Ok(()),
+    };
+    let (running, asked) = match spindle {
+        SpindleDir::Off => return Ok(()),
+        dir if dir == taps => return Ok(()),
+        SpindleDir::Cw => ("forward (M3)", "counter-clockwise (M4)"),
+        SpindleDir::Ccw => ("reverse (M4)", "clockwise (M3)"),
+    };
+    Err(invalid(
+        line,
+        format!("{word} ({hand} tap) with the spindle running {running}; this cycle turns it {asked}"),
+    ))
 }
 
 impl<'a> Interpreter<'a> {
@@ -191,6 +221,7 @@ impl<'a> Interpreter<'a> {
         allow_h: bool,
     ) -> Result<(), GcodeError> {
         let line = b.line;
+        refuse_reversed_tap(line, cycle_type, self.modal.spindle_dir)?;
         check_unused_words(b, false, true, true, true, allow_h, true)?;
         // Cycle axes are X/Y locations and Z depths: only G17 maps them (#3657 review 4).
         if self.modal.plane != ArcPlane::Xy {
@@ -224,13 +255,27 @@ impl<'a> Interpreter<'a> {
             repeat,
             feed_mm_min: feed,
             chip_break_retract_mm: self.options.dialect.chip_break_retract_mm,
+            tap_dwell: self.options.dialect.tap_dwell,
         };
-        execute_cycle_block(
+        let before = self.current.move_lines.len();
+        let budget = self.max_moves.map(|limit| (self.move_work(), limit));
+        let estimated_moves = execute_cycle_block(
             input,
             &mut self.active_cycle,
             &mut self.pos,
             &mut self.current.builder,
             &mut self.current.move_lines,
-        )
+            |total| match budget {
+                Some((used, limit)) => check_move_budget(line, used.saturating_add(total), limit),
+                None => Ok(()),
+            },
+        )?;
+        if budget.is_some() {
+            // Charge the estimate even when the builder elides positioning moves.
+            let emitted = self.current.move_lines.len() - before;
+            self.cycle_move_overhead = self.cycle_move_overhead
+                .saturating_add(estimated_moves.saturating_sub(emitted));
+        }
+        Ok(())
     }
 }

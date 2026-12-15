@@ -9,7 +9,7 @@
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, Vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 
 use camcraft_app::commands::{
     AddTool, AlignPartToSetup, CreateOperation, CreateSetup, GenerateOperation, ImportModel, SetStock,
@@ -27,6 +27,7 @@ const TOOL: &str = "EM-0400-2FL";
 
 fn face(cut_z: f64) -> OpParams {
     OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         tilt: None,
         blend_turns: false, blend_radius: None,

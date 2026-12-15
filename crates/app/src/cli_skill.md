@@ -19,6 +19,8 @@ commands to a CamCraft window that is open on this machine.
   running windows. `camcraft-cli --ui call <tool> '<json-args>'` runs one MCP
   tool in that window. The change shows at once and Ctrl+Z in the window undoes
   it. Use `--window <pid|project>` when more than one window runs.
+- A job script on that window: `camcraft-cli --ui script <job.js>` runs each
+  `cam` verb in the window, each its own undo step there.
 
 ## Read the exit code
 

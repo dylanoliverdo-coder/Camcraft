@@ -134,6 +134,7 @@ fn finish() -> OpParams {
         pass_start: camcraft_app::machining2d::PassStart::Auto,
         stepover: None,
         tolerance: 0.1,
+        chord_tolerance: None,
         clearance_z: Height::fixed(16.0),
         retract_z: None,
         top_z: Height::of(HeightReference::TopOfModel, -0.5),
@@ -150,6 +151,7 @@ fn finish() -> OpParams {
         fill_openings: None,
         gap_link: camcraft_app::finishing3d::GapLink::Jump,
         waterlines: true,
+        stepdown: None,
         picks: Default::default(),
     }
 }
@@ -330,7 +332,7 @@ fn enabling_aligned_3d_keeps_tilt_refused_and_passes_2d_area() {
         area: AreaControls::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     let why =
         camcraft_app::setup_align::generation_problem(&world, &op).expect("tilt is still refused");

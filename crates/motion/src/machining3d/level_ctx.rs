@@ -15,6 +15,7 @@ use crate::geo2d::{Point2, Region};
 use crate::geometry::Point3;
 use crate::machining2d::{Seg, chord_clears, push_segs};
 use crate::plunge_law;
+use crate::stock_sim::Columns;
 
 /// The level a dive lands on, bundled once per iteration for the link
 /// and substitute arms: the cutter-center region, the level's planned
@@ -30,6 +31,14 @@ pub(super) struct LevelCtx<'a> {
     /// The offset shell's memory of the model; None on the plain
     /// ladder, where every tip is the plane itself.
     pub(super) field: Option<&'a Field>,
+    /// The stock this ladder run starts from, for the plunge law
+    /// ([`rest_top`]): the rest leg's post-coarse state, or the program
+    /// ahead's mask on the coarse run; None when neither is known.
+    pub(super) rest: Option<&'a Columns<'a>>,
+    /// `rest` is the program's own stock, whose lattice holds all of it, so
+    /// a column off the lattice is air. A rest leg's grid may span only the
+    /// footprint (nothing ahead), so off it nothing is proved.
+    pub(super) rest_whole: bool,
     /// The plane this level's descent traverses at (M11.2 D): clearance
     /// (every pre-M11.2 path), the retract plane, or - after a proved
     /// keep-down link - the level above itself.
@@ -90,7 +99,7 @@ fn hop_over_leg(b: &mut PathBuilder, lvl: &LevelCtx, q: Point2, zq: f64) {
     b.push(MoveKind::Rapid, Point3::new(at.x, at.y, lvl.hop_z), None);
     b.push(MoveKind::Rapid, Point3::new(q.x, q.y, lvl.hop_z), None);
     let h = lvl.p.links.approach.plunge_height;
-    let top = lvl.p.top_z;
+    let top = lvl.p.material_top();
     let hz = (top + h).min(lvl.hop_z.max(top));
     if h > 0.0 && hz.is_finite() && hz < b.at().z && hz > zq {
         b.push(MoveKind::Rapid, Point3::new(q.x, q.y, hz), None);
@@ -103,7 +112,7 @@ fn hop_over_leg(b: &mut PathBuilder, lvl: &LevelCtx, q: Point2, zq: f64) {
         lvl.p.tool_diameter * 0.5,
         q,
         zq,
-        top,
+        rest_top(lvl, q, zq, top),
         "a crossing hop",
     );
     b.push(MoveKind::Plunge, Point3::new(q.x, q.y, zq), Some(lvl.p.plunge_feed));
@@ -191,12 +200,16 @@ fn cut(b: &mut PathBuilder, lvl: &LevelCtx, q: Point2, zq: f64, split: bool) {
 
 /// The link from a dive that just finished at `d` up on plane `z` to
 /// the pass start `e`: feed it when the chord is proven (inside this
-/// level's center, crossing none of the level's planned paths), fly it
-/// over - hop, traverse, dive - when it is not. Shared by every entry
+/// level's center, crossing none of the level's planned paths and none
+/// of its feeds at this depth so far), fly it over - hop, traverse,
+/// dive - when it is not. Shared by every entry
 /// arm so the law reads once (the 3-D seat of the proof; the 2-D
 /// ladder runs the same law in `machining2d::levels`).
 pub(super) fn dive_link(b: &mut PathBuilder, lvl: &LevelCtx, d: Point2, e: Point2) {
-    if chord_clears(lvl.cen, d, e) && !chord_hits_plan(d, e, lvl.passes) {
+    // A restart's link can cross a join this level already fed; a shell
+    // leg hops each crossing chord itself (`feed_leg`).
+    let fed = lvl.field.is_none() && crate::machining2d::seg_crosses_prior(d, e, lvl.z, lvl.z, b.moves());
+    if chord_clears(lvl.cen, d, e) && !chord_hits_plan(d, e, lvl.passes) && !fed {
         feed_leg(b, lvl, e, 0.0);
     } else {
         // M11.3: the second dive is named, never silent.
@@ -216,12 +229,13 @@ pub(super) fn dive_link(b: &mut PathBuilder, lvl: &LevelCtx, d: Point2, e: Point
 }
 
 /// The axial feed onto `xy`'s tip (M11.3): a rapid first to the plunge
-/// height over the top of the cut - air by the generator's contract -
+/// height over the top of the material (the carried stock's top where it
+/// stands over Top Z, #4749) - air by the generator's contract -
 /// held under the retract plane, then the feed.
 pub(super) fn plunge_from_top(b: &mut PathBuilder, lvl: &LevelCtx, xy: Point2, feed: f64) {
     let z = lvl.tip(xy, 0.0);
     let h = lvl.p.links.approach.plunge_height;
-    let top = lvl.p.top_z;
+    let top = lvl.p.material_top();
     let hz = (top + h).min(lvl.hop_z.max(top));
     if h > 0.0 && hz.is_finite() && hz < b.at().z && hz > z {
         b.push(MoveKind::Rapid, Point3::new(xy.x, xy.y, hz), None);
@@ -229,9 +243,50 @@ pub(super) fn plunge_from_top(b: &mut PathBuilder, lvl: &LevelCtx, xy: Point2, f
     // The centre-cutting law (`plunge_law`): the top of the cut is the
     // highest the material can stand, so the check errs to solid.
     let cc = lvl.p.links.approach.center_cutting;
-    plunge_law::guard(b, cc, lvl.p.tool_diameter * 0.5, xy, z, top, "a plunge");
+    plunge_law::guard(b, cc, lvl.p.tool_diameter * 0.5, xy, z, rest_top(lvl, xy, z, top), "a plunge");
     b.push(MoveKind::Plunge, Point3::new(xy.x, xy.y, z), Some(feed));
 }
+
+/// The plunge law's material top where the run knows the stock it starts
+/// from ([`LevelCtx::rest`]): where every column centred under the tool's
+/// disc at `xy` stands no higher than `z`, the plunge bores into nothing
+/// left standing, so the top is `z` itself; else `top` - no stock known,
+/// material standing, a column with no verdict, or a disc reaching off a
+/// lattice that does not hold the whole stock ([`LevelCtx::rest_whole`]).
+/// The whole disc, not only the law's uncut core: a face mill's inserts
+/// may not plunge into metal either. A column reads the stock at its
+/// centre, the resolution a rest pass cuts by; a ring riding a wall keeps
+/// the part's columns out of its disc. A face mill finishing after a rough
+/// dives where the rough cleared, beside the wall it then rides, which its
+/// own path cannot show.
+pub(super) fn rest_top(lvl: &LevelCtx, xy: Point2, z: f64, top: f64) -> f64 {
+    let Some(m) = lvl.rest else { return top };
+    let (c, r) = (m.cell(), lvl.p.tool_diameter * 0.5);
+    if !(c > 0.0 && r > 0.0 && r.is_finite() && xy.x.is_finite() && xy.y.is_finite() && z.is_finite()) {
+        return top;
+    }
+    let o = m.origin();
+    let span = |v: f64, o: f64, n: usize| {
+        let (a, b) = (((v - r - o) / c).floor(), ((v + r - o) / c).ceil());
+        (lvl.rest_whole || (a >= 0.0 && b <= n as f64)).then(|| ((a.max(0.0) as usize).min(n), (b.max(0.0) as usize).min(n)))
+    };
+    let (Some((x0, x1)), Some((y0, y1))) = (span(xy.x, o.x, m.nx()), span(xy.y, o.y, m.ny())) else {
+        return top;
+    };
+    for iy in y0..y1 {
+        for ix in x0..x1 {
+            let q = m.center(ix, iy);
+            if (q.x - xy.x).hypot(q.y - xy.y) < r && m.top_at(ix, iy).partial_cmp(&(z + 1e-9)).is_none_or(std::cmp::Ordering::is_gt) {
+                return top;
+            }
+        }
+    }
+    z
+}
+
+#[cfg(test)]
+#[path = "rest_plunge_tests.rs"]
+mod rest_plunge_tests;
 
 /// The entry arm's honorable failure (M8.1): the stated motion could
 /// not be honored at this level for `why`, so the ladder substitutes

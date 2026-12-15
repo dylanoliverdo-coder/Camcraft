@@ -52,7 +52,7 @@ pub(crate) struct AxisMark {
 pub(crate) fn arm(state: &mut State, on: bool) {
     state.look_at_armed = false;
     state.look_at_plane_armed = on;
-    state.status = if on { ARMED } else { crate::look_at::OFF }.to_owned();
+    *state.status = if on { ARMED } else { crate::look_at::OFF }.to_owned();
 }
 
 /// The world point at the tip of axis `axis` of `gizmo`, `len` from its
@@ -143,9 +143,9 @@ pub(crate) fn click(state: &mut State, p: [f32; 2]) {
         Some(m) => {
             // The eye stands on the axis and looks back along it.
             crate::actions::orient_view(state, m.normal);
-            state.status = done(PLANES.get(m.axis).copied().unwrap_or("work"), &m.origin);
+            *state.status = done(PLANES.get(m.axis).copied().unwrap_or("work"), &m.origin);
         }
-        None => state.status = MISS.to_owned(),
+        None => *state.status = MISS.to_owned(),
     }
 }
 

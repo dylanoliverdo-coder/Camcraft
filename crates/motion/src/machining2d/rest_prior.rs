@@ -34,7 +34,7 @@ use super::face::GenError;
 use super::levels::cut_levels_under;
 use super::pocket::PocketParams;
 use super::pocket_avoid_level::emit_rest_avoid;
-use super::rest2d::{rest_strategy, RestParams, RestPlan, RestSource, REST_REACH};
+use super::rest2d::{rest_strategy, RestEntry, RestParams, RestPlan, RestSource, REST_REACH};
 
 /// A column whose top is within this much (mm) above a cut depth does
 /// not stand there: float noise of a floor cut at that depth.
@@ -93,7 +93,7 @@ pub(super) fn stock_from(cols: &Columns<'_>, region: &Region, levels: &[f64], g:
     for &z in levels {
         let above = cols
             .above(z + PRIOR_Z_TOL)
-            .map_err(|e| GenError::Invalid(format!("the stock of the previous operations cannot be read at Z{z:.3}: {e}")))?;
+            .map_err(|e| GenError::Invalid(format!("rest entry is not proved at Z{z:.3}: the stock of the previous operations cannot be read ({e}), and an unproved depth stays occupied")))?;
         let read = if g.cell && !above.is_empty() { above.offset(grow)? } else { above };
         floors.push(StockFloor { z, remaining: read.intersect(region)?, uncertain: uncertain.clone() });
     }
@@ -154,18 +154,26 @@ pub(super) fn plan_from(
     let read = if g.depth { levels } else { &levels[..1] };
     let mut material = Region::empty();
     for &z in read {
-        material = material.union(&stock.standing_at(z)?)?;
+        let standing = match stock.standing_at(z) {
+            Ok(r) => r,
+            Err(GenError::Invalid(msg)) if msg.contains("not proved") => {
+                return Err(GenError::Invalid(super::rest_entry::unsupported_depth(z, stock.deepest())));
+            }
+            Err(e) => return Err(e),
+        };
+        material = material.union(&standing)?;
     }
     let raw = target.intersect(&material)?;
     if raw.is_empty() {
-        return Ok(RestPlan { rest: Region::empty(), center: Region::empty(), previous_fits: true });
+        return Ok(RestPlan { rest: Region::empty(), center: Region::empty(), own_center: Region::empty(), previous_fits: true, entry: RestEntry::open() });
     }
     if target.difference(&raw)?.area().abs() <= WHOLE_TOL {
-        return Ok(RestPlan { rest: target, center: own_center, previous_fits: false });
+        return Ok(RestPlan { rest: target, center: own_center.clone(), own_center, previous_fits: false, entry: RestEntry::open() });
     }
     let rest = if allowance > 0.0 { raw.offset(allowance)?.intersect(&target)? } else { raw };
     let center = rest.offset(tool_diameter * 0.5 + REST_REACH)?.intersect(&own_center)?;
-    Ok(RestPlan { rest, center, previous_fits: true })
+    let entry = super::rest_entry::from_stock(stock, &target, read)?;
+    Ok(RestPlan { rest, center, own_center, previous_fits: true, entry })
 }
 
 /// What the operation is to leave free of material, and its own
@@ -200,7 +208,18 @@ pub fn rest_pocket_previous(
     rest: &RestParams,
     prior: Option<&Columns<'_>>,
 ) -> Result<Toolpath, GenError> {
-    rest_pocket_previous_with_relief(region, p, rest, prior, &CornerRelief::default())
+    rest_pocket_previous_guarded(region, p, rest, prior, super::rest_entry::Guards::ALL)
+}
+
+/// [`rest_pocket_previous`] with one entry guard off, for the pinning tests (#2032).
+pub(super) fn rest_pocket_previous_guarded(
+    region: &Region,
+    p: &PocketParams,
+    rest: &RestParams,
+    prior: Option<&Columns<'_>>,
+    guards: super::rest_entry::Guards,
+) -> Result<Toolpath, GenError> {
+    rest_pocket_previous_inner(region, p, rest, prior, None, &CornerRelief::default(), guards)
 }
 
 /// [`rest_pocket_previous`] with optional inside-corner reliefs (#2400)
@@ -212,7 +231,7 @@ pub fn rest_pocket_previous_with_relief(
     prior: Option<&Columns<'_>>,
     relief: &CornerRelief,
 ) -> Result<Toolpath, GenError> {
-    rest_pocket_previous_inner(region, p, rest, prior, None, relief)
+    rest_pocket_previous_inner(region, p, rest, prior, None, relief, super::rest_entry::Guards::ALL)
 }
 
 /// [`rest_pocket_previous_with_relief`] keeping the full tool clear of `avoid` (#3345).
@@ -224,7 +243,7 @@ pub fn rest_pocket_previous_avoid_with_relief(
     avoid: &AvoidSpec,
     relief: &CornerRelief,
 ) -> Result<Toolpath, GenError> {
-    rest_pocket_previous_inner(region, p, rest, prior, Some(avoid), relief)
+    rest_pocket_previous_inner(region, p, rest, prior, Some(avoid), relief, super::rest_entry::Guards::ALL)
 }
 
 fn rest_pocket_previous_inner(
@@ -234,6 +253,7 @@ fn rest_pocket_previous_inner(
     prior: Option<&Columns<'_>>,
     avoid: Option<&AvoidSpec>,
     relief: &CornerRelief,
+    guards: super::rest_entry::Guards,
 ) -> Result<Toolpath, GenError> {
     p.validate()?;
     relief.validate()?;
@@ -249,12 +269,16 @@ fn rest_pocket_previous_inner(
     let (plan, read) = match prior {
         Some(cols) => {
             let stock = rest_stock_from_columns(cols, region, &zs)?;
-            let plan = rest_plan_stock(region, p.tool_diameter, p.stock_to_leave, rest.allowance, &stock, &zs)?;
+            let mut plan = rest_plan_stock(region, p.tool_diameter, p.stock_to_leave, rest.allowance, &stock, &zs)?;
+            // One unreadable column makes the whole grid say nothing (#2033). That is not a cleared entry, and it is not guessed.
+            if unreadable(cols, region, cols.cell() * std::f64::consts::SQRT_2) {
+                plan.entry.stale = true;
+            }
             (plan, format!("on a {:.3} mm grid, read large by one cell", cols.cell()))
         }
         None => {
             let (target, own_center) = target_of(region, p.tool_diameter, p.stock_to_leave)?;
-            (RestPlan { rest: target, center: own_center, previous_fits: false }, "no earlier operation cut".to_string())
+            (RestPlan { rest: target, center: own_center.clone(), own_center, previous_fits: false, entry: RestEntry::open() }, "no earlier operation cut".to_string())
         }
     };
     if plan.rest.is_empty() {
@@ -276,7 +300,11 @@ fn rest_pocket_previous_inner(
     if !plan.previous_fits {
         notes.push("the previous operations cleared nothing of this pocket at its cut depths: the whole pocket is cut".into());
     }
-    emit_rest_avoid(region, p, &plan, notes, relief, avoid)
+    if guards == super::rest_entry::Guards::ALL {
+        emit_rest_avoid(region, p, &plan, notes, relief, avoid)
+    } else {
+        super::pocket_avoid_level::emit_rest_avoid_guarded(region, p, &plan, notes, relief, avoid, guards)
+    }
 }
 
 #[cfg(test)]

@@ -124,7 +124,7 @@ fn assert_free_inside(reg: &Region, r: &BitRaster) -> u64 {
                 continue;
             }
             free += 1;
-            let (x0, y0, x1, y1) = g.cell_rect(i, j).expect("cell");
+            let (x0, y0, x1, y1) = g.cell_rect(i, j).expect("cell").expect("in bounds");
             let mm = |v: i64| v as f64 / SCALE;
             let xc = (x0 as f64 + x1 as f64) / 2.0 / SCALE;
             let yc = (y0 as f64 + y1 as f64) / 2.0 / SCALE;

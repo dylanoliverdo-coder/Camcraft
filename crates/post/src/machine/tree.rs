@@ -89,6 +89,9 @@ pub struct TreePart {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MachineTree {
     pub parts: Vec<TreePart>,
+    /// The `kinematics.default.urdf` block (#3638); `None` where the
+    /// file states none.
+    pub urdf: Option<super::urdf::UrdfSpec>,
 }
 
 impl MachineTree {
@@ -145,13 +148,17 @@ pub fn parse_mch_tree(text: &str) -> Result<MachineTree, String> {
     }
     let mut tree = MachineTree::default();
     let list = match v.pointer("/kinematics/default/parts") {
-        None | Some(Value::Null) => return Ok(tree),
+        None | Some(Value::Null) => {
+            tree.urdf = super::urdf::parse_urdf(text, &v)?;
+            return Ok(tree);
+        }
         Some(Value::Array(list)) => list,
         Some(other) => return Err(format!("machine file: kinematics.default.parts must be a list, not {other}")),
     };
     let f = mm_factor(v.pointer("/kinematics/default/units")).unwrap_or(1.0);
     walk(list, None, "kinematics.default.parts", f, &mut tree.parts)?;
     mark_moving_sides(&mut tree.parts);
+    tree.urdf = super::urdf::parse_urdf(text, &v)?;
     Ok(tree)
 }
 
@@ -182,7 +189,7 @@ fn walk(list: &[Value], parent: Option<usize>, at: &str, f: f64, out: &mut Vec<T
             .map_err(|(key, why)| format!("machine file: part {key}: {why}"))?;
         let index = out.len();
         out.push(TreePart {
-            travel: travel(p, if rotary { 1.0 } else { f }),
+            travel: super::stated_travel::stated_travel(&id, p.get("travel"), if rotary { 1.0 } else { f })?,
             axis: axis(&id, p, rotary)?,
             pivot: tr.pivot,
             offset: tr.offset,
@@ -243,15 +250,6 @@ fn part_id(p: &Value, at: &str, n: usize) -> Result<String, String> {
             Err(format!("machine file: {who}: id must be a word, not {got}"))
         }
     }
-}
-
-/// `travel` by the unstated-limit law of `parse_mch`: two finite numbers
-/// with `max > min`, or the field reads as not stated.
-fn travel(p: &Value, f: f64) -> Option<(f64, f64)> {
-    let t = p.get("travel")?;
-    let lo = t.get("min")?.as_f64()? * f;
-    let hi = t.get("max")?.as_f64()? * f;
-    (lo.is_finite() && hi.is_finite() && hi > lo).then_some((lo, hi))
 }
 
 /// `axis`: three finite numbers, and not the zero vector on a rotary.

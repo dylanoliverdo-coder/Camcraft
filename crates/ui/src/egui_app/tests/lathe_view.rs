@@ -108,7 +108,7 @@ fn a_mill_again_takes_the_milling_view_back() {
     h.run();
     let st = &h.state().state;
     assert_eq!(st.cam.frame, ViewFrame::Mill);
-    assert_eq!((st.cam.yaw, st.cam.pitch), (0.9, 0.5), "the house isometric");
+    assert_eq!((st.cam.yaw, st.cam.pitch), (-0.9, 0.5), "the house isometric");
     let (right, _, _) = st.cam.view_basis();
     assert_eq!(right.2, 0.0, "a mill keeps world Z up: right has no Z");
     assert_proper(&st.cam);

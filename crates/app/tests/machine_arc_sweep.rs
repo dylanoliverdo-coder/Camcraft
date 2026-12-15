@@ -45,13 +45,14 @@ fn judged(mv: Move) -> MachineCheck {
             tool: TOOL.into(),
             src: SrcRef::Stock,
             params: OpParams::Face {
+                floor_stock: 0.0,
                 holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
                 stepover: 1.0, clearance_z: Height::fixed(10.0), cut_z: Height::fixed(0.0),
                 top_z: None, stepdown: None, feed: 600.0, plunge_feed: 100.0, climb: true,
                 picks: Default::default(),
             },
             stamp: None, setup: None, area: Default::default(), coolant: Default::default(),
-            after: Default::default(), suppressed: false,
+            after: Default::default(), suppressed: false, spindle_rpm: None,
         })
         .set(Toolpath::new(ClPath { moves: vec![mv], ..Default::default() }, Vec::new()));
     machine::check_ops(&w, &mill(), &[("Cached".into(), e)]).expect("the check runs")

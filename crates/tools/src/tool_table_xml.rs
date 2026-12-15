@@ -1,21 +1,32 @@
 //! Minimal pure-Rust XML tree reader and text escaper for Hurco `.TCM`
-//! files (#2566); implemented directly from the W3C XML 1.0 grammar with
-//! no external dependencies.
+//! files (#2566), with attributes kept for the URDF machine-model reader
+//! (#3640); implemented directly from the W3C XML 1.0 grammar with no
+//! external dependencies. A document type or entity declaration refuses:
+//! no DTD is read and no entity is defined.
 
-// Controller tables have shallow trees. Bound recursion and recursive tree drops.
-const MAX_XML_DEPTH: usize = 32;
+/// The deepest element nesting read. Controller tables and URDF files
+/// have shallow trees; the limit bounds recursion and recursive drops.
+pub const MAX_XML_DEPTH: usize = 32;
 
-/// One XML element with its tag name, text content, and children.
+/// One XML element with its tag name, attributes, text content, and children.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct XmlNode {
+pub struct XmlNode {
     pub tag: String,
+    /// The attributes in document order, values with entities decoded.
+    pub attrs: Vec<(String, String)>,
     pub text: String,
     pub children: Vec<XmlNode>,
 }
 
 impl XmlNode {
-    pub(crate) fn child(&self, name: &str) -> Option<&XmlNode> {
+    /// The first child element named `name`.
+    pub fn child(&self, name: &str) -> Option<&XmlNode> {
         self.children.iter().find(|c| c.tag == name)
+    }
+
+    /// The decoded value of attribute `name`.
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
     }
 }
 
@@ -75,7 +86,7 @@ fn decode_entities(raw: &str) -> Result<String, String> {
 }
 
 /// Parse one root XML element, skipping BOM, declarations, comments, and whitespace.
-pub(crate) fn parse_xml(input: &str) -> Result<XmlNode, String> {
+pub fn parse_xml(input: &str) -> Result<XmlNode, String> {
     let mut pos = input.strip_prefix('\u{FEFF}').unwrap_or(input);
     loop {
         pos = pos.trim_start();
@@ -89,6 +100,8 @@ pub(crate) fn parse_xml(input: &str) -> Result<XmlNode, String> {
                 return Err("unterminated XML comment".into());
             };
             pos = &pos[end + 3..];
+        } else if pos.starts_with("<!") {
+            return Err(declaration(pos));
         } else {
             break;
         }
@@ -109,11 +122,12 @@ fn parse_element(input: &str, depth: usize) -> Result<(XmlNode, &str), String> {
     }
     let after_lt = input.strip_prefix('<').ok_or("expected '<'")?;
     let (tag, mut rest) = take_name(after_lt)?;
+    let mut attrs: Vec<(String, String)> = Vec::new();
     loop {
         rest = rest.trim_start();
         if let Some(after_self) = rest.strip_prefix("/>") {
             return Ok((
-                XmlNode { tag: tag.to_owned(), text: String::new(), children: Vec::new() },
+                XmlNode { tag: tag.to_owned(), attrs, text: String::new(), children: Vec::new() },
                 after_self,
             ));
         }
@@ -136,7 +150,10 @@ fn parse_element(input: &str, depth: usize) -> Result<(XmlNode, &str), String> {
         let Some(end_q) = after_q.find(quote) else {
             return Err(format!("unclosed attribute '{key}' on <{tag}>"));
         };
-        let _ = decode_entities(&after_q[..end_q])?;
+        if attrs.iter().any(|(k, _)| k == key) {
+            return Err(format!("attribute '{key}' is stated two times on <{tag}>"));
+        }
+        attrs.push((key.to_owned(), decode_entities(&after_q[..end_q])?));
         rest = &after_q[end_q + 1..];
     }
 
@@ -159,7 +176,7 @@ fn parse_element(input: &str, depth: usize) -> Result<(XmlNode, &str), String> {
             if close_tag != tag {
                 return Err(format!("mismatched XML closing tag </{close_tag}> for <{tag}>"));
             }
-            return Ok((XmlNode { tag: tag.to_owned(), text, children }, after_gt));
+            return Ok((XmlNode { tag: tag.to_owned(), attrs, text, children }, after_gt));
         }
         if rest.starts_with("<!--") {
             let Some(end) = rest.find("-->") else {
@@ -176,10 +193,20 @@ fn parse_element(input: &str, depth: usize) -> Result<(XmlNode, &str), String> {
             rest = &after_cdata[end + 3..];
             continue;
         }
+        if rest.starts_with("<!") {
+            return Err(declaration(rest));
+        }
         let (child, after_child) = parse_element(rest, depth + 1)?;
         children.push(child);
         rest = after_child;
     }
+}
+
+/// The refusal of a markup declaration (`<!DOCTYPE`, `<!ENTITY`, ...) at
+/// the start of `at`: no DTD is read and no entity is defined.
+fn declaration(at: &str) -> String {
+    let name: String = at.chars().take_while(|c| !c.is_whitespace() && *c != '>' && *c != '[').take(20).collect();
+    format!("XML markup declaration {name} is refused: no document type or entity is read")
 }
 
 fn take_name(s: &str) -> Result<(&str, &str), String> {

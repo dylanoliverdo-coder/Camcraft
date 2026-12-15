@@ -64,6 +64,7 @@ struct Body {
     features: Option<Feats>,
     sketch: Option<SketchPtr>,
     pose: Option<Location>,
+    turns: bool, // #6290: its picks ride the playhead's work turn
 }
 
 impl Body {
@@ -84,6 +85,7 @@ impl Body {
             // stock top), not its local `view_pose`: key on what the build
             // reads, so a stock move or height change rebuilds (#1864 review).
             pose: sketch_pose.or_else(|| entity.and_then(|e| camcraft_app::setup_align::view_pose(&state.world, &e))),
+            turns: crate::work_turn::pick_turns(state, name),
         }
     }
 }
@@ -93,6 +95,7 @@ impl Body {
 struct Key {
     picks: Vec<GeoSel>,
     bodies: Vec<Body>,
+    turn: crate::frame_cache::TurnBits, // #6290: the work turn drawn under
 }
 
 impl Key {
@@ -104,7 +107,7 @@ impl Key {
             }
         }
         let bodies = names.into_iter().map(|n| Body::of(state, n)).collect();
-        Self { picks, bodies }
+        Self { picks, bodies, turn: crate::work_turn::NO_TURN }
     }
 }
 
@@ -117,6 +120,8 @@ pub(crate) struct HighlightInner {
     selection: Option<(Key, Arc<ResolvedHighlights>)>,
     hover: Option<(Key, Arc<ResolvedHighlights>)>,
     row_hover: Option<(Key, Arc<ResolvedHighlights>)>,
+    /// #6382: the Chamfer side arrows, keyed on the selection's cache id.
+    pub(crate) side: crate::chamfer_side_viz::SideSlot,
     pub(crate) selected_mesh: crate::pick_highlight_mesh::MeshSlot,
     pub(crate) hover_mesh: crate::pick_highlight_mesh::MeshSlot,
     pub(crate) row_hover_mesh: crate::pick_highlight_mesh::MeshSlot,
@@ -291,6 +296,7 @@ fn next_resolved(
 fn resolve_cached(
     state: &State,
     key: Key,
+    view: Option<crate::work_turn::TurnView>,
     slot: impl Fn(&mut HighlightInner) -> &mut Option<(Key, Arc<ResolvedHighlights>)>,
     count: impl Fn(&mut HighlightInner) -> &mut u64,
 ) -> Arc<ResolvedHighlights> {
@@ -305,7 +311,10 @@ fn resolve_cached(
     let mut polylines = Vec::new();
     let mut vertices = Vec::new();
     for item in &key.picks {
+        let (p0, v0) = (polylines.len(), vertices.len());
         append_feature(state, item, &mut polylines, &mut vertices);
+        let (p, v) = (&mut polylines[p0..], &mut vertices[v0..]);
+        crate::work_turn::turn_pick_outline(state, view.as_ref(), &item.entity, p, v);
     }
     let mut inner = lock(state);
     if !key.picks.is_empty() {
@@ -319,8 +328,14 @@ fn resolve_cached(
 
 /// Cached resolved world outlines and points for the currently shown selection.
 pub(crate) fn resolved_selected(state: &State) -> Arc<ResolvedHighlights> {
-    let key = Key::of(state, crate::interact::shown_picks(state));
-    resolve_cached(state, key, |i| &mut i.selection, |i| &mut i.selection_builds)
+    resolved_for(state, crate::interact::shown_picks(state))
+}
+
+/// [`resolved_selected`] for picks the caller already read from `shown_picks`.
+pub(crate) fn resolved_for(state: &State, picks: Vec<GeoSel>) -> Arc<ResolvedHighlights> {
+    let view = crate::work_turn::play_view(state); // #6290
+    let key = Key { turn: view.map_or(crate::work_turn::NO_TURN, |v| v.bits), ..Key::of(state, picks) };
+    resolve_cached(state, key, view, |i| &mut i.selection, |i| &mut i.selection_builds)
 }
 
 pub(crate) fn resolved_hover(state: &State) -> Arc<ResolvedHighlights> {
@@ -331,12 +346,12 @@ pub(crate) fn resolved_hover(state: &State) -> Arc<ResolvedHighlights> {
         })
     });
     let key = Key::of(state, pick.into_iter().collect());
-    resolve_cached(state, key, |i| &mut i.hover, |i| &mut i.hover_builds)
+    resolve_cached(state, key, None, |i| &mut i.hover, |i| &mut i.hover_builds)
 }
 
 pub(crate) fn resolved_row_hover(state: &State) -> Arc<ResolvedHighlights> {
     let key = Key::of(state, state.geo_hover_drawn.clone().into_iter().collect());
-    resolve_cached(state, key, |i| &mut i.row_hover, |i| &mut i.row_hover_builds)
+    resolve_cached(state, key, None, |i| &mut i.row_hover, |i| &mut i.row_hover_builds)
 }
 
 /// Project cached world polylines (and optional vertex crosses) to viewport UV segments.

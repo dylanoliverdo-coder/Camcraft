@@ -5,7 +5,7 @@
 //! start.
 //! Provenance: our own page law; no vendor material consulted.
 
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 use egui_kittest::kittest::Queryable;
 
 use camcraft_app::commands::{AddTool, CreateOperation};
@@ -22,6 +22,7 @@ use crate::state::{CommandKind, State, UiTarget};
 
 const INSERT: &str = "TN-1600-0R8";
 const THREAD_INSERT: &str = "TD-1732-60";
+const BLADE: &str = "GT-0300";
 
 /// A mounted lathe, bar stock, a turning insert and one operation of
 /// `ty` named "Op" (the registry's quick-add seed), on the Geometry tab.
@@ -34,8 +35,15 @@ fn opened(ty: OpType) -> Harness<'static, State> {
         yaw_deg: 0.0,
     });
     state.drain_actions();
-    // Threading cuts with a threading insert; the other kinds with a turning insert.
-    let name = if ty == OpType::Threading { THREAD_INSERT } else { INSERT };
+    // Threading cuts with a threading insert, the groove kinds with a
+    // grooving blade, the other kinds with a turning insert.
+    let name = match ty {
+        OpType::Threading => THREAD_INSERT,
+        OpType::BoringTurning => "BR-1000",
+        OpType::FormTurning => "FG-0600-04",
+        OpType::GrooveRough | OpType::GrooveFinish | OpType::Part => BLADE,
+        _ => INSERT,
+    };
     let insert = catalog().into_iter().find(|(n, _)| *n == name).map(|(_, t)| t).expect("catalog insert");
     state.history.execute(&state.world, AddTool::new(&state.world, name, insert).expect("tool"));
     let kind = KindInfo::ALL.iter().position(|k| k.ty == ty).expect("the kind");
@@ -67,7 +75,11 @@ fn draft(h: &Harness<'static, State>) -> PathPicks {
 
 #[test]
 fn the_turning_kinds_show_both_point_groups_off_by_default() {
-    for ty in [OpType::Facing, OpType::ProfileRough, OpType::ProfileFinish] {
+    // #3331 slice 2: Chamfering, Taper Turning and Multi-Pass Turning too.
+    // Slice 3: Groove Rough and Groove Finish.
+    let od = [OpType::Facing, OpType::ProfileRough, OpType::ProfileFinish, OpType::Chamfering, OpType::TaperTurning, OpType::MultiPassTurning];
+    let kinds = od.into_iter().chain([OpType::GrooveRough, OpType::GrooveFinish, OpType::Part, OpType::FormTurning, OpType::BoringTurning]);
+    for ty in kinds {
         let harness = opened(ty);
         for label in [START_GROUP, EXIT_GROUP, "Start point stated", "Exit point stated"] {
             assert!(harness.query_by_label(label).is_some(), "{ty:?} has {label} on Geometry");
@@ -115,6 +127,17 @@ fn a_stated_start_point_has_a_z_and_applies_through_the_history() {
     st.pending.push_back(CommandKind::Redo);
     st.drain_actions();
     assert_eq!(live(harness.state()).first(PickRole::Start), Some(got), "Ctrl+Y restores it");
+}
+
+#[test]
+fn radial_turning_picks_name_their_tool_clearance() {
+    for (ty, why) in [(OpType::Part, "whole parting blade"), (OpType::FormTurning, "full form gauge"), (OpType::BoringTurning, "centred bar nose and the bore wall")] {
+        let mut h = opened(ty);
+        h.get_by_label("Start point stated").click();
+        h.run();
+        h.run();
+        assert!(h.query_by_label_contains(why).is_some(), "{ty:?}");
+    }
 }
 
 #[test]

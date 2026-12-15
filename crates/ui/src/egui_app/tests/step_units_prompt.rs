@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::egui_app::step_units_prompt as prompt;
-use crate::state::StepUnitsAsk;
+use crate::state::{CommandKind, StepUnitsAsk};
 
 fn asking() -> Harness<'static, ShellUi> {
     let mut h = shell_harness();
@@ -57,4 +57,41 @@ fn cancel_and_escape_import_nothing() {
     h.run_steps(3);
     assert!(h.state().state.step_units_ask.is_none(), "Escape answers Cancel");
     assert!(h.state().state.status.contains("cancelled"), "{}", h.state().state.status);
+}
+
+/// The unit that reaches the queue is the unit of the button that was
+/// pressed: a swapped mapping would import the model at the wrong scale.
+fn queued_answer(h: &Harness<'static, ShellUi>) -> Option<Option<camcraft_app::units::Unit>> {
+    h.state().state.pending.iter().find_map(|c| match c {
+        CommandKind::ResolveStepUnits(u) => Some(*u),
+        _ => None,
+    })
+}
+
+#[test]
+fn each_unit_button_queues_its_own_unit() {
+    use camcraft_app::units::Unit;
+    let mut h = asking();
+    h.get_by_label(prompt::INCHES).click();
+    h.step();
+    assert_eq!(queued_answer(&h), Some(Some(Unit::Inches)));
+    let mut h = asking();
+    h.get_by_label(prompt::MILLIMETERS).click();
+    h.step();
+    assert_eq!(queued_answer(&h), Some(Some(Unit::Millimeters)));
+}
+
+#[test]
+fn enter_answers_no_unit() {
+    let mut h = asking();
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    assert_eq!(queued_answer(&h), None, "Enter picks no unit");
+    assert!(h.state().state.step_units_ask.is_some(), "the question stays");
 }

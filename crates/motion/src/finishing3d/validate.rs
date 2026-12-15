@@ -71,6 +71,29 @@ pub(super) fn scallop_ceiling(p: &Finish3DParams) -> Result<(), GenError> {
     Ok(())
 }
 
+/// The chord budget the fitted lines and arcs ride, mm (#4627). A
+/// stated `chord_tolerance` is the largest fit error a fitted line or
+/// arc may leave against the model, the 2D tolerance's grammar - but
+/// never coarser than the quarter-cusp envelope: the return is
+/// `min(stated, tolerance * 0.25)` (#5073), so no caller - the ring
+/// fits, the shadow march, the raster, the polar family, morph, drape
+/// or flow - can ride a stated chord past the cap the ring arc fit
+/// and the march's chord bisection have always taken. A stated FINER
+/// chord takes effect: the cap only ceilings, it never coarsens.
+/// Absent - every file before #4627 and every op at Auto - rides the
+/// cusp height's own split of today: a quarter of it, so the emitted
+/// moves do not move. A non-finite or non-positive stated value loses
+/// to the derived one here; `validate` refuses it by name first, this
+/// is the belt.
+#[must_use]
+pub fn chord_budget(p: &Finish3DParams) -> f64 {
+    let stated = match p.chord_tolerance {
+        Some(c) if c.is_finite() && c > 0.0 => c,
+        _ => p.tolerance * 0.25,
+    };
+    stated.min(p.tolerance * 0.25)
+}
+
 /// The adaptive march's refinement floor, mm: `delta0/4096` by its
 /// own right (the quarter-chord bisection has to stop SOMEWHERE),
 /// raised - never lowered - by an explicit `min_step`. A NaN floor
@@ -118,6 +141,10 @@ pub(super) fn validate(p: &Finish3DParams, facets: &[Triangle]) -> Result<(), Ge
         && p.bottom_z.is_finite()
         && p.stepover.is_none_or(|s| s.is_finite() && s > 0.0)
         && p.steep_stepover.is_none_or(|s| s.is_finite() && s > 0.0)
+        // #4627: the stated chord tolerance is its own number, so it
+        // carries its own finite-positive check; absent rides the
+        // cusp height's quarter split and needs none.
+        && p.chord_tolerance.is_none_or(|c| c.is_finite() && c > 0.0)
         && p.pencil_reference.is_none_or(|d| d.is_finite() && d > 0.0)
         && p.retract_z.is_none_or(|rz| rz.is_finite())
         && p.min_step.is_none_or(|s| s.is_finite() && s > 0.0)

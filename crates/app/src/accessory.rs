@@ -33,6 +33,7 @@ use crate::schema::Location;
 pub use camcraft_sim::chuck::{ColletChuck, JawChuck};
 
 pub mod chuck;
+pub mod jaw;
 pub mod mesh;
 pub mod subplate;
 
@@ -68,8 +69,15 @@ pub enum Accessory {
         heel_length: f64,
         clamp_height: f64,
     },
-    /// A soft jaw: a block that stands in for a vise jaw.
-    SoftJaw { width: f64, height: f64, thickness: f64 },
+    /// A soft jaw: a block that stands in for a vise jaw; `spec` (#1511)
+    /// records its bolt centres, screw and material next to the sizes.
+    SoftJaw {
+        width: f64,
+        height: f64,
+        thickness: f64,
+        #[serde(flatten)]
+        spec: jaw::JawSpec,
+    },
     /// A rotary subplate (#821): the base plate a 4th axis is bolted to,
     /// located on a fixture plate's dowel pair by two pin bores
     /// `bore_spacing` apart. `bore_x` is the first bore's distance from
@@ -134,7 +142,7 @@ impl Accessory {
                 heel_length: 1.25 * IN,
                 clamp_height: IN,
             },
-            "soft_jaw" => Self::SoftJaw { width: 6.0 * IN, height: 2.0 * IN, thickness: 0.75 * IN },
+            "soft_jaw" => Self::soft_jaw(6.0 * IN, 2.0 * IN, 0.75 * IN),
             "rotary_subplate" => subplate::generic(),
             "three_jaw_chuck" | "four_jaw_chuck" | "collet_chuck" => return chuck::generic(kind),
             _ => return None,
@@ -199,7 +207,7 @@ impl Accessory {
                 d("heel_length", "Heel block length", heel_length),
                 d("clamp_height", "Clamp height", clamp_height),
             ],
-            Self::SoftJaw { width, height, thickness } => {
+            Self::SoftJaw { width, height, thickness, .. } => {
                 vec![d("width", "Width", width), d("height", "Height", height), d("thickness", "Thickness", thickness)]
             }
             Self::RotarySubplate { length, width, thickness, bore_spacing, bore_x, bore_y, bore_diameter } => vec![
@@ -280,6 +288,7 @@ impl Accessory {
                 }
                 Ok(())
             }
+            Self::SoftJaw { width, spec, .. } => spec.check(what, *width),
             Self::RotarySubplate { .. } => subplate::check(self),
             Self::ThreeJawChuck(c) => c.check(what, 3),
             Self::FourJawChuck(c) => c.check(what, 4),

@@ -3,7 +3,7 @@
 //! at command construction (validate early), and staleness is derived,
 //! never stored.
 //!
-//! Gate map (M4.4): covers cl::cl, app::commands, motion::drilling, motion::finishing3d, geometry::geo2d, app::geometry, motion::machining2d, motion::machining3d, motion::multiaxis, motion::plunge_law, app::model, app::operation, app::schema, geometry::geometry::stock, tools::tools, sim::verify, app::world (the motion generators these tests drive end to end, #1068).
+//! Gate map (M4.4): covers cl::cl, app::commands, motion::drilling, motion::finishing3d, geometry::geo2d, app::geometry, motion::machining2d, motion::machining3d, motion::multiaxis, motion::plunge_law, app::model, app::operation, app::schema, geometry::geometry::stock, tools::tools, sim::verify, app::world, app::pick, geometry::feature (the motion generators these tests drive end to end, #1068).
 //!
 //! Lane shape (M13.8): the debug ladder runs every test here in seconds.
 //! The six slow generate-and-verify laws (swarf, the swarf ladder,
@@ -14,13 +14,95 @@
 //! -- --ignored`).
 
 mod common;
+#[path = "operations/regenerate_program.rs"] mod regenerate_program;
+#[path = "operations/regenerate_sparing.rs"] mod regenerate_sparing; #[path = "operations/regenerate_watched.rs"] mod regenerate_watched;
+#[path = "operations/finish_entry_refusal.rs"]
+mod finish_entry_refusal;
+// #5189 and its duplicate #5158: an opening under a declared hole is not a wall of it.
+#[path = "operations/hole_over_opening.rs"]
+mod hole_over_opening;
+#[path = "operations/coaxial_hole.rs"]
+mod coaxial_hole;
+// #4855: the swarf kinds' tolerance has a stated upper bound.
+#[path = "operations/swarf_tolerance_bound.rs"]
+mod swarf_tolerance_bound;
+#[path = "operations/chord_tolerance.rs"]
+mod chord_tolerance;
+#[path = "operations/flecs_module.rs"]
+mod flecs_module;
+#[path = "operations/floor_stock_face.rs"] mod floor_stock_face;
+#[path = "operations/rotary_contact.rs"]
+mod rotary_contact;
+#[path = "operations/rotary_flow_spiral.rs"]
+mod rotary_flow_spiral;
+// #6462: Rotary Guided, the kind end to end.
+#[path = "operations/rotary_guided.rs"]
+mod rotary_guided;
+#[path = "operations/rotary_flow_no_arc_on_a.rs"]
+mod rotary_flow_no_arc_on_a;
+// #4303: the 2D Contour finish sequence.
+#[path = "operations/contour_finish.rs"]
+mod contour_finish;
+// #5978: a 2D Contour tab taller than the cut depth is refused.
+#[path = "operations/contour_tab_depth.rs"]
+mod contour_tab_depth;
+// #2539: the whole-model twin of `real_tip_contour.rs`.
+#[path = "operations/contour_whole_real_tip.rs"]
+mod contour_whole_real_tip;
+#[path = "operations/slot_round_floor.rs"]
+mod slot_round_floor;
+// #1531: 3D Finish Waterline with a flat end mill or bull-nose.
+#[path = "operations/shaped_waterline.rs"]
+mod shaped_waterline;
+#[path = "operations/thread_bore_mouth.rs"]
+mod thread_bore_mouth;
+#[path = "operations/rotary_flow_exit.rs"]
+mod rotary_flow_exit;
+#[path = "operations/contour_dive_stock.rs"]
+mod contour_dive_stock;
+#[path = "operations/contour_dive_carried.rs"]
+mod contour_dive_carried;
+#[path = "operations/carried_stock_depths.rs"]
+mod carried_stock_depths;
+#[path = "operations/contour_dive_carry_precision.rs"]
+mod contour_dive_carry_precision;
+#[path = "operations/contour_arc_lead_ramp.rs"]
+mod contour_arc_lead_ramp;
+// #5611: a contour tab's thickness in the stock under a through cut.
+#[path = "operations/tab_height_stock.rs"]
+mod tab_height_stock;
+#[path = "operations/tab_note_cut.rs"]
+mod tab_note_cut;
+// #1449 (third slice): the Slot's pre-drilled entry.
+#[path = "operations/predrilled_slot.rs"]
+mod predrilled_slot;
+// #1929: cutter-centre distance pins for 2D Contour routes and centreline Trace post-gouge gate proof.
+#[path = "operations/contour_centre_distance.rs"]
+mod contour_centre_distance;
+// #5643: a 5-Axis Contour band inside a through window.
+#[path = "operations/contour5d_window.rs"]
+mod contour5d_window;
+// #5890: a plain click picks one face (the flat top beside fillets), a double-click the tangent faces.
+#[path = "operations/fillet_top_face.rs"]
+mod fillet_top_face;
+// #6582: a tangent edge between two source faces of an import is a pickable feature edge.
+#[path = "operations/source_face_edges.rs"]
+mod source_face_edges;
+#[path = "operations/source_face_picks.rs"]
+mod source_face_picks;
+// #5617: 3D Finish envelope hidden-rest check against the setup stock solid.
+#[path = "operations/finish_hidden_rest.rs"]
+mod finish_hidden_rest;
+// #5837: the 3D Finish split and floors through the operation layer.
+#[path = "operations/finish_split_floors.rs"]
+mod finish_split_floors;
 
 use flecs_ecs::prelude::World;
 
 use camcraft_app::commands::{
     AddTool, ChangeTool, CommandError, CreateOperation, DeleteEntity, DeleteOperation,
     EditOperationLinks, EditOperationParams, GenerateOperation, History, ImportModel,
-    RegenerateAll, SetStock, SetWcsOrigin, UpdateModel,
+    RegenerateAll, RegenerateBatch, SetStock, SetWcsOrigin, UpdateModel,
 };
 use camcraft_app::geometry::{IDENTITY_Q, Mesh, Point3, cube};
 use camcraft_app::machining2d::{Lead, Side};
@@ -48,7 +130,7 @@ fn at(x: f64, y: f64, z: f64) -> Location {
 
 /// Face parameters for the 60x60x20 box stock with a 4 mm cutter.
 fn face_params() -> OpParams {
-    OpParams::Face { holes: Default::default(), blend_turns: false, blend_radius: None,
+    OpParams::Face { floor_stock: 0.0, holes: Default::default(), blend_turns: false, blend_radius: None,
         tilt: None,
         stepover: 3.0,
         clearance_z: Height::fixed(25.0),
@@ -63,8 +145,7 @@ fn face_params() -> OpParams {
 }
 
 fn contour_params() -> OpParams {
-    OpParams::Contour {
-        tilt: None,
+    OpParams::Contour { floor_stock: 0.0, tilt: None,
         stock_to_leave: 0.0,
         clearance_z: Height::fixed(10.0),
         retract_z: Height::fixed(8.0),
@@ -85,6 +166,8 @@ fn contour_params() -> OpParams {
         blend_turns: false, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: Default::default(),
     }
 }
@@ -113,6 +196,7 @@ fn slot_params() -> OpParams {
         tilt: None,
         extend_start: 0.0,
         extend_end: 0.0,
+        floor_radius: 0.0,
         picks: Default::default(),
     }
 }
@@ -349,7 +433,7 @@ fn create_operation_validates_every_reference() {
             "O",
             "EM-0400-2FL",
             SrcRef::Stock,
-            OpParams::Face { holes: Default::default(), blend_turns: false, blend_radius: None,
+            OpParams::Face { floor_stock: 0.0, holes: Default::default(), blend_turns: false, blend_radius: None,
                 tilt: None,
                 stepover: f64::NAN,
                 clearance_z: Height::fixed(25.0),
@@ -421,7 +505,7 @@ fn edit_params_clears_the_stamp_not_the_cache() {
     let (world, mut history) = face_world();
     let first = cache(&world, "Face1").expect("generated").path;
 
-    let lower = OpParams::Face { holes: Default::default(), blend_turns: false, blend_radius: None,
+    let lower = OpParams::Face { floor_stock: 0.0, holes: Default::default(), blend_turns: false, blend_radius: None,
         tilt: None,
         stepover: 3.0,
         clearance_z: Height::fixed(25.0),
@@ -868,7 +952,7 @@ fn a_reimport_with_unchanged_geometry_keeps_operations_ok() {
 
 /// Face parameters for the 10 x 10 x 5 solid the stock tests below cut.
 fn face_params_5() -> OpParams {
-    OpParams::Face { holes: Default::default(), blend_turns: false, blend_radius: None,
+    OpParams::Face { floor_stock: 0.0, holes: Default::default(), blend_turns: false, blend_radius: None,
         tilt: None,
         stepover: 3.0,
         clearance_z: Height::fixed(10.0),
@@ -1140,7 +1224,7 @@ fn stale_reason_names_a_height_whose_source_is_gone() {
         )
         .expect("box stock"),
     );
-    let params = OpParams::Face { holes: Default::default(), blend_turns: false, blend_radius: None,
+    let params = OpParams::Face { floor_stock: 0.0, holes: Default::default(), blend_turns: false, blend_radius: None,
         tilt: None,
         stepover: 3.0,
         clearance_z: Height::of(HeightReference::TopOfStock, 5.0),
@@ -1517,6 +1601,63 @@ fn threaded_batch_matches_the_serial_loop_bit_for_bit() {
             "{name}: the batch's stamp must be the serial loop's stamp"
         );
     }
+
+    // The UI's road: `RegenerateBatch` round by round, each round
+    // finished on another thread as the interactive app's worker does.
+    // Between the steps the world is as it was, so a frame drawn while a
+    // round runs sees the old paths; the finished command writes the same
+    // bytes as the one-call batch.
+    let (world_c, mut history_c) = build();
+    let before: Vec<_> = stale.iter().map(|n| (cache(&world_c, n), status(&world_c, n))).collect();
+    let mut stepped = RegenerateBatch::new(&world_c);
+    while let Some(round) = stepped.next_round(&world_c) {
+        let after: Vec<_> = stale.iter().map(|n| (cache(&world_c, n), status(&world_c, n))).collect();
+        assert_eq!(after, before, "staging a round leaves the world untouched");
+        let finished = std::thread::spawn(move || round.finish()).join().expect("the round's thread");
+        assert!(stepped.still_current(&world_c, &finished), "nothing changed while the round ran");
+        stepped.land(finished);
+    }
+    assert!(stepped.rounds() >= 1);
+    let stepped = stepped.finish(&world_c);
+    assert!(stepped.skipped().is_empty(), "{:?}", stepped.skipped());
+    assert_eq!(stepped.regenerated(), 3);
+    history_c.execute(&world_c, stepped);
+    for name in &stale {
+        assert_eq!(status(&world_c, name), OpStatus::Ok, "{name}: the stepped batch converges");
+        assert_eq!(cache(&world_c, name), cache(&world_a, name), "{name}: the stepped batch's path bytes");
+        let e_a = model::find_by_name(&world_a, name).expect("op exists");
+        let e_c = model::find_by_name(&world_c, name).expect("op exists");
+        assert_eq!(
+            model::operation_of(&world_c, &e_c),
+            model::operation_of(&world_a, &e_a),
+            "{name}: the stepped batch's stamp"
+        );
+    }
+    // One undo step takes the whole stepped batch back.
+    assert!(history_c.undo(&world_c));
+    for name in &stale {
+        assert_eq!(status(&world_c, name), OpStatus::Stale, "{name}: one undo restores the batch");
+    }
+}
+
+/// #2257: a round that lands after one of its operations was edited is
+/// not current, so the UI writes nothing.
+#[test]
+fn a_regenerate_round_is_not_current_after_an_edit_of_its_operation() {
+    let (world, mut history) = face_world();
+    // A wider stock: the face op read the old one, so it reads Stale.
+    box_stock(&world, &mut history, 64.0, 60.0, 20.0);
+    assert_eq!(status(&world, "Face1"), OpStatus::Stale);
+    let mut batch = RegenerateBatch::new(&world);
+    let round = batch.next_round(&world).expect("one stale op stages");
+    let finished = round.finish();
+    let e = model::find_by_name(&world, "Face1").expect("op");
+    let mut params = model::operation_of(&world, &e).expect("op").params;
+    if let OpParams::Face { stepover, .. } = &mut params {
+        *stepover *= 0.5;
+    }
+    history.execute(&world, EditOperationParams::new(&world, "Face1", params).expect("edit"));
+    assert!(!batch.still_current(&world, &finished), "the edit makes the round stale");
 }
 
 #[test]
@@ -1657,14 +1798,14 @@ fn region_of_is_the_preview_of_what_generate_would_cut() {
             feed: 500.0,
             plunge_feed: 100.0,
             climb: true,
-            picks: Default::default(),
+            picks: Default::default(), edge: None,
         },
         stamp: None,
         setup: None,
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     assert_eq!(operation::region_z(&world, None, None, &trace.params), Some(10.0));
     let region = operation::region_of(&world, &trace).expect("a box sections cleanly at 10 mm");
@@ -1689,7 +1830,7 @@ fn region_of_is_the_preview_of_what_generate_would_cut() {
     let face = Operation {
         tool: String::new(),
         src: SrcRef::Stock,
-        params: OpParams::Face { holes: Default::default(), blend_turns: false, blend_radius: None,
+        params: OpParams::Face { floor_stock: 0.0, holes: Default::default(), blend_turns: false, blend_radius: None,
             tilt: None,
             stepover: 3.0,
             clearance_z: Height::fixed(25.0),
@@ -1706,7 +1847,7 @@ fn region_of_is_the_preview_of_what_generate_would_cut() {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     assert_eq!(operation::region_z(&world, None, None, &face.params), Some(19.5));
     assert!(
@@ -1725,7 +1866,7 @@ fn region_of_is_the_preview_of_what_generate_would_cut() {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     assert_eq!(operation::region_of(&world, &ghost), None);
 }
@@ -1805,7 +1946,7 @@ fn sel(entity: &str, feature: FeatureSel) -> SrcRef {
 }
 
 fn face_sel_params() -> OpParams {
-    OpParams::Face { holes: Default::default(), blend_turns: false, blend_radius: None,
+    OpParams::Face { floor_stock: 0.0, holes: Default::default(), blend_turns: false, blend_radius: None,
         tilt: None,
         stepover: 3.0,
         clearance_z: Height::fixed(25.0),
@@ -1891,7 +2032,7 @@ fn a_vertical_or_tilted_pick_refuses_with_the_fix_in_the_message() {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     // Facing a wall: refused, and the message says what to pick instead.
     let face = op(face_sel_params());
@@ -1927,7 +2068,7 @@ fn closed_chain_rims_bound_and_double_picks_collapse_to_one_loop() {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     let region = operation::region_of(&world, &op).expect("the rim chain bounds the disc");
     assert_eq!(region.loops().len(), 1);
@@ -2008,7 +2149,7 @@ fn pocket_refuses_an_open_run() {
     let op = Operation {
         tool: "EM-0600-4FL".into(),
         src: sel("part", open),
-        params: OpParams::Pocket { pass_start: Default::default(), rest: None,
+        params: OpParams::Pocket { floor_stock: 0.0, pass_start: Default::default(), rest: None,
             blend_radius: None,
             links: camcraft_app::links::Links::PLANAR,
             tilt: None,
@@ -2035,7 +2176,7 @@ fn pocket_refuses_an_open_run() {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     assert_eq!(operation::region_of(&world, &op), None, "nothing to draw");
     let err = operation::generate(&world, &op, "").expect_err("pocket refuses");
@@ -2353,7 +2494,7 @@ fn two_open_runs_stitch_into_one_boundary() {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     // The hand-test's exact failure ("nothing in the selection bounds an
     // area") is gone: two picked runs that spell one loop bound one area.
@@ -2398,7 +2539,7 @@ fn stitching_is_order_independent() {
             area: Default::default(),
             coolant: Default::default(),
             after: Default::default(),
-            suppressed: false,
+            suppressed: false, spindle_rpm: None,
         }
     };
     let ab = operation::region_of(&world, &pick([0, 1])).expect("first, then second");
@@ -2433,7 +2574,7 @@ fn a_single_arc_stays_open() {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     assert!(
         operation::region_of(&world, &op).is_none(),
@@ -2478,7 +2619,7 @@ fn duplicate_seam_points_do_not_break_push_loop() {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     let region = operation::region_of(&world, &op).expect("the ring survives the doubled seam");
     assert_eq!(
@@ -2508,7 +2649,7 @@ fn a_closed_chain_routes_the_boundary_path_not_a_centerline() {
             .expect("the disc is one planar face"),
     );
     let rim_id = rim_chain_of(&world, "disc");
-    let params = OpParams::Contour {
+    let params = OpParams::Contour { floor_stock: 0.0,
         tilt: None,
         stock_to_leave: 0.0,
         clearance_z: Height::fixed(10.0),
@@ -2530,6 +2671,8 @@ fn a_closed_chain_routes_the_boundary_path_not_a_centerline() {
         blend_turns: false, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: Default::default(),
     };
     history.execute(
@@ -2851,7 +2994,7 @@ fn sel_op(world: &World, items: Vec<GeoSel>, params: OpParams) -> Operation {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     }
 }
 
@@ -3290,7 +3433,7 @@ fn straight_runs_face_their_material_and_trace_refuses_by_name() {
                 feed: 500.0,
                 plunge_feed: 100.0,
                 climb: true,
-                picks: Default::default(),
+                picks: Default::default(), edge: None,
             },
         )
         .expect("create"),
@@ -3331,7 +3474,7 @@ fn selection_notes_report_stitching_and_extension() {
 
     // A Contour over the same picks stitches into one boundary pass, so
     // the stitch is reported; nothing was extended, so that stays unsaid.
-    let contour = OpParams::Contour {
+    let contour = OpParams::Contour { floor_stock: 0.0,
         tilt: None,
         stock_to_leave: 0.0,
         clearance_z: Height::fixed(25.0),
@@ -3353,6 +3496,8 @@ fn selection_notes_report_stitching_and_extension() {
         blend_turns: false, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: Default::default(),
     };
     let notes = operation::selection_notes(&world, None, &items, &contour);
@@ -3380,7 +3525,7 @@ fn selection_notes_report_stitching_and_extension() {
 
 /// Contour at the band z±1, one level pair deep enough for the fixtures.
 fn contour_at(side: Side, z: f64) -> OpParams {
-    OpParams::Contour {
+    OpParams::Contour { floor_stock: 0.0,
         tilt: None,
         stock_to_leave: 0.0,
         clearance_z: Height::fixed(10.0),
@@ -3402,6 +3547,8 @@ fn contour_at(side: Side, z: f64) -> OpParams {
         blend_turns: false, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: Default::default(),
     }
 }
@@ -4094,6 +4241,7 @@ fn finish_params(top_z: f64, bottom_z: f64, tolerance: f64) -> OpParams {
         pass_start: camcraft_app::machining2d::PassStart::Auto,
         stepover: None,
         tolerance,
+        chord_tolerance: None,
         clearance_z: Height::fixed(25.0),
         retract_z: None,
         top_z: Height::fixed(top_z),
@@ -4109,6 +4257,7 @@ fn finish_params(top_z: f64, bottom_z: f64, tolerance: f64) -> OpParams {
         pencil_reference: None,
         fill_openings: None,
         waterlines: true,
+        stepdown: None,
         picks: Default::default(),
     }
 }
@@ -4307,292 +4456,6 @@ fn ladder_number_case(bottom_z: f64) {
     history.undo(&world);
     assert_eq!(status(&world, "L1"), OpStatus::Ok);
     assert_eq!(cache(&world, "L1").expect("cached").path.moves, base.moves);
-}
-
-#[test]
-fn the_split_and_the_floors_generate_through_the_operation_layer() {
-    // The dispatch doors, not the kernels. The plateau is the
-    // partition's smallest honest witness - five faces, a floor the
-    // march owns, walls steep enough for the rings - and the app's
-    // envelope verdict reads it in seconds instead of minutes. The
-    // dome's physics (the split's border verdicts, Flat's refusal of
-    // the unreachable rim disc) are pinned at the kernel door by the
-    // motion twin in finish3d.rs; here only the doors ride.
-    use camcraft_app::geometry::Triangle;
-    let world = new_world();
-    let mut history = History::default();
-    box_stock(&world, &mut history, 60.0, 60.0, 25.0);
-    add_tool(&world, &mut history, "BN-0600");
-    let quad = |p: [Point3; 4]| {
-        vec![
-            Triangle::new(p[0], p[1], p[2]),
-            Triangle::new(p[0], p[2], p[3]),
-        ]
-    };
-    let (a, b, c, d) = (
-        Point3::new(0.0, 0.0, 0.0),
-        Point3::new(10.0, 0.0, 0.0),
-        Point3::new(10.0, 10.0, 0.0),
-        Point3::new(0.0, 10.0, 0.0),
-    );
-    let (e, f, g, h) = (
-        Point3::new(0.0, 0.0, 5.0),
-        Point3::new(10.0, 0.0, 5.0),
-        Point3::new(10.0, 10.0, 5.0),
-        Point3::new(0.0, 10.0, 5.0),
-    );
-    let walls = vec![
-        quad([a, b, f, e]),
-        quad([b, c, g, f]),
-        quad([c, d, h, g]),
-        quad([d, a, e, h]),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>();
-    let plateau = {
-        let mut facets = walls.clone();
-        facets.extend(quad([e, f, g, h])); // top
-        Mesh::from_facets(facets)
-    };
-    let tube = Mesh::from_facets(walls);
-    history.execute(&world, ImportModel::from_mesh("plateau", plateau));
-    history.execute(&world, ImportModel::from_mesh("tube", tube));
-    let pat = |q: camcraft_app::finishing3d::FinishPattern| {
-        let mut ask = finish_params(5.0, 0.0, 0.1);
-        let OpParams::Finish3D { pattern, .. } = &mut ask else {
-            panic!("finish3d params expected");
-        };
-        *pattern = q;
-        ask
-    };
-    for (name, src, q) in [
-        ("FP", "plateau", camcraft_app::finishing3d::FinishPattern::Parallel),
-        ("FS", "plateau", camcraft_app::finishing3d::FinishPattern::SteepShallow),
-        ("FF", "plateau", camcraft_app::finishing3d::FinishPattern::Flat),
-    ] {
-        history.execute(
-            &world,
-            CreateOperation::new(&world, name, "BN-0600", SrcRef::Entity(src.into()), pat(q))
-                .expect("create"),
-        );
-        history.execute(&world, GenerateOperation::new(&world, name).expect("generate"));
-        assert_eq!(status(&world, name), OpStatus::Ok, "{name} must seat and cut");
-    }
-    let moves = |n: &str| cache(&world, n).expect("cached").path.moves;
-    let (fp, fs) = (moves("FP"), moves("FS"));
-    // The border law speaks only where a ring would ride shallow
-    // tangency; on prismatic ground the march already owns every
-    // floor and the wall rings stand all-steep, so the split rides
-    // the parallel BYTE FOR BYTE here - it may drop nothing. (Where
-    // the rings do speak - the dome's cap - the motion twin pins
-    // the difference.)
-    assert!(!fs.is_empty(), "the split went silent on the plateau");
-    assert_eq!(fs, fp, "the partition dropped a cut it did not own");
-    // The floors ride the programmed depth: every cutting row below
-    // clearance sits on z 5 - Flat never descends the walls it cannot
-    // hold a ball against.
-    assert!(
-        moves("FF")
-            .iter()
-            .filter(|m| matches!(m.kind, MoveKind::Feed | MoveKind::Plunge)
-                && m.to.z < 25.0 - 1e-6)
-            .all(|m| (m.to.z - 5.0).abs() <= 1e-6),
-        "a floor row sank off the floor"
-    );
-    // A wall with no floor anywhere: Flat's Empty answer must reach
-    // the user as a command refusal, not a silent nothing - and the
-    // op must stay where nothing wrong can post.
-    history.execute(
-        &world,
-        CreateOperation::new(
-            &world,
-            "FT",
-            "BN-0600",
-            SrcRef::Entity("tube".into()),
-            pat(camcraft_app::finishing3d::FinishPattern::Flat),
-        )
-        .expect("create"),
-    );
-    let CommandError::Machining(msg) = GenerateOperation::new(&world, "FT")
-        .err()
-        .expect("a floorless tube must refuse the floors")
-    else {
-        panic!("expected a machining refusal");
-    };
-    assert!(msg.contains("no floor"), "{msg}");
-    assert_eq!(status(&world, "FT"), OpStatus::Never, "a refusal cuts nothing");
-}
-
-#[test]
-fn the_stage_c_patterns_generate_through_the_operation_layer() {
-    // M2.5 C doors. At the kernel Ramp IS Parallel and the twin FORCES
-    // the two sloped words (generate.rs), so an operation asked as Ramp
-    // and one asked as Parallel-with-the-words set cut byte-identical
-    // metal - and on the box's vertical walls both differ from a plain
-    // Parallel, where the same flags stand false (the kernel twin in
-    // finish3d.rs pins WHY the sloped laws speak there). MorphSpiral
-    // rides the march over tilted terrain and the envelope verdict
-    // comes back clean; Geodesic must first name a closed shell
-    // refused, before any field is walked.
-    use camcraft_app::finishing3d::FinishPattern;
-    use camcraft_app::geometry::Triangle;
-    let world = new_world();
-    let mut history = History::default();
-    box_stock(&world, &mut history, 60.0, 60.0, 25.0);
-    add_tool(&world, &mut history, "BN-0600");
-    let quad = |p: [Point3; 4]| {
-        vec![
-            Triangle::new(p[0], p[1], p[2]),
-            Triangle::new(p[0], p[2], p[3]),
-        ]
-    };
-    let (a, b, c, d) = (
-        Point3::new(0.0, 0.0, 0.0),
-        Point3::new(10.0, 0.0, 0.0),
-        Point3::new(10.0, 10.0, 0.0),
-        Point3::new(0.0, 10.0, 0.0),
-    );
-    let (e, f, g, h) = (
-        Point3::new(0.0, 0.0, 5.0),
-        Point3::new(10.0, 0.0, 5.0),
-        Point3::new(10.0, 10.0, 5.0),
-        Point3::new(0.0, 10.0, 5.0),
-    );
-    let walls = vec![
-        quad([a, b, f, e]),
-        quad([b, c, g, f]),
-        quad([c, d, h, g]),
-        quad([d, a, e, h]),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>();
-    let mut plateau_facets = walls;
-    plateau_facets.extend(quad([e, f, g, h])); // top
-    plateau_facets.extend(quad([a, d, c, b])); // base - a CLOSED box
-    // (the doors test's plateau rides an open-bottom box; this one is
-    // the geodesic refusal's witness, and a refusal needs a shell
-    // with every rim edge paired. The base hides under the floor
-    // plane's own law - no tangent there can rest clear of the top
-    // - so the twin rows' metal does not move.)
-    history.execute(
-        &world,
-        ImportModel::from_mesh("plateau", Mesh::from_facets(plateau_facets)),
-    );
-    // The wedge: a square top tilted 30 degrees over a flat base at
-    // z 4 - the morph's local cos-law home witness, the same numbers
-    // the kernel twin turns on.
-    let t30 = 30f64.to_radians().tan();
-    let surf = |y: f64| 10.0 - y * t30;
-    let wedge = {
-        let mut facets = Vec::new();
-        facets.extend(quad([
-            Point3::new(-8.0, -8.0, surf(-8.0)),
-            Point3::new(8.0, -8.0, surf(-8.0)),
-            Point3::new(8.0, 8.0, surf(8.0)),
-            Point3::new(-8.0, 8.0, surf(8.0)),
-        ])); // tilted top
-        facets.extend(quad([
-            Point3::new(-8.0, -8.0, 4.0),
-            Point3::new(8.0, -8.0, 4.0),
-            Point3::new(8.0, -8.0, surf(-8.0)),
-            Point3::new(-8.0, -8.0, surf(-8.0)),
-        ])); // walls
-        facets.extend(quad([
-            Point3::new(-8.0, 8.0, 4.0),
-            Point3::new(8.0, 8.0, 4.0),
-            Point3::new(8.0, 8.0, surf(8.0)),
-            Point3::new(-8.0, 8.0, surf(8.0)),
-        ]));
-        facets.extend(quad([
-            Point3::new(-8.0, -8.0, 4.0),
-            Point3::new(-8.0, 8.0, 4.0),
-            Point3::new(-8.0, 8.0, surf(8.0)),
-            Point3::new(-8.0, -8.0, surf(-8.0)),
-        ]));
-        facets.extend(quad([
-            Point3::new(8.0, -8.0, 4.0),
-            Point3::new(8.0, 8.0, 4.0),
-            Point3::new(8.0, 8.0, surf(8.0)),
-            Point3::new(8.0, -8.0, surf(-8.0)),
-        ]));
-        facets.extend(quad([
-            Point3::new(-8.0, -8.0, 4.0),
-            Point3::new(8.0, -8.0, 4.0),
-            Point3::new(8.0, 8.0, 4.0),
-            Point3::new(-8.0, 8.0, 4.0),
-        ])); // base
-        Mesh::from_facets(facets)
-    };
-    history.execute(&world, ImportModel::from_mesh("wedge", wedge));
-    let ask = |q: FinishPattern, rp: bool, er: bool, top: f64, bottom: f64| {
-        let mut a = finish_params(top, bottom, 0.1);
-        let OpParams::Finish3D {
-            pattern,
-            ramp,
-            entry_ramp,
-            ..
-        } = &mut a
-        else {
-            panic!("finish3d params expected");
-        };
-        *pattern = q;
-        *ramp = rp;
-        *entry_ramp = er;
-        a
-    };
-    let mut op = |name: &str, src: &str, a: OpParams| {
-        history.execute(
-            &world,
-            CreateOperation::new(&world, name, "BN-0600", SrcRef::Entity(src.into()), a)
-                .expect("create"),
-        );
-        history.execute(&world, GenerateOperation::new(&world, name).expect("generate"));
-        assert_eq!(status(&world, name), OpStatus::Ok, "{name} must seat and cut");
-    };
-    op("FR", "plateau", ask(FinishPattern::Ramp, false, false, 5.0, 0.0));
-    op("FQ", "plateau", ask(FinishPattern::Parallel, true, true, 5.0, 0.0));
-    op("FP", "plateau", ask(FinishPattern::Parallel, false, false, 5.0, 0.0));
-    op(
-        "FM",
-        "wedge",
-        ask(FinishPattern::MorphSpiral, false, false, 10.0, 4.0),
-    );
-    let moves = |n: &str| cache(&world, n).expect("cached").path.moves;
-    assert_eq!(
-        moves("FQ"),
-        moves("FR"),
-        "the twin's forcing is the same metal, not a new one"
-    );
-    assert_ne!(
-        moves("FP"),
-        moves("FR"),
-        "the sloped laws are inert through the app's doors"
-    );
-    assert!(!moves("FM").is_empty(), "the morph went silent on the wedge");
-    // A closed box has no open edge to march rings inward from: the
-    // refusal must reach the user named, and the op must sit where
-    // nothing wrong can post.
-    history.execute(
-        &world,
-        CreateOperation::new(
-            &world,
-            "FG",
-            "BN-0600",
-            SrcRef::Entity("plateau".into()),
-            ask(FinishPattern::Geodesic, false, false, 5.0, 0.0),
-        )
-        .expect("create"),
-    );
-    let CommandError::Machining(msg) = GenerateOperation::new(&world, "FG")
-        .err()
-        .expect("a closed shell must refuse the geodesic")
-    else {
-        panic!("expected a machining refusal");
-    };
-    assert!(msg.contains("closed shell"), "{msg}");
-    assert_eq!(status(&world, "FG"), OpStatus::Never, "a refusal cuts nothing");
 }
 
 #[test]
@@ -4861,28 +4724,28 @@ fn the_flow_pattern_generates_through_the_operation_layer() {
 }
 
 #[test]
-fn finish3d_refuses_a_flat_bottomed_tool() {
-    // The forbidden-center scan is ball geometry; an end mill here must
-    // refuse by name, never generate a ball path dressed as an end mill.
+fn finish3d_refuses_a_flat_bottomed_tool_without_a_stepdown() {
+    // The ball rings' forbidden-center scan is ball geometry; an end mill
+    // never rides it. #1531: the Waterline pattern takes a flat end mill
+    // with its own planner, at a stated stepdown - without one it refuses
+    // by name, and never falls back to a ball path dressed as an end mill.
     let world = new_world();
     let mut history = History::default();
     box_stock(&world, &mut history, 60.0, 60.0, 25.0);
     add_tool(&world, &mut history, "EM-0600-4FL");
     history.execute(&world, ImportModel::from_mesh("dome", dome_mesh()));
-    common::create_past_the_tool_law(
+    let made = CreateOperation::new(
         &world,
-        &mut history,
         "FinishE",
         "EM-0600-4FL",
         SrcRef::Entity("dome".into()),
         finish_params(18.0, DOME_RIM_Z, 0.1),
     );
-    let CommandError::Machining(msg) = common::generate_past_the_tool_law(&world, "FinishE")
-        .expect_err("the waterline must refuse a flat tool")
-    else {
-        panic!("expected a machining refusal");
+    history.execute(&world, made.expect("Waterline takes a flat end mill"));
+    let Err(err) = GenerateOperation::new(&world, "FinishE") else {
+        panic!("the waterline must refuse a flat tool with no stepdown");
     };
-    assert!(msg.contains("ball-nose"), "{msg}");
+    assert!(err.to_string().contains("set the stepdown"), "{err}");
     assert_eq!(
         status(&world, "FinishE"),
         OpStatus::Never,
@@ -4987,6 +4850,7 @@ fn verifies_clean(world: &World, op: &str) {
 fn flow5d_params(top_z: f64, bottom_z: f64) -> OpParams {
     OpParams::Flow5D {
         tolerance: 0.1,
+        chord_tolerance: None,
         stepover: Some(2.0),
         clearance_z: Height::fixed(25.0),
         retract_z: None,
@@ -5006,6 +4870,7 @@ fn flow5d_params(top_z: f64, bottom_z: f64) -> OpParams {
 fn contour5d_params(top_z: f64, bottom_z: f64) -> OpParams {
     OpParams::Contour5D {
         tolerance: 0.1,
+        chord_tolerance: None,
         clearance_z: Height::fixed(25.0),
         retract_z: None,
         top_z: Height::fixed(top_z),
@@ -5070,6 +4935,7 @@ const HILL_RIM_Z: f64 = 6.0;
 fn parallel5d_params(top_z: f64, bottom_z: f64) -> OpParams {
     OpParams::Parallel5D {
         tolerance: 0.1,
+        chord_tolerance: None,
         stepover: Some(2.0),
         clearance_z: Height::fixed(25.0),
         retract_z: None,
@@ -5291,11 +5157,11 @@ fn axis_twins_refuse_nonsense_pose_at_creation() {
             op,
         )
     };
-    let OpParams::Contour5D { tolerance, .. } = contour5d_params(18.0, DOME_RIM_Z) else {
+    let OpParams::Contour5D { tolerance, chord_tolerance: None, .. } = contour5d_params(18.0, DOME_RIM_Z) else {
         unreachable!()
     };
     let mut zero_tol = contour5d_params(18.0, DOME_RIM_Z);
-    if let OpParams::Contour5D { tolerance: t, .. } = &mut zero_tol {
+    if let OpParams::Contour5D { tolerance: t, chord_tolerance: None, .. } = &mut zero_tol {
         *t = 0.0;
     }
     assert!(
@@ -5371,6 +5237,7 @@ fn blade_mesh() -> camcraft_app::geometry::Mesh {
 fn swarf_params(top_z: f64, bottom_z: f64) -> OpParams {
     OpParams::Swarf {
         tolerance: 0.1,
+        chord_tolerance: None,
         stepover: Some(2.0),
         clearance_z: Height::fixed(25.0),
         retract_z: None,
@@ -5391,6 +5258,7 @@ fn swarf_params(top_z: f64, bottom_z: f64) -> OpParams {
 fn advanced_swarf_params(top_z: f64, bottom_z: f64, passes: u32) -> OpParams {
     OpParams::AdvancedSwarf {
         tolerance: 0.1,
+        chord_tolerance: None,
         stepover: Some(2.0),
         clearance_z: Height::fixed(25.0),
         retract_z: None,
@@ -5650,7 +5518,7 @@ fn advanced_swarf_refuses_passes_nonsense_at_creation() {
     mk(advanced_swarf_params(11.0, -11.0, 1), "SwOne").expect("1 is the plain ladder alone");
     mk(advanced_swarf_params(11.0, -11.0, 4), "SwFour").expect("4 is the ladder's reach");
     let mut zero_tol = swarf_params(11.0, -11.0);
-    if let OpParams::Swarf { tolerance, .. } = &mut zero_tol {
+    if let OpParams::Swarf { tolerance, chord_tolerance: None, .. } = &mut zero_tol {
         *tolerance = 0.0;
     }
     assert!(matches!(
@@ -5779,10 +5647,15 @@ fn freeform_box() -> camcraft_app::geometry::Mesh {
 fn rotary_contour_params(top_z: f64, bottom_z: f64) -> OpParams {
     OpParams::RotaryContour {
         tolerance: 0.1,
+        chord_tolerance: None,
         clearance_z: Height::fixed(25.0),
         retract_z: None,
         top_z: Height::fixed(top_z),
         bottom_z: Height::fixed(bottom_z),
+        clearance_r: None,
+        retract_r: None,
+        top_r: None,
+        bottom_r: None,
         feed: 500.0,
         plunge_feed: 100.0,
         climb: true,
@@ -5797,11 +5670,16 @@ fn rotary_contour_params(top_z: f64, bottom_z: f64) -> OpParams {
 fn rotary_parallel_params(top_z: f64, bottom_z: f64) -> OpParams {
     OpParams::RotaryParallel {
         tolerance: 0.1,
+        chord_tolerance: None,
         stepover: Some(2.0),
         clearance_z: Height::fixed(25.0),
         retract_z: None,
         top_z: Height::fixed(top_z),
         bottom_z: Height::fixed(bottom_z),
+        clearance_r: None,
+        retract_r: None,
+        top_r: None,
+        bottom_r: None,
         feed: 500.0,
         plunge_feed: 100.0,
         climb: true,
@@ -5829,6 +5707,8 @@ fn rotary_offset_params(top_z: f64, bottom_z: f64) -> OpParams {
         clearance_z: Height::fixed(25.0),
         top_z: Height::fixed(top_z),
         bottom_z: Height::fixed(bottom_z),
+        clearance_r: None,
+        top_r: None,
         stepdown: 4.0,
         feed: 500.0,
         plunge_feed: 100.0,
@@ -5978,8 +5858,7 @@ fn rotary_parallel_generates_radial_axes_and_verifies_clean() {
     // bar is planned in two halves, the laid frame (A) and that frame
     // turned half a turn about the axis (B); each half's ladder never
     // sinks below its Bottom in its OWN frame, and its last line IS
-    // the Bottom. B's tips are also held to the Bottom where they touch
-    // the bar: a posed tip on the wall is the contact. The links are
+    // the Bottom. B reads the model contact nearest the ball centre. Links are
     // not the raster (M13.8): a pass retracts along ITS radius onto the
     // 25 mm clearance cylinder, in air - those retract ends are judged
     // by the verdict above, not by the Bottom law.
@@ -5995,14 +5874,10 @@ fn rotary_parallel_generates_radial_axes_and_verifies_clean() {
         .filter(|m| matches!(m.kind, MoveKind::Feed | MoveKind::Plunge))
         .filter(|m| !on_clearance(m))
         .collect();
-    // The Bottom bound of both halves: every feed and plunge touches the
-    // bar at or over the Bottom in world z (a posed tip on the bar is
-    // where the ball touches; tolerance 0.1). It reads half A's cuts
-    // under the axis plane that the two-half filter keeps as well as
-    // half B's. A per-half reading in each half's own frame cannot fail
-    // here (over the axis plane `low` >= -3, under it B's `-cz - 3` >
-    // -3), so it is not asserted; this bound, the counts and the sector
-    // check below are the bounds.
+    // Check both halves in world z, including A's cuts under the axis plane.
+    // Use the model contact, the half counts and the sector check below.
+    // #4984: check the model contact, not the posed tip or a facet-sag proxy.
+    let mesh = laid_mesh();
     let (mut over, mut under) = (0usize, 0usize);
     for m in &cuts {
         if center(m).1 >= 0.0 {
@@ -6010,7 +5885,10 @@ fn rotary_parallel_generates_radial_axes_and_verifies_clean() {
         } else {
             under += 1;
         }
-        assert!(m.to.z >= -4.0 - 0.1 - 1e-9, "a cut touches under the Bottom: {m:?}");
+        // #4983: a cut that touches nothing also keeps its tip over the Bottom.
+        let tip = camcraft_app::geometry::Point3::new(m.to.x, m.to.y, m.to.z);
+        let bound = rotary_contact::bottom_bound(&mesh, tip, m.axis.unwrap_or([0.0, 0.0, 1.0]), 3.0, 0.1, -4.0);
+        assert!(bound.is_ok(), "a cut touches under the Bottom: {bound:?}, {m:?}");
     }
     assert!(over > 20 && under > 20, "both halves cut: {over} over the axis plane, {under} under it");
     // #2970: the passes go all the way round - every 30-degree sector
@@ -6211,7 +6089,7 @@ fn rotary_twins_refuse_nonsense_pose_at_creation() {
         CreateOperation::new(&world, name, "BN-0600", SrcRef::Entity("lathe".into()), op)
     };
     let mut zero_tol = rotary_contour_params(14.0, -14.0);
-    if let OpParams::RotaryContour { tolerance, .. } = &mut zero_tol {
+    if let OpParams::RotaryContour { tolerance, chord_tolerance: None, .. } = &mut zero_tol {
         *tolerance = 0.0;
     }
     assert!(matches!(
@@ -6251,8 +6129,9 @@ fn rotary_offset_peels_the_wrap_ladder_and_verifies_clean() {
     // stepdown (the helper's) skips the window and the staircase law
     // - reading each column's stock off its own surface, the same one
     // pocket3d runs on block work - honestly leaves the whole step to
-    // the finishing kind. 0.5 lands levels at 6.0/5.5/5.0: a real
-    // ladder, floor one step under the skin.
+    // the finishing kind. 0.5 lands the levels at 6.2/5.7 (#4975: no
+    // level over the r6.2 stock skin); the 5.2 plane reads islands at
+    // 4.7 and cuts nothing. The ladder's bottom carries the leave.
     let mut params = rotary_offset_params(14.0, -14.0);
     if let OpParams::RotaryOffset { stepdown, .. } = &mut params {
         *stepdown = 0.5;
@@ -6297,11 +6176,13 @@ fn rotary_offset_peels_the_wrap_ladder_and_verifies_clean() {
     assert!(c.warnings.is_empty(), "the wrap ladder on its bar verifies silent: {:?}", c.warnings);
     let t = c.path;
     radial_pose_law("RO1", &t, 2);
-    // The ladder really DESCENDED: the skim ring's TIP stands on the
-    // 6.0 skin (its ball center one radius out - the M13 pivot law),
-    // the 5.5 level peels the neck column's band one infeed under it,
-    // and the floor ring - one step above the 5.0 neck surface - rides
-    // at tip rho 5.0. One plane's spread is not a rough.
+    // The ladder really DESCENDED: the top ring's TIP stands on the
+    // r6.2 stock skin (its ball center one radius out - the M13 pivot
+    // law; #4975 dropped the 6.7 ring over the skin, #5004), and the
+    // floor ring rides at tip rho 5.7, one infeed under it. The 5.2
+    // plane reads islands at 4.7, so it cuts nothing. The lowest tip
+    // keeps 0.7 mm over the 5.0 neck: never less than the leave.
+    // One plane's spread is not a rough: two levels, one infeed apart.
     let (lo, hi) = t.moves.iter().filter(|m| m.kind != MoveKind::Rapid).fold(
         (f64::MAX, 0.0f64),
         |(lo, hi), m| {
@@ -6309,10 +6190,14 @@ fn rotary_offset_peels_the_wrap_ladder_and_verifies_clean() {
             (lo.min(rho), hi.max(rho))
         },
     );
-    assert!(hi > 5.9, "no ring at the skin (max rho {hi})");
-    assert!(lo < 5.6, "the ladder never left the skin: {lo}..{hi}");
+    let tol = 0.1; // the operation's tolerance
+    assert!(hi > 6.0 && hi <= 6.2 + 1e-6, "no ring at the stock skin, or one over it (max rho {hi})");
     assert!(
-        hi - lo > 0.5,
+        lo >= 5.5 - tol && lo < 6.0,
+        "the ladder lost the radial leave below the skin: {lo}..{hi}"
+    );
+    assert!(
+        hi - lo > 0.5 - 1e-6,
         "one plane of cut is not a ladder: {lo}..{hi}"
     );
 }
@@ -6818,6 +6703,7 @@ fn stub_tool() -> Tool {
         diameter: 8.0,
         corner_r: 4.0,
         tip_angle: 0.0,
+        thread_form: Default::default(),
         pitch: 0.0,
         nose_radius: 0.0,
         width: 0.0,
@@ -6834,6 +6720,7 @@ fn stub_tool() -> Tool {
         orientation: None,
         pitch_min: 0.0,
         thread_hand: Default::default(),
+        cutter_hand: Default::default(),
         catalog: camcraft_tools::catalog_fields::ToolCatalog::default(),
         cutting: Vec::new(),
         outline: Vec::new(),
@@ -6841,6 +6728,7 @@ fn stub_tool() -> Tool {
         tip_form: Default::default(),
         tip_diameter: 0.0,
         form: None,
+        indexable: None,
     }
 }
 
@@ -7530,6 +7418,8 @@ fn rotary_flow_params(clearance: f64) -> OpParams {
         feed: 500.0,
         plunge_feed: 100.0,
         climb: true,
+        link_style: camcraft_app::multiaxis::RotaryLinkStyle::Lift,
+        lateral_shift: 0.0,
         lead_deg: 0.0,
         lag_deg: 0.0,
         max_tilt_deg: 60.0,
@@ -7585,6 +7475,42 @@ fn rotary_flow_refuses_a_flat_tool_and_nonsense_numbers_by_name() {
         matches!(mk(no_cone), Err(CommandError::Invalid(_))),
         "a 0 cone allows no lean at all"
     );
+}
+
+/// #4820: every Rotary Flow was refused at post by a proves-not Gouge
+/// at the first cut. The kind's depth law is None, so law (f) had no
+/// model and could not measure the band the radial guard had already
+/// proved. The pin reads the command's cached verdict and the post gate:
+/// the scan now measures the posed facets, the first cut is clean, and
+/// the program is not held.
+#[test]
+fn rotary_flow_posts_on_its_radial_verdict() {
+    use camcraft_app::cl::MoveKind;
+    use camcraft_app::posting;
+    use camcraft_app::verify::Warning;
+
+    let world = common::rotary_bar::world_for(common::rotary_bar::Kind::Flow);
+    let e = model::find_by_name(&world, "OP").expect("op");
+    let tp = model::toolpath_of(&world, &e).expect("cached");
+    let first_cut = tp
+        .path
+        .moves
+        .iter()
+        .position(|m| m.kind != MoveKind::Rapid)
+        .expect("a cut");
+    assert_eq!(status(&world, "OP"), OpStatus::Ok);
+    assert!(
+        !tp.warnings.iter().any(|w| matches!(w, Warning::Gouge { at } if *at == first_cut)),
+        "a proves-not Gouge at the first cut holds every flow: {:?}",
+        tp.warnings
+    );
+    assert!(
+        !tp.warnings.iter().any(|w| matches!(w, Warning::Gouge { .. })),
+        "the radial verdict stands, no cut may be convicted: {:?}",
+        tp.warnings
+    );
+    let gate = posting::verification_report(&world);
+    assert!(gate.problems.is_empty(), "the post gate holds the flow: {:?}", gate.problems);
 }
 
 #[test]

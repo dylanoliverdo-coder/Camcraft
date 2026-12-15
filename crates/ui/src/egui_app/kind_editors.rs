@@ -297,6 +297,7 @@ pub(super) fn swarf_editor(
     u: Unit,
     tab: usize,
     tolerance: &mut f64,
+    chord_tolerance: &mut Option<f64>,
     stepover: &mut Option<f64>,
     clearance_z: &mut Height,
     retract_z: &mut Option<Height>,
@@ -323,7 +324,7 @@ pub(super) fn swarf_editor(
         auto_opt(ui, "Stepover", "Auto", stepover, "scallop law", (24.0 * tolerance.max(1e-9)).sqrt(), |ui, s| {
             num(ui, u, s)
         });
-        hint(ui, "Auto: from tolerance and tool by the scallop law, across the ruling. Stated: spacing ACROSS the ruling; along it the lines never part - the surface's own direction spaces them");
+        hint(ui, "Auto: from cusp height and tool by the scallop law, across the ruling. Stated: spacing ACROSS the ruling; along it the lines never part - the surface's own direction spaces them");
         // The ladder's rung count, the rung-count law: a plain number
         // clamped into the generator's named range at the draft, so
         // no panel edit ever holds a 0 or a 9. Named "Pass count" - a
@@ -333,11 +334,13 @@ pub(super) fn swarf_editor(
             let mut n = f64::from(*passes);
             prop_row(ui, "Pass count", |ui| num_plain(ui, &mut n));
             *passes = n.clamp(1.0, 4.0).round() as u32;
-            hint(ui, "coarse-to-fine runs: each rough pass relaxes the tolerance fourfold (and doubles the spacing), the last cuts to the value set below");
+            hint(ui, "coarse-to-fine runs: each rough pass relaxes the cusp height fourfold (and doubles the spacing), the last cuts to the value set below");
         }
         axis_editor(ui, lead_deg, lag_deg, max_tilt_deg);
-        prop_row(ui, "Tolerance", |ui| num(ui, u, tolerance));
-        hint(ui, "the finish budget: lines are spaced from it, so the cusp along the flank stays within it");
+        prop_row(ui, "Cusp height", |ui| num(ui, u, tolerance));
+        hint(ui, "surface finish: the highest ridge left between adjacent passes, by the scallop law. Lines are spaced from it, so the cusp along the flank stays within it");
+        auto_opt(ui, "Chord tolerance", "Auto", chord_tolerance, "a quarter of cusp height", *tolerance * 0.25, |ui, c| num(ui, u, c));
+        hint(ui, "chord fit: the allowed chord error when fitted lines and arcs follow the model. Auto: a quarter of the cusp height, what every program posted before this field existed");
     }
     if tab == SEC_FEEDS {
         prop_row(ui, "Feed", |ui| num_feed(ui, u, feed));
@@ -359,6 +362,7 @@ pub(super) fn rotary_editor(
     u: Unit,
     tab: usize,
     tolerance: &mut f64,
+    chord_tolerance: &mut Option<f64>,
     stepover: Option<&mut Option<f64>>,
     clearance_z: &mut Height,
     retract_z: &mut Option<Height>,
@@ -389,11 +393,13 @@ pub(super) fn rotary_editor(
             auto_opt(ui, "Stepover", "Auto", stepover, "scallop law", (24.0 * tolerance.max(1e-9)).sqrt(), |ui, s| {
                 num(ui, u, s)
             });
-            hint(ui, "Auto: from tolerance and tool by the scallop law, around the turn. Stated: spacing AROUND the turn; along the axis the lines never part - the cylinder's own direction spaces them");
+            hint(ui, "Auto: from cusp height and tool by the scallop law, around the turn. Stated: spacing AROUND the turn; along the axis the lines never part - the cylinder's own direction spaces them");
         }
         rotary_axis_editor(ui, lead_deg, lag_deg, max_tilt_deg);
-        prop_row(ui, "Tolerance", |ui| num(ui, u, tolerance));
-        hint(ui, "the finish budget: stations and lines follow from it, so the cusp under the ball stays within it");
+        prop_row(ui, "Cusp height", |ui| num(ui, u, tolerance));
+        hint(ui, "surface finish: the highest ridge left between adjacent passes, by the scallop law. Stations and lines follow from it, so the cusp under the ball stays within it");
+        auto_opt(ui, "Chord tolerance", "Auto", chord_tolerance, "a quarter of cusp height", *tolerance * 0.25, |ui, c| num(ui, u, c));
+        hint(ui, "chord fit: the allowed chord error when fitted lines and arcs follow the model. Auto: a quarter of the cusp height, what every program posted before this field existed");
     }
     if tab == SEC_FEEDS {
         prop_row(ui, "Feed", |ui| num_feed(ui, u, feed));

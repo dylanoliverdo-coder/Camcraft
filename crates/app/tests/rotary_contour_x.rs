@@ -4,8 +4,8 @@
 use flecs_ecs::prelude::World;
 
 use camcraft_app::commands::{
-    AddTool, CreateOperation, GenerateOperation, History, ImportModel, LoadMachine, SelectPost,
-    SetStock,
+    AddTool, CreateOperation, CreateSetup, GenerateOperation, History, ImportModel, LoadMachine, SelectPost,
+    SetSetupWcsFromPivot, SetStock,
 };
 use camcraft_app::geometry::{quat_from_axis_angle, Mesh, Point3, Triangle};
 use camcraft_app::model;
@@ -75,16 +75,24 @@ fn world(stock_diameter: f64) -> World {
         )
         .expect("coaxial round stock"),
     );
+    // #5455: the round stock is coaxial with A, so the WCS origin is on the pivot.
+    history.execute(&world, CreateSetup::new(&world, None, None).expect("setup"));
+    history.execute(&world, SetSetupWcsFromPivot::new(&world, "Setup1", Some([0.0; 3])).expect("pivot"));
     history.execute(
         &world,
         ImportModel::from_mesh("bar", Mesh::from_facets(cylinder())),
     );
     let params = OpParams::RotaryContour {
         tolerance: 0.1,
+        chord_tolerance: None,
         clearance_z: Height::fixed(40.0),
         retract_z: Some(Height::fixed(30.0)),
         top_z: Height::fixed(14.0),
         bottom_z: Height::fixed(-14.0),
+        clearance_r: None,
+        retract_r: None,
+        top_r: None,
+        bottom_r: None,
         feed: 500.0,
         plunge_feed: 100.0,
         climb: true,

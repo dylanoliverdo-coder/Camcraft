@@ -49,6 +49,8 @@ pub struct RotaryAxisConfig {
     pub zero_offset_deg: f64,
     /// Whether safe-retract re-wrapping targets `[0, 360)` rather than signed `[-180, 180]`.
     pub rollover: bool,
+    /// This axis's own sign convention (#3590); `None` uses the machine-level `sign`.
+    pub sign: Option<RotarySignConvention>,
 }
 
 /// Machine geometry and solver parameters for a table-table XYZAC mill.
@@ -68,7 +70,8 @@ pub struct AcTrunnionConfig {
     pub wcs_offset: [f64; 3],
     /// Machine work-datum shift subtracted from machine coordinates (`xyz = P_mach - work_datum`, mm).
     pub work_datum: [f64; 3],
-    /// Sign convention between programmed `A/C` angles and physical right-hand rotation.
+    /// Machine-level sign convention between programmed `A/C` angles and physical
+    /// right-hand rotation, for an axis that states none of its own.
     pub sign: RotarySignConvention,
     /// Pole threshold on `||k_c x tool_axis||`; below this, `C` holds its previous modal value.
     pub pole_sin_tol: f64,
@@ -89,6 +92,7 @@ impl Default for AcTrunnionConfig {
                 travel: Some((-110.0, 30.0)),
                 zero_offset_deg: 0.0,
                 rollover: false,
+                sign: None,
             },
             c: RotaryAxisConfig {
                 name: "C".to_string(),
@@ -96,6 +100,7 @@ impl Default for AcTrunnionConfig {
                 travel: None,
                 zero_offset_deg: 0.0,
                 rollover: false,
+                sign: None,
             },
             spindle_axis: [0.0, 0.0, 1.0],
             a_pivot: [0.0, 0.0, 0.0],
@@ -132,8 +137,12 @@ pub struct ValidatedTrunnion {
     pub wcs_offset: [f64; 3],
     /// Machine work-datum origin shift (mm).
     pub work_datum: [f64; 3],
-    /// Sign convention between programmed and physical rotary angles.
+    /// Machine-level sign convention between programmed and physical rotary angles.
     pub sign: RotarySignConvention,
+    /// Resolved sign convention of the `A` axis (its own, else the machine's).
+    pub sign_a: RotarySignConvention,
+    /// Resolved sign convention of the `C` axis (its own, else the machine's).
+    pub sign_c: RotarySignConvention,
     /// Normalized sine tolerance identifying a `C` pole.
     pub pole_sin_tol: f64,
     /// Cost weight per degree of `A` motion.
@@ -303,5 +312,96 @@ pub enum KinematicsError {
         max_deg: f64,
         /// Actionable explanation (for example inserting a safe retract boundary).
         hint: String,
+    },
+    /// The rotary chain does not have the shape the solver needs (#4597).
+    #[error("rotary chain: {message}")]
+    ChainShape {
+        /// What is wrong with the chain.
+        message: String,
+    },
+    /// The rotary chain is degenerate: parallel axes, or a rotary that only spins the tool (#4597).
+    #[error("degenerate rotary chain: {message}")]
+    Degenerate {
+        /// Which axes make the chain degenerate.
+        message: String,
+    },
+    /// Neither the axis nor the machine states the rotary sign convention (#4597).
+    #[error("axis {axis} states no sign_convention and the machine states none")]
+    SignUnstated {
+        /// The rotary whose sign is unstated.
+        axis: String,
+    },
+    /// Every branch puts a linear axis outside its travel after compensation (#4597).
+    #[error("axis {axis} travel limit [{min}, {max}] mm exceeded (needs {needs:.3} mm)")]
+    LinearTravel {
+        /// The linear axis (`X`, `Y` or `Z`).
+        axis: String,
+        /// The needed position (mm).
+        needs: f64,
+        /// Lower bound (mm).
+        min: f64,
+        /// Upper bound (mm).
+        max: f64,
+    },
+    /// A rotary leaves its travel inside a move, although both ends may be inside (#4597).
+    #[error("move {move_index}: axis {axis} travel [{min}, {max}] deg exceeded inside the move (needs {needs:.3} deg)")]
+    InteriorTravel {
+        /// Index of the move.
+        move_index: usize,
+        /// The rotary.
+        axis: String,
+        /// The angle the move reaches (deg).
+        needs: f64,
+        /// Lower bound (deg).
+        min: f64,
+        /// Upper bound (deg).
+        max: f64,
+    },
+    /// A move passes near the pole and its turn needs more than the rotary rate ceiling (#4597).
+    #[error(
+        "move {move_index} passes {clearance_deg:.3} deg from the {axis} pole; {axis} must turn {turn_deg:.1} deg (needs {needs_deg_min:.0} deg/min, {axis} allows {allows_deg_min:.0}); tilt the tool axis away from the pole or split the pass"
+    )]
+    PoleRate {
+        /// Index of the move.
+        move_index: usize,
+        /// The turn rotary.
+        axis: String,
+        /// Smallest angle from the move's tool axis arc to the pole (deg).
+        clearance_deg: f64,
+        /// Turn of the rotary in the move (deg).
+        turn_deg: f64,
+        /// Rate the programmed feed needs (deg/min).
+        needs_deg_min: f64,
+        /// Stated ceiling (deg/min; 0 = unstated).
+        allows_deg_min: f64,
+    },
+    /// The end of a move is on another branch than the continuous joint curve (#4597).
+    #[error("move {move_index}: axis {axis} changes branch ({from_deg:.3} -> {to_deg:.3} deg) inside a cut; add a retract or change the tool axis")]
+    BranchChange {
+        /// Index of the move.
+        move_index: usize,
+        /// The rotary that jumps.
+        axis: String,
+        /// The continuous end value (deg).
+        from_deg: f64,
+        /// The stated end value (deg).
+        to_deg: f64,
+    },
+    /// A move that the closed-form proof cannot take (#4597).
+    #[error("move {move_index}: {message}")]
+    SegmentShape {
+        /// Index of the move.
+        move_index: usize,
+        /// Why.
+        message: String,
+    },
+    /// Rotary travel blocked a move in the input path.
+    #[error("move {source_index}: {source}")]
+    PathTravelLimitExceeded {
+        /// Zero-based index of the originating input move.
+        source_index: usize,
+        /// Original travel refusal from the pose solver.
+        #[source]
+        source: Box<KinematicsError>,
     },
 }

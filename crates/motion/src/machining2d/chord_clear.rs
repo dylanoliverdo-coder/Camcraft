@@ -6,6 +6,7 @@
 //! (O'Rourke, "Computational Geometry in C", 2nd ed., ch. 7); our own
 //! arrangement of them. No vendor material consulted.
 
+use crate::cl::lattice;
 use crate::geo2d::{Point2, Region};
 
 use super::ring::{BOUNDARY_TOL, on_boundary};
@@ -37,6 +38,18 @@ const EPS: f64 = 1e-9;
 /// gives the chord's ends. An edge-parameter test alone misses it on a
 /// short edge (a chamfer facet a few microns long), where a nanometer
 /// off the line is many parameter units (#1620 review).
+///
+/// The region's vertices lie on the micron lattice (`geo2d` quantizes
+/// each one), and an end built exactly on its true boundary can round to
+/// just outside it (#5572: a Circular centre half a micron off the grid
+/// lifted every ring link). [`chord_clears_on_lattice`] also tries the
+/// chord with its ends on that lattice, the region's own resolution.
+pub(super) fn chord_clears_on_lattice(region: &Region, a: Point2, b: Point2) -> bool {
+    let snap = |v: Point2| Point2::new(lattice(v.x), lattice(v.y));
+    chord_clears(region, a, b) || chord_clears(region, snap(a), snap(b))
+}
+
+/// See [`chord_clears_on_lattice`] for the certificate of a generated chord.
 pub fn chord_clears(region: &Region, a: Point2, b: Point2) -> bool {
     if (!region.contains(a) && !on_boundary(region, a))
         || (!region.contains(b) && !on_boundary(region, b))

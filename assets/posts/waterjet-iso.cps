@@ -69,6 +69,9 @@ declaredOptions = {
     ],
     default: "lf",
   },
+  resumeFrom: { type: "integer", title: "Resume from cut", group: "Recovery", description: "Post the program from this cut number on; the cuts before it are already cut (the CUT number of each contour note)", min: 1, max: 9999999, default: 1 },
+  skipCuts: { type: "string", title: "Skip cuts", group: "Recovery", description: "Cut numbers and ranges that are already cut and are not posted again, for example 2,5-7", default: "" },
+  confirmSkips: { type: "boolean", title: "Skipped cuts are cut through", group: "Recovery", description: "States that each cut in Skip cuts is cut through, also where the outer contour of its part is still cut", default: false },
 };
 
 // Determinism law: no timestamps, no randomness - the same stream always
@@ -86,6 +89,8 @@ var lastF = "";            // the F word in force
 var codes = null;          // the M numbers, read once in onOpen
 var opName = "", opKind = "", setupName = "", setupSaid = "", toolName = "";
 var refused = {};          // one named refusal per key, not one per line
+var resume = null;         // #4589: the cut numbers and the partial program law (cutResumeNew)
+var skipping = false;      // #4589: inside a jet span that the partial program skips
 
 // ------------------------------------------------------------ helpers
 function has(v) { return v !== null && v !== undefined && isFinite(v); }
@@ -196,6 +201,10 @@ function onOpen() {
   var nm = (typeof machine !== "undefined" && (machine.name || machine.model)) || "";
   var title = typeof program !== "undefined" && program.comment ? program.comment : nm;
   note(clean(title || "CAMCRAFT WATERJET"));
+  // #4589: a partial program says so first; a malformed resume option is refused by name.
+  resume = cutResumeNew(typeof postOptions !== "undefined" ? postOptions : null);
+  for (var i = 0; i < resume.errors.length; i++) refuse("resume-option" + i, resume.errors[i]);
+  if (cutResumeHeader(resume)) note(cutResumeHeader(resume));
   var b = typeof programBounds !== "undefined" ? programBounds : null;
   if (b) note("EXTENT X" + fu(b.minX) + " TO " + fu(b.maxX) + " Y" + fu(b.minY) + " TO " + fu(b.maxY));
   travelOk();
@@ -265,6 +274,7 @@ function onSection() { startPreamble(); }
 function onSectionEnd() {
   sectionOpen = false;
   opName = ""; opKind = "";
+  cutResumeSection(resume);
 }
 
 // ------------------------------------------------------------- the jet
@@ -276,7 +286,12 @@ function onJetOn() {
   startPreamble();
   if (!jetOk()) return;
   var p = properties;
-  note("C" + p.Contour + " " + String(p.ContourRole || "").toUpperCase());
+  // #4589: the cut number is unique in the program; a skipped cut writes its note only.
+  var cut = cutResumeNext(resume, p.Contour, p.ContourRole, p.ParentContour);
+  if (cut.error) refuse("resume" + cut.seq, who() + cut.error);
+  var c = "CUT " + cut.seq + " - C" + p.Contour + " " + String(p.ContourRole || "").toUpperCase();
+  if (cut.skip) { note(c + " - SKIPPED AS ALREADY CUT"); skipping = true; return; }
+  note(c);
   block([codes.waterOn]);
   dwell(p.ValveLagDwell);
   if (p.WaterjetAbrasive) { block([codes.abrasiveOn]); abrasiveLit = true; }
@@ -285,6 +300,7 @@ function onJetOn() {
 }
 
 function onJetOff() {
+  if (skipping) { skipping = false; return; }  // #4589: a skipped cut wrote no jet word
   if (!jetOk()) { lit = false; abrasiveLit = false; return; }
   if (abrasiveLit) block([codes.abrasiveOff]);
   block([codes.waterOff]);
@@ -300,6 +316,7 @@ function onRapid() {
   startPreamble();
   if (!jetOk()) return;
   if (has(p.A)) { refuse("tilt" + opName, who() + "a tilted move - a waterjet table states no rotary axis"); return; }
+  if (cutResumeAhead(resume)) return;  // #4589: no rapid to the pierce point of a skipped cut
   var xy = [wo("X", p.X, orgX), wo("Y", p.Y, orgY)].join(" ");
   if (xy === lastXY) return;
   block(["G0", wo("X", p.X, orgX), wo("Y", p.Y, orgY)]);
@@ -323,7 +340,7 @@ function feedWord(p) {
 
 function cutOk(p) {
   startPreamble();
-  if (!jetOk()) return false;
+  if (!jetOk() || skipping) return false;
   if (has(p.A)) { refuse("tilt" + opName, who() + "a tilted move - a waterjet table states no rotary axis"); return false; }
   if (!lit) {
     refuse("dry" + opName, who() + "a cutting move with the jet off - every waterjet feed rides a JET ON span");
@@ -372,5 +389,7 @@ function onCycle() {
 
 // ------------------------------------------------------------ footer
 function onClose() {
+  var left = cutResumeEnd(resume);  // #4589: a resume option that names no cut of this program
+  for (var i = 0; i < left.length; i++) refuse("resume-end" + i, left[i]);
   block(["M30"]);
 }

@@ -107,16 +107,12 @@ fn mode_of(by: AxisBy) -> GeoPick {
 /// Start collecting picks for `axis` of `setup`: Edge mode for an edge,
 /// Vertex mode for two points. The lay-on-a-plane draft stops.
 pub fn arm(state: &mut State, setup: &str, axis: InPlaneAxis) {
-    state.plane_pick = None;
-    state.cylinder_pick = None; // #771
-    state.origin_pick = None; // #771
-    state.points_pick = None; // #555: one draft collects at a time
-    crate::wcs_pick::disarm(state); // #701: one draft collects at a time
+    crate::pick_collectors::activate(state, crate::pick_collectors::Collector::Axis);
     let d = draft_for(state, setup);
     d.picking = Some(axis);
     let by = d.by(axis);
     state.geo_pick = mode_of(by);
-    state.status = format!("{setup}: pick {} for {}", by.noun(), axis.label());
+    *state.status = format!("{setup}: pick {} for {}", by.noun(), axis.label());
 }
 
 /// Stop collecting; the picks stay for Apply.
@@ -206,7 +202,7 @@ pub fn hint_stray(state: &mut State) -> bool {
         AxisBy::Edge => "edge",
         AxisBy::Points => "points",
     };
-    state.status = format!(
+    *state.status = format!(
         "no axis is being picked - click Pick +Y {} or Pick +X {} first",
         what(y),
         what(x)
@@ -256,7 +252,7 @@ pub fn take(state: &mut State, pick: GeoSel) {
         (AxisBy::Edge, FeatureSel::Vertex(_)) => refuse("a point"),
         (_, FeatureSel::SketchChain(_) | FeatureSel::SketchLayer(_)) => refuse("a DXF sketch pick"),
     };
-    state.status = status;
+    *state.status = status;
 }
 
 /// One picked point where it is (#738): "on 'block' (x, y, z) mm", in

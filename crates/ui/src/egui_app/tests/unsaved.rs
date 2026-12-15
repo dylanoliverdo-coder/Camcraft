@@ -61,7 +61,8 @@ fn save_from_the_prompt_saves_then_quits_and_a_failed_save_stays_open() {
     harness.run();
     let st = &harness.state().state;
     assert!(!st.request_quit, "a failed save must keep the app open");
-    assert!(st.status.starts_with("save failed:"), "status: {}", st.status);
+    assert!(st.status.starts_with("save failed"), "status: {}", *st.status);
+    assert!(st.issues_view.reasons.get("Save").is_some_and(|r| r.contains("does not exist")) && st.area_reason_off_bar("Save"), "the reason text is in the Issues store: {:?}", st.issues_view.reasons);
     assert!(st.history.is_dirty(), "nothing was saved");
 
     harness.state_mut().state.project_path = Some(path.clone());
@@ -147,4 +148,55 @@ fn os_quit_request_over_unsaved_changes_prompts_once() {
     harness.get_by_label("Don't Save").click();
     harness.run();
     assert!(harness.state().state.request_quit, "Don't Save quits");
+}
+
+#[test]
+fn unsaved_prompt_save_is_primary_enter_answers_nothing_and_escape_cancels() {
+    let mut harness = shell_harness();
+    let path = temp_project("enter-save");
+    let _ = std::fs::remove_file(&path);
+    harness.state_mut().state.project_path = Some(path.clone());
+
+    quit(&mut harness);
+    let prompt_top = harness.get_by_label("Unsaved changes").rect().top();
+    let save_rect = harness
+        .get_all_by_role_and_label(egui::accesskit::Role::Button, "Save")
+        .find(|n| n.rect().top() > prompt_top)
+        .expect("Unsaved changes Save button")
+        .rect();
+    let t = crate::egui_app::theme::current();
+    assert!(
+        super::guided_setup::filled_under(&harness, save_rect, t.accent),
+        "Save wears the accent fill"
+    );
+
+    // Esc cancels the prompt and keeps the document open.
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    let st = &harness.state().state;
+    assert!(st.unsaved_prompt.is_none() && !st.request_quit, "Esc cancels");
+    assert!(harness.query_by_label("Unsaved changes").is_none(), "prompt closed on Esc");
+
+    // #6176: Enter answers nothing - a decision prompt has no default.
+    quit(&mut harness);
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    let st = &harness.state().state;
+    assert!(!path.exists(), "Enter writes no project");
+    assert!(st.unsaved_prompt.is_some() && !st.request_quit, "Enter leaves the question open");
+    assert!(st.history.is_dirty(), "the document stays unsaved");
+
+    // A click on Save still saves and completes the held quit.
+    harness
+        .get_all_by_role_and_label(egui::accesskit::Role::Button, "Save")
+        .find(|n| n.rect().top() > prompt_top)
+        .expect("Unsaved changes Save button")
+        .click();
+    harness.run();
+    let st = &harness.state().state;
+    let written = path.exists();
+    let _ = std::fs::remove_file(&path);
+    assert!(written, "Save writes the project");
+    assert!(!st.history.is_dirty(), "saved document is clean");
+    assert!(st.request_quit, "held quit completes after Save");
 }

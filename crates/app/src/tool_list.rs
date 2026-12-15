@@ -96,6 +96,11 @@ pub struct ToolRow {
     pub cut_mm: f64,
     /// Rapid travel, mm, from the cached paths.
     pub rapid_mm: f64,
+    /// Cutting minutes (feed and plunge moves, cycle dwells) - the
+    /// air-free part of `minutes` (#6108).
+    pub cut_min: f64,
+    /// Rapid minutes - the air time of `minutes` (#6108).
+    pub rapid_min: f64,
     /// Estimated run minutes: move times by the time law above,
     /// cycle dwells, plus [`TOOL_CHANGE_S`] per load of this tool.
     pub minutes: f64,
@@ -171,12 +176,14 @@ where
         }
         prev_tool = Some(op.tool.clone());
         out[idx].ops.push(name);
-        if let Some(cache) = model::toolpath_of(world, &e) {
-            let (cut, rap, secs) = tally(&cache.path.moves, &cache.path.cycles);
+        // #6108: the one per-operation law, [`crate::op_time::cached`].
+        if let Some(t) = crate::op_time::cached(world, &e) {
             let row = &mut out[idx];
-            row.cut_mm += cut;
-            row.rapid_mm += rap;
-            row.minutes += secs / 60.0;
+            row.cut_mm += t.cut_mm;
+            row.rapid_mm += t.rapid_mm;
+            row.cut_min += t.cut_s / 60.0;
+            row.rapid_min += t.rapid_s / 60.0;
+            row.minutes += t.secs() / 60.0;
         }
     }
     // The change allowance last, so the travel sums above never pay
@@ -185,19 +192,23 @@ where
         row.minutes += row.changes as f64 * TOOL_CHANGE_S / 60.0;
         clamp_finite(&mut row.cut_mm);
         clamp_finite(&mut row.rapid_mm);
+        clamp_finite(&mut row.cut_min);
+        clamp_finite(&mut row.rapid_min);
         clamp_finite(&mut row.minutes);
     }
     out
 }
 
 /// The per-move law of the module header: cutting and rapid travel in
-/// mm, and the move/cycle time in seconds. Non-finite move lengths
+/// mm, and the cutting (move and dwell) and rapid times in seconds, as
+/// `(cut_mm, rapid_mm, cut_s, rapid_s)`. Non-finite move lengths
 /// contribute nothing (a corrupt cache reads as a shorter estimate
 /// plus a listed op, never as NaN).
-fn tally(moves: &[Move], cycles: &[Cycle]) -> (f64, f64, f64) {
+pub(crate) fn tally(moves: &[Move], cycles: &[Cycle]) -> (f64, f64, f64, f64) {
     let mut cut = 0.0f64;
     let mut rap = 0.0f64;
     let mut secs = 0.0f64;
+    let mut rap_secs = 0.0f64;
     for m in moves {
         let l = move_len(m);
         if !l.is_finite() || l <= 0.0 {
@@ -206,7 +217,7 @@ fn tally(moves: &[Move], cycles: &[Cycle]) -> (f64, f64, f64) {
         match m.kind {
             MoveKind::Rapid => {
                 rap += l;
-                secs += l / RAPID_MM_S;
+                rap_secs += l / RAPID_MM_S;
             }
             MoveKind::Feed | MoveKind::Plunge => {
                 cut += l;
@@ -224,7 +235,7 @@ fn tally(moves: &[Move], cycles: &[Cycle]) -> (f64, f64, f64) {
             secs += c.dwell;
         }
     }
-    (cut, rap, secs)
+    (cut, rap, secs, rap_secs)
 }
 
 /// A move's distance: exact arc length over Z, or the straight 3-D

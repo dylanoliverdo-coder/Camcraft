@@ -1,7 +1,45 @@
 //! M1.1 acceptance: save/load round-trips are byte-identical; a wrong
 //! version or corrupt file is a clean error.
 //!
-//! Gate map (M4.4): covers app::commands, motion::drilling, motion::finishing3d, app::geometry, app::machine, post::machine, motion::machining2d, motion::machining3d, app::model, app::operation, app::posting, app::project, app::schema, app::setup, geometry::geometry::stock, tools::tools, app::units, app::world.
+//! Gate map (M4.4): covers app::commands, motion::drilling, motion::finishing3d, app::geometry, app::machine, post::machine, motion::machining2d, motion::machining3d, app::model, app::model_group, app::shared_geometry, app::operation, app::posting, app::project, app::schema, app::setup, geometry::geometry::stock, tools::tools, app::units, app::world.
+//! #4779 (`project_roundtrip/`): a corrupt row is refused on open, by
+//! name, before any world write (`row_checks`); covers app::project
+//! (apply, row_checks, validate).
+
+#[path = "project_roundtrip/model_groups.rs"]
+mod model_groups;
+// #5985: shared geometry rows and their version step.
+#[path = "project_roundtrip/shared_geometry.rs"]
+mod shared_geometry;
+#[path = "project_roundtrip/model_duplicates.rs"]
+mod model_duplicates;
+#[path = "project_roundtrip/floor_stock.rs"] mod floor_stock;
+#[path = "project_roundtrip/row_checks.rs"]
+mod row_checks;
+// #4303: the 2D Contour finish records and their conditional version step.
+#[path = "project_roundtrip/contour_finish.rs"]
+mod contour_finish;
+// #5172: per-operation spindle speed override and its conditional version step.
+#[path = "project_roundtrip/op_spindle_rpm.rs"]
+mod op_spindle_rpm;
+// Atomic project save: a failed save keeps the old file whole.
+#[path = "project_roundtrip/atomic_save.rs"]
+mod atomic_save;
+// #4480: the stored record of a failed generation.
+#[path = "project_roundtrip/gen_failure.rs"]
+mod gen_failure;
+// #4719: the 2D Pocket vertical retract feed and its conditional version step.
+#[path = "project_roundtrip/pocket_retract_feed.rs"]
+mod pocket_retract_feed;
+// #5790: the session's post and the opened file's post are one program.
+#[path = "project_roundtrip/post_lattice_tie.rs"]
+mod post_lattice_tie;
+// #5574: compact JSON + gzip-compressed toolpath cache round trip and error pins.
+#[path = "project_roundtrip/cache_compression.rs"]
+mod cache_compression;
+// #6462: the Rotary Guided arm's file grammar.
+#[path = "project_roundtrip/rotary_guided.rs"]
+mod rotary_guided;
 
 use std::path::PathBuf;
 
@@ -185,17 +223,14 @@ fn rotation_survives_round_trip() {
 }
 
 #[test]
-fn garbage_rotation_loads_as_identity() {
-    // Prime Directive: a hand-corrupted quaternion is a logged fallback,
-    // not a NaN geometry bomb.
+fn garbage_rotation_is_refused_by_name() {
+    // Prime Directive: a hand-corrupted quaternion is a named refusal
+    // (#4779), not a silent identity and not a NaN geometry bomb.
     let text = r#"{"version": 2, "entities": [{"name": "g", "translation": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 0.0]}]}"#;
     let world = new_world();
-    project::open(&world, text).expect("opens");
-    let e = model::find_by_name(&world, "g").expect("entity");
-    assert_eq!(
-        model::transform_of(&world, &e).expect("location").rot,
-        IDENTITY_Q
-    );
+    let err = project::open(&world, text).expect_err("a zero-norm rotation must not load");
+    assert!(err.to_string().contains("'g' has a non-finite or degenerate placement"), "{err}");
+    assert!(model::find_by_name(&world, "g").is_none(), "nothing was written");
 }
 
 #[test]
@@ -375,7 +410,7 @@ fn tools_and_generated_operations_round_trip() {
             "Face1",
             "EM-0400-2FL",
             SrcRef::Stock,
-            OpParams::Face { holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
+            OpParams::Face { floor_stock: 0.0, holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
                 stepover: 3.0,
                 clearance_z: Height::fixed(25.0),
                 cut_z: Height::fixed(19.5),
@@ -473,7 +508,7 @@ fn arc_move_round_trips() {
             "Skin1",
             "EM-0400-2FL",
             SrcRef::Stock,
-            OpParams::Contour { tilt: None,
+            OpParams::Contour { floor_stock: 0.0, tilt: None,
                 stock_to_leave: 0.0,
                 clearance_z: Height::fixed(20.0),
                 retract_z: Height::fixed(15.0),
@@ -494,6 +529,8 @@ fn arc_move_round_trips() {
                 blend_turns: false, blend_radius: None,
                 links: camcraft_app::links::Links::PLANAR,
                 chain_overrides: Vec::new(),
+                finish: None,
+                finish_feed: None,
                 picks: Default::default(),
             },
         )
@@ -526,10 +563,9 @@ fn a_stated_pose_round_trips_verbatim() {
     // Pose (M5.1 A) in the file: `axis` is an optional key of a move.
     // A prismatic document never writes it (its saves stay byte-shape
     // identical to v21's - the arc-v5 precedent again), and a tilted
-    // one snaps the components ONCE at the write (lattice law) and
-    // attaches them VERBATIM at the read - no re-normalization, or the
-    // file would drift by bits under repeated reopening.
-    use camcraft_app::cl::lattice;
+    // one writes the components exact (#5790) and attaches them
+    // VERBATIM at the read - no re-normalization, or the file would
+    // drift by bits under repeated reopening.
     let path = tmp_path("pose");
     let world = new_world();
     let mut history = History::default();
@@ -553,7 +589,7 @@ fn a_stated_pose_round_trips_verbatim() {
             "Face1",
             "EM-0400-2FL",
             SrcRef::Stock,
-            OpParams::Face { holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
+            OpParams::Face { floor_stock: 0.0, holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
                 stepover: 5.0,
                 clearance_z: Height::fixed(15.0),
                 cut_z: Height::fixed(9.0),
@@ -575,7 +611,7 @@ fn a_stated_pose_round_trips_verbatim() {
     assert!(!clean.contains("\"axis\""), "a prismatic cache writes no pose key");
 
     // Lean one move 45 degrees about - the raw 45° pair has off-lattice
-    // tails on purpose, so the write-time snap is the observable.
+    // tails on purpose, so a snap or a re-normalization would show.
     let r45 = 45f64.to_radians();
     let raw = [r45.sin(), 0.0, r45.cos()];
     let e = model::find_by_name(&world, "Face1").expect("op");
@@ -597,8 +633,8 @@ fn a_stated_pose_round_trips_verbatim() {
     let after = model::toolpath_of(&world2, &dst).expect("cache").path;
     assert_eq!(
         after.moves[1].axis,
-        Some([lattice(raw[0]), 0.0, lattice(raw[2])]),
-        "the file's numbers are the law, snapped once at the write"
+        Some(raw),
+        "the file's numbers are the law, and they are the session's bits"
     );
     assert!(after.moves[0].axis.is_none(), "the unleaned moves stay unleaned");
 }
@@ -970,7 +1006,7 @@ fn v5_roundtrips_retract_and_auto() {
             "Pocket1",
             "EM-0400-2FL",
             SrcRef::Stock,
-            OpParams::Pocket { pass_start: Default::default(), rest: None, blend_radius: None, tilt: None,
+            OpParams::Pocket { floor_stock: 0.0, pass_start: Default::default(), rest: None, blend_radius: None, tilt: None,
                 links: camcraft_app::links::Links::PLANAR,
                 stepover: 1.0,
                 stock_to_leave: 0.0,
@@ -1009,7 +1045,7 @@ fn v5_roundtrips_retract_and_auto() {
                 feed: 1200.0,
                 plunge_feed: 300.0,
                 climb: true,
-                picks: Default::default(),
+                picks: Default::default(), edge: None,
             },
         )
         .expect("trace"),
@@ -1080,7 +1116,7 @@ fn patch_selection_round_trips() {
                 entity: "boss".into(),
                 feature: FeatureSel::Patch(pid),
             }]),
-            OpParams::Face { holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
+            OpParams::Face { floor_stock: 0.0, holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
                 stepover: 3.0,
                 clearance_z: Height::fixed(25.0),
                 cut_z: Height::fixed(4.5),
@@ -1156,7 +1192,7 @@ fn a_selection_round_trips_and_stays_ok() {
         })
         .map(|c| c.id)
         .expect("a horizontal rim edge");
-    let params = OpParams::Contour { tilt: None,
+    let params = OpParams::Contour { floor_stock: 0.0, tilt: None,
         stock_to_leave: 0.0,
         clearance_z: Height::fixed(10.0),
         retract_z: Height::fixed(8.0),
@@ -1177,6 +1213,8 @@ fn a_selection_round_trips_and_stays_ok() {
         blend_turns: false, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: Default::default(),
     };
     history.execute(
@@ -2669,7 +2707,7 @@ fn level_link_choice_round_trips_and_the_default_writes_no_key() {
             &world,
             ImportModel::from_mesh("part", cube(Point3::ZERO, Point3::new(10.0, 10.0, 5.0))),
         );
-        let params = OpParams::Contour {
+        let params = OpParams::Contour { floor_stock: 0.0,
             tilt: None,
             stock_to_leave: 0.0,
             clearance_z: Height::fixed(10.0),
@@ -2691,6 +2729,8 @@ fn level_link_choice_round_trips_and_the_default_writes_no_key() {
             blend_turns: false, blend_radius: None,
             links,
             chain_overrides: Vec::new(),
+            finish: None,
+            finish_feed: None,
             picks: Default::default(),
         };
         history.execute(
@@ -2760,7 +2800,7 @@ fn side_choice_round_trips_and_a_hand_edited_inside_refuses_at_generate() {
             "C1",
             "EM-0600-4FL",
             SrcRef::Entity("part".into()),
-            OpParams::Contour { tilt: None,
+            OpParams::Contour { floor_stock: 0.0, tilt: None,
                 stock_to_leave: 0.0,
                 clearance_z: Height::fixed(10.0),
                 retract_z: Height::fixed(8.0),
@@ -2781,6 +2821,8 @@ fn side_choice_round_trips_and_a_hand_edited_inside_refuses_at_generate() {
                 blend_turns: false, blend_radius: None,
                 links: camcraft_app::links::Links::PLANAR,
                 chain_overrides: Vec::new(),
+                finish: None,
+                finish_feed: None,
                 picks: Default::default(),
             },
         )
@@ -2836,7 +2878,7 @@ fn side_choice_round_trips_and_a_hand_edited_inside_refuses_at_generate() {
             "C2",
             "EM-0600-4FL",
             SrcRef::Selection(items),
-            OpParams::Contour { tilt: None,
+            OpParams::Contour { floor_stock: 0.0, tilt: None,
                 stock_to_leave: 0.0,
                 clearance_z: Height::fixed(10.0),
                 retract_z: Height::fixed(8.0),
@@ -2857,6 +2899,8 @@ fn side_choice_round_trips_and_a_hand_edited_inside_refuses_at_generate() {
                 blend_turns: false, blend_radius: None,
                 links: camcraft_app::links::Links::PLANAR,
                 chain_overrides: Vec::new(),
+                finish: None,
+                finish_feed: None,
                 picks: Default::default(),
             },
         )
@@ -5546,127 +5590,6 @@ fn finish3d_file_without_waterlines_reads_true() {
     assert!(waterlines_of(&world), "absent waterlines key defaults to true");
 }
 
-// ---- Atomic project save: a failed save keeps the old file whole ----
-
-/// An empty folder of its own for one atomic-save test.
-fn atomic_dir(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("camcraft_proj_atomic_{tag}_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).expect("make the test folder");
-    d
-}
-
-#[test]
-fn a_project_save_replaces_the_file_and_leaves_no_temp_file() {
-    let d = atomic_dir("replace");
-    let path = d.join("job.camproj");
-    project::save(&populated_world(), &path).expect("first save");
-    let second = new_world();
-    project::save(&second, &path).expect("a save over the first file");
-    let want = project::save_text(&second).expect("text");
-    assert_eq!(std::fs::read_to_string(&path).expect("read"), want, "the second save replaced the file");
-    let names: Vec<String> = std::fs::read_dir(&d)
-        .expect("list")
-        .filter_map(Result::ok)
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(names, ["job.camproj"], "no temp file left behind");
-    let _ = std::fs::remove_dir_all(&d);
-}
-
-#[test]
-fn a_failed_project_save_keeps_the_old_file() {
-    let d = atomic_dir("failed");
-    let path = d.join("job.camproj");
-    project::save(&populated_world(), &path).expect("first save");
-    let before = std::fs::read(&path).expect("read");
-    // A folder in the temp file's place: the write fails before the rename.
-    let tmp = machine::store::temp_path_for(&path).expect("temp path");
-    std::fs::create_dir_all(&tmp).expect("block the temp file");
-    let err = project::save(&new_world(), &path).expect_err("the save must fail");
-    assert!(matches!(err, ProjectError::Io(_)), "{err}");
-    assert_eq!(std::fs::read(&path).expect("read"), before, "the old project is whole");
-    let _ = std::fs::remove_dir_all(&d);
-}
-
-#[test]
-fn a_project_save_into_a_missing_folder_is_refused_and_makes_no_folder() {
-    let d = atomic_dir("missing");
-    let missing = d.join("missing");
-    let err = project::save(&populated_world(), &missing.join("job.camproj")).expect_err("refused");
-    assert!(matches!(err, ProjectError::Io(_)), "{err}");
-    assert!(err.to_string().contains("does not exist"), "the refusal names the folder: {err}");
-    assert!(!missing.exists(), "the save makes no folder");
-    let _ = std::fs::remove_dir_all(&d);
-}
-
-#[test]
-fn a_read_only_project_file_is_refused_and_kept() {
-    let d = atomic_dir("readonly");
-    let path = d.join("job.camproj");
-    project::save(&populated_world(), &path).expect("first save");
-    let before = std::fs::read(&path).expect("read");
-    let original = std::fs::metadata(&path).expect("metadata").permissions();
-    let mut read_only = original.clone();
-    read_only.set_readonly(true);
-    std::fs::set_permissions(&path, read_only).expect("make the file read-only");
-    let result = project::save(&new_world(), &path);
-    let after = std::fs::read(&path).expect("read");
-    std::fs::set_permissions(&path, original).expect("make the file writable again");
-    let err = result.expect_err("a read-only project file is refused");
-    assert!(matches!(err, ProjectError::Io(_)), "{err}");
-    assert!(err.to_string().contains("read-only"), "the refusal says read-only: {err}");
-    assert_eq!(after, before, "the read-only project is whole");
-    let _ = std::fs::remove_dir_all(&d);
-}
-
-#[cfg(unix)]
-#[test]
-fn a_project_save_over_a_unix_socket_is_refused_and_kept() {
-    use std::os::unix::fs::FileTypeExt;
-    let d = atomic_dir("socket");
-    let path = d.join("job.camproj");
-    // A node that cannot be opened for writing, with a write bit in its
-    // mode: `readonly()` is false, so only the write probe refuses it.
-    let _socket = std::os::unix::net::UnixListener::bind(&path).expect("bind the socket");
-    let before = std::fs::metadata(&path).expect("metadata").len();
-    let err = project::save(&populated_world(), &path).expect_err("a socket is not a writable project");
-    let after = std::fs::metadata(&path).expect("the socket stays");
-    let _ = std::fs::remove_dir_all(&d);
-    assert!(matches!(err, ProjectError::Io(_)), "{err}");
-    assert!(after.file_type().is_socket(), "the socket is kept, not replaced by the project");
-    assert_eq!(after.len(), before, "the socket node is unchanged");
-}
-
-#[cfg(unix)]
-#[test]
-fn a_project_save_into_a_folder_without_write_access_is_refused_and_kept() {
-    use std::os::unix::fs::PermissionsExt;
-    let d = atomic_dir("nowritefolder");
-    let path = d.join("job.camproj");
-    project::save(&populated_world(), &path).expect("first save");
-    let before = std::fs::read(&path).expect("read");
-    let original = std::fs::metadata(&d).expect("metadata").permissions();
-    let mut locked = original.clone();
-    locked.set_mode(0o555);
-    std::fs::set_permissions(&d, locked).expect("lock the folder");
-    // A process with CAP_DAC_OVERRIDE (root) ignores the folder mode.
-    let bypass = std::fs::write(d.join("probe"), b"x").is_ok();
-    let result = if bypass { Ok(()) } else { project::save(&new_world(), &path) };
-    let _ = std::fs::remove_file(d.join("probe"));
-    std::fs::set_permissions(&d, original).expect("unlock the folder");
-    let after = std::fs::read(&path).expect("read");
-    if bypass {
-        let _ = std::fs::remove_dir_all(&d);
-        return;
-    }
-    let err = result.expect_err("a folder without write access is refused");
-    assert!(matches!(err, ProjectError::Io(_)), "{err}");
-    assert_eq!(after, before, "the old project is whole");
-    let _ = std::fs::remove_dir_all(&d);
-}
-
-
 #[test]
 fn v82_file_and_the_rotary_flow_grammar_round_trips() {
     // v82 (#2826): the `rotary_flow` tag arrives - the picked guide
@@ -5756,6 +5679,126 @@ fn v82_file_and_the_rotary_flow_grammar_round_trips() {
         matches!(project::open(&world3, &bad), Err(ProjectError::Corrupt(_))),
         "a v82 file with a 200-degree cone must not load"
     );
+}
+
+/// #5084, the review pin: `link_style` rides the file only when it is
+/// not the default. A Lift op writes no key (an older build opens the
+/// file unchanged); a Spiral op writes the word. Both reload to the
+/// style they saved.
+#[test]
+fn the_link_style_rides_the_file_only_for_spiral() {
+    let tool = r#"{ "kind": "ball_nose", "diameter": 6.0, "corner_r": 3.0,
+                    "flute_len": 15.0, "shank_d": 6.0, "shank_len": 40.0,
+                    "holder_d": 44.0, "holder_len": 35.0,
+                    "material_group": "general", "rpm": 9000.0, "feed": 1500.0"#;
+    let doc = |link: &str| {
+        format!(
+            r#"{{
+            "version": {},
+            "entities": [
+                {{"name": "T1", "translation": [0.0, 0.0, 0.0], "kind": "tool",
+                  "tool": {tool}}}}},
+                {{"name": "RF1", "translation": [0.0, 0.0, 0.0], "kind": "operation",
+                 "operation": {{"tool": "T1", "src": "stock", "params": {{"rotary_flow": {{
+                     "tolerance": 0.05,
+                     "clearance_z": {{"reference": "fixed", "offset": 25.0}},
+                     "feed": 500.0, "plunge_feed": 120.0, "climb": true,
+                     "lead_deg": 0.0, "lag_deg": 0.0, "max_tilt_deg": 60.0{link}}}}}}}}}
+            ]
+        }}"#,
+            project::PROJECT_VERSION
+        )
+    };
+    let style_of = |text: &str| {
+        let world = new_world();
+        project::open(&world, text).expect("the flow grammar must read");
+        let e = model::find_by_name(&world, "RF1").expect("op");
+        let o = model::operation_of(&world, &e).expect("operation");
+        let OpParams::RotaryFlow { link_style, .. } = &o.params else {
+            panic!("rotary_flow params expected, got {:?}", o.params);
+        };
+        *link_style
+    };
+
+    // Lift: the key is absent on the wire, and reads back the hop.
+    let lift = doc("");
+    assert_eq!(style_of(&lift), camcraft_app::multiaxis::RotaryLinkStyle::Lift);
+    let world = new_world();
+    project::open(&world, &lift).expect("lift");
+    let saved = project::save_text(&world).expect("save");
+    assert!(!saved.contains("\"link_style\""), "the default writes no key: {saved}");
+    assert_eq!(style_of(&saved), camcraft_app::multiaxis::RotaryLinkStyle::Lift);
+
+    // Spiral: the word rides, and reads back the spiral.
+    let spiral = doc(",\n                 \"link_style\": \"spiral\"");
+    assert_eq!(style_of(&spiral), camcraft_app::multiaxis::RotaryLinkStyle::Spiral);
+    let world = new_world();
+    project::open(&world, &spiral).expect("spiral");
+    let saved = project::save_text(&world).expect("save");
+    assert!(saved.contains("\"link_style\": \"spiral\""), "{saved}");
+    assert_eq!(style_of(&saved), camcraft_app::multiaxis::RotaryLinkStyle::Spiral);
+
+    // Spiral lap (#5584): the lap+link ramp kept selectable rides the
+    // file the same way.
+    let lap = doc(",\n                 \"link_style\": \"spiral_lap\"");
+    assert_eq!(style_of(&lap), camcraft_app::multiaxis::RotaryLinkStyle::SpiralLap);
+    let world = new_world();
+    project::open(&world, &lap).expect("spiral_lap");
+    let saved = project::save_text(&world).expect("save");
+    assert!(saved.contains("\"link_style\": \"spiral_lap\""), "{saved}");
+    assert_eq!(style_of(&saved), camcraft_app::multiaxis::RotaryLinkStyle::SpiralLap);
+}
+
+/// #6037: `lateral_shift` is additive - an older file (no key) reads 0
+/// and saves no key, so it opens unchanged in an older build; a set
+/// shift rides the file and reads back.
+#[test]
+fn the_lateral_shift_rides_the_file_only_when_set() {
+    let doc = |extra: &str| {
+        format!(
+            r#"{{
+            "version": {},
+            "entities": [
+                {{"name": "T1", "translation": [0.0, 0.0, 0.0], "kind": "tool",
+                  "tool": {{ "kind": "ball_nose", "diameter": 6.0, "corner_r": 3.0,
+                    "flute_len": 15.0, "shank_d": 6.0, "shank_len": 40.0,
+                    "holder_d": 44.0, "holder_len": 35.0,
+                    "material_group": "general", "rpm": 9000.0, "feed": 1500.0}}}},
+                {{"name": "RF1", "translation": [0.0, 0.0, 0.0], "kind": "operation",
+                 "operation": {{"tool": "T1", "src": "stock", "params": {{"rotary_flow": {{
+                     "tolerance": 0.05,
+                     "clearance_z": {{"reference": "fixed", "offset": 25.0}},
+                     "feed": 500.0, "plunge_feed": 120.0, "climb": true,
+                     "lead_deg": 0.0, "lag_deg": 0.0, "max_tilt_deg": 60.0{extra}}}}}}}}}
+            ]
+        }}"#,
+            project::PROJECT_VERSION
+        )
+    };
+    let shift_of = |text: &str| {
+        let world = new_world();
+        project::open(&world, text).expect("the flow grammar must read");
+        let e = model::find_by_name(&world, "RF1").expect("op");
+        let o = model::operation_of(&world, &e).expect("operation");
+        let OpParams::RotaryFlow { lateral_shift, .. } = &o.params else {
+            panic!("rotary_flow params expected, got {:?}", o.params);
+        };
+        *lateral_shift
+    };
+    let resave = |text: &str| {
+        let world = new_world();
+        project::open(&world, text).expect("open");
+        project::save_text(&world).expect("save")
+    };
+    let old = doc("");
+    assert_eq!(shift_of(&old), 0.0);
+    let saved = resave(&old);
+    assert!(!saved.contains("\"lateral_shift\""), "0 writes no key: {saved}");
+    let set = doc(",\n                 \"lateral_shift\": -1.25");
+    assert_eq!(shift_of(&set), -1.25);
+    let saved = resave(&set);
+    assert!(saved.contains("\"lateral_shift\": -1.25"), "{saved}");
+    assert_eq!(shift_of(&saved), -1.25);
 }
 
 /// #3368: a flat or ball taper tip rides the project file, and only such a

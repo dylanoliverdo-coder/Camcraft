@@ -25,31 +25,74 @@
 //! the preview side by side, as far as the screen permits ([`width`]).
 //! On a narrow window the rail folds and the preview keeps a least width
 //! ([`rail_w`], [`columns`]), so the side drawing always has room.
+//! #3898 (U7): the tools list has a "My library" source (`components`)
+//! with the component library and the document's component table; a
+//! document component opens in the component editor (`component_edit`),
+//! which stands in for the page; the Holders page lists the user holders
+//! of the document; the Tool tab's assembly group has the tool's
+//! component stack (`stack`). Each document change is one undoable
+//! command.
+//! #4334 (U8): one frame around the pages (`frame`): a header with the
+//! way back, the name and the Cutting tools | Holders tabs, and one footer
+//! with a hint and the page's buttons (Close; Duplicate, Cancel, Apply).
+//! #4335 (U9): the tool list has one header row and one search box
+//! (`list_header`, `search`).
+//! #4338 (U12): the Holders page has one header row with a search, and a
+//! user holder opens in the holder form (`holder_form`): each field an
+//! input, the drawing, the tools that use it; Apply is one undoable
+//! `EditDocumentComponent` that derives each of those tools again.
+//! #4339: "Convert to components…" opens a preview in place of the tool
+//! list (`convert`); its ticked rows convert in one undo step.
 //! Provenance: our own window, after the tool shape window pattern
 //! (`pages::tool_shape_editor_window`) and the egui `Window` docs; no
 //! HSMWorks material involved.
 
 pub(crate) mod assembly_group;
 pub(crate) mod categories;
+pub(crate) mod component_edit;
+pub(crate) mod components;
+pub(crate) mod convert;
+mod delete_prompt;
 mod details_tab;
+pub(crate) mod frame;
+pub(crate) mod holder_drawing;
+pub(crate) mod holder_form;
 /// #3908: display only - private to this window, so no law can read it.
 mod flutes;
 pub(crate) mod holder_view;
+pub(crate) mod help;
 pub(crate) mod holders;
+pub(crate) mod indexable_mill;
 pub(crate) mod list;
+pub(crate) mod list_header;
+mod list_rows;
 pub(crate) mod model;
 pub(crate) mod preview;
-mod rail;
-mod recipes_fill;
+pub(crate) mod rail;
+pub(crate) mod recipes_actions;
+pub(crate) mod recipes_derived;
+pub(crate) mod recipes_fill;
+pub(crate) mod recipes_held;
+pub(crate) mod recipes_speeds;
 pub(crate) mod recipes_tab;
+pub(crate) mod search;
 pub(crate) mod side_view;
+pub(crate) mod stack;
+/// #4451: display only - in `crates/ui`, so no law can read it. #4452:
+/// the Properties side preview (`tool_preview`) draws the teeth too.
+pub(crate) mod thread_form;
 pub(crate) mod thumbs;
-mod tool_tab;
+pub(crate) mod tool_tab;
+/// #5958: the frame on the kit `Window`.
+mod window;
+pub(crate) use window::tool_library_window;
+#[cfg(test)]
+pub(crate) use window::page_height;
 
-use egui::{Id, Ui, Window};
+use egui::Ui;
 
 use crate::actions;
-use crate::state::{ErrorScope, LibraryPage, State, ToolEditorTab, UiTarget};
+use crate::state::{LibraryPage, State, ToolEditorTab, UiTarget};
 
 /// The window's title, and its AccessKit name.
 pub(crate) const TITLE: &str = "Tool library";
@@ -92,62 +135,35 @@ pub(crate) fn columns(avail: f32) -> (f32, f32) {
 }
 /// The gap between the window and the screen's edge.
 const MARGIN: f32 = 8.0;
-/// The share of the screen's width left of the Properties pane (the dock's
-/// default split: `layout::BROWSER_FRAC` and `VIEWPORT_FRAC`).
-const BESIDE_PROPS: f32 = 0.77;
 
 /// #3897: the window's width and left edge on a `screen`: [`WIDE_W`] when
 /// it fits left of the Properties pane, else as wide as that space
 /// permits. The window then covers the browser, never Properties.
 #[must_use]
 pub(crate) fn width(screen: egui::Rect) -> (f32, f32) {
-    let right = screen.left() + screen.width() * BESIDE_PROPS - MARGIN;
+    // #5229: the default Properties card has a width in points, at the
+    // right edge of the window.
+    let right = screen.right() - super::workspace::PROPERTIES_ROOM - MARGIN;
     let room = (right - screen.left() - MARGIN).max(320.0);
     let w = WIDE_W.min(room);
     (w, (right - w).max(screen.left() + MARGIN))
 }
 
-/// Draw the window when it is open (`state.tool_library` is `Some`).
-/// Its ✕ closes it; closing is view state, nothing is queued.
-pub(crate) fn tool_library_window(ctx: &egui::Context, state: &mut State) {
-    if state.tool_library.is_none() {
-        return;
-    }
-    let screen = ctx.viewport_rect();
-    let (w, left) = width(screen);
-    let mut open = true;
-    Window::new(TITLE)
-        .id(Id::new("tool-library"))
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(true)
-        // Left of the Properties pane, so the two can be used at the same
-        // time; as wide as the rows and the preview need (#3897).
-        .default_pos([left, screen.top() + 0.15 * screen.height()])
-        .default_size([w, (screen.height() * 0.7).max(320.0)])
-        .min_width(w)
-        .show(ctx, |ui| body(ui, state));
-    if !open {
-        state.close_tool_library();
-    }
-}
-
-/// #3897: the page switch, then the page.
-fn body(ui: &mut Ui, state: &mut State) {
+/// The page the window shows: the component editor stands in for the
+/// page while it is open (#3898).
+fn page(ui: &mut Ui, state: &mut State) {
     let Some(page) = state.tool_library.as_ref().map(|v| v.page) else {
         return;
     };
-    let mut picked = page;
-    ui.horizontal(|ui| {
-        ui.selectable_value(&mut picked, LibraryPage::Tools, TOOLS_PAGE).on_hover_text("the tools: the document's and the catalog's");
-        ui.selectable_value(&mut picked, LibraryPage::Holders, HOLDERS_PAGE)
-            .on_hover_text("the built-in holders by spindle taper, with the tools that use each one");
-    });
-    ui.separator();
-    if picked != page {
-        state.show_library_page(picked);
+    if let Some(d) = state.tool_library.as_ref().and_then(|v| v.component_edit.as_ref()) {
+        if d.shape.is_some() {
+            holder_form::draw(ui, state);
+        } else {
+            component_edit::draw(ui, state);
+        }
+        return;
     }
-    match picked {
+    match page {
         LibraryPage::Tools => tools_page(ui, state),
         LibraryPage::Holders => {
             if state.tool_library.as_ref().is_some_and(|v| v.holders.open.is_some()) {
@@ -159,10 +175,64 @@ fn body(ui: &mut Ui, state: &mut State) {
     }
 }
 
+/// Do what the frame was asked. Back and Cancel drop an unapplied draft,
+/// as the old way back did; Apply queues the same commands as before.
+fn act(state: &mut State, face: &frame::Face, ask: frame::Ask) {
+    use frame::{Ask, Face};
+    match (ask, face) {
+        (Ask::Page(p), _) => {
+            state.show_library_page(p);
+            if let Some(v) = state.tool_library.as_mut() {
+                v.component_edit = None;
+            }
+        }
+        (Ask::Close, _) => state.close_tool_library(),
+        (Ask::Back | Ask::Cancel, Face::Component(_) | Face::UserHolder { .. }) => component_edit::close(state),
+        (Ask::Back | Ask::Cancel, Face::Tool { .. }) => state.close_tool_in_library(),
+        (Ask::Back | Ask::Cancel, Face::Holder(_)) => state.open_holder_in_library(None),
+        (Ask::Back | Ask::Cancel, Face::List(..)) => {}
+        (Ask::Apply, Face::Component(_)) => component_edit::apply(state),
+        (Ask::Apply, Face::UserHolder { .. }) => holder_form::apply(state),
+        (Ask::Duplicate, Face::UserHolder { .. }) => holder_form::duplicate(state),
+        (Ask::Duplicate, Face::Tool { name, .. }) => state.pending.push_back(crate::state::CommandKind::DuplicateTool(name.clone())),
+        (Ask::Duplicate, _) => {}
+        (Ask::Apply, Face::Tool { .. }) => apply_tool(state),
+        (Ask::Apply, _) => {}
+    }
+}
+
+/// One Apply queues the draft (`ChangeTool`, or `ReshapeTool` when a drawn
+/// cutter rides it) and, when the number changed, `SetToolNumber` - the
+/// same commands as Properties' Apply. A typed name lands last, and only
+/// if all earlier steps succeed.
+fn apply_tool(state: &mut State) {
+    let rename = state.library_rename();
+    let apply_fields = rename.is_none() || state.library_fields_changed();
+    let apply = state.with_library_draft(|state, _| {
+        use crate::state::CommandKind;
+
+        let name = state.tool_ui.name.clone();
+        let mut steps = Vec::new();
+        if apply_fields {
+            steps.push(state.apply_tool_numbers(&name));
+            steps.extend(super::tool_settings::number_if_changed(state, &name));
+        }
+        if let Some((from, to)) = rename {
+            steps.push(CommandKind::RenameTool { from, to });
+        }
+        CommandKind::ApplyLibraryTool { name, steps }
+    });
+    state.pending.extend(apply);
+}
+
 /// The full list, or the rail beside the editor when a tool is open.
 fn tools_page(ui: &mut Ui, state: &mut State) {
     if state.tool_library.as_ref().and_then(|v| v.open_tool()).is_none() {
-        list::draw(ui, state);
+        if state.tool_library.as_ref().is_some_and(|v| v.convert.is_some()) {
+            convert::draw(ui, state);
+        } else {
+            list::draw(ui, state);
+        }
         return;
     }
     let rail = rail_w(ui.available_width());
@@ -179,11 +249,7 @@ fn tools_page(ui: &mut Ui, state: &mut State) {
             pick
         })
         .inner;
-    match pick {
-        Some(rail::Pick::List) => state.close_tool_in_library(),
-        Some(rail::Pick::Tool(name)) => state.open_tool_in_library(&name),
-        None => {}
-    }
+    rail::apply(state, pick);
 }
 
 /// What the editor asks for after its draft is put back.
@@ -195,11 +261,11 @@ enum After {
     Shape(String),
 }
 
-/// The heading, then (#3897) two columns: the Tool, Recipes and Details
-/// tabs with their rows on the left, the preview on the right; the Apply
-/// row at the foot. The draft is swapped into `tool_ui` only while it is
-/// drawn (`with_library_draft`).
+/// (#3897) Two columns: the Tool, Recipes and Details tabs with their rows
+/// on the left, the preview on the right. The draft is swapped into
+/// `tool_ui` only while it is drawn (`with_library_draft`).
 fn editor(ui: &mut Ui, state: &mut State) {
+    let changed = state.library_draft_changed();
     let after = state
         .with_library_draft(|state, face| {
             if !state.tool_ui.exists {
@@ -211,21 +277,20 @@ fn editor(ui: &mut Ui, state: &mut State) {
             if crate::state::is_spun_kind(state.tool_ui.tool_kind()) {
                 state.sync_tool_profile_ui();
             }
-            ui.heading(format!("Tool: {name}"));
-            // The foot (Apply, and a refusal above it) and the gaps keep
-            // their room, so the columns never push the window taller.
-            let footer_h = if state.error_for(ErrorScope::Tool).is_some() { 100.0 } else { 72.0 };
+            // #4334: the name heads the window (the frame's header), and
+            // Apply stands in the shared footer, under this panel.
+            let footer_h = 8.0;
             // Bounded by the screen, not only by the room left: a column
             // as tall as the room would let the window grow each frame.
             let screen_h = ui.ctx().viewport_rect().height();
-            let col_h = (ui.available_height() - footer_h).min(screen_h * 0.7 - 190.0).max(160.0);
+            let col_h = (ui.available_height() - footer_h).min(screen_h * 0.7 - 150.0).max(160.0);
             let (rows_w, preview_w) = columns(ui.available_width());
             let mut shape = false;
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(rows_w);
                     ui.set_max_height(col_h);
-                    shape = tabs(ui, state, &mut face.tab, col_h);
+                    shape = tabs(ui, state, &mut face.tab, col_h, &help::regeneration_note(state, &name, changed));
                 });
                 // A plain separator would take the whole height left in
                 // the window and push Apply out of it: this one is col_h.
@@ -235,7 +300,6 @@ fn editor(ui: &mut Ui, state: &mut State) {
                     preview::draw(ui, state, face, egui::Vec2::new(preview_w, col_h));
                 });
             });
-            footer(ui, state, &name);
             if shape { After::Shape(name) } else { After::None }
         })
         .unwrap_or(After::None);
@@ -248,7 +312,7 @@ fn editor(ui: &mut Ui, state: &mut State) {
 
 /// The tab row and the chosen tab's rows in a scroll area of `col_h`.
 /// Gives whether "Edit tool shape" was clicked.
-fn tabs(ui: &mut Ui, state: &mut State, tab: &mut ToolEditorTab, col_h: f32) -> bool {
+fn tabs(ui: &mut Ui, state: &mut State, tab: &mut ToolEditorTab, col_h: f32, note: &str) -> bool {
     let mut shape = false;
     ui.horizontal(|ui| {
         ui.selectable_value(tab, ToolEditorTab::Tool, "Tool").on_hover_text("type, geometry and the rows the tool's kind reads");
@@ -258,40 +322,29 @@ fn tabs(ui: &mut Ui, state: &mut State, tab: &mut ToolEditorTab, col_h: f32) -> 
             .on_hover_text("material group, catalog facts and the tool number");
     });
     ui.separator();
+    help::show(ui, note);
+    // Each tab keeps its own scroll offset: the taller Recipes rows (#6137)
+    // do not inherit the Tool tab's offset, and a tab shows where it was left.
+    let salt = match *tab {
+        ToolEditorTab::Tool => 0_u8,
+        ToolEditorTab::Recipes => 1,
+        ToolEditorTab::Details => 2,
+    };
     egui::ScrollArea::vertical()
-        .id_salt("tool_library_editor")
+        .id_salt(("tool_library_editor", salt))
         .auto_shrink([false, false])
         .max_height((col_h - 44.0).max(80.0))
-        .show(ui, |ui| match *tab {
-            ToolEditorTab::Tool => shape = tool_tab::draw(ui, state),
-            ToolEditorTab::Recipes => recipes_tab::draw(ui, state),
-            ToolEditorTab::Details => details_tab::draw(ui, state),
+        .show(ui, |ui| {
+            // egui 0.37's scroll bar takes clicks over the right edge of the
+            // content: keep the flush-right check boxes clear of it (#3384).
+            crate::egui_app::layout::keep_scroll_gutter(ui, 120.0);
+            match *tab {
+                ToolEditorTab::Tool => shape = tool_tab::draw(ui, state),
+                ToolEditorTab::Recipes => recipes_tab::draw(ui, state),
+                ToolEditorTab::Details => details_tab::draw(ui, state),
+            }
         });
     shape
-}
-
-/// Apply, with the Tool pane's refusal above it. One Apply queues the
-/// draft (`ChangeTool`, or `ReshapeTool` when a drawn cutter rides it)
-/// and, when the number changed, `SetToolNumber` - the same commands as
-/// Properties' Apply.
-fn footer(ui: &mut Ui, state: &mut State, name: &str) {
-    ui.separator();
-    if let Some(msg) = state.error_for(ErrorScope::Tool).map(str::to_owned) {
-        super::error_text::error_text(ui, super::colorvision::text_inks(ui, &state.world).error, &msg);
-    }
-    let refusal = (state.tool_ui.tool_kind() == camcraft_app::tools::ToolKind::Waterjet)
-        .then(|| state.tool_ui.to_tool().torch_refusal())
-        .flatten();
-    if ui
-        .add_enabled(refusal.is_none(), egui::Button::new("Apply"))
-        .on_hover_text("write this draft to the tool (one undo step)")
-        .on_disabled_hover_text(refusal.as_deref().unwrap_or_default())
-        .clicked()
-    {
-        let apply = state.apply_tool_numbers(name);
-        state.pending.push_back(apply);
-        super::tool_settings::push_number_if_changed(state, name);
-    }
 }
 
 /// "Edit tool shape": the shape window edits through Properties' draft

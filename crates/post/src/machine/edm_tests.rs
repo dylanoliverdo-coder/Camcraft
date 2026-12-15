@@ -103,7 +103,7 @@ fn the_kind_words_read_and_an_unknown_kind_still_refuses() {
     for w in ["EDM", "wire", "Die Sinker EDM"] {
         assert_eq!(Kind::from_word(w), None, "{w} is not read as a kind");
     }
-    let err = parse_mch(&WIRE.replace("wire_edm", "laser")).expect_err("unknown kind");
+    let err = parse_mch(&WIRE.replace("wire_edm", "oxyfuel")).expect_err("unknown kind");
     assert!(err.contains("wire_edm") && err.contains("sinker_edm"), "{err}");
 }
 
@@ -209,4 +209,28 @@ fn the_parsed_machine_keeps_the_kind_rules() {
     let mut s = parse_mch(SINKER).expect("sinker");
     s.edm = Some(Edm { awt: Some(true), ..Edm::default() });
     assert!(!s.is_sane(), "a wire key on a sinker");
+}
+
+/// #3597: the parsed form's gate (a hand-edited project file) keeps the
+/// `example_values` law of the file reader: only a known word, only on a
+/// wire. The reader keeps each word one time, and the post mirror carries
+/// the key only when a value is marked.
+#[test]
+fn the_parsed_machine_keeps_the_example_values_law() {
+    let marks = |v: &[&str]| Some(Edm { example_values: v.iter().map(|s| (*s).to_owned()).collect(), ..Edm::default() });
+    let mut m = parse_mch(WIRE).expect("wire");
+    m.edm = marks(&["awt", "lower_guide_z"]);
+    assert!(m.is_sane(), "known words on a wire");
+    m.edm = marks(&["wire_diameters"]);
+    assert!(!m.is_sane(), "a word that is not an example value");
+    let mut s = parse_mch(SINKER).expect("sinker");
+    s.edm = marks(&["awt"]);
+    assert!(!s.is_sane(), "a wire marker on a sinker");
+
+    let twice = parse_mch(&with_edm(WIRE, r#"{ "example_values": ["awt", "awt", "upper_guide_z"] }"#)).expect("parses");
+    let e = twice.edm.as_ref().expect("edm");
+    assert_eq!(e.example_values, ["awt", "upper_guide_z"], "each word one time");
+    assert_eq!(crate::post::machine::mirror(&twice)["edm"]["example_values"], serde_json::json!(["awt", "upper_guide_z"]));
+    let plain = parse_mch(WIRE).expect("wire");
+    assert!(crate::post::machine::mirror(&plain)["edm"].get("example_values").is_none(), "no key when nothing is marked");
 }

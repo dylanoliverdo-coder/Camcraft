@@ -47,6 +47,10 @@ pub enum GenError {
     /// the refusal says so instead of "invalid machining parameters".
     #[error("the source model cannot be sliced: {0}")]
     Model(String),
+    /// #3035: the caller cancelled the generation (`crate::cancel`).
+    /// No toolpath comes out of it.
+    #[error("generation cancelled before it finished")]
+    Cancelled,
     #[error(transparent)]
     Geo(#[from] GeoError),
 }

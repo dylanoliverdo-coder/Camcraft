@@ -48,7 +48,7 @@ fn box_stock(world: &World, history: &mut History, dx: f64, dy: f64, dz: f64) {
 }
 
 fn contour_params() -> OpParams {
-    OpParams::Contour {
+    OpParams::Contour { floor_stock: 0.0,
         tilt: None,
         stock_to_leave: 0.0,
         clearance_z: Height::fixed(10.0),
@@ -70,6 +70,8 @@ fn contour_params() -> OpParams {
         blend_turns: false, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: Default::default(),
     }
 }
@@ -189,7 +191,7 @@ fn two_ops_post_to_one_program_cycles_stay_in_their_section() {
     // move #0 - inside the contour - and its inCycle flag would
     // swallow the contour's chain: the silent-wrong-answer this
     // pairing exists to catch.
-    let parts: Vec<&str> = text.split("G90 G54 G40 G49 G80").collect();
+    let parts: Vec<&str> = text.split("G90 G17 G94 G54 G40 G49 G80").collect();
     assert_eq!(parts.len(), 3, "one preamble per section: {text}");
     assert!(parts[1].contains("T01 M6"), "EM-0600-4FL was added first (T1)");
     assert!(
@@ -218,6 +220,96 @@ fn two_ops_post_to_one_program_cycles_stay_in_their_section() {
     assert_eq!(text.matches("M30").count(), 1, "one footer");
 }
 
+/// #5800: a Probe operation ahead of a Drill. A cycle's anchor counts
+/// Move records - that is what the normalizer seats it by - and a
+/// probe's touch, retreat and protected move are records of their own.
+/// When the join counted them into the anchors, every cycle after the
+/// probe was seated that many moves late: the drill fed to its depth by
+/// a plain feed ahead of its own cycle (and a tap fed in and out before
+/// its G84), or the post refused the hole group.
+#[test]
+fn a_probe_ahead_of_a_drill_keeps_the_cycle_at_its_hole() {
+    let world = new_world();
+    let mut history = History::default();
+    box_stock(&world, &mut history, 40.0, 40.0, 20.0); // the probe fixture's own block (probe_op.rs)
+    let probe = camcraft_app::tools::probe_tool(4.0, 30.0);
+    history.execute(&world, AddTool::new(&world, "PROBE-4", probe).expect("probe"));
+    add_tool(&world, &mut history, "DR-0400");
+    // One face touch on the block's top, at its middle (a box stock is
+    // centred on the origin), checked only: nothing is set.
+    let touch = OpParams::Probe {
+        clearance_z: Height::of(HeightReference::TopOfStock, 15.0),
+        mode: camcraft_app::probing::ProbeMode::Face,
+        dir: camcraft_app::probing::ProbeDir::ZNeg,
+        dir_y: camcraft_app::probing::ProbeDir::YPos,
+        target: [0.0, 0.0, 20.0],
+        radius: 0.0,
+        size: [0.0, 0.0],
+        approach: 5.0,
+        overtravel: 1.0,
+        backoff: 1.0,
+        fast_feed: 300.0,
+        slow_feed: 30.0,
+        depth: 3.0,
+        inset: 5.0,
+        set_wcs: None,
+        tolerance: 0.5,
+    };
+    let cmd = CreateOperation::new(&world, "Probe1", "PROBE-4", SrcRef::Stock, touch);
+    history.execute(&world, cmd.expect("create probe"));
+    history.execute(&world, GenerateOperation::new(&world, "Probe1").expect("generate probe"));
+    let cmd = CreateOperation::new(
+        &world,
+        "Drill1",
+        "DR-0400",
+        SrcRef::Stock,
+        // A blind hole 10 deep from the block's top, clear of the touch.
+        drill_params(hole(10.0, 10.0, 2.0, 20.0, 10.0, false), 20.0, 24.0),
+    );
+    history.execute(&world, cmd.expect("create drill"));
+    history.execute(&world, GenerateOperation::new(&world, "Drill1").expect("generate drill"));
+    for op in ["Probe1", "Drill1"] {
+        let e = model::find_by_name(&world, op).expect("op");
+        let cache = model::toolpath_of(&world, &e).expect("cache");
+        assert!(cache.warnings.is_empty(), "{op} fixture must generate silent: {:?}", cache.warnings);
+    }
+
+    let path = tmp_nc("probe-drill");
+    let posted = posting::post_setup(&world, &path).expect("a probe ahead of a drill posts");
+    assert_eq!(posted.ops, 2, "both sections are in the program");
+    let text = std::fs::read_to_string(&path).expect("written");
+    let _ = std::fs::remove_file(&path);
+
+    let parts: Vec<&str> = text.split("G90 G17 G94 G54 G40 G49 G80").collect();
+    assert_eq!(parts.len(), 3, "one preamble per section: {text}");
+    assert!(parts[1].contains("G31 "), "the probe's touches are in its own section: {}", parts[1]);
+    let drill = parts[2];
+    let word = |l: &str, w: &str| l.split_whitespace().any(|t| t == w);
+    let cycles: Vec<usize> = drill
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| ["G81", "G73", "G83"].iter().any(|g| word(l, g)))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(cycles.len(), 1, "one cycle, the drill's own: {drill}");
+    let at = drill.lines().nth(cycles[0]).unwrap_or_default();
+    assert!(at.contains("X10. Y10."), "the cycle block, at its hole: {at}");
+    // Ahead of its cycle the drill only positions: no feed. A cycle
+    // seated late leaves the plunge to the hole's depth as a plain G01.
+    assert!(
+        !drill.lines().take(cycles[0]).any(|l| word(l, "G01")),
+        "the drill is fed nowhere ahead of its own cycle: {drill}"
+    );
+    // The viewer's map reads the same anchor: the cycle's line stands
+    // over its own hole, not over a move of the probe ahead of it.
+    let line = posted.program.lines().position(|l| l == at).expect("the cycle's line");
+    let pos = posted.line_pos[line].expect("a cycle line resolves to its anchored move");
+    assert!(
+        (pos[0] - 10.0).abs() < 1e-6 && (pos[1] - 10.0).abs() < 1e-6,
+        "the cycle's line resolves over its hole, got {pos:?}"
+    );
+}
+
 #[test]
 fn an_unborn_toolpath_refuses_to_post() {
     let world = new_world();
@@ -237,7 +329,7 @@ fn an_unborn_toolpath_refuses_to_post() {
 }
 
 fn face_params() -> OpParams {
-    OpParams::Face { holes: Default::default(), blend_turns: false, blend_radius: None,
+    OpParams::Face { floor_stock: 0.0, holes: Default::default(), blend_turns: false, blend_radius: None,
         tilt: None,
         stepover: 3.0,
         clearance_z: Height::fixed(25.0),
@@ -553,7 +645,7 @@ fn a_moved_wcs_origin_moves_the_posted_numbers() {
     posting::post_setup(&world, &path).expect("still fresh: WCS moved the machine, not the inputs");
     let moved = std::fs::read_to_string(&path).expect("written");
     let _ = std::fs::remove_file(&path);
-    assert!(moved.contains("G90 G54"), "still the G54 word");
+    assert!(moved.contains("G94 G54"), "still the G54 word");
     assert_ne!(moved, plain, "the origin rode the PARAMs into the program");
 }
 
@@ -574,7 +666,7 @@ fn a_non_g54_slot_is_what_the_script_writes() {
         SetWcsOrigin::new(&world, Location::default()).expect("place the WCS"),
     );
     history.execute(&world, SetSetupWorkOffset::new(&world, "Setup1", Some(1)).expect("pick G55"));
-    let params = OpParams::Face { holes: Default::default(), blend_turns: false, blend_radius: None,
+    let params = OpParams::Face { floor_stock: 0.0, holes: Default::default(), blend_turns: false, blend_radius: None,
         tilt: None,
         stepover: 3.0,
         clearance_z: Height::of(HeightReference::WorkOffset, 25.0),
@@ -597,7 +689,7 @@ fn a_non_g54_slot_is_what_the_script_writes() {
     let text = std::fs::read_to_string(&path).expect("written");
     let _ = std::fs::remove_file(&path);
     assert!(
-        text.contains("G90 G55"),
+        text.contains("G94 G55"),
         "the script took the slot from the PARAM: {text}"
     );
 }
@@ -956,75 +1048,14 @@ fn the_trace_rides_the_program_it_wrote() {
     }
 }
 
-/// A 40x40x5 block (centered on the origin) with a 16x16 square through
-/// hole: one wall quad per side, caps wound outward. Sectioned, the
-/// hole stays a sharp-cornered square loop - its tool-radius inset
-/// starts the contour's ring on a corner.
-fn square_holed_block() -> camcraft_app::geometry::Mesh {
-    use camcraft_app::geometry::Triangle;
-    let tau = std::f64::consts::TAU;
-    let at = |i: usize, half: f64, z: f64| {
-        let a = tau * (i % 4) as f64 / 4.0 + tau / 8.0;
-        let (x, y) = (a.cos(), a.sin());
-        let s = x.abs().max(y.abs());
-        Point3::new(x * half / s, y * half / s, z)
-    };
-    let quad = |a: Point3, b: Point3, c: Point3, d: Point3, f: &mut Vec<Triangle>| {
-        f.push(Triangle::new(a, b, c));
-        f.push(Triangle::new(a, c, d));
-    };
-    let mut f = Vec::new();
-    for i in 0..4 {
-        let j = i + 1;
-        quad(at(j, 8.0, 5.0), at(i, 8.0, 5.0), at(i, 20.0, 5.0), at(j, 20.0, 5.0), &mut f);
-        quad(at(i, 8.0, 0.0), at(j, 8.0, 0.0), at(j, 20.0, 0.0), at(i, 20.0, 0.0), &mut f);
-        quad(at(i, 8.0, 5.0), at(j, 8.0, 5.0), at(j, 8.0, 0.0), at(i, 8.0, 0.0), &mut f);
-        quad(at(j, 20.0, 5.0), at(i, 20.0, 5.0), at(i, 20.0, 0.0), at(j, 20.0, 0.0), &mut f);
-    }
-    camcraft_app::geometry::Mesh::from_facets(f)
-}
+// #5172: the per-operation spindle speed override at the post.
+#[path = "posting/op_spindle_rpm.rs"]
+mod op_spindle_rpm;
 
-#[test]
-fn an_arc_lead_at_a_hole_corner_neither_gouges_nor_blocks_the_post() {
-    // The corner-start lead bug end to end: the square hole's inset ring
-    // starts on a corner, where the quarter arc used to begin a full
-    // tool radius into the wall. The verifier caught it (a Gouge
-    // warning) and the gate refused the post - safe, but the generator
-    // itself must never emit it: the lead moves to a straight run (or
-    // shrinks, or is refused by name) and the program posts clean.
-    let world = new_world();
-    let mut history = History::default();
-    // Stock flush with the block top: the loop-to-loop hop rides the
-    // 8 mm retract plane, which must clear the stock.
-    box_stock(&world, &mut history, 100.0, 100.0, 5.0);
-    add_tool(&world, &mut history, "EM-0600-4FL");
-    history.execute(&world, ImportModel::from_mesh("holed", square_holed_block()));
-    let mut params = contour_params();
-    if let OpParams::Contour { lead, .. } = &mut params {
-        *lead = Lead::Arc { radius: 3.0 };
-    }
-    let cmd = CreateOperation::new(
-        &world,
-        "Holed1",
-        "EM-0600-4FL",
-        SrcRef::Entity("holed".into()),
-        params,
-    );
-    history.execute(&world, cmd.expect("create"));
-    history.execute(
-        &world,
-        GenerateOperation::new(&world, "Holed1").expect("generate"),
-    );
-    let e = model::find_by_name(&world, "Holed1").expect("op");
-    let cache = model::toolpath_of(&world, &e).expect("cache");
-    let path = tmp_nc("holed");
-    let posted = posting::post_setup(&world, &path);
-    let _ = std::fs::remove_file(&path);
-    assert!(
-        cache.warnings.is_empty(),
-        "the lead must not gouge the hole wall: {:?} / post: {:?}",
-        cache.warnings,
-        posted.as_ref().err()
-    );
-    posted.expect("a clean contour posts");
-}
+// #5172: no spindle override on a tapping operation.
+#[path = "posting/op_spindle_tap.rs"]
+mod op_spindle_tap;
+
+// The arc lead at a square hole's corner, end to end.
+#[path = "posting/hole_corner_lead.rs"]
+mod hole_corner_lead;

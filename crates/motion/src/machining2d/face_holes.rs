@@ -226,6 +226,21 @@ pub(super) fn pieces(forbidden: &Region, y: f64, xa: f64, xb: f64) -> Vec<(f64, 
     keep
 }
 
+/// True when a hole parts `a` from `b` on a row (#3527): no piece of
+/// `row` - the row's pieces around the bridged holes alone, before any
+/// keep-out - holds both. A gap inside one piece is a keep-out's.
+pub(super) fn parts(row: &[(f64, f64)], a: f64, b: f64) -> bool {
+    let holds = |&(p, q): &(f64, f64), x: f64| p.min(q) <= x && x <= p.max(q);
+    !row.iter().any(|piece| holds(piece, a) && holds(piece, b))
+}
+
+/// True when the holes alone take the end of row `i` at `end_x`, or the
+/// start of the next row there (#3527): `rows` are the pieces before any
+/// keep-out, so the facer would lift at this row-end step for a hole.
+pub(super) fn takes_step(rows: &[Vec<(f64, f64)>], i: usize, end_x: f64) -> bool {
+    rows[i].last().map(|p| p.1) != Some(end_x) || rows[i + 1].first().map(|p| p.0) != Some(end_x)
+}
+
 /// The material of `region` the full rows would have faced that the
 /// clipped pieces do not reach - what a hole leaves standing when the
 /// strip beside it, or between it and its neighbour, is narrower than

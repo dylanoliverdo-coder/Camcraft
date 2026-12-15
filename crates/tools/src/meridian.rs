@@ -30,7 +30,8 @@ pub(crate) const EPS: f64 = 1e-9;
 pub const MAX_ARC_COORD: f64 = 1e150;
 
 /// Why a meridian is refused. Point numbers are 1-based; a segment is
-/// numbered by the point it starts from.
+/// numbered by the point it starts from. A bad tool number is named by
+/// its field.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MeridianError {
     TooFew,
@@ -45,6 +46,9 @@ pub enum MeridianError {
     BadSag,
     SagTooFine(usize),
     NotAMill(ToolKind),
+    FieldNotFinite(&'static str),
+    FieldNegative(&'static str),
+    FieldZero(&'static str),
     Unsound(String),
 }
 
@@ -83,6 +87,9 @@ impl core::fmt::Display for MeridianError {
                 write!(f, "the arc from meridian point {i} needs more than {MAX_SPLIT} parts for this sag limit")
             }
             Self::NotAMill(k) => write!(f, "a {k} has no milling meridian"),
+            Self::FieldNotFinite(n) => write!(f, "the tool's {n} is not a finite number"),
+            Self::FieldNegative(n) => write!(f, "the tool's {n} is negative"),
+            Self::FieldZero(n) => write!(f, "the tool's {n} is 0"),
             Self::Unsound(why) => f.write_str(why),
         }
     }
@@ -222,8 +229,11 @@ impl Tool {
                 }
             }
             ToolKind::Drill | ToolKind::Taper => {
+                // #3902: a 180-degree flat-bottom drill has a square tip
+                // (f64 tan(90 deg) is finite ~1.63e16, so exclude 180 explicitly).
+                let flat_drill = self.is_flat_drill();
                 let tan = (self.tip_angle.to_radians() * 0.5).tan();
-                if self.tip_angle > 0.0 && tan.is_finite() && tan > 0.0 {
+                if !flat_drill && self.tip_angle > 0.0 && self.tip_angle < 180.0 && tan.is_finite() && tan > 0.0 {
                     let top = (r / tan).min(fl);
                     let top_r = top * tan;
                     let mut p = vec![line(0.0, 0.0), line(top, top_r)];
@@ -253,10 +263,7 @@ impl Tool {
                         },
                         line(2.0 * r, 0.0),
                     ],
-                    ToolKind::Dovetail => {
-                        let cot = 1.0 / self.tip_angle.to_radians().tan();
-                        vec![line(0.0, 0.0), line(0.0, r), line(fl, r - fl * cot)]
-                    }
+                    ToolKind::Dovetail => undercut::dovetail_meridian_points(self, r, fl),
                     _ => square,
                 }
             }
@@ -284,23 +291,23 @@ impl Tool {
         ) {
             return Err(MeridianError::NotAMill(self.kind));
         }
-        for (i, value) in [self.diameter, self.flute_len].into_iter().enumerate() {
+        for (name, value) in [("diameter", self.diameter), ("flute length", self.flute_len)] {
             if !value.is_finite() {
-                return Err(MeridianError::NonFinite(i + 1));
+                return Err(MeridianError::FieldNotFinite(name));
             }
             if value < 0.0 {
-                return Err(MeridianError::Negative(i + 1));
+                return Err(MeridianError::FieldNegative(name));
             }
             if value == 0.0 {
-                return Err(MeridianError::Short(i + 1));
+                return Err(MeridianError::FieldZero(name));
             }
         }
-        if self.kind == ToolKind::BullNose {
+        if matches!(self.kind, ToolKind::BullNose | ToolKind::Dovetail) {
             if !self.corner_r.is_finite() {
-                return Err(MeridianError::NonFinite(1));
+                return Err(MeridianError::FieldNotFinite("corner radius"));
             }
             if self.corner_r < 0.0 {
-                return Err(MeridianError::Negative(1));
+                return Err(MeridianError::FieldNegative("corner radius"));
             }
         }
         if matches!(
@@ -308,9 +315,15 @@ impl Tool {
             ToolKind::Drill | ToolKind::Taper | ToolKind::Dovetail
         ) {
             if !self.tip_angle.is_finite() {
-                return Err(MeridianError::NonFinite(1));
+                return Err(MeridianError::FieldNotFinite("tip angle"));
             }
-            if !(0.0..180.0).contains(&self.tip_angle) {
+            if self.kind == ToolKind::Drill {
+                if !(0.0..=180.0).contains(&self.tip_angle) {
+                    return Err(MeridianError::Unsound(
+                        "a drill's tip angle must be between 0 and 180 degrees".into(),
+                    ));
+                }
+            } else if !(0.0..180.0).contains(&self.tip_angle) {
                 return Err(MeridianError::Unsound(
                     "a tip angle must be at least 0 and less than 180 degrees".into(),
                 ));
@@ -324,7 +337,7 @@ impl Tool {
         }
         if matches!(
             self.kind,
-            ToolKind::BallNose | ToolKind::BullNose | ToolKind::Lollipop
+            ToolKind::BallNose | ToolKind::BullNose | ToolKind::Lollipop | ToolKind::Dovetail
         ) && [self.diameter, self.flute_len, self.corner_r]
             .iter()
             .any(|v| v.abs() > MAX_ARC_COORD)
@@ -338,13 +351,15 @@ impl Tool {
 /// A rounded tip: the flat face to `r - cr`, the corner arc of radius
 /// `cr` (centre `cr` above the tip), the flute side to `fl`. A flute
 /// shorter than the corner ends the arc at `fl`, as the solid law does,
-/// then steps out to `r` there.
+/// then steps out to `r` there. A flat under [`MIN_LEN`] is no segment
+/// (#3607): the arc then starts that far off the axis.
 fn tip_arc(r: f64, cr: f64, fl: f64) -> Vec<SpunPoint> {
     let flat = r - cr;
-    let mut p = vec![SpunPoint::line(0.0, 0.0)];
-    if flat > 0.0 {
-        p.push(SpunPoint::line(0.0, flat));
-    }
+    let mut p = if flat >= MIN_LEN {
+        vec![SpunPoint::line(0.0, 0.0), SpunPoint::line(0.0, flat)]
+    } else {
+        vec![SpunPoint::line(0.0, flat.max(0.0))]
+    };
     if let Some(first) = p.last_mut() {
         first.arc = cr;
     }
@@ -369,3 +384,7 @@ fn tip_arc(r: f64, cr: f64, fl: f64) -> Vec<SpunPoint> {
 #[cfg(test)]
 #[path = "meridian_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "meridian_axis_tests.rs"]
+mod axis_tests;

@@ -13,27 +13,29 @@
 //! The push-out MARCHES before it bisects: the clearance along a
 //! radial is monotone on a star-shaped band, but a neighbouring
 //! flute can overhang, so the first clear radius the march finds
-//! wins and the bisection only refines inside its step. A station
-//! the ball cannot clear within five radii of room is refused by
-//! name, at the station's own spot - never posted.
+//! wins and the bisection only refines inside its step. No radius
+//! below the radial drop's own touch is a station (#6600): the
+//! distance is unsigned and reads a centre buried in the solid as
+//! clear. A station the ball cannot clear within five radii of room
+//! is refused by name, at the station's own spot - never posted.
 //!
 //! Provenance: iso-parametric flow-line machining on developed
 //! cylindrical surfaces and gouge-free radial ball offsets are
 //! published 4-axis CAM practice; the closest-point oracle is the
 //! codebase's own finishing law. No vendor material consulted.
 
-use crate::finishing3d::closest_pt_tri;
 use crate::geometry::{Point3, Triangle};
 use crate::machining2d::GenError;
 
 use super::axis::Axis;
 use super::rotary_flow_guard::seg_clearance;
-use super::rotary_flow_unwrap::{lerp_at, Basis, Unwrapped};
+use super::rotary_flow_probe::{mesh_dist, near};
+use super::rotary_flow_unwrap::{Basis, Unwrapped, lerp_at};
 
 /// The oracle's float allowance - the finishing kinds' own TOUCH_EPS.
 pub(super) const TOUCH: f64 = 1e-7;
-/// The farthest a station may be pushed out along its radial, in
-/// ball radii, before the pass is refused.
+/// The farthest a station may be pushed out along its radial past its
+/// seed (or the drop's touch, if higher), in ball radii, before refusal.
 pub(super) const PUSH_CAP: f64 = 5.0;
 /// Bisection depth of the chord walk: 2^12 spans inside one knot
 /// span is beyond any honest tessellation; past it the span is
@@ -49,79 +51,12 @@ pub(super) struct PassOut {
     pub depth_capped: bool,
 }
 
-/// The world point of a cylindrical station about the axis.
-pub(super) fn station(ax: &Axis, b: &Basis, th: f64, v: f64, rho: f64) -> Point3 {
-    let (s, c) = th.sin_cos();
-    let rad = Point3::new(
-        b.e1.x * c + b.e2.x * s,
-        b.e1.y * c + b.e2.y * s,
-        b.e1.z * c + b.e2.z * s,
-    );
-    Point3::new(
-        ax.origin.x + rad.x * rho + ax.dir.x * v,
-        ax.origin.y + rad.y * rho + ax.dir.y * v,
-        ax.origin.z + rad.z * rho + ax.dir.z * v,
-    )
-}
-
-/// The (station, azimuth, radius) of a world point about the axis;
-/// the radius is `None` on the axis line itself.
-pub(super) fn cyl_of(ax: &Axis, b: &Basis, q: Point3) -> (f64, f64, Option<f64>) {
-    let d = q - ax.origin;
-    let v = d.dot(ax.dir);
-    let w = d - Point3::new(ax.dir.x * v, ax.dir.y * v, ax.dir.z * v);
-    let rho = w.dot(w).sqrt();
-    (
-        v,
-        w.dot(b.e2).atan2(w.dot(b.e1)),
-        (rho > 1e-12).then_some(rho),
-    )
-}
-
-/// Each facet's axis-aligned box: the cheap reach screen of the
-/// drive-curve walk (curve.rs's own law), spelled for the push-out's
-/// swept corridor.
-pub(super) fn boxes_of(facets: &[Triangle]) -> Vec<[f64; 6]> {
-    facets
-        .iter()
-        .map(|f| {
-            [
-                f.a.x.min(f.b.x.min(f.c.x)),
-                f.a.y.min(f.b.y.min(f.c.y)),
-                f.a.z.min(f.b.z.min(f.c.z)),
-                f.a.x.max(f.b.x.max(f.c.x)),
-                f.a.y.max(f.b.y.max(f.c.y)),
-                f.a.z.max(f.b.z.max(f.c.z)),
-            ]
-        })
-        .collect()
-}
-
-/// The facet indices whose boxes come within `reach` of the corridor
-/// between world points `lo` and `hi` (the ball's whole push range).
-fn near(boxes: &[[f64; 6]], lo: Point3, hi: Point3, reach: f64) -> Vec<usize> {
-    let (x0, x1) = (lo.x.min(hi.x) - reach, lo.x.max(hi.x) + reach);
-    let (y0, y1) = (lo.y.min(hi.y) - reach, lo.y.max(hi.y) + reach);
-    let (z0, z1) = (lo.z.min(hi.z) - reach, lo.z.max(hi.z) + reach);
-    boxes
-        .iter()
-        .enumerate()
-        .filter(|(_, b)| x1 >= b[0] && x0 <= b[3] && y1 >= b[1] && y0 <= b[4] && z1 >= b[2] && z0 <= b[5])
-        .map(|(i, _)| i)
-        .collect()
-}
-
-/// The smallest distance from `q` to the mesh over the screened set
-/// `idx` (infinite in empty air - an air station is clear by default).
-fn mesh_dist(q: Point3, facets: &[Triangle], idx: &[usize]) -> f64 {
-    idx.iter()
-        .filter_map(|&i| facets.get(i))
-        .map(|f| {
-            let d = q - closest_pt_tri(q, &[f.a, f.b, f.c]);
-            d.dot(d).sqrt()
-        })
-        .fold(f64::INFINITY, f64::min)
-}
+// The station law lives in the frame module (#6037, the lateral
+// shift); the pass and the ramp read it from here as before.
+pub(super) use super::rotary_flow_frame::station;
+// The reach screen lives in the probe module with the mesh probes
+// (#6461, #6600); callers keep reading `boxes_of` from here.
+pub(super) use super::rotary_flow_probe::boxes_of;
 
 /// Why a station has no ball center.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,14 +66,38 @@ pub(super) enum PushFail {
     /// The radius cannot advance: the coordinates are so large that a
     /// march step is lost in the float spacing.
     Precision,
+    /// The lateral shift (#6037) reaches past the band: `|d| >= rho +
+    /// r` at this station, so no ball on the shifted line touches it.
+    OutOfReach,
+}
+
+impl PushFail {
+    /// The out-of-reach refusal's own words (#6037), shared by the
+    /// pass and the seam ramp: `at` names the station.
+    pub(super) fn reach_words(at: &str, shift: f64, rho: f64, r: f64) -> String {
+        format!(
+            "Rotary Flow: the {shift:.3} mm lateral shift puts the ball beside the band at {at} - \
+             the band's {rho:.3} mm radius plus the {r:.3} mm ball does not reach it; lower the \
+             lateral shift"
+        )
+    }
 }
 
 /// The ball center at station `(th, v, rho)` pushed out along its
 /// radial until every facet keeps `r + margin` around it (the margin
 /// is the chord allowance that the swept segments between stations
-/// may spend). An error when no radius within [`PUSH_CAP`] radii of
-/// the blended one clears, or when the radius cannot advance - the
-/// caller refuses by name at the station's own spot.
+/// may spend). `contact` is the radial drop's own touch at this
+/// station's own `(v, th)` (`RadialDrop::centre_radius`, #2772), when
+/// one exists. The seed is the carried radius `rho` - the chains'
+/// blend, as always - EXCEPT where the true contact stands below it by
+/// more than the boundary: a lobe valley the blend bridges over, where
+/// the carried ball would float and leave rest material, the seed
+/// descends to the true touch and the push-out rises from it. Every
+/// other station seeds from the carried radius exactly as before, so a
+/// revolution's band keeps its program bit for bit (the revolve goldens
+/// pin it). An error when no radius within [`PUSH_CAP`] radii of the
+/// seed clears, or when the radius cannot advance - the caller refuses
+/// by name at the station's own spot.
 #[allow(clippy::too_many_arguments)] // one push-out's flat read
 pub(super) fn ball_center(
     ax: &Axis,
@@ -150,15 +109,46 @@ pub(super) fn ball_center(
     rho: f64,
     r: f64,
     margin: f64,
+    contact: Option<f64>,
 ) -> Result<Point3, PushFail> {
     let need = r + margin;
-    // The march: quarter-radius steps to the cap, a fixed count. Each
-    // step must move the radius, or the march stops by name - a step
-    // lost in the float spacing would repeat forever.
+    // The lateral shift (#6037): a ball whose shifted line passes
+    // the band's own radius plus its radius touches nothing there -
+    // refused, never a made-up centre in the air beside the band.
+    // A NaN on either side is not `Less`, so it is refused too.
+    if b.shift != 0.0 && b.shift.abs().partial_cmp(&(rho + r)) != Some(std::cmp::Ordering::Less) {
+        return Err(PushFail::OutOfReach);
+    }
+    // The seed: the chains' carried radius, descended to the radial
+    // drop's own touch when that touch stands below it by more than
+    // the push-out's boundary (`contact + margin < rho` - the ball at
+    // the carried radius would rest a whole gap above the true
+    // surface). A touch that is not a positive finite radius is no
+    // touch; `None` (the ray meets nothing within the ball radius -
+    // air, or past the part's end) keeps the carried seed too.
+    let seed = match contact {
+        Some(c) if c.is_finite() && c > 0.0 && c + margin < rho => c,
+        _ => rho,
+    };
+    // The floor (#6600): the drop's touch is the OUTERMOST touch on
+    // this radial, so a centre below it that the unsigned distance
+    // clears is buried in the solid - a lobe a twisted part turns
+    // across the blend's azimuth - or under an overhang the radial
+    // shank cuts through. Neither is a station. Above the touch the
+    // law is unchanged: on a band the blend never buries, every radius
+    // the oracle clears already stands there, bit for bit.
+    let floor = match contact {
+        Some(c) if c.is_finite() && c > 0.0 => c,
+        _ => f64::NEG_INFINITY,
+    };
+    // The march: quarter-radius steps to the cap. Each step must move
+    // the radius, or the march stops by name - a step lost in the
+    // float spacing would repeat forever. A floor above the seed
+    // lengthens the corridor so a buried seed can march out past it.
     const STEPS: usize = (PUSH_CAP * 4.0) as usize;
     let step = 0.25 * r;
-    let cap = rho + PUSH_CAP * r;
-    if !(cap.is_finite() && cap > rho && rho + step > rho) {
+    let cap = seed.max(floor) + PUSH_CAP * r;
+    if !(cap.is_finite() && cap > seed && seed + step > seed) {
         return Err(PushFail::Precision);
     }
     // The screen is the ball's whole push corridor: any facet that
@@ -166,22 +156,23 @@ pub(super) fn ball_center(
     // `need` of the corridor's bounds.
     let idx = near(
         boxes,
-        station(ax, b, th, v, rho),
+        station(ax, b, th, v, seed),
         station(ax, b, th, v, cap),
         need + 1e-6,
     );
     let clear = |rr: f64| -> bool {
         let q = station(ax, b, th, v, rr);
-        mesh_dist(q, facets, &idx) >= need - TOUCH
+        rr >= floor && mesh_dist(q, facets, &idx) >= need - TOUCH
     };
-    if clear(rho) {
-        return Ok(station(ax, b, th, v, rho));
+    if clear(seed) {
+        return Ok(station(ax, b, th, v, seed));
     }
     // The FIRST clear radius wins, then the bisection refines inside
     // its step.
-    let mut lo = rho;
+    let mut lo = seed;
     let mut hi = None;
-    for _ in 0..STEPS {
+    let steps = (((cap - seed) / step).ceil() as usize).max(STEPS);
+    for _ in 0..steps {
         let x = (lo + step).min(cap);
         if x.is_nan() || x <= lo {
             return Err(PushFail::Precision);
@@ -211,7 +202,7 @@ pub(super) fn ball_center(
 
 /// The blended cylindrical coordinates at cross fraction `t` and
 /// normalized place `x` between the aligned pair.
-fn blend_track(a: &Unwrapped, b: &Unwrapped, t: f64, x: f64) -> (f64, f64, f64) {
+pub(super) fn blend_track(a: &Unwrapped, b: &Unwrapped, t: f64, x: f64) -> (f64, f64, f64) {
     let one = |ya: &[f64], ua: &[f64], yb: &[f64], ub: &[f64]| -> f64 {
         let va = lerp_at(ua, ya, x);
         let vb = lerp_at(ub, yb, x);
@@ -228,9 +219,12 @@ fn blend_track(a: &Unwrapped, b: &Unwrapped, t: f64, x: f64) -> (f64, f64, f64) 
 /// out until the oracle clears, chorded so consecutive centers stay
 /// within `tol` of the curve between them. The union of the two
 /// chains' arc-length knots seeds the walk, so every blend kink is a
-/// chord endpoint. Refuses, by name and at the station's own spot, a
-/// station the push-out cannot clear, and a curve that outruns the
-/// chord cap.
+/// chord endpoint. `drop` is the radial drop over the same mesh, axis
+/// and ball (#2772): each station's push-out seeds from the drop's own
+/// touch at the station's `(v, th)` when the blend's carried radius
+/// floats above it (the lobe-valley fix). Refuses, by name and at the
+/// station's own spot, a station the push-out cannot clear, and a
+/// curve that outruns the chord cap.
 #[allow(clippy::too_many_arguments)] // one pass's flat read
 pub(super) fn flow_pass(
     ax: &Axis,
@@ -242,10 +236,12 @@ pub(super) fn flow_pass(
     t: f64,
     r: f64,
     tol: f64,
+    drop: &super::radial_drop::RadialDrop,
 ) -> Result<PassOut, GenError> {
     let at = |x: f64| -> Result<Point3, GenError> {
         let (th, v, rho) = blend_track(a, b, t, x);
-        ball_center(ax, basis, facets, boxes, th, v, rho, r, tol).map_err(|why| {
+        let contact = drop.centre_radius(v, th);
+        ball_center(ax, basis, facets, boxes, th, v, rho, r, tol, contact).map_err(|why| {
             let msg = match why {
                 PushFail::Blocked => format!(
                     "Rotary Flow: the ball cannot clear the part within {PUSH_CAP} radii of the \
@@ -258,6 +254,9 @@ pub(super) fn flow_pass(
                      and the axis near the origin",
                     0.25 * r
                 ),
+                PushFail::OutOfReach => {
+                    PushFail::reach_words(&format!("the flow station at cross {t:.2}"), basis.shift, rho, r)
+                }
             };
             GenError::invalid_at(msg, station(ax, basis, th, v, rho))
         })
@@ -281,24 +280,38 @@ pub(super) fn flow_pass(
         boxes,
         r,
         tol,
+        what: "Rotary Flow: a flow pass",
+        kind: "Rotary Flow",
     };
     let mut out = PassOut {
         centers: vec![p0],
         depth_capped: false,
     };
     for span in 0..knots.len() - 1 {
-        walk.flatten(knots[span], first[span], knots[span + 1], first[span + 1], 0, &mut out)?;
+        walk.flatten(
+            knots[span],
+            first[span],
+            knots[span + 1],
+            first[span + 1],
+            0,
+            &mut out,
+        )?;
     }
     Ok(out)
 }
 
 /// One pass's chord walk: the station oracle and the swept-ball law.
-struct Walk<'a> {
-    at: &'a dyn Fn(f64) -> Result<Point3, GenError>,
-    facets: &'a [Triangle],
-    boxes: &'a [[f64; 6]],
-    r: f64,
-    tol: f64,
+pub(super) struct Walk<'a> {
+    pub(super) at: &'a dyn Fn(f64) -> Result<Point3, GenError>,
+    pub(super) facets: &'a [Triangle],
+    pub(super) boxes: &'a [[f64; 6]],
+    pub(super) r: f64,
+    pub(super) tol: f64,
+    /// The walker's own name for the chord-cap refusal: a flow pass,
+    /// the spiral, or one of its seam crossings.
+    pub(super) what: &'a str,
+    /// The kind's name the depth-cap refusal opens with (#6461).
+    pub(super) kind: &'a str,
 }
 
 impl Walk<'_> {
@@ -313,7 +326,7 @@ impl Walk<'_> {
     /// span whose sweep still clears the bare ball is accepted and
     /// flagged (said in the notes); a span that does not is refused
     /// at its own spot - never posted.
-    fn flatten(
+    pub(super) fn flatten(
         &self,
         x0: f64,
         p0: Point3,
@@ -324,23 +337,16 @@ impl Walk<'_> {
     ) -> Result<(), GenError> {
         if out.centers.len() >= CHORD_CAP {
             return Err(GenError::Invalid(format!(
-                "Rotary Flow: a flow pass needs more than {CHORD_CAP} chord stations - the picks \
-                 or the tolerance are wrong for this band"
+                "{} needs more than {CHORD_CAP} chord stations - the picks or the tolerance are \
+                 wrong for this band",
+                self.what
             )));
         }
         if depth >= CHORD_DEPTH {
             let got = self.sweep(p0, p1);
             if got.is_nan() || got < self.r - TOUCH {
-                return Err(GenError::invalid_at(
-                    format!(
-                        "Rotary Flow: a flow chord sweeps the ball {:.4} mm off the part, inside \
-                         its {:.3} mm radius, at the chord depth cap - the band is narrower than \
-                         the tool there; use a smaller ball",
-                        got.max(0.0),
-                        self.r
-                    ),
-                    p1,
-                ));
+                let jump = (p1 - p0).dot(p1 - p0).sqrt();
+                return Err(GenError::invalid_at(cap_words(self.kind, got, self.r, jump), p1));
             }
             out.depth_capped = true;
             out.centers.push(p1);
@@ -360,5 +366,28 @@ impl Walk<'_> {
         }
         self.flatten(x0, p0, xm, pm, depth + 1, out)?;
         self.flatten(xm, pm, x1, p1, depth + 1, out)
+    }
+}
+
+/// The depth-cap refusal's words. Two stations a depth-cap span apart
+/// that stand more than a ball radius apart are no narrow band: the
+/// floored push-out jumped over material that stands above the flow
+/// line (#6600) - an overhang, or a lobe the guides' blend crosses -
+/// and a smaller ball does not help there. The words open with the
+/// planning kind's name (#6461).
+fn cap_words(kind: &str, got: f64, r: f64, jump: f64) -> String {
+    let swept = format!(
+        "{kind}: a flow chord sweeps the ball {:.4} mm off the part, inside its {r:.3} mm \
+         radius, at the chord depth cap",
+        got.max(0.0)
+    );
+    if jump > r {
+        format!(
+            "{swept} - two neighbouring flow stations stand {jump:.3} mm apart there: material \
+             stands over the flow line (an overhang, or a lobe the guides' blend crosses), and \
+             the radial tool cannot reach under it; pick flow lines on exposed ground"
+        )
+    } else {
+        format!("{swept} - the band is narrower than the tool there; use a smaller ball")
     }
 }

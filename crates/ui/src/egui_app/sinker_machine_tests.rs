@@ -6,7 +6,7 @@
 //! Provenance: our own page law; no vendor material consulted.
 
 use egui::Vec2;
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
 use camcraft_app::machine::{self, parse_mch};
@@ -43,7 +43,7 @@ fn mount(state: &mut State) {
 fn window(state: State) -> Harness<'static, State> {
     Harness::builder()
         .with_size(Vec2::new(900.0, 1600.0))
-        .build_ui_state(|ui, st: &mut State| super::machine_editor::window(ui.ctx(), st), state)
+        .build_ui_state(super::machine_editor::test_frame(), state)
 }
 
 fn open_editor() -> Harness<'static, State> {
@@ -95,8 +95,21 @@ fn add_condition_then_apply_is_one_undo_step() {
     assert!(h.query_by_label("Condition 2 id").is_some(), "the new row stands in the draft");
     assert_eq!(conditions(&h), 1, "nothing is a command before Apply");
     // The fields scroll and Apply stands below them (#535): bring it in reach.
+    // The window grows to the taller draft over several frames: wait
+    // until Apply stands still (three frames in a row), at most 40.
     h.get_by_label("Apply").scroll_to_me();
-    h.run_steps(10);
+    let mut still = 0;
+    let mut last = h.get_by_label("Apply").rect();
+    for _ in 0..40 {
+        h.step();
+        let now = h.get_by_label("Apply").rect();
+        still = if now == last { still + 1 } else { 0 };
+        last = now;
+        if still >= 3 {
+            break;
+        }
+    }
+    assert!(still >= 3, "Apply never stood still: {last:?}");
     h.get_by_label("Apply").click();
     h.run_steps(3);
     h.state_mut().drain_actions();
@@ -293,4 +306,23 @@ fn the_sinker_machine_editor_names_every_input() {
     let (bad, seen) = super::fixture_plate_tests::unnamed_inputs(&h);
     assert!(seen >= 10, "only {seen} inputs found in sinker machine editor");
     assert!(bad.is_empty(), "unnamed inputs in sinker machine editor: {bad:?}");
+}
+
+/// Optional real render of the machine editor's overview for PR evidence
+/// (#5960), never a snapshot golden: set `CAMCRAFT_MACHINE_EVIDENCE_DIR`.
+#[test]
+fn the_machine_editor_overview_renders_for_evidence() {
+    let Some(dir) = std::env::var_os("CAMCRAFT_MACHINE_EVIDENCE_DIR") else { return };
+    let mut state = State::new();
+    state.pending.push_back(CommandKind::LoadBuiltinMachine("Tormach 770MX".into()));
+    state.drain_actions();
+    state.pending.push_back(CommandKind::EditMachineDialog);
+    state.drain_actions();
+    let mut h = Harness::builder()
+        .with_size(Vec2::new(560.0, 760.0))
+        .build_ui_state(super::machine_editor::test_frame(), state);
+    h.run();
+    let _gpu = crate::headless_gpu::gpu_guard();
+    let path = std::path::PathBuf::from(dir).join("machine-editor.png");
+    h.render().expect("render the machine editor").save(path).expect("save the evidence");
 }

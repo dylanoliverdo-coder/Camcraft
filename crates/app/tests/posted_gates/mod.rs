@@ -85,6 +85,7 @@ fn region_law(t: &Toolpath, region: &Region, tool: &ToolGeom, mode: Mode, top: f
             region,
             stock: None,
             model: None,
+            stock_model: None,
             tool,
             cutter: None,
             mode,
@@ -104,6 +105,9 @@ fn region_law(t: &Toolpath, region: &Region, tool: &ToolGeom, mode: Mode, top: f
             // #3679: this fixture states no stepdown, so the plunge
             // law stays silent.
             plunge_stepdown: None,
+            level_stepdown: None,
+            thin_stock: None,
+            cap_solids: &[],
         },
     )
 }
@@ -129,6 +133,7 @@ fn slot_op(a: Point2, b: Point2, width: f64) -> OpParams {
         tilt: None,
         extend_start: 0.0,
         extend_end: 0.0,
+        floor_radius: 0.0,
         picks: Default::default(),
     }
 }
@@ -234,6 +239,7 @@ pub fn region_verdicts() -> Vec<(&'static str, Vec<Warning>)> {
         climb: true,
         tilt: None,
         picks: Default::default(),
+        edge: None,
     };
     let (reg, mode) = op_region(op, Some(Mesh::from_facets(part)));
     check("trace_plate_with_hole.cl", &t, region_law(&t, &reg, &mill(3.0), mode, 0.0, 5.0, 0.0));

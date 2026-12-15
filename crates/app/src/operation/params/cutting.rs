@@ -42,11 +42,23 @@ impl OpParams {
                         h.write_u8(3);
                         w(h, p.clearance);
                     }
+                    // #3216: the centre slit's run-out clearance places
+                    // its threading point in the air, so it moves the
+                    // stamp as any open run's does.
+                    super::WireSide::Centre => {
+                        h.write_u8(4);
+                        w(h, p.clearance);
+                    }
                 }
                 // #540: written only when set, so no contour's stamp moves.
                 if let Some(c) = p.burnout {
                     h.write(b"burnout");
                     w(h, c);
+                }
+                // #4134: only a control or wear offset is digested, so no
+                // computer-compensated cut's stamp moves.
+                if p.compensation.in_control() {
+                    h.write(p.compensation.label().as_bytes());
                 }
                 match p.picks.first(crate::path_picks::PickRole::Start).map(|k| [k.xy.x, k.xy.y]) {
                     Some([x, y]) => {
@@ -80,6 +92,12 @@ impl OpParams {
                 // #537: likewise only a stated 4-axis cut.
                 if let Some(f) = &p.four_axis {
                     super::wire_ruled::digest(f, h);
+                }
+                // #3216: only a stated closing overlap is digested, so
+                // every plain lap's stamp stays what it was.
+                if p.overlap != 0.0 {
+                    h.write(b"overlap");
+                    w(h, p.overlap);
                 }
             }
             // The sinker burn (#541): every stored number, the datum
@@ -173,6 +191,26 @@ impl OpParams {
                         None => h.write_u8(0),
                     }
                 }
+                // #4583: the path rules, only when any is set - a cut
+                // without rules keeps the stamp it always had.
+                if !p.rules.is_empty() {
+                    h.write(format!("{:?}", p.rules).as_bytes());
+                    h.write_u8(0xfe);
+                }
+                // #4585: the tabs, only when stated - an untabbed cut
+                // keeps the stamp it always had.
+                if let Some(t) = &p.tabs {
+                    h.write(b"tabs");
+                    sheet_tabs(h, t);
+                }
+                // #4586: the lead plan, only when it is not the default -
+                // a cut with the default plan keeps the stamp it had.
+                if !p.leads.is_default() {
+                    h.write(format!("{:?}", p.leads).as_bytes());
+                    h.write_u8(0xfd);
+                }
+                super::write_chain_overrides(h, &p.chain_overrides);
+                stamp_finish(h, &p.finish);
             }
             // The waterjet profile (#1883): every stored number, the
             // optional ones and the tabs with a presence byte.
@@ -199,17 +237,129 @@ impl OpParams {
                 match &p.tabs {
                     Some(t) => {
                         h.write_u8(1);
-                        h.write_u32(t.count);
-                        w(h, t.width);
-                        for q in &t.at {
-                            w(h, q[0]);
-                            w(h, q[1]);
-                        }
+                        sheet_tabs(h, t);
                     }
                     None => h.write_u8(0),
                 }
+                stamp_finish(h, &p.finish);
+                stamp_leads(h, &p.leads);
+                // #3047: the material that picks the recipe, only when on.
+                super::super::waterjet_recipe::stamp_material(world, setup, self, h);
+            }
+            // The laser profile (#4081): the waterjet's numbers with the
+            // power in place of the abrasive delay.
+            OpParams::LaserProfile(p) => {
+                wh(h, p.clearance_z);
+                wh(h, p.top_z);
+                wh(h, p.bottom_z);
+                h.write_u8(u8::from(p.control_comp));
+                h.write_u8(u8::from(p.reversed));
+                h.write_u8(p.lead as u8);
+                h.write_u8(p.open_side as u8);
+                for v in [p.lead_in, p.lead_out, p.feed, p.pierce_time, p.power] {
+                    w(h, v);
+                }
+                for v in [p.kerf, p.linearize] {
+                    match v {
+                        Some(x) => {
+                            h.write_u8(1);
+                            w(h, x);
+                        }
+                        None => h.write_u8(0),
+                    }
+                }
+                match &p.tabs {
+                    Some(t) => {
+                        h.write_u8(1);
+                        sheet_tabs(h, t);
+                    }
+                    None => h.write_u8(0),
+                }
+                stamp_finish(h, &p.finish);
+                stamp_leads(h, &p.leads);
+            }
+            // The center punch (#4587): the two planes, the band, the
+            // dwell and the head.
+            OpParams::CenterPunch(p) => {
+                wh(h, p.clearance_z);
+                wh(h, p.top_z);
+                for v in [p.min_diameter, p.max_diameter, p.dwell] {
+                    w(h, v);
+                }
+                h.write_u8(p.head as u8);
             }
             _ => {}
+        }
+    }
+}
+
+/// The lead plan of a waterjet or laser cut (#5107), only when it is not
+/// the default - a cut with the default plan keeps the stamp it had.
+fn stamp_leads(h: &mut std::hash::DefaultHasher, l: &crate::waterjet::LeadPlan) {
+    if !l.is_default() {
+        h.write(format!("{l:?}").as_bytes());
+        h.write_u8(0xfd);
+    }
+}
+
+/// The corner loops and the overcut of a sheet cut (#4584). A plain
+/// finish writes nothing, so no older operation's stamp moves.
+fn stamp_finish(h: &mut std::hash::DefaultHasher, f: &crate::sheet::ContourFinish) {
+    if f.is_plain() {
+        return;
+    }
+    h.write(b"finish");
+    w(h, f.overcut);
+    match f.corner_loops {
+        Some(l) => {
+            h.write_u8(1 + l.shape as u8);
+            w(h, l.min_angle);
+            w(h, l.size);
+        }
+        None => h.write_u8(0),
+    }
+}
+
+/// The sheet tabs of a plasma, laser or waterjet profile (#1883, #4585):
+/// the count, the width and the positions as they were always written,
+/// then the automatic tabs and the overrides only when one is stated -
+/// so the stamp of an older tabbed cut does not move.
+fn sheet_tabs(h: &mut std::hash::DefaultHasher, t: &crate::operation::JetTabsOp) {
+    use crate::waterjet::AutoTabs;
+    h.write_u32(t.count);
+    w(h, t.width);
+    for q in &t.at {
+        w(h, q[0]);
+        w(h, q[1]);
+    }
+    let auto = |h: &mut std::hash::DefaultHasher, a: Option<AutoTabs>| match a {
+        None => h.write_u8(0),
+        Some(AutoTabs::Count(n)) => {
+            h.write_u8(1);
+            h.write_u32(n);
+        }
+        Some(AutoTabs::Spacing(s)) => {
+            h.write_u8(2);
+            w(h, s);
+        }
+    };
+    if t.auto.is_some() || !t.overrides.is_empty() {
+        h.write(b"auto");
+        auto(h, t.auto);
+        h.write_usize(t.overrides.len());
+        for o in &t.overrides {
+            w(h, o.near[0]);
+            w(h, o.near[1]);
+            auto(h, o.auto);
+        }
+    }
+    // #5169: the suppressed automatic tabs, only when one is stated.
+    if !t.suppress.is_empty() {
+        h.write(b"suppress");
+        h.write_usize(t.suppress.len());
+        for q in &t.suppress {
+            w(h, q[0]);
+            w(h, q[1]);
         }
     }
 }

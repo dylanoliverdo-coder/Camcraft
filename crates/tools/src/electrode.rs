@@ -80,6 +80,23 @@ pub fn half_sizes(t: &Tool) -> (f64, f64) {
     (t.diameter * 0.5, t.width * 0.5)
 }
 
+/// The radius a spun stack needs to enclose the electrode (#4773), mm:
+/// the reach of its farthest corner from the burn axis - the outline's
+/// farthest point, or half the face's diagonal. The fixture laws sweep
+/// coaxial cylinders, and the face's X half size alone leaves every
+/// corner outside them. `None` for any other kind.
+#[must_use]
+pub fn swept_radius(t: &Tool) -> Option<f64> {
+    if t.kind != ToolKind::Electrode {
+        return None;
+    }
+    let (hx, hy) = half_sizes(t);
+    Some(match outline(t) {
+        Some(o) => o.iter().map(|p| p[0].hypot(p[1])).fold(0.0, f64::max),
+        None => hx.hypot(hy),
+    })
+}
+
 /// A rectangular electrode `x` by `y` mm, `length` long below the
 /// holder, held `pickup` above its top face. `feed` is a nominal servo
 /// rate; the sinker op states its own.
@@ -88,10 +105,12 @@ pub fn electrode_tool(x: f64, y: f64, length: f64, pickup: f64) -> Tool {
     Tool {
         pitch_min: 0.0,
         thread_hand: Default::default(),
+        cutter_hand: Default::default(),
         kind: ToolKind::Electrode,
         diameter: x,
         corner_r: 0.0,
         tip_angle: 0.0,
+        thread_form: Default::default(),
         pitch: 0.0,
         nose_radius: 0.0,
         width: y,
@@ -116,6 +135,7 @@ pub fn electrode_tool(x: f64, y: f64, length: f64, pickup: f64) -> Tool {
         tip_form: Default::default(),
         tip_diameter: 0.0,
         form: None,
+        indexable: None,
     }
 }
 
@@ -132,6 +152,34 @@ pub fn electrode_outline_tool(outline: &[[f64; 2]], length: f64, pickup: f64) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #4773: the fixture laws spin the stack, so its radius must reach
+    /// the farthest corner of the face (or of the outline), not X/2.
+    #[test]
+    fn electrode_swept_radius_contains_the_face() {
+        let t = electrode_tool(10.0, 30.0, 40.0, 15.0);
+        assert!(t.is_sane());
+        let need = 5.0_f64.hypot(15.0);
+        let g = crate::undercut::fixture_geom(&t);
+        assert!(g.radius + 1e-9 >= need, "flute radius {}", g.radius);
+        assert!(g.shank_radius + 1e-9 >= need, "stem radius {}", g.shank_radius);
+        // The record's own bands stay as stated: only the fixture stack grows.
+        assert_eq!(t.geom().radius, 5.0);
+        assert_eq!((g.flute_len, g.shank_len), (t.geom().flute_len, t.geom().shank_len));
+    }
+
+    #[test]
+    fn electrode_swept_radius_contains_the_outline() {
+        // An L section: its far corners are (9, 7) and its mirror reach.
+        let l = [[-9.0, -7.0], [9.0, -7.0], [9.0, 7.0], [3.0, 7.0], [3.0, -1.0], [-9.0, -1.0]];
+        let t = electrode_outline_tool(&l, 40.0, 15.0);
+        assert!(t.is_sane(), "{:?}", t.torch_refusal());
+        let g = crate::undercut::fixture_geom(&t);
+        for [x, y] in l {
+            let need = x.hypot(y);
+            assert!(g.radius + 1e-9 >= need && g.shank_radius + 1e-9 >= need, "corner ({x}, {y}): {g:?}");
+        }
+    }
 
     #[test]
     fn electrode_is_sane_and_refuses_by_name() {

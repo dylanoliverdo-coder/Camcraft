@@ -27,7 +27,8 @@
 //!   facet, touching the solid at exactly `r`, and both contact feet
 //!   standing on real facets - the Prime Directive's three
 //!   questions, asked of every sample. The center's tip also keeps
-//!   the programmed window: nothing here cuts below `bottom_z`.
+//!   the programmed window: nothing here cuts below `bottom_z`
+//!   (exact, #4755) or more than `tolerance` above `top_z` (#4973).
 //! - **The band decides who cuts.** `Corner` (self-reference) cuts
 //!   where the corner's own band `r / tan(theta/2)` beats the
 //!   tolerance - a near-coplanar meeting has nothing to clean; where
@@ -51,7 +52,9 @@
 //! - **Ladder law.** Each run: rapid over its start, vertical plunge
 //!   down the tangent column, feeds along the locus, hop to
 //!   clearance. Corner runs are different features, not levels of
-//!   one ladder, so between runs the hop is to clearance z. Moves
+//!   one ladder, so between runs the hop is to clearance z: a Z-only
+//!   lift, then the traverse, with the plunge and the lift each on a
+//!   certified column ([`super::link`], #4753). Moves
 //!   speak TIPS, as everywhere else in finishing3d: the locus is a
 //!   center line, so every emitted point is its center lowered by
 //!   `r` - a path that posted centers would run the ball a radius
@@ -60,11 +63,12 @@
 
 use std::collections::HashMap;
 
-use crate::cl::{MoveKind, PathBuilder, Toolpath};
+use crate::cl::{PathBuilder, Toolpath};
 use crate::geometry::{Point3, Triangle};
 use crate::machining2d::GenError;
 
 use super::crease::{add3, chain, cmp_pt, scale3, shrink, sub3, third, vkey, vkey_scale, Seg};
+use super::link::LinkLaw;
 use super::params::{validate, Finish3DParams};
 use super::support::build_sups;
 
@@ -150,7 +154,9 @@ fn loci(
     let mut segs: Vec<Seg> = Vec::new();
     let mut flips = 0usize;
     let mut manifold = 0usize;
+    crate::progress::expect(keys.len()); // #4444: one progress step per shared edge
     for &(lo, hi) in &keys {
+        crate::cancel::check()?; // #3035: a cancel point at each shared edge
         let list = &edges[&(lo, hi)];
         if list.len() != 2 {
             if list.len() > 2 {
@@ -246,25 +252,42 @@ fn loci(
             "{what}: {manifold} edges touch more than two facets and were skipped"
         ));
     }
+    // The link law (#4753): each run is entered and left on a column
+    // that is clear to the clearance plane, in the currency of `rests`.
+    let law = LinkLaw {
+        clearance_z: p.clearance_z,
+        r,
+        limit: r - 1e-6 * r.max(1.0),
+        sups: &sups,
+    };
+    let (mut refused, mut trimmed, mut cut) = (0usize, 0usize, 0usize);
+    crate::progress::expect(runs.len()); // #4444: one progress step per corner run
     for run in &runs {
-        let first = run[0];
-        b.push(
-            MoveKind::Rapid,
-            Point3::new(first.x, first.y, p.clearance_z),
-            None,
-        );
-        let tip = |q: Point3| Point3::new(q.x, q.y, q.z - r);
-        b.push(MoveKind::Plunge, tip(first), Some(p.plunge_feed));
-        for &pt in &run[1..] {
-            b.push(MoveKind::Feed, tip(pt), Some(p.feed));
-        }
+        crate::cancel::check()?; // #3035: a cancel point at each corner run
+        let Some(run) = law.certify(run) else {
+            refused += 1;
+            continue;
+        };
+        trimmed += run.trimmed;
+        cut += 1;
+        law.ride(&mut b, &run, p.plunge_feed, p.feed);
     }
-    let cur = b.at();
-    b.push(
-        MoveKind::Rapid,
-        Point3::new(cur.x, cur.y, p.clearance_z),
-        None,
-    );
+    if cut == 0 {
+        return Err(GenError::Empty(format!(
+            "{what} found no corner that the tool can enter: each of the {refused} runs has no clear column to the clearance plane (an overhang covers it)"
+        )));
+    }
+    if refused > 0 {
+        b.note(format!(
+            "{what}: {refused} runs refused - no clear column to the clearance plane; what hides there stands as rest, reported not cut"
+        ));
+    }
+    if trimmed > 0 {
+        b.note(format!(
+            "{what}: {trimmed} run ends moved to the nearest clear column - the plunge and the lift keep clear of the overhang"
+        ));
+    }
+    law.lift(&mut b);
     let path = b.finish();
     if !path.all_finite() {
         return Err(GenError::Invalid(format!(

@@ -1,9 +1,10 @@
 //! #1864 review: 2D Contour on DXF sketches - a mixed closed and open pick
 //! under Boundary edits is refused by name, and loops from separate sketches
-//! keep their Auto side when only Reverse changes.
+//! keep their Auto side when only Reverse changes. #5653 review: the mixed
+//! pick's tab note is read from what its closed chain cut.
 //!
 //! Gate map (M4.4): covers app::operation (contour_sketch, contour_sketch_pick,
-//! generate), app::commands (EditOperationParams).
+//! generate, tab_stock), app::commands (EditOperationParams).
 //! Provenance: our own fixtures over our own commands; DXF geometry uses
 //! public Autodesk ASCII DXF group codes.
 
@@ -183,4 +184,59 @@ fn nested_loops_from_separate_sketches_keep_their_side_when_only_reverse_changes
         assert!(!radii.is_empty(), "{op}: ring arcs present");
         assert!(radii.iter().all(|r| (r - 12.0).abs() < 0.02), "{op}: ring cut Outside at R12, got {radii:?}");
     }
+}
+
+/// The mixed pick (the circle, if `circle`, and the line), with four tabs 3 wide and 1.5 high, cut 1 mm under the
+/// sheet's bottom: a path with tabs there says where their tops are (`tab_stock::note`). With `guard`, a box over
+/// the circle and the D4 riding round it is "Do not touch" at 0.5: it blocks the circle at every level, and the
+/// line at Y10 stays clear.
+fn tabbed(tag: &str, circle: bool, guard: bool) -> camcraft_app::cl::Toolpath {
+    let (dir, world, mut history) = sheet_world(tag, &[("mixed.dxf", mixed_dxf())]);
+    let chain = |layer| GeoSel { entity: "mixed".into(), feature: FeatureSel::SketchChain(chain_on_layer(&world, "mixed", layer)) };
+    let picks = if circle { vec![chain("holes"), chain("open")] } else { vec![chain("open")] };
+    let mut params = contour_params();
+    if let OpParams::Contour { bottom_z, tab_count, tab_width, tab_height, .. } = &mut params {
+        *bottom_z = Height::of(HeightReference::TopOfStock, -11.0);
+        (*tab_count, *tab_width, *tab_height) = (4, 3.0, 1.5);
+    }
+    let mut op = camcraft_app::schema::Operation {
+        tool: TOOL.into(),
+        src: SrcRef::Selection(picks),
+        params,
+        stamp: None,
+        setup: None,
+        area: AreaControls::default(),
+        coolant: Default::default(),
+        after: Default::default(),
+        suppressed: false,
+        spindle_rpm: None,
+    };
+    if guard {
+        use camcraft_app::geometry::{Point3, cube};
+        let guard_box = cube(Point3::new(13.0, 43.0, -30.0), Point3::new(37.0, 67.0, 30.0));
+        history.execute(&world, camcraft_app::commands::ImportModel::from_mesh("guard", guard_box));
+        let g = model::find_by_name(&world, "guard").expect("guard");
+        let face = |id| GeoSel { entity: "guard".into(), feature: FeatureSel::Face(id) };
+        let picks = model::features_of(&world, &g).expect("guard faces").faces.iter().map(|f| face(f.id)).collect();
+        op.area.do_not_touch = operation::DoNotTouch { clearance: 0.5, picks };
+    }
+    let (t, _) = operation::generate(&world, &op, "Tabs").expect("the mixed pick generates");
+    std::fs::remove_dir_all(dir).expect("remove fixture");
+    t
+}
+
+/// The circle is skipped as blocked and only the line is cut: the path names no tab, and says that none is cut.
+/// The line alone says the same, and the circle cut whole carries its tabs and says where their tops are.
+#[test]
+fn a_closed_chain_skipped_as_blocked_cuts_no_tab_and_the_path_says_so() {
+    let says = |t: &camcraft_app::cl::Toolpath, what: &str| t.notes.iter().any(|n| n.contains(what));
+    let skipped = tabbed("tabs-skipped", true, true);
+    assert!(says(&skipped, "skipped closed sketch loops blocked on every level"), "{:?}", skipped.notes);
+    assert!(skipped.moves.iter().any(|m| m.kind == MoveKind::Feed), "the line is cut");
+    for (t, what) in [(&skipped, "circle skipped"), (&tabbed("tabs-line", false, false), "the line alone")] {
+        assert!(!says(t, "each tab's top is at"), "{what}: {:?}", t.notes);
+        assert!(t.notes.iter().any(|n| n.starts_with("tabs: none are cut") && n.contains("Tab count 4")), "{what}: {:?}", t.notes);
+    }
+    let cut = tabbed("tabs-cut", true, false);
+    assert!(says(&cut, "each tab's top is at") && !says(&cut, "tabs: none are cut"), "{:?}", cut.notes);
 }

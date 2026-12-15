@@ -2,6 +2,7 @@
 
 use camcraft_app::ai::{KeyName, by_id};
 use egui::Ui;
+use solidcraft_ui_kit::Action;
 
 use super::settings::{Settings, SettingsAction, SettingsRequest};
 use super::settings_text::OLLAMA_SERVER;
@@ -16,7 +17,12 @@ pub(crate) fn draw(ui: &mut Ui, settings: &mut Settings, preset: &str, model: &s
     if let Some(wake) = settings.next_wake(camcraft_app::clock::Instant::now()) {
         ui.ctx().request_repaint_after(wake);
     }
-    ui.label(&settings.status);
+    if settings.status_failed() {
+        // #6300: the word here; the reason is a row of the Issues card.
+        ui.label(crate::status_reasons::word_line("Provider check failed"));
+    } else {
+        ui.label(&settings.status);
+    }
     let name = by_id(preset).and_then(|p| p.key);
     ui.horizontal_wrapped(|ui| {
         if name.is_some() && ui.button("Set API key...").clicked() {
@@ -82,14 +88,26 @@ fn draw_editor(ui: &mut Ui, settings: &mut Settings, name: KeyName) {
     if !settings.editing {
         return;
     }
-    let mut open = true;
-    egui::Window::new("Set API key...")
-        .id(egui::Id::new("ai_key_editor"))
-        .open(&mut open)
-        .resizable(true)
-        .default_width(440.0)
-        .vscroll(true)
-        .show(ui.ctx(), |ui| {
+    let ctx = ui.ctx().clone();
+    crate::egui_app::icons::ensure_kit_icons();
+    // The AI pane draws inside a surface whose labels are already
+    // translated; the kit window reads its own words (the title row's
+    // close) from the catalog again.
+    let _labels = solidcraft_ui_text::catalog_labels();
+    let busy = settings.busy();
+    // #5958: the kit's window. `fields`: Enter belongs to the key field and
+    // never saves. Escape, the title row's close and Cancel key entry drop
+    // the draft; only Save key stores it.
+    // Escape closes only the top kit window (`kit_window`).
+    settings.editor_drawn = true;
+    let id = egui::Id::unique("ai_key_editor");
+    let window = solidcraft_ui_kit::Window::new(id, "settings", "Set API key")
+        .fields()
+        .cards(crate::egui_app::kit_window::cards(440.0))
+        .actions("Save key", "Cancel key entry", None);
+    let (closed, answer) = crate::egui_app::kit_window::under_escape_rule(&ctx, id, || {
+        window.show(&ctx, !busy, |ui| {
+            crate::egui_app::kit_window::wrap_text(ui);
             ui.label(format!("{} API key", name.label()));
             ui.label(
                 "Paste a new key. Save replaces the stored key. CamCraft never shows a saved key.",
@@ -97,22 +115,18 @@ fn draw_editor(ui: &mut Ui, settings: &mut Settings, name: KeyName) {
             let label = ui.label("API key");
             ui.add(egui::TextEdit::singleline(&mut settings.draft).password(true))
                 .labelled_by(label.id);
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(!settings.busy(), egui::Button::new("Save key"))
-                    .clicked()
-                {
-                    settings.save();
-                }
-                if ui.button("Cancel key entry").clicked() {
-                    settings.close_editor();
-                }
-            });
-            ui.label(&settings.status);
+            if settings.status_failed() {
+                ui.label(crate::status_reasons::word_line("Provider check failed"));
+            } else {
+                ui.label(&settings.status);
+            }
             provider_help(ui, name);
             keychain_help(ui);
-        });
-    if !open {
+        })
+    });
+    if answer == Action::Ok && !busy {
+        settings.save();
+    } else if closed || answer == Action::Cancel {
         settings.close_editor();
     }
 }
@@ -144,6 +158,7 @@ fn provider_help(ui: &mut Ui, name: KeyName) {
             ui.label("3. Copy the key now. It starts with sk-ant- and appears only once.");
         }
         KeyName::OpenAi => {
+            ui.label("A ChatGPT subscription does not include API access. The key needs its own billing at platform.openai.com.");
             ui.label("1. Sign in to the OpenAI platform. Open API keys.");
             ui.label("2. Create a new secret key. Name it CamCraft on my Mac.");
             ui.label("3. Copy the secret key now. You cannot view it again.");

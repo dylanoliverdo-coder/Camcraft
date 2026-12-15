@@ -13,8 +13,14 @@ CamCraft is a Cargo workspace. Each crate holds one concern.
 | `crates/tools` | `camcraft-tools` | Tool library and tool laws |
 | `crates/motion` | `camcraft-motion` | Toolpath generators: 2D, 3D, drilling, multi-axis, turning |
 | `crates/sim` | `camcraft-sim` | Stock simulation and the verifier |
+| `crates/simview` | `camcraft-simview` | The stand-alone `camcraft-sim` binary: `cl` cuts a CLFile in a stock box; `check` judges a posted 3-axis G-code file against a machine file, a post and the stock |
 | `crates/post` | `camcraft-post` | The `.cps` post-processor engine and the standalone `post` binary |
 | `crates/kernel` | `camcraft-kernel` | The B-rep kernel seam: a thin `Kernel` trait (primitives, booleans, offset, blends, measure) and the bench that compares candidate engines |
+| `crates/gcode` | `camcraft-gcode` | Parser of 3-axis milling G-code (RS-274/NGC, ISO 6983) into CL toolpaths |
+| `crates/pathkernel` | `camcraft-pathkernel` | The stage types of one 2D path planner (region, guide curves, load control, order, link, entry and exit) and their laws |
+| `crates/gpu` | `camcraft-gpu` | The headless GPU compute seam: device policy, capability probe, CPU fallback |
+| `crates/i18n` | `camcraft-i18n` | Interface languages: the catalogue, its parser and the `tr!` lookup seam |
+| `crates/ui-kit` | `camcraft-ui-kit` | The design system of the shell: theme tokens and files, contrast checks, the `ui-kit-gallery` binary |
 | `crates/app` | `camcraft-app` | Document model on a Flecs ECS world, commands with undo/redo, operations, posting, the `camcraft-cli` binary and its MCP server |
 | `crates/ui` | `camcraft-ui` | The egui desktop interface |
 | `xtask` | `xtask` | Project tooling: the test gates, packaging and release steps |

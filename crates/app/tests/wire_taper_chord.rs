@@ -6,7 +6,8 @@
 //! model's chord tolerance and the report line says so. A taper that
 //! leans the wire farther than the wall leaves the base oversize: the
 //! undercut law blocks the post by name. A taper that leans it less
-//! still gouges.
+//! still gouges. #3281: a reduced-fidelity cone never widens that
+//! tolerance, and a cone of unknown fidelity is refused in words.
 //! Not exercised on a real EDM control.
 //!
 //! Gate map (#3210): covers app::operation::wire_verify (the chord
@@ -91,7 +92,9 @@ fn punch(taper_deg: f64) -> World {
     h.execute(&world, ImportModel::from_mesh("part", cone()));
     let src = SrcRef::Selection(vec![top_face(&world)]);
     let op = WireContourOp {
+        overlap: 0.0,
         lead_arc_radius: None,
+        compensation: Default::default(),
         top_z: Height::fixed(H),
         bottom_z: Height::fixed(0.0),
         condition: "C110".into(),
@@ -156,4 +159,51 @@ fn a_taper_short_of_the_wall_still_gouges() {
     let world = punch(5.1);
     let err = post(&world, "shallow").expect_err("a gouge never posts");
     assert!(err.starts_with("post blocked") && err.contains("Punch1: wire gouge"), "{err}");
+}
+
+/// Mark the imported cone with a fidelity chord, as an import at reduced
+/// fidelity (or a project of unknown fidelity) would.
+fn mark_part(world: &World, chord_mm: f64) {
+    let e = model::find_by_name(world, "part").expect("part");
+    camcraft_app::model_fidelity::set(world, &e, Some(chord_mm));
+    assert_eq!(camcraft_app::model_fidelity::chord_of(world, &e), Some(chord_mm), "the cone carries the chord");
+}
+
+/// #3281 done means: a coarse model never widens the taper tolerance.
+/// At a 0.05 mm chord the old fold judged the kerf under 0.05 mm, so the
+/// 0.022 mm undercut of the 5.3 degree taper passed the kerf law. The
+/// tolerance stays at the importer's 0.005 mm and the undercut is named.
+#[test]
+fn a_coarse_model_never_widens_the_taper_tolerance() {
+    let coarse = 10.0 * camcraft_app::geometry::import::step::CHORD_CAP;
+    let world = punch(ANGLE);
+    mark_part(&world, coarse);
+    let clause = posting::wire_clause(&world);
+    assert!(clause.problems.is_empty(), "{:?}", clause.problems);
+    let line = clause.line.expect("the report line");
+    assert!(line.contains("chord tolerance 0.0050 mm"), "{line}");
+    assert!(!line.contains("0.0500"), "the coarse chord never widens the tolerance: {line}");
+
+    let world = punch(5.3);
+    mark_part(&world, coarse);
+    let clause = posting::wire_clause(&world);
+    let undercut = clause.problems.iter().find(|p| p.contains("Punch1: wire undercut: the kerf of move "));
+    let undercut = undercut.unwrap_or_else(|| panic!("the undercut is still named on a coarse model: {:?}", clause.problems));
+    assert!(undercut.contains("past the model's chord tolerance 0.0050 mm"), "{undercut}");
+}
+
+/// #3281 done means: a model of unknown fidelity gives the words of the
+/// unknown-fidelity note, never its sentinel chord as a number.
+#[test]
+fn an_unknown_fidelity_model_is_refused_in_words_not_by_a_number() {
+    let world = punch(ANGLE);
+    mark_part(&world, camcraft_app::model_fidelity::UNKNOWN_MM);
+    let clause = posting::wire_clause(&world);
+    assert!(clause.line.is_none(), "no cut is judged: {:?}", clause.line);
+    let [problem] = clause.problems.as_slice() else { panic!("one refusal: {:?}", clause.problems) };
+    assert!(problem.starts_with("Punch1: the wire laws cannot judge the taper against model 'part': "), "{problem}");
+    assert!(problem.contains(camcraft_app::model_fidelity::UNKNOWN_NOTE), "{problem}");
+    assert!(!problem.contains("1000000000000"), "{problem}");
+    let err = post(&world, "unknown").expect_err("an unknown-fidelity model never posts");
+    assert!(!err.contains("1000000000000"), "{err}");
 }

@@ -5,7 +5,7 @@
 //! law around them, and the sentence shape the bar prints.
 //! Provenance: our own tests, specced from the panes' contract.
 //!
-//! Gate map (M4.4): covers ui::actions, ui::state, app::machine, app::operation, app::stock, app::tools.
+//! Gate map (M4.4): covers ui::actions, ui::state, app::machine, app::operation, app::stock, app::tools, app::tool_assembly.
 
 use std::path::PathBuf;
 
@@ -159,6 +159,27 @@ fn new_document_retires_the_machine_with_the_rest() {
 }
 
 #[test]
+fn new_document_clears_the_component_table() {
+    // #4201 review: the table is a document singleton like the machine.
+    use camcraft_app::component::{ComponentKind, ToolComponent};
+    use camcraft_app::component_geometry::ComponentGeometry;
+    use camcraft_app::connection_code::ConnectionCode;
+    use camcraft_app::tool_assembly::components;
+    let mut state = State::new();
+    let code = |t: &str| ConnectionCode::parse(t).expect("connection code");
+    let kind = ComponentKind::AdaptiveItem { mcs: code("BT40"), csw: code("CYL 20") };
+    let holder = ToolComponent::new("bt40-cyl20", "BT40 CYL 20", kind).expect("holder");
+    let geometry = ComponentGeometry::axial("CSW", 50.0, None).expect("geometry");
+    let upsert = camcraft_app::commands::UpsertDocumentComponent::new(&state.world, holder, geometry).expect("upsert");
+    state.history.execute(&state.world, upsert);
+    assert_eq!(components(&state.world).len(), 1, "the row landed");
+    state.pending.push_back(CommandKind::NewDocument);
+    state.pending.push_back(CommandKind::ResolveUnsaved(UnsavedChoice::DontSave));
+    state.drain_actions();
+    assert!(components(&state.world).is_empty(), "new document must not retain old components");
+}
+
+#[test]
 fn the_machine_vote_joins_the_deviate_clause() {
     // The vote is pure (the readout law): no window, and the same
     // program_ops gate the sim walks.
@@ -177,7 +198,7 @@ fn the_machine_vote_joins_the_deviate_clause() {
         name: "Face1".into(),
         tool: "EM-0400-2FL".into(),
         src: SrcRef::Stock,
-        params: OpParams::Face { holes: Default::default(), blend_turns: false, blend_radius: None,
+        params: OpParams::Face { floor_stock: 0.0, holes: Default::default(), blend_turns: false, blend_radius: None,
             tilt: None,
             stepover: 3.0,
             clearance_z: Height::fixed(25.0),
@@ -240,7 +261,7 @@ fn the_machine_gate_refuses_the_post_by_name() {
         name: "Face1".into(),
         tool: "EM-0400-2FL".into(),
         src: SrcRef::Stock,
-        params: OpParams::Face { holes: Default::default(), blend_turns: false, blend_radius: None,
+        params: OpParams::Face { floor_stock: 0.0, holes: Default::default(), blend_turns: false, blend_radius: None,
             tilt: None,
             stepover: 3.0,
             clearance_z: Height::fixed(25.0),
@@ -265,11 +286,16 @@ fn the_machine_gate_refuses_the_post_by_name() {
     state.pending.push_back(CommandKind::PostProgramFile(nc.clone()));
     state.drain_actions();
     assert!(
-        state.status.contains("post refused: post blocked - machine TestMill 1: 1 limit problem(s)"),
-        "the refusal names the machine and the count: {}",
-        state.status
+        state.post_refusal.as_ref().is_some_and(|r| r.reason.contains("post blocked - machine TestMill 1: 1 limit problem(s)")),
+        "the refusal names the machine and the count: {:?}",
+        state.post_refusal
     );
+    // #6185: the status line says only the state; the reason is the window's.
+    assert_eq!(state.status, "Post refused (nothing was written)");
     assert!(!nc.exists(), "the gate wrote nothing");
+    // #6239: the status line says only the state, with no path (owner rule #6176).
+    assert!(state.status.ends_with(" (nothing was written)"), "{}", state.status);
+    assert!(!state.status.contains(&nc.display().to_string()), "{}", state.status);
 
     // Within limits the same click posts - the gate opens without
     // re-planning anything.
@@ -283,4 +309,77 @@ fn the_machine_gate_refuses_the_post_by_name() {
     let _ = std::fs::remove_file(&nc);
     let _ = std::fs::remove_file(&ok);
     let _ = std::fs::remove_file(&tight);
+}
+
+/// #3792: the catalog add says at once that the tool's speed is above the
+/// mounted machine's maximum. A tool inside the range adds no such line.
+#[test]
+fn adding_a_tool_above_the_machines_speed_says_so_in_the_status() {
+    let path = tmp_mch("addwarn", &mch_text("10000"));
+    let mut state = State::new();
+    state.pending.push_back(CommandKind::LoadMachineFile(path.clone()));
+    state.pending.push_back(CommandKind::AddTool { name: "EM-0300-2FL".into(), tool: catalog_tool("EM-0300-2FL") });
+    state.drain_actions();
+    assert!(
+        state.status.starts_with("tool EM-0300-2FL added (T1) - ")
+            && state.status.contains("EM-0300-2FL runs 15000 rpm, above the ")
+            && state.status.ends_with("'s 10000 - the post will be held; set the tool's speed (edit_tool) or apply_cutting_data"),
+        "{}",
+        state.status
+    );
+    state.pending.push_back(CommandKind::AddTool { name: "EM-1000-4FL".into(), tool: catalog_tool("EM-1000-4FL") });
+    state.drain_actions();
+    assert!(state.status.starts_with("tool EM-1000-4FL added (T2)") && !state.status.contains("rpm"), "{}", state.status);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// #6537: the tool library's Catalog Add holds a catalog speed above the
+/// machine's maximum to it, with the feed scaled, and the status says so.
+#[test]
+fn a_catalog_add_holds_the_speed_to_the_machine_and_says_so() {
+    let path = tmp_mch("addclamp", &mch_text("10000"));
+    let mut state = State::new();
+    state.pending.push_back(CommandKind::LoadMachineFile(path.clone()));
+    let catalog = catalog_tool("EM-0300-2FL");
+    assert!(catalog.rpm > 10000.0, "the catalog tool starts above the limit: {}", catalog.rpm);
+    state.pending.push_back(CommandKind::AddCatalogTool { name: "EM-0300-2FL".into(), tool: catalog.clone() });
+    state.drain_actions();
+    assert!(
+        state.status.starts_with("tool EM-0300-2FL added (T1) - ")
+            && state.status.contains("catalog speed 15000 rpm held to the")
+            && state.status.contains("feed 900 -> 600")
+            && !state.status.contains("will be held"),
+        "{}",
+        state.status
+    );
+    let e = camcraft_app::model::find_by_name(&state.world, "EM-0300-2FL").expect("added");
+    let tool = camcraft_app::model::tool_of(&state.world, &e).expect("a tool");
+    assert_eq!((tool.rpm, tool.feed), (10000.0, 600.0));
+    // One undo step takes the tool away: no state of the clamp is left over.
+    state.pending.push_back(CommandKind::Undo);
+    state.drain_actions();
+    assert!(camcraft_app::model::find_by_name(&state.world, "EM-0300-2FL").is_none());
+    let _ = std::fs::remove_file(&path);
+}
+
+/// #6239: both post doors (one file, a folder) end the status line with the
+/// same short state, and the old file at the target stays as it was.
+#[test]
+fn a_refused_post_ends_the_status_line_with_the_state_only() {
+    let dir = std::env::temp_dir().join(format!("camcraft_ui_refusal_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp folder");
+    let old = dir.join("job.nc");
+    std::fs::write(&old, "OLD").expect("old file");
+    let mut state = State::new();
+    state.pending.push_back(CommandKind::PostProgramFile(old.clone()));
+    state.drain_actions();
+    assert_eq!(state.status, "Post refused (nothing was written)", "{}", state.status);
+    assert_eq!(std::fs::read_to_string(&old).expect("read"), "OLD");
+    state.pending.push_back(CommandKind::PostProgramFolder(dir.clone()));
+    state.drain_actions();
+    assert_eq!(state.status, "Post refused (nothing was written)", "{}", state.status);
+    assert!(state.post_refusal.is_some(), "a per-operation refusal has its window and card row");
+    assert!(!state.status.contains(&dir.display().to_string()), "{}", state.status);
+    assert_eq!(std::fs::read_to_string(&old).expect("read"), "OLD");
+    let _ = std::fs::remove_dir_all(&dir);
 }

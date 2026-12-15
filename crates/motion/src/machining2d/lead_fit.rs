@@ -4,7 +4,11 @@
 //! outside the grown region for a wall). Specced from general CAM
 //! practice (leads start in air, never in the part) and the tangent
 //! circle geometry of `arcs.rs`; the fallback ladder - move the ring's
-//! start to a straight run, shrink, refuse by name - is ours.
+//! start to a straight run, shrink, refuse by name - is ours. A lead
+//! also may not properly cross its own ring (#6234): the room's slack
+//! lets a shrunk arc lead stand a few microns past a tight curved ring,
+//! across the ring's own closing arc, which the verifier reads as two
+//! feeds crossing - such a lead shrinks on like one that leaves the room.
 
 use std::f64::consts::TAU;
 
@@ -12,6 +16,7 @@ use crate::geo2d::Point2;
 
 use super::arcs::{Seg, chord_dev, fit_arcs_sided, lead_in, lead_out};
 use super::contour::{ContourParams, Lead, air_side};
+use super::contour_entry::{chords_cross, flatten};
 use super::fillet::Legal;
 use super::lead_seam::seam_tangents;
 use super::ring::{Ring, dist};
@@ -109,6 +114,27 @@ pub(super) fn segs_hold(legal: &Legal, from: Point2, segs: &[Seg], tol: f64) -> 
     true
 }
 
+/// Does the lead `segs`, walked from `from`, properly cross the ring's
+/// own walk `ring` (flattened)? Touching it at the seam is contact. Only
+/// ring chords whose box meets the lead's box are tested.
+fn crosses_ring(ring: &[Point2], from: Point2, segs: &[Seg]) -> bool {
+    let lead = flatten(from, segs);
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for q in &lead {
+        (x0, y0, x1, y1) = (x0.min(q.x), y0.min(q.y), x1.max(q.x), y1.max(q.y));
+    }
+    let apart = |a: Point2, b: Point2| a.x.max(b.x) < x0 || a.x.min(b.x) > x1 || a.y.max(b.y) < y0 || a.y.min(b.y) > y1;
+    ring.windows(2)
+        .filter(|t| !apart(t[0], t[1]))
+        .any(|t| lead.windows(2).any(|s| chords_cross(s[0], s[1], t[0], t[1])))
+}
+
+/// The lead `segs` from `from` keeps the legal room and stays off its
+/// own ring.
+fn fits(legal: &Legal, ring: &[Point2], from: Point2, segs: &[Seg], p: &ContourParams) -> bool {
+    segs_hold(legal, from, segs, slack(p)) && !crosses_ring(ring, from, segs)
+}
+
 fn scaled(lead: Lead, f: f64) -> Lead {
     match lead {
         Lead::None => Lead::None,
@@ -156,12 +182,13 @@ fn both_fit(walk: &[Seg], poly: &[Point2], p: &ContourParams, f: f64, legal: &Le
         return true;
     }
     let (t0, t1) = seam_tangents(walk, poly, p);
+    let ring = flatten(poly[0], walk);
     let (e, segs) = lead_in(poly[0], t0, air_side(t0, p.climb), scaled(p.lead, f));
-    if !segs_hold(legal, e, &segs, slack(p)) {
+    if !fits(legal, &ring, e, &segs, p) {
         return false;
     }
     let out = lead_out(poly[n - 1], t1, air_side(t1, p.climb), scaled(p.lead_out_shape(), f));
-    segs_hold(legal, poly[n - 1], &out, slack(p))
+    fits(legal, &ring, poly[n - 1], &out, p)
 }
 
 /// A closed ring's start, moved to the midpoint of one of its longest
@@ -286,6 +313,7 @@ pub(super) fn plan_leads(
         return (s, Vec::new(), Vec::new());
     }
     let (t0, t1) = seam_tangents(walk, poly, p);
+    let ring = flatten(s, walk);
     let out_shape = p.lead_out_shape();
     let mut lin = None;
     let mut lout = None;
@@ -294,13 +322,13 @@ pub(super) fn plan_leads(
         if lin.is_none() {
             let air = air_side(t0, p.climb);
             let (entry, segs) = lead_in(s, t0, air, scaled(p.lead, f));
-            if segs_hold(legal, entry, &segs, slack(p)) {
+            if fits(legal, &ring, entry, &segs, p) {
                 lin = Some((seat_inside(legal, entry, air, &segs, p), segs, f));
             }
         }
         if lout.is_none() {
             let segs = lead_out(e, t1, air_side(t1, p.climb), scaled(out_shape, f));
-            if segs_hold(legal, e, &segs, slack(p)) {
+            if fits(legal, &ring, e, &segs, p) {
                 lout = Some((segs, f));
             }
         }

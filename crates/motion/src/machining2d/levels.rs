@@ -13,7 +13,7 @@ use crate::links::Links;
 use super::GenError;
 use super::arcs::{Seg, fit_arcs, push_segs};
 use super::ladder_links::{LevelWalk, LinkState, descend, level_link, pass_link};
-use super::slots::chord_clears;
+use super::chord_clear::chord_clears_on_lattice;
 
 /// The certified legal-center area a descent is proved against (M8.2
 /// C). Usually a real [`Region`]; for the slot the closed-form
@@ -50,7 +50,7 @@ impl Cert<'_> {
     /// that could matter.
     pub(super) fn chord_ok(&self, p: Point2, q: Point2) -> bool {
         match self {
-            Cert::Region(r) => chord_clears(r, p, q),
+            Cert::Region(r) => chord_clears_on_lattice(r, p, q),
             Cert::RingDisk { center, radius, .. } => {
                 [p, q].iter().all(|v| (v.x - center.x).hypot(v.y - center.y) <= radius + 1e-7)
             }
@@ -163,6 +163,9 @@ pub(super) struct Motion {
     /// ramp entry zig-zags along the first cut at the ramp angle, and a
     /// zig-zag ramp rides the ring's arcs.
     pub(super) ring_zig: bool,
+    /// The most out-and-back legs one zig-zag ramp may take
+    /// ([`crate::links::MAX_ZIG_LEGS`]; a bore's ring takes more).
+    pub(super) zig_legs: usize,
     /// #2265: a pass start inside a level that is still solid takes the
     /// user's entry (helix, ramp, arc), not a silent plunge - the pocket
     /// family opts in (`with_solid_restart`).
@@ -176,6 +179,8 @@ pub(super) struct Motion {
     /// #3746: a start-side ladder's air round the stock box; its Arc
     /// entry plunges there and arcs onto the first ring.
     pub(super) air: Option<super::air_entry::AirRoom>,
+    /// #6482: known stock footprint in XY (`None`: every plunge is over stock).
+    pub(super) stock_footprint: Option<Region>,
 }
 
 impl Motion {
@@ -202,10 +207,12 @@ impl Motion {
             xy_arc: false,
             holes: Vec::new(),
             ring_zig: false,
+            zig_legs: crate::links::MAX_ZIG_LEGS,
             solid_restart: false,
             cleared_links: false,
             ring_links: None,
             air: None,
+            stock_footprint: None,
         }
     }
 
@@ -218,6 +225,12 @@ impl Motion {
     /// Every pass is a ring of arcs (#1558): ramps ride them.
     pub(super) fn with_ring_zig(mut self) -> Self {
         self.ring_zig = true;
+        self
+    }
+
+    /// Allow `legs` out-and-back legs on a ramp (a bore's small ring).
+    pub(super) fn with_zig_legs(mut self, legs: usize) -> Self {
+        self.zig_legs = legs;
         self
     }
 
@@ -238,6 +251,25 @@ impl Motion {
     pub(super) fn with_microlift(mut self, joins: Vec<Option<super::adaptive::Return>>) -> Self {
         self.micro = joins;
         self
+    }
+
+    /// Known stock footprint in XY (`None`: treat all XY as stock).
+    pub(super) fn with_stock_footprint(mut self, footprint: Option<Region>) -> Self {
+        self.stock_footprint = footprint.filter(|r| !r.is_empty());
+        self
+    }
+
+    /// True when the tool disc at `xy` overlaps known stock, `xy` is non-finite,
+    /// or no stock footprint is known.
+    pub(super) fn over_stock(&self, xy: Point2) -> bool {
+        if !xy.x.is_finite() || !xy.y.is_finite() {
+            return true;
+        }
+        crate::plunge_law::Solid {
+            top: self.top_z,
+            footprint: self.stock_footprint.as_ref().filter(|r| !r.is_empty()),
+        }
+        .under(xy, self.tool_r())
     }
 
     /// The tool radius the centre-cutting plunge law reads (`plunge_law`):
@@ -268,15 +300,6 @@ impl Motion {
     /// The arc entry's first-asked radius (callers: the tool diameter).
     pub(super) fn with_arc_radius(mut self, r: f64) -> Self {
         self.arc_radius = r;
-        self
-    }
-
-    /// The user's level transitions and links (M11.2 C/D).
-    pub(super) fn with_links(mut self, links: Links, helix_radius: f64) -> Self {
-        self.links = links;
-        if links.transition == Some(Entry3D::Helix) {
-            self.helix_radius = helix_radius;
-        }
         self
     }
 }
@@ -326,7 +349,7 @@ pub(super) struct WalkState {
     first: bool,
     pub(super) last_cut_z: Option<f64>,
     above: f64,
-    st: LinkState,
+    pub(super) st: LinkState,
 }
 
 impl WalkState {
@@ -342,6 +365,11 @@ impl WalkState {
             b.note_once(&n);
         }
     }
+
+    /// Material top of the last cut level walked (#4719 final retract switch height).
+    pub(super) fn last_mat_top(&self) -> f64 {
+        self.above
+    }
 }
 
 pub(super) fn run_level_walks(
@@ -352,12 +380,13 @@ pub(super) fn run_level_walks(
     runs: Option<&[Vec<Seg>]>,
     center: Option<&Cert<'_>>,
     links_cert: Option<&Cert<'_>>,
-) {
+) -> f64 {
     let mut ws = WalkState::new(m.top_z);
     for &z in zs {
         walk_one_level(b, z, passes, runs, m, center, links_cert, None, &mut ws);
     }
     ws.finish(b, m);
+    ws.last_mat_top()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -381,17 +410,18 @@ pub(super) fn walk_one_level(
         }
         let walk = runs.and_then(|r| r.get(pi)).map(Vec::as_slice);
         let prev_z = ws.last_cut_z.unwrap_or(m.clearance_z);
+        let lift_mat_top = ws.above;
         if ws.last_cut_z != Some(z) {
             ws.above = ws.last_cut_z.unwrap_or(m.top_z);
         }
         let mat_top = ws.above;
-        let lv = LevelWalk { passes, pass, walk, z, prev_z, mat_top, prev_center };
+        let lv = LevelWalk { passes, pass, walk, z, prev_z, mat_top, lift_mat_top, prev_center };
         if ws.first {
             let dove = descend(b, m.entry, false, center, &lv, m.clearance_z, m);
             ws.st.begin_level(dove);
         } else if ws.last_cut_z == Some(z) {
             if let Some(Some(ret)) = m.micro.get(pi) {
-                super::microlift::link(b, ret, z, m);
+                super::microlift::link(b, ret, z, lift_mat_top, m);
             } else {
                 pass_link(b, &lv, m, links_cert, &mut ws.st);
             }

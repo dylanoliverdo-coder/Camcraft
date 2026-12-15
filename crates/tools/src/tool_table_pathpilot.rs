@@ -188,6 +188,15 @@ pub(crate) fn export(rows: &[ToolTableExportRow<'_>], unit: Unit) -> Result<Stri
                 row.name, row.tool.kind
             ));
         }
+        // #3372: the table holds a description and a diameter, no tool
+        // type and no tip radius, so a flat or ball tip has nowhere to go.
+        if crate::taper::is_unread_tip(row.tool) {
+            return Err(format!(
+                "tool '{}': a {} with a {} tip cannot be exported to a PathPilot mill tool table - \
+                 its rows hold a description and a diameter, not the tip; use .camtools",
+                row.name, row.tool.kind, row.tool.tip_form
+            ));
+        }
         if !(1..=MAX_TOOL_NUMBER).contains(&row.number) {
             return Err(format!(
                 "tool '{}': tool number T{} exceeds PathPilot's 1-{MAX_TOOL_NUMBER} tool table",
@@ -231,6 +240,7 @@ fn same_geometry(a: &crate::tools::Tool, b: &crate::tools::Tool) -> bool {
         (a.holder_len, b.holder_len),
     ];
     a.kind == b.kind
+        && a.tip_form == b.tip_form
         && a.center_cutting == b.center_cutting
         && a.thread_hand == b.thread_hand
         && a.orientation == b.orientation

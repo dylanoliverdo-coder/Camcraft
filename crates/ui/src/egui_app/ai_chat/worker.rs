@@ -211,12 +211,14 @@ fn run_turn_steps(
     )?;
     let mut messages = input.initial_messages.clone();
     let mut rpc_seq = 1u64;
+    // #3783: one mode for the whole turn; a local model's capabilities pick it.
+    let configured_mode =
+        input.transport.mode_for(&input.preset, &input.model, input.offline_only, cancel)?;
 
     for step in 0..MAX_TOOL_ROUNDS {
         if cancel.load(Ordering::Relaxed) {
             return Ok(true);
         }
-        let configured_mode = input.preset.fallback_mode;
         // #1944: a local model gets the core tool set.
         let tools_payload = build_tools_payload(
             input.preset.provider,

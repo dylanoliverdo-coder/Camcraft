@@ -91,6 +91,11 @@ impl TagFixture {
                 "'{name}' is not a model, so it cannot be marked as a fixture - it is a setup's stock or work offset, a setup, a tool, an operation or other CAM data"
             )));
         }
+        if let Some((group, _)) = crate::model_group::group_of_model(world, name) {
+            return Err(CommandError::Invalid(format!(
+                "'{name}' belongs to model group '{group}'; remove it from the group before using it as a fixture"
+            )));
+        }
         if let Some(s) = setup_name
             && !setup::exists(world, s)
         {
@@ -285,6 +290,7 @@ pub struct AddFixtureModel {
     /// #864: the chord error of a mesh imported coarser than promised.
     coarse_mm: Option<f64>,
     file_tolerance: bool,
+    coarse_cause: crate::schema::CoarseCause,
     step_source: Option<String>,
 }
 
@@ -304,7 +310,7 @@ impl AddFixtureModel {
                 "'Machine/Table' names the derived machine table".into(),
             ));
         }
-        if model::find_by_name(world, name).is_some() {
+        if !model::name_is_free(world, name) {
             return Err(CommandError::NameConflict(name.to_string()));
         }
         let graded = crate::geometry::import::load_model_graded(path)?;
@@ -313,6 +319,7 @@ impl AddFixtureModel {
             facets: graded.mesh.facets,
             coarse_mm: graded.coarse_mm,
             file_tolerance: graded.file_tolerance,
+            coarse_cause: crate::schema::CoarseCause::General,
             step_source: graded.step_source,
         })
     }
@@ -331,7 +338,7 @@ impl Command for AddFixtureModel {
         let entity = model::spawn(world, &self.name);
         model::set_facets(world, &entity, self.facets.clone());
         model::set_rev(world, &entity, 1);
-        crate::model_fidelity::set_with_cause(world, &entity, self.coarse_mm, self.file_tolerance);
+        crate::model_fidelity::set_with_reason(world, &entity, self.coarse_mm, self.file_tolerance, self.coarse_cause);
         crate::step_source::set(world, &entity, self.step_source.as_deref());
         entity.entity_view(world).set(FixtureDef::default());
     }

@@ -137,6 +137,8 @@ fn op_problem(op: &Operation, cache: Option<crate::schema::Toolpath>) -> Option<
             // #2826: the band's cylinders and rotary words are not
             // verified mirrored.
             | OpParams::RotaryFlow { .. }
+            // #6462: the guided passes ride the same cylinders.
+            | OpParams::RotaryGuided { .. }
     ) || op.params.kind().info().section == Section::Turning
     {
         return Some("that operation type is not supported in a flipped WCS yet");

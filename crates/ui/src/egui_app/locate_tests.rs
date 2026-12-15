@@ -15,7 +15,7 @@
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, Vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 
 use camcraft_app::commands::{ImportModel, MoveModel, TagFixture};
 use camcraft_app::geometry::{Point3, cube, feature};

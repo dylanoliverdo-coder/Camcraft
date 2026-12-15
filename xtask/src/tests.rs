@@ -195,14 +195,17 @@ fn batch_skips_slow_binaries_and_release_runs_everything() {
     assert!(b.contains(&"motion suites: waterline | test -j 6 -p camcraft-motion --no-fail-fast --test waterline -- --test-threads=6".to_string()));
     assert!(!b.iter().any(|s| s.starts_with("motion suites: finish3d") || s.starts_with("app suites: center_cut_multiaxis")), "{b:#?}");
     assert!(b.contains(&"[ui] ui suites: lib | test -j 6 -p camcraft-ui --no-fail-fast --lib -- --test-threads=6".to_string()), "{b:#?}");
-    assert!(b[b.len() - 1].starts_with("clippy -D warnings | clippy -j 6 -p camcraft-geometry -p camcraft-cl"));
+    assert!(b.contains(&"xtask unit tests | test -j 6 -p xtask -- --test-threads=6".to_string()), "{b:#?}");
+    assert!(b[b.len() - 2].starts_with("clippy -D warnings | clippy -j 6 -p camcraft-geometry -p camcraft-pathkernel -p camcraft-cl"));
+    assert_eq!(b[b.len() - 1], format!("{} | ", crate::site_step::NAME), "#4133: batch ends with the site tests");
     let r: Vec<String> = plan::release(&fx.0).steps.iter().map(line).collect();
     // Two prebuilds, then one step for each target (#1941): lib, bins and doc of ALL_CRATES plus the 5 fixture
-    // binaries (3 app, 2 motion); clippy; heavy lib+bins+doc of kernel and motion, and of app with its ops
+    // binaries (3 app, 2 motion); clippy; heavy lib+bins+doc of kernel, geometry and motion, and of app with its ops
     // binary (the only fixture binary holding an ignore); one check for each known-fail source marker;
-    // 2 snapshot lanes.
+    // the site tests (#4133); 2 snapshot lanes.
     let checks = crate::known_fail::of(&crate::known_fail::entries(&fx.0), "motion", "lib").len();
-    assert_eq!(r.len(), 2 + (plan::ALL_CRATES.len() * 3 + 5) + 1 + (3 + 3 + 4) + checks + 2);
+    assert_eq!(r.len(), 2 + (plan::ALL_CRATES.len() * 3 + 5) + 1 + (3 + 3 + 3 + 4) + checks + 1 + 2);
+    assert_eq!(r[r.len() - 3], format!("{} | ", crate::site_step::NAME));
     assert!(r.iter().any(|s| s.starts_with("kernel suites")));
     assert_eq!(r[r.len() - 2], "[ui] ui snapshot lane (debug --ignored, cwd crates/ui) | test -j 6 -p camcraft-ui --lib --no-fail-fast -- --test-threads=6 --ignored snapshot");
     assert_eq!(r[r.len() - 1], "[ui] ui gpu_render snapshot lane (debug --ignored) | test -j 6 -p camcraft-ui --test gpu_render --no-fail-fast -- --test-threads=6 --ignored snapshot");
@@ -302,6 +305,33 @@ fn log_names_stamps_and_notes_match_the_old_script() {
     assert_eq!(exec::read_log("", 0).expect("note"), "");
 }
 
+#[test]
+fn gpu_reporting_names_captured_skips_instead_of_claiming_parity() {
+    let log = "running 2 tests\ntest cpu ... ok\ntest parity ... ok\n\nsuccesses:\n\n---- parity stdout ----\n*** cut_onto: GPU parity SKIPPED - NOT a pass: no graphics adapter: unavailable ***\n\nsuccesses:\n    cpu\n    parity\ntest result: ok. 2 passed; 0 failed\n";
+    let note = exec::read_log(log, 0).expect("note");
+    assert!(note.contains("SKIPPED (no adapter): parity"), "{note}");
+    assert!(note.contains("1 GPU test(s) not exercised"), "{note}");
+}
+
+#[test]
+fn gpu_reporting_retains_actual_adapter_identity_and_skip_reasons() {
+    for kind in ["software", "hardware", "unknown"] {
+        let log = format!("---- parity stdout ----\nGPU adapter: {kind} \"test fixture\" via Vulkan\n");
+        assert!(exec::read_log(&log, 0).unwrap().contains(&format!("GPU adapter: {kind} \"test fixture\" via Vulkan")));
+    }
+    let log = "---- off stdout ----\n*** cut_parity: GPU path SKIPPED - NOT a pass: CAMCRAFT_COMPUTE=off ***\n---- absent stdout ----\n*** suite: SKIPPED (no adapter) - NOT a pass ***\n*** suite: SKIPPED (no adapter) - NOT a pass ***\n";
+    let note = exec::read_log(log, 0).unwrap();
+    assert!(note.contains("2 GPU test(s) not exercised"), "{note}");
+    assert!(note.contains("SKIPPED (GPU unavailable): off"), "{note}");
+    assert!(note.contains("SKIPPED (no adapter): absent"), "{note}");
+    assert_eq!(exec::read_log("---- parity stdout ----\nno diagnostic\n", 0).unwrap(), "");
+    assert_eq!(exec::read_log("---- fixture stdout ----\nerror: could not compile `synthetic fixture`\n", 0).unwrap(), "");
+    let fail = "test parity ... FAILED\n---- parity stdout ----\nCAMCRAFT_REQUIRE_GPU=1 but no graphics adapter\ntest result: FAILED\n";
+    let note = exec::read_log(fail, 101).unwrap();
+    assert!(note.contains("failed:"));
+    assert!(!note.contains("SKIPPED"));
+}
+
 /// Names, starts and ends of every scanned test fn, for compact assertions.
 fn spans(text: &str) -> Vec<(String, usize, usize)> {
     scan::test_fns(text).expect("scan").into_iter().map(|t| (t.name, t.start, t.end)).collect()
@@ -359,4 +389,19 @@ fn packaging_build_clears_compiler_wrappers() {
     // Only the one that is set is named; none set, nothing to clear.
     assert_eq!(exec::packaging_env_clear(|v| v == "CARGO_BUILD_RUSTC_WRAPPER"), ["CARGO_BUILD_RUSTC_WRAPPER"]);
     assert!(exec::packaging_env_clear(|_| false).is_empty());
+}
+
+/// #4055 pin: a source change in the path kernel plans the kernel's own suites, and the suites of the
+/// crates above it whose Gate map names the changed module (on the real workspace, not the fixture). The
+/// quick gate has no reverse-dependency fan-out: a suite of motion or app joins when its map names a
+/// `pathkernel::` module. Today only app's `offset_pass_start` does (the switch, `pathkernel::engine`).
+#[test]
+fn a_pathkernel_change_plans_its_suites_and_the_mapped_app_suite() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let plan = |f: &str| -> Vec<String> { steps(quick_plan(&root, &[f], &[], &[], false)).iter().map(line).collect() };
+    let got = plan("crates/pathkernel/src/engine.rs");
+    assert!(got.iter().any(|s| s.starts_with("pathkernel suites: lib")), "{got:#?}");
+    assert!(got.iter().any(|s| s.starts_with("app suites: offset_pass_start")), "{got:#?}");
+    let got = plan("crates/pathkernel/src/verdict.rs");
+    assert!(got.iter().any(|s| s.starts_with("pathkernel suites: lib")), "{got:#?}");
 }

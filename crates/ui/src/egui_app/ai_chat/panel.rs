@@ -88,15 +88,15 @@ fn draw_header(ui: &mut Ui, state: &mut State, pal: &theme::Tokens) {
         )
         .labelled_by(model_lbl.id);
     });
+    draw_model_list(ui, state, pal);
     if state.ai_chat.selected_preset().endpoint_kind == super::EndpointKind::Local {
         ui.hyperlink_to("Get Ollama models", "https://ollama.com/library");
     }
 
     ui.horizontal_wrapped(|ui| {
         // #1945: the switch is the person's policy - kept in prefs.json.
-        if ui.checkbox(&mut state.ai_chat.offline_only, "Offline only").changed() {
-            state.persist_prefs();
-        }
+        // #4494: it is in the Settings window's AI section now.
+        crate::egui_app::settings_moved::link(ui, state, crate::egui_app::settings_moved::LINK_OFFLINE, crate::egui_app::settings_window::Section::Ai);
         ui.checkbox(&mut state.ai_chat.attach_selection, "Attach selection");
         ui.add_enabled(
             false,
@@ -116,29 +116,32 @@ fn draw_header(ui: &mut Ui, state: &mut State, pal: &theme::Tokens) {
         &model,
         state.ai_chat.offline_only,
     );
+    // #6300: a failed provider run is a word in the panel and a row of the Issues card.
+    if let Some(why) = state.ai_chat.settings.failure.take() {
+        state.fail("AI provider", "Provider check failed", why);
+    } else if std::mem::take(&mut state.ai_chat.settings.worked) {
+        state.clear_reason("AI provider");
+    }
 
     ui.label("Viewport screenshot capture is unavailable.");
-
-    let preset = state.ai_chat.selected_preset();
-    ui.label(
-        RichText::new(format!(
-            "Mode: {} · Endpoint: {}",
-            mode_label(preset.fallback_mode),
-            match preset.endpoint_kind {
-                super::EndpointKind::Cloud => "Cloud",
-                super::EndpointKind::Local => "Local",
-            }
-        ))
-        .small()
-        .color(pal.text_dim),
-    );
 }
 
-fn mode_label(mode: FallbackMode) -> &'static str {
-    match mode {
-        FallbackMode::Native => "Native tools",
-        FallbackMode::PromptJson => "Prompt JSON (confirm every edit)",
-        FallbackMode::ReadOnly => "Read-only Q&A",
+/// The model list, where the provider runs, and what the model can do (#3783).
+fn draw_model_list(ui: &mut Ui, state: &mut State, pal: &theme::Tokens) {
+    let chat = &mut state.ai_chat;
+    let preset = chat.selected_preset();
+    let local = preset.endpoint_kind == super::EndpointKind::Local;
+    let chosen = preset.fallback_mode;
+    let request = super::settings::SettingsRequest {
+        preset_id: preset.id.clone(),
+        model: super::settings_text::resolve_model(&chat.model_input, &preset.default_model),
+        offline_only: chat.offline_only,
+    };
+    super::model_picker::draw(ui, &mut chat.settings, &mut chat.model_input, &request);
+    let sentence = super::model_mode::provider_sentence(&request.preset_id);
+    let mode = super::model_mode::mode_line(chosen, local, &chat.model_input, &chat.settings.models);
+    for text in [sentence, mode] {
+        ui.label(RichText::new(text).small().color(pal.text_dim));
     }
 }
 

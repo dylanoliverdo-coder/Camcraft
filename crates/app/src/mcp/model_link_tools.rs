@@ -2,12 +2,15 @@
 //! unlink it, through the same undoable `SetModelSource` the Browser's
 //! Unlink item queues. `get_job` shows each linked model's `source`. The
 //! check of a linked file, and the import again when it changes, run in
-//! the app's window; a headless session only records the link.
+//! the app's window; a headless session only records the link. The
+//! read-only `model_brep` readout (#6594) is in `brep`.
 //!
 //! Provenance: our own tool surface over this repo's `SetModelSource`; no
 //! vendor material consulted.
 
 use std::path::Path;
+
+mod brep;
 
 use super::setup_tools::{cmd_err, obj};
 use super::tools::{req_str, Tool};
@@ -22,7 +25,7 @@ pub(super) const TOOLS: &[Tool] = &[Tool {
     description: "Link a model to a file, or unlink it. A linked model is imported again under the same name when its file changes (a new SHA-256), while the project is open in the app window: one undo step, and its operations go Stale. Nothing is regenerated or posted by itself. Give \"path\" as a file to link to (its digest is recorded now; the file is not imported), or as null to unlink. An import from a file links the model already. One undo step. Refused by name: an unknown model, a name that is not a model, a file that cannot be read, unlinking a model that is not linked.",
     schema: s_set_model_link,
     run: set_model_link,
-}];
+}, brep::TOOL];
 
 fn set_model_link(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> {
     let name = req_str(a, "model")?;

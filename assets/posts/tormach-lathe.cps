@@ -282,7 +282,7 @@ function coolantFor(ask) {
 // the comment, ; opens an end-of-line comment and % is a file fence,
 // so all become spaces; printable ASCII only, capped.
 var setupName = "", setupSaid = "", opName = "", opKind = "";
-var toolName = "", toolKind = "", toolDia = 0, toolCr = 0, toolQ = 0;
+var toolName = "", toolKind = "", toolDia = 0, toolCr = 0, toolTip = "", toolTipDia = 0, toolForm = "", toolQ = 0;
 function clean(s, cap) {
   var t = String(s === null || s === undefined ? "" : s);
   t = t.replace(/[()%;]/g, " ").replace(/[^\x20-\x7E]/g, "?").replace(/\s+/g, " ").trim();
@@ -294,7 +294,13 @@ function joinDash(parts) {
   for (var i = 0; i < parts.length; i++) if (parts[i]) a.push(parts[i]);
   return a.join(" - ");
 }
-function note(s) { block(["(" + s + ")"]); }
+// LinuxCNC reads some comments as commands - (MSG,..) (DEBUG,..)
+// (PRINT,..) (LOG..) (PROBEOPEN ..) (ABORT,..) and AXIS's (AXIS,..), the
+// keyword in any case (LinuxCNC G-code manual, "Comments", "Messages",
+// "Probe Logging", "Logging", "Debug Messages"). A comment whose text
+// would open with one is led by "- ", so user text stays inert.
+var ACTIVE = /^\s*(MSG|DEBUG|PRINT|LOG|LOGOPEN|LOGAPPEND|LOGCLOSE|PROBEOPEN|PROBECLOSE|ABORT|AXIS|PY|PYRUN)\b/i;
+function note(s) { block(["(" + (ACTIVE.test(s) ? "- " + s : s) + ")"]); }
 function commentParam(name, value) {
   if (name === "SetupName") setupName = clean(value);
   else if (name === "OperationName") opName = clean(value);
@@ -302,6 +308,9 @@ function commentParam(name, value) {
   else if (name === "ToolKind") toolKind = clean(value).toUpperCase();
   else if (name === "ToolDiameter" && has(value)) toolDia = Number(value);
   else if (name === "ToolCornerRadius" && has(value)) toolCr = Number(value);
+  else if (name === "ToolTipForm") toolTip = clean(value).toUpperCase();
+  else if (name === "ToolTipDiameter" && has(value)) toolTipDia = Number(value);
+  else if (name === "ToolFormPreset") toolForm = clean(value).toUpperCase();
   else if (name === "ToolOrientation" && has(value)) toolQ = Math.round(Number(value));
 }
 function opNotes() {
@@ -317,10 +326,12 @@ function toolNote() {
   var desc = [];
   if (toolKind) desc.push(toolKind);
   if (toolDia > 0 && BLADE_KINDS.indexOf(toolKind) < 0) desc.push("D" + fu(toolDia));
+  if (toolTip) desc.push(toolTip + " TIP" + (toolTipDia > 0 ? " D" + fu(toolTipDia) : ""));
   if (toolCr > 0) desc.push("R" + fu(toolCr));
+  if (toolForm) desc.push("FORM " + toolForm);
   if (toolQ > 0) desc.push("ORIENTATION " + toolQ);  // #630: the tip the program's points are for
   note(joinDash([tWord() + (toolName ? " " + toolName : ""), desc.join(" ")]));
-  toolKind = ""; toolCr = 0; toolQ = 0;
+  toolKind = ""; toolCr = 0; toolTip = ""; toolTipDia = 0; toolForm = ""; toolQ = 0;
 }
 // A WARN record (only a gate-refused program carries one) is voiced as
 // a cleaned comment - never a bare line, never a nested parenthesis.
@@ -339,14 +350,14 @@ function onPartUnloading() { flushPass(); note("PART UNLOAD"); }
 // on: G7 diameter X, G18 ZX plane, the unit (before any motion, as
 // Tormach asks), absolute positions, incremental arc centres (G91.1,
 // stated, never assumed), no cutter comp, feed per revolution. Path
-// blending gets an explicit tolerance: a bare G64 is "no tolerance" in
-// plain LinuxCNC (0.001 in, or its 0.025 mm twin).
+// blending gets an explicit 0.001 in tolerance in both program units.
+// Tormach's Post Processor Guidelines specify inches for G64 (#4516).
 function onOpen() {
   inch = typeof postOptions !== "undefined" && postOptions.Units === "inch";
   var nm = (typeof machine !== "undefined" && machine.name) || "CAMCRAFT";
   note(clean(nm));
   block(["G7", "G18", inch ? "G20" : "G21", "G90", "G91.1", "G40", "G95"]);
-  block(["G64", inch ? "P0.001" : "P0.025"]);
+  block(["G64", "P0.001"]);
 }
 
 // Cutter compensation in the control: on a lathe G41/G42 is tool NOSE
@@ -646,17 +657,31 @@ function meridianArc(p) {
   // direction seen in the (Z, radius) frame is the block's own.
   var cwB = p.CircularDirection === "CW";
   if (yz) cwB = !cwB;
-  var fate = arcFateOf({
+  var shape = {
     plane: "XZ", ccw: !cwB, rotary: false,
     start: { X: r0, Y: 0, Z: p.StartZ }, end: { X: r1, Y: 0, Z: p.Z }, center: { X: rc, Y: 0, Z: c.K }
-  }, function (k, v) { return k === "X" ? xWord(v) : (k === "Z" ? zWord(v) : ""); },
+  };
+  function posWord(k, v) { return k === "X" ? xWord(v) : (k === "Z" ? zWord(v) : ""); }
+  // #4517: I K are increments from the WRITTEN start, fitted so that the
+  // written start and end radii agree within the control's limit: 0.002
+  // mm (G21), 0.0002 in (G20) (arcCentreFit, PRELUDE). X is a diameter
+  // word (scale 2); the radii here are origin-relative already.
+  var fit = arcCentreFit(shape, {
+    word: posWord, fmt: fu, rel: function (k, v) { return k === "Z" ? v - orgZ : v; },
+    unit: inch ? 25.4 : 1, step: inch ? 0.0001 : 0.001, tol: inch ? 0.0002 : 0.002,
+    scale: function (k) { return k === "X" ? 2 : 1; }
+  });
   // #3474: the centre the control reads: the written start plus the
   // written I (a radius, doubled to the diameter X scale) and K.
-  function (k, d) { return (k === "X" ? 2 : 1) * _arcWordNum(fu(d)); });
+  var fate = arcFateOf(shape, posWord, fit ? fit.inc : function (k, d) { return (k === "X" ? 2 : 1) * _arcWordNum(fu(d)); });
   if (fate !== "arc") {
     // #3474: a short arc whose written ends differ on one ray: the feed move.
     if (fate === "linear") block(["G1", xWord(r1), zWord(p.Z), feedWord(p.FeedRate)]);
     at(r1, p.Z);
+    return;
+  }
+  if (fit && !fit.ok) {
+    refuse("arc whose start radius and end radius differ by more than " + (inch ? "0.0002 in" : "0.002 mm") + " as written - the control stops on it; regenerate the toolpath");
     return;
   }
   var cw = p.CircularDirection === "CW";
@@ -664,7 +689,7 @@ function meridianArc(p) {
   block([
     cw ? "G2" : "G3",
     xWord(r1), zWord(p.Z),
-    "I" + fu(rc - r0), "K" + fu(c.K - p.StartZ),
+    "I" + (fit ? fit.text.X : fu(rc - r0)), "K" + (fit ? fit.text.Z : fu(c.K - p.StartZ)),
     feedWord(p.FeedRate),
   ]);
   at(r1, p.Z);

@@ -159,7 +159,7 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
             fill_openings,
             gap_link,
             waterlines,
-            pass_start, picks: _,
+            chord_tolerance, stepdown, pass_start, picks: _,
         } => {
             if tab == SEC_HEIGHTS {
                 height_editor(
@@ -248,12 +248,14 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
                     let name = FINISH_PATTERNS.get(pat_idx).copied().unwrap_or("This pattern");
                     consequence(ui, &super::pass_start_row::finish3d_no_ring_order(name));
                 }
+                // #1531: under the pass-start note, so that note stays with its row.
+                super::finish3d_stepdown_row::stepdown_row(ui, u, *pattern, stepdown);
                 if !matches!(pattern, camcraft_app::finishing3d::FinishPattern::Waterline) {
                     // The scallop law on the reference R3 ball -
                     // sqrt(8 r tol) - seeds the stated spacing.
                     let seed = (24.0 * tolerance.max(1e-9)).sqrt();
                     auto_opt(ui, "Stepover", "Auto", stepover, "scallop law", seed, |ui, s| num(ui, u, s));
-                    hint(ui, "Auto: from tolerance and tool by the scallop law, times the slope's cosine. Stated: the flat-ground spacing; on a slope it follows the terrain's cosine");
+                    hint(ui, "Auto: from cusp height and tool by the scallop law, times the slope's cosine. Stated: the flat-ground spacing; on a slope it follows the terrain's cosine");
                     // M2.5 C honesty: Geodesic carries no chord march
                     // to floor, and rides neither chain-ramp nor
                     // entry-ramp law - every loop enters by its own
@@ -322,7 +324,7 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
                         // is what keeps the promise.
                         let seed = (12.0 * tolerance.max(1e-9)).sqrt();
                         auto_opt(ui, "Steep stepover", "Auto", steep_stepover, "scallop law", seed, |ui, s| num(ui, u, s));
-                        hint(ui, "Auto: from tolerance and tool by the scallop law, 2 x sqrt(r x tolerance). Stated: the flank's own level spacing - the ladder obeys; the cusp it leaves is still measured, never assumed");
+                        hint(ui, "Auto: from cusp height and tool by the scallop law, 2 x sqrt(r x cusp height). Stated: the flank's own level spacing - the ladder obeys; the cusp it leaves is still measured, never assumed");
                     }
                     if matches!(
                         pattern,
@@ -363,9 +365,37 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
                 // The land model (#1196): Off is the model itself.
                 auto_opt(ui, "Fill openings", "Off", fill_openings, "model surface", 5.0, |ui, d| num(ui, u, d));
                 hint(ui, "Off: the path follows the model, holes and all. Stated: closed holes and pockets a disk this wide cannot enter are lidded at their rim and flown over - the walls stay uncut; the gouge check still uses the real model");
-                prop_row(ui, "Tolerance", |ui| num(ui, u, tolerance));
-                hint(ui, "the finish budget: levels drop by 2 x sqrt(tool radius x tolerance), so the cusp under the ball stays within it");
-                hint(ui, "stepdown follows from tolerance and tool - it is not a second knob");
+                prop_row(ui, "Cusp height", |ui| num(ui, u, tolerance));
+                hint(ui, "surface finish: the highest ridge left between adjacent passes, by the scallop law. Levels drop by 2 x sqrt(tool radius x cusp height), so the cusp under the ball stays within it");
+                hint(ui, "stepdown follows from cusp height and tool - it is not a second knob");
+                // #4627/#5073: the field feeds `chord_budget`, which the
+                // ring fits, the shadow march, the raster, the polar
+                // family, morph and flow read. Pencil and Corner walk
+                // crease loci and Geodesic marches iso contours of the
+                // boundary's distance field - none of them fits lines
+                // or arcs against this budget, so the row stays off
+                // there: a value the op ignores is not a control.
+                if matches!(
+                    pattern,
+                    camcraft_app::finishing3d::FinishPattern::Waterline
+                        | camcraft_app::finishing3d::FinishPattern::Parallel
+                        | camcraft_app::finishing3d::FinishPattern::ParallelMulti
+                        | camcraft_app::finishing3d::FinishPattern::Scallop
+                        | camcraft_app::finishing3d::FinishPattern::SteepShallow
+                        | camcraft_app::finishing3d::FinishPattern::Ramp
+                        | camcraft_app::finishing3d::FinishPattern::Radial
+                        | camcraft_app::finishing3d::FinishPattern::Spiral
+                        | camcraft_app::finishing3d::FinishPattern::MorphSpiral
+                        | camcraft_app::finishing3d::FinishPattern::Contour
+                        | camcraft_app::finishing3d::FinishPattern::Project
+                        | camcraft_app::finishing3d::FinishPattern::Flat
+                        | camcraft_app::finishing3d::FinishPattern::Blend
+                        | camcraft_app::finishing3d::FinishPattern::Morph
+                        | camcraft_app::finishing3d::FinishPattern::Flow
+                ) {
+                    auto_opt(ui, "Chord tolerance", "Auto", chord_tolerance, "a quarter of cusp height", *tolerance * 0.25, |ui, c| num(ui, u, c));
+                    hint(ui, "chord fit: the allowed chord error when fitted lines and arcs follow the model. Auto: a quarter of the cusp height, what every program posted before this field existed");
+                }
             }
             if tab == SEC_FEEDS {
                 prop_row(ui, "Feed", |ui| num_feed(ui, u, feed));

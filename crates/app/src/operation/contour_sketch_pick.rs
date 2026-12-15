@@ -82,6 +82,8 @@ fn side_word(s: ChainSide) -> &'static str {
     match s {
         ChainSide::Inside => "Inside",
         ChainSide::Outside => "Outside",
+        ChainSide::Left => "Left",
+        ChainSide::Right => "Right",
     }
 }
 
@@ -212,6 +214,15 @@ pub(super) fn collect_chains(
         let chain_id = chain.id();
         let closed = chain.is_closed();
         let pts = transform_chain_pts(pose, &chain.sample(tolerance))?;
+        // Upright placement is rigid; its XY projection cannot enlarge the
+        // ideal chord error. Keep a scale-dependent floating arithmetic pad
+        // too, rather than assuming a micron grid covers huge translations.
+        let coordinate_scale = chain.bounds().map_or(0.0, |(lo, hi)| {
+            lo.x.abs().max(lo.y.abs()).max(hi.x.abs()).max(hi.y.abs())
+        }) + pose.pos.x.abs().max(pose.pos.y.abs()).max(pose.pos.z.abs()) + 1.0;
+        let arithmetic = 64.0 * f64::EPSILON;
+        let sample_error = chain.chord_error(tolerance) * (1.0 + arithmetic)
+            + arithmetic * coordinate_scale;
         if (closed && pts.len() < 3) || (!closed && pts.len() < 2) {
             return Err(GenError::Invalid(format!(
                 "{label} has too few points to machine"
@@ -224,25 +235,39 @@ pub(super) fn collect_chains(
         let mut parent = None;
         let mut eff_side = None;
         let mut natural_auto = false;
+        let mut open_side = None;
         let mut open_side_err = None;
         let mut auto_role_err = None;
         if !closed {
             if let Some(s) = ov.and_then(|o| o.side) {
-                open_side_err = Some(format!(
-                    "{label} is an open sketch chain - per-chain {} side compensation is not allowed; clear its side override to cut along the centerline",
-                    side_word(s)
-                ));
-            } else if op_side != Side::Auto {
+                match s {
+                    ChainSide::Left | ChainSide::Right => open_side = Some(s),
+                    ChainSide::Inside | ChainSide::Outside => {
+                        open_side_err = Some(format!(
+                            "{label} is an open sketch chain - per-chain {} needs a closed chain; choose Left, Right, or Centerline",
+                            side_word(s)
+                        ));
+                    }
+                }
+            }
+            if open_side.is_none() && op_side != Side::Auto {
                 let word = if op_side == Side::Inside { "Inside" } else { "Outside" };
                 open_side_err = Some(format!(
                     "{label} is an open sketch chain - {word} side compensation is not allowed on open chains; choose Side 'Auto' or pick closed chains"
                 ));
             }
         } else if let Some(s) = ov.and_then(|o| o.side) {
-            eff_side = Some(match s {
-                ChainSide::Inside => Side::Inside,
-                ChainSide::Outside => Side::Outside,
-            });
+            eff_side = match s {
+                ChainSide::Inside => Some(Side::Inside),
+                ChainSide::Outside => Some(Side::Outside),
+                ChainSide::Left | ChainSide::Right => {
+                    open_side_err = Some(format!(
+                        "{label} is a closed sketch chain - {} needs an open chain; choose Inside, Outside, or Auto",
+                        side_word(s)
+                    ));
+                    None
+                }
+            };
         } else if op_side != Side::Auto {
             eff_side = Some(op_side);
         } else {
@@ -270,10 +295,14 @@ pub(super) fn collect_chains(
             label,
             closed,
             pts,
+            sample_error,
             parent,
             eff_side,
             eff_climb,
             natural_auto,
+            open_side,
+            reverse: ov.is_some_and(|o| o.reverse),
+            authored_reversed: chain.authored_reversed(),
             open_side_err,
             auto_role_err,
         });
@@ -285,4 +314,48 @@ pub(super) fn collect_chains(
         ));
     }
     Ok(out)
+}
+
+/// Only sided contours depend on authored direction and on each source drawing's exact
+/// geometry; legacy canonical stamps stay exact.
+pub(super) fn stamp_authored_direction(
+    world: &World,
+    src: &SrcRef,
+    params: &super::OpParams,
+    hash: &mut std::hash::DefaultHasher,
+) {
+    use std::hash::Hasher;
+    let super::OpParams::Contour { chain_overrides, .. } = params else { return };
+    if !chain_overrides.iter().any(|row| matches!(row.side, Some(ChainSide::Left | ChainSide::Right))) {
+        return;
+    }
+    // Scope the corrected side/room laws to operations using the new values,
+    // including invalid loaded rows whose old cache took an ordinary solid path.
+    hash.write(b"open-chain-side-room-4717-v1");
+    // Chain IDs round to 1e-6 mm, but a smaller redraw of any wall or path can
+    // change a room verdict. Unset and closed neighbors count, so stamp each
+    // source drawing as a whole, once.
+    let drawings: std::collections::BTreeSet<_> =
+        crate::sketch_model::source_profiles(world, src).into_iter().collect();
+    for name in &drawings {
+        if let Some((_, sketch)) = crate::sketch::find(world, name) {
+            hash.write(b"open-chain-drawing-4717");
+            hash.write_usize(name.len());
+            hash.write(name.as_bytes());
+            hash.write_u64(sketch.data.primitive_signature());
+        }
+    }
+    let _ = visit_src_chains(world, src, |entity, _, chain, _| {
+        if !chain.is_closed() && chain_overrides.iter().any(|row| {
+            row.entity == entity && row.chain == chain.id()
+                && matches!(row.side, Some(ChainSide::Left | ChainSide::Right))
+        }) {
+            hash.write(b"open-chain-authored-direction-4717");
+            hash.write_usize(entity.len());
+            hash.write(entity.as_bytes());
+            hash.write(&chain.id().0.to_le_bytes());
+            hash.write_u8(u8::from(chain.authored_reversed()));
+        }
+        Ok(())
+    });
 }

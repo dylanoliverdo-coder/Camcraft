@@ -5,8 +5,10 @@
 use std::f64::consts::PI;
 
 use crate::dxf::{
-    ExportEntity, LayeredPrimitive, Primitive, TextAnnotation, Unit, Units, parse, to_text,
+    ExportEntity, LayeredPrimitive, Primitive, TextAnnotation, Unit, parse, to_text,
 };
+use crate::dxf_profile_units::dxf_scale;
+pub use crate::dxf_profile_units::{extruded_from_dxf, spun_from_dxf};
 use crate::geo2d::{COORD_LIMIT, Point2};
 use crate::profile_mesh::{spun_loop, validate_and_orient_closed};
 pub use crate::profile_derive::{derive_extruded_from_facets, derive_spun_from_facets};
@@ -60,16 +62,6 @@ struct Seg {
 impl Seg {
     fn flipped(self) -> Self {
         Self { start: self.end, end: self.start, bulge: -self.bulge }
-    }
-}
-
-fn dxf_scale(units: Units) -> Result<f64, ProfileError> {
-    match units {
-        Units::Known(u) => Ok(u.millimeters_per_unit()),
-        Units::MissingOrUnitless => Ok(1.0),
-        Units::Unsupported(code) => Err(ProfileError(format!(
-            "DXF declares unsupported $INSUNITS code {code}"
-        ))),
     }
 }
 
@@ -248,11 +240,11 @@ fn pick_profile_primitives(doc: &crate::dxf::Document) -> Vec<&LayeredPrimitive>
     }
 }
 
-/// Extract a turning fixture spun half-profile from DXF bytes (`CENTRELINE` + half-profile).
-pub fn spun_from_dxf(bytes: &[u8]) -> Result<HalfProfile, ProfileError> {
+/// Spun half-profile from DXF bytes; `units` is the drawing unit of a file that states none.
+pub fn spun_from_dxf_with_units(bytes: &[u8], units: Option<Unit>) -> Result<HalfProfile, ProfileError> {
     let doc = parse(bytes).map_err(|e| ProfileError(e.to_string()))?;
     reject_unsupported_skipped(&doc)?;
-    let scale = dxf_scale(doc.units)?;
+    let scale = dxf_scale(doc.units, units)?;
     let centrelines: Vec<_> = doc
         .primitives
         .iter()
@@ -327,14 +319,15 @@ pub fn spun_from_dxf(bytes: &[u8]) -> Result<HalfProfile, ProfileError> {
     Ok(half)
 }
 
-/// Extract a milling extruded closed profile + depth from DXF bytes.
-pub fn extruded_from_dxf(
+/// Extruded closed profile + depth from DXF bytes; `units` is the drawing unit of a file that states none.
+pub fn extruded_from_dxf_with_units(
     bytes: &[u8],
     depth_mm: Option<f64>,
+    units: Option<Unit>,
 ) -> Result<(ClosedProfile, f64), ProfileError> {
     let doc = parse(bytes).map_err(|e| ProfileError(e.to_string()))?;
     reject_unsupported_skipped(&doc)?;
-    let scale = dxf_scale(doc.units)?;
+    let scale = dxf_scale(doc.units, units)?;
     let depth = resolve_depth(&doc, scale, depth_mm)?;
     let prof_prims = pick_profile_primitives(&doc);
     if prof_prims.is_empty() {

@@ -52,10 +52,11 @@ impl DiskStamp {
     /// is this stamp's file, and its size or modification time is
     /// different now. A file that is gone has not changed: the save puts
     /// it back and removes no other work. A save to another path is not
-    /// this stamp's concern.
+    /// this stamp's concern. "The same file" is the read-only guard's rule
+    /// (#4779): a relative and an absolute path to one file are one file.
     #[must_use]
     pub fn changed(&self, path: &Path) -> bool {
-        self.path == path
+        super::read_only::same_file(&self.path, path)
             && Self::of(path)
                 .is_some_and(|now| now.len != self.len || now.modified != self.modified)
     }

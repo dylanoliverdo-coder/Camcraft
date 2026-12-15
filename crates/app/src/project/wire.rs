@@ -53,8 +53,14 @@ pub fn collect(world: &World) -> ProjectFile {
                 Some(EntityKind::Setup)
             } else if crate::program_entry::is_entry(world, &entity) {
                 Some(EntityKind::Entry)
+            } else if crate::pattern_folder::is_pattern(world, &entity) {
+                Some(EntityKind::Pattern)
+            } else if crate::model_group::is_group(world, &entity) {
+                Some(EntityKind::ModelGroup)
             } else if crate::sketch::is_sketch(world, &entity) {
                 Some(EntityKind::Sketch)
+            } else if crate::shared_geometry::is_geometry(world, &entity) {
+                Some(EntityKind::Geometry)
             } else {
                 None
             };
@@ -68,6 +74,9 @@ pub fn collect(world: &World) -> ProjectFile {
                 holder,
                 cutter: crate::tool_cutter::cutter_of(world, &entity)
                     .map(|c| super::tool_body_wire::spun_to_dto(&c)),
+                // #3645: the tool's component stack, by row id.
+                assembly: crate::tool_assembly::assembly_of(world, &entity)
+                    .map(|a| super::assembly_wire::assembly_to_dto(&a)),
                 ..ToolDto::from_tool(&t)
             });
             // The setup payload only ever rides a setup row (the kind test
@@ -83,6 +92,7 @@ pub fn collect(world: &World) -> ProjectFile {
                         part_alignment: d.part_alignment.as_ref().map(AlignmentDto::from_location),
                         machine: d.machine.as_ref().map(SetupMachineDto::from_def),
                         post: d.post.as_ref().map(SetupPostDto::from_ref),
+                        post_source: super::post_source_dto::write(d.post.as_ref(), d.post_source),
                         relative_to: d.relative_to.clone(),
                         stock_source: d.stock_source.map(|s| s.word().to_string()),
                         post_options: d.post_options.as_ref().map(SetupPostOptionsDto::from_options),
@@ -90,6 +100,10 @@ pub fn collect(world: &World) -> ProjectFile {
                         nose_to_axis: d.nose_to_axis.filter(|v| v.is_finite()),
                         workholding_max_rpm: d.workholding_max_rpm,
                         sheet_job: d.sheet_job,
+                        part_in_spindle: d.part_in_spindle.clone(),
+                        trunnion_pivot: d.trunnion_pivot,
+                        work_datum: d.work_datum,
+                        wcs_from_pivot: d.wcs_from_pivot,
                         order: d.order,
                     })
             } else {
@@ -126,11 +140,14 @@ pub fn collect(world: &World) -> ProjectFile {
                 params: ParamsDto::from_params(&op.params),
                 stamp: op.stamp.map(|g| g.0),
                 cache: model::toolpath_of(world, &entity).map(|c| PathDto::from_cache(&c)),
+                cache_gz: None,
                 area: AreaDto::from_controls(&op.area),
                 coolant: op.coolant,
                 after: op.after,
                 suppressed: op.suppressed,
+                spindle_rpm: op.spindle_rpm,
                 setup: op.setup,
+                failure: crate::operation::failure_of(world, &entity).as_ref().map(super::FailureDto::from_failure),
             });
             // Parametric stock regenerates its facets on load; offsets, tools,
             // operations and setups never have geometry, so none writes a
@@ -141,7 +158,10 @@ pub fn collect(world: &World) -> ProjectFile {
                 | Some(EntityKind::Operation)
                 | Some(EntityKind::Setup)
                 | Some(EntityKind::Sketch)
-                | Some(EntityKind::Entry) => None,
+                | Some(EntityKind::Entry)
+                | Some(EntityKind::Pattern)
+                | Some(EntityKind::ModelGroup)
+                | Some(EntityKind::Geometry) => None,
                 Some(EntityKind::Stock)
                     if matches!(
                         stock,
@@ -172,6 +192,7 @@ pub fn collect(world: &World) -> ProjectFile {
                 fidelity_unknown: crate::model_fidelity::chord_of(world, &entity)
                     .is_some_and(crate::model_fidelity::is_unknown),
                 file_tolerance: crate::model_fidelity::file_tolerance_of(world, &entity),
+                coarse_cause: crate::model_fidelity::cause_of(world, &entity),
                 mesh_open: crate::mesh_open::hole_of(world, &entity),
                 solids: kind.is_none().then(|| crate::mesh_solids::to_wire(&crate::mesh_solids::of(world, &entity))).flatten(),
                 fidelity_vouched: kind.is_none().then(|| super::VouchDto::of(world, &entity)).flatten(),
@@ -182,6 +203,8 @@ pub fn collect(world: &World) -> ProjectFile {
                     .then(|| crate::model_source::of(world, &entity))
                     .flatten()
                     .map(|s| super::SourceDto::of(&s)),
+                source_faces: kind.is_none().then(|| super::source_faces_dto::collect(world, &entity)).flatten(),
+                brep_faces: kind.is_none().then(|| super::brep_faces_dto::collect(world, &entity)).flatten(),
                 kind,
                 raw_stock_only: mark.is_some(),
                 raw_stock_print: mark.as_ref().map(crate::stock_print::to_text),
@@ -195,21 +218,28 @@ pub fn collect(world: &World) -> ProjectFile {
                 setup,
                 fixture,
                 entry: super::program_entry_dto::collect(world, &entity),
+                pattern: super::pattern_dto::collect(world, &entity),
+                model_group: super::model_group_dto::collect(world, &entity),
+                geometry: super::shared_geometry_dto::collect(world, &entity),
                 sketch: super::sketch_dto::collect(world, &entity),
                 flip: matches!(kind, Some(EntityKind::Wcs))
                     .then(|| crate::setup_wcs_flip::of_entity(world, &entity))
                     .filter(|f| f.iter().any(|v| *v))
-                    .map(|[x, y, z]| super::entity::WcsFlipDto { x, y, z }),
+                    .map(|[x, y, z]| super::WcsFlipDto { x, y, z }),
             }
         })
         .collect();
+    let doc_work_offset = crate::setup::document_work_offset(world)
+        .map(crate::project::work_offset_text);
+    let base_version = super::part_in_spindle_wire::written_version(&entities);
+    let version = if doc_work_offset.is_some() {
+        base_version.max(super::file::DOC_WORK_OFFSET_PROJECT_VERSION)
+    } else {
+        base_version
+    };
     ProjectFile {
-        // #3368: a flat or ball taper tip steps the version (file.rs).
-        version: super::written_project_version(
-            entities.iter().filter_map(|e| e.tool.as_ref()).any(|t| !t.tip_form.is_sharp()),
-        ),
-        // mm omits the field (the default); only an inch document pays
-        // for saying so.
+        version,
+        // Only an inch document states its units.
         units: match units::of(world) {
             Unit::Millimeters => None,
             Unit::Inches => Some("in".into()),
@@ -259,6 +289,10 @@ pub fn collect(world: &World) -> ProjectFile {
                 script,
             })
         },
+        post_source: super::post_source_dto::write(
+            Some(&crate::posting::document_post_of(world)),
+            crate::post_source::document(world),
+        ),
         post: match crate::posting::document_post_of(world) {
             crate::schema::PostRef::Builtin => None,
             crate::schema::PostRef::Named(name) => Some(PostDto::Named(name)),
@@ -284,68 +318,14 @@ pub fn collect(world: &World) -> ProjectFile {
         smoothing: crate::setup_post_options::document(world).smoothing,
         // Off writes no key (#1386).
         explain: crate::setup_post_options::document(world).explain,
+        // #3645: an empty table writes no key.
+        components: crate::tool_assembly::components(world)
+            .iter()
+            .map(super::component_wire::component_to_dto)
+            .collect(),
+        work_offset: doc_work_offset,
         entities,
     }
-}
-
-/// The project file's text, exactly what [`save`] writes (#1431): the
-/// browser build hands it to a download instead of a path.
-pub fn save_text(world: &World) -> Result<String, ProjectError> {
-    serde_json::to_string_pretty(&collect(world)).map_err(|e| {
-        tracing::warn!("project not saved: {e}");
-        corrupt(e.to_string())
-    })
-}
-
-/// Write the project to `path` through a temp file in the same folder and
-/// a rename, so a save that fails keeps the old file whole and no other
-/// program reads half a project. A missing folder and a project file that
-/// this process cannot write are refused, as the plain write that this
-/// replaces refused them.
-pub fn save(world: &World, path: &Path) -> Result<(), ProjectError> {
-    let text = save_text(world)?;
-    if let Err(e) = write_project(path, &text) {
-        tracing::warn!(file = %crate::logging::file_name(path), "project not saved: {e}");
-        return Err(e.into());
-    }
-    tracing::info!(file = %crate::logging::file_name(path), bytes = text.len(), "project saved");
-    Ok(())
-}
-
-/// The checks and the atomic write of [`save`]. The shared writer creates
-/// a missing folder and, on Linux and macOS, its rename replaces any file
-/// that the folder allows, a read-only one included: a project save does
-/// neither, so both are checked first.
-fn write_project(path: &Path, text: &str) -> std::io::Result<()> {
-    use std::io::{Error, ErrorKind};
-    let folder = match path.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
-    };
-    if !folder.is_dir() {
-        return Err(Error::new(ErrorKind::NotFound, format!("folder {} does not exist", folder.display())));
-    }
-    if std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) {
-        return Err(Error::new(ErrorKind::PermissionDenied, format!("{} is read-only", path.display())));
-    }
-    // The mode alone does not say that this process may write the file.
-    // On Unix a file that another user owns can have mode 0644 and still
-    // refuse a write with EACCES; `rename(2)` would replace it, because
-    // the rename needs write permission on the folder only. Open the file
-    // for writing, as the plain write that this save replaces did, with
-    // no truncate and no create. A path that does not exist is made by
-    // the temp file and the rename.
-    let unwritable = std::fs::OpenOptions::new()
-        .write(true)
-        .open(path)
-        .is_err_and(|e| e.kind() != ErrorKind::NotFound);
-    if unwritable {
-        return Err(Error::new(ErrorKind::PermissionDenied, format!("{} is read-only", path.display())));
-    }
-    crate::machine::store::write_atomic(path, text).map_err(|e| match e {
-        crate::machine::store::SaveError::Io(why) => Error::other(why),
-        other => Error::other(other.to_string()),
-    })
 }
 
 /// Rebuild world content from a project file. Not a command: opening a

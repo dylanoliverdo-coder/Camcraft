@@ -312,3 +312,57 @@ fn the_gate_summary_runs_the_sweep() {
     let body = src.split("pub fn summary(").nth(1).unwrap_or_default();
     assert!(body.contains("crate::unit_sweep::after_run(&self.root"), "the summary must run the sweep (#3169)");
 }
+
+#[test]
+fn a_clippy_check_unit_never_removes_a_test_unit_with_the_same_fingerprint() {
+    let root = tmp("check-vs-test");
+    let start = SystemTime::now();
+    let old = start - Duration::from_secs(3600);
+    let new = start + Duration::from_secs(5);
+    let test_unit = unit(&root, "debug", "camcraft-app", "aaaa", T, old);
+    let check_old = unit(&root, "debug", "camcraft-app", "bbbb", T, old);
+    assert!(fs::remove_file(check_old.join("out/t.exe")).is_ok());
+    assert!(fs::write(check_old.join("out/libops-bbbb.rmeta"), b"rmeta").is_ok());
+    let check_new = unit(&root, "debug", "camcraft-app", "cccc", T, new);
+    assert!(fs::remove_file(check_new.join("out/t.exe")).is_ok());
+    assert!(fs::write(check_new.join("out/libops-cccc.rmeta"), b"rmeta").is_ok());
+
+    let r = sweep(&root, start, none);
+    assert_eq!(r.skipped, None);
+    assert_eq!(r.removed, 1, "only the older check unit is superseded: {r:?}");
+    assert!(test_unit.exists(), "a clippy check unit must never remove a test unit (#5655)");
+    assert!(!check_old.exists(), "an older check unit is superseded by the newer check unit");
+    assert!(check_new.exists(), "the newer check unit survives");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_test_unit_never_removes_a_check_unit_and_invalid_out_fails_closed() {
+    let root = tmp("test-vs-check-and-invalid-out");
+    let start = SystemTime::now();
+    let old = start - Duration::from_secs(3600);
+    let new = start + Duration::from_secs(5);
+
+    let check_old = unit(&root, "debug", "camcraft-app", "aaaa", T, old);
+    assert!(fs::remove_file(check_old.join("out/t.exe")).is_ok());
+    assert!(fs::write(check_old.join("out/libops-aaaa.rmeta"), b"rmeta").is_ok());
+
+    let test_old = unit(&root, "debug", "camcraft-app", "bbbb", T, old);
+    let test_new = unit(&root, "debug", "camcraft-app", "cccc", T, new);
+
+    // Missing out/ and empty out/ must fail closed (skipped by scan, cannot supersede test_old).
+    let missing_out = unit(&root, "debug", "camcraft-app", "dddd", T, new);
+    assert!(fs::remove_dir_all(missing_out.join("out")).is_ok());
+    let empty_out = unit(&root, "debug", "camcraft-app", "eeee", T, new);
+    assert!(fs::remove_file(empty_out.join("out/t.exe")).is_ok());
+
+    let r = sweep(&root, start, none);
+    assert_eq!(r.skipped, None);
+    assert_eq!(r.removed, 1, "only test_old is superseded by test_new: {r:?}");
+    assert!(check_old.exists(), "a newer test unit must never remove an older check unit");
+    assert!(!test_old.exists(), "an older test unit is superseded by the newer test unit");
+    assert!(test_new.exists(), "the newer test unit survives");
+    assert!(missing_out.exists(), "unit with missing out/ is untouched");
+    assert!(empty_out.exists(), "unit with empty out/ is untouched");
+    let _ = fs::remove_dir_all(&root);
+}

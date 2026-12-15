@@ -161,6 +161,7 @@ impl Planner<'_> {
         let mut overloaded = false;
         let mut grown = false;
         for rev_k in 0..MAX_REVS {
+            crate::cancel::check_inner()?;
             if let Some(why) = self.work.over(s.r, rev_k) {
                 self.refused = Some(why);
                 return Ok(Grown::Refused);
@@ -234,6 +235,7 @@ impl Planner<'_> {
         let laps = ((rho_hi - rho_c) / EASE).ceil().max(0.0);
         let de = (eps - FINAL) / (laps + 1.0);
         while grown && rho > rho_c + 1e-9 {
+            crate::cancel::check_inner()?;
             rho = (rho - EASE).max(rho_c);
             eps -= de;
             let y = open(&d0.offset_fine(-eps, ARC_TOL)?, rho)?;

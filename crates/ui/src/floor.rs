@@ -14,7 +14,6 @@
 //! floor stays at world Z=0.
 //! Provenance: our own view-state design (issue #2172); no vendor material.
 
-use camcraft_app::geometry::transform_point;
 use camcraft_app::model;
 use flecs_ecs::prelude::Entity;
 
@@ -57,17 +56,17 @@ pub(crate) fn floor_z(state: &State) -> f64 {
 
 /// Lower `low` to the lowest finite Z of `entity` where the viewport draws
 /// it (the active setup's pose, #326: the same transform as the draw).
+/// The body's bounds come from the frame cache (#5933): a frame walks no
+/// triangle while the mesh and its pose stay.
 fn lower(state: &State, entity: &Entity, low: &mut f64) {
     let Some(tris) = model::facets_of(&state.world, entity) else {
         return;
     };
     let loc = camcraft_app::setup_align::view_pose(&state.world, entity).unwrap_or_default();
-    for t in tris.iter() {
-        for p in [t.a, t.b, t.c] {
-            let z = transform_point(p, loc.pos, loc.rot).z;
-            if z.is_finite() && z < *low {
-                *low = z;
-            }
-        }
+    let b = state.frame_cache.extents.bounds(&tris, &loc);
+    // No finite Z leaves the empty bound's MAX: not a point of the body.
+    let z = b.min[2];
+    if b.any && z < f64::MAX && z < *low {
+        *low = z;
     }
 }

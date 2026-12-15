@@ -17,7 +17,7 @@ use crate::merge_plan::{self, Facts, Mergeable, Pr};
 const UNKNOWN_RETRIES: usize = 6;
 const UNKNOWN_WAIT: Duration = Duration::from_secs(5);
 
-const USAGE: &str = "usage: cargo xtask merge-plan <PR>... | --label <name> [--json] [--check] | --delta <PR> --reviewed <sha>
+const USAGE: &str = "usage: cargo xtask merge-plan <PR>... | --label <name> [--json] [--check] | --delta <PR> --reviewed <sha> | --reviewed-heads [<PR>]
       [--repo owner/name] [--remote origin] [--base main]";
 
 /// Commit identity for the simulated merges (they are never pushed).
@@ -44,6 +44,7 @@ pub struct Args {
     /// `--json`: print the plan as JSON (merge_plan_out.rs).
     pub json: bool,
     pub check: bool,
+    pub reviewed_heads: bool,
 }
 
 fn take(it: &mut std::slice::Iter<'_, String>, flag: &str) -> Result<String, String> {
@@ -57,6 +58,7 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
         match arg.as_str() {
             "--json" => a.json = true,
             "--check" => a.check = true,
+            "--reviewed-heads" => a.reviewed_heads = true,
             "--label" => a.label = Some(take(&mut it, arg)?),
             "--repo" => a.repo = Some(take(&mut it, arg)?),
             "--remote" => a.remote = take(&mut it, arg)?,
@@ -70,14 +72,22 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
             s => a.prs.push(s.parse().map_err(|_| format!("'{s}' is not a PR number\n{USAGE}"))?),
         }
     }
+    if a.reviewed_heads {
+        if a.delta.is_some() || a.label.is_some() || a.check || a.json {
+            return Err(format!("--reviewed-heads cannot be used with --delta, --label, --check, or --json\n{USAGE}"));
+        }
+        if a.prs.len() > 1 {
+            return Err(format!("--reviewed-heads takes at most one PR number\n{USAGE}"));
+        }
+    }
     if a.check && a.delta.is_some() {
         return Err(format!("--check cannot be used with --delta\n{USAGE}"));
     }
     if a.delta.is_some() && a.reviewed.is_none() {
         return Err(format!("--delta needs --reviewed <sha of the reviewed head>\n{USAGE}"));
     }
-    if a.delta.is_none() && a.prs.is_empty() && a.label.is_none() {
-        return Err(format!("give PR numbers, --label, or --delta\n{USAGE}"));
+    if a.delta.is_none() && !a.reviewed_heads && a.prs.is_empty() && a.label.is_none() {
+        return Err(format!("give PR numbers, --label, --delta, or --reviewed-heads\n{USAGE}"));
     }
     Ok(a)
 }
@@ -85,6 +95,11 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
 /// `cargo xtask merge-plan ...`: prints the plan (or the delta class); the process exit code.
 pub fn run(root: &Path, args: &[String]) -> Result<i32, String> {
     let a = parse(args)?;
+    if a.reviewed_heads {
+        let out = crate::reviewed_heads::run(a.repo.as_deref(), a.prs.first().copied(), |gh_args| gh(root, gh_args))?;
+        print!("{out}");
+        return Ok(0);
+    }
     if let (Some(pr), Some(reviewed)) = (a.delta, a.reviewed.as_deref()) {
         let result = delta(root, &a, pr, reviewed);
         cleanup_refs(root, &[pr]);

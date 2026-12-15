@@ -8,7 +8,7 @@
 //! now exact (`stock_sim::dexel_arc`); this file is the issue's own
 //! repro, driven over the MCP tools the way it was reported (the
 //! planted gouges, convex and concave, live with the kernel in
-//! `crates/sim/tests/arc_sweep.rs`).
+//! `crates/sim/tests/stock_engines/arc_sweep.rs`).
 //!
 //! The part is our own geometry (the issue's XZ profile extruded
 //! y -30..30), written as an STL by the test so the fixture is the code.

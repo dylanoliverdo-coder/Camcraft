@@ -126,6 +126,8 @@ fn break_through_edits_apply_through_command_history_and_undo() {
             .expect("the focused Break-through length control")
             .type_text("2.5");
         h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
         assert_eq!(run(&h.state().state.op_ui.params), Some(2.5));
         assert_eq!(live(&h), None, "a staged edit must not write the document");
         h.get_by_label("Apply").scroll_to_me();

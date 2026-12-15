@@ -1,14 +1,15 @@
 +++
 title = "Command line"
-description = "Run CamCraft without the window: process a project, run a script, and read the exit codes."
+description = "Process projects and scripts without a window, or send MCP calls to a running window."
 weight = 1
 aliases = ["guide/cli/"]
 +++
 
-`camcraft-cli` is the headless lane: the same commands and the same post
-gate as the window, with no UI. Build it as shown in [Install](@/guide/getting-started/install.md)
+`camcraft-cli` normally runs headless: the same commands and the same post
+gate as the window, with no UI. With `--ui`, it controls an existing window
+instead. Build it as shown in [Install](@/guide/getting-started/install.md)
 (a debug build is `target/debug/camcraft-cli`; a release build is
-`target/release/camcraft-cli`). Every example below was run against the
+`target/release/camcraft-cli`). The headless output examples below were run against the
 0.18.0 build from this repository, from the repository root, and the output
 is trimmed where noted. Log lines (timestamps) are shortened to their
 message.
@@ -16,8 +17,8 @@ message.
 ## Open a file in the window
 
 Use the desktop executable `camcraft-ui` to open one file from the
-command line. This starts the window; `camcraft-cli` remains the headless
-tool described below.
+command line. This starts a new window; it is separate from the `--ui`
+connection to an existing window described below.
 
 ```sh
 camcraft-ui part.step
@@ -25,13 +26,13 @@ camcraft-ui job.camproj
 camcraft-ui --mcp-port 7915 part.stl
 ```
 
-The window accepts `.stl`, `.obj`, `.step`, `.stp`, native `.sc`
-Solidcraft designs, and `.camproj` projects. A model goes through the
+The window accepts `.stl`, `.obj`, `.step`, `.stp`, native `.sc` and
+`.solidcraft` Solidcraft designs, and `.camproj` projects. A model goes through the
 normal import command; a project goes through the normal open command.
 An option's value is not treated as a file path.
 
 More than one file, an unknown extension or a path that is not a file is
-refused by name on the status line (`open refused: ...`). The window
+refused by name in a message (`open refused: ...`). The window
 still starts with an empty project. This does not forward files to an
 already running window. On macOS, passing the path to the binary works;
 `open -a` file events are not supported by this startup argument path.
@@ -45,11 +46,51 @@ The title bar says **(read-only)** until you save to a different file.
 A model file is imported as usual, because an import makes a new
 project. An agent gets the same result with the MCP tool `open_project` and `read_only: true`.
 
+## Control a running window
+
+Start CamCraft first. The `--ui` lane sends the same
+[MCP tools](@/guide/automate/mcp.md) to that window. Each call runs on the
+window's own document and undo history: changes appear there, and **Ctrl+Z**
+undoes them. It never falls back to a separate headless document.
+
+Use these command forms (not captured output):
+
+```text
+camcraft-cli --ui windows
+camcraft-cli --ui [--window <pid|project>] call <tool> [<json-args>]
+camcraft-cli --ui [--window <pid|project>] mcp
+camcraft-cli --ui --help
+```
+
+`windows` lists process IDs, versions and open project paths from discovery
+files. A crashed window can leave a stale file. With several windows,
+choose one with `--window` and its process ID or open project path.
+`call` takes an MCP tool name and an optional JSON object. It prints the
+tool's answer. `mcp` bridges an agent's stdio MCP session to the window;
+it does not start another document. `script` and `process` do not take `--ui`.
+
+- No running window (or only stale or unproved link files): exit 3, with nothing run.
+- Several windows without a selection, or invalid arguments: exit 2.
+- A refused tool call: exit 1.
+- A window busy with another command: exit 4. The link serves one client at a
+  time. While an active command (such as a long `generate`) or an open
+  `--ui mcp` session holds the link, a second `call` or `mcp` connection waits
+  up to 5 seconds for the handshake, prints
+  `is busy with another call (nothing ran)` with the window's process ID and
+  project (or `an unsaved document`), and exits 4. Wait for the active call to
+  finish and retry instead of restarting the window or deleting link files.
+- A successful call: exit 0.
+
+Discovery uses the current user's local link folder. Do not share its
+files: they contain the connection token. `CAMCRAFT_UI_LINK_DIR` overrides
+that folder. A window started with `CAMCRAFT_UI_LINK=off` has no link.
+
 ## Help and version
 
-There are three commands, `script`, `process` and `mcp`. There is no
-per-command `--help`: `help` (or running with no arguments) prints the one
-screen that covers all three.
+Use `camcraft-cli help` for the command list, or add `--help` to a command
+to read its flags without running it. `camcraft-cli --ui --help` describes
+the live-window lane. The older headless capture below shows the 0.18.0
+usage screen, not the complete current command list.
 
 ```sh
 $ camcraft-cli version
@@ -77,7 +118,9 @@ $ echo $?
 ## Generate and post a project
 
 `process` loads a `.camproj`, generates its toolpaths, runs the same checks
-as Post, and, with `-o`, writes the NC program.
+as Post, and, with `-o`, writes the NC program. With `-o`,
+`--post-option <key=value>` overrides one option of the post script; repeat
+it for more options.
 
 ```sh
 $ camcraft-cli process examples/first-part.camproj -o scratch/first.nc
@@ -111,7 +154,8 @@ $ echo $?
 
 ## Run a script
 
-`script` runs a JavaScript job through the `cam` verbs (typed in
+`script` runs a JavaScript job (a `.js` or `.camscript` file) through the
+`cam` verbs (typed in
 `assets/scripts/cam.d.ts`; a runnable shape is `assets/scripts/example-batch.js`).
 Every world change goes through the same undoable commands as the window.
 `cam.log` writes to the log, and the script's last verb answer is printed as
@@ -183,7 +227,9 @@ the file with `cam.save(null, { overwrite: true })`.
 |---|---|---|
 | 0 | stood: the run finished and, for `process`, verify passed | all runs above |
 | 1 | refused or failed: a refused post, a missing file, an unknown post name, a script error | below |
-| 2 | usage: no or unknown command, a missing argument, an unreadable script file | below |
+| 2 | usage: no or unknown command, a missing argument, an unreadable script file, or `--ui` with several windows and no `--window` | below |
+| 3 | `--ui` only: no running window answered (or link files are stale or unproved); nothing ran | live-window lane |
+| 4 | `--ui` only: the window is busy with another call; nothing ran | live-window lane |
 
 Refusals print on stderr, and a refused post writes no file.
 
@@ -222,7 +268,7 @@ camcraft-cli: cannot read scratch/nofile.js: No such file or directory (os error
 $ echo $?
 2
 $ camcraft-cli script
-camcraft-cli: script takes exactly one .js file
+camcraft-cli: script takes exactly one .js or .camscript file
 $ echo $?
 2
 $ camcraft-cli process examples/first-part.camproj -o
@@ -231,7 +277,106 @@ $ echo $?
 2
 ```
 
+The `script` argument line above shows the current text.
+
 In a shell script, test the code, not the text: `camcraft-cli process job.camproj -o out.nc || exit 1`.
+
+## Install the agent skill
+
+`camcraft-cli --skill <folder|claude|copilot> install` writes an AI agent
+skill that teaches this command line: the lanes, the exit codes, examples
+and the full help text. `folder` writes `SKILL.md` into the folder that
+`--dir` names; `claude` writes `.claude/skills/camcraft-cli/SKILL.md` in the
+current folder, or in the home folder with `--user`; `copilot` writes a
+`.github/instructions/camcraft-cli.instructions.md` file. `--force` replaces
+a skill file that is already there.
+
+The install refuses a symbolic link at the folder you name or anywhere
+below it, a dangling link and a Windows junction included, even with
+`--force`. The diagnostic gives the path of the link. A symbolic link above
+the named folder is allowed, such as `/tmp` on macOS. `--force` still
+replaces a regular file.
+
+## Check a posted program with camcraft-sim
+
+`camcraft-sim` is a stand-alone program. `camcraft-sim check` reads a posted
+G-code file back and judges it on the stock, the tools, the machine file and
+the fixtures, without a window. Its exit code is 0 when each check ran and
+passed (this needs `--start`), 1 for bad input, 2 when a check failed (each
+finding names its NC line) and 3 when a check was not judged.
+
+```sh
+camcraft-sim check part.nc --stock -50,-50,-20,50,50,0 --tools T1=6 \
+    --dialect linuxcnc --start 0,0,25
+```
+
+`--stock` and each `--fixture` take a box `x0,y0,z0,x1,y1,z1` in mm, in the
+frame of the program's first work offset. `--tools` maps each tool number
+to its diameter in mm, with optional words: `ball`, `flute=<length>`,
+`shank=<diameter>x<length>` and `holder=<diameter>x<length>`, for example
+`T1=6,T2=10:ball,T3=8:flute=20:holder=40x50:shank=8x30`. `--wcs G54=x,y,z`
+gives the machine position of a work offset, one for each offset from G54
+to G59. A check that needs the machine position of an offset that no
+`--wcs` gives is named as not judged. `--cell <mm>` sets the cell of the
+stock grid; without it the cell comes from the smallest tool.
+`--passive-m 10,11` (or `M10,M11`) names machine M codes that move no
+axis, such as a clamp or a door: each one is kept and moves nothing. A
+code that the reader already knows (M0 to M9, M30, M88, M89) and M98 or
+M99 are refused.
+
+The older headless stock simulation of a CLFile is now `camcraft-sim cl`.
+`camcraft-sim cl --help` and `camcraft-sim check --help` print the options
+of each.
+
+**Dialects.** `--dialect` is one of `rs274`, `linuxcnc`, `fanuc`, `haas`,
+`tormach`, `grblhal`, `tinyg` or `carvera`, or `--post` takes it from a
+post. These reader rules were added:
+
+- A `P` on `G84` is the dwell at the bottom of the tapped hole in the
+  FANUC dialect (in the milliseconds of its cycle P unit), the Tormach
+  dialect and the LinuxCNC dialect (in seconds). The dwell is sticky over
+  the series of holes, like the dwell of the other cycles, and a tap move
+  does not change. Every other dialect still refuses `P` on `G84` by line.
+  The `linuxcnc` name used to map to the plain `rs274` reader. So the
+  LinuxCNC dialect reads the tap cycle that `linuxcnc.cps` writes, and the
+  Tormach dialect reads back the tap output of `tormach.cps`.
+- `G97` is read in the LinuxCNC, Tormach and FANUC dialects, where `S`
+  stays in rpm, and refused by name in the others. `G92.1` is read in the
+  RS-274/NGC, LinuxCNC, Tormach, grblHAL, TinyG and Carvera dialects and
+  refused in the FANUC and Haas dialects. The reader checks `G92.1` against
+  the other group 0 words and a block with two spindle mode words. `G96`,
+  `G92`, `G92.2` and `G92.3` are refused by name. On Carvera, axis words on a
+  reset block cause no move, and a reset block with an explicit motion code
+  is refused. The preamble that the LinuxCNC post writes therefore reads
+  back whole.
+
+**An indexed A axis.** `--indexed-a +X` (or `-X` for the reversed sense)
+states that the machine has an A axis about X through the work offset's Y0
+Z0, as the 4th-axis operations of CamCraft do. An A word alone on a block
+(G0, G1 or no motion code) turns the part and moves no tool point; G91 adds
+to the index. A new index starts a new section. `--stock` states the stock
+at A0. The moves cut at an A index other than 0 are judged on the stock and
+the holder law in the part frame (a finding says, for example, "part frame,
+A90"), and on the X, Y and Z travel at their program words. The fixtures and
+the machine model are not judged on them, and an indexed section whose work
+offset differs from the stock's in Y or Z is named as not judged in the stock
+check. A block that has an A word beside X, Y or Z, an arc word, a tool
+change, a plane, units or cutter compensation word, an arc or a canned cycle
+at an index other than 0, or any B or C word, is refused by line.
+
+**A URDF machine model.** `--machine <file.mch>` reads the machine file. When
+that file states `kinematics.default.urdf`, the machine model is built from
+the URDF file, which is read from the folder of the `.mch` file, and its
+meshes from the folder of the URDF file. The loader takes box, cylinder,
+sphere and STL or OBJ mesh links, converts metres to mm and radians to
+degrees, and poses the model by axis letter. A missing, unreadable or
+invalid URDF file or mesh refuses with exit 1 and never falls back to the
+generated model; a `.mch` without `urdf` keeps the generated model. The
+machine-part collision runs on the URDF bodies and judges each move as a
+sweep, and a finding names the first contact point. The `travel` of the
+machine file stays the program limit. A move past a URDF joint stop fails by
+line as a mechanical limit, and nothing is clamped. A URDF limit that
+disagrees with the machine file gives a note.
 
 ## Agent server
 

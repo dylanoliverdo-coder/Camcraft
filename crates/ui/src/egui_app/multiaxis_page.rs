@@ -23,6 +23,7 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
         // the axis trio the `multiaxis` law reads.
         OpParams::Contour5D {
             tolerance,
+            chord_tolerance,
             clearance_z,
             retract_z,
             top_z,
@@ -61,9 +62,11 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
             if tab == SEC_PASSES {
                 axis_editor(ui, lead_deg, lag_deg, max_tilt_deg);
                 shank_avoid_editor(ui, shank_avoid);
-                prop_row(ui, "Tolerance", |ui| num(ui, u, tolerance));
-                hint(ui, "the finish budget: levels drop by 2 x sqrt(tool radius x tolerance), so the cusp under the ball stays within it");
+                prop_row(ui, "Cusp height", |ui| num(ui, u, tolerance));
+                hint(ui, "surface finish: the highest ridge left between adjacent passes, by the scallop law. Levels drop by 2 x sqrt(tool radius x cusp height), so the cusp under the ball stays within it");
                 hint(ui, "the rings are the waterline's; the leaning spindle is what makes this a 5-axis op");
+                auto_opt(ui, "Chord tolerance", "Auto", chord_tolerance, "a quarter of cusp height", *tolerance * 0.25, |ui, c| num(ui, u, c));
+                hint(ui, "chord fit: the allowed chord error when fitted lines and arcs follow the model. Auto: a quarter of the cusp height, what every program posted before this field existed");
             }
             if tab == SEC_FEEDS {
                 prop_row(ui, "Feed", |ui| num_feed(ui, u, feed));
@@ -73,6 +76,7 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
         }
         OpParams::Parallel5D {
             tolerance,
+            chord_tolerance,
             stepover,
             clearance_z,
             retract_z,
@@ -113,11 +117,13 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
                 auto_opt(ui, "Stepover", "Auto", stepover, "scallop law", (24.0 * tolerance.max(1e-9)).sqrt(), |ui, s| {
                     num(ui, u, s)
                 });
-                hint(ui, "Auto: from tolerance and tool by the scallop law, times the slope's cosine. Stated: flat-ground spacing; on a slope it follows the terrain's cosine");
+                hint(ui, "Auto: from cusp height and tool by the scallop law, times the slope's cosine. Stated: flat-ground spacing; on a slope it follows the terrain's cosine");
                 axis_editor(ui, lead_deg, lag_deg, max_tilt_deg);
                 shank_avoid_editor(ui, shank_avoid);
-                prop_row(ui, "Tolerance", |ui| num(ui, u, tolerance));
-                hint(ui, "the finish budget: lines are spaced and levels drop from it, so the cusp under the ball stays within it");
+                prop_row(ui, "Cusp height", |ui| num(ui, u, tolerance));
+                hint(ui, "the finish budget: lines are spaced and levels drop from the cusp height, so the cusp under the ball stays within it");
+                auto_opt(ui, "Chord tolerance", "Auto", chord_tolerance, "a quarter of cusp height", *tolerance * 0.25, |ui, c| num(ui, u, c));
+                hint(ui, "chord fit: the allowed chord error when fitted lines and arcs follow the model. Auto: a quarter of the cusp height, what every program posted before this field existed");
             }
             if tab == SEC_FEEDS {
                 prop_row(ui, "Feed", |ui| num_feed(ui, u, feed));
@@ -130,6 +136,7 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
         // only difference is the wording that says so.
         OpParams::Flow5D {
             tolerance,
+            chord_tolerance,
             stepover,
             clearance_z,
             retract_z,
@@ -170,12 +177,14 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
                 auto_opt(ui, "Stepover", "Auto", stepover, "scallop law", (24.0 * tolerance.max(1e-9)).sqrt(), |ui, s| {
                     num(ui, u, s)
                 });
-                hint(ui, "Auto: from tolerance and tool by the scallop law, times the slope's cosine. Stated: flat-ground spacing; on a slope it follows the terrain's cosine");
+                hint(ui, "Auto: from cusp height and tool by the scallop law, times the slope's cosine. Stated: flat-ground spacing; on a slope it follows the terrain's cosine");
                 axis_editor(ui, lead_deg, lag_deg, max_tilt_deg);
                 shank_avoid_editor(ui, shank_avoid);
-                prop_row(ui, "Tolerance", |ui| num(ui, u, tolerance));
-                hint(ui, "the finish budget: lines are spaced and levels drop from it, so the cusp under the ball stays within it");
+                prop_row(ui, "Cusp height", |ui| num(ui, u, tolerance));
+                hint(ui, "the finish budget: lines are spaced and levels drop from the cusp height, so the cusp under the ball stays within it");
                 hint(ui, "the lines follow the surface's own least-curving direction; flat ground is cut in straight passes");
+                auto_opt(ui, "Chord tolerance", "Auto", chord_tolerance, "a quarter of cusp height", *tolerance * 0.25, |ui, c| num(ui, u, c));
+                hint(ui, "chord fit: the allowed chord error when fitted lines and arcs follow the model. Auto: a quarter of the cusp height, what every program posted before this field existed");
             }
             if tab == SEC_FEEDS {
                 prop_row(ui, "Feed", |ui| num_feed(ui, u, feed));
@@ -255,6 +264,8 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
             feed,
             plunge_feed,
             climb,
+            link_style,
+            lateral_shift,
             lead_deg,
             lag_deg,
             max_tilt_deg,
@@ -279,14 +290,33 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
                 // heights read as radii about the rotation axis, so the
                 // axis stands above the pose trio it answers for.
                 rotary_stated_axis_editor(ui, stated_axis);
+                prop_row(ui, "Lateral shift", |ui| num(ui, u, lateral_shift));
+                hint(ui, "the ball stands this far beside the axis along axis x radial (+ is the front, machine -Y, on an A axis about +X); the contact lands on the side of the ball. Needs a stated axis; the heights stay the radial component");
                 auto_opt(ui, "Stepover", "Auto", stepover, "scallop law", (24.0 * tolerance.max(1e-9)).sqrt(), |ui, s| {
                     num(ui, u, s)
                 });
-                hint(ui, "Auto: from tolerance and tool by the scallop law. Stated: developed spacing at the band's outermost radius");
+                hint(ui, "Auto: from cusp height and tool by the scallop law. Stated: developed spacing at the band's outermost radius");
+                let mut link_idx = match link_style {
+                    camcraft_app::multiaxis::RotaryLinkStyle::Lift => 0,
+                    camcraft_app::multiaxis::RotaryLinkStyle::Spiral => 1,
+                    camcraft_app::multiaxis::RotaryLinkStyle::SpiralLap => 2,
+                };
+                let before_link = link_idx;
+                prop_row(ui, "Link style", |ui| {
+                    combo(ui, "rf_linkstyle", &mut link_idx, &["Lift", "Spiral", "Spiral lap"])
+                });
+                if link_idx != before_link {
+                    *link_style = match link_idx {
+                        1 => camcraft_app::multiaxis::RotaryLinkStyle::Spiral,
+                        2 => camcraft_app::multiaxis::RotaryLinkStyle::SpiralLap,
+                        _ => camcraft_app::multiaxis::RotaryLinkStyle::Lift,
+                    };
+                }
+                hint(ui, "Lift: every pass retracts onto the link cylinder and steps over, as always. Spiral: the tool stays in the cut - on a full band (both edges closed loops within the stepover) one continuous spiral advances one stepover per revolution, entering on the first edge and leaving on the second; on an open pair one ramp on the band surface advances one stepover per lap, and where the surface cannot certify the crossing, the Lift hop stands. Spiral lap: the lap+link ramp kept selectable, even on a full band. Refused on a machine whose C travel is limited (no link to unwind the C at)");
                 rotary_axis_editor(ui, lead_deg, lag_deg, max_tilt_deg);
-                prop_row(ui, "Tolerance", |ui| num(ui, u, tolerance));
-                hint(ui, "the scallop budget: the flow passes blend between the picked chains and the cusps between them stay within it");
-                hint(ui, "the guide: the picked edge chains span the band - pick them on the Geometry tab; a pick that is not an edge chain refuses by name");
+                prop_row(ui, "Cusp height", |ui| num(ui, u, tolerance));
+                hint(ui, "surface finish: the highest ridge left between adjacent passes, by the scallop law. The flow passes blend between the picked chains and the cusps between them stay within it");
+                hint(ui, "the guides: each side is the picked edge chains joined end to end - Side A, Side B on the Geometry tab; the whole picks of a side wrap the part, a partial side falls back to the band between the sides as picked (the notes say so)");
             }
             if tab == SEC_FEEDS {
                 prop_row(ui, "Feed", |ui| num_feed(ui, u, feed));
@@ -300,6 +330,7 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
         // plain kind to bind - and one shared body, `swarf_editor`.
         OpParams::Swarf {
             tolerance,
+            chord_tolerance,
             stepover,
             clearance_z,
             retract_z,
@@ -318,6 +349,7 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
             u,
             tab,
             tolerance,
+            chord_tolerance,
             stepover,
             clearance_z,
             retract_z,
@@ -333,6 +365,7 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
         ),
         OpParams::AdvancedSwarf {
             tolerance,
+            chord_tolerance,
             stepover,
             clearance_z,
             retract_z,
@@ -352,6 +385,7 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
             u,
             tab,
             tolerance,
+            chord_tolerance,
             stepover,
             clearance_z,
             retract_z,

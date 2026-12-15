@@ -1,22 +1,28 @@
 [workspace]
 resolver = "3"
 members = ["crates/app", "crates/cl", "crates/gcode", "crates/motion", "crates/post", "crates/sim",
-  "crates/tools", "crates/ui", "crates/geometry", "crates/kernel", "crates/gpu", "xtask"]
+  "crates/simview", "crates/tools", "crates/ui", "crates/ui-kit", "crates/geometry", "crates/kernel", "crates/gpu",
+  "crates/pathkernel", "crates/i18n", "xtask"]
 
 [workspace.package]
-version = "0.27.0"
+version = "0.31.0"
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.95"
 
 [workspace.dependencies]
 camcraft-app = { path = "crates/app" }
 camcraft-geometry = { path = "crates/geometry" }
 camcraft-cl = { path = "crates/cl" }
+camcraft-gcode = { path = "crates/gcode" }
 camcraft-tools = { path = "crates/tools" }
 camcraft-post = { path = "crates/post" }
 camcraft-sim = { path = "crates/sim" }
 camcraft-motion = { path = "crates/motion" }
+camcraft-pathkernel = { path = "crates/pathkernel" }
 camcraft-gpu = { path = "crates/gpu" }
+# #853: interface languages; no runtime dependencies by design.
+camcraft-i18n = { path = "crates/i18n" }
+camcraft-ui-kit = { path = "crates/ui-kit" }
 
 # ECS - alpha bindings, hard-pinned; expect churn on bumps.
 # flecs_alerts is NOT optional: flecs_ecs_sys 0.2.1's bindings.rs references
@@ -59,12 +65,10 @@ url = "2.5"
 # M-g (the dear-imgui-* trio left with it).
 # camcraft-ui uses egui_wgpu::wgpu so types match the renderer exactly.
 # camcraft-gpu (#2620, the headless compute seam) is the one direct wgpu
-# user: the version is the one the egui set below pins (egui-wgpu 0.36.2
-# wants ^30.0, the lock has 30.0.1), so the lock keeps one wgpu. It moves
-# with the egui set (#658, #1118): bump the two together or hold.
+# user: keep one wgpu for Camcraft's GPU code and the patched egui renderer.
 # Default features: a subset of what egui-wgpu's defaults already turn on.
 wgpu = "=30.0.1"
-winit = "0.30"
+winit = "=0.30.13"
 rfd = "0.15"
 pollster = "0.4"
 # wasm32 only (#31): the browser's monotonic clock behind std's Instant API
@@ -77,20 +81,15 @@ web-time = "1.1"
 objc2 = "0.5"
 
 # The shell (M1.4.2 graduation; was the M1.4.1 spike, decision in
-# docs/spike-egui-go-no-go.md): egui stack, MIT OR Apache-2.0 (egui_dock: MIT) - notices in
+# docs/spike-egui-go-no-go.md): egui stack, MIT OR Apache-2.0 - notices in
 # assets/ui/LICENSES.md.
-# Hard-pinned AS A SET: egui_dock 0.21.1 wants egui ^0.36 (not 0.37), and
-# 0.36.2 pins wgpu ^30.0 / winit ^0.30.13 - exactly our lock (30.0.1 /
-# 0.30.13), so no forced upgrades. Bump together or hold
-# (verified 2026-10-16 against crates.io). egui_kittest is dev-only and
-# joined at S3, on the same set.
-egui = "=0.36.2"
-egui-winit = "=0.36.2"
-egui-wgpu = "=0.36.2"
-# "serde": the saved panel arrangement (#2339) is the dock's own tree, so an
-# arrangement keeps its splits, tab order, collapsed leaves and float rects.
-egui_dock = { version = "=0.21.1", features = ["serde"] }
-egui_kittest = { version = "=0.36.2", features = ["wgpu", "snapshot"] }
+# Keep the shell and dev-only harness on the same patched egui family
+# ([patch.crates-io] below).
+# 0.37 separates the old default symbol fonts from its bundled text fonts.
+egui = { version = "=0.37.0", features = ["default_fonts", "monochrome_emoji_fonts"] }
+egui-winit = "=0.37.0"
+egui-wgpu = "=0.37.0"
+egui_kittest = { version = "=0.37.0", features = ["wgpu", "snapshot"] }
 # wasm32 only (#31): the browser shell. eframe's web runner owns the canvas,
 # the DOM events and the awaited GPU start-up; wasm-bindgen exports the
 # start function and wasm-bindgen-futures runs the awaits on the browser's
@@ -98,7 +97,7 @@ egui_kittest = { version = "=0.36.2", features = ["wgpu", "snapshot"] }
 # egui_kittest, the other two through wgpu) - no new crate. MIT OR
 # Apache-2.0. eframe rides the egui set's hard pin; wasm-bindgen's version
 # is what web/build-app-wasm.sh installs the matching CLI for.
-eframe = { version = "=0.36.2", default-features = false, features = ["wgpu", "default_fonts"] }
+eframe = { version = "=0.37.0", default-features = false, features = ["wgpu", "default_fonts"] }
 wasm-bindgen = "0.2.129"
 wasm-bindgen-futures = "0.4"
 # PNG decode for the UI icon set (assets/ui/*.png -> egui_app/icons.rs).
@@ -122,6 +121,30 @@ clipper2-rust = "=1.2.0"
 # only `tessellation` (which enables `filters` + spade, both pure Rust).
 # STEP no longer reads through truck-stepio or ruststep (#917, #2790).
 truck-meshalgo = { version = "=0.4.0", default-features = false, features = ["tessellation"] }
+
+# egui 0.37 family (#658, docs/decisions/658-egui-037.md): the egui crates
+# and winit come from SolidCraft's patched vendor/ tree, at one pinned commit
+# of upstream SolidCraft main (tangency-labs/solidcraft; no fork commits),
+# the same commit as the SolidCraft UI kit crates (#655,
+# RECOMMENDED.md, "#655 - Use the SolidCraft UI kit from a pinned git revision"; crates/ui/Cargo.toml). Cargo finds
+# each package by name in that repository. Change the rev in all places at
+# once. egui_kittest is the unchanged crates.io 0.37.0: SolidCraft's
+# egui-wgpu is stock in its test-adapter API again, so kittest builds against
+# it without a patch. (#5229: egui_dock is gone; the workspace runs on the
+# SolidCraft kit's panel host.)
+[patch.crates-io]
+# Keep the published wrapper and sys versions; fix its target C character cast (#5510).
+flecs_ecs = { path = "vendor/flecs_ecs" }
+ecolor = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
+eframe = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
+egui = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
+egui-wgpu = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
+egui-winit = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
+egui_glow = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
+emath = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
+epaint = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
+epaint_default_fonts = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
+winit = { git = "https://github.com/tangency-labs/solidcraft", rev = "feb7a6ceaafe7c436fd439ac3932cfeb60b3b636" }
 
 # Third-party code is optimized even in dev builds: an unoptimized
 # tessellation or wgpu pass is 5-20x slower and makes imports feel like

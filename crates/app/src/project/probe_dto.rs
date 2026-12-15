@@ -14,6 +14,8 @@ pub enum ProbeModeDto {
     Corner,
     Bore,
     Boss,
+    RectBoss,
+    RectPocket,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +36,10 @@ pub struct ProbeDto {
     pub dir_y: ProbeDirDto,
     pub target: [f64; 3],
     pub radius: f64,
+    /// #6144: the rectangle's X and Y size; absent (older files, and
+    /// every op that names no rectangle) is no size.
+    #[serde(default, skip_serializing_if = "no_size")]
+    pub size: [f64; 2],
     pub approach: f64,
     pub overtravel: f64,
     pub backoff: f64,
@@ -47,6 +53,10 @@ pub struct ProbeDto {
     pub tolerance: f64,
 }
 
+fn no_size(s: &[f64; 2]) -> bool {
+    s.iter().all(|v| *v == 0.0)
+}
+
 fn mode_dto(m: ProbeMode) -> ProbeModeDto {
     match m {
         ProbeMode::Face => ProbeModeDto::Face,
@@ -54,6 +64,8 @@ fn mode_dto(m: ProbeMode) -> ProbeModeDto {
         ProbeMode::Corner => ProbeModeDto::Corner,
         ProbeMode::Bore => ProbeModeDto::Bore,
         ProbeMode::Boss => ProbeModeDto::Boss,
+        ProbeMode::RectBoss => ProbeModeDto::RectBoss,
+        ProbeMode::RectPocket => ProbeModeDto::RectPocket,
     }
 }
 
@@ -64,6 +76,8 @@ fn mode_of(m: ProbeModeDto) -> ProbeMode {
         ProbeModeDto::Corner => ProbeMode::Corner,
         ProbeModeDto::Bore => ProbeMode::Bore,
         ProbeModeDto::Boss => ProbeMode::Boss,
+        ProbeModeDto::RectBoss => ProbeMode::RectBoss,
+        ProbeModeDto::RectPocket => ProbeMode::RectPocket,
     }
 }
 
@@ -98,6 +112,7 @@ impl ProbeDto {
             dir_y,
             target,
             radius,
+            size,
             approach,
             overtravel,
             backoff,
@@ -121,6 +136,7 @@ impl ProbeDto {
             dir_y: dir_dto(*dir_y),
             target: *target,
             radius: *radius,
+            size: *size,
             approach: *approach,
             overtravel: *overtravel,
             backoff: *backoff,
@@ -141,6 +157,7 @@ impl ProbeDto {
             dir_y: dir_of(self.dir_y),
             target: self.target,
             radius: self.radius,
+            size: self.size,
             approach: self.approach,
             overtravel: self.overtravel,
             backoff: self.backoff,

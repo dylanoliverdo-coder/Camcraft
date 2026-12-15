@@ -148,6 +148,19 @@ fn push_screen_polyline_runs(
     }
 }
 
+fn sharpest_corner(points: &[egui::Pos2]) -> Option<usize> {
+    let n = points.len();
+    (0..n)
+        .filter_map(|i| {
+            let incoming = (points[i] - points[(i + n - 1) % n]).normalized();
+            let outgoing = (points[(i + 1) % n] - points[i]).normalized();
+            let dot = incoming.dot(outgoing);
+            (dot < 0.0).then_some((i, dot))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_batched_mesh(
     painter: &egui::Painter,
@@ -180,6 +193,15 @@ fn build_batched_mesh(
     }
     if paths.is_empty() {
         return None;
+    }
+    // Closed epaint paths have unbounded miters. Retain every outline edge,
+    // but open at the sharpest corner so all acute joins use its cutoff.
+    for (points, closed) in &mut paths {
+        if *closed && let Some(corner) = sharpest_corner(points) {
+            points.rotate_left(corner);
+            points.push(points[0]);
+            *closed = false;
+        }
     }
     let ppp = painter.ctx().pixels_per_point();
     let options = painter.ctx().tessellation_options(|o| *o);

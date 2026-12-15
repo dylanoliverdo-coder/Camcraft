@@ -1,5 +1,6 @@
 //! The browser build's file commands (#1431): a page has no paths, so
-//! Save, Save As and Post hand their bytes to a download, and every file
+//! Save, Save As and Post hand their bytes to a download - as do the setup
+//! sheet, tool list, machined stock and tool library exports (#1437) - and every file
 //! command that still needs a native picker or a folder is refused by
 //! name (and greyed with the same reason) instead of doing nothing.
 //! Provenance: our own law over the WHATWG File API (`Blob`,
@@ -17,8 +18,10 @@ pub const NEEDS_PICKER: &str =
 pub const NO_RECENT: &str = "Not available in the browser: it keeps no list of recent files";
 /// The fixture library lives in a folder on disk.
 pub const NO_LIBRARY: &str = "Not available in the browser: the fixture library is a folder on disk";
-/// Exports other than the project and the program are not downloads yet.
-pub const NO_EXPORT: &str = "Not available in the browser yet: this export does not download yet (#1437)";
+/// The exports that do not download yet: Agie inspection, tool and
+/// fixture profile DXF, and holder files. This list must match the users
+/// that `git grep NO_EXPORT` shows.
+pub const NO_EXPORT: &str = "Not available in the browser yet: this export does not download";
 /// A per-operation post writes into a folder, which a page cannot pick.
 pub const NO_FOLDER: &str =
     "Not available in the browser: one file per operation writes into a folder; switch Output to one combined program";
@@ -30,12 +33,10 @@ pub fn refusal(action: &CommandKind, per_op: bool) -> Option<&'static str> {
     match action {
         // Open model and Open project run the browser's async picker (#31);
         // Load machine, Load post and Load folder run it too (#2950).
-        CommandKind::ImportAgieDrawing | CommandKind::ImportFixtureDialog | CommandKind::SelectThemeDialog => Some(NEEDS_PICKER),
+        CommandKind::ImportInspectionDrawing | CommandKind::ImportFixtureDialog | CommandKind::SelectThemeDialog => Some(NEEDS_PICKER),
         CommandKind::OpenRecent(..) => Some(NO_RECENT),
         CommandKind::FixtureLibrarySaveDialog(_) | CommandKind::FixtureLibraryInsertDialog(_) => Some(NO_LIBRARY),
-        CommandKind::ExportAgieInspection(_) | CommandKind::SetupSheetDialog | CommandKind::ExportStockDialog | CommandKind::ToolListExportDialog(_) => {
-            Some(NO_EXPORT)
-        }
+        CommandKind::ExportAgieInspection(_) | CommandKind::SheetReportExport { path: None, .. } => Some(NO_EXPORT),
         CommandKind::PostProgramDialog if per_op => Some(NO_FOLDER),
         _ => None,
     }
@@ -204,14 +205,20 @@ mod tests {
             (CommandKind::OpenRecent(camcraft_app::recent::RecentKind::Project, PathBuf::from("a.camproj")), NO_RECENT),
             (CommandKind::FixtureLibrarySaveDialog("S".into()), NO_LIBRARY),
             (CommandKind::FixtureLibraryInsertDialog("S".into()), NO_LIBRARY),
-            (CommandKind::SetupSheetDialog, NO_EXPORT),
-            (CommandKind::ExportStockDialog, NO_EXPORT),
-            (CommandKind::ToolListExportDialog(None), NO_EXPORT),
+            (CommandKind::ExportAgieInspection("W".into()), NO_EXPORT),
+            (CommandKind::SheetReportExport { setup: None, path: None }, NO_EXPORT),
         ] {
             assert_eq!(refusal(&action, false), Some(why), "{action:?}");
         }
         assert_eq!(refusal(&CommandKind::PostProgramDialog, true), Some(NO_FOLDER));
-        for action in [CommandKind::SaveProjectDialog, CommandKind::SaveProjectAsDialog, CommandKind::PostProgramDialog] {
+        for action in [
+            CommandKind::SaveProjectDialog,
+            CommandKind::SaveProjectAsDialog,
+            CommandKind::PostProgramDialog,
+            CommandKind::SetupSheetDialog,
+            CommandKind::ExportStockDialog,
+            CommandKind::ToolListExportDialog(None),
+        ] {
             assert_eq!(refusal(&action, false), None, "{action:?} downloads in the browser");
         }
         for action in [

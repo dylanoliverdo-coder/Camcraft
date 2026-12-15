@@ -2,9 +2,19 @@
 //! Clipper2 port. Goldens are hand-computable; degenerate inputs must
 //! error, never panic (Prime Directive).
 //!
-//! Gate map (M4.4): covers camcraft_geometry::geo2d.
+//! Gate map (M4.4): covers camcraft_geometry::geo2d,
+//! camcraft_geometry::hole_pattern.
 
-use camcraft_geometry::geo2d::{GeoError, Loop, Point2, Region};
+#[path = "geo2d/crossing.rs"]
+mod crossing;
+#[path = "geo2d/hole_pattern.rs"]
+mod hole_pattern;
+#[path = "geo2d/stock_cover.rs"]
+mod stock_cover;
+#[path = "geo2d/union_all.rs"]
+mod union_all;
+
+use camcraft_geometry::geo2d::{ARC_TOL, GeoError, Loop, Point2, Region, SCALE};
 
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Loop {
     Loop::new(vec![
@@ -339,4 +349,24 @@ fn region_triangles_bridge_a_hole_to_a_steep_edge() {
     assert!(hole.area() < 0.0, "the hole runs clockwise");
     let r = Region::new(vec![outer, hole]).expect("holed region");
     check_triangles_in(&r, "steep edge bridge", p(0.0, 100.0), 65.0);
+}
+
+#[test]
+fn exported_arc_tolerance_matches_offset_round_join_sagitta() {
+    assert!(ARC_TOL > 0.0 && (ARC_TOL * SCALE).is_finite());
+    let o = Region::new(vec![rect(0.0, 0.0, 10.0, 10.0)]).expect("square").offset(2.0).expect("offset");
+    let pts = o.loops()[0].points();
+    let corner = Point2::new(10.0, 10.0);
+    let max_sag = (0..pts.len())
+        .filter_map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+            if a.x > 10.0 && a.y > 10.0 && b.x > 10.0 && b.y > 10.0 {
+                let mid = Point2::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y));
+                Some((2.0 - (mid.x - corner.x).hypot(mid.y - corner.y)).max(0.0))
+            } else {
+                None
+            }
+        })
+        .fold(0.0_f64, f64::max);
+    assert!(max_sag > 0.0 && max_sag <= ARC_TOL + 1e-6, "sagitta {max_sag} vs ARC_TOL {ARC_TOL}");
 }

@@ -1,6 +1,6 @@
 //! Browser file-menu structural checks for #1431.
 //! Provenance: our own tests over our own shell; no vendor material.
-//! Gate map (M4.4): covers ui::egui_app::theme_drop, ui::egui_app::fixture_menu.
+//! Gate map (M4.4): covers ui::egui_app::panes::theme_door, ui::egui_app::fixture_menu.
 
 use super::*;
 
@@ -12,15 +12,13 @@ fn browser_theme_browse_is_disabled_with_a_reason() {
         let mut h = shell_harness();
         h.state_mut().state.browser_build = browser;
         h.state_mut().state.ribbon_theme_open = true;
-        h.run_steps(3);
-        let browse = h.get_by_label("Browse...");
+        assert!(super::super::menu_acts::run_until(&mut h, |h| h.query_by_label("Browse\u{2026}").is_some()));
+        let browse = h.get_by_label("Browse\u{2026}");
         assert_eq!(browse.accesskit_node().is_disabled(), browser);
         let center = browse.rect().center();
         if browser {
-            h.ctx.all_styles_mut(|s| { s.interaction.tooltip_delay = 0.0; s.interaction.show_tooltips_only_when_still = false; });
-            h.hover_at(center);
-            h.run_steps(4);
-            assert!(painted(&h).iter().any(|(t, _)| t == crate::browser_files::NEEDS_PICKER), "painted: {:?}; center: {center:?}", painted(&h));
+            // The reason is the row's tip (the kit paints it); it is pinned
+            // on the items in `panes::theme_door::tests`.
             button_at(&mut h, egui::PointerButton::Primary, center, true);
             button_at(&mut h, egui::PointerButton::Primary, center, false);
             assert!(h.state().state.ribbon_theme_open, "disabled Browse cannot select a row");
@@ -36,7 +34,8 @@ fn browser_fixture_file_rows_are_disabled_with_reasons() {
         h.state_mut().state.browser_build = browser;
         h.state_mut().state.pending.push_back(CommandKind::CreateSetup { name: None, datum_from: None });
         h.run_steps(2);
-        h.state_mut().state.tree_menu = Some(TreeMenuTarget::Fixtures("Setup1".into()));
+        // #5952: the kit menu opens on a secondary click of the node.
+        h.get_by_label("Browser: Fixtures").click_secondary();
         h.run_steps(3);
         for (label, reason) in [
             ("Import fixture…", crate::browser_files::NEEDS_PICKER),

@@ -25,6 +25,9 @@ fn engrave_boundaries_shows_do_not_touch_controls_and_takes_picks() {
     assert!(h.query_by_label("Pick protected").is_some(), "Engrave must expose Pick protected");
     assert!(h.query_by_label_contains("operations only so far").is_none());
 
+    // #655: the kit controls make the page taller; scroll to the button first.
+    h.get_by_label("Pick protected").scroll_to_me();
+    h.run_steps(3);
     h.get_by_label("Pick protected").click();
     h.run_steps(2);
     assert_eq!(h.state().state.boundary_pick, Some(crate::state::BoundaryPick::DoNotTouch));

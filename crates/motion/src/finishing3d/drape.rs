@@ -40,7 +40,7 @@ use crate::geometry::{Point3, Triangle};
 
 use super::crease::{chain, vkey, vkey_scale, Seg};
 use super::march::emit_runs;
-use super::params::{Finish3DParams, refinement_floor, scallop_stepdown};
+use super::params::{Finish3DParams, chord_budget, refinement_floor, scallop_stepdown};
 use super::shadow::march_loop;
 use super::grid::SupSet;
 use super::support::plunge_support;
@@ -170,7 +170,7 @@ pub(super) fn drape_pass(
             &sup,
             delta0,
             p.tolerance,
-            p.tolerance * 0.25,
+            chord_budget(p),
             refinement_floor(delta0, p.min_step),
         ));
     }

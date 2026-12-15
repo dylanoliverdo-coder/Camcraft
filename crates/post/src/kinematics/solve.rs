@@ -303,9 +303,9 @@ pub(crate) fn analytical_branches_validated(
             let sin_phi_c = dot(cross(k_c, u_perp), w_perp);
             let cos_phi_c = dot(u_perp, w_perp);
             let phi_c = sin_phi_c.atan2(cos_phi_c);
-            wrap_deg_signed(v.c.zero_offset_deg + v.sign.factor() * phi_c.to_degrees())
+            wrap_deg_signed(v.c.zero_offset_deg + v.sign_c.factor() * phi_c.to_degrees())
         };
-        let a_deg = wrap_deg_signed(v.a.zero_offset_deg + v.sign.factor() * phi_a.to_degrees());
+        let a_deg = wrap_deg_signed(v.a.zero_offset_deg + v.sign_a.factor() * phi_a.to_degrees());
         out.push(AcCandidate {
             a_deg,
             c_deg,

@@ -280,7 +280,24 @@ fn nonparallel_patterns_keep_their_paths_and_stamp_with_a_saved_angle() {
             op.setup.as_deref(),
         )
         .unwrap();
-        let (old_path, _) = operation::generate(&world, &op, "Finish").unwrap();
+        // #5618 / #5983: Ramp forces ring entry ramps, and the wedge's
+        // vertical walls refuse them, so Ramp refuses by name at both
+        // angles. The angle must not change that outcome either.
+        let generated = |op: &Operation| {
+            operation::generate(&world, op, "Finish")
+                .map(|(path, _)| path.moves)
+                .map_err(|e| e.to_string())
+        };
+        let old_path = generated(&op);
+        if pattern == FinishPattern::Ramp {
+            assert!(
+                old_path.as_ref().is_err_and(|e| e.contains("ramp entry at z") && e.contains("refused")),
+                "Ramp on vertical walls refuses by name: {:?}",
+                old_path.as_ref().err()
+            );
+        } else {
+            assert!(old_path.is_ok(), "{pattern:?}: {:?}", old_path.as_ref().err());
+        }
         op.params = params(pattern, 45.0);
         let new_stamp = operation::current_stamp(
             &world,
@@ -291,9 +308,9 @@ fn nonparallel_patterns_keep_their_paths_and_stamp_with_a_saved_angle() {
             op.setup.as_deref(),
         )
         .unwrap();
-        let (new_path, _) = operation::generate(&world, &op, "Finish").unwrap();
+        let new_path = generated(&op);
         assert_eq!(old_stamp, new_stamp, "{pattern:?}");
-        assert_eq!(old_path.moves, new_path.moves, "{pattern:?}");
+        assert_eq!(old_path, new_path, "{pattern:?}");
     }
 }
 

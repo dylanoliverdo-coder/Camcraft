@@ -34,6 +34,7 @@ pub(crate) fn profile_view(world: &World, name: &str) -> Option<Value> {
     let skipped = data.skipped_total();
     let (x, y, angle) = crate::model::transform_of(world, &entity).and_then(sketch::face_placement).unwrap_or_default();
     let pose = sketch::world_pose(world, &entity);
+    let warning = sketch::off_stock_warning(world, name);
     let stated = match units.stated {
         dxf::Units::Known(u) => json!(unit_word(u)),
         dxf::Units::MissingOrUnitless => Value::Null,
@@ -60,6 +61,9 @@ pub(crate) fn profile_view(world: &World, name: &str) -> Option<Value> {
         // Where that is in the setup's frame; null while the setup has no stock.
         "origin": pose.map(|p| vec![fnum(p.pos.x), fnum(p.pos.y), fnum(p.pos.z)]),
         "rotation": pose.map(|p| p.rot.iter().map(|v| fnum(*v)).collect::<Vec<_>>()),
+        // #3194: the dimensions a recipe profile was made from; null on a drawing or a text.
+        "recipe": profile.recipe.map(crate::project::RecipeDto::from),
+        "warning": warning,
     }))
 }
 
@@ -118,13 +122,22 @@ fn import_args(args: &[Value], verb: &str, what: &str) -> Result<(PathBuf, Optio
     Ok((path, text("setup")?, DxfOptions { units, join_tolerance, name: text("name")? }))
 }
 
+/// Append the profile's off-stock warning to an import summary string, if present.
+pub(crate) fn append_warning_summary(mut summary: String, view: &Value) -> String {
+    if let Some(warning) = view["warning"].as_str() {
+        summary.push_str(&format!("; warning: {warning}"));
+    }
+    summary
+}
+
 /// The view of a profile that just landed, with its one-line summary.
 fn placed(env: &Env, name: &str, kind: &str) -> Result<Value, String> {
     let mut out = profile_view(&env.world, name).ok_or_else(|| format!("the {kind} profile '{name}' did not land"))?;
     let used = out["units"]["used"].as_str().unwrap_or_default().to_owned();
-    out["summary"] = json!(format!(
+    let summary = format!(
         "'{name}' placed on the stock top: {} primitives read in {used}, {} closed and {} open chains, {} rejected, {} entities skipped",
         out["primitives"], out["chains"]["closed"], out["chains"]["open"], out["chains"]["rejected"], out["skipped_total"],
-    ));
+    );
+    out["summary"] = json!(append_warning_summary(summary, &out));
     Ok(out)
 }

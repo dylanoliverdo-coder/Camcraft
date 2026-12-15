@@ -11,7 +11,9 @@
 //! Provenance: our own UI over plain datum-face practice; no vendor
 //! material consulted.
 
-use egui::{ComboBox, RichText, Ui};
+use egui::{RichText, Ui};
+
+use super::layout::kit_choice;
 
 use camcraft_app::cl::ArcPlane;
 use camcraft_app::commands::AlignPartToSetup;
@@ -19,6 +21,9 @@ use camcraft_app::pick::{self, PlaneLay};
 
 use crate::pick_words;
 use crate::state::{CommandKind, State};
+
+/// The least width of this page's dropdowns; one grows to fit its text (#6302).
+const PICK_W: f32 = 190.0;
 
 const PLANES: [ArcPlane; 3] = [ArcPlane::Xy, ArcPlane::Xz, ArcPlane::Yz];
 
@@ -44,7 +49,7 @@ impl Default for Draft {
 
 /// One setup row's control.
 pub(super) fn row(ui: &mut Ui, state: &mut State, setup: &str) {
-    let id = ui.id().with(("setup_plane_draft", setup));
+    let id = ui.scope_id().with(("setup_plane_draft", setup));
     let mut d: Draft = ui.data_mut(|m| *m.get_temp_mut_or_insert_with(id, Draft::default));
     if !state.setup_pick_rows.iter().any(|s| s == setup) {
         state.setup_pick_rows.push(setup.to_owned()); // #664
@@ -70,15 +75,11 @@ pub(super) fn row(ui: &mut Ui, state: &mut State, setup: &str) {
     });
     ui.horizontal(|ui| {
         ui.label("     ");
-        ComboBox::from_id_salt(("setup_plane", setup))
-            .selected_text(pick::plane_label(d.plane))
-            .show_ui(ui, |ui| {
-                for p in PLANES {
-                    ui.selectable_value(&mut d.plane, p, pick::plane_label(p));
-                }
-            })
-            .response
+        let rows: Vec<_> = PLANES.into_iter().map(|p| (p, pick::plane_label(p).to_string(), None)).collect();
+        let r = kit_choice(ui, ("setup_plane", setup), &mut d.plane, &rows, PICK_W)
             .on_hover_text("The plane the picked face is laid on.");
+        // #1119: no label beside it; the combo carries a plain name.
+        let _ = super::fields::named(r, "Face plane");
         ui.checkbox(&mut d.flip, "Face down").on_hover_text(
             "On: the picked face goes down onto the plane, its outside facing -Z for G17, -Y for G18, \
              -X for G19, with the part on top of it. Off: the face looks out along +Z / +Y / +X.",

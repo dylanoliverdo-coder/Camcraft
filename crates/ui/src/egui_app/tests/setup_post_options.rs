@@ -88,6 +88,32 @@ fn the_tool_list_page_exports_the_setups_tools() {
     assert_eq!(state.doc_version, version, "an export is not a command");
 }
 
+#[test]
+fn the_tool_list_page_exports_the_sheet_job_report_by_extension() {
+    let mut harness = shell_harness();
+    harness.state_mut().state.pending.push_back(CommandKind::CreateSetup { name: None, datum_from: None });
+    harness.run_steps(2);
+    crate::actions::target(&mut harness.state_mut().state, UiTarget::SetupNode("Setup1".into(), SetupPage::Tools));
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Export job report…").is_some(), "the #4590 export button is on the page");
+    let version = harness.state().state.doc_version;
+    for (ext, format, head) in [
+        ("html", camcraft_app::sheet_report::Format::Html, "<!doctype html>"),
+        ("json", camcraft_app::sheet_report::Format::Json, "{\n  \"setup\": \"Setup1\""),
+        ("csv", camcraft_app::sheet_report::Format::Csv, "Field,Value\r\nSetup,Setup1\r\n"),
+    ] {
+        let path = std::env::temp_dir().join(format!("camcraft-4590-ui-{}.{ext}", std::process::id()));
+        let state = &mut harness.state_mut().state;
+        run(state, CommandKind::SheetReportExport { setup: Some("Setup1".into()), path: Some(path.clone()) });
+        let text = std::fs::read_to_string(&path).expect("written");
+        let _ = std::fs::remove_file(&path);
+        assert!(text.starts_with(head), "{ext}: {text}");
+        assert_eq!(text, camcraft_app::sheet_report::render(&state.world, Some("Setup1"), format));
+        assert!(state.status.starts_with("job report written to "), "{}", state.status);
+    }
+    assert_eq!(harness.state().state.doc_version, version, "an export is not a command");
+}
+
 // The UI switch reaches the post engine through the same options object as a real post.
 fn explain_program(options: PostOptions) -> String {
     let cps = r#"explains = "paren";

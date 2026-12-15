@@ -1,5 +1,5 @@
 {
-  "version": 76,
+  "version": 88,
   "machine": {
     "path": "built-in: Lathe",
     "machine": {
@@ -75,6 +75,7 @@
         "material_group": "aluminum",
         "rpm": 2000.0,
         "feed": 60.0,
+        "tool_material": "carbide",
         "number": 1
       }
     },
@@ -119,7 +120,7 @@
             "plunge_feed": 40.0
           }
         },
-        "stamp": 927847941135173140,
+        "stamp": 9063461348522303110,
         "cache": {
           "moves": [
             {
@@ -267,7 +268,7 @@
             "plunge_feed": 40.0
           }
         },
-        "stamp": 5061023982338156630,
+        "stamp": 6683245474693955306,
         "cache": {
           "moves": [
             {
@@ -419,7 +420,7 @@
             "inspect_tol": 0.0
           }
         },
-        "stamp": 334344936400781048,
+        "stamp": 7339008442652246209,
         "cache": {
           "moves": [
             {
@@ -1309,7 +1310,8 @@
         "datum_from": "",
         "post": {
           "named": "Fanuc Lathe"
-        }
+        },
+        "order": 0
       }
     },
     {

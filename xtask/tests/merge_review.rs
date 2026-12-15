@@ -99,11 +99,7 @@ esac
 
     fn assert_both_endpoints(&self) {
         let calls = fs::read_to_string(self.0.join("calls")).unwrap();
-        for endpoint in [
-            "collaborators",
-            "issues/2377/comments",
-            "pulls/2377/reviews",
-        ] {
+        for endpoint in ["issues/2377/comments", "pulls/2377/reviews"] {
             assert!(
                 calls
                     .lines()
@@ -183,12 +179,18 @@ fn latest_current_marker_supersedes_older_stale_review() {
 }
 
 #[test]
-fn outsider_marker_does_not_supersede_collaborator() {
+fn outsider_marker_supersedes_like_a_collaborators() {
+    // The maintainer's order of 2026-12-10: a contributor's review counts.
     let fixture = Fixture::new(
         &marker("reviewer", "17", STALE),
         &marker("outsider", "18", HEAD),
     );
-    assert_warning(&fixture.run(false));
+    let output = fixture.run(false);
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]
@@ -211,7 +213,6 @@ fn current_short_marker_and_absent_marker_do_not_warn() {
     for comments in [
         marker("reviewer", "17", "0f4837f4c"),
         String::new(),
-        marker("outsider", "17", STALE),
     ] {
         let fixture = Fixture::new(&comments, "");
         let output = fixture.run(false);

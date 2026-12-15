@@ -40,10 +40,11 @@ pub struct WireSync {
 
 /// Start collecting sync points: Vertex mode, and no waiting half.
 pub fn arm(state: &mut State) {
+    crate::pick_collectors::activate(state, crate::pick_collectors::Collector::WireSync);
     state.wire_sync.armed = true;
     state.wire_sync.half = None;
     state.geo_pick = GeoPick::Vertex;
-    state.status = String::from("wire sync: click a vertex of the upper profile");
+    *state.status = String::from("wire sync: click a vertex of the upper profile");
 }
 
 /// Stop collecting.
@@ -70,27 +71,27 @@ fn pairs_mut(state: &mut State) -> Option<&mut Vec<WireSyncPair>> {
 pub fn take(state: &mut State, pick: GeoSel) {
     let FeatureSel::Vertex(id) = pick.feature else {
         let what = camcraft_app::pick::geo_label(&state.world, &pick);
-        state.status = format!("wire sync: {what} is not a vertex - click a corner of a profile");
+        *state.status = format!("wire sync: {what} is not a vertex - click a corner of a profile");
         return;
     };
     let Some(w) = crate::vertex_pick::vertex_world(state, &pick.entity, id) else {
-        state.status = format!("wire sync: the vertex of '{}' is no longer in the model", pick.entity);
+        *state.status = format!("wire sync: the vertex of '{}' is no longer in the model", pick.entity);
         return;
     };
     if !w.iter().all(|v| v.is_finite()) {
-        state.status = String::from("wire sync: that vertex has no finite position");
+        *state.status = String::from("wire sync: that vertex has no finite position");
         return;
     }
     let half = state.wire_sync.half;
     let Some(pairs) = pairs_mut(state) else {
         disarm(state);
-        state.status = String::from("wire sync: the open operation is not paired by sync points - pick stopped");
+        *state.status = String::from("wire sync: the open operation is not paired by sync points - pick stopped");
         return;
     };
     let waiting = half.filter(|_| pairs.last().is_some_and(|p| p.upper.is_some() && p.lower.is_none()));
     if let Some(up) = waiting {
         if up[2] - w[2] <= MIN_DROP {
-            state.status = format!(
+            *state.status = format!(
                 "wire sync: the lower point (Z{:.3}) must lie below the upper point (Z{:.3}) - click a vertex of the lower profile",
                 w[2], up[2]
             );
@@ -102,16 +103,16 @@ pub fn take(state: &mut State, pick: GeoSel) {
         let n = pairs.len();
         state.wire_sync.half = None;
         state.wire_sync.rulings.push(Ruling { upper: up, lower: w });
-        state.status = format!("wire sync: pair {n} stated - click the upper point of pair {}, or Apply", n + 1);
+        *state.status = format!("wire sync: pair {n} stated - click the upper point of pair {}, or Apply", n + 1);
     } else {
         if pairs.len() >= SYNC_PAIRS_MAX {
-            state.status = format!("wire sync: {SYNC_PAIRS_MAX} pairs are the most an operation stores");
+            *state.status = format!("wire sync: {SYNC_PAIRS_MAX} pairs are the most an operation stores");
             return;
         }
         pairs.push(WireSyncPair { upper: Some([w[0], w[1]]), lower: None });
         let n = pairs.len();
         state.wire_sync.half = Some(w);
-        state.status = format!("wire sync: upper point of pair {n} picked - click a vertex of the lower profile");
+        *state.status = format!("wire sync: upper point of pair {n} picked - click a vertex of the lower profile");
     }
 }
 

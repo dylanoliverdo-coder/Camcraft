@@ -75,13 +75,15 @@ pub enum Kind {
     Parallel,
     Offset,
     Flow,
+    /// #6462: end-to-end passes steered by an axial seam chain.
+    Guided,
 }
 
 impl Kind {
     /// Whether the bar lies along +X (Parallel, Flow) or stands on +Z.
     #[must_use]
     pub fn lying(self) -> bool {
-        matches!(self, Kind::Parallel | Kind::Flow)
+        matches!(self, Kind::Parallel | Kind::Flow | Kind::Guided)
     }
 }
 
@@ -94,10 +96,15 @@ pub fn params(kind: Kind) -> OpParams {
     match kind {
         Kind::Contour => OpParams::RotaryContour {
             tolerance: 0.1,
+            chord_tolerance: None,
             clearance_z: Height::fixed(25.0),
             retract_z: None,
             top_z: Height::fixed(16.0),
             bottom_z: Height::fixed(-14.0),
+            clearance_r: None,
+            retract_r: None,
+            top_r: None,
+            bottom_r: None,
             feed: 500.0,
             plunge_feed: 100.0,
             climb: true,
@@ -109,11 +116,16 @@ pub fn params(kind: Kind) -> OpParams {
         },
         Kind::Parallel => OpParams::RotaryParallel {
             tolerance: 0.1,
+            chord_tolerance: None,
             stepover: Some(2.0),
             clearance_z: Height::fixed(25.0),
             retract_z: None,
             top_z: Height::fixed(6.0),
             bottom_z: Height::fixed(1.0),
+            clearance_r: None,
+            retract_r: None,
+            top_r: None,
+            bottom_r: None,
             feed: 500.0,
             plunge_feed: 100.0,
             climb: true,
@@ -131,6 +143,8 @@ pub fn params(kind: Kind) -> OpParams {
             clearance_z: Height::fixed(25.0),
             top_z: Height::fixed(16.0),
             bottom_z: Height::fixed(-14.0),
+            clearance_r: None,
+            top_r: None,
             stepdown: 0.5,
             feed: 500.0,
             plunge_feed: 100.0,
@@ -153,6 +167,23 @@ pub fn params(kind: Kind) -> OpParams {
             feed: 500.0,
             plunge_feed: 100.0,
             climb: true,
+            link_style: camcraft_app::multiaxis::RotaryLinkStyle::Lift,
+            lateral_shift: 0.0,
+            lead_deg: 0.0,
+            lag_deg: 0.0,
+            max_tilt_deg: 60.0,
+            stated_axis: None,
+        },
+        Kind::Guided => OpParams::RotaryGuided {
+            tolerance: 0.1,
+            stepover: Some(2.0),
+            clearance_z: Height::fixed(25.0),
+            retract_z: None,
+            feed: 500.0,
+            plunge_feed: 100.0,
+            climb: true,
+            lateral_shift: 0.0,
+            axial_window: None,
             lead_deg: 0.0,
             lag_deg: 0.0,
             max_tilt_deg: 60.0,
@@ -161,12 +192,35 @@ pub fn params(kind: Kind) -> OpParams {
     }
 }
 
+/// The guided passes' guide (#6462): the laid bar's longest open
+/// feature chain that runs along the axis - a straight seam, so the
+/// passes are axial generatrices end to end.
+pub fn guide_picks(world: &World) -> SrcRef {
+    let e = model::find_by_name(world, "bar").expect("bar");
+    let f = model::features_of(world, &e).expect("features");
+    let best = feature::chains(&f)
+        .into_iter()
+        .filter(|c| !c.closed)
+        .map(|c| {
+            let pts = feature::chain_points(&f, &c);
+            let (lo, hi) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), p| (l.min(p[0]), h.max(p[0])));
+            let off_axis = pts.iter().all(|p| p[1].hypot(p[2]) > 1.0);
+            // One way along the axis: a guide may not turn back.
+            let one_way = pts.windows(2).all(|w| w[1][0] > w[0][0]) || pts.windows(2).all(|w| w[1][0] < w[0][0]);
+            (if off_axis && one_way { hi - lo } else { 0.0 }, c.id)
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .filter(|(len, _)| *len > 10.0)
+        .expect("an axial seam chain on the laid bar");
+    SrcRef::Selection(vec![GeoSel { entity: "bar".into(), feature: FeatureSel::Chain(best.1) }])
+}
+
 /// The flow band's guide chains (#2828's parity fixture): the model's
 /// feature chains whose points all stand at one of the neck band's
 /// two edge rings (x 2 and x 16 on the laid bar) - the pair that
 /// advances about the axis in the same sense, the picks the flow
 /// kernel machines between.
-fn band_picks(world: &World) -> SrcRef {
+pub fn band_picks(world: &World) -> SrcRef {
     let e = model::find_by_name(world, "bar").expect("bar");
     let f = model::features_of(world, &e).expect("features");
     let mut items: Vec<([f64; 3], GeoSel)> = feature::chains(&f)
@@ -221,14 +275,18 @@ fn world_for_machine(kind: Kind, machine: Option<&str>) -> World {
         // The flow kernel's swept-ball guard needs the finer revolve
         // the band suite proves on (72 facets): a 16-gon ring's 22.5
         // deg knots swing the pose past the guard's drift margin.
-        if kind == Kind::Flow { laid_at(72) } else { laid() }
+        if matches!(kind, Kind::Flow | Kind::Guided) { laid_at(72) } else { laid() }
     } else {
         revolve(16)
     };
     h.execute(&world, ImportModel::from_mesh("bar", Mesh::from_facets(mesh)));
     // The flow band is picked, not windowed: its source is the two
     // guide chains the kernel blends between (#2828).
-    let src = if kind == Kind::Flow { band_picks(&world) } else { SrcRef::Entity("bar".into()) };
+    let src = match kind {
+        Kind::Flow => band_picks(&world),
+        Kind::Guided => guide_picks(&world),
+        _ => SrcRef::Entity("bar".into()),
+    };
     let op = CreateOperation::new(&world, "OP", "BN-0600", src, params(kind));
     h.execute(&world, op.expect("create"));
     h.execute(&world, GenerateOperation::new(&world, "OP").expect("generate"));

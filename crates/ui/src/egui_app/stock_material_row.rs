@@ -28,8 +28,9 @@ pub(super) fn stock_material_row(ui: &mut Ui, state: &mut State) {
     names.extend(WorkMaterial::ALL.iter().map(|m| m.label()));
     let mut idx = now.and_then(|m| WorkMaterial::ALL.iter().position(|x| *x == m)).map_or(0, |i| i + 1);
     ui.horizontal(|ui| {
-        ui.label("Workpiece material");
-        combo(ui, "stock.material", &mut idx, &names);
+        // #1119: the label names the combo.
+        let lab = ui.label("Workpiece material");
+        super::layout::named_by(ui, lab.id, |ui| combo(ui, "stock.material", &mut idx, &names));
     })
     .response
     .on_hover_text("Picks each tool's cutting-data row for this setup's operations: the stock's material, else the document's, else the tool's Unknown row");

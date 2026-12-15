@@ -180,6 +180,7 @@ pub(super) fn build_workholding_world() -> World {
     add_catalog_tools(&world, &mut h, &["EM-1000-4FL", "EM-0600-4FL"]);
     let top_clr = Height::of(HeightReference::TopOfStock, 12.0);
     create_and_gen(&world, &mut h, "Face1", "EM-1000-4FL", SrcRef::Stock, OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(), blend_turns: false, blend_radius: None, tilt: None, stepover: 6.0,
         clearance_z: top_clr, cut_z: Height::of(HeightReference::TopOfModel, 0.0),
         top_z: Some(Height::of(HeightReference::TopOfStock, 0.0)), stepdown: Some(1.0),
@@ -187,6 +188,7 @@ pub(super) fn build_workholding_world() -> World {
         picks: Default::default(),
     });
     create_and_gen(&world, &mut h, "2D Contour1", "EM-0600-4FL", SrcRef::Entity("Workpiece".into()), OpParams::Contour {
+        floor_stock: 0.0,
         stock_to_leave: 0.0, clearance_z: top_clr,
         retract_z: Height::of(HeightReference::TopOfStock, 4.0),
         top_z: Height::of(HeightReference::TopOfModel, 0.0),
@@ -194,7 +196,7 @@ pub(super) fn build_workholding_world() -> World {
         stepdown: 2.0, feed: 1200.0, plunge_feed: 300.0, climb: true, side: Side::Outside,
         lead: Lead::Arc { radius: 4.0 }, tolerance: 0.01, tab_count: 0, tab_width: 8.0,
         tab_height: 3.0, entry: Entry3D::Plunge, helix_radius: 1.0, blend_turns: false, blend_radius: None,
-        links: Links::PLANAR, tilt: None, chain_overrides: Vec::new(),
+        links: Links::PLANAR, tilt: None, chain_overrides: Vec::new(), finish: None, finish_feed: None,
         picks: Default::default(),
     });
     world
@@ -223,6 +225,7 @@ pub(super) fn build_3d_world() -> World {
     });
     create_and_gen(&world, &mut h, "3D Finish1", "BN-0600", SrcRef::Entity("Mold".into()), OpParams::Finish3D {
         pattern: FinishPattern::Parallel, direction_angle: 0.0, stepover: Some(2.0), tolerance: 0.08,
+        chord_tolerance: None,
         clearance_z: top_clr, retract_z: Some(ret_z),
         top_z: Height::of(HeightReference::TopOfModel, 0.0),
         bottom_z: Height::of(HeightReference::BottomOfModel, 0.0),
@@ -233,6 +236,7 @@ pub(super) fn build_3d_world() -> World {
         // Jump link is the pre-gap-link behaviour, as the text states.
         gap_link: camcraft_app::finishing3d::GapLink::Jump,
         waterlines: true,
+        stepdown: None,
         pass_start: camcraft_app::machining2d::PassStart::Auto,
         picks: Default::default(),
     });
@@ -249,7 +253,7 @@ pub(super) fn build_multiaxis_world() -> World {
 
     add_catalog_tools(&world, &mut h, &["BN-0600", "EM-0600-4FL"]);
     create_and_gen(&world, &mut h, "Swarf1", "BN-0600", SrcRef::Entity("Blade".into()), OpParams::Swarf {
-        tolerance: 0.1, stepover: Some(2.0), clearance_z: Height::fixed(24.0), retract_z: None,
+        tolerance: 0.1, chord_tolerance: None, stepover: Some(2.0), clearance_z: Height::fixed(24.0), retract_z: None,
         top_z: Height::fixed(12.0), bottom_z: Height::fixed(3.0), feed: 500.0, plunge_feed: 120.0,
         climb: true, lead_deg: 15.0, lag_deg: 0.0, max_tilt_deg: 60.0,
         picks: Default::default(),
@@ -261,6 +265,7 @@ pub(super) fn build_multiaxis_world() -> World {
     set_box_stock(&world, &mut h, [54.0, 40.0, 22.0], [100.0, 0.0, 0.0], "stock2");
     set_wcs(&world, &mut h, [100.0, 0.0, 20.0], "wcs2");
     create_and_gen(&world, &mut h, "Indexed Face1", "EM-0600-4FL", SrcRef::Stock, OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(), blend_turns: false, blend_radius: None,
         // Preserve the persisted legacy basis of this documented unsafe example.
         tilt: Some(Tilt { basis_version: 0, a_deg: 0.0, b_deg: 20.0, origin: [100.0, 0.0, 20.0] }),

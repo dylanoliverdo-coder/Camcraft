@@ -301,12 +301,14 @@ fn rotate_about_a_preserves_the_axis_when_an_arc_collapses() {
         b.set_axis(Some([1.0, 0.0, 0.0]));
         b.push(MoveKind::Rapid, p(1.0, 0.0, 0.0), None);
         b.set_axis(Some([0.0, 0.0, 1.0]));
+        b.push(MoveKind::Feed, endpoint, Some(100.0));
+        let mut src = b.finish();
         if use_arc {
-            b.push_arc(MoveKind::Feed, endpoint, Some(100.0), Point2::new(0.0, 0.0), true);
-        } else {
-            b.push(MoveKind::Feed, endpoint, Some(100.0));
+            // #3463: the builder gives this 0.1 um arc as its line; a
+            // recorded path can still hold it as an arc.
+            let m = src.moves.pop().expect("the feed");
+            src.moves.push(m.with_arc(Point2::new(0.0, 0.0), true));
         }
-        let src = b.finish();
         assert_eq!(src.has_arcs(), use_arc);
         let out = rotate_about_axis(&src, RotaryAxis::A, p(0.0, 0.0, 0.0), 90.0, 0.01)
             .expect("finite transform");
@@ -323,8 +325,11 @@ fn rotate_about_a_preserves_the_axis_when_an_arc_collapses() {
     let mut b = PathBuilder::new(p(1.0, 0.0, 1.0));
     b.set_axis(Some([0.0, 0.0, 1.0]));
     b.push(MoveKind::Rapid, p(1.0, 0.0, 0.0), None);
-    b.push_arc(MoveKind::Feed, endpoint, Some(100.0), Point2::new(0.0, 0.0), true);
-    let out = rotate_about_axis(&b.finish(), RotaryAxis::A, p(0.0, 0.0, 0.0), 90.0, 0.01)
+    b.push(MoveKind::Feed, endpoint, Some(100.0));
+    let mut src = b.finish();
+    let m = src.moves.pop().expect("the feed");
+    src.moves.push(m.with_arc(Point2::new(0.0, 0.0), true));
+    let out = rotate_about_axis(&src, RotaryAxis::A, p(0.0, 0.0, 0.0), 90.0, 0.01)
         .expect("finite transform");
     assert_eq!(out.moves.len(), 1, "an unchanged pose adds no motion");
     assert_eq!(out.moves[0].axis, Some([0.0, -1.0, 0.0]));

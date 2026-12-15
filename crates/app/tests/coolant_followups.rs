@@ -2,7 +2,8 @@
 //! a Flood op on a machine whose list states no flood code is refused,
 //! a post that does not declare `coolantModes` refuses non-Flood asks,
 //! machine names read through spelling variants, and the owed paths -
-//! the Fanuc Lathe post, M88 on the shipped mill-turn, Mist then Flood.
+//! the Fanuc Lathe post, M88 on the shipped mill-turn, Mist then Flood,
+//! and the Haas off code of each coolant option (#1977).
 //!
 //! Gate map (M4.4): covers app::posting, post::post (engine, js),
 //! post::machine (COOLANT_KINDS), assets/posts/*.cps,
@@ -29,6 +30,7 @@ const LATHE_CPS: &str = include_str!("../../../assets/posts/fanuc-lathe.cps");
 
 fn face_params(cut_z: f64) -> OpParams {
     OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         blend_turns: false, blend_radius: None,
         tilt: None,
@@ -196,6 +198,52 @@ fn every_mill_post_switches_mist_then_flood_with_m9_between() {
             assert!(m7[0] < m9[0] && m9[0] < m8[0] && m8[0] < m9[1], "{name}: mist, off, flood, off: {}", out.program);
         }
     }
+}
+
+#[test]
+fn haas_stops_each_coolant_option_with_its_own_off_code() {
+    // #1977: Haas Mill NGC Operator's Manual 2025 - M89 stops M88
+    // (p. 449), M84 stops M83 (p. 449), M74 stops M73 (p. 447). M9 stops
+    // only flood and shower, so it never ends one of these.
+    for (air, off) in [("M83", "M84"), ("M73", "M74")] {
+        let (world, mut history) = two_faces(CoolantMode::ThroughTool, CoolantMode::Air);
+        mount(&world, &mut history, vec![coolant("Flood", "M8"), coolant("Through-spindle", "M88"), coolant("Air", air)]);
+        let out = post_with(&world, script("Haas"));
+        assert!(out.warnings.is_empty(), "{air}: {:?}", out.warnings);
+        let (m88, m89, on, stop) = (
+            lines_with(&out.program, "M88"),
+            lines_with(&out.program, "M89"),
+            lines_with(&out.program, air),
+            lines_with(&out.program, off),
+        );
+        assert_eq!((m88.len(), m89.len(), on.len(), stop.len()), (1, 1, 1, 1), "{air}: {}", out.program);
+        assert!(m88[0] < m89[0] && m89[0] < on[0] && on[0] < stop[0], "{air}: TSC on, off, air on, off: {}", out.program);
+        assert!(lines_with(&out.program, "M9").is_empty(), "{air}: M9 does not stop these: {}", out.program);
+    }
+}
+
+#[test]
+fn haas_starts_through_spindle_coolant_before_the_spindle() {
+    // #5367: the Haas manual commands M88 before the spindle speed
+    // (Mill NGC Operator's Manual 2025, p. 449). Flood keeps its place
+    // after `S.. M3`, and M89 still ends the section before M5.
+    let (world, mut history) = two_faces(CoolantMode::ThroughTool, CoolantMode::Flood);
+    mount(&world, &mut history, vec![coolant("Flood", "M8"), coolant("Through-spindle", "M88")]);
+    let out = post_with(&world, script("Haas"));
+    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+    let p = &out.program;
+    let (m6, m88, m3, m89, m5, m8) = (
+        lines_with(p, "M6"),
+        lines_with(p, "M88"),
+        lines_with(p, "M3"),
+        lines_with(p, "M89"),
+        lines_with(p, "M5"),
+        lines_with(p, "M8"),
+    );
+    assert_eq!((m6.len(), m88.len(), m3.len(), m89.len(), m8.len()), (2, 1, 2, 1, 1), "{p}");
+    assert!(m6[0] < m88[0] && m88[0] < m3[0], "tool 1: T M6, then M88, then S.. M3: {p}");
+    assert!(m3[0] < m89[0] && m5.iter().any(|&l| m89[0] < l && l < m6[1]), "tool 1: M89, then M5, before the next tool: {p}");
+    assert!(m6[1] < m3[1] && m3[1] < m8[0], "tool 2: S.. M3, then M8: {p}");
 }
 
 #[test]

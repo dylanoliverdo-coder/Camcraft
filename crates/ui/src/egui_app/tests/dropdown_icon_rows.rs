@@ -35,20 +35,20 @@ fn icons_and_texts(h: &Harness<'static, ShellUi>) -> (Vec<Rect>, Vec<(String, Po
     (icons, texts)
 }
 
+/// The window width of these tests (#5500: narrow enough to trim the 2D tab).
+const NARROW: f32 = 900.0;
+
 /// Open the Mill2D section drop under the active theme and measure its
 /// first row: the row rect, the icon rect in it, the label x.
 fn first_op_row(h: &mut Harness<'static, ShellUi>) -> (Rect, Rect, f32) {
-    let pal = theme::current();
-    // `Harness::build_ui_state` wraps the frame in an 8 px CentralPanel margin.
-    let strip = Rect::from_min_size(Pos2::new(8.0, 8.0), Vec2::new(1280.0 - 16.0, theme::ribbon_h(&pal)));
-    let plan = panes::ribbon_plan(camcraft_app::machine::Kind::Mill, &[]);
-    let (_, _, _, drops) = panes::ribbon_cells(strip, &pal, &plan);
-    let drop = drops.iter().find(|d| d.section == Section::Mill2D).expect("Mill2D drop");
-    let (cmd, row) = drop.rows[0];
-    let Cmd::Create(i) = cmd else { panic!("the first Mill2D row creates an operation") };
-    let label = panes::TYPES[i];
+    // #5889: the Create group's menu lists every kind; the rows are the
+    // ones the frame drew.
     h.state_mut().state.ribbon_more = Some(Section::Mill2D);
     h.run_steps(2);
+    let rows = super::ribbon_kit_row::drop_rows(h);
+    let (cmd, row) = *rows.first().expect("the Mill2D menu has rows");
+    let Cmd::Create(i) = cmd else { panic!("the first Mill2D row creates an operation") };
+    let label = panes::TYPES[i];
     let (icons, texts) = icons_and_texts(h);
     h.state_mut().state.ribbon_more = None;
     h.run_steps(1);
@@ -68,7 +68,7 @@ fn first_op_row(h: &mut Harness<'static, ShellUi>) -> (Rect, Rect, f32) {
 fn op_dropdown_icon_and_label_follow_menu_metrics() {
     let _g = snapshot_guard();
     let _restore = RestoreDark;
-    let mut h = shell_harness();
+    let mut h = Harness::builder().with_size(Vec2::new(NARROW, 720.0)).build_ui_state(frame, ShellUi::seeded());
     h.run_steps(2);
 
     // Default theme: main's 4 / 16 / 28 row, now derived from the metrics.

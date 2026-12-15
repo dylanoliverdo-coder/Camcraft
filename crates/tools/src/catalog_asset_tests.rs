@@ -6,16 +6,22 @@
 use crate::catalog_asset::{CATALOG_JSON, parse_catalog};
 use crate::tools::{Tool, ToolKind, ToolMaterial, catalog, probe_tool, torch_tool};
 
-const ORDER: [&str; 63] = [
+const ORDER: [&str; 89] = [
     "EM-0200-2FL", "EM-0300-2FL", "EM-0400-2FL", "EM-0600-4FL", "EM-0800-4FL", "EM-1000-4FL", "EM-1200-2FL",
     // #3036: BN-0300, BB-0600-R1 and the metric tap-drill and clearance drills sit in their families.
     "BN-0300", "BN-0600", "BN-1000", "BB-0600-R1", "BB-1000-R1",
     "DR-0200", "DR-0250", "DR-0300", "DR-0330", "DR-0340", "DR-0400", "DR-0420", "DR-0450", "DR-0500", "DR-0550",
-    "DR-0600", "DR-0660", "DR-0680", "DR-0850", "DR-0900", "DR-1020", "DR-1100", "DR-1350", "CM-0400-90", "CM-0600-90",
+    "DR-0600", "DR-0660", "DR-0680", "DR-0800", "DR-0850", "DR-0900", "DR-1000", "DR-1020", "DR-1100", "DR-1200",
+    "DR-1350",
+    // #6130: jobber-length metric drills (DIN 338 proportions).
+    "DRJ-0200", "DRJ-0250", "DRJ-0300", "DRJ-0330", "DRJ-0400", "DRJ-0420", "DRJ-0500", "DRJ-0550", "DRJ-0600",
+    "DRJ-0680", "DRJ-0800", "DRJ-0850", "DRJ-1000", "DRJ-1020", "DRJ-1200",
+    "CM-0400-90", "CM-0600-90",
     "CM-1000-90",
     // #3368: a flat-tip chamfer mill, a tapered flat end mill and a tapered ball nose.
     "CM-0600-90-F10", "TE-0250-03-F10", "TB-0160-01-R05",
-    "TAP-M4", "TAP-M6", "BR-1000", "TN-1600-0R8", "GT-0200", "GT-0300", "TD-0866-60", "TD-1732-60",
+    "TAP-M3", "TAP-M4", "TAP-M5", "TAP-M6", "TAP-M8", "TAP-M10", "TAP-M12",
+    "BR-1000", "TN-1600-0R8", "GT-0200", "GT-0300", "TD-0866-60", "TD-1732-60",
     "FG-0600-04", "FG-1200-08", "PRB-0400", "PT-KERF-150", "EDM-E10X6", "TM-0600-P125", "TMS-0600-P050-150", "EDM-W025",
     // #1444: the undercut cutters.
     "TS-2000-0600", "KS-1600-0300", "DT-2000-60", "LP-1000",
@@ -23,6 +29,10 @@ const ORDER: [&str; 63] = [
     "WJ-KERF-080",
     // #3369: roundover, cove and V-groove form mills, in mm and inch.
     "FM-RO-R6", "FM-RO-R0250IN", "FM-CV-R6", "FM-CV-R0250IN", "FM-VG-90-12", "FM-VG-90-0500IN",
+    // #4081: the laser head.
+    "LZ-KERF-020",
+    // #3573: a 6 mm reamer and an 11 mm counterbore.
+    "RM-0600", "CB-1100",
 ];
 
 fn tool(name: &str) -> Tool {
@@ -119,6 +129,8 @@ fn the_json_catalog_keeps_the_old_tables_values() {
     assert_eq!(format!("{:?}", tool("EDM-W025")), format!("{:?}", crate::wire::wire_tool(0.25)));
     // #1883: the nozzle row is waterjet_tool(0.8), the kerf the golden plate cuts with.
     assert_eq!(format!("{:?}", tool("WJ-KERF-080")), format!("{:?}", crate::waterjet::waterjet_tool(0.8)));
+    // #4081: the laser head row is laser_tool(0.2).
+    assert_eq!(format!("{:?}", tool("LZ-KERF-020")), format!("{:?}", crate::laser::laser_tool(0.2)));
 }
 
 /// #3036: the small ball, the small bull nose, and a tap drill and a
@@ -229,5 +241,63 @@ fn the_catalog_form_mills_cut_at_their_catalogue_diameter() {
         let widest = m.points().iter().fold(0.0_f64, |r, p| r.max(p.r));
         assert!((2.0 * widest - d).abs() < 1e-9, "{name}: cuts at {} mm", 2.0 * widest);
         assert_eq!(m.cutting().contains(&false), pilot > 0.0, "{name}: only a pilot does not cut");
+    }
+}
+
+/// #3457: the five lathe catalog tools state carbide inserts, and
+/// TN-1600-0R8's default rpm fits the Tormach 15L Slant-PRO (2500 max).
+#[test]
+fn lathe_catalog_tools_state_carbide_and_fit_tormach_15l() {
+    for name in ["TN-1600-0R8", "GT-0200", "GT-0300", "TD-0866-60", "TD-1732-60"] {
+        let t = tool(name);
+        assert_eq!(t.tool_material, Some(ToolMaterial::Carbide), "{name} must state carbide");
+    }
+    let tn = tool("TN-1600-0R8");
+    assert!(tn.rpm <= 2500.0, "TN-1600-0R8 default rpm {} exceeds Tormach 15L 2500 max", tn.rpm);
+}
+
+/// #6130: jobber-length drills in common metric sizes (including 8 mm and
+/// 10 mm) and coarse taps M3 to M12.
+#[test]
+fn the_catalog_carries_jobber_drills_and_metric_taps_m3_to_m12() {
+    for (stub, jobber, dia, min_jobber_flute) in [
+        ("DR-0200", "DRJ-0200", 2.0, 24.0),
+        ("DR-0250", "DRJ-0250", 2.5, 30.0),
+        ("DR-0300", "DRJ-0300", 3.0, 33.0),
+        ("DR-0330", "DRJ-0330", 3.3, 36.0),
+        ("DR-0400", "DRJ-0400", 4.0, 43.0),
+        ("DR-0420", "DRJ-0420", 4.2, 43.0),
+        ("DR-0500", "DRJ-0500", 5.0, 52.0),
+        ("DR-0550", "DRJ-0550", 5.5, 57.0),
+        ("DR-0600", "DRJ-0600", 6.0, 57.0),
+        ("DR-0680", "DRJ-0680", 6.8, 69.0),
+        ("DR-0800", "DRJ-0800", 8.0, 75.0),
+        ("DR-0850", "DRJ-0850", 8.5, 75.0),
+        ("DR-1000", "DRJ-1000", 10.0, 87.0),
+        ("DR-1020", "DRJ-1020", 10.2, 87.0),
+        ("DR-1200", "DRJ-1200", 12.0, 101.0),
+    ] {
+        let s = tool(stub);
+        let j = tool(jobber);
+        assert_eq!((s.kind, s.diameter), (ToolKind::Drill, dia), "{stub}");
+        assert_eq!((j.kind, j.diameter, j.tip_angle, j.shank_d), (ToolKind::Drill, dia, 118.0, dia), "{jobber}");
+        assert!(j.flute_len >= min_jobber_flute && j.flute_len > s.flute_len * 2.0, "{jobber} flute {} vs {stub} {}", j.flute_len, s.flute_len);
+        assert!(j.rpm > 0.0 && j.feed > 0.0 && j.is_sane(), "{jobber}");
+    }
+    let jobbers: Vec<_> = catalog().into_iter().filter(|(n, _)| n.starts_with("DRJ-")).map(|(_, t)| (t.diameter, t.rpm)).collect();
+    assert!(jobbers.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 >= w[1].1), "{jobbers:?}");
+
+    for (name, dia, pitch) in [
+        ("TAP-M3", 3.0, 0.5),
+        ("TAP-M4", 4.0, 0.7),
+        ("TAP-M5", 5.0, 0.8),
+        ("TAP-M6", 6.0, 1.0),
+        ("TAP-M8", 8.0, 1.25),
+        ("TAP-M10", 10.0, 1.5),
+        ("TAP-M12", 12.0, 1.75),
+    ] {
+        let t = tool(name);
+        assert_eq!((t.kind, t.diameter, t.pitch), (ToolKind::Tap, dia, pitch), "{name}");
+        assert!(t.flute_len > dia && t.rpm > 0.0 && t.feed > 0.0 && t.is_sane(), "{name}");
     }
 }

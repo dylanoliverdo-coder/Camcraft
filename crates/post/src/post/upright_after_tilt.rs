@@ -9,7 +9,7 @@
 //! the return, at a safe height, before the first X/Y traverse. A script
 //! that declares `uprightReturn = true` says it does that; each
 //! shipped post that declares it has a posting test of the real order
-//! (`crates/post/tests/upright_after_tilt.rs`). A script without it
+//! (`crates/post/tests/script_rotary/upright_after_tilt.rs`). A script without it
 //! (a user's own `PostRef::File`) gets no such program: the engine
 //! refuses it by name, because the cut would run at the old lean.
 
@@ -38,6 +38,17 @@ pub(super) fn refusal(s: &mut Script, records: &[Record]) -> Result<Option<Strin
     Ok(first_unstated_return(records))
 }
 
+/// Whether a motion record of the first section commands a rotary off
+/// zero (#3364). The engine publishes it as `programFirstSectionTilted`
+/// before `onOpen`: a script that describes the part in upright axes
+/// ahead of the first motion must know this before it writes the block.
+pub(super) fn first_section_tilted(records: &[Record]) -> bool {
+    let first = super::wcs_rotate::chunk_bounds(records).into_iter().next();
+    first.and_then(|(a, b)| records.get(a..b)).unwrap_or_default().iter().any(|r| {
+        matches!(r, Record::Move(m) if m.abc.is_some_and(|abc| abc.iter().any(|v| !v.is_finite() || v.abs() > TOL_DEG)))
+    })
+}
+
 /// The pure law over the stream (no script).
 fn first_unstated_return(records: &[Record]) -> Option<String> {
     // The modal A/B/C that the control holds, from the last move that
@@ -47,12 +58,13 @@ fn first_unstated_return(records: &[Record]) -> Option<String> {
     let mut tilted_by: Option<String> = None;
     for chunk in super::wcs_rotate::chunk_bounds(records).into_iter().filter_map(|(a, b)| records.get(a..b)) {
         let name = operation_name(chunk);
-        // The first record that commands motion. A canned cycle states no
-        // rotary angle, so a cycle before any `Move` opens the section at
+        // The first record that commands motion. A canned cycle or a
+        // probe motion (`Guard`, `Touch`, `Retreat`) states no rotary
+        // angle, so any of them before a `Move` opens the section at
         // the modal (old) lean, the same as an unstated move.
         let first = chunk.iter().find_map(|r| match r {
             Record::Move(m) => Some(m.abc),
-            Record::Cycle(_) => Some(None),
+            Record::Cycle(_) | Record::Guard(_) | Record::Touch(_) | Record::Retreat(_) => Some(None),
             _ => None,
         });
         let Some(first_abc) = first else { continue };
@@ -96,7 +108,7 @@ fn is_live_tool(chunk: &[Record]) -> bool {
 
 fn text(op: &str, prev: &str) -> String {
     format!(
-        "operation {op:?} follows the tilted operation {prev:?} and states no rotary angles - the post script does not declare uprightReturn = true, so nothing returns the rotaries to zero at a safe height and the cut would run at the old tilt; post with a script that declares uprightReturn (fanuc, doosan-dnm, mach4, tormach) or add the return to the script and declare it"
+        "operation {op:?} follows the tilted operation {prev:?} and states no rotary angles - the post script does not declare uprightReturn = true, so nothing returns the rotaries to zero at a safe height and the cut would run at the old tilt; post with a script that declares uprightReturn (fanuc, doosan-dnm, haas, mach4, tormach) or add the return to the script and declare it"
     )
 }
 
@@ -105,6 +117,7 @@ mod tests {
     use super::*;
     use crate::cl::{CycleKind, MoveKind};
     use crate::post::cnc::{CycleRec, MoveRec};
+    use crate::post::probe_rec::{GuardRec, RetreatRec, TouchRec};
     use serde_json::json;
 
     fn op(name: &str) -> Record {
@@ -165,6 +178,46 @@ mod tests {
     fn a_cycle_before_a_later_stated_zero_is_refused() {
         let r = [section("Lean", vec![mv(Some([0.0, 20.0, 0.0]))]), section("FlatDrill", vec![cycle(), mv(Some([0.0; 3]))])].concat();
         assert!(first_unstated_return(&r).is_some());
+    }
+
+    fn guard() -> Record {
+        Record::Guard(GuardRec { to: [0.0, 0.0, 10.0], feed: 300.0 })
+    }
+
+    fn touch() -> Record {
+        Record::Touch(TouchRec { target: [0.0, 0.0, -1.0], expect: [0.0, 0.0, 0.0], feed: 300.0, measure: Some(0) })
+    }
+
+    fn retreat() -> Record {
+        Record::Retreat(RetreatRec { delta: [0.0, 0.0, 1.0], expect: [0.0, 0.0, 1.0], feed: 300.0 })
+    }
+
+    #[test]
+    fn a_probe_motion_opening_an_upright_section_after_a_lean_is_refused_by_name() {
+        for (label, rec) in [("guard", guard()), ("touch", touch()), ("retreat", retreat())] {
+            let only = [section("Lean", vec![mv(Some([0.0, 20.0, 0.0]))]), section("FlatProbe", vec![rec.clone()])].concat();
+            let why = first_unstated_return(&only).unwrap_or_else(|| panic!("{label} alone must refuse"));
+            assert!(why.contains("\"FlatProbe\"") && why.contains("\"Lean\"") && why.contains("uprightReturn"), "{label}: {why}");
+
+            let before_zero = [
+                section("Lean", vec![mv(Some([0.0, 20.0, 0.0]))]),
+                section("FlatProbe", vec![rec, mv(Some([0.0; 3]))]),
+            ]
+            .concat();
+            let why_zero = first_unstated_return(&before_zero).unwrap_or_else(|| panic!("{label} before zero must refuse"));
+            assert!(why_zero.contains("\"FlatProbe\"") && why_zero.contains("\"Lean\""), "{label}: {why_zero}");
+        }
+    }
+
+    #[test]
+    fn only_the_first_section_decides_whether_the_program_opens_tilted() {
+        let lean = || section("Lean", vec![mv(Some([0.0; 3])), mv(Some([0.0, 20.0, 0.0]))]);
+        let flat = || section("Flat", vec![mv(Some([0.0; 3])), mv(None)]);
+        assert!(first_section_tilted(&[lean(), flat()].concat()));
+        assert!(!first_section_tilted(&[flat(), lean()].concat()));
+        assert!(first_section_tilted(&section("Table", vec![mv(Some([0.0, 0.0, 90.0]))])));
+        assert!(first_section_tilted(&section("Bad", vec![mv(Some([f64::NAN, 0.0, 0.0]))])));
+        assert!(!first_section_tilted(&[]));
     }
 
     #[test]

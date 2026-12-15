@@ -1,7 +1,7 @@
 //! Split from `stock_sim.rs` by M5.0.1; structure only.
 
 use super::dexel_arc::Atom;
-use super::kernel::{MAX_CELLS_PER_AXIS, StockError};
+use super::kernel::{cells_across, MAX_CELLS_PER_AXIS, StockError};
 use super::tiles::{Tile, TILE};
 
 use crate::cl::{Move, MoveKind};
@@ -44,8 +44,7 @@ impl Dexel {
         {
             return Err(StockError::Invalid("stock box and cell must be finite, box non-empty, cell positive".into()));
         }
-        let nx = ((x1 - x0) / cell).ceil() as usize;
-        let ny = ((y1 - y0) / cell).ceil() as usize;
+        let (nx, ny) = (cells_across(x1 - x0, cell), cells_across(y1 - y0, cell));
         if nx == 0 || ny == 0 || nx > MAX_CELLS_PER_AXIS || ny > MAX_CELLS_PER_AXIS {
             return Err(StockError::Invalid(format!(
                 "grid would be {nx}x{ny} cells; at most {MAX_CELLS_PER_AXIS} per axis"
@@ -247,7 +246,7 @@ impl Dexel {
             None => self.cut_taper(m.from, m.to, r, cone),
             // XZ / YZ arcs (M11.2 A): their own 3-D chords.
             Some(arc) if !arc.plane.is_xy() => {
-                for (a, b) in m.segments3(chord_tol) {
+                for (a, b) in super::arc_true::arc_chords3(m, chord_tol) {
                     self.cut_taper(a, b, r, cone);
                 }
             }
@@ -273,7 +272,7 @@ impl Dexel {
             ),
             // XZ / YZ arcs (M11.2 A): their own 3-D chords, lifted.
             Some(arc) if !arc.plane.is_xy() => {
-                for (a, b) in m.segments3(chord_tol) {
+                for (a, b) in super::arc_true::arc_chords3(m, chord_tol) {
                     self.cut_ball(
                         Point3::new(a.x, a.y, a.z + r),
                         Point3::new(b.x, b.y, b.z + r),
@@ -301,7 +300,7 @@ impl Dexel {
             None => self.cut_chord(m.from, m.to, r),
             // XZ / YZ arcs (M11.2 A): their own 3-D chords.
             Some(arc) if !arc.plane.is_xy() => {
-                for (a, b) in m.segments3(chord_tol) {
+                for (a, b) in super::arc_true::arc_chords3(m, chord_tol) {
                     self.cut_chord(a, b, r);
                 }
             }
@@ -408,20 +407,19 @@ pub fn reach(wx: f64, wy: f64, dx: f64, dy: f64, r: f64) -> Option<(f64, f64)> {
     }
 }
 
-/// One merged strip: cells `ia..ib` of row `iy`, as a closed rectangle.
-pub(super) fn strip(x0: f64, y0: f64, cell: f64, ia: usize, ib: usize, iy: usize) -> Result<Region, StockError> {
+/// One merged strip: cells `ia..ib` of row `iy`, as a closed rectangular loop.
+pub(super) fn strip_loop(x0: f64, y0: f64, cell: f64, ia: usize, ib: usize, iy: usize) -> Result<Loop, StockError> {
     let (a, b) = (
         Point2::new(x0 + ia as f64 * cell, y0 + iy as f64 * cell),
         Point2::new(x0 + ib as f64 * cell, y0 + (iy as f64 + 1.0) * cell),
     );
-    let loop_ = Loop::new(vec![
+    Loop::new(vec![
         a,
         Point2::new(b.x, a.y),
         b,
         Point2::new(a.x, b.y),
     ])
-    .map_err(StockError::Geo)?;
-    Region::new(vec![loop_]).map_err(StockError::Geo)
+    .map_err(StockError::Geo)
 }
 
 pub(super) fn fy0(v: f64, y0: f64, cell: f64) -> f64 {

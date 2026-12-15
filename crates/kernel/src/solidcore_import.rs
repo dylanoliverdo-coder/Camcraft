@@ -222,7 +222,7 @@ pub fn write_smb(k: &SolidcoreKernel, s: &Brep) -> Result<Vec<u8>, KernelError> 
         surface_key: &|_: FaceId| ObjectKey(0),
     };
     let mut all = Vec::new();
-    let mut data = BrepData::from_brep(s, &env, &mut all).map_err(|e| failed("write_smb", &e))?;
+    let mut data = BrepData::from_brep(&k.k, s, &env, &mut all).map_err(|e| failed("write_smb", &e))?;
     data.write_to_file_with_nurbs(&k.k, FileType::Ascii)
         .map_err(|e| failed("write_smb", &e))
 }

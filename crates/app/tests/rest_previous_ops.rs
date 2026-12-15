@@ -7,6 +7,9 @@
 //! earlier operation with no current toolpath or suppressed, a tilted
 //! plane) is refused by name. An earlier change makes the rest pass stale.
 //! The mode is an undoable edit, a project-file key and an MCP parameter.
+//! #4480 (review F2): a rest pass refused because the roughing pass ahead
+//! failed reads Failed only until that pass is repaired, also when the
+//! repair gives the same path.
 //!
 //! Gate map (#2033): covers app::operation (rest_op, the Pocket arm of
 //! generate, job's previous-operations stock, params' 0xD8 stamp byte),
@@ -21,8 +24,8 @@ mod pocket_support;
 
 use camcraft_app::cl::{MoveKind, Toolpath};
 use camcraft_app::commands::{
-    AddTool, ChangeTool, CreateOperation, EditOperationParams, GenerateOperation, History, ImportModel, RegenerateAll,
-    ReorderOperation, SetStock,
+    AddTool, ChangeTool, CommandError, CreateOperation, EditOperationParams, GenerateOperation, History, ImportModel,
+    RecordGenerationFailure, RegenerateAll, ReorderOperation, SetStock,
 };
 use camcraft_app::geo2d::Point2;
 use camcraft_app::links::Links;
@@ -63,7 +66,7 @@ fn from_ops() -> RestParams {
 }
 
 fn pocket(stepover: f64, bottom: f64, rest: Option<RestParams>, tilt: Option<Tilt>) -> OpParams {
-    OpParams::Pocket { pass_start: Default::default(),
+    OpParams::Pocket { floor_stock: 0.0, pass_start: Default::default(),
         rest,
         blend_radius: None,
         links: Links::PLANAR,
@@ -245,6 +248,38 @@ fn a_stock_that_cannot_be_established_is_refused_by_name() {
 }
 
 #[test]
+fn a_rest_refusal_over_a_failed_pass_ahead_ends_when_that_pass_is_repaired() {
+    let (world, mut h, _) = job(FLOOR);
+    let before = generate(&world, &mut h, "R1");
+    generate(&world, &mut h, "P2");
+    // The roughing pass fails (the record clears its success stamp).
+    let err = CommandError::Machining("R1: the test refuses it".into());
+    h.execute(&world, RecordGenerationFailure::new(&world, "R1", &err).expect("record R1"));
+    assert_eq!(status(&world, "R1"), OpStatus::Failed);
+    // The rest pass is refused for it, and records that.
+    let p2 = match GenerateOperation::new(&world, "P2") {
+        Err(e) => e,
+        Ok(_) => panic!("P2 generated over a failed R1"),
+    };
+    assert!(p2.to_string().contains("operation 'R1' ahead failed"), "{p2}");
+    h.execute(&world, RecordGenerationFailure::new(&world, "P2", &p2).expect("record P2"));
+    assert_eq!(status(&world, "P2"), OpStatus::Failed);
+    // The text survives a save and a load.
+    let loaded = new_world();
+    project::open(&loaded, &project::save_text(&world).expect("save")).expect("load");
+    assert_eq!(status(&loaded, "P2"), OpStatus::Failed);
+    // R1 is generated again and gives the same path: P2's record is over.
+    let again = generate(&world, &mut h, "R1");
+    assert_eq!(again.moves.len(), before.moves.len(), "the same path");
+    assert_eq!(status(&world, "R1"), OpStatus::Ok);
+    assert_eq!(status(&world, "P2"), OpStatus::Stale, "its old cache is not current, and not Failed");
+    assert!(GenerateOperation::new(&world, "P2").is_ok(), "a fresh P2 generation succeeds");
+    // Undo of the repair: R1 failed again, so P2's record applies again.
+    assert!(h.undo(&world));
+    assert_eq!(status(&world, "P2"), OpStatus::Failed);
+}
+
+#[test]
 fn a_tilted_plane_is_refused_by_name_at_the_edit_and_at_generation() {
     let (world, mut h, _) = job(FLOOR);
     generate(&world, &mut h, "R1");
@@ -321,6 +356,48 @@ fn call(s: &mut Server, id: i64, name: &str, args: Value) -> (bool, Value) {
     let r = &reply["result"];
     let err = r["isError"] == json!(true);
     (err, if err { r["content"][0]["text"].clone() } else { r["structuredContent"].clone() })
+}
+
+/// #5642: `list_operation_types` gives the rest group's `source` as
+/// `entered_tool|previous_operations`. The file skips the key at
+/// `entered_tool`, its default, and the patch check read that absence as
+/// "a pocket operation has no field rest.source". The listed word is
+/// taken, by `add_operation` and by `edit_operation`.
+#[test]
+fn mcp_takes_the_listed_word_for_the_entered_tool() {
+    let dir = std::env::temp_dir();
+    let stl = dir.join(format!("camcraft-5642-{}.stl", std::process::id()));
+    write_stl(&part(), &stl);
+    let mut s = Server::new();
+    let entered = json!({ "source": "entered_tool", "previous_tool_diameter": 12.0, "previous_corner_radius": 0.0, "previous_stock_to_leave": 0.3, "allowance": 0.0 });
+    for (i, (name, args)) in [
+        ("import_model", json!({ "path": stl.to_string_lossy(), "name": "part" })),
+        ("add_tool", json!({ "catalog": SMALL })),
+        ("add_operation", json!({ "kind": "pocket", "tool": SMALL, "source": "part", "name": "P", "params": { "rest": entered } })),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (err, body) = call(&mut s, i as i64 + 1, name, args);
+        assert!(!err, "{name}: {body}");
+    }
+    let _ = std::fs::remove_file(&stl);
+    let rest = |s: &mut Server| call(s, 20, "get_job", json!({})).1["operations"][0]["params"]["pocket"]["rest"].clone();
+    // The file's spelling of the entered tool: its numbers, and no `source` key.
+    assert_eq!(rest(&mut s)["previous_tool_diameter"], json!(12.0), "add_operation took the group");
+    assert!(rest(&mut s).get("source").is_none(), "the entered tool states no key: {}", rest(&mut s));
+    // From the other mode back to the entered tool, by its listed word.
+    let (err, body) = call(&mut s, 10, "edit_operation", json!({ "name": "P", "params": { "rest": { "source": "previous_operations" } } }));
+    assert!(!err, "{body}");
+    let (err, body) = call(&mut s, 11, "edit_operation", json!({ "name": "P", "params": { "rest": entered } }));
+    assert!(!err, "the listed word is a known field: {body}");
+    assert!(rest(&mut s).get("source").is_none(), "back on the entered tool: {}", rest(&mut s));
+    // A key the group does not have is still refused by name, beside the listed word.
+    let (err, body) = call(&mut s, 12, "edit_operation", json!({ "name": "P", "params": { "rest": { "source": "entered_tool", "previous_tool": 12.0 } } }));
+    assert!(err && body.to_string().contains("unknown field rest.previous_tool"), "{body}");
+    // And a word that is not a mode is still refused.
+    let (err, body) = call(&mut s, 13, "edit_operation", json!({ "name": "P", "params": { "rest": { "source": "guess" } } }));
+    assert!(err, "{body}");
 }
 
 #[test]

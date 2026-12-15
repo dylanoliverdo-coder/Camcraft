@@ -30,7 +30,7 @@ impl State {
             Ok(command) => {
                 self.history.execute(&self.world, command);
                 self.doc_version += 1;
-                self.status = format!("{what} set");
+                *self.status = format!("{what} set");
             }
             Err(err) => self.refuse(ErrorScope::Setup, format!("{what} not set: {err}")),
         }

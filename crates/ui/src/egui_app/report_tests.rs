@@ -6,12 +6,13 @@
 //! The picture itself is the shell's work (shell_window/capture.rs) and
 //! needs a real GPU: that half rides the gpu_render lane. The harness
 //! covers the door's own half: the request it sends, the reply answer,
-//! the token gate, and the clipboard command.
+//! the callback routing, and the clipboard command.
 
 use egui::accesskit::Role;
 use egui::Vec2;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
+use egui_kittest::LazyRenderer;
 
 use super::gpu_test_lock::gpu_guard;
 use super::{debug_info, panes, report, theme};
@@ -29,18 +30,30 @@ fn harness() -> Harness<'static, State> {
         .build_ui_state(frame, State::new())
 }
 
-/// A picture to answer a request with: two pixels, no GPU.
+/// Leave screenshot completion to the test, as the native frame loop does.
+fn manual_screenshot_harness() -> Harness<'static, State> {
+    Harness::builder()
+        .with_size(Vec2::new(900.0, 500.0))
+        .renderer(LazyRenderer::Uninitialized { textures_delta: Default::default(), builder: None })
+        .build_ui_state(frame, State::new())
+}
+
+/// A picture to answer a request with, without a GPU.
 fn sample_shot() -> egui::ColorImage {
     egui::ColorImage::new([2, 2], vec![egui::Color32::RED; 4])
 }
 
-/// The event a real shell sends when its capture is ready.
-fn shot_event(token: egui::UserData) -> egui::Event {
-    egui::Event::Screenshot {
-        viewport_id: egui::ViewportId::ROOT,
-        user_data: token,
-        image: std::sync::Arc::new(sample_shot()),
-    }
+fn root_screenshot(h: &Harness<'static, State>) -> egui::ScreenshotCallback {
+    h.output()
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .and_then(|viewport| {
+            viewport.commands.iter().find_map(|command| match command {
+                egui::ViewportCommand::Screenshot(callback) => Some(callback.clone()),
+                _ => None,
+            })
+        })
+        .expect("the kind button asked the shell for the root window")
 }
 
 /// Did this frame ask the shell to copy a picture?
@@ -99,7 +112,7 @@ fn the_report_door_url_has_the_project_file_name_and_no_directory() {
     let (path, home) = user_project_path();
     state.project_path = Some(path.clone());
     // The status strip can repeat the path after a save.
-    state.status = format!("saved {}", path.display());
+    *state.status = format!("saved {}", path.display());
     let body = report::report_body(&state);
     let url = report::issue_url(report::ReportKind::Bug, "Crash on post", &body);
     assert!(body.contains("Project: bracket.camproj\n"), "{body}");
@@ -123,7 +136,7 @@ fn the_report_door_scrubs_a_status_path_that_is_not_the_project() {
     // file name, in the Windows and the POSIX form, on every system.
     for failed in [r"C:\Users\someone\Documents\secret\part.camproj", "/home/someone/secret/part.camproj"] {
         let mut state = State::new();
-        state.status = format!("open failed: {failed}: The system cannot find the file");
+        *state.status = format!("open failed: {failed}: The system cannot find the file");
         let body = report::report_body(&state);
         let url = report::issue_url(report::ReportKind::Bug, "Open fails", &body);
         assert!(body.contains("Project: unsaved"), "{body}");
@@ -191,71 +204,64 @@ fn a_kind_button_asks_the_shell_for_the_whole_window() {
     let _gpu = gpu_guard(); // #3589: the screenshot renderer makes a wgpu instance
     // The request is the whole-window picture, not a model-area picture:
     // egui's viewport screenshot command, aimed at the root window, with
-    // the door's own token (#1696, the maintainer's GUI finding).
+    // the door's own callback (#1696, the maintainer's GUI finding).
     let mut h = harness();
     h.get_by_label("Report an issue").click();
     h.run();
     h.get_by_label("Report a bug").click();
     h.step();
-    let asked = h
-        .output()
-        .viewport_output
-        .get(&egui::ViewportId::ROOT)
-        .map(|v| {
-            v.commands.iter().any(|c| {
-                matches!(c, egui::ViewportCommand::Screenshot(t) if t == report::shot_token())
-            })
-        })
-        .unwrap_or(false);
-    assert!(asked, "the kind button asked the shell for the root window");
+    let callback = root_screenshot(&h);
+    assert!(report::take_screenshot_callbacks(&h.ctx).contains(&callback));
 }
 
 #[test]
 fn the_answer_copies_the_picture_and_says_the_word() {
-    let _gpu = gpu_guard(); // #3589: the screenshot renderer makes a wgpu instance
-    let mut h = harness();
+    let _gpu = gpu_guard();
+    let mut h = manual_screenshot_harness();
     h.get_by_label("Report an issue").click();
     h.run();
     h.get_by_label("Report a bug").click();
     h.step();
     assert!(!copied_a_picture(&h), "the shell has not answered yet");
-    h.input_mut().events.push(shot_event(report::shot_token().clone()));
+    root_screenshot(&h).complete(std::sync::Arc::new(sample_shot()));
     h.step();
-    assert!(copied_a_picture(&h), "the answer went to the clipboard");
+    assert!(
+        h.output().platform_output.commands.iter().any(|command| {
+            matches!(command, egui::OutputCommand::CopyImage(image) if image == &sample_shot())
+        }),
+        "the answer went to the clipboard"
+    );
     assert!(h.state().status.contains("clipboard"), "status: {}", h.state().status);
 }
 
 #[test]
 fn the_picture_is_still_copied_after_the_window_is_closed() {
-    let _gpu = gpu_guard(); // #3589: the screenshot renderer makes a wgpu instance
+    let _gpu = gpu_guard();
     // The answer lands a frame after the press. A user who closes the
     // window in that moment must still get the clipboard picture they
     // were told was coming.
-    let mut h = harness();
+    let mut h = manual_screenshot_harness();
     h.get_by_label("Report an issue").click();
     h.run();
     h.get_by_label("Report a bug").click();
     h.step();
+    let callback = root_screenshot(&h);
     h.state_mut().report_open = false;
     h.step();
-    h.input_mut().events.push(shot_event(report::shot_token().clone()));
+    callback.complete(std::sync::Arc::new(sample_shot()));
     h.step();
     assert!(copied_a_picture(&h), "a late answer still reaches the clipboard");
 }
 
 #[test]
-fn an_answer_for_another_token_is_left_alone() {
-    // A reply for another door's request must not be read here: the token
-    // is the only thing that tells the requests apart. No request is made
-    // in this test on purpose: the harness (wgpu feature) fulfils every
-    // real request with the door's own token, which would copy first and
-    // say nothing about the foreign answer.
+fn an_answer_for_another_callback_is_left_alone() {
+    // A reply for another door's request must not enter the report mailbox.
     let mut h = harness();
     h.get_by_label("Report an issue").click();
     h.run();
-    h.state_mut().status = "keep me".to_owned();
+    *h.state_mut().status = "keep me".to_owned();
     h.step();
-    h.input_mut().events.push(shot_event(egui::UserData::new("some-other-door")));
+    egui::ScreenshotCallback::new(|_| {}).complete(std::sync::Arc::new(sample_shot()));
     h.step();
     assert!(!copied_a_picture(&h), "another door's answer must not be copied");
     assert_eq!(h.state().status, "keep me", "an unread answer says nothing");
@@ -263,11 +269,11 @@ fn an_answer_for_another_token_is_left_alone() {
 
 #[test]
 fn no_answer_copies_nothing() {
-    let _gpu = gpu_guard(); // #3589: the screenshot renderer makes a wgpu instance
+    let _gpu = gpu_guard();
     // No shell, no picture: the report still opens (the URL and the text
     // are the whole point), and the door must not claim a copy it never
     // made (Prime Directive: log or say, never silence).
-    let mut h = harness();
+    let mut h = manual_screenshot_harness();
     h.get_by_label("Report an issue").click();
     h.run();
     h.get_by_label("Report a bug").click();

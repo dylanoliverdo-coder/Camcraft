@@ -56,9 +56,7 @@ fn the_setups_page_lists_setups_only_and_each_setup_page_keeps_its_settings() {
     let pane = h
         .state()
         .dock
-        .iter_leaves()
-        .find(|(_, l)| l.tabs.contains(&Tab::Properties))
-        .map(|(_, l)| l.viewport)
+        .body_of(&Tab::Properties)
         .expect("the properties leaf");
     assert_eq!(
         h.get_all_by_label("Delete").filter(|n| pane.contains(n.rect().center())).count(),

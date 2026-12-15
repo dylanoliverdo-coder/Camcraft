@@ -165,3 +165,24 @@ fn the_profile_tab_draws_its_drafts_in_the_one_preview() {
     assert!(steel.is_some_and(|s| s.len() > 2), "the drawn cutter is the steel outline");
     assert!(bands.is_some_and(|b| !b.is_empty()), "the holder cylinder stands on it as bands");
 }
+
+/// #2685 (Frame cost): on the Profile tab with Custom, the preview and the
+/// side view share one holder check. A still frame checks nothing; a
+/// changed draft checks once in its frame, not once for each reader.
+#[test]
+fn the_holder_draft_is_checked_once_per_change() {
+    use super::super::tool_preview_inputs::holder_checks;
+    let mut harness = editor();
+    harness.get_by_label("Profile").click();
+    harness.run();
+    harness.get_by_label("Custom").click();
+    harness.run();
+    harness.run();
+    let c = holder_checks();
+    harness.run();
+    harness.run();
+    assert_eq!(holder_checks() - c, 0, "a still frame checks no holder draft");
+    harness.state_mut().state.tool_profile_ui.points[1].r += 1.0;
+    harness.step();
+    assert_eq!(holder_checks() - c, 1, "a changed draft is checked once in its frame");
+}

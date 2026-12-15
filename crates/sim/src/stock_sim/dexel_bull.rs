@@ -98,7 +98,7 @@ impl Dexel {
             None => self.cut_bull(m.from, m.to, r, c),
             // XZ / YZ arcs (M11.2 A): their own 3-D chords.
             Some(arc) if !arc.plane.is_xy() => {
-                for (a, b) in m.segments3(chord_tol) {
+                for (a, b) in super::arc_true::arc_chords3(m, chord_tol) {
                     self.cut_bull(a, b, r, c);
                 }
             }

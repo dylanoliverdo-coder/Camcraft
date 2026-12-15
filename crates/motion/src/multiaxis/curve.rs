@@ -512,20 +512,16 @@ pub fn contour_curve(
                 pts.push(*q);
             }
         }
-        let ring = {
-            let e = sub(pts[0], pts[pts.len().saturating_sub(1)]);
-            pts.len() >= 3 && dot(e, e) <= eps2
-        };
-        let distinct = if ring { pts.len() - 1 } else { pts.len() };
-        if distinct < 2 {
-            tracing::warn!(
-                "multi-axis contour: drive curve {} stands on {} distinct point(s) - nothing \
-                 to walk, skipped",
+        if pts.len() < 2 {
+            return Err(GenError::Invalid(format!(
+                "picked drive curve {} needs at least two distinct points - re-pick the chain",
                 ci + 1,
-                distinct
-            );
-            continue;
+            )));
         }
+        let ring = pts.len() >= 3 && {
+            let e = sub(pts[0], pts[pts.len() - 1]);
+            dot(e, e) <= eps2
+        };
         if ring {
             pts.pop();
         }
@@ -631,6 +627,23 @@ pub fn contour_curve(
                 }
                 _ => axis,
             };
+            // #4684: the pass reaches its chains from above (a vertical
+            // descent, a vertical rise, travel on the hop plane). A pose
+            // whose spindle points below the horizontal sits under a
+            // down-facing contact: no approach from above reaches it.
+            if pose[2] < -1e-6 {
+                return Err(built(
+                    GenError::Invalid(format!(
+                        "the tool axis at drive curve {} station {} points {:.0} deg below the \
+                         horizontal - the contact faces down, and the pass reaches its chains \
+                         from above; pick a chain on a face open to the top",
+                        ci + 1,
+                        j + 1,
+                        pose[2].clamp(-1.0, 1.0).asin().abs().to_degrees()
+                    )),
+                    &builder,
+                ));
+            }
             held = pose;
             stations.push((cl, pose));
         }
@@ -682,6 +695,9 @@ pub fn contour_curve(
     let last = b.at();
     b.set_axis(last_pose);
     b.push(MoveKind::Rapid, Point3::new(last.x, last.y, hop_z), None);
+    // #4684: every rapid and plunge is swept as the ball it carries; a
+    // link through material refuses the pass, never posts it.
+    super::curve_links::audit_links(b.moves(), facets, &boxes, r, band)?;
     Ok(b.finish())
 }
 

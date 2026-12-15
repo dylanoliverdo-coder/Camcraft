@@ -6,11 +6,15 @@
 //! fixture reproduces (the steel moved since generation, or two boxes
 //! only convict together) is reported unresolved - never guessed.
 //!
-//! Display only: nothing here writes the world or feeds the post.
+//! The post uses singleton replays to describe an existing live refusal.
+//! The viewport uses them to attribute cached warnings.
 //!
 //! Provenance: our own composition of the existing workholding laws
 //! (`camcraft_sim::verify`, the post gate's own call shape); no vendor
 //! material consulted.
+
+use std::collections::HashMap;
+use std::slice;
 
 use flecs_ecs::prelude::World;
 
@@ -53,10 +57,7 @@ pub fn op_hits(
         return Ok(Vec::new());
     }
     // #388: the op's own setup's machine, never the active one.
-    let spindle = crate::machine::of_setup(world, op.setup.as_deref())
-        .1
-        .and_then(|m| m.spindle_d.zip(m.spindle_len))
-        .map(|(d, l)| (d * 0.5, l));
+    let spindle = housing_of(crate::machine::of_setup(world, op.setup.as_deref()).1.as_ref());
     let wh = crate::verify::Workholding { turning, fixed, axis: fixture::rotary_axis_of(world, op) };
     // The holder stands where the real tool puts it; the steel laws
     // sweep the head's whole envelope (#1444: a lollipop's ball runs on
@@ -64,6 +65,9 @@ pub fn op_hits(
     let holder = crate::tool_body::stack(&tool.geom(), body.as_ref()).with_neck(neck);
     let geom = crate::undercut::fixture_geom(&tool);
     let mut hits = path_hits(path, (&geom, &holder), &wh, spindle, meshes);
+    for w in operation::picked_tool_steel_hits(world, op, path, &tool, (turning, fixed))? {
+        if !hits.contains(&w) { hits.push(w); }
+    }
     // #1037: a lathe holder body against the same steel - the chuck
     // revolved, the tailstock standing - by generation's own law.
     if let Some(lathe) = crate::tool_body_lathe::clearance_of(world, &tool_entity) {
@@ -74,6 +78,164 @@ pub fn op_hits(
         }
     }
     Ok(hits)
+}
+
+/// The spindle housing the fixture laws judge, as `(radius, length)`:
+/// only a machine that states both its body diameter and its body length
+/// has one. The one read for the fixture check, its coverage line and the
+/// NC simulation (#5775).
+#[must_use]
+pub fn housing_of(machine: Option<&crate::machine::Machine>) -> Option<(f64, f64)> {
+    machine.and_then(|m| m.spindle_d.zip(m.spindle_len)).map(|(d, l)| (d * 0.5, l))
+}
+
+/// Whether the machine carries its tool in a milling spindle, whose
+/// housing the fixture laws can judge: a plasma, waterjet, laser or EDM
+/// head, and a lathe turret, have no such housing to be missing. No
+/// machine reads as the default mill.
+#[must_use]
+pub fn spindle_turns(machine: Option<&crate::machine::Machine>) -> bool {
+    use crate::machine::Kind;
+    matches!(crate::machine::kind(machine), Kind::Mill | Kind::MillTurn)
+}
+
+/// The prefix of the coverage line when the spindle housing is unknown.
+pub const HOUSING_NOT_JUDGED: &str = "spindle housing not checked against the workholding";
+
+/// #5775: the not-judged line for the ops whose fixture check ran without
+/// the spindle housing - their setup has workholding steel, and its
+/// machine states no body diameter and length (or no machine is mounted).
+/// One clause per machine, the ops in program order. The tool, shank and
+/// holder were still judged; no housing size is ever assumed.
+#[must_use]
+pub fn housing_not_judged(world: &World) -> Option<String> {
+    let ops = crate::posting::program_ops(world).ok()?;
+    let mut by_machine: Vec<(String, Vec<String>)> = Vec::new();
+    for (name, e) in ops {
+        let Some(op) = model::operation_of(world, &e) else { continue };
+        if model::toolpath_of(world, &e).is_none() {
+            continue;
+        }
+        let (turning, fixed) = fixture::workholding_for(world, op.setup.as_deref());
+        if turning.is_empty() && fixed.is_empty() {
+            continue;
+        }
+        let (path, machine) = crate::machine::of_setup(world, op.setup.as_deref());
+        if !spindle_turns(machine.as_ref()) || housing_of(machine.as_ref()).is_some() {
+            continue;
+        }
+        let label = match machine {
+            Some(m) if !m.model.is_empty() => format!("machine '{}' states no spindle body diameter and length", m.model),
+            Some(_) => format!("machine '{path}' states no spindle body diameter and length"),
+            None => "no machine is mounted".to_owned(),
+        };
+        match by_machine.iter_mut().find(|(l, _)| *l == label) {
+            Some((_, names)) => names.push(name),
+            None => by_machine.push((label, vec![name])),
+        }
+    }
+    let clauses: Vec<String> = by_machine
+        .into_iter()
+        .map(|(label, names)| format!("{label} ({})", names.join(", ")))
+        .collect();
+    (!clauses.is_empty()).then(|| {
+        format!("{HOUSING_NOT_JUDGED}: {} - only the tool, shank and holder were checked", clauses.join("; "))
+    })
+}
+
+fn single_fixture_hits(
+    world: &World,
+    op: &Operation,
+    path: &ClPath,
+    b: &FixtureBox,
+    fixed: bool,
+    mesh: Option<&MeshedFixture>,
+) -> Result<Vec<Warning>, String> {
+    let one = slice::from_ref(b);
+    let (turning, fixed) = if fixed { (&[][..], one) } else { (one, &[][..]) };
+    op_hits(world, op, path, turning, fixed, mesh.map_or(&[][..], slice::from_ref))
+}
+
+/// Name the fixtures that reproduce each warning reported by the live gate.
+/// The setup selects the steel, which can come from a pattern folder.
+pub(crate) fn live_messages(
+    world: &World,
+    op: &Operation,
+    path: &ClPath,
+    setup: Option<&str>,
+    (turning, fixed): (&[FixtureBox], &[FixtureBox]),
+    meshes: &[MeshedFixture],
+    hits: &[Warning],
+) -> Vec<String> {
+    let mut by_move: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (i, hit) in hits.iter().enumerate() {
+        if let Warning::FixtureHit { at, .. } = hit {
+            by_move.entry(*at).or_default().push(i);
+        }
+    }
+    if by_move.is_empty() {
+        return hits.iter().map(ToString::to_string).collect();
+    }
+
+    let mut names = vec![Vec::new(); hits.len()];
+    let mut saw_move = vec![false; hits.len()];
+    let mut replayed = 0;
+    let mut expected_turning = turning.iter();
+    let mut expected_fixed = fixed.iter();
+    fixture::for_each_workholding_box(world, setup, |name, b, is_fixed| {
+        let checked = if is_fixed { expected_fixed.next() } else { expected_turning.next() };
+        if checked != Some(&b) {
+            return;
+        }
+        // The full walk reads duplicate boxes and duplicate owners as boxes.
+        // A singleton replay must use the same mesh eligibility.
+        let twins = turning.iter().chain(fixed).filter(|other| **other == b).count();
+        let mut owners = meshes.iter().filter(|f| f.aabb == b);
+        let mesh = match (twins, owners.next(), owners.next()) {
+            (1, Some(mesh), None) => Some(mesh),
+            _ => None,
+        };
+        let Ok(single) = single_fixture_hits(world, op, path, &b, is_fixed, mesh) else {
+            return;
+        };
+        replayed += 1;
+        for found in single {
+            let Warning::FixtureHit { at, .. } = found else { continue };
+            if let Some(indices) = by_move.get(&at) {
+                for &i in indices {
+                    saw_move[i] = true;
+                    if hits[i] == found && names[i].last().map(String::as_str) != Some(name) {
+                        names[i].push(name.to_owned());
+                    }
+                }
+            }
+        }
+    });
+    let picks = operation::fixture_pick_links(world, op, path);
+    let can_be_joint = replayed > 1 && replayed == turning.len() + fixed.len();
+    hits.iter()
+        .zip(names.into_iter().zip(saw_move))
+        .map(|(hit, (names, saw_move))| match hit {
+            Warning::FixtureHit { at, .. } => {
+                let message = hit_message(hit, &names, can_be_joint, saw_move);
+                match picks.as_ref().and_then(|links| links.role(*at)) {
+                    Some(role) => format!("{} {} point: {message}", op.params.kind().info().label, role.word()),
+                    None => message,
+                }
+            }
+            _ => hit.to_string(),
+        })
+        .collect()
+}
+
+fn hit_message(hit: &Warning, names: &[String], can_be_joint: bool, saw_move: bool) -> String {
+    if !names.is_empty() {
+        format!("{hit} ({})", names.join(", "))
+    } else if can_be_joint && !saw_move {
+        format!("{hit} (joint hit from two or more fixtures)")
+    } else {
+        format!("{hit} (fixture unknown)")
+    }
 }
 
 /// The per-op workholding laws themselves, world-free: the post gate's
@@ -153,10 +315,10 @@ pub fn struck_by(world: &World, op_name: &str) -> Option<Struck> {
     let ctx = op.setup.as_deref();
     let mut fixtures = Vec::new();
     let mut covered: Vec<usize> = Vec::new();
-    let mut judge = |name: String, turning: Vec<FixtureBox>, fixed: Vec<FixtureBox>, meshes: Vec<MeshedFixture>| {
+    let mut judge = |name: String, b: FixtureBox, fixed: bool, mesh: Option<&MeshedFixture>| {
         // A tool body that no longer fits is the post gate's refusal, not
         // a fixture's: nothing is resolved through it.
-        let Ok(hits) = op_hits(world, &op, &cache.path, &turning, &fixed, &meshes) else {
+        let Ok(hits) = single_fixture_hits(world, &op, &cache.path, &b, fixed, mesh) else {
             return;
         };
         let mine: Vec<usize> = warned_moves(&hits).into_iter().filter(|a| warned.binary_search(a).is_ok()).collect();
@@ -168,18 +330,27 @@ pub fn struck_by(world: &World, op_name: &str) -> Option<Struck> {
     for (name, entity) in fixture::tagged(world, ctx) {
         let Some(b) = model::entity_world_aabb(world, &entity) else { continue };
         let b = FixtureBox { min: b.min, max: b.max };
-        let meshes = model::world_facets(world, &entity)
-            .map(|tris| vec![MeshedFixture::new(name.clone(), b, tris.into())])
-            .unwrap_or_default();
-        if fixture::def_of(world, &entity).is_some_and(|d| d.fixed) {
-            judge(name, Vec::new(), vec![b], meshes);
-        } else {
-            judge(name, vec![b], Vec::new(), meshes);
-        }
+        let mesh = model::world_facets(world, &entity).map(|tris| MeshedFixture::new(name.clone(), b, tris.into()));
+        let fixed = fixture::def_of(world, &entity).is_some_and(|d| d.fixed);
+        judge(name, b, fixed, mesh.as_ref());
     }
     if let Some(t) = fixture::table_box(world, ctx) {
-        judge(MACHINE_TABLE.to_string(), Vec::new(), vec![t], Vec::new());
+        judge(MACHINE_TABLE.to_string(), t, true, None);
     }
     let unresolved = warned.iter().copied().filter(|a| !covered.contains(a)).collect();
     Some(Struck { fixtures, unresolved, warned })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::verify::FixturePart;
+
+    #[test]
+    fn only_a_complete_replay_without_a_singleton_hit_can_report_joint_attribution() {
+        let hit = Warning::FixtureHit { at: 3, fixture_part: FixturePart::Holder };
+        assert!(hit_message(&hit, &[], true, false).ends_with("(joint hit from two or more fixtures)"));
+        assert!(hit_message(&hit, &[], false, false).ends_with("(fixture unknown)"));
+        assert!(hit_message(&hit, &[], true, true).ends_with("(fixture unknown)"));
+    }
 }

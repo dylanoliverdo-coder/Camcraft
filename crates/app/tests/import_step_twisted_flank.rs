@@ -59,6 +59,10 @@ fn the_twisted_flank_with_a_vertex_off_its_curves_is_refused_by_name() {
             // names the solid and the vertex fault, not face #93.
             assert!(s.contains("#117 at check: a vertex sits"), "the refusal names the solid: {s}");
             assert!(s.contains("mm off its edges"), "the refusal says why: {s}");
+            assert!(
+                s.contains("vertex (40.000000, 40.000000, 60.500000) mm"),
+                "the refusal locates the displaced vertex: {s}"
+            );
         }
     }
 }

@@ -1,0 +1,179 @@
+# Build the Zola documentation site and optionally bundle the wasm-app (#688, #1103, #3276, #5844).
+# Read-only; uploads the github-pages artifact without deploying it (release.yml's
+# pages job holds pages: write and id-token: write).
+# On a release run, wasm_result comes from release.yml's wasm job; a failed wasm
+# leaves app/ as the "not part of this copy" fallback. When wasm_run names an
+# earlier build-wasm or release run, its wasm-app is downloaded strictly and a
+# missing or broken artifact fails the job.
+name: Build Site
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref (branch, tag, or commit SHA) to build (empty for caller ref)
+        required: false
+        type: string
+        default: ''
+      runner:
+        description: Runner label(s) as JSON (string or array)
+        required: false
+        type: string
+        default: '"ubuntu-latest"'
+      wasm_run:
+        description: Earlier build-wasm or release run id providing wasm-app, at most 14 days old (empty for none)
+        required: false
+        type: string
+        default: ''
+      wasm_result:
+        description: Result of the caller run's wasm job (empty outside release.yml)
+        required: false
+        type: string
+        default: ''
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Git ref (branch, tag, or commit SHA) to build (empty for dispatched ref)
+        required: false
+        type: string
+        default: ''
+      runner:
+        description: Runner label(s) as JSON (string or array)
+        required: false
+        type: string
+        default: '"ubuntu-latest"'
+      wasm_run:
+        description: Earlier build-wasm or release run id providing wasm-app, at most 14 days old (empty for none)
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    runs-on: ${{ fromJSON(inputs.runner || '"ubuntu-latest"') }}
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Install pinned Zola
+        run: |
+          curl -LfsS -o /tmp/zola.tar.gz https://github.com/getzola/zola/releases/download/v0.23.6/zola-v0.23.6-x86_64-unknown-linux-musl.tar.gz
+          echo '7d77a4220a4f699cba2fc0e0c7859f780e887e269159ad4fab90e11ea16c906f  /tmp/zola.tar.gz' | sha256sum -c -
+          tar -xzf /tmp/zola.tar.gz -C /tmp zola
+          /tmp/zola --version
+      - name: Site tests
+        # #1832: the Python site tests (site/tests) pin the operation
+        # reference pictures against OpType, the guide navigation, links
+        # and images. Nothing else runs them: a missing section or picture
+        # view fails the site here. They run before version.toml exists, on
+        # the same tree as a local run (site/README.md), and build into
+        # their own temporary folders with this Zola.
+        env:
+          ZOLA: /tmp/zola
+        run: python3 -m unittest discover -s site/tests -v
+      - name: Version the site is built from
+        # The workspace version is the release's version (the publish job
+        # checks the tag names it too); the site's templates read it from
+        # site/version.toml, which only this step writes (gitignored).
+        shell: bash
+        run: |
+          ver=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          if [ -z "$ver" ]; then echo "::error::no [workspace.package] version in Cargo.toml"; exit 1; fi
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$ver" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not name version v$ver"; exit 1
+          fi
+          printf 'version = "%s"\n' "$ver" > site/version.toml
+          cat site/version.toml
+      - uses: actions/download-artifact@v4
+        # #1103: a download that fails only means "no browser build" (the
+        # next step says so); it never withholds the docs.
+        if: ${{ inputs.wasm_result == 'success' && inputs.wasm_run == '' }}
+        continue-on-error: true
+        with:
+          name: wasm-app
+          path: /tmp/wasm-app
+      - name: Earlier run of the browser build
+        # #3276, #5844: a dispatch with wasm_run takes the app from that
+        # run. The id must be a run number; anything else stops the job.
+        if: ${{ inputs.wasm_run != '' }}
+        shell: bash
+        env:
+          WASM_RUN: ${{ inputs.wasm_run }}
+        run: |
+          if ! [[ "$WASM_RUN" =~ ^[0-9]+$ ]]; then
+            echo "::error::wasm_run must be a workflow run id (digits only), not '$WASM_RUN'"; exit 1
+          fi
+          echo "Browser build from run $WASM_RUN"
+      - uses: actions/download-artifact@v4
+        # #3276, #5844: no continue-on-error: the dispatch asked for this app,
+        # so a failed download fails the site and nothing deploys.
+        if: ${{ inputs.wasm_run != '' }}
+        with:
+          name: wasm-app
+          path: /tmp/wasm-app
+          run-id: ${{ inputs.wasm_run }}
+          github-token: ${{ github.token }}
+      - name: Is there a browser build to publish
+        # The front page claims the browser build only when it is deployed:
+        # `app = true|false` in site/version.toml tells the templates. No
+        # browser build (wasm job failed, nothing downloaded, or the page
+        # check fails) is a warning by name, never a failed site. An app
+        # from wasm_run (#3276, #5844) that fails the page check is an error.
+        shell: bash
+        env:
+          WASM_RESULT: ${{ inputs.wasm_result }}
+          WASM_RUN: ${{ inputs.wasm_run }}
+        run: |
+          app=false
+          if [ -n "$WASM_RUN" ]; then
+            if ! bash web/check-app-page.sh /tmp/wasm-app; then
+              echo "::error::the wasm-app artifact of run $WASM_RUN failed web/check-app-page.sh"; exit 1
+            fi
+            app=true
+          elif [ "$WASM_RESULT" != success ]; then
+            echo "::warning::Browser build missing: the wasm job did not succeed (result: ${WASM_RESULT:-skipped}); the site goes out with app/ saying so"
+          elif ! bash web/check-app-page.sh /tmp/wasm-app; then
+            echo "::warning::Browser build missing: the wasm-app artifact did not download or failed web/check-app-page.sh; the site goes out with app/ saying so"
+          else
+            app=true
+          fi
+          printf 'app = %s\n' "$app" >> site/version.toml
+          echo "CAMCRAFT_APP=$app" >> "$GITHUB_ENV"
+          cat site/version.toml
+      - name: Build the site
+        # The project Pages URL of whichever repo runs this (a fork's own
+        # Pages included), so every link resolves where it is deployed.
+        # Zola writes app/ as the "not part of this copy" page; with a
+        # browser build, the build's folder replaces it and is checked again
+        # where it will be served. A copy that fails is dropped and the site
+        # is built again saying the browser build is missing (an app from
+        # wasm_run fails the job instead).
+        shell: bash
+        env:
+          WASM_RUN: ${{ inputs.wasm_run }}
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          repo="${GITHUB_REPOSITORY#*/}"
+          build() { (cd site && /tmp/zola build --base-url "https://${owner}.github.io/${repo}" && test -s public/index.html); }
+          build
+          if [ "$CAMCRAFT_APP" = true ]; then
+            if ! { rm -rf site/public/app && cp -r /tmp/wasm-app site/public/app && bash web/check-app-page.sh site/public/app; }; then
+              if [ -n "$WASM_RUN" ]; then
+                echo "::error::the app of run $WASM_RUN failed web/check-app-page.sh at app/"; exit 1
+              fi
+              echo "::warning::Browser build missing: its copy at app/ failed web/check-app-page.sh; the site goes out with app/ saying so"
+              sed -i 's/^app = true$/app = false/' site/version.toml
+              build
+            fi
+          fi
+          test -s site/public/app/index.html
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site/public
+          retention-days: 1

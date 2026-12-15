@@ -5,13 +5,16 @@
 //! are computed when their input changes - the draft tool value and the
 //! cutter draft's points - and read from a memo on each other frame,
 //! never keyed on `doc_version`. `checks` counts the computes.
+//! #2685: the holder draft's check is memoised the same way and shared
+//! with the shape window's side view (`holder_check`), so a frame checks
+//! the draft once, not once for each reader. `holder_checks` counts it.
 //! Provenance: our own pane logic over `app::cutter_profile`,
 //! `app::tool_body` and `app::tool_body_view`. No vendor material consulted.
 
 use std::cell::{Cell, RefCell};
 
 use camcraft_app::cutter_profile;
-use camcraft_app::spun::SpunPoint;
+use camcraft_app::spun::{SpunPoint, SpunProfile};
 use camcraft_app::tool_body;
 use camcraft_app::tool_body_view;
 use camcraft_app::tools::Tool;
@@ -23,9 +26,42 @@ pub(super) type PreviewInputs = (Option<Vec<(f64, f64, f64)>>, Option<Vec<(f64, 
 
 type Outline = Option<Vec<(f64, f64)>>;
 
+/// The holder draft's check: the validated outline, or the refusal.
+pub(super) type HolderCheck = Result<SpunProfile, String>;
+
 thread_local! {
     static MEMO: RefCell<Option<(Tool, Vec<SpunPoint>, Outline)>> = const { RefCell::new(None) };
     static CHECKS: Cell<u64> = const { Cell::new(0) };
+    static HOLDER_MEMO: RefCell<Option<(Tool, Vec<SpunPoint>, HolderCheck)>> = const { RefCell::new(None) };
+    static HOLDER_CHECKS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The holder draft checks computed on this thread (#2685): a still frame
+/// adds none, a changed draft adds one, whatever reads it.
+#[cfg(test)]
+pub(crate) fn holder_checks() -> u64 {
+    HOLDER_CHECKS.with(Cell::get)
+}
+
+/// #2685: the holder draft `points` checked on `tool`, from the memo while
+/// the tool value and the points are the ones it was computed from. The
+/// preview (`preview_inputs`) and the side view (`tool_profile_page`)
+/// read the same result.
+pub(super) fn holder_check(tool: &Tool, points: &[SpunPoint]) -> HolderCheck {
+    HOLDER_MEMO.with(|m| {
+        let mut m = m.borrow_mut();
+        if let Some((t, p, out)) = m.as_ref()
+            && t == tool
+            && p.as_slice() == points
+        {
+            return out.clone();
+        }
+        let _span = crate::frame_cost::span("ui/properties.tool.holder_check");
+        HOLDER_CHECKS.with(|c| c.set(c.get().saturating_add(1)));
+        let out = tool_body_view::spun_preview(tool, points);
+        *m = Some((tool.clone(), points.to_vec(), out.clone()));
+        out
+    })
 }
 
 /// The cutter checks and outlines computed on this thread - the counter
@@ -80,7 +116,7 @@ pub(super) fn preview_inputs(state: &mut State, exists: bool) -> PreviewInputs {
     };
     if !draw_cutter && profile_tab && state.tool_profile_ui.custom {
         state.sync_tool_profile_ui();
-        if let Ok(s) = tool_body_view::spun_preview(&tool, &state.tool_profile_ui.points) {
+        if let Ok(s) = holder_check(&tool, &state.tool_profile_ui.points) {
             return (Some(bands(Some(&s.holder_profile()))), steel);
         }
     }

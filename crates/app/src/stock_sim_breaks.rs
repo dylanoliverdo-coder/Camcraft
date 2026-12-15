@@ -34,9 +34,9 @@ pub fn declared_width(params: &OpParams) -> Option<f64> {
     }
 }
 
-/// Whether `op` breaks the STOCK's edge, not a part's (#2308): a 2D
-/// Chamfer whose source names the setup's stock (the stock itself, or
-/// picks off it). Its bevel is no part of the finished part - #1631's
+/// Whether `op` has no permission to bevel a part (#2308, #4649): a 2D
+/// Chamfer whose source names the setup's stock or a drawing (the whole
+/// profile, or picks from it). Its bevel is no part of the finished part - #1631's
 /// solid law forbids it to enter any part at all - so the program sim
 /// credits none of its records over a part's columns: a part that stands
 /// under the stock's edge (added after generation, where the op's own
@@ -47,6 +47,11 @@ pub fn declared_width(params: &OpParams) -> Option<f64> {
 /// as on a part source, and its bevel keeps the #303 credit.
 #[must_use]
 pub fn breaks_stock_edge(world: &flecs_ecs::prelude::World, op: &crate::schema::Operation) -> bool {
+    // A drawing declares no bevel on a kept part, including typed picks
+    // whose profile can no longer be resolved. Judge those parts sharp.
+    if crate::operation::is_sketch_chamfer(world, &op.src, &op.params) {
+        return true;
+    }
     let chamfer = matches!(op.params, OpParams::Chamfer2D { .. });
     if !chamfer && !matches!(op.params, OpParams::Deburr { .. } | OpParams::MultiAxisDeburr { .. }) {
         return false;

@@ -40,6 +40,7 @@ pub(super) fn page(ui: &mut Ui, state: &mut State, name: &str, page: SetupPage) 
             if editable(ui, state, ctx) {
                 super::machine_page::machine_page(ui, state, ctx);
                 super::setup_rotary_page::section(ui, state, ctx);
+                super::setup_trunnion_page::section(ui, state, ctx);
             }
         }
         SetupPage::Post => {

@@ -1,4 +1,4 @@
-//! #1864: `egui_kittest::Harness` shell test for DXF sketch layer picking
+//! #1864: `crate::egui_app::test_harness::Harness` shell test for DXF sketch layer picking
 //! and `mill2d_page` per-chain overrides driving `GenerateOperation` to `OpStatus::Ok`.
 //!
 //! Provenance: our own page harness test; no vendor material consulted.
@@ -56,6 +56,10 @@ fn sketch_shell() -> ShellUi {
     state.pending.push_back(CommandKind::Select(Some("Contour1".into())));
     state.drain_actions();
     state.sync_ops_ui();
+    // #5229: a card keeps its width in points, not a share of the window;
+    // the per-chain rows want the wide Properties card that the old share
+    // gave at this window size, so the user widens it by its handle.
+    sh.dock.set_width(&Tab::Properties, 560.0);
     sh
 }
 
@@ -326,6 +330,7 @@ fn start_exit_marks_read_the_sketch_height_through_the_display_memo() {
     st.ui_target = UiTarget::Operation("Contour1".into());
     st.sync_ops_ui();
     st.op_tab = crate::egui_app::op_tabs::SEC_LEADS;
+    st.op_groups.show_only(st.op_ui.params.kind(), st.op_tab); // #5502
     st.properties_shown = true;
 
     let z_prime = operation::sketch_z_builds();
@@ -351,3 +356,6 @@ fn start_exit_marks_read_the_sketch_height_through_the_display_memo() {
         "a still frame takes no authoritative sketch Z read"
     );
 }
+
+#[path = "contour_dxf_sketch_open_side.rs"]
+mod open_side;

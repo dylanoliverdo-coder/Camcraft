@@ -10,12 +10,12 @@
 # another run and nothing is cancelled, so a red run names exactly its own
 # commit. Runs can finish out of order: the report job runs one at a time and
 # skips a commit older than the last reported one (post-merge-report.sh).
-# Sharing the runners with the cut: this workflow yields. A run skips itself
-# (green, with a notice) while a cut.yml run is queued or running or a
-# release/vX.Y.Z PR from this repo is open (.github/scripts/post-merge-skip.sh).
-# The release gate of the cut covers main's state then.
+# A cut does not stop this gate (#5684): main keeps merging and testing while
+# one runner with camcraft-cut runs the cut gate.
 # A push whose commit changes only docs or process paths (site/, docs/, *.md,
-# .claude/) skips too (#4054): no code changed, the previous run covers it. A
+# .claude/) skips (#4054, .github/scripts/post-merge-skip.sh): no code
+# changed. Such a run ends `success` with `verdict` skipped: it tested nothing
+# and the Post-merge hold passes over it (#6117, post-merge-hold.sh). A
 # dispatch always runs.
 # Reporting: one rolling issue "main is red (post-merge gate)", opened or
 # commented on when red, closed when green (.github/scripts/post-merge-report.sh).
@@ -23,6 +23,15 @@
 # opens no issue: the report writes one warning with the step and the runner.
 # Only the report job holds issues: write; the gate job's token is read-only
 # and is never left on disk while the tests run (persist-credentials: false).
+# Lanes (#6065): the gate job is a matrix of lanes, each on its own
+# camcraft-post-merge runner, each running `cargo xtask gate batch --lane k/N`
+# on the same commit. The lane split (xtask lane_split.rs, #2908) puts each
+# step of the batch plan in exactly one lane. The verdict job joins the lanes
+# (`cargo xtask gate-verdict`, .github/scripts/post-merge-lanes.sh): the run is
+# green only when each lane is green, complete and on the same head. A red
+# lane is named with its step in the red-main issue. To change N, add or
+# remove a lane number in the matrix: the lane count is the matrix size.
+# The `wasm` job (#5836) builds the browser shell in the same runs, after the lanes.
 # Provenance: our own AGENTS.md; GitHub's public Actions documentation.
 name: Post-merge gate
 run-name: post-merge gate ${{ inputs.ref || github.sha }}
@@ -51,16 +60,20 @@ concurrency:
 
 jobs:
   gate:
+    name: gate lane ${{ matrix.lane }}
     runs-on: [self-hosted, camcraft-post-merge]
     timeout-minutes: 90
     permissions:
       contents: read
-      actions: read
-      pull-requests: read
+    strategy:
+      # A red lane does not stop the others: the verdict names every red step.
+      fail-fast: false
+      matrix:
+        lane: [1, 2]
     outputs:
+      # The same in each lane: each lane checks out the same commit.
       skipped: ${{ steps.yield.outputs.skip }}
-      # The machine of this run: the report names it in a runner stall (#3303).
-      runner: ${{ runner.name }}
+      lanes: ${{ strategy.job-total }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -68,12 +81,10 @@ jobs:
           # Two commits: the yield step diffs the commit against its parent.
           fetch-depth: 2
           persist-credentials: false
-      - name: Yield to a cut
+      - name: Skip a commit with no code change
         id: yield
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
           if reason=$(bash .github/scripts/post-merge-skip.sh); then
@@ -104,8 +115,13 @@ jobs:
           if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ] && command -v xvfb-run >/dev/null; then
             wrap=(xvfb-run -a)
           fi
-          echo "${wrap[*]} cargo xtask gate batch"
-          "${wrap[@]}" cargo xtask gate batch 2>&1 | tee gate-output.txt
+          # The lane's machine and commit: the verdict names the runner in a
+          # red or stalled lane (#3303) and refuses lanes on different heads.
+          printf '%s\n' "${RUNNER_NAME:-unknown runner}" > lane-runner.txt
+          git rev-parse HEAD > lane-head.txt
+          lane="${{ matrix.lane }}/${{ strategy.job-total }}"
+          echo "${wrap[*]} cargo xtask gate batch --lane $lane"
+          "${wrap[@]}" cargo xtask gate batch --lane "$lane" 2>&1 | tee gate-output.txt
       - name: Gate summary
         if: ${{ always() && steps.yield.outputs.skip != 'true' }}
         shell: bash
@@ -129,7 +145,7 @@ jobs:
             fi
           fi
           {
-            echo "### Post-merge batch gate at $(git rev-parse HEAD)"
+            echo "### Post-merge batch gate, lane ${{ matrix.lane }}/${{ strategy.job-total }}, at $(git rev-parse HEAD)"
             echo '```'
             sed -n '/^== gate summary/,$p' gate-output.txt 2>/dev/null || echo "no gate output"
             echo '```'
@@ -138,18 +154,143 @@ jobs:
         if: ${{ always() && steps.yield.outputs.skip != 'true' }}
         uses: actions/upload-artifact@v4
         with:
-          name: gate-logs-post-merge-${{ github.run_id }}-${{ github.run_attempt }}
+          # No attempt number: a re-run of a failed lane replaces its own
+          # logs, and the verdict reads the newest result of each lane.
+          name: gate-logs-post-merge-${{ github.run_id }}-lane-${{ matrix.lane }}
+          overwrite: true
           path: |
             gate-logs/
             gate-output.txt
+            lane-runner.txt
+            lane-head.txt
           if-no-files-found: warn
+
+  verdict:
+    # One verdict from all lanes (#6065). Red when a lane is red, has no
+    # record, ran fewer steps than it planned, or ran a different head.
+    # Same filter as the report: a cancelled or skipped gate says nothing.
+    needs: gate
+    if: ${{ always() && (needs.gate.result == 'success' || needs.gate.result == 'failure') && needs.gate.outputs.skipped != 'true' }}
+    runs-on: [self-hosted, camcraft-post-merge]
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      # The machine of each lane: the report names it in a runner stall (#3303).
+      runners: ${{ steps.join.outputs.runners }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: gate-logs-post-merge-${{ github.run_id }}-lane-*
+          path: lanes
+      - name: Lane verdict
+        id: join
+        shell: bash
+        env:
+          LANES: ${{ needs.gate.outputs.lanes }}
+        run: |
+          mkdir -p lanes
+          set +e
+          cargo xtask gate-verdict lanes > verdict.md
+          v=$?
+          LANE_DIR=lanes OUT=gate-output.txt VERDICT=verdict.md bash .github/scripts/post-merge-lanes.sh
+          j=$?
+          set -e
+          [ -s verdict.md ] || echo "gate-verdict printed nothing (exit $v): the lanes count as red" | tee -a gate-output.txt
+          cat verdict.md >> "$GITHUB_STEP_SUMMARY"
+          cat gate-output.txt
+          [ "$v" -eq 0 ] && [ "$j" -eq 0 ]
+      - name: Joined gate logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          # The name of the one-job gate: the report reads the joined output here.
+          name: gate-logs-post-merge-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            gate-output.txt
+            verdict.md
+          if-no-files-found: warn
+
+  wasm:
+    # #5836: the browser shell build (web/build-app-wasm.sh, debug) outside
+    # release.yml, so a wasm break (#5510 broke it on 2026-12-04 and only the
+    # v0.30.0 tag run showed it) goes red on main before the next cut. Same
+    # triggers as the gate (push to main, dispatch), self-hosted only, no
+    # secrets, read-only token. `report` needs it: a red wasm job turns the
+    # rolling "main is red" issue on, like a red gate, and the run is not
+    # green, so the Post-merge hold applies.
+    # A push runs it only when it changes a path the shell is built from; a
+    # dispatch always runs.
+    # The runner needs: rustup, clang-18 and llvm-ar-18, curl, tar, sha256sum
+    # (the apt packages of the `wasm` job in release.yml). The wasm32 Rust
+    # target is added by rustup, as in release.yml.
+    # After the lanes: `needs: verdict` runs this once the gate lanes are joined,
+    # so it never takes a runner next to a lane (merge.md "A free runner" counts
+    # runs). A red lane or verdict skips this job; the report still goes red.
+    needs: verdict
+    runs-on: [self-hosted, camcraft-post-merge]
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Decide (paths)
+        id: decide
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          run=true
+          if [ "$EVENT_NAME" = push ]; then
+            files=$(git diff --name-only --no-renames HEAD^ HEAD 2>/dev/null || echo web/)
+            if ! printf '%s\n' "$files" | grep -qE '^(web/|vendor/|crates/|assets/|Cargo\.lock$|Cargo\.toml$|\.github/workflows/(post-merge|release)\.yml$)'; then
+              run=false
+              echo "::notice title=wasm build skipped::no wasm-shell path changed"
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - name: Install the wasm32 Rust target
+        if: ${{ steps.decide.outputs.run == 'true' }}
+        shell: bash
+        run: |
+          rustup target add wasm32-unknown-unknown
+          command -v clang-18 >/dev/null || { echo "::error::clang-18 missing on the runner"; exit 1; }
+          command -v llvm-ar-18 >/dev/null || { echo "::error::llvm-ar-18 missing on the runner"; exit 1; }
+          echo "CC_wasm32_unknown_unknown=clang-18" >> "$GITHUB_ENV"
+          echo "AR_wasm32_unknown_unknown=llvm-ar-18" >> "$GITHUB_ENV"
+      - name: Build the browser shell (debug)
+        if: ${{ steps.decide.outputs.run == 'true' }}
+        shell: bash
+        run: |
+          # Job budget: keep cargo's -j at the runner's gate cap when it is set.
+          if [ -n "${CAMCRAFT_GATE_JOBS:-}" ]; then export CARGO_BUILD_JOBS="$CAMCRAFT_GATE_JOBS"; fi
+          bash web/build-app-wasm.sh
+      - name: Check the page folder
+        if: ${{ steps.decide.outputs.run == 'true' }}
+        shell: bash
+        run: bash web/check-app-page.sh target/web
+      - name: Cargo.lock untouched
+        if: ${{ always() && steps.decide.outputs.run == 'true' }}
+        shell: bash
+        run: git diff --quiet -- Cargo.lock || echo "::warning::web/build-app-wasm.sh left Cargo.lock modified (#949)"
 
   report:
     # Red or green only: a cancelled run or a skipped one says nothing.
     # always() first (#1611): without a status function GitHub adds an implicit
     # success(), which skips this job when the gate fails - a red main reported nothing.
-    needs: gate
-    if: ${{ always() && (needs.gate.result == 'success' || needs.gate.result == 'failure') && needs.gate.outputs.skipped != 'true' && (github.event_name == 'push' || inputs.ref == '' || inputs.ref == 'main') }}
+    # Green only when each lane, the verdict and the wasm job are green (#6065,
+    # #5836): a skipped wasm job is not green (it skips only behind a red verdict).
+    needs: [gate, verdict, wasm]
+    if: ${{ always() && (needs.gate.result == 'success' || needs.gate.result == 'failure') && (needs.verdict.result == 'success' || needs.verdict.result == 'failure') && (needs.wasm.result == 'success' || needs.wasm.result == 'failure' || needs.wasm.result == 'skipped') && needs.gate.outputs.skipped != 'true' && (github.event_name == 'push' || inputs.ref == '' || inputs.ref == 'main') }}
     runs-on: [self-hosted, camcraft-post-merge]
     timeout-minutes: 10
     # Runs finish out of order (#3184): one report at a time, so two reports
@@ -178,8 +319,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          STATUS: ${{ needs.gate.result }}
-          RUNNER: ${{ needs.gate.outputs.runner }}
+          STATUS: ${{ needs.gate.result == 'success' && needs.verdict.result == 'success' && needs.wasm.result == 'success' && 'success' || 'failure' }}
+          WASM_RESULT: ${{ needs.wasm.result }}
+          RUNNER: ${{ needs.verdict.outputs.runners }}
           SHA: ${{ inputs.ref && inputs.ref != 'main' && inputs.ref || github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           OUTPUT: gate-report/gate-output.txt

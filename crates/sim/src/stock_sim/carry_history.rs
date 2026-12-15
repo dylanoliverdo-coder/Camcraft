@@ -15,6 +15,10 @@ use crate::cl::MoveKind;
 use crate::fixture_mesh::FixtureMesh;
 use crate::geometry::Point3;
 
+/// One exact ray's refusal past its budget: the side-on carry falls back
+/// to the column hull on it, as on [`super::carry_exact::READ_BUDGET`].
+pub(super) const RAY_SPENT: &str = "exact side-on carry exhausted its ray budget";
+
 pub(super) type Span = (f64, f64);
 const RAY_EPS: f64 = 0.0001;
 const RAY_BUDGET: usize = 100_000;
@@ -150,6 +154,13 @@ impl History {
     }
 
     pub(super) fn spans(&self, x: f64, y: f64) -> Result<Vec<Span>, String> {
+        self.spans_among(x, y, None)
+    }
+
+    /// `spans` over `among` only: cut indices in their order, with every
+    /// cut's reach ([`Cut::reach`]). A cut whose reach misses the column
+    /// is skipped: it removes nothing from it.
+    pub(super) fn spans_among(&self, x: f64, y: f64, among: Option<(&[usize], &[[f64; 4]])>) -> Result<Vec<Span>, String> {
         let Some((mut lo, mut hi)) = box_span(self.frame, self.lo, self.hi, x, y) else {
             return Ok(Vec::new());
         };
@@ -177,19 +188,38 @@ impl History {
             vec![(lo, hi)]
         };
         let mut budget = RAY_BUDGET;
-        for cut in &self.cuts {
-            if spans.is_empty() {
-                return Ok(spans);
-            }
+        let mut step = |cut: &Cut, spans: Vec<Span>| -> Result<Vec<Span>, String> {
             if budget == 0 {
-                return Err("exact side-on carry exhausted its ray budget".into());
+                return Err(RAY_SPENT.into());
             }
             budget -= 1;
             let mut kept = Vec::new();
             for span in spans {
                 cut.keep(x, y, span, &mut budget, &mut kept)?;
             }
-            spans = joined(kept);
+            Ok(joined(kept))
+        };
+        match among {
+            None => {
+                for cut in &self.cuts {
+                    if spans.is_empty() {
+                        return Ok(spans);
+                    }
+                    spans = step(cut, spans)?;
+                }
+            }
+            Some((ids, reach)) => {
+                for &i in ids {
+                    let b = reach[i];
+                    if x < b[0] || x > b[1] || y < b[2] || y > b[3] {
+                        continue;
+                    }
+                    if spans.is_empty() {
+                        return Ok(spans);
+                    }
+                    spans = step(&self.cuts[i], spans)?;
+                }
+            }
         }
         for clip in &self.clips {
             let (p, direction) = clip.frame.ray(x, y);
@@ -208,7 +238,7 @@ impl History {
                         return Ok(spans);
                     }
                     if budget == 0 {
-                        return Err("exact side-on carry exhausted its ray budget".into());
+                        return Err(RAY_SPENT.into());
                     }
                     budget -= 1;
                     let top = clip.grid.top_at(ix + iy * clip.grid.nx);
@@ -228,7 +258,54 @@ impl History {
     }
 }
 
+/// Padding on a cut's reach, mm: a column on the box's edge is read.
+const REACH_PAD: f64 = 1e-6;
+
 impl Cut {
+    /// The reader's columns this cut can reach, as `[x0, x1, y0, y1]`,
+    /// never smaller than the cut: its move's box (an arc's whole circle
+    /// in its plane, the helix's travel along the normal), widened by the
+    /// tool's radius and lowered by it (a ball rides its centre path),
+    /// open up its own tool axis (the tool reaches past the stock top:
+    /// `Profile::floor` takes the whole column above the floor), through
+    /// the cut's signed permutation. Unbounded where it cannot be read.
+    pub(super) fn reach(&self) -> [f64; 4] {
+        const OPEN: [f64; 4] = [f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY];
+        let m = &self.profile.motion;
+        let (a, b) = (m.from, m.to);
+        let mut lo = [a.x.min(b.x), a.y.min(b.y), a.z.min(b.z)];
+        let mut hi = [a.x.max(b.x), a.y.max(b.y), a.z.max(b.z)];
+        if let Some(arc) = m.arc {
+            let (cu, cv) = arc.plane.center_uv(arc.center);
+            let ((au, av, aw), (bu, bv, bw)) = (arc.plane.uvw(a), arc.plane.uvw(b));
+            let rad = (au - cu).hypot(av - cv).max((bu - cu).hypot(bv - cv));
+            let (p, q) = (arc.plane.point(cu - rad, cv - rad, aw.min(bw)), arc.plane.point(cu + rad, cv + rad, aw.max(bw)));
+            for (i, (l, h)) in [(p.x, q.x), (p.y, q.y), (p.z, q.z)].into_iter().enumerate() {
+                lo[i] = lo[i].min(l);
+                hi[i] = hi[i].max(h);
+            }
+        }
+        let r = self.profile.radius.max(0.0) + REACH_PAD;
+        let lo = [lo[0] - r, lo[1] - r, lo[2] - r];
+        let hi = [hi[0] + r, hi[1] + r, f64::INFINITY];
+        let mut out = OPEN;
+        for i in 0..2 {
+            let row = self.frame.q[i];
+            let mut axes = (0..3).filter(|&j| row[j] != 0.0);
+            let (Some(j), None) = (axes.next(), axes.next()) else {
+                return OPEN;
+            };
+            let t = if i == 0 { self.frame.t.x } else { self.frame.t.y };
+            let (l, h) = if row[j] > 0.0 { (row[j] * lo[j], row[j] * hi[j]) } else { (row[j] * hi[j], row[j] * lo[j]) };
+            out[2 * i] = l + t;
+            out[2 * i + 1] = h + t;
+        }
+        if out.iter().any(|v| v.is_nan()) {
+            return OPEN;
+        }
+        out
+    }
+
     fn distance(&self, p: Point3) -> (f64, f64) {
         match &self.shape {
             Shape::Sweep(s) => (s.dist([0.0, 0.0, 1.0], p), s.residual()),
@@ -266,7 +343,7 @@ impl Cut {
         let mut pending = vec![span];
         while let Some((lo, hi)) = pending.pop() {
             if *budget == 0 {
-                return Err("exact side-on carry exhausted its ray budget".into());
+                return Err(RAY_SPENT.into());
             }
             *budget -= 1;
             let mid = lo + (hi - lo) * 0.5;

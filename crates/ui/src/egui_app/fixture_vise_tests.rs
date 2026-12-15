@@ -8,7 +8,7 @@
 //! Provenance: our own tests over our own shell.
 
 use egui::Vec2;
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 use egui_kittest::kittest::Queryable;
 
 use camcraft_app::commands::SetStock;
@@ -70,7 +70,8 @@ fn the_dialog_places_a_fitted_vise_in_one_undoable_step() {
     let mut h = dialog(state);
     h.run();
     for label in ["Add built-in vise", "3 in", "8 in", "100 mm", "200 mm", "Jaw height", "Max opening", "Place"] {
-        assert!(h.query_by_label(label).is_some(), "the dialog shows {label}");
+        // The kit window's title is both a window and a label node (#5958).
+        assert!(h.query_all_by_label(label).next().is_some(), "the dialog shows {label}");
     }
     let Some(FixtureLibDialog::Vise(d)) = &h.state().fixture_lib else { panic!("vise dialog open") };
     assert_eq!(d.params.size, "150 mm", "a mm document starts on 150 mm");

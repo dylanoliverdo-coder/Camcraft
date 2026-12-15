@@ -171,8 +171,10 @@ fn the_cursor_line_is_highlighted() {
     harness.get_by_label("G01 X150.5 Y0. F200.").scroll_to_me();
     harness.run_steps(20);
     let cur = cursor(&harness);
-    let label = format!("G01 X{cur}.5 Y0. F200.");
-    let row = harness.get_by_label(&label);
+    // #5960: the cursor line is the kit table's selected row; its row
+    // button reads the line's number.
+    let number = (cur + 1).to_string();
+    let row = harness.get_by_role_and_label(egui::accesskit::Role::Button, &number);
     assert_eq!(
         row.accesskit_node().is_selected(),
         Some(true),
@@ -286,6 +288,7 @@ fn a_wheel_scroll_after_a_click_releases_the_pin() {
         unit: egui::MouseWheelUnit::Line,
         delta: egui::vec2(0.0, -10.0),
         phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
         modifiers: egui::Modifiers::NONE,
     });
     harness.run_steps(30);
@@ -309,4 +312,76 @@ fn a_same_length_new_listing_does_not_inherit_the_pin() {
     let c = cursor(&harness);
     assert!(c < 299, "the new listing reads its own middle row, not the stale pin: {c}");
     assert_eq!(selected_count(&harness), 1, "and highlights it");
+}
+
+/// #5960: a listing row is the kit table's row button. Tab-style focus
+/// on a row below the fold scrolls it into the listing's view
+/// (`Table::reveal_row`), and Enter on it moves the cursor there.
+#[test]
+fn enter_on_a_focused_row_below_the_fold_moves_the_cursor_there() {
+    let mut harness = long_viewer(300);
+    let target = 120usize;
+    let number = (target + 1).to_string();
+    let row = |h: &Harness<'static, ShellUi>| h.get_by_role_and_label(egui::accesskit::Role::Button, &number).rect();
+    let view = harness.get_by_label("G01 X0.5 Y0. F200.").rect();
+    assert!(row(&harness).top() > view.bottom() + 200.0, "row {target} starts below the fold");
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, &number).focus();
+    harness.run_steps(10);
+    let Some(win) = harness.ctx.memory(|m| m.area_rect(egui::Id::unique("gcode-viewer"))) else {
+        panic!("the G-code window is open");
+    };
+    assert!(win.contains(row(&harness).center()), "the focused row scrolled into view: {:?} in {win:?}", row(&harness));
+    harness.event(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+    harness.run_steps(30);
+    assert_eq!(cursor(&harness), target, "Enter on the focused row became the cursor");
+}
+
+/// #5960: the cursor counts rows from the first kit row's measured top.
+/// A newly opened viewer publishes no guessed row: its first frame keeps
+/// the cursor, a later frame moves it to the middle row; closing the
+/// viewer drops the measurement so a reopen measures again.
+#[test]
+fn a_new_viewer_publishes_no_cursor_row_before_it_measures_its_rows() {
+    let lead = || egui::Id::unique("gcode-row-lead");
+    let mut harness = shell_harness();
+    harness.state_mut().state.post_view = Some(PostView {
+        path: std::path::PathBuf::from("p.nc"),
+        program: (0..300).map(|i| format!("G01 X{i}.5 Y0. F200.")).collect::<Vec<_>>().join("\n"),
+        line_pos: vec![None; 300],
+        open: true,
+        line: 250,
+        blocks: Vec::new(),
+        trace: false,
+        not_judged: None,
+    });
+    harness.step();
+    assert_eq!(cursor(&harness), 250, "the unmeasured first frame keeps the cursor");
+    assert!(harness.ctx.data(|d| d.get_temp::<f32>(lead())).is_some(), "the first frame measured the rows");
+    harness.run_steps(5);
+    assert!(cursor(&harness) < 30, "then the middle row of the top page is the cursor: {}", cursor(&harness));
+    if let Some(v) = harness.state_mut().state.post_view.as_mut() {
+        v.open = false;
+    }
+    harness.run_steps(2);
+    assert!(harness.ctx.data(|d| d.get_temp::<f32>(lead())).is_none(), "closing drops the measurement");
+}
+
+/// #6300 slice D: the viewer header says the word; the not-judged reason is
+/// the "Post warning" row of the Issues card and is on no page.
+#[test]
+fn the_viewer_warning_is_a_word_and_the_reason_is_a_row_of_the_card() {
+    const LINE: &str = "the simulation did not judge 7 lines (6300)";
+    let mut harness = viewer();
+    {
+        let st = &mut harness.state_mut().state;
+        st.warn_post(LINE);
+        if let Some(v) = st.post_view.as_mut() {
+            v.not_judged = Some(LINE.to_owned());
+        }
+    }
+    harness.run_steps(3);
+    assert!(harness.query_by_label("WARNING - see Issues").is_some(), "the header says the word");
+    assert!(harness.query_by_label_contains(LINE).is_none(), "the reason is on no page");
+    let st = &harness.state().state;
+    assert!(st.issues_view.reasons.get("Post warning").is_some_and(|r| r.contains(LINE)), "the reason is in the Issues store");
 }

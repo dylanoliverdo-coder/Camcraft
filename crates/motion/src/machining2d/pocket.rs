@@ -3,25 +3,34 @@
 //! `fillet.rs` (tangent circle to two lines, RS-274 / ISO 6983 G2/G3).
 
 use crate::cl::{PathBuilder, Toolpath};
-use crate::entry::Entry3D;
+use crate::entry::{Entry3D, helix_radius_refusal};
 use crate::load::{load_in_door, load_step};
 use crate::geo2d::Region;
 use crate::geometry::Point3;
 use crate::links::Links;
 
-use super::corner_relief::{CornerRelief, ResolvedRelief, plan_corner_reliefs};
+use crate::machining3d::LevelSeam;
+use super::corner_relief::{CornerRelief, ResolvedRelief};
 use super::face::GenError;
 use super::arcs::ARC_FIT_TOL;
 use super::fillet_tally::corner_arc_radius;
 use super::level_rings::ring_plan;
 use super::pass_start::{PassStart, StartSide};
 use super::pocket_emit::{PocketWalks, emit_pocket_passes};
-use super::pocket_hsm_start::adaptive_passes_from;
 use super::pocket_zigzag::rest_passes;
 pub(crate) use super::pocket_plan::plan_passes;
 pub(super) use super::pocket_plan::non_sliver_center;
 use super::predrilled::PreHole;
 pub use super::pocket_strategy::PocketStrategy;
+
+/// The posting lattice floor for a 2D Pocket step (#6048). The CL
+/// stream snaps to a 1 um lattice (`crate::cl::moves::lattice`), every
+/// shipped post formats lengths at three decimals (mm), and the CNC
+/// stream writes integer microns. A step below 1 um therefore posts
+/// moves whose rounded endpoints are the same word - zero-length motion
+/// the machine cannot execute. The door in `validate` refuses a smaller
+/// step by name rather than post it.
+const MIN_STEP: f64 = 1e-3;
 
 
 /// 2D pocketing: clear every bit of material inside a region down to
@@ -161,13 +170,10 @@ impl PocketParams {
         if self.blend_turns {
             corner_arc_radius(self.blend_radius, self.tool_diameter).map_err(GenError::Invalid)?;
         }
-        if self.entry == Entry3D::Helix || self.links.transition == Some(Entry3D::Helix) {
-            let r = self.tool_diameter * 0.5;
-            if self.helix_radius <= 0.0 || self.helix_radius > r {
-                return Err(GenError::Invalid(
-                    "helix radius must be positive and at most the tool radius".into(),
-                ));
-            }
+        // #4704: the one helix law, capped at the tool radius.
+        let cap = Some(self.tool_diameter * 0.5);
+        if let Some(why) = helix_radius_refusal(self.entry, &self.links, self.helix_radius, cap) {
+            return Err(GenError::Invalid(why));
         }
         if matches!(self.strategy, PocketStrategy::Adaptive | PocketStrategy::OffsetRings) {
             // The law's own bounds, same as the 3-D ladder's door: a
@@ -179,6 +185,22 @@ impl PocketParams {
                     "optimal load must be in (0, 50] % of the tool diameter".into(),
                 ));
             }
+        }
+        // #6048: the posting lattice. A step below 1 um posts moves whose
+        // rounded endpoints are the same word - zero-length motion the
+        // machine cannot execute. Refuse it by name, before any geometry,
+        // rather than post it. One rule for the class: every strategy's
+        // passes are spaced by `tiling_step`, so a step below the lattice
+        // zeroes the link under it - the converging rings (#5980) and the
+        // straight Zigzag rows alike. `tiling_step` is the one step both
+        // sources feed: the optimal-load step (Adaptive, Offset rings) and
+        // the stepover (Waterline, Zigzag, Auto).
+        let step = self.tiling_step();
+        if step < MIN_STEP {
+            let what = if self.strategy.steps_by_load() { "optimal-load step" } else { "stepover" };
+            return Err(GenError::Invalid(format!(
+                "{what} {step} mm is below the {MIN_STEP} mm posting lattice - it would post moves that round to the same word"
+            )));
         }
         Ok(())
     }
@@ -240,31 +262,8 @@ pub fn pocket_started(
     pocket_started_on(region, p, holes, relief, &StartSide::from(start))
 }
 
-/// [`pocket_started`] with the stock known: Inside and Outside walk the
-/// level curves of one side (`level_rings`), each full-width cut named.
-/// The Adaptive plan reads `side.stock` and `side.start` through
-/// `pocket_hsm_start::adaptive_passes_from` (#3355).
-pub fn pocket_started_on(
-    region: &Region,
-    p: &PocketParams,
-    holes: &[PreHole],
-    relief: &CornerRelief,
-    side: &StartSide,
-) -> Result<Toolpath, GenError> {
-    p.validate()?;
-    relief.validate()?;
-    if region.is_empty() {
-        return Err(GenError::Empty("empty pocket region".into()));
-    }
-    let off = p.tool_diameter * 0.5 + p.stock_to_leave;
-    let center = non_sliver_center(region, off)?;
-    if center.is_empty() {
-        // Material exists that no legal tool position can reach.
-        return Err(GenError::Invalid("pocket is narrower than the tool".into()));
-    }
-    let plan = plan_corner_reliefs(region, &center, off, relief)?;
-    pocket_over_with_relief(region, &center, p, Vec::new(), false, holes, &plan.reliefs, side)
-}
+pub use super::pocket_seat::pocket_started_on;
+pub(super) use super::pocket_seat::pocket_seated_on;
 
 /// The pocket passes over a given cutter-center area: [`pocket`]'s body
 /// once the area is known, shared with rest machining (`rest2d`, #1446),
@@ -285,6 +284,7 @@ pub(super) fn pocket_over_with_relief(
     holes: &[PreHole],
     corner_reliefs: &[ResolvedRelief],
     side: &StartSide,
+    seam: &LevelSeam,
 ) -> Result<Toolpath, GenError> {
     // Auto commits to a shape here, from the region's own outline - the
     // outermost loop (largest area; holes and islands never decide the
@@ -307,11 +307,16 @@ pub(super) fn pocket_over_with_relief(
     // #3744: Auto round a part picks Inside or Outside of the one ring
     // set here, so the rings, the links and the entry read one side.
     let asked = side.start;
+    let stock_footprint = side.stock.clone();
     let side = &super::ring_side::resolve(center, strategy, p.tool_diameter * 0.5, side)?;
-    // The HSM plan may choose where its entry stands (`pocket_hsm`).
+    // The HSM plan may choose where its entry stands (`pocket_hsm`); a
+    // proved hole seats it, or no hole is handed on (`adaptive_predrilled`).
+    let mut holes = holes;
     let (mut passes, strategy, room, joins) = match strategy {
         PocketStrategy::Adaptive => {
-            let (passes, notes, s, room, joins) = adaptive_passes_from(region, center, p, "this pocket", side)?;
+            let ((passes, notes, s, room, joins), served) =
+                super::adaptive_predrilled::passes_from(region, center, p, "this pocket", side, holes)?;
+            holes = served;
             notes.into_iter().for_each(|n| b.note(n));
             (passes, s, room, joins)
         }
@@ -320,6 +325,16 @@ pub(super) fn pocket_over_with_relief(
             notes.into_iter().for_each(|n| b.note(n));
             (passes, s, None, Vec::new())
         }
+    };
+    // #5671: the helix of an Adaptive entry leaves a ramp ring; its pitch
+    // keeps the lap that cuts the ring inside the planner's own load cap.
+    let pitched = super::adaptive_helix_pitch::capped(p, strategy)?;
+    let p = match &pitched {
+        Some((held, note)) => {
+            b.note(note.clone());
+            held
+        }
+        None => p,
     };
     // #3021: rows alone leave a cusp between row ends on every wall and
     // island; each Zigzag pocket closes with the area's boundary rings.
@@ -356,6 +371,7 @@ pub(super) fn pocket_over_with_relief(
         p,
         PocketWalks {
             center,
+            entry_area: None,
             links_center: center,
             strategy,
             passes,
@@ -370,6 +386,8 @@ pub(super) fn pocket_over_with_relief(
                 _ => super::ring_links::for_side(side, strategy, p.tool_diameter * 0.5, None)?,
             },
             air,
+            seam: *seam,
+            stock_footprint,
         },
     )
 }

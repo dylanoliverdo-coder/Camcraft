@@ -24,9 +24,11 @@ rotary part carries an `axis` direction (the line it turns about), a
 ## Table, head and tilt-head machines
 
 - **Table-table or table-only (a trunnion or a 4th-axis table).** The rotary
-  turns the work. In the shipped set this is `doosan-dnm.mch` and
-  `tormach-770mx-microarc4.mch`, each with one A table about X. The
-  part sits on the rotary, so the work offset must lie on the rotary's
+  turns the work. The shipped `doosan-dnm.mch`,
+  `tormach-770mx-microarc4.mch` and `haas-vf2-hrt210.mch` each have
+  one A table about X. The example trunnion `ac-trunnion-mach4.mch`
+  has A about X carrying a C platter; its numbers are invented.
+  The part sits on the rotary, so the work offset must lie on the rotary's
   centreline (see [Indexed work](@/guide/multi-axis/indexed.md)).
 - **Head-head or tilt-head.** The rotaries carry the spindle, so the part
   stays still. `tilthead.mch` is this: A about X, then B about Y, then the
@@ -36,26 +38,26 @@ rotary part carries an `axis` direction (the line it turns about), a
 
 Why it matters:
 
-- **Reach.** The pose has to be inside every rotary's travel, and the
-  linear moves inside their strokes. A tilt-head with +-120 degrees cannot stand the
-  tool at a pose 150 degrees from vertical.
+- **Reach.** The machine check judges the resolved rotary angles against
+  their travels and the linear moves against their strokes.
 - **Which limits apply.** A machine whose only rotary is about X is judged
   through the tool axis: a stated pose such as A0 B180 reads as its A180.
-  Every other machine is judged letter by letter: an A trunnion asked for a B
-  turn is refused by name, since CamCraft never solves for another axis
-  combination.
-- **Singularities.** CamCraft does not solve inverse kinematics: the
-  generators state the tool axis and the post (or the control) turns it into
-  angles. A pose where two rotaries line up (tool straight along an axis) is
-  where a real control swings an axis fast. CamCraft has no singularity
-  check of its own; prove the program out in the control's own simulation.
+  For a supported A-about-X and B-about-Y chain, CamCraft solves the joint
+  angles in the order the machine file states. The post, travel check and
+  playback use that same solution.
+- **Singularities and branch changes.** The supported A/B solver keeps the
+  previous joint state and refuses a cutting move that requires a branch
+  flip. This is not a model of every control's rotary dynamics. Prove the
+  program in the control's simulation and check the actual machine limits.
 
 ## TCP, RTCP and no TCP
 
 TCP (also called RTCP or TCPM) is the control's mode where the programmed
 point is the tool tip, and the control moves the linear axes to keep the tip
 on the path while the rotaries turn. Without it, the program has to contain
-the compensating linear moves, and CamCraft's posts do not compute those.
+the compensating linear moves. `tormach.cps` and `haas.cps` compute those
+for an A table about X. `mach4.cps` supports indexed AC trunnion work;
+it refuses simultaneous rotary motion.
 
 The post reads `machine.rtcp` from the machine file (true when a rotary
 states a direction off Z) and does the following:
@@ -64,8 +66,10 @@ states a direction off Z) and does the following:
 |---|---|
 | `fanuc.cps` | With `machine.rtcp` true, arms `G43.4 H<tool>` once per tool and writes the rotary words, modally. Refuses (counted warning, post blocked) a tilt on a machine with no tilting rotary, a letter the machine states no rotary for, a tilt inside a canned-cycle group, and a lone rotary stated along -X. |
 | `doosan-dnm.cps` | The same `G43.4` path when `machine.rtcp` is true. When it is false, a no-TCP path indexes an A table only: it needs rotary clamp and unclamp codes declared by the machine or post options, and refuses B or C words. |
-| `tormach.cps` | No TCP. A table about X is indexed between operations and A never changes inside one. See [Indexed work](@/guide/multi-axis/indexed.md). |
-| `haas.cps`, `heidenhain.cps`, `mazak.cps`, `sinumerik.cps` | Refuse every tilted move: these posts have no RTCP output. |
+| `tormach.cps` | No TCP. A table about X is indexed between operations; an A that turns inside an operation is written in `G93` with the X Y Z moves that the post computes. See [Indexed work](@/guide/multi-axis/indexed.md) and [Continuous 4-axis](@/guide/multi-axis/continuous-4-axis.md). |
+| `haas.cps` | No TCP. An A table about X is indexed between operations; an A that turns inside an operation is written in `G93` with the X Y Z moves that the post computes; any other tilt is refused. See [Indexed work](@/guide/multi-axis/indexed.md) and [Continuous 4-axis](@/guide/multi-axis/continuous-4-axis.md). |
+| `mach4.cps` | No TCP. Indexes an AC table-table trunnion with measured pivot data. Refuses simultaneous rotary motion. |
+| `heidenhain.cps`, `mazak.cps`, `sinumerik.cps` | Refuse every tilted move: these posts have no RTCP output. |
 | `carvera.cps` | Refuses every tilted move: the post is 3-axis. |
 | `fanuc-lathe.cps`, `tormach-lathe.cps` | Lathe posts; `fanuc-lathe.cps` handles C-axis live-tool sections, and refuses A/B words. |
 
@@ -74,10 +78,12 @@ into a file silently.
 
 ### When your control has no TCP
 
-If the control has no TCP, use only indexed work (3+1 or 3+2) with a post that
-indexes. Do not post simultaneous work to it. Known gap (#950): on the
-no-TCP path of `doosan-dnm.cps`, the post assumes A0 at the start of the
-program and after a tool change, so an A0 section writes no A word even
-though the table may stand elsewhere. Until that is fixed, start every program
-and every tool with an operation that moves A explicitly, or check the posted
-file for the missing A word.
+Use a post that supports the machine's actual configuration. Without TCP,
+`tormach.cps` and `haas.cps` support continuous A-about-X work, while
+`mach4.cps` supports indexed AC work only. Do not extend those modes to
+another rotary layout.
+
+On the no-TCP path of `doosan-dnm.cps`, the first index is explicit even
+when it is A0, including after a tool change. The post needs declared
+rotary clamp and unclamp codes. Check the selected post's requirements
+before using its output.

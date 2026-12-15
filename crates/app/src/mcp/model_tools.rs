@@ -10,7 +10,7 @@
 
 use super::setup_tools::{cmd_err, loc_view, obj, opt_nums, point};
 use super::tools::{req_str, Tool};
-use crate::commands::{DeleteEntity, MoveModel, RepairModel};
+use crate::commands::{DeleteEntity, DuplicateModel, MoveModel, RepairModel};
 use crate::model;
 use crate::operation::SrcRef;
 use crate::schema::Location;
@@ -27,6 +27,12 @@ const DEFAULT_WELD_TOL_MM: f64 = 0.001;
 const DEFAULT_MAX_HOLE_EDGES: usize = 256;
 
 pub(super) const TOOLS: &[Tool] = &[
+    Tool {
+        name: "duplicate_model",
+        description: "Copy one ordinary part model through DuplicateModel, under the next free numeric name or optional new_name. The copy keeps the complete model state and pose, starts at geometry revision 1, shares immutable facet storage, and stays outside groups and fixture state. Returns the source, copy, pose and nullable linked-source record. One undo step removes the copy. Refused by name without a write: an unknown or non-part source, a fixture, or an unusable or taken new_name.",
+        schema: s_duplicate_model,
+        run: duplicate_model,
+    },
     Tool {
         name: "delete_model",
         description: "Delete an imported part through DeleteEntity. One undo step restores it; redo deletes it again. Refused by name without changing history: an unknown name, a non-model, a fixture, or a model still used by an operation (source, selection or area boundary) or from-model stock, including a setup's stock. Remove those references first; remove_fixture unmarks workholding before deletion.",
@@ -46,6 +52,43 @@ pub(super) const TOOLS: &[Tool] = &[
         run: repair_model,
     },
 ];
+
+fn s_duplicate_model() -> Value {
+    obj(
+        json!({
+            "name": { "type": "string", "description": "The ordinary part model to copy." },
+            "new_name": { "type": "string", "description": "Optional explicit name for the copy; omitted allocates the next free numeric copy name." }
+        }),
+        &["name"],
+    )
+}
+
+fn duplicate_model(env: &mut Env, args: &Map<String, Value>) -> Result<Value, String> {
+    let source = req_str(args, "name")?;
+    let new_name = match args.get("new_name") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) => Some(name.as_str()),
+        Some(other) => {
+            return Err(format!("\"new_name\" must be a string, got {other}"));
+        }
+    };
+    let command = DuplicateModel::new(&env.world, source, new_name).map_err(cmd_err)?;
+    let copy = command.name().to_string();
+    env.history.execute(&env.world, command);
+    let entity = model::find_by_name(&env.world, &copy)
+        .ok_or_else(|| format!("duplicated model '{copy}' is missing after the command"))?;
+    let mut out = loc_view(
+        &model::transform_of(&env.world, &entity).unwrap_or_default(),
+    );
+    out["source"] = json!(source);
+    out["copy"] = json!(copy);
+    out["model"] = json!(copy);
+    out["linked_source"] = model::find_by_name(&env.world, &copy)
+        .and_then(|entity| crate::model_source::of(&env.world, &entity))
+        .map(|source| json!({ "path": source.path, "sha256": source.sha256 }))
+        .unwrap_or(Value::Null);
+    Ok(out)
+}
 
 fn s_delete_model() -> Value {
     obj(json!({ "name": { "type": "string", "description": "An imported part's name." } }), &["name"])

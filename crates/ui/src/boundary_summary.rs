@@ -150,6 +150,12 @@ pub fn summarize(state: &State) -> Summary {
     let a = &state.op_ui.area;
     let u = state.units();
     let mut out = Summary::default();
+    if let Some(open) = &a.open
+        && !open.side.is_material_side()
+    {
+        out.lines.push(format!("{} is an open sketch Contour side, not a Boundary material side; choose side A or B.", open.side.word()));
+        return out;
+    }
     let what = what(state, fam);
     let len = |v: f64| format!("{} {}", units::len(v, u, 3), u.suffix());
     let signed = |v: f64| format!("{} {}", units::len_signed(v, u, 3), u.suffix());

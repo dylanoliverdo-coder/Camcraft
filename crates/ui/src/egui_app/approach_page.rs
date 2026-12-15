@@ -13,13 +13,13 @@
 
 use egui::Ui;
 
-use camcraft_app::links::{Approach, Compensation};
+use camcraft_app::links::{Approach, Compensation, FeedStart};
 use camcraft_app::machining2d::{Lead, PassStart};
 use camcraft_app::machining3d::Entry3D;
 use camcraft_app::units::Unit;
 
 use super::fields::{combo, num, num_feed, num_unit};
-use super::layout::{auto_value, check_row, consequence, group, hint, prop_row, prop_row_hint};
+use super::layout::{auto_opt, auto_value, check_row, consequence, group, hint, prop_row, prop_row_hint};
 
 const LEAD_OUTS: [&str; 6] = ["Same as lead-in", "None", "Linear", "Arc", "Tangential", "Perpendicular"];
 const COMPS: [&str; 3] = ["In computer", "In control (G41/G42)", "Wear (G41/G42)"];
@@ -84,6 +84,42 @@ pub(super) fn plunge_group(ui: &mut Ui, u: Unit, a: &mut Approach) {
     }
 }
 
+/// The feed-start row's label (#4720).
+pub(crate) const FEED_START_LABEL: &str = "Feed starts";
+
+/// The feed-start choices (#4720), in combo order.
+pub(crate) const FEED_START_MODES: [&str; 3] = ["Auto", "Above material", "At Z"];
+
+/// Where a 2-D plunge changes from rapid to feed (#4720): Auto keeps the
+/// Plunge group's height; a stated offset above the material top (zero
+/// included) or an absolute Z replaces it for plunges. Helix and ramp
+/// entries keep their own start heights.
+pub(super) fn feed_start_group(ui: &mut Ui, u: Unit, tag: &str, a: &mut Approach) {
+    group(ui, "Feed start", None, |ui| {
+        let (mut idx, v) = match a.feed_start {
+            FeedStart::Auto => (0, 0.0),
+            FeedStart::AboveMaterial(v) => (1, v),
+            FeedStart::AbsoluteZ(v) => (2, v),
+        };
+        prop_row_hint(ui, FEED_START_LABEL, "where a plunge changes from rapid to feed", |ui| {
+            combo(ui, &format!("{tag}_feed_start"), &mut idx, &FEED_START_MODES)
+        });
+        a.feed_start = match idx {
+            1 => FeedStart::AboveMaterial(v),
+            2 => FeedStart::AbsoluteZ(v),
+            _ => FeedStart::Auto,
+        };
+        match &mut a.feed_start {
+            FeedStart::Auto => consequence(ui, "the Plunge height decides"),
+            FeedStart::AboveMaterial(v) => prop_row(ui, "Height above material", |ui| num(ui, u, v)),
+            FeedStart::AbsoluteZ(v) => {
+                prop_row(ui, "Z", |ui| num(ui, u, v));
+                consequence(ui, "a Z under the material top is refused when the path is made");
+            }
+        }
+    });
+}
+
 /// The row's label (#3745).
 pub(crate) const APPROACH_DISTANCE_LABEL: &str = "Approach distance";
 
@@ -103,13 +139,20 @@ pub(super) fn approach_distance_group(ui: &mut Ui, u: Unit, start: PassStart, a:
     });
 }
 
-/// The entry moves' own feeds.
-pub(super) fn feeds_group(ui: &mut Ui, u: Unit, a: &mut Approach) {
+/// The retract feed row's label (#4719, 2D Pocket only).
+pub(crate) const RETRACT_FEED_LABEL: &str = "Retract feed";
+
+/// The entry moves' own feeds. `show_retract_feed` is true for 2D Pocket (#4719).
+pub(super) fn feeds_group(ui: &mut Ui, u: Unit, a: &mut Approach, show_retract_feed: bool) {
     group(ui, "Entry feeds", None, |ui| {
         auto_value(ui, "Ramp / helix / arc feed", "Auto", &mut a.ramp_feed, "cutting feed", 300.0, |ui, v| {
             num_feed(ui, u, v);
         });
         auto_value(ui, "Entry plunge feed", "Auto", &mut a.plunge_feed, "plunge feed", 150.0, |ui, v| num_feed(ui, u, v));
+        if show_retract_feed {
+            auto_opt(ui, RETRACT_FEED_LABEL, "Rapid", &mut a.retract_feed, "rapid", 2540.0, |ui, v| num_feed(ui, u, v));
+            hint(ui, "vertical lift feeds to the level's switch height, then rapids");
+        }
         prop_row(ui, "Lead-in feed", |ui| num_unit(ui, &mut a.lead_feed_pct, "%"));
         hint(ui, "a share of the cutting feed");
     });
@@ -204,9 +247,24 @@ pub(super) fn contour_leads_editor(
     });
     // #1448: the user's start and exit points, typed in model X/Y.
     super::start_exit_rows::start_exit_groups(ui, u, picks);
-    // M13.11: where the cutter radius comes off - the computer walks
-    // the centre (the simulation and every file before the option), the
-    // control offsets the part contour by its register.
+}
+
+/// The name of a compensation mode, as the combo shows it (#5502: the
+/// Accuracy and output group's folded summary).
+pub(super) fn compensation_name(c: Compensation) -> &'static str {
+    let i = match c {
+        Compensation::Computer => 0,
+        Compensation::Control => 1,
+        Compensation::Wear => 2,
+    };
+    COMPS.get(i).copied().unwrap_or("")
+}
+
+/// The "Cutter compensation" group (M13.11): where the cutter radius
+/// comes off - the computer walks the centre (the simulation and every
+/// file before the option), the control offsets the part contour by its
+/// register. On the Contour page it sits in "Accuracy and output" (#5502).
+pub(super) fn compensation_group(ui: &mut Ui, a: &mut Approach) {
     group(ui, "Cutter compensation", None, |ui| {
         let mut i = match a.compensation {
             Compensation::Computer => 0,
@@ -253,6 +311,11 @@ pub(crate) fn entry_status_lines(notes: &[String]) -> Vec<String> {
             out.push(format!("warning: {n}"));
             continue;
         }
+        // #4739: the levels the level ladder skipped keep material: say so.
+        if n.contains(camcraft_app::machining3d::SKIPPED_WORDS) {
+            out.push(format!("warning: {n}"));
+            continue;
+        }
         let stand_in = camcraft_app::machining2d::is_entry_stand_in(n);
         let fix = if n.contains("not centre-cutting") {
             "fix: a centre-cutting tool, or a Helix / Ramp entry that fits"
@@ -289,6 +352,22 @@ mod top_stock_tests {
     fn the_waterlines_off_note_is_a_visible_warning() {
         let note = format!("{} 6 steep flank facet(s) (>45 deg) left uncut", camcraft_app::finishing3d::WATERLINES_OFF_NOTE);
         assert_eq!(super::entry_status_lines(std::slice::from_ref(&note)), vec![format!("warning: {note}")]);
+    }
+
+    /// #4739: the 3D Pocket note that names its skipped levels reaches the
+    /// op page as a warning line, so the op never reads as a clean result.
+    #[test]
+    fn the_skipped_levels_note_is_a_visible_warning() {
+        let note = format!(
+            "{} for the 8 mm tool and 0 mm stock to leave. Material stays at these levels: Z15.8, Z14.5, Z14.1",
+            camcraft_app::machining3d::SKIPPED_LEVELS
+        );
+        assert_eq!(super::entry_status_lines(std::slice::from_ref(&note)), vec![format!("warning: {note}")]);
+        // #4967: the same note with the name of a different operation.
+        for op in ["Multi-Axis Rough", "Rotary Offset"] {
+            let note = format!("{op} {}", camcraft_app::machining3d::SKIPPED_WORDS);
+            assert_eq!(super::entry_status_lines(std::slice::from_ref(&note)), vec![format!("warning: {note}")]);
+        }
     }
 
     /// #3884 pin 3: each stand-in entry that the ladder names is a warning

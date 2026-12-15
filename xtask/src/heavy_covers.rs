@@ -132,9 +132,11 @@ pub fn record(t: &Trial, planned: usize, steps: &[StepResult], wall_min: f64, vo
     }
     let bad = steps.iter().filter(|s| !s.1).count();
     let ok = steps.len() - bad;
-    s.push_str(&format!("counts: {planned} planned, {} ran, {ok} ok, {bad} failed\n", steps.len()));
+    // #3431: `ran` counts plan steps (a split step when each shard has a row); ok and failed count rows.
+    let ran = crate::shard::whole_steps(steps.iter().map(|s| s.0.as_str()));
+    s.push_str(&format!("counts: {planned} planned, {ran} ran, {ok} ok, {bad} failed\n"));
     s.push_str(&format!("wall: {wall_min:.1} min\n"));
-    s.push_str(&format!("verdict: {}\n", verdict(planned, steps.len(), bad, void)));
+    s.push_str(&format!("verdict: {}\n", verdict(planned, ran, bad, void)));
     s
 }
 

@@ -56,15 +56,16 @@ pub(crate) fn ghost_ink(pal: &Semantic, kind: MoveKind, ground: Color32) -> [f32
     }
 }
 
-/// Append `ghost`'s moves to `out` as dashed lines (see the module law).
+/// Append `ghost`'s moves to `out` as dashed lines (see the module law),
+/// `used` vertices of the overlay's budget being drawn before `out`.
 /// False once the overlay's vertex budget is spent - logged, never silent.
-pub(crate) fn ghost_lines(out: &mut Vec<[f32; 6]>, ghost: &Ghost, pal: &Semantic, arm: f64) -> bool {
+pub(crate) fn ghost_lines(out: &mut Vec<[f32; 6]>, used: usize, ghost: &Ghost, pal: &Semantic, arm: f64) -> bool {
     let period = (arm * DASH_ARMS).max(f64::EPSILON);
     for m in ghost.moves() {
         let c = ghost_colour(pal, m.kind);
         let segs = if m.arc.is_some() { arc_segments(m) } else { vec![(m.from, m.to)] };
         for (a, b) in segs {
-            if !dashed(out, a, b, period, c) {
+            if !dashed(out, used, a, b, period, c) {
                 diag_warn!(
                     "overlay: the refusal's ghost outgrew the {MAX_OVERLAY_VERTICES}-vertex display budget; \
                      the rest is not drawn (a ghost is never a toolpath either way)"
@@ -80,14 +81,14 @@ pub(crate) fn ghost_lines(out: &mut Vec<[f32; 6]>, ghost: &Ghost, pal: &Semantic
 /// `a -> b` as dashes: the first half of every `period` drawn, the
 /// second left open. A segment shorter than one period is one dash over
 /// its first half. False when the budget cannot take its dashes.
-fn dashed(out: &mut Vec<[f32; 6]>, a: Point3, b: Point3, period: f64, c: [f32; 3]) -> bool {
+fn dashed(out: &mut Vec<[f32; 6]>, used: usize, a: Point3, b: Point3, period: f64, c: [f32; 3]) -> bool {
     let d = b - a;
     let len = d.dot(d).sqrt();
     if !len.is_finite() {
         return true; // nothing finite to draw (a ghost is finite by law)
     }
     let n = ((len / period).ceil() as usize).clamp(1, MAX_DASHES);
-    if out.len() + 2 * n > MAX_OVERLAY_VERTICES {
+    if used + out.len() + 2 * n > MAX_OVERLAY_VERTICES {
         return false;
     }
     let at = |t: f64| Point3::new(a.x + d.x * t, a.y + d.y * t, a.z + d.z * t);
@@ -120,7 +121,7 @@ mod tests {
     fn a_ghost_draws_dashed_in_the_dimmed_gouge_colour_and_never_in_a_path_colour() {
         let pal = &Semantic::RED_GREEN;
         let mut out = Vec::new();
-        assert!(ghost_lines(&mut out, &ghost(), pal, 0.6));
+        assert!(ghost_lines(&mut out, 0, &ghost(), pal, 0.6));
         let feed = ghost_colour(pal, MoveKind::Feed);
         let rapid = ghost_colour(pal, MoveKind::Rapid);
         assert_eq!(feed, [pal.gouge[0] * GHOST_DIM, pal.gouge[1] * GHOST_DIM, pal.gouge[2] * GHOST_DIM]);
@@ -145,7 +146,7 @@ mod tests {
         let moves = vec![Move::new(MoveKind::Feed, p(0.0, 0.0, 0.0), p(10_000.0, 0.0, 0.0), Some(500.0))];
         let g = Ghost::of(&Toolpath { moves, ..Toolpath::default() }).expect("ghost");
         let mut out = Vec::new();
-        assert!(ghost_lines(&mut out, &g, &Semantic::OFF, 0.6));
+        assert!(ghost_lines(&mut out, 0, &g, &Semantic::OFF, 0.6));
         assert_eq!(out.len(), 2 * MAX_DASHES);
         let last = out[out.len() - 2..].to_vec();
         assert!(last[0][0] > 9_800.0, "the dashes still span the whole move: {last:?}");

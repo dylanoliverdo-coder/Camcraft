@@ -39,23 +39,13 @@ pub(super) fn circle_cw(cx: f64, cy: f64, r: f64, n: usize) -> Vec<(f64, f64)> {
     p
 }
 
-fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<(f64, f64)> {
-    vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
-}
-
-/// A 20x20x10 plate's walls plus `extra` void/collar walls.
-fn plate(extra: Vec<Triangle>) -> Vec<Triangle> {
-    let mut t = ring_walls(&rect(0.0, 0.0, 20.0, 20.0), 0.0, 10.0);
-    t.extend(extra);
-    t
-}
-
 pub(super) fn drill_tool(d: f64) -> Tool {
     Tool {
         kind: ToolKind::Drill,
         diameter: d,
         corner_r: 0.0,
         tip_angle: 118.0,
+        thread_form: Default::default(),
         pitch: 0.0,
         nose_radius: 0.0,
         width: 0.0,
@@ -72,6 +62,7 @@ pub(super) fn drill_tool(d: f64) -> Tool {
         orientation: None,
         pitch_min: 0.0,
         thread_hand: Default::default(),
+        cutter_hand: Default::default(),
         catalog: camcraft_tools::catalog_fields::ToolCatalog::default(),
         cutting: Vec::new(),
         outline: Vec::new(),
@@ -79,10 +70,11 @@ pub(super) fn drill_tool(d: f64) -> Tool {
         tip_form: Default::default(),
         tip_diameter: 0.0,
         form: None,
+        indexable: None,
     }
 }
 
-fn hole(xy: (f64, f64), r: f64, entry: f64, floor: f64, through: bool) -> Hole {
+pub(super) fn hole(xy: (f64, f64), r: f64, entry: f64, floor: f64, through: bool) -> Hole {
     Hole {
         xy: Point2::new(xy.0, xy.1),
         radius: r,
@@ -93,8 +85,9 @@ fn hole(xy: (f64, f64), r: f64, entry: f64, floor: f64, through: bool) -> Hole {
     }
 }
 
-fn params<'a>(tool: &'a Tool, holes: &'a [Hole]) -> CycleParams<'a> {
+pub(super) fn params<'a>(tool: &'a Tool, holes: &'a [Hole]) -> CycleParams<'a> {
     CycleParams {
+        material_top: &[],
         through_clear: crate::drilling::THROUGH_CLEAR,
         break_through_from: BreakThroughFrom::FullDiameter,
         clearance_z: 15.0,
@@ -109,99 +102,6 @@ fn params<'a>(tool: &'a Tool, holes: &'a [Hole]) -> CycleParams<'a> {
         tool,
         holes,
     }
-}
-
-// ---- recognition
-
-#[test]
-fn recognize_finds_through_and_blind_holes() {
-    let mut t = plate(ring_walls(&circle_cw(10.0, 10.0, 2.0, 16), 0.0, 10.0));
-    t.extend(ring_walls(&circle_cw(5.0, 5.0, 1.5, 16), 4.0, 10.0));
-    let holes = recognize(&t);
-    assert_eq!(holes.len(), 2, "{holes:?}");
-    let through = holes.iter().find(|h| (h.xy.x - 10.0).abs() < 1e-6).unwrap();
-    assert!(through.through);
-    assert!((through.radius - 2.0).abs() < 1e-6);
-    assert_eq!(through.entry_z, 10.0);
-    assert_eq!(through.floor_z, 0.0);
-    let blind = holes.iter().find(|h| (h.xy.x - 5.0).abs() < 1e-6).unwrap();
-    assert!(!blind.through);
-    assert_eq!(blind.floor_z, 4.0);
-}
-
-#[test]
-fn recognize_refuses_walls_bosses_and_slots() {
-    // The plate's own outer wall: straight, normals face away.
-    assert!(recognize(&plate(Vec::new())).is_empty(), "outer wall is not a hole");
-    // A raised boss: closed round wall, normals face away.
-    let mut m = ring_walls(&rect(-20.0, -20.0, 20.0, 20.0), 0.0, 2.0);
-    m.extend(ring_walls(&circle(0.0, 0.0, 5.0, 32), 2.0, 8.0)); // CCW = outward-facing
-    assert!(recognize(&m).is_empty(), "a boss is not a hole");
-    // A racetrack slot: a void, but its vertices fit no circle.
-    let mut track: Vec<(f64, f64)> = (1..16)
-        .map(|i| {
-            let a = -std::f64::consts::PI / 2.0 + std::f64::consts::PI * (i as f64) / 16.0;
-            (13.0 + 3.0 * a.cos(), 10.0 + 3.0 * a.sin())
-        })
-        .collect();
-    track.extend((1..16).map(|i| {
-        let a = std::f64::consts::PI / 2.0 + std::f64::consts::PI * (i as f64) / 16.0;
-        (7.0 + 3.0 * a.cos(), 10.0 + 3.0 * a.sin())
-    }));
-    let mut m2 = plate(ring_walls(&rect(0.0, 0.0, 40.0, 20.0), 0.0, 10.0));
-    m2.extend(ring_walls(&track, 0.0, 10.0));
-    assert!(recognize(&m2).is_empty(), "a slot is not a drilled hole");
-}
-
-#[test]
-fn recognize_merges_a_counterbore() {
-    // A wider bore stepped above the main wall: one axis, two z-spans.
-    let mut m = plate(ring_walls(&circle_cw(10.0, 10.0, 2.0, 24), 0.0, 8.0));
-    m.extend(ring_walls(&circle_cw(10.0, 10.0, 3.0, 24), 8.0, 10.0));
-    let h = recognize(&m);
-    assert_eq!(h.len(), 1, "counterbore is one hole: {h:?}");
-    assert!((h[0].radius - 2.0).abs() < 1e-6, "the narrow wall is the bore");
-    assert_eq!(h[0].entry_z, 10.0);
-    assert_eq!(h[0].floor_z, 0.0);
-    assert!(h[0].through);
-}
-
-#[test]
-fn recognize_is_stable_under_vertex_noise() {
-    let base = plate(ring_walls(&circle_cw(10.0, 10.0, 2.0, 16), 0.0, 10.0));
-    let noisy = base
-        .iter()
-        .map(|t| {
-            let jit = |p: Point3| {
-                let k = p.x.to_bits() ^ (p.y.to_bits() << 1) ^ (p.z.to_bits() >> 3);
-                let e = ((k & 0xFFFF) as f64 / 65535.0 - 0.5) * 2e-7;
-                Point3::new(p.x + e, p.y + e, p.z)
-            };
-            Triangle::new(jit(t.a), jit(t.b), jit(t.c))
-        })
-        .collect::<Vec<_>>();
-    let (a, b) = (recognize(&base), recognize(&noisy));
-    assert_eq!(a.len(), b.len());
-    for (x, y) in a.iter().zip(&b) {
-        assert!((x.xy.x - y.xy.x).abs() < 1e-4 && (x.xy.y - y.xy.y).abs() < 1e-4);
-        assert!((x.radius - y.radius).abs() < 1e-4);
-    }
-}
-
-#[test]
-fn recognize_degenerate_input_never_panics() {
-    assert!(recognize(&[]).is_empty());
-    let nan = Triangle::new(
-        Point3::new(f64::NAN, 0.0, 0.0),
-        Point3::new(1.0, 0.0, 0.0),
-        Point3::new(0.0, 1.0, 0.0),
-    );
-    assert!(recognize(&[nan]).is_empty());
-    let mut t = plate(ring_walls(&circle_cw(10.0, 10.0, 2.0, 16), 0.0, 10.0));
-    for x in t.iter_mut() {
-        x.b = x.a; // collapse every triangle to zero area
-    }
-    assert!(recognize(&t).is_empty(), "zero-area facets must drop, not divide");
 }
 
 // ---- generator
@@ -351,42 +251,6 @@ fn bore_backbore_and_spot_shapes() {
     p2.cycle = CycleChoice::Spot;
     let t2 = drill(&p2).unwrap();
     assert!((one(&t2).bottom_z - 9.0).abs() < 1e-9, "spot stops at the floor");
-}
-
-#[test]
-fn bore_door_refuses_a_tool_that_will_not_enter() {
-    let mut tool = drill_tool(8.0); // the slide's full cutting dia.
-    tool.kind = ToolKind::Bore;
-    let wall = [hole((10.0, 10.0), 3.0, 10.0, 4.0, false)]; // a dia. 6 hole
-    let e = drill(&params(&tool, &wall)).unwrap_err();
-    assert!(format!("{e:?}").contains("will not enter"), "{e:?}");
-    // Inside the FIT_TOL band is snap noise, not a wrong tool: silent.
-    let snug = [hole((10.0, 10.0), 3.9995, 10.0, 4.0, false)];
-    assert!(drill(&params(&tool, &snug)).is_ok(), "the fit band stays silent");
-    // Auto routes a Bore-kind tool to the same cycle, so the door reads
-    // the answer, not just the user's word.
-    let mut p = params(&tool, &wall);
-    p.cycle = CycleChoice::Auto;
-    assert!(drill(&p).is_err(), "the Auto answer reads the tool; the door reads the answer");
-}
-
-#[test]
-fn bore_refuses_a_stepped_hole_a_drill_does_not() {
-    // A folded counterbore: the narrow record hides a real ring, and a
-    // bore cycle would machine the bore through and miss it - refused
-    // by name, per the Prime Directive's unfinished over silently-wrong.
-    let mut tool = drill_tool(8.0);
-    tool.kind = ToolKind::Bore;
-    let counter = [Hole {
-        stepped: true,
-        ..hole((10.0, 10.0), 4.0, 10.0, 2.0, false)
-    }];
-    let e = drill(&params(&tool, &counter)).unwrap_err();
-    assert!(format!("{e:?}").contains("counterbore"), "{e:?}");
-    // The very same hole list drills honest: the ring is another
-    // operation's promise (recognize.rs's merge law, M5.0 words).
-    let emt = drill_tool(8.0);
-    assert!(drill(&params(&emt, &counter)).is_ok(), "a drill cycle owes nothing to the ring");
 }
 
 #[test]

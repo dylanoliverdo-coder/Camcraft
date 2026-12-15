@@ -34,7 +34,8 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
         feed,
         return_feed,
         plunge_feed,
-        climb, picks: _,
+        climb,
+        picks,
     } = params
     else {
         return;
@@ -56,6 +57,9 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
             retract_hop(ui, world, op_ctx.as_deref(), retract_z, top_z, clearance_z, "trochoid.retract");
             prop_row(ui, "Stepdown", |ui| num(ui, u, stepdown));
         });
+    }
+    if tab == SEC_LEADS {
+        super::start_exit_rows::trochoidal_end_groups(ui, u, *a, *b, picks);
     }
     if tab == SEC_PASSES {
         prop_row(ui, "Stock to leave", |ui| num(ui, u, stock_to_leave));

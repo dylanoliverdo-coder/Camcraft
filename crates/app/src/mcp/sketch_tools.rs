@@ -2,17 +2,21 @@
 //! on the stock of a setup through the undoable `ImportDxf`, and
 //! `move_dxf_profile` moves it on the stock face through `MoveSketch` -
 //! the commands the Stock page uses. `insert_text` (#2679) places a typed
-//! string as a profile of engraving strokes through `InsertText`. Each is
-//! one History step, and every refusal is the command's own text,
-//! returned as a tool error.
+//! string as a profile of engraving strokes through `InsertText`.
+//! `move_profile_chains` and `split_profile` (#4581) edit a placed
+//! drawing through `MoveChainsToLayer` and `SplitSketch`. Each is one
+//! History step, and every refusal is the command's own text, returned
+//! as a tool error.
 //!
 //! Provenance: our own tool surface over this repo's `ImportDxf`,
-//! `MoveSketch` and `InsertText` commands; no vendor material consulted.
+//! `MoveSketch`, `InsertText`, `MoveChainsToLayer` and `SplitSketch`
+//! commands; no vendor material consulted.
 
 use super::setup_tools::{cmd_err, obj};
 use super::tools::{opt_str, req_str, Tool};
-use crate::commands::MoveSketch;
+use crate::commands::{MoveChainsToLayer, MoveSketch, SplitSketch};
 use crate::model;
+use crate::operation::FeatureSel;
 use crate::script::{dxf, text, Env};
 use crate::sketch;
 
@@ -30,6 +34,18 @@ pub(super) const TOOLS: &[Tool] = &[
         description: "Move a placed DXF profile on the top face of its setup's stock: position [x, y] in mm from the stock origin, and an optional angle in degrees about the face normal, counterclockwise seen from above (omitted keeps the current one). A profile has no Z and no tilt: it stays on the face and moves with the stock. One undo step. Refused by name: an unknown name, a name that is not a DXF profile, a placement that is not finite.",
         schema: s_move_dxf_profile,
         run: move_dxf_profile,
+    },
+    Tool {
+        name: "move_profile_chains",
+        description: "Move chains of a placed DXF or SVG profile to another layer: chains is a list of sketch_chain ids from list_features, layer is the target layer's name. The layer is made when the profile does not have it; with no chains, only the layer is made. No coordinate changes. A chain's id names its layer, so each moved chain gets a new id: the reply lists them under \"moved\" as from and to, with the profile as get_job shows it. An operation that picked a moved chain reads stale until it is picked again. One undo step. Refused by name, with no change: an unknown name, a name that is not a DXF profile, a recipe profile, an id that is not a sketch_chain id of the profile, a layer name that is blank, has a control character or is longer than 255 characters, a call that changes nothing, a move that would join the chain to geometry on the target layer or repeat it there.",
+        schema: s_move_profile_chains,
+        run: move_profile_chains,
+    },
+    Tool {
+        name: "split_profile",
+        description: "Split a placed DXF or SVG profile that holds several parts into one profile for each part: each top-level closed loop with every loop inside it (its holes, on any layer). The parts are named \"<name> part 1\", \"<name> part 2\" and so on, ordered by X then Y, in the same setup and at the same place on the stock; the first profile is removed. No coordinate changes and no primitive is dropped. An operation on the first profile reads stale until its geometry is picked again. One undo step. The reply lists the parts as get_job shows them. Refused by name, with no change: an unknown name, a name that is not a DXF profile, a recipe profile, a drawing with one top-level loop, an open chain, primitives that form no chain, loops that cross or touch.",
+        schema: s_split_profile,
+        run: split_profile,
     },
     Tool {
         name: "insert_text",
@@ -110,6 +126,55 @@ fn s_move_dxf_profile() -> Value {
         }),
         &["name", "position"],
     )
+}
+
+fn move_profile_chains(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> {
+    let name = req_str(a, "name")?;
+    let layer = req_str(a, "layer")?;
+    let chain = |v: &Value| match v.as_str().map(super::pick::parse_feature_id) {
+        Some(Ok(FeatureSel::SketchChain(id))) => Ok(id),
+        _ => Err(format!("\"chains\" takes sketch_chain ids that list_features prints, got {v}")),
+    };
+    let chains = match a.get("chains") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => items.iter().map(chain).collect::<Result<Vec<_>, _>>()?,
+        Some(other) => return Err(format!("\"chains\" must be a list of sketch_chain ids, got {other}")),
+    };
+    let cmd = MoveChainsToLayer::new(&env.world, name, &chains, layer).map_err(cmd_err)?;
+    let id = |id| super::pick::feature_id(&FeatureSel::SketchChain(id));
+    let moved: Vec<Value> = cmd.moved().iter().map(|(from, to)| json!({ "from": id(*from), "to": id(*to) })).collect();
+    env.history.execute(&env.world, cmd);
+    let mut out = dxf::profile_view(&env.world, name).ok_or_else(|| format!("'{name}' is not a DXF profile"))?;
+    out["moved"] = json!(moved);
+    Ok(out)
+}
+
+fn s_move_profile_chains() -> Value {
+    obj(
+        json!({
+            "name": { "type": "string", "description": "A placed DXF or SVG profile's name (get_job lists them under \"profiles\")." },
+            "chains": { "type": "array", "items": {"type": "string"},
+                "description": "The sketch_chain ids to move, as list_features prints them. Omitted or empty: only the layer is made." },
+            "layer": { "type": "string", "description": "The target layer's name; made when the profile does not have it." }
+        }),
+        &["name", "layer"],
+    )
+}
+
+fn split_profile(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> {
+    let name = req_str(a, "name")?;
+    let cmd = SplitSketch::new(&env.world, name).map_err(cmd_err)?;
+    let names: Vec<String> = cmd.parts().map(str::to_owned).collect();
+    env.history.execute(&env.world, cmd);
+    let parts: Vec<Value> = names.iter().filter_map(|part| dxf::profile_view(&env.world, part)).collect();
+    if parts.len() != names.len() {
+        return Err(format!("the parts of '{name}' did not land"));
+    }
+    Ok(json!({ "split": name, "parts": parts }))
+}
+
+fn s_split_profile() -> Value {
+    obj(json!({ "name": { "type": "string", "description": "A placed DXF or SVG profile's name (get_job lists them under \"profiles\")." } }), &["name"])
 }
 
 /// The `get_job` rows: every placed profile, and for each setup what

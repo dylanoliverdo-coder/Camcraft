@@ -163,7 +163,10 @@ pub fn refusal(t: &Tool) -> Option<String> {
         return Some(format!("tip diameter {td} mm is negative"));
     }
     if t.kind != ToolKind::Taper {
-        return (!t.tip_form.is_sharp() || td != 0.0).then(|| {
+        // #3573: a reamer's front diameter and a counterbore's pilot
+        // diameter ride the tip diameter; `hole_kinds` judges them.
+        let reads_td = crate::hole_kinds::reads_tip_diameter(t.kind);
+        return (!t.tip_form.is_sharp() || (td != 0.0 && !reads_td)).then(|| {
             format!(
                 "only a chamfer mill has a tip form and a tip diameter; this {} states a {} tip of {td} mm",
                 t.kind, t.tip_form

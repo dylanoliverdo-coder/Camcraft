@@ -97,10 +97,13 @@ pub(super) fn sharp_reach(p: &WireParams) -> f64 {
 }
 
 /// What a stated sharp inside corner left (#3207), said on the path.
+/// The worst rest is a corner or a shallow notch narrower than the kerf
+/// (#3366), so the note names both.
 pub(super) fn sharp_note(r: UncutRest, k: f64) -> String {
     format!(
-        "{} - the tightest inside corner keeps the wire's own radius {k:.4} mm (wire radius + spark gap); worst uncut rest {:.4} mm near X{:.3} Y{:.3}",
+        "{} - an inside corner keeps the wire's own radius {k:.4} mm (wire radius + spark gap), and a notch or slot narrower than {:.4} mm stays uncut; worst uncut rest {:.4} mm near X{:.3} Y{:.3}",
         super::SHARP_NOTE,
+        2.0 * k,
         r.depth, r.at.x, r.at.y
     )
 }

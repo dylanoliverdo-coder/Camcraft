@@ -67,9 +67,18 @@ fn output_per_op_commits_undoes_and_posts_into_a_folder() {
     let names: Vec<String> = std::fs::read_dir(&dir)
         .map(|it| it.filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
         .unwrap_or_default();
-    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(names, vec!["program_01_Op.nc".to_owned()], "status: {}", state.status);
     assert!(state.status.contains("one per operation"), "{}", state.status);
+    assert!(!state.status.contains("earlier file"), "no leftover yet: {}", state.status);
+
+    // #6253: a later per-op post with an earlier matching file in the folder lists it in status without removing it.
+    std::fs::write(dir.join("program_02_OldOp.nc"), "earlier").expect("write earlier file");
+    std::fs::write(dir.join("notes.txt"), "unrelated").expect("write notes");
+    run(&mut state, CommandKind::PostProgramFolder(dir.clone()));
+    assert!(state.status.contains("1 earlier file(s) left: program_02_OldOp.nc"), "{}", state.status);
+    assert!(!state.status.contains("notes.txt"), "{}", state.status);
+    assert!(dir.join("program_02_OldOp.nc").exists(), "leftover must remain on disk");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// #596: the Tormach end-units row queues `SetPostOptions`, which rides

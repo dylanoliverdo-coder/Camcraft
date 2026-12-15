@@ -8,7 +8,7 @@
 //! Provenance: our own tests over our own shell.
 
 use egui::Vec2;
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
 use camcraft_app::commands::SetStock;
@@ -115,4 +115,50 @@ fn the_browsers_stock_row_reads_not_set_until_the_stock_has_a_body() {
     };
     assert_eq!(row(&State::new()).as_deref(), Some("not set"));
     assert_eq!(row(&stocked(40.0)).as_deref(), Some(""));
+}
+
+#[test]
+fn fit_shows_turn_about_z_updates_preview_and_places_turned_vise() {
+    let mut h = dialog(stocked(400.0));
+    assert!(h.query_by_label("Turn about Z (yaw)").is_some(), "Turn about Z stays visible while Fit is on");
+    assert!(h.query_by_label_contains("90 degrees").is_some(), "refusal names the 90 degree turn");
+
+    if let Some(FixtureLibDialog::Vise(d)) = h.state_mut().fixture_lib.as_mut() {
+        d.yaw_deg = 90.0;
+    }
+    h.run();
+    h.run();
+    assert!(h.query_by_label_contains("Opens to 60.000 mm on the stock's X width").is_some());
+    assert!(h.query_by_label_contains("stock's -X side").is_some());
+
+    if let Some(FixtureLibDialog::Vise(d)) = h.state_mut().fixture_lib.as_mut() {
+        d.yaw_deg = 270.0;
+    }
+    h.run();
+    h.run();
+    assert!(h.query_by_label_contains("stock's +X side").is_some());
+
+    if let Some(FixtureLibDialog::Vise(d)) = h.state_mut().fixture_lib.as_mut() {
+        d.yaw_deg = 45.0;
+    }
+    h.run();
+    h.run();
+    assert!(h.query_by_label_contains("0, 90, 180 or 270").is_some(), "non-quarter angle refused in preview");
+
+    if let Some(FixtureLibDialog::Vise(d)) = h.state_mut().fixture_lib.as_mut() {
+        d.yaw_deg = 90.0;
+    }
+    h.run();
+    h.run();
+    h.get_by_label("Place").click();
+    h.run();
+    h.run();
+    assert!(h.state().fixture_lib.is_none(), "placed turned vise: {:?}", h.state().fixture_lib);
+    let e = camcraft_app::model::find_by_name(&h.state().world, "Vise 150 mm").expect("placed");
+    let opening = camcraft_app::fixture::def_of(&h.state().world, &e).and_then(|d| d.vise).map(|v| v.opening);
+    assert_eq!(opening, Some(60.0));
+    let pose = camcraft_app::model::transform_of(&h.state().world, &e).expect("pose");
+    assert!((pose.pos.x - -30.0).abs() < 1e-9 && pose.pos.y.abs() < 1e-9, "{pose:?}");
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    assert!((pose.rot[2] - s).abs() < 1e-9 && (pose.rot[3] - s).abs() < 1e-9, "90 deg Z rotation: {:?}", pose.rot);
 }

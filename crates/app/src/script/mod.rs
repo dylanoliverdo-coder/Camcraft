@@ -27,6 +27,9 @@
 //! context and every function registered inside it is dropped first.
 
 pub(crate) mod api;
+mod generate;
+mod op_view;
+mod model_import;
 mod call;
 // #1862: `cam.importDxf` and the profile view.
 pub(crate) mod dxf;
@@ -34,10 +37,16 @@ pub(crate) mod dxf;
 pub(crate) mod text;
 pub use api::refusal_text;
 mod report;
+// The shapes of the generated `cam.d.ts` header.
+mod dts;
+use dts::DTS_TYPES;
 // #3608: the overwrite guard of `cam.save` and `save_project`.
 mod save_guard;
+pub(crate) mod window;
 #[cfg(test)]
 mod step_source_tests;
+#[cfg(test)]
+mod load_forget_tests;
 
 use crate::commands::History;
 use crate::world;
@@ -92,6 +101,15 @@ pub(crate) struct Env {
     pub last_value: Value,
     /// Optional UI selection snapshot passed into live MCP calls (#1942).
     pub selection: Option<crate::mcp::SelectionContext>,
+    /// The user posts folder that the MCP post tools use instead of the
+    /// process's (#2074): set only by a test, `None` reads the process's.
+    pub user_posts: Option<PathBuf>,
+    /// `save_post_script` may write a post file (#4688): the live app sets
+    /// it (it asks the user first), a headless MCP server only when its
+    /// person starts it with `--allow-post-save`. Off by default.
+    pub post_save: bool,
+    /// The window whose link takes the verbs (#3850); `None`: this run's world.
+    pub window: Option<crate::mcp::link_client::Session>,
 }
 
 /// The `cam` methods, as data: name, arity, TypeScript line, and the
@@ -144,6 +162,9 @@ impl Env {
             posted: None,
             last_value: Value::Null,
             selection: None,
+            user_posts: None,
+            post_save: false,
+            window: None,
         }
     }
 }
@@ -256,7 +277,7 @@ fn dispatch(raw: *const RefCell<Env>, args: &[JsValue]) -> String {
         env.errors.push(line.clone());
         return err_envelope(line);
     }
-    match (verb.f)(&mut env, list) {
+    match window::verb(&mut env, verb, list) {
         Ok(v) => {
             env.last_value = v.clone();
             drop(env);
@@ -319,143 +340,6 @@ pub fn bindings() -> String {
     s.push_str("}\n\ndeclare const cam: CamApi;\n");
     s
 }
-
-/// The shared preamble of every generated header: the shapes the
-/// verbs return, specced from this repo's own views (the setup sheet,
-/// the tool list, the post gate).
-const DTS_TYPES: &str = r#"// CamCraft job-script API - the `cam` global of a batch run.
-//
-// GENERATED SHAPE: the verb lines below are the VERBS table in
-// crates/app/src/script/mod.rs, and the law test in
-// crates/app/tests/scripting.rs fails if the two drift. The types
-// they name are this repo's own views: the operation table, the tool
-// list, the post gate. Provenance: clean-room, specced from ROADMAP
-// M5.3 F ("Typescript bindings for batch ops").
-//
-// There is no `fs`, no `fetch`, no `console` in a job - every side
-// effect is a cam verb, so every world write rides the command
-// history and nothing happens the batch report cannot show.
-
-type OpStatus = "ok" | "stale" | "never";
-
-interface OperationInfo {
-  name: string;
-  kind: string;
-  /** null for the implicit first setup (the document's own law). */
-  setup: string | null;
-  status: OpStatus;
-  /** Generation warnings carried by the cached path, if any. */
-  warnings?: string[];
-}
-
-/** A DXF profile placed on the stock of a setup (not a model). */
-interface DxfProfile {
-  profile: string;
-  /** null for the implicit first setup. */
-  setup: string | null;
-  /** stated: the file's own unit (null: none stated); used: the unit the drawing was read in. */
-  units: { stated: string | null; used: string; from: "file" | "caller"; mm_per_unit: number };
-  layers: string[];
-  primitives: number;
-  join_tol: number;
-  chains: { closed: number; open: number; rejected: number };
-  /** Skipped DXF entities, counted by kind (TEXT, DIMENSION, ...). */
-  skipped: { [kind: string]: number };
-  skipped_total: number;
-  bounds: { min: number[]; max: number[] } | null;
-  /** On the top face of the setup's stock, from the stock origin: mm and degrees. */
-  placement: { x: number; y: number; angle: number };
-  origin: number[] | null;
-  rotation: number[] | null;
-  summary?: string;
-}
-
-/** A text engraving profile placed on the stock of a setup. */
-interface TextProfile extends DxfProfile {
-  text: string;
-  height: number;
-}
-
-interface DocumentInfo {
-  path: string;
-  operations: OperationInfo[];
-}
-
-interface VerifyReport {
-  /** The post's whole verdict: every op in scope fresh, the gate passed,
-   *  and no op in scope holding the post with its own warnings. */
-  ok: boolean;
-  operations: OperationInfo[];
-  /** The program-level gate; skipped (with reason) while anything is stale. */
-  gate: { ok: boolean; problems: string[]; skipped?: string };
-  /** Ops in scope whose own cached warnings refuse the post (#722). */
-  held_by: string[];
-}
-
-interface PostOptions {
-  /** The .nc (or .cnc) file to write. Required. */
-  to: string;
-  /** A built-in post name - "Fanuc", "Haas", "Siemens 840D",
-   *  "Heidenhain", "Mazak", "Tormach PathPilot", "grblHAL", "TinyG", "LinuxCNC" - or the
-   *  path of a .cps file.
-   *  Omitted means the document's own post. */
-  cps?: string;
-  /** Also return the program text in the result. */
-  program?: boolean;
-  /** Per-post declared option overrides for this run. */
-  options?: Record<string, boolean | number | string>;
-}
-
-interface PostResult {
-  path: string;
-  ops: number;
-  lines: number;
-  warning?: string;
-  program?: string;
-  /** Setups on different machines or posts, or per-op output: every file written. */
-  files?: string[];
-  mounts?: PostedMountInfo[];
-  /** One file per operation (`per_op` enabled): per-operation summaries when multiple files are written. */
-  operations?: PostedOpInfo[];
-}
-
-interface PostedMountInfo {
-  path: string;
-  setups: string[];
-  machine: string;
-  post: string;
-  ops: number;
-  lines: number;
-  program?: string;
-}
-
-interface PostedOpInfo {
-  path: string;
-  operation: string;
-  lines: number;
-  program?: string;
-}
-
-interface ToolRow {
-  tool: string;
-  ops: string[];
-  cut_mm: number;
-  rapid_mm: number;
-  minutes: number;
-  changes: number;
-}
-
-interface JobReport {
-  document: string | null;
-  posted: string | null;
-  operations: OperationInfo[];
-  tools: ToolRow[];
-  minutes: number;
-  cut_mm: number;
-  rapid_mm: number;
-}
-
-"#;
 
 /// f64 -> a JSON number, NaN-safe: non-finite answers are `null`,
 /// never the invalid JSON a raw NaN would be (js.rs's `lit` law).

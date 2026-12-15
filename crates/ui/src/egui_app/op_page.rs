@@ -14,18 +14,32 @@
 use egui::{RichText, ScrollArea, Ui};
 
 use camcraft_app::model;
-use camcraft_app::operation::{self, OpStatus};
 use camcraft_app::schema::Operation;
-use camcraft_app::verify::Warning;
+use crate::operation_state::{OperationState, Word};
 
 use crate::operations::{fold_warnings, unresolved_note};
 use crate::start_exit_pick::{self, StartExitAct, act_id, armed_id};
-use crate::state::{CommandKind, ErrorScope, State};
-use crate::shortcut_keys::chord;
+use crate::state::{CommandKind, State};
 
 use super::colorvision::text_inks;
+mod actions;
+mod band;
+mod groups;
 mod header;
-use super::layout::{Action, ActionKind, BarInks, action_bar, group, prop_grid, status_banner_located};
+mod menu;
+mod plan_b;
+mod summary;
+#[cfg(test)]
+pub(crate) use band::{Band, band as band_of};
+#[cfg(test)]
+pub(crate) use groups::GROUPS;
+#[cfg(test)]
+pub(crate) use menu::MENU_NAME;
+#[cfg(test)]
+pub(crate) use plan_b::{GONE, feeds_warn};
+#[cfg(test)]
+pub(crate) use summary::summary as group_summary;
+use super::layout::{button, group, list_row, small_button, status_banner_located};
 use super::op_tabs::{SEC_FEEDS, SEC_GEO, SEC_LEADS, SEC_MACHINE, SEC_PASSES};
 use super::theme::Tokens;
 
@@ -33,8 +47,16 @@ use super::theme::Tokens;
 /// the structural test finds the link by it.
 pub(crate) const REFUSAL_LINK_HINT: &str = "show where the operation was refused in the viewport";
 
-/// Room the action bar (and the line above it) keeps under the scroll.
-const BAR_RESERVE: f32 = 120.0;
+/// The label of the primary verb and of the rename editor's commit, shared
+/// by both page forms (the guides name them).
+const GENERATE: &str = "Generate";
+const APPLY_NAME: &str = "Apply name";
+
+/// Room the action bar (and the line above it) keeps under the scroll on
+/// the first frame; then the bar's measured height (`layout::band_reserve`).
+const BAR_RESERVE: f32 = 112.0;
+/// The key of the action bar's measured height.
+const BAND: &str = "op_page";
 
 /// The empty state of the properties pane when nothing is targeted and
 /// nothing is selected (M9.1): the kind comes from the button you
@@ -43,12 +65,12 @@ pub(super) fn no_operation_page(ui: &mut Ui) {
     ui.add_space(8.0);
     ui.heading("No operation selected");
     ui.add_space(4.0);
-    ui.label("Select an operation in the browser to edit its parameters, or create a new one.");
+    list_row(ui, "Select an operation in the browser to edit its parameters, or create a new one.");
     ui.add_space(10.0);
     ui.strong("Get started");
-    ui.label("1. Set up stock, WCS, and tools in the Setup section.");
-    ui.label("2. Create an operation from the ribbon (2D, 3D, Drill, or Multi-axis).");
-    ui.label("3. Pick geometry, adjust parameters, then Generate and Simulate.");
+    list_row(ui, "1. Set up stock, WCS, and tools in the Setup section.");
+    list_row(ui, "2. Create an operation from the ribbon (2D, 3D, Drill, or Multi-axis).");
+    list_row(ui, "3. Pick geometry, adjust parameters, then Generate and Simulate.");
     ui.add_space(8.0);
     ui.small("Tip: keep the Browser and Properties panes open while you work.");
 }
@@ -68,10 +90,15 @@ pub(super) fn operation_page(ui: &mut Ui, state: &mut State, name: &str, pal: &T
     // active cursor: what the page echoes is what that operation's
     // generate will see.
     let live_setup = live.as_ref().and_then(|o| o.setup.clone());
+    // #5502: the Contour pilot draws the plan-B page (fold groups).
+    if crate::op_groups::plan_b(state.op_ui.params.kind()) {
+        plan_b::page(ui, state, &target, &label, live.as_ref(), live_setup.as_deref(), pal);
+        return;
+    }
     // Everything but the action bar scrolls; the scroll's own viewport is
     // also what bounds the page's width (the dock body may scroll
     // sideways), so the bar takes the same width under it.
-    let max_h = (ui.available_height() - BAR_RESERVE).max(80.0);
+    let max_h = (ui.available_height() - super::layout::band_reserve(ui, BAND, BAR_RESERVE)).max(80.0);
     let out = ScrollArea::vertical().id_salt("op_page_scroll").max_height(max_h).auto_shrink([false, false]).show(ui, |ui| {
         // egui draws the vertical scrollbar over the viewport's right
         // edge. A control flush right in the control column - the box of
@@ -80,33 +107,15 @@ pub(super) fn operation_page(ui: &mut Ui, state: &mut State, name: &str, pal: &T
         super::layout::keep_scroll_gutter(ui, 120.0);
         ui.horizontal(|ui| {
             ui.heading(format!("Operation: {label}"));
-            if exists && ui.small_button("Rename").clicked() {
+            if exists && small_button(ui, "Rename").clicked() {
                 state.rename_draft = Some((target.clone(), label.clone()));
             }
         });
         if let Some(op) = &live {
-            ui.label(format!("Type: {}", op.params.kind()));
+            list_row(ui, format!("Type: {}", op.params.kind()));
         }
-        let mut new_label = None;
-        let mut cancel_rename = false;
-        if let Some((key, draft)) = state.rename_draft.as_mut() && key == &target {
-            ui.label("Name");
-            let response = ui.text_edit_singleline(draft);
-            ui.horizontal(|ui| {
-                if ui.button("Apply name").clicked()
-                    || (response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
-                    new_label = Some(draft.clone());
-                }
-                cancel_rename = ui.button("Cancel").clicked();
-            });
-        }
-        if let Some(new_label) = new_label {
-            state.pending.push_back(CommandKind::RenameOperation { name: target.clone(), label: new_label });
-            state.rename_draft = None;
-        } else if cancel_rename {
-            state.rename_draft = None;
-        }
-        crate::frame_cost::time("ui/properties.op.header", || prop_grid(ui, "op_header", |ui| header::header_rows(ui, state, &target, live.as_ref(), exists)));
+        menu::rename_editor(ui, state, &target);
+        crate::frame_cost::time("ui/properties.op.header", || header::header_rows(ui, state, &target, live.as_ref(), exists));
         if exists {
             crate::frame_cost::time("ui/properties.op.status", || status(ui, state, &target, pal));
             needs_review_banner(ui, state, &target);
@@ -117,11 +126,18 @@ pub(super) fn operation_page(ui: &mut Ui, state: &mut State, name: &str, pal: &T
         // (`State::op_tab`), never a command, never saved.
         let kind = state.op_ui.params.kind();
         let tab = super::op_tabs::tab_bar(ui, kind, &mut state.op_tab, pal);
-        if tab != SEC_LEADS {
+        if start_exit_pick::pick_tab(&state.op_ui.params) != Some(tab) {
             start_exit_pick::disarm(state);
         }
+        if tab == SEC_GEO
+            && let Some(note) = live
+                .as_ref()
+                .and_then(|op| crate::height_memo::pocket_fit::advice(&state.world, &target, op))
+        {
+            super::layout::consequence_wide(ui, &note);
+        }
         if let Some(role) = state.op_ui.start_exit_pick.filter(|_| start_exit_pick::collecting(state)) {
-            ui.label(
+            list_row(ui, 
                 RichText::new(format!("Picking {} - click on the part or stock in the viewport", role.label()))
                     .strong(),
             );
@@ -150,17 +166,6 @@ pub(super) fn operation_page(ui: &mut Ui, state: &mut State, name: &str, pal: &T
             }
             None => super::params_page::params_fields(ui, state, tab),
         }
-        if let Some(act) = ui.ctx().data(|d| d.get_temp::<Option<StartExitAct>>(act_id())).flatten() {
-            match act {
-                StartExitAct::Toggle(role) => start_exit_pick::toggle(state, role),
-                StartExitAct::ClearIf(role) => {
-                    if state.op_ui.start_exit_pick == Some(role) {
-                        start_exit_pick::disarm(state);
-                    }
-                }
-            }
-            ui.ctx().request_repaint();
-        }
         drop(fields);
         // #3324: a kind that does not take a start or exit pick says so
         // by name, on the tab where the contour's rows sit (else Geometry).
@@ -171,9 +176,25 @@ pub(super) fn operation_page(ui: &mut Ui, state: &mut State, name: &str, pal: &T
             super::sinker_pick_rows::sinker_pick_groups(ui, u, &mut state.op_ui.params);
             // #3328: the hole kinds type their first and last hole here.
             super::start_exit_rows::hole_order_groups(ui, u, &mut state.op_ui.params);
+            // #3325: the closed-loop kinds type the loop cut first and last.
+            super::start_exit_rows::closed_loop_groups(ui, u, &mut state.op_ui.params);
+            super::offset_pick_rows::offset_groups(ui, u, &mut state.op_ui.params);
             super::start_exit_rows::not_taken_groups(ui, kind);
             // #3331: a turning kind's picks, typed in the lathe (Z, X) plane.
             super::turning_start_exit_rows::meridian_groups(ui, state.units(), &mut state.op_ui.params);
+        }
+        // #4674: the Pick buttons of the Face and the hole groups sit in
+        // the groups above, so the act is read after them.
+        if let Some(act) = ui.ctx().data(|d| d.get_temp::<Option<StartExitAct>>(act_id())).flatten() {
+            match act {
+                StartExitAct::Toggle(role) => start_exit_pick::toggle(state, role),
+                StartExitAct::ClearIf(role) => {
+                    if state.op_ui.start_exit_pick == Some(role) {
+                        start_exit_pick::disarm(state);
+                    }
+                }
+            }
+            ui.ctx().request_repaint();
         }
         if tab == SEC_FEEDS {
             // M13.2: material, edge, flutes and the suggestion.
@@ -191,7 +212,9 @@ pub(super) fn operation_page(ui: &mut Ui, state: &mut State, name: &str, pal: &T
         }
     });
     ui.set_max_width((out.inner_rect.width() - 12.0).max(120.0));
-    crate::frame_cost::time("ui/properties.op.actions", || actions(ui, state, &target, live.as_ref(), exists, pal));
+    let top = ui.cursor().min.y;
+    crate::frame_cost::time("ui/properties.op.actions", || actions::actions(ui, state, &target, live.as_ref(), exists, actions::Verbs::Legacy));
+    super::layout::note_band(ui, BAND, ui.min_rect().bottom() - top + ui.spacing().item_spacing.y);
 }
 
 /// The status banner's line and details, from the world (pure; the
@@ -199,37 +222,53 @@ pub(super) fn operation_page(ui: &mut Ui, state: &mut State, name: &str, pal: &T
 pub(super) fn status_text(state: &State, target: &str) -> (String, super::layout::Tone, Vec<String>) {
     use super::layout::Tone;
     let ent = model::find_by_name(&state.world, target);
-    let (moves, warnings, notes): (usize, Vec<Warning>, Vec<String>) = ent
+    let warnings = ent
+        .as_ref()
+        .map(|e| camcraft_app::operation::first_traverse_entity_warnings_cached(&state.world, e))
+        .unwrap_or_default();
+    let notes: Vec<String> = ent
         .as_ref()
         // #2201: read in place - a clone of the whole path each frame.
-        .and_then(|e| model::with_toolpath(&state.world, e, |tp| (tp.path.len(), tp.warnings.clone(), tp.path.notes.clone())))
-        .unwrap_or((0, Vec::new(), Vec::new()));
-    let blocked = ent.as_ref().and_then(|e| operation::tool_gate::tool_problem_of(&state.world, e));
-    let st = ent.as_ref().map(|e| operation::status_of(&state.world, e));
+        .and_then(|e| model::with_toolpath(&state.world, e, |tp| tp.path.notes.clone()))
+        .unwrap_or_default();
+    // #5488: the one operation state; the count and the word are shared
+    // with the pills, the Browser row and the status line.
+    let os = ent.as_ref().map(|e| OperationState::of(&state.world, e));
+    let moves = os.as_ref().map_or(0, |o| o.moves);
     let mut details: Vec<String> = fold_warnings(&warnings);
     details.extend(super::approach_page::entry_status_lines(&notes));
     // #339 slice 4: who the fixture warnings strike, or that no single
     // fixture reproduces them - said, never guessed.
     details.extend(state.struck_lines(target));
-    let n = details.len();
-    let tail = match n {
-        0 => String::new(),
-        1 => " · 1 warning".to_owned(),
-        n => format!(" · {n} warnings"),
-    };
-    let (line, tone) = match (blocked, st) {
-        (Some(why), _) => (format!("Blocked · {why} · {moves} moves cached"), Tone::Error),
-        (None, Some(OpStatus::Never) | None) => ("Status: never generated".to_owned(), Tone::Quiet),
-        (None, Some(OpStatus::Ok)) => (format!("OK · {moves} moves{tail}"), if n > 0 { Tone::Warn } else { Tone::Ok }),
-        (None, Some(OpStatus::Stale)) => {
-            // M3.1 C: say which input moved, not just that one did.
-            let reason = ent
-                .as_ref()
-                .and_then(|e| operation::stale_reason(&state.world, e))
-                .unwrap_or_else(|| "inputs moved since generation".to_owned());
-            (format!("Stale · {reason} · {moves} moves cached{tail}"), Tone::Warn)
+    let tail = os
+        .as_ref()
+        .map(OperationState::warning_count_text)
+        .filter(|t| !t.is_empty())
+        .map_or_else(String::new, |t| format!(" \u{b7} {t}"));
+    let (line, tone) = match os.as_ref().map(|o| (o.word, o.blocked.clone())) {
+        // #6006: the reason is in the Issues card, once.
+        Some((Word::Blocked, _)) => (format!("Blocked \u{b7} see Issues \u{b7} {moves} moves cached"), Tone::Error),
+        None | Some((Word::Never, _)) => ("Status: never generated".to_owned(), Tone::Quiet),
+        // #4480: the reason, and that an old path is kept but not current.
+        Some((Word::Failed, _)) => {
+            // #5887: the reason is in the Issues card, once.
+            let kept = if moves > 0 { format!(" \u{b7} {moves} moves from an earlier run, not current") } else { String::new() };
+            (format!("Failed \u{b7} see Issues{kept}"), Tone::Error)
+        }
+        Some((Word::PostRefused, _)) => (format!("Post refused \u{b7} {moves} moves{tail}"), Tone::Error),
+        Some((Word::Incomplete, _)) => {
+            let line = os.as_ref().and_then(OperationState::incomplete_line).unwrap_or_default();
+            (format!("{line} \u{b7} {moves} moves{tail}"), Tone::Warn)
+        }
+        Some((Word::Review, _)) => (format!("Review \u{b7} {moves} moves{tail}"), Tone::Warn),
+        Some((Word::UpToDate, _)) => (format!("OK \u{b7} {moves} moves{tail}"), Tone::Ok),
+        Some((Word::Stale, _)) => {
+            // #6185: the facts and the reason are in the Issues card, once.
+            ("Stale".to_owned(), Tone::Warn)
         }
     };
+    // #4444: a generation in work says so first; the cached state follows.
+    let line = match state.generation_word(target) { Some(b) => format!("{b} \u{b7} {line}"), None => line };
     (line, tone, details)
 }
 
@@ -258,7 +297,7 @@ fn status(ui: &mut Ui, state: &mut State, target: &str, pal: &Tokens) {
 }
 
 /// Migration warning banner for un-carriable parameters dropped on open (#1517).
-fn needs_review_banner(ui: &mut Ui, state: &mut State, target: &str) {
+pub(super) fn needs_review_banner(ui: &mut Ui, state: &mut State, target: &str) {
     let notes = model::find_by_name(&state.world, target)
         .map(|e| model::operation_meta_of(&state.world, &e).needs_review)
         .unwrap_or_default();
@@ -269,8 +308,7 @@ fn needs_review_banner(ui: &mut Ui, state: &mut State, target: &str) {
     ui.group(|ui| {
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(warn, format!("Needs review: {}", notes.join("; ")));
-            if ui
-                .button("Mark reviewed")
+            if button(ui, "Mark reviewed")
                 .on_hover_text("Clear the migration review warning so this operation can post")
                 .clicked()
             {
@@ -278,106 +316,6 @@ fn needs_review_banner(ui: &mut Ui, state: &mut State, target: &str) {
             }
         });
     });
-}
-
-/// The fixed bottom bar, with the one refusal line above it.
-fn actions(ui: &mut Ui, state: &mut State, target: &str, live: Option<&Operation>, exists: bool, pal: &Tokens) {
-    let unchanged = live.is_some_and(|o| o.params == state.op_ui.params && o.area == state.op_ui.area);
-    // Apply never reads as a dead button: the hint says why it is dark,
-    // or which edited field the door will refuse (crate::feedback).
-    let apply_hint = crate::feedback::apply_hint(live.map(|o| &o.params), &state.op_ui.params, unchanged);
-    let has_path =
-        exists && model::find_by_name(&state.world, target).is_some_and(|e| model::has_toolpath(&state.world, &e));
-    let inks = text_inks(ui, &state.world);
-    if let Some(msg) = state.error_for(ErrorScope::Operation).map(str::to_owned) {
-        // #261 part 2: a refusal that names its spot is a link that
-        // frames it (view state, like every camera move - no command).
-        match state.refusal_focus() {
-            Some(p) => {
-                let text = egui::RichText::new(&msg).color(inks.error).underline();
-                let r = super::error_text::error_rich(ui, text, &msg, true);
-                if r.on_hover_text(REFUSAL_LINK_HINT).clicked() {
-                    crate::actions::frame_at(state, p);
-                }
-            }
-            None => {
-                super::error_text::error_text(ui, inks.error, &msg);
-            }
-        }
-    } else if !unchanged && let Some(why) = &apply_hint {
-        // Enabled, but the door will refuse: a safety line, not help.
-        ui.colored_label(inks.warn, why);
-    }
-    // Agie-only: an inspection source on a setup that mounts the Agie machine.
-    let live_inspection = live.filter(|op| operation::has_agie_inspection_source(op)
-        && super::agie_inspection::agie_mounted(&state.world, op.setup.as_deref()));
-    if live_inspection.is_some_and(|op| matches!(&op.params, operation::OpParams::WireContour(w) if w.condition.is_empty())) {
-        super::layout::hint(ui, "Nominal inspection only. No machining condition is assigned.");
-    }
-    let commit_hint = format!("Commit the edited parameters ({} undoes)", chord("Z"));
-    let clear_hint = format!("Remove the generated path and keep the operation ({} restores it)", chord("Z"));
-    let delete_hint = format!("Delete the operation and its toolpath ({} restores both)", chord("Z"));
-    let inspect = live_inspection
-        .map(|_| CommandKind::ExportAgieInspection(target.to_owned()));
-    let inspection_refusal = inspect.as_ref().and_then(|cmd| state.browser_refusal_of(cmd)).or_else(|| {
-        (!unchanged || (inspect.is_some() && live.is_some_and(|op| op.src != state.op_ui.src())))
-            .then_some("Apply the changes before exporting")
-    });
-    let bar = [
-        Action { label: "Generate", kind: ActionKind::Primary, enabled: true, hint: Some("Compute the toolpath (applies pending edits first)"), why_not: None },
-        Action {
-            label: "Apply",
-            kind: ActionKind::Secondary,
-            enabled: !unchanged,
-            hint: apply_hint.as_deref().or(Some(commit_hint.as_str())),
-            why_not: apply_hint.as_deref(),
-        },
-        Action {
-            label: "Clear toolpath",
-            kind: ActionKind::Secondary,
-            enabled: has_path,
-            hint: Some(clear_hint.as_str()),
-            why_not: Some("Nothing generated yet - there is no toolpath to clear"),
-        },
-        Action {
-            label: "Close",
-            kind: ActionKind::Secondary,
-            enabled: true,
-            hint: Some("Close this editor without deleting the operation"),
-            why_not: None,
-        },
-        Action {
-            label: "Delete operation",
-            kind: ActionKind::Destructive,
-            enabled: exists,
-            hint: Some(delete_hint.as_str()),
-            why_not: Some("The operation is gone"),
-        },
-        Action {
-            label: "Export Agie inspection setup",
-            kind: ActionKind::Secondary,
-            enabled: inspection_refusal.is_none(),
-            hint: Some("Nominal inspection only. Physical stock XY is unknown. The native piece uses zero length, width and working steps."),
-            why_not: inspection_refusal,
-        },
-    ];
-    let visible = if inspect.is_some() { &bar[..] } else { &bar[..5] };
-    let bar_inks = BarInks { accent: pal.accent, on_accent: super::contrast::on_fill(pal.accent), danger: inks.error };
-    match action_bar(ui, visible, &bar_inks) {
-        Some(0) => {
-            start_exit_pick::disarm(state);
-            state.generate_operation(target);
-        }
-        Some(1) => {
-            start_exit_pick::disarm(state);
-            state.apply_operation_params(target);
-        }
-        Some(2) => state.pending.push_back(CommandKind::ClearToolpath(target.to_owned())),
-        Some(3) => state.close_operation_editor(target),
-        Some(4) => state.pending.push_back(CommandKind::DeleteOperation(target.to_owned())),
-        Some(5) => state.pending.extend(inspect),
-        _ => {}
-    }
 }
 
 #[cfg(test)]

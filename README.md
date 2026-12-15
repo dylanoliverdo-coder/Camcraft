@@ -6,6 +6,9 @@ A CAM system that turns 3D models into NC programs (G-code) for CNC milling
 machines and lathes. Written in Rust on a Flecs ECS core with an egui
 interface.
 
+**Website: [camcraft.cc](https://www.camcraft.cc/)** ·
+**Video tutorials: [CamCraft Tutorials on YouTube](https://www.youtube.com/@CamCraftTutorials/)**
+
 CamCraft is a clean-room implementation of HSMWorks' user-visible behavior:
 its operation types, parameters and workflow, specced from published
 documentation and general machining knowledge. "HSMWorks" is a trademark of
@@ -33,6 +36,24 @@ text, assets or post processors were used.
 > hard way.
 
 ![CamCraft main window: the model browser on the left, a 3D viewport in the middle showing a block with a round hole on a vise, and the WCS (G54) properties panel on the right.](screenshot.png)
+
+## Download
+
+The quickest way is the [download page](https://www.camcraft.cc/download/) on
+the website. To get the file from GitHub instead (no account needed), open the
+[latest release](https://github.com/NeoTech/Camcraft/releases/latest), scroll
+to **Assets**, and click the one file for your computer. Ignore the files
+named **Source code**.
+
+| Your computer | The one file to download | Then |
+|---|---|---|
+| Windows | `camcraft-<version>-win-x64-setup.exe`, e.g. `camcraft-0.30.0-win-x64-setup.exe` | Double-click it and follow the installer. If Windows warns you, click **More info**, then **Run anyway**. |
+| Mac with Apple Silicon (M1 or later) | `camcraft-<version>-macos-arm64.dmg`, e.g. `camcraft-0.30.0-macos-arm64.dmg` | Open it and drag CamCraft to Applications. If macOS blocks it, see the steps on the install page. |
+| Linux | `camcraft-<version>-linux-x86_64.AppImage`, for example `camcraft-0.30.0-linux-x86_64.AppImage`, or the `.deb` on Ubuntu or Debian | Allow the file to run as a program, then double-click it. |
+
+Step-by-step instructions, other formats (Snap, Flatpak, Arch, RPM, ZIP) and
+building from source: [the install page](https://neotech.github.io/Camcraft/guide/getting-started/install/).
+Intel Macs have no ready-made download yet; ask on [Discord](https://discord.gg/bBWjkAgX5).
 
 ## What it does
 
@@ -66,30 +87,9 @@ text, assets or post processors were used.
   order with cut and rapid lengths and estimated time, and **Export setup
   sheets…** writes one text page per setup. Posting does not write them.
 
-## Download
+## For developers
 
-Windows x64, Linux x86_64, and universal macOS builds are attached to
-[GitHub releases](https://github.com/NeoTech/Camcraft/releases). On Windows,
-unzip the portable archive and run `camcraft-ui.exe`, or use the installer.
-On Linux, install the DEB or RPM and launch **CamCraft** from the application
-menu (or run `camcraft`), or extract the TAR.GZ and run `./camcraft-ui` from
-its extracted directory. The AppImage runs after `chmod +x` and needs no
-installation. To install the Snap downloaded from Releases, run
-`sudo snap install --dangerous ./camcraft-*.snap`; it can then be launched
-with `camcraft`. To install the Flatpak bundle, run
-`flatpak install --user ./camcraft-*.flatpak` and launch it with
-`flatpak run io.github.NeoTech.Camcraft` (the Freedesktop runtime downloads
-separately). On macOS, open the DMG and drag `CamCraft.app` to Applications,
-or extract the ZIP. If macOS 15 or later blocks an ad hoc release, first try
-to open the app. If you trust the download, go to **System Settings →
-Privacy & Security** and choose **Open Anyway**. See [Apple's first-launch
-instructions](https://support.apple.com/en-us/102445). The portable archives
-include the command-line tools and assets. `TESTING.md` in each archive lists
-hand-test checks.
-
-## Build from source
-
-Requires Rust 1.90 or newer (edition 2024).
+To build from source, you need Rust 1.90 or newer (edition 2024).
 
 ```sh
 cargo build --release -p camcraft-ui        # the desktop app
@@ -157,6 +157,11 @@ Actions runs only on a pushed release tag (`release.yml`).
   what was dropped.
 - [Machine onboarding](docs/MACHINE-ONBOARDING.md): source facts, registration,
   software-test seams, and current limitations for machine definitions/posts.
+- [2D Contour on a whole model](docs/user-guide/contour-whole-model.md): how
+  the contour follows lower outlines, the thin strip of a slow chamfer, and
+  its notes.
+- [SolidCraft and CamCraft over MCP](docs/user-guide/solidcraft-camcraft-mcp.md):
+  one external agent, a local CAD-to-CAM walkthrough, and cross-app safety limits.
 - `AGENTS.md`: engineering rules (clean-room protocol, the never-crash /
   never-gouge directive, layering, testing).
 - `RELEASE_NOTES.md`, `TESTING.md`: the current release.
@@ -181,7 +186,12 @@ CamCraft is built largely by AI coding agents working under
 [`AGENTS.md`](AGENTS.md), with a human maintainer approving what lands.
 Outside contributors follow the same flow. The full rules live in
 `AGENTS.md` ("Issue Law" and "Commits and Releases"); this is the short
-version.
+version. To find work that fits your AI subscription, read
+[How you can help, by AI budget](#how-you-can-help-by-ai-budget).
+
+CamCraft releases list public GitHub logins in Settings > About. If you
+prefer to leave your login out of future releases, ask the maintainer to add
+it to [the contributor exclude list](assets/contributors-exclude.txt).
 
 ### Tools
 
@@ -208,6 +218,35 @@ version.
   still work.
 - Project agents and skills for Claude Code live in `.claude/agents/` and
   `.claude/skills/` (gate runner, graph updater, PR reviewer).
+
+### How you can help, by AI budget
+
+Pick work that fits your AI subscription. A large issue on a small plan
+uses all the quota, and the PR stops before it is complete.
+
+| Your budget | Pick | Do not pick |
+|---|---|---|
+| No AI subscription | Test on a real machine (air cuts or foam cuts). Report bugs with the posted program. Send the programming manual of your control. Check the docs. | Code issues. |
+| Small plan (about USD 20 each month; a few hours of this project each week) | `effort:low` issues: docs, labels, a test fixture, a string. Work on one small PR at a time. Review one small PR. | `effort:medium` and higher. Two PRs at the same time. |
+| Medium plan | `effort:medium` issues: one crate, a known pattern. | `effort:high` and `effort:max`. |
+| Large plan or team seats | `effort:high` and `effort:max` issues, reviews, research. | - |
+
+**If you run out of quota.** Open the PR as a draft with the work that you
+have. Tick "Allow edits by maintainers". Write the comment `help me finish`.
+The maintainers build, test and complete the PR.
+
+**You do not need a big disk.** The review machines build and test each PR.
+Run only the tests of your change, or no tests.
+
+**Use the fork flow.**
+
+1. Work on a branch in your fork.
+2. Open the PR from that branch into `NeoTech/Camcraft:main`.
+3. Push the review fixes to the same branch.
+4. Merge `main` into the branch. Do not rebase or force-push an open PR.
+
+Do not push to `NeoTech/Camcraft`. Ask questions about ownership on the PR.
+A maintainer gives the answer.
 
 ### Issues
 
@@ -305,7 +344,7 @@ re-tested, and only then is flagged ready again.
 | `merge-ready` (green) | clean review and mergeable | waits for the maintainer's merge |
 | `needs-rework` (red) | review found blockers | a maintainer PR goes back to draft; fix, push, flag ready again (a fork PR stays as its contributor set it; the review comment says what to fix) |
 | `conflicts` (orange) | no longer merges with `main` | a maintainer PR goes back to draft; merge `main`, re-test, flag ready again (a fork PR: the contributor merges `main`) |
-| `needs-maintainer` (yellow) | reviewed with no blockers, but it adds a dependency or changes `build.rs`, scripts or `.github`, so it was read, not built | waits for the maintainer's decision |
+| `needs-maintainer` (yellow) | reviewed with no blockers, but it adds a dependency or changes `build.rs` or scripts (or, from outside, `.github`), so it was read, not built | waits for the maintainer's decision |
 
 When a PR comes back from draft with a new head, that head gets a fresh
 review; the marker `<!-- pr-reviewer: <head sha> -->` in the review comment

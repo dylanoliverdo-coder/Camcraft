@@ -8,7 +8,7 @@
 
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers};
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 use egui_kittest::kittest::Queryable;
 
 use camcraft_app::machining3d::Entry3D;
@@ -63,19 +63,18 @@ fn is_field(h: &H, number: &str) -> bool {
 
 #[test]
 fn tab_and_shift_tab_walk_the_value_fields_and_wrap() {
-    // Heights: Clearance 25, Top 12, Bottom 9 and the stepdown 1, each in
-    // its own group, with combos and group headers between them.
+    // Heights: Clearance 25, Top 12, Bottom 9, stepdown 1 and floor stock 0.
     let mut h = on_tab(super::op_tabs::SEC_HEIGHTS);
     click_field(&mut h, "25.0 mm");
     assert!(is_field(&h, "25.0"), "the click focuses the field: {:?}", focused(&h));
-    for next in ["12.0", "9.0", "1.0", "25.0"] {
+    for next in ["12.0", "9.0", "1.0", "0.0", "25.0"] {
         key(&mut h, Key::Tab, Modifiers::NONE);
         assert!(is_field(&h, next), "Tab moves to the {next} field, past the combos and headers: {:?}", focused(&h));
     }
     key(&mut h, Key::Tab, Modifiers::SHIFT);
-    assert!(is_field(&h, "1.0"), "Shift+Tab from the first field wraps to the last: {:?}", focused(&h));
+    assert!(is_field(&h, "0.0"), "Shift+Tab from the first field wraps to the last: {:?}", focused(&h));
     key(&mut h, Key::Tab, Modifiers::SHIFT);
-    assert!(is_field(&h, "9.0"), "Shift+Tab moves back: {:?}", focused(&h));
+    assert!(is_field(&h, "1.0"), "Shift+Tab moves back: {:?}", focused(&h));
     assert!(h.state().pending.is_empty(), "a focus move queues no command");
 }
 
@@ -107,3 +106,6 @@ fn enter_commits_the_value_and_moves_to_the_next_field_of_its_group() {
     assert!((plunge - 150.0).abs() < 1e-9, "the typed plunge feed replaces the old one ({plunge})");
     assert!(focused(&h).is_none(), "Enter in the group's last field commits and leaves the focus: {:?}", focused(&h));
 }
+
+// #6443: the command search's field rows.
+mod op_field_search;

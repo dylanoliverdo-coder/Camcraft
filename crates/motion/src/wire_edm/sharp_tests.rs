@@ -22,6 +22,7 @@ fn params(side: WireSide, start: (f64, f64), sharp: bool) -> WireParams {
         stock: None,
         clearance: 1.0,
         sharp_corners: sharp,
+        overlap: 0.0,
     }
 }
 
@@ -84,4 +85,35 @@ fn an_inside_corner_past_the_wire_radius_stays_refused() {
     let tri = Loop::new(vec![Point2::new(0.0, 0.0), Point2::new(20.0, -5.358_983_848), Point2::new(20.0, 5.358_983_848)]).unwrap();
     let why = wire_contour(&[tri], &[], &params(WireSide::Die, (15.0, 0.0), true)).expect_err("refused").to_string();
     assert!(why.contains("sharp inside corners") && why.contains("wire's own corner radius"), "{why}");
+}
+
+/// #3366: a shallow notch narrower than two kerf offsets passes the
+/// sharp law and stays fully uncut. It is then the worst rest, so the
+/// note names a notch, not only a corner.
+#[test]
+fn a_shallow_narrow_notch_is_named_by_the_sharp_note() {
+    let pts = [(-5.0, -5.0), (5.0, -5.0), (5.0, 5.0), (0.1, 5.0), (0.1, 5.1), (-0.1, 5.1), (-0.1, 5.0), (-5.0, 5.0)];
+    let die = Loop::new(pts.iter().map(|&(x, y)| Point2::new(x, y)).collect()).unwrap();
+    let path = wire_contour(&[die], &[], &params(WireSide::Die, (0.0, 0.0), true)).expect("the notch is shallow");
+    let note = path.notes.iter().find(|n| n.starts_with(SHARP_NOTE)).unwrap_or_else(|| panic!("{:?}", path.notes));
+    let named = format!("a notch or slot narrower than {:.4} mm stays uncut", 2.0 * K);
+    assert!(note.contains(&named) && note.contains("worst uncut rest 0.1000 mm") && note.contains("Y5.100"), "{note}");
+    // The wire rides straight past the notch: no move rises into it.
+    assert!(path.moves.iter().all(|m| m.to.y <= 5.0 - K + 1e-9), "{:?}", path.moves);
+}
+
+/// #3366: with skim passes the part keeps the rest of the last pass, so
+/// the path says that one note, at the finishing offset.
+#[test]
+fn skims_say_the_corner_rest_of_the_last_pass() {
+    let skim = |id: &str, gap: f64| WirePass { condition: id.into(), wire_diameter: 0.25, gap, reverse: false };
+    let rough = params(WireSide::Die, (0.0, 0.0), true);
+    let path = wire_passes(&[square(5.0)], &[], &rough, &[skim("S1", 0.025), skim("S2", 0.02)]).expect("three passes");
+    let said: Vec<&String> = path.notes.iter().filter(|n| n.starts_with(SHARP_NOTE)).collect();
+    assert_eq!(said.len(), 1, "{:?}", path.notes);
+    let last: f64 = 0.145;
+    let rest = format!("worst uncut rest {:.4} mm", (2.0_f64.sqrt() - 1.0) * last);
+    let radius = format!("own radius {last:.4} mm");
+    assert!(said[0].contains(&rest) && said[0].contains(&radius), "{}", said[0]);
+    assert!(said[0].ends_with("(after the last pass, skim 2)"), "{}", said[0]);
 }

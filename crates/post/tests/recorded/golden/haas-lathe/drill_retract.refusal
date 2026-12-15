@@ -1,0 +1,4 @@
+; haas-lathe.cps refused drill_retract: 3 warning(s), the program is never released
+warning: rapid off the spindle axis meridian (both X and Y move) - milling work or Y-axis work is not supported on this 2-axis lathe post
+warning: cycle off the spindle axis meridian (both X and Y move) - milling work or Y-axis work is not supported on this 2-axis lathe post
+warning: feed move off the spindle axis meridian (both X and Y move) - milling work or Y-axis work is not supported on this 2-axis lathe post

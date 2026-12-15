@@ -188,17 +188,73 @@ pub fn pass_start_fallbacks(notes: &[String]) -> usize {
     notes
         .iter()
         .filter(|n| {
-            n.contains(PASS_START_NOTE)
+            !n.starts_with("adaptive: ")
+                && n.contains(PASS_START_NOTE)
                 && n.contains(&format!("{RINGS_FALLBACK}{PASS_START_FALLBACK_TAIL}"))
                 && n.ends_with(PASS_START_FALLBACK_TAIL)
         })
         .count()
 }
 
+/// The guard's note for an area that an Adaptive note already counts as
+/// a ring fallback (#3622): the same words without the counted ones
+/// ([`RINGS_FALLBACK`]), so that one area counts one time. Each other
+/// note is returned as it is.
+#[must_use]
+pub fn uncounted(note: String) -> String {
+    match note.strip_suffix(&format!("{RINGS_FALLBACK}{PASS_START_FALLBACK_TAIL}")) {
+        Some(head) if note.contains(PASS_START_NOTE) => format!("{head}, so the Offset rings keep the Auto order"),
+        _ => note,
+    }
+}
+
+/// Adds the planner's notes of the level at `z` to the op's `notes`
+/// (#3622). A guard fallback is said for its level, by Z, so that two
+/// levels with the same uncut area count as two. Each other note is
+/// said one time.
+pub(super) fn add_level_notes(notes: &mut Vec<String>, level: Vec<String>, z: f64) {
+    for n in level {
+        if n.contains(RINGS_FALLBACK) {
+            notes.push(format!("Z {z:.3}: {n}"));
+        } else if !notes.contains(&n) {
+            notes.push(n);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{PASS_START_NOTE, PassStart, StartSide, pass_start_fallbacks};
+    use super::{PASS_START_NOTE, PassStart, StartSide, add_level_notes, pass_start_fallbacks, uncounted};
     use crate::machining2d::rings_fallbacks;
+
+    /// #3622 pin (moved to #3754): two levels with the same uncut area
+    /// write the same guard note. Each level counts, so the count is 2.
+    /// A note that is not a fallback is said one time.
+    #[test]
+    fn two_levels_with_the_same_uncut_area_count_as_two() {
+        let side = StartSide::from(PassStart::Outside);
+        let wall = side.wall_first_note().unwrap_or_default();
+        let mut notes = Vec::new();
+        for z in [-2.5, -5.0] {
+            add_level_notes(&mut notes, vec![wall.clone(), side.fallback_note(3.2)], z);
+        }
+        assert_eq!(rings_fallbacks(&notes), 2, "{notes:?}");
+        assert_eq!(pass_start_fallbacks(&notes), 2, "the cause is the pass start on each level: {notes:?}");
+        assert_eq!(notes.iter().filter(|n| **n == wall).count(), 1, "{notes:?}");
+        assert!(notes.iter().any(|n| n.starts_with("Z -2.500: ")) && notes.iter().any(|n| n.starts_with("Z -5.000: ")), "{notes:?}");
+    }
+
+    /// #3622: the guard's note of an area that an Adaptive note counts
+    /// keeps its words and its area, and is not counted again.
+    #[test]
+    fn an_uncounted_guard_note_keeps_its_words_and_counts_none() {
+        let note = uncounted(StartSide::from(PassStart::Inside).fallback_note(12.3));
+        assert!(note.starts_with(PASS_START_NOTE) && note.contains("12.3 mm2") && note.ends_with("the Auto order"), "{note}");
+        assert_eq!(rings_fallbacks(std::slice::from_ref(&note)), 0, "{note}");
+        assert_eq!(pass_start_fallbacks(std::slice::from_ref(&note)), 0, "{note}");
+        let wall = StartSide::from(PassStart::Inside).wall_first_note().unwrap_or_default();
+        assert_eq!(uncounted(wall.clone()), wall);
+    }
 
     /// #3316/#3035: the completeness guard's note is an Offset-rings
     /// fallback, so `rings_fallbacks` sees it and the op posts the
@@ -216,6 +272,11 @@ mod tests {
         let adaptive = "adaptive: Pass starts at Outside - the HSM plan failed - Offset rings cut the pocket in that order instead".to_owned();
         assert_eq!(rings_fallbacks(std::slice::from_ref(&adaptive)), 1, "{adaptive}");
         assert_eq!(pass_start_fallbacks(std::slice::from_ref(&adaptive)), 0, "{adaptive}");
+        let adaptive_this_area = format!(
+            "adaptive: Pass starts at Outside - the HSM plan failed{}this area in the Auto order instead",
+            super::RINGS_FALLBACK
+        );
+        assert_eq!(pass_start_fallbacks(std::slice::from_ref(&adaptive_this_area)), 0, "{adaptive_this_area}");
         let plain = "adaptive: the HSM plan failed - Offset rings cut level at Z 1.00 instead".to_owned();
         assert_eq!(pass_start_fallbacks(std::slice::from_ref(&plain)), 0, "{plain}");
         // The 3D pocket note carries its level first (`level_side`): still
@@ -229,6 +290,18 @@ mod tests {
         assert_eq!(rings_fallbacks(std::slice::from_ref(&narrow)), 0, "{narrow}");
         let core = StartSide::from(PassStart::Inside).core_note(1);
         assert_eq!(rings_fallbacks(std::slice::from_ref(&core)), 0, "{core}");
+    }
+
+    /// #3734 pin (the first review note of d41c2b76a on PR #3577): the
+    /// start-side fallback note counts one time in `pass_start_fallbacks`,
+    /// so the op names the cause `FallbackCause::PassStart`, never
+    /// "Adaptive fell back" - and it counts once, not once per counter or
+    /// per prefix a caller adds.
+    #[test]
+    fn the_fallback_note_counts_once_as_the_pass_start_cause() {
+        let note = StartSide::from(PassStart::Outside).fallback_note(1.0);
+        assert_eq!(pass_start_fallbacks(std::slice::from_ref(&note)), 1, "{note}");
+        assert_eq!(pass_start_fallbacks(&[note.clone(), note]), 2, "two notes count two");
     }
 
     #[test]

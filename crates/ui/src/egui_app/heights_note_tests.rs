@@ -101,7 +101,7 @@ fn chamfer_geometry_exposes_tip_offset() {
         harness.query_by_label("Tip offset").is_some(),
         "the Geometry page exposes the cone-band offset"
     );
-    harness.get_by_label("Tip offset").hover();
+    harness.get_by_role_and_label(egui::accesskit::Role::Label, "Tip offset").hover();
     harness.run_steps(8);
     assert!(
         harness.query_by_label_contains("moves the tool away from the selected edge and lowers it").is_some(),
@@ -113,6 +113,7 @@ fn chamfer_geometry_exposes_tip_offset() {
 fn clearance_stock_contour() -> State {
     use camcraft_app::machining2d::{Lead, Side};
     let mut state = opened(OpParams::Contour {
+        floor_stock: 0.0,
         tilt: None, stock_to_leave: 0.0,
         clearance_z: Height::fixed(8.0), retract_z: Height::fixed(8.0),
         top_z: Height::fixed(5.0), bottom_z: Height::fixed(0.0),
@@ -123,6 +124,8 @@ fn clearance_stock_contour() -> State {
         helix_radius: 1.0, blend_turns: false, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: Default::default(),
     });
     state.pending.push_back(CommandKind::SetStock {
@@ -167,6 +170,7 @@ fn clearance_stock_advice_follows_draft_height_and_prior_face_before_generate() 
     let builds = crate::height_memo::advice_builds();
     let state = harness.state_mut();
     let face = OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(), blend_turns: false, blend_radius: None, tilt: None,
         stepover: 4.0, clearance_z: Height::fixed(20.0), cut_z: Height::fixed(5.0),
         top_z: None, stepdown: None, feed: 1200.0, plunge_feed: 300.0, climb: true,

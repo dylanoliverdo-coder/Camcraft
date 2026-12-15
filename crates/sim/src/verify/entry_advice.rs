@@ -2,7 +2,8 @@
 //! start-side pass (#3748): "Pass starts at" Inside or Outside round a
 //! part enters best by the Arc entry from the air outside the stock. A
 //! selected Helix, Ramp or Plunge is used as selected, and the operation
-//! says so in one warning. Provenance: our own rule, from the maintainer's
+//! says so in one warning. The texts of the stand-in warnings (#3884,
+//! #5730) are here too. Provenance: our own rule, from the maintainer's
 //! words on #3741 and #3748 and general machining practice (enter from the
 //! open side); no vendor material consulted.
 
@@ -41,6 +42,34 @@ pub fn entry_advice(entry: AdvisedEntry, inside: bool) -> &'static str {
         (AdvisedEntry::Ramp, false) => advice!("Outside", "Ramp"),
         (AdvisedEntry::Helix, false) => advice!("Outside", "Helix"),
     }
+}
+
+/// `s` for a count other than one.
+fn plural(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
+}
+
+/// The text of `Warning::EntryStandIn` (#3884): a start-side pass where the
+/// selected entry did not fit at `entries` pass starts, from move `at`.
+pub(super) fn stand_in(at: usize, entries: usize) -> String {
+    format!(
+        "Pass starts at: the selected entry did not fit at {entries} pass start{} in material, from move {at}: \
+         a stand-in entry is used there, and the notes name each one - set the stock so that an Arc entry can \
+         start in the air outside it, or use a smaller stepover (the post is not held: the cut is verified)",
+        plural(entries)
+    )
+}
+
+/// The text of `Warning::StandInDive` (#5730): the selected entry did not
+/// fit at `dives` levels, from move `at`, and the stand-in is an axial
+/// plunge into the stock at the plunge feed.
+pub(super) fn stand_in_dive(at: usize, dives: usize) -> String {
+    format!(
+        "the selected entry did not fit at {dives} level{}, from move {at}: a stand-in axial plunge dives into the \
+         stock at the plunge feed there, and the notes name where each one dives - use a smaller helix radius, ramp \
+         angle or arc radius, or a wider area, so that the selected entry fits (the post is not held: the cut is verified)",
+        plural(dives)
+    )
 }
 
 #[cfg(test)]

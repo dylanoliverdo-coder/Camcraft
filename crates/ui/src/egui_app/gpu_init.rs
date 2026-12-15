@@ -118,6 +118,12 @@ where
                         config.present_mode,
                         config.alpha_mode
                     );
+                    if want.is_none()
+                        && cfg!(target_os = "linux")
+                        && let Some(hint) = gpu_select::multi_gpu_hint(desc, &descs)
+                    {
+                        diag_info!("{hint}");
+                    }
                     return Ok(Bring { surface, adapter: adapter.clone(), device, queue, config, built });
                 }
                 Err(why) => {

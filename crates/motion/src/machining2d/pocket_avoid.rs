@@ -4,13 +4,14 @@
 
 use camcraft_sim::verify::{AVOID_PAD, AvoidSpec};
 
-use crate::cl::{MoveKind, PathBuilder, Toolpath};
+use crate::cl::{PathBuilder, Toolpath};
 use crate::geo2d::{Point2, Region};
 use crate::geometry::Point3;
 
 use super::GenError;
 use super::arc_proof::ProofTally;
 use super::arcs::{ARC_FIT_TOL, Seg, fit_arcs};
+use crate::machining3d::LevelSeam;
 use super::corner_relief::{CornerRelief, ResolvedRelief, plan_corner_reliefs};
 use super::corner_relief_spur::inject_relief_spurs;
 use super::equal_steps::cut_levels_for;
@@ -24,7 +25,7 @@ use super::predrilled::PreHole;
 use super::rest2d::RestPlan;
 
 pub(super) enum AvoidSource<'a> {
-    Plain { region: &'a Region, side: &'a StartSide, holes: &'a [PreHole] },
+    Plain { region: &'a Region, side: &'a StartSide, holes: &'a [PreHole], seam: LevelSeam },
     Rest(&'a RestPlan),
 }
 
@@ -79,7 +80,7 @@ pub fn pocket_avoid_started_on(
     relief: &CornerRelief,
     side: &StartSide,
 ) -> Result<Toolpath, GenError> {
-    pocket_avoid_entered_on(region, p, &[], avoid, relief, side)
+    pocket_avoid_seated_on(region, p, &[], avoid, relief, side, &LevelSeam::default())
 }
 
 /// [`pocket_avoid_entered_with_relief`] with the side each level starts on
@@ -92,10 +93,12 @@ pub fn pocket_avoid_entered_started(
     relief: &CornerRelief,
     start: PassStart,
 ) -> Result<Toolpath, GenError> {
-    pocket_avoid_entered_on(region, p, holes, avoid, relief, &StartSide::from(start))
+    pocket_avoid_entered_started_on(region, p, holes, avoid, relief, &StartSide::from(start))
 }
 
-fn pocket_avoid_entered_on(
+/// [`pocket_avoid_entered_started`] with the resolved start side and stock
+/// footprint (#3316, #6482).
+pub fn pocket_avoid_entered_started_on(
     region: &Region,
     p: &PocketParams,
     holes: &[PreHole],
@@ -103,8 +106,20 @@ fn pocket_avoid_entered_on(
     relief: &CornerRelief,
     side: &StartSide,
 ) -> Result<Toolpath, GenError> {
+    pocket_avoid_seated_on(region, p, holes, avoid, relief, side, &LevelSeam::default())
+}
+
+pub(super) fn pocket_avoid_seated_on(
+    region: &Region,
+    p: &PocketParams,
+    holes: &[PreHole],
+    avoid: &AvoidSpec,
+    relief: &CornerRelief,
+    side: &StartSide,
+    seam: &LevelSeam,
+) -> Result<Toolpath, GenError> {
     if avoid.is_empty() {
-        return super::pocket_started_on(region, p, holes, relief, side);
+        return super::pocket::pocket_seated_on(region, p, holes, relief, side, seam);
     }
     p.validate()?;
     relief.validate()?;
@@ -124,7 +139,7 @@ fn pocket_avoid_entered_on(
         false,
         &relief_plan.reliefs,
         avoid,
-        AvoidSource::Plain { region, side, holes },
+        AvoidSource::Plain { region, side, holes, seam: *seam },
     )
 }
 
@@ -210,6 +225,9 @@ pub(super) fn pocket_avoid_over(
             blocked_levels.push(z);
             continue;
         }
+        if let AvoidSource::Plain { seam, .. } = &src {
+            super::offset_picks::seat(seam, &mut passes, z, p.tool_diameter)?;
+        }
         let mut runs: Option<Vec<Vec<Seg>>> = if p.blend_turns && actual != PocketStrategy::Adaptive {
             let legal = Legal { region: &level_center, inside: true, air_left: None };
             let rho = corner_arc_radius(p.blend_radius, p.tool_diameter).map_err(GenError::Invalid)?;
@@ -265,10 +283,14 @@ pub(super) fn pocket_avoid_over(
             }
             AvoidSource::Rest(_) => None,
         };
+        let stock_footprint = match &src {
+            AvoidSource::Plain { side, .. } => side.stock.clone(),
+            AvoidSource::Rest(_) => None,
+        };
         let level_motion = Motion::new(p.clearance_z, p.retract_z, p.feed, p.plunge_feed)
             .with_entry(p.entry, hr)
             .with_arc_radius(p.tool_diameter)
-            .with_links(p.links, hr)
+            .with_pocket_links(p.links, hr)
             .with_top(p.links.approach.entry_top(p.top_z))
             .with_xy_arc(p.links.approach.arc_xy)
             .with_microlift(joins)
@@ -281,9 +303,24 @@ pub(super) fn pocket_avoid_over(
                 }
                 _ => None,
             })
-            .with_air(air);
+            .with_air(air)
+            .with_stock_footprint(stock_footprint);
         let cert_entry = room.as_ref().map(|rm| Cert::Region(&rm.tess));
         let cert_center = Cert::Region(&level_center);
+        // #2032: a cleared-space plunge stands outside the rest center. Certify it against the legal centers, or the dive walks back into the cusp.
+        let rest_entry = if p.entry == crate::entry::Entry3D::Plunge {
+            if let AvoidSource::Rest(plan) = &src {
+                let pad = (p.tool_diameter * 0.05).max(0.01) + 0.02;
+                let area = plan.own_center.intersect(&level_center)?.offset(pad)?;
+                if area.is_empty() { None } else { Some(area) }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let cert_rest = rest_entry.as_ref().map(Cert::Region);
+        let entry_cert = cert_entry.as_ref().or(cert_rest.as_ref()).unwrap_or(&cert_center);
         let cert_links = Cert::Region(&links_center);
         let hold_fitted = !p.blend_turns
             && (hold_crossings || matches!(actual, PocketStrategy::Waterline | PocketStrategy::OffsetRings));
@@ -295,7 +332,7 @@ pub(super) fn pocket_avoid_over(
                 &passes,
                 r,
                 &level_motion,
-                cert_entry.as_ref().unwrap_or(&cert_center),
+                entry_cert,
                 &cert_links,
                 prev_center.as_ref(),
                 &mut proof,
@@ -321,7 +358,7 @@ pub(super) fn pocket_avoid_over(
             &passes,
             runs.as_deref(),
             &level_motion,
-            Some(cert_entry.as_ref().unwrap_or(&cert_center)),
+            Some(entry_cert),
             Some(&cert_links),
             prev_center.as_ref(),
             &mut ws,
@@ -347,12 +384,11 @@ pub(super) fn pocket_avoid_over(
     let end_motion = Motion::new(p.clearance_z, p.retract_z, p.feed, p.plunge_feed)
         .with_entry(p.entry, p.helix_radius)
         .with_arc_radius(p.tool_diameter)
-        .with_links(p.links, p.helix_radius)
+        .with_pocket_links(p.links, p.helix_radius)
         .with_top(p.links.approach.entry_top(p.top_z))
         .with_holes(holes);
     ws.finish(&mut b, &end_motion);
-    let cur = b.at();
-    b.push(MoveKind::Rapid, Point3::new(cur.x, cur.y, p.clearance_z), None);
+    crate::fed_retract::lift_approach(&mut b, p.clearance_z, ws.last_mat_top(), end_motion.hop_z, &p.links.approach);
     if !blocked_levels.is_empty() {
         b.note(format!(
             "Do not touch ({}) blocked {} cut level(s); remaining levels stayed clear",

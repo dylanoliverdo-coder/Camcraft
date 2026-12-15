@@ -220,7 +220,7 @@ fn view_door_toggle(harness: &mut Harness<'static, ShellUi>, panel: crate::state
 }
 
 fn properties_shown(harness: &Harness<'static, ShellUi>) -> bool {
-    super::super::layout::is_shown(&harness.state().dock, &Tab::Properties)
+    harness.state().dock.is_shown(&Tab::Properties)
 }
 
 #[test]
@@ -235,7 +235,7 @@ fn an_axis_pick_disarms_when_the_properties_tab_is_closed() {
     assert!(crate::axis_pick::collecting(&harness.state().state), "still armed for another pick");
 
     view_door_toggle(&mut harness, crate::state::Panel::Properties);
-    assert!(!super::super::layout::is_open(&harness.state().dock, &Tab::Properties), "the pane closed");
+    assert!(!harness.state().dock.is_open(&Tab::Properties), "the pane closed");
     assert!(!crate::axis_pick::collecting(&harness.state().state), "a closed pane disarms its pick");
     assert!(!harness.state().state.axis_rows_shown, "the rows are off screen");
     click_viewport(&mut harness, p);
@@ -266,7 +266,7 @@ fn a_plane_pick_disarms_when_another_tab_hides_the_properties_pane() {
 
     // The Machines pane opens as the front tab of the properties leaf.
     view_door_toggle(&mut harness, crate::state::Panel::Machines);
-    assert!(super::super::layout::is_open(&harness.state().dock, &Tab::Properties), "still in the dock");
+    assert!(harness.state().dock.is_open(&Tab::Properties), "still in the dock");
     assert!(!properties_shown(&harness), "behind the Machines tab");
     assert!(!crate::plane_pick::collecting(&harness.state().state), "a hidden pane disarms its pick");
     click_viewport(&mut harness, p);

@@ -9,17 +9,20 @@
 //! a multi-form cutter carries rows of teeth at one pitch and finishes
 //! the thread in one helical revolution, a single-form cutter carries one
 //! row and rides one turn per thread, so it cuts a range of pitches. No
-//! vendor catalog or CAM product material consulted.
+//! vendor catalog or CAM product material consulted. The forms beside
+//! the ISO one, and their depth laws, are in [`crate::thread_form`] (#987).
 //!
 //! Pure module: no flecs, no I/O. A thread mill is a [`Tool`] of kind
 //! [`ToolKind::ThreadMill`] (multi-form) or [`ToolKind::ThreadMillSingle`]
 //! reading `diameter` (across the tooth crests), `tip_angle` (the form's
-//! included flank angle), `pitch` (the multi-form's one pitch, the
+//! included flank angle), `thread_form` (the profile the teeth are
+//! ground to), `pitch` (the multi-form's one pitch, the
 //! single-form's coarsest), `pitch_min` (the single-form's finest),
 //! `flute_len` (the cutting length: rows x pitch on a multi-form, the
 //! tooth's height on a single-form) and `flutes` (cutting edges around).
 //! A neck rides the drawn cutter outline ([`crate::cutter_profile`]).
 
+pub use crate::thread_form::ThreadForm;
 use crate::tools::{Tool, ToolKind};
 
 /// Radial depth of an internal ISO metric / unified thread per mm of
@@ -31,8 +34,8 @@ pub const INTERNAL_DEPTH_PER_PITCH: f64 = 0.5413;
 /// the tooth height a thread mill must carry to cut either thread.
 pub const EXTERNAL_DEPTH_PER_PITCH: f64 = 0.6134;
 
-/// The form angle the thread-milling operation cuts: the 60-degree
-/// included angle of ISO metric and unified threads.
+/// The form angle of the default form: the 60-degree included angle of
+/// ISO metric and unified threads ([`ThreadForm::Iso60`]).
 pub const FORM_ANGLE: f64 = 60.0;
 
 /// Agreement slack between a stated pitch and a tool's, mm: a typed
@@ -52,7 +55,7 @@ pub fn is_thread_mill(kind: ToolKind) -> bool {
 #[must_use]
 pub fn is_sane(t: &Tool) -> bool {
     let form = t.tip_angle > 0.0 && t.tip_angle < 180.0;
-    let core = t.diameter * 0.5 > EXTERNAL_DEPTH_PER_PITCH * t.pitch;
+    let core = t.diameter * 0.5 > t.thread_form.tooth_height(t.pitch);
     let pitches = match t.kind {
         ToolKind::ThreadMill => t.pitch > 0.0 && t.flute_len >= t.pitch,
         ToolKind::ThreadMillSingle => t.pitch > 0.0 && t.pitch_min > 0.0 && t.pitch_min <= t.pitch,
@@ -121,25 +124,38 @@ pub fn read_unstated_range(t: &mut Tool) {
     }
 }
 
-/// The form door: the operation cuts the 60-degree profile, so a mill
-/// ground to another angle (55-degree Whitworth, 30-degree trapezoidal)
-/// is refused by name instead of cutting a wrong flank.
+/// The form door (#987): the operation cuts the forms that have a depth
+/// law ([`ThreadForm`]), and only with teeth ground to the angle of the
+/// form that the record states. A mill ground to another angle (30-degree
+/// trapezoidal, 29-degree ACME), and a mill whose angle does not agree
+/// with its stated form (a 55-degree record that states no form reads as
+/// the ISO form), is refused by name instead of cutting a wrong flank or
+/// a wrong depth.
 #[must_use]
 pub fn form_refusal(t: &Tool) -> Option<String> {
-    ((t.tip_angle - FORM_ANGLE).abs() > 1e-6).then(|| {
+    let form = t.thread_form;
+    let agrees = |f: ThreadForm| (t.tip_angle - f.angle_deg()).abs() <= 1e-6;
+    (!agrees(form)).then(|| {
+        let hint = ThreadForm::ALL
+            .into_iter()
+            .find(|f| agrees(*f))
+            .map(|f| format!(" (state the thread form {} on the tool, if it is a {} mill)", f.word(), f.name()))
+            .unwrap_or_default();
         format!(
-            "thread milling cuts the 60-degree ISO metric / unified form - this thread mill's teeth are ground to {} degrees",
+            "thread milling cuts the 60-degree ISO metric / unified form and the 55-degree Whitworth form - this thread mill states the {} form, and its teeth are ground to {} degrees{hint}",
+            form.name(),
             t.tip_angle
         )
     })
 }
 
 /// The radius a thread mill removes with certainty: its tooth roots,
-/// crest radius minus the internal thread depth at its (coarsest) pitch -
-/// the reading a tap already has. `None` when no core is left.
+/// crest radius minus the internal thread depth of its form at its
+/// (coarsest) pitch - the reading a tap already has. `None` when no core
+/// is left.
 #[must_use]
 pub fn core_radius(t: &Tool) -> Option<f64> {
-    let core = t.diameter * 0.5 - INTERNAL_DEPTH_PER_PITCH * t.pitch;
+    let core = t.diameter * 0.5 - t.thread_form.depth(t.pitch, false);
     (core.is_finite() && core > 0.0).then_some(core)
 }
 
@@ -155,9 +171,11 @@ pub fn thread_mill(d: f64, pitch: f64, pitch_min: f64, cutting_len: f64) -> Tool
         diameter: d,
         corner_r: 0.0,
         tip_angle: FORM_ANGLE,
+        thread_form: ThreadForm::Iso60,
         pitch,
         pitch_min: if single { pitch_min } else { 0.0 },
         thread_hand: Default::default(),
+        cutter_hand: Default::default(),
         nose_radius: 0.0,
         width: 0.0,
         flute_len: cutting_len,
@@ -179,6 +197,7 @@ pub fn thread_mill(d: f64, pitch: f64, pitch_min: f64, cutting_len: f64) -> Tool
         tip_form: Default::default(),
         tip_diameter: 0.0,
         form: None,
+        indexable: None,
     }
 }
 
@@ -255,5 +274,42 @@ mod tests {
         assert!(w.is_sane(), "a 55-degree mill is a real tool");
         assert!(form_refusal(&w).is_some_and(|m| m.contains("55 degrees")));
         assert!((core_radius(&t).unwrap() - (4.0 - 0.5413 * 1.5)).abs() < 1e-12);
+    }
+
+    /// #987: a 55-degree mill that states the Whitworth form passes the
+    /// door, and its readings take the BS 84 depth.
+    #[test]
+    fn whitworth_thread_mill_has_a_supported_form() {
+        let w = Tool { tip_angle: 55.0, thread_form: ThreadForm::Whitworth55, ..thread_mill(8.0, 1.5, 0.0, 12.0) };
+        assert_eq!(form_refusal(&w), None);
+        assert!(w.is_sane());
+        assert!((core_radius(&w).unwrap() - (4.0 - 0.640327 * 1.5)).abs() < 1e-12);
+        // The tooth is 0.640327 x pitch high: a 1.9 mm mill at 1.5 mm
+        // pitch keeps an ISO core (0.9201) and no Whitworth core (0.9605).
+        let thin = Tool { diameter: 1.9, ..thread_mill(8.0, 1.5, 0.0, 12.0) };
+        assert!(thin.is_sane());
+        let thin_w = Tool { tip_angle: 55.0, thread_form: ThreadForm::Whitworth55, ..thin };
+        assert!(!thin_w.is_sane(), "the Whitworth tooth leaves no core");
+        assert!(thin_w.why_not_sane().is_some_and(|m| m.contains("leaves no core")));
+    }
+
+    /// #987: the angle and the stated form must agree, and a form with no
+    /// depth law stays refused by name.
+    #[test]
+    fn a_form_that_the_angle_does_not_agree_with_is_refused_by_name() {
+        let iso = thread_mill(8.0, 1.5, 0.0, 12.0);
+        // A 60-degree mill that states the Whitworth form.
+        let m = form_refusal(&Tool { thread_form: ThreadForm::Whitworth55, ..iso.clone() }).unwrap_or_default();
+        assert!(m.contains("states the 55-degree Whitworth form") && m.contains("ground to 60 degrees"), "{m}");
+        // A 55-degree record that states no form: refused as before #987,
+        // and the message names the form to state.
+        let m = form_refusal(&Tool { tip_angle: 55.0, ..iso.clone() }).unwrap_or_default();
+        assert!(m.contains("ground to 55 degrees") && m.contains("whitworth55"), "{m}");
+        // Trapezoidal (30), ACME (29) and any other angle: no form to state.
+        for (angle, form) in [(30.0, ThreadForm::Iso60), (29.0, ThreadForm::Iso60), (30.0, ThreadForm::Whitworth55), (43.6, ThreadForm::Iso60)] {
+            let m = form_refusal(&Tool { tip_angle: angle, thread_form: form, ..iso.clone() }).unwrap_or_default();
+            assert!(m.contains(&format!("ground to {angle} degrees")), "{angle}: {m}");
+            assert!(!m.contains("state the thread form"), "{angle}: {m}");
+        }
     }
 }

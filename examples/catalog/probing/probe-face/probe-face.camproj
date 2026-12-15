@@ -1,5 +1,5 @@
 {
-  "version": 76,
+  "version": 88,
   "entities": [
     {
       "name": "EM-1000-4FL",
@@ -70,7 +70,7 @@
             "climb": true
           }
         },
-        "stamp": 6253425974392842042,
+        "stamp": 2615681425282041660,
         "cache": {
           "moves": [
             {
@@ -686,7 +686,7 @@
             "tolerance": 0.5
           }
         },
-        "stamp": 5730827388954666545,
+        "stamp": 5366236275815159444,
         "cache": {
           "moves": [
             {

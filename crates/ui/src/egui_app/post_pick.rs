@@ -68,12 +68,16 @@ pub(super) fn scan() -> FolderScan {
 }
 
 /// #2950: the session's own posts (the browser's picks and drops) join
-/// the folder's other files, by file name.
+/// the folder's other files, with a label for this session and the
+/// unchanged file name as the path used to select the post.
 fn with_session(mut scan: FolderScan) -> FolderScan {
     for name in camcraft_app::session_files::post_names() {
         let path = PathBuf::from(&name);
-        if !scan.extra.iter().any(|(_, p)| *p == path) {
-            scan.extra.push((name, path));
+        let label = format!("{name} (this session)");
+        if let Some((existing, _)) = scan.extra.iter_mut().find(|(_, p)| *p == path) {
+            *existing = label;
+        } else {
+            scan.extra.push((label, path));
         }
     }
     scan

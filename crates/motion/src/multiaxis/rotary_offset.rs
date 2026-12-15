@@ -27,8 +27,10 @@
 //! chain's two far ends. An open mesh is refused by name. A seam that
 //! crosses a feature which is not turned (a D-flat, a keyway) is moved:
 //! the azimuth basis turns to a seam angle where the bar is turned
-//! ([`super::rotary_seam_angle`], #226), and only a feature all the way
-//! round is refused. The wrap is a
+//! ([`super::rotary_seam_angle`], #226); an unstructured mesh, where no
+//! azimuth holds two alike columns, has its seam cut straight through a
+//! plain band ([`super::rotary_seam_cut`], #5794); and only a feature
+//! all the way round is refused. The wrap is a
 //! closed solid exactly when the model was: a revolve's ring slices
 //! to a closed contour at every level the way block work expects,
 //! and a pass running most of a lap rewraps to a closed ring
@@ -56,8 +58,9 @@
 //! is neutral to which way the axis points - a bar may stand or lie
 //! and the rough ladder runs the same. The caller's world
 //! `top_z`/`bottom_z` window the STATIONS (the contour kind's own
-//! `(h - o.z)/u.z` law) and are silently inert on a bar lying flat,
-//! where no world plane names a station.
+//! `(h - o.z)/u.z` law); on a bar lying flat, where no world plane
+//! names a station, they are the axial stations themselves, as
+//! Rotary Contour reads them (#4687).
 //!
 //! Provenance: cylindrical/unwrapped toolpath generation and radial
 //! infeed roughing from public CAM literature and turning practice;
@@ -71,9 +74,10 @@ use crate::machining2d::GenError;
 use crate::machining3d::{self, Pocket3DParams};
 
 use super::axis;
+use super::radial::RadialHeights;
 use super::rotary_seam;
-use super::rotary_seam_angle;
-use super::rotary_sheet::{self, Basis, Sheet};
+use super::rotary_seam_cut;
+use super::rotary_sheet::{Basis, Sheet};
 use super::tilt::AxisControl;
 use super::wrap_exit;
 
@@ -96,9 +100,11 @@ const TAU: f64 = std::f64::consts::TAU;
 /// `p` carries the pocket's own numbers (diameter, stepover, leave,
 /// stepdown as the RADIAL infeed, feeds, strategy, entry law); its
 /// height fields are read differently here: `top_z`/`bottom_z` window
-/// the stations (above), the ρ ladder - `top_z = rho_max`,
-/// `bottom_z = rho_min` - is computed from the mesh, and the rapids
-/// plane sits one infeed and one tool radius outside the skin.
+/// the stations (above); the ρ ladder runs from `rho_max + leave` to
+/// `rho_min + leave`. Each plane reads its islands one leave below it,
+/// so a level between mesh rings steps up and keeps more than the leave
+/// (the staircase law), never less. The rapids plane sits one infeed
+/// and one tool radius outside the shifted skin.
 /// With no stock to read the part's own skin is the top: see
 /// [`rotary_offset_in`].
 pub fn rotary_offset(
@@ -122,30 +128,48 @@ pub fn rotary_offset_in(
     p: &Pocket3DParams,
     c: &AxisControl,
 ) -> Result<Toolpath, GenError> {
-    let (base, d) = develop(facets, stock, p)?;
+    rotary_offset_radial(facets, stock, p, c, RadialHeights::NONE)
+}
+
+/// [`rotary_offset_in`] with #2774's radial heights: `clearance` is the tip
+/// radius of the rapids cylinder, and `top` caps the rho ladder's start
+/// (never past the stock's own radius). The kernel names its own retract and
+/// the ladder's floor is the part's skin, so neither is a field here. All
+/// `None` keeps the kernel's own numbers, byte for byte.
+pub fn rotary_offset_radial(
+    facets: &[Triangle],
+    stock: Option<&[Triangle]>,
+    p: &Pocket3DParams,
+    c: &AxisControl,
+    radial: RadialHeights,
+) -> Result<Toolpath, GenError> {
+    let (base, d) = develop(facets, stock, p, radial)?;
     // Adaptive's in-cut kink law holds on the posted chords too; the
     // other strategies keep the sagitta-only chords they always had.
     let cap = (p.strategy == crate::machining2d::PocketStrategy::Adaptive)
         .then(|| wrap_exit::ADAPTIVE_TURN_DEG.to_radians());
-    wrap_exit::wrap_exit(&base, &d.ax, &d.e1, &d.e2, d.rho_ref, d.r, c, cap)
+    super::rotary_uncut::exit(&base, &d, c, cap)
 }
 
 /// [`rotary_offset_in`] about an axis the caller STATES and has judged
 /// (#2772 parts 1-2, `axis_stated::judged_any`) - the machine's rotary
 /// line or the operation's own direction, anchored through the work
 /// offset's origin. The same development the plain entry wraps about
-/// its fit; the fit stays inside the plain entry.
+/// its fit; the fit stays inside the plain entry. `radial` is #2774's
+/// clearance radius and top cap about that axis (see
+/// [`rotary_offset_radial`]).
 pub fn rotary_offset_stated(
     facets: &[Triangle],
     stock: Option<&[Triangle]>,
     ax: axis::Axis,
     p: &Pocket3DParams,
     c: &AxisControl,
+    radial: RadialHeights,
 ) -> Result<Toolpath, GenError> {
-    let (base, d) = develop_about(facets, stock, ax, p)?;
+    let (base, d) = develop_about(facets, stock, ax, p, radial)?;
     let cap = (p.strategy == crate::machining2d::PocketStrategy::Adaptive)
         .then(|| wrap_exit::ADAPTIVE_TURN_DEG.to_radians());
-    wrap_exit::wrap_exit(&base, &d.ax, &d.e1, &d.e2, d.rho_ref, d.r, c, cap)
+    super::rotary_uncut::exit(&base, &d, c, cap)
 }
 
 /// The DEVELOPED program [`rotary_offset_in`] wraps (issue #9): the
@@ -157,29 +181,22 @@ pub fn rotary_offset_developed(
     stock: Option<&[Triangle]>,
     p: &Pocket3DParams,
 ) -> Result<Toolpath, GenError> {
-    develop(facets, stock, p).map(|(base, _)| base)
-}
-
-/// What the world exit needs of the development.
-struct Developed {
-    ax: axis::Axis,
-    e1: Point3,
-    e2: Point3,
-    rho_ref: f64,
-    r: f64,
+    develop(facets, stock, p, RadialHeights::NONE)
+        .and_then(|(base, d)| super::rotary_uncut::keep(base, d.uncut))
 }
 
 fn develop(
     facets: &[Triangle],
     stock: Option<&[Triangle]>,
     p: &Pocket3DParams,
-) -> Result<(Toolpath, Developed), GenError> {
+    radial: RadialHeights,
+) -> Result<(Toolpath, super::rotary_uncut::Exit), GenError> {
     if facets.is_empty() {
         return Err(GenError::Invalid("no facets to wrap".into()));
     }
     rotary_seam::refuse_open(facets)?;
     let ax = axis::fit(facets)?;
-    develop_about(facets, stock, ax, p)
+    develop_about(facets, stock, ax, p, radial)
 }
 
 /// The development about a stated axis: the fit's own body, the axis
@@ -189,7 +206,8 @@ fn develop_about(
     stock: Option<&[Triangle]>,
     ax: axis::Axis,
     p: &Pocket3DParams,
-) -> Result<(Toolpath, Developed), GenError> {
+    radial: RadialHeights,
+) -> Result<(Toolpath, super::rotary_uncut::Exit), GenError> {
     if facets.is_empty() {
         return Err(GenError::Invalid("no facets to wrap".into()));
     }
@@ -246,18 +264,37 @@ fn develop_about(
     });
     let rho_ref = rho_max.max(rho_stock);
 
-    // The world stations window, on standing axes only (doc header).
+    // The stations window. A standing axis reads the fields as world
+    // heights (the contour kind's `(h - o.z)/u.z` law); a bar lying
+    // flat has no world plane that names a station, so the fields ARE
+    // the stations along the axis from its origin, as Rotary Contour's
+    // laid path reads them (`rotary/flat.rs`). Never ignored (#4687).
+    if !(p.top_z.is_finite() && p.bottom_z.is_finite()) {
+        return Err(GenError::Invalid(
+            "the height window needs finite top and bottom values".into(),
+        ));
+    }
     let uz = u.dot(UP);
-    if uz.abs() >= LEAN_MIN {
-        let s_top = (p.top_z - ax.origin.z) / uz;
-        let s_bot = (p.bottom_z - ax.origin.z) / uz;
-        v_lo = v_lo.max(s_bot.min(s_top));
-        v_hi = v_hi.min(s_top.max(s_bot));
-        if v_lo >= v_hi {
-            return Err(GenError::Empty(
-                "the height window leaves no station of the work to rough".into(),
-            ));
-        }
+    let (s_top, s_bot) = if uz.abs() >= LEAN_MIN {
+        (
+            (p.top_z - ax.origin.z) / uz,
+            (p.bottom_z - ax.origin.z) / uz,
+        )
+    } else {
+        (p.top_z, p.bottom_z)
+    };
+    let (work_lo, work_hi) = (v_lo, v_hi);
+    v_lo = v_lo.max(s_bot.min(s_top));
+    v_hi = v_hi.min(s_top.max(s_bot));
+    // A laid bar's window is new law (#4687): say when it cut the work.
+    let laid_clip = (uz.abs() < LEAN_MIN && (v_lo > work_lo || v_hi < work_hi))
+        .then(|| format!(
+            "the height window roughs stations {v_lo:.3} to {v_hi:.3} mm of the work's {work_lo:.3} to {work_hi:.3} mm along the axis; the rest stays uncut"
+        ));
+    if v_lo >= v_hi {
+        return Err(GenError::Empty(
+            "the height window leaves no station of the work to rough".into(),
+        ));
     }
 
     // The wrap mesh and its developed extent (`rotary_sheet`), split
@@ -267,22 +304,12 @@ fn develop_about(
     // `rotary_seam_angle`), and the turned sheet is judged again. The
     // world exit maps back through the same basis, so the seam's place
     // changes where the development splits, never where metal is cut.
+    // Where no angle is turned because the mesh is unstructured, the
+    // seam is cut straight through a plain band (#5794, `rotary_seam_cut`).
     let r = p.tool_diameter * 0.5;
     let period = TAU * rho_ref;
     let rho_eps = 1e-12 * rho_max;
-    let mut basis = Basis { e1, e2 };
-    let mut sheet = rotary_sheet::lay(facets, &ax, basis, rho_ref, rho_eps);
-    if rotary_seam::seam_columns(&sheet.seam_cols, rho_max).is_some() {
-        let Some(delta) = rotary_seam_angle::turned_seam(facets, &ax, basis, rho_eps, rho_max)? else {
-            let n = rotary_seam::seam_columns(&sheet.seam_cols, rho_max).unwrap_or(0);
-            return Err(rotary_seam::seam_refusal(n, true));
-        };
-        basis = basis.turned(u, delta);
-        sheet = rotary_sheet::lay(facets, &ax, basis, rho_ref, rho_eps);
-        if let Some(n) = rotary_seam::seam_columns(&sheet.seam_cols, rho_max) {
-            return Err(rotary_seam::seam_refusal(n, false));
-        }
-    }
+    let (sheet, basis) = rotary_seam_cut::sheet(facets, &ax, Basis { e1, e2 }, rho_ref, rho_eps, rho_max)?;
     let Sheet { mut wrap, edges, s_lo, s_hi, .. } = sheet;
     let Basis { e1, e2 } = basis;
 
@@ -295,10 +322,40 @@ fn develop_about(
 
     // The ladder in wrap space, run by pocket3d's own entry guards.
     let mut q = *p;
-    q.top_z = rho_ref;
-    q.bottom_z = rho_min.max(0.0);
-    q.clearance_z = rho_ref + p.stepdown + r;
+    // #4620: the developed height is a RADIUS, so the ladder's top is the
+    // stock skin plus the radial allowance, and every plane below it keeps
+    // its own allowance through the ladder's `z - leave` island law. If the
+    // top stayed at the stock skin, the next level would land on the part's
+    // skin and leave nothing for the finish. Rapids ride the same shift.
+    let leave = p.stock_to_leave.max(0.0);
+    // #4975: the shift moves the lattice, never a plane onto the skin. A
+    // whole stepdown of it would put the first plane at or over the stock
+    // skin, an air level (#2004), so only the part under one step stays.
+    let shifted_top = rho_ref + lattice_lift(leave, p.stepdown);
+    // The last plane reads its islands at `z - leave`, so it must not
+    // reach below the work's own minimum radius: a plane under the whole
+    // mesh reads as air and would cut the seam curtain down to the axis.
+    let shifted_bottom = rho_min.max(0.0) + leave;
+    // #2774: the band of the two stated cylinders caps the shifted ladder's
+    // start and floors it; the clearance radius is the rapids cylinder (the
+    // kernel's own shifted number when the op states none). A stated radius
+    // joins the allowance-shifted ladder, never the bare skin.
+    let band = super::radial_band::band_window(&radial, "Rotary Offset")?;
+    q.top_z = radial.top.map_or(shifted_top, |t| t.min(shifted_top));
+    q.bottom_z = match band {
+        Some((lo, _)) => lo.max(shifted_bottom),
+        None => shifted_bottom,
+    };
+    q.clearance_z = radial.clearance.unwrap_or(shifted_top + p.stepdown + r);
     q.retract_z = None;
+    if let Some(clear) = radial.clearance
+        && !(clear.is_finite() && clear > q.top_z)
+    {
+        return Err(GenError::Invalid(format!(
+            "Rotary Offset reads its clearance height as a radius about the bar's axis: {clear:.3} mm does not clear the work's {:.3} mm radius - raise it",
+            q.top_z
+        )));
+    }
     if q.top_z < q.bottom_z {
         return Err(GenError::Empty(
             "the wrapped work has no radial extent to rough".into(),
@@ -311,12 +368,11 @@ fn develop_about(
     // phantom air-cut bands where the slice sees no material.
     let pad = r + q.stock_to_leave;
     let rect = wrap_rect(s_lo - pad, s_hi + pad, v_lo, v_hi);
-    // Air levels (M13.8): a plane above the part's skin plus its
-    // leave meets no wrapped facet, so its target is the whole cover -
-    // and the cover is two laps, the seam copy included. One lap plus
-    // the seam pad each side clears every azimuth once (the eroded
-    // centres reach both pads, the tool edge one radius past them),
-    // so those planes sweep one lap; every plane that can meet the
+    // Air levels (M13.8): a plane above the part's skin plus its leave meets no
+    // wrapped facet, so its target is the whole cover - and the cover is two laps,
+    // the seam copy included. One lap plus the seam pad each side clears every
+    // azimuth once (the eroded centres reach both pads, the tool edge one radius
+    // past them), so those planes sweep one lap; every plane that can meet the
     // part keeps both, the seam copy closing its rings.
     let one_lap = wrap_rect(s_lo - pad, (s_lo + period + pad).min(s_hi + pad), v_lo, v_hi);
     let air_above = rho_max + q.stock_to_leave.max(0.0);
@@ -324,9 +380,24 @@ fn develop_about(
     // a whole lap is refused Adaptive by name (`machining3d::hsm::Seam`).
     // #261 part 3: a ghost built in the development is not where the
     // part is - the refusal keeps its words and drops the moves.
-    let base = machining3d::pocket3d_air_split(&wrap, &one_lap, &rect, air_above, Some((period, 2.0 * pad)), &q)
+    let mut base = machining3d::pocket3d_air_split(&wrap, &one_lap, &rect, air_above, Some((period, 2.0 * pad)), &q)
         .map_err(GenError::without_ghost)?;
-    Ok((base, Developed { ax, e1, e2, rho_ref, r }))
+    machining3d::name_skips(&mut base.notes, "Rotary Offset", 'R'); // #4967, #6183
+    base.notes.extend(laid_clip);
+    super::rotary_uncut::pack(base, ax, e1, e2, rho_ref, r, rho_stock, rho_max, facets, v_lo, v_hi)
+}
+
+/// The ladder's lift over the stock skin (#4975): the radial leave less
+/// its whole stepdowns, so the lattice keeps the leave's offset and the
+/// first plane `top - stepdown` stays under the skin. A leave of exactly
+/// one or more stepdowns lifts nothing. A stepdown that is not a positive
+/// number keeps the leave; the ladder refuses that stepdown by name.
+fn lattice_lift(leave: f64, stepdown: f64) -> f64 {
+    if !(stepdown.is_finite() && stepdown > 0.0) {
+        return leave;
+    }
+    let whole = (leave / stepdown + 1e-9).floor();
+    (leave - whole * stepdown).max(0.0)
 }
 
 /// The wrap's footprint: one rectangle over the covered development

@@ -29,7 +29,10 @@
 //! program level", not "unsafe": it posts, loudly labelled. An op that
 //! cannot show that verdict (no stamp, not fresh, or the op list itself
 //! unreadable) has no judge at all, and then the not-judged line is a
-//! blocking problem - two missing verdicts never add up to a pass.
+//! blocking problem - two missing verdicts never add up to a pass. So is
+//! it for a program that cuts nothing (probes or torches only) across
+//! setups: its ops' verdicts judge their paths, never the stock under
+//! them, so the sim was the only judge of that stock.
 //!
 //! One input of that verdict is not in the stamp: the parts beside an
 //! op's source its part laws keep (#1607, #1621). A part moved, added or
@@ -46,12 +49,16 @@ use crate::model;
 use crate::operation::{self, OpStatus};
 use flecs_ecs::prelude::*;
 
+#[path = "posting_sim_named.rs"]
+mod named;
+
 /// The prefix every not-judged line carries, said once.
 pub const NOT_JUDGED: &str = "stock sim did not judge this program";
 
 /// The stock-sim clause's two possible outputs: a blocking problem
 /// (a located gouge, or a not-judged program with an op no generator
-/// verdict covers), and the visible-but-non-blocking not-judged line.
+/// verdict covers), and a visible, non-blocking note or reason a
+/// material verdict could not run.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct SimClause {
     pub problem: Option<String>,
@@ -82,10 +89,10 @@ fn judge_clause(world: &World) -> SimClause {
     if let Some(why) = crate::stock_source::nothing_judged(world) {
         return SimClause { problem: Some(why), not_judged: None };
     }
-    match crate::stock_sim::simulate_document(world) {
-        Ok(sim) if sim.dev.gouge_cells > 0 => {
+    match crate::stock_sim::simulate_for_post(world) {
+        Ok((dev, inherited)) if dev.gouge_cells > 0 => {
             let u = crate::units::of(world);
-            let at = sim.dev.max_gouge_at.map_or_else(
+            let at = dev.max_gouge_at.map_or_else(
                 || "?".to_owned(),
                 |q| {
                     format!(
@@ -101,30 +108,43 @@ fn judge_clause(world: &World) -> SimClause {
             // already blocks, so it never refuses a program on its own.
             // #2313: and a stock-source chamfer or deburr convicted at
             // generation names the part it breaks into, and the way out.
-            let moved = kept_moved(world).or_else(|| stock_edge_named(world)).map(|why| format!(" - {why}")).unwrap_or_default();
+            // #6545: and the ops whose moves reach the worst cell, so the
+            // refusal never leaves the user hunting for the cause.
+            let moved = kept_moved(world)
+                .or_else(|| stock_edge_named(world))
+                .or_else(|| named::gouge_ops(world, dev.max_gouge_at))
+                .map(|why| format!(" - {why}"))
+                .unwrap_or_default();
             SimClause {
                 problem: Some(format!(
                     "gouge: program cuts below the model in {} cell(s), worst {} {}{at}{}{moved}",
-                    sim.dev.gouge_cells,
-                    crate::units::len(sim.dev.max_gouge, u, 2),
+                    dev.gouge_cells,
+                    crate::units::len(dev.max_gouge, u, 2),
                     u.suffix(),
-                    crate::stock_source::gouge_hint(world, sim.dev.max_gouge_at).unwrap_or_default() // #1094
+                    crate::stock_source::gouge_hint(world, dev.max_gouge_at).unwrap_or_default() // #1094
                 )),
-                not_judged: None,
+                not_judged: inherited,
             }
         }
         // #2308: a cut too shallow for the sim's lattice (a part added
         // after generation under a stock-source chamfer, by 0.05 mm) reads
         // clean, so the kept parts are judged again live here too - once
         // every op is covered, as in the not-judged arm.
-        Ok(_) => SimClause {
+        Ok((_, inherited)) => SimClause {
             problem: if uncovered(world).is_none() { kept_moved(world) } else { None },
-            not_judged: None,
+            not_judged: inherited,
         },
         Err(reason) => {
             let line = format!("{NOT_JUDGED}: {reason}");
             let problem = uncovered(world)
                 .map(|why| format!("{line} - and {why}, so nothing judged it; refusing"))
+                // Probes or torches only, across setups: no generator
+                // verdict judges the stock under it, so nothing did.
+                .or_else(|| {
+                    crate::stock_sim::carry::cuts_nothing_across_setups(world).then(|| {
+                        format!("{line} - and the operation checks do not verify the stock under probes or torches across this setup change; refusing")
+                    })
+                })
                 // #1628: the parts beside an op's source, judged again live.
                 .or_else(|| kept_moved(world).map(|why| format!("{line} - and {why}")));
             SimClause {
@@ -172,8 +192,11 @@ fn kept_moved(world: &World) -> Option<String> {
     ops.iter().find_map(|(name, e)| {
         let op = model::operation_of(world, e)?;
         let tp = model::toolpath_of(world, e)?;
-        // A convicted op is refused by its own cached findings, by name.
-        if tp.warnings.iter().any(crate::verify::Warning::blocks_post) {
+        // A convicted op is refused by its own effective findings, by name.
+        if operation::first_traverse_effective_warnings(world, name, &op, &tp.path, &tp.warnings)
+            .iter()
+            .any(crate::verify::Warning::blocks_post)
+        {
             return None;
         }
         operation::kept_rejudge::moved_part_problem(world, name, &op, &tp.path)

@@ -9,14 +9,15 @@
 //! polygon offset and union from textbook computational geometry, the planar
 //! no-crossing rule of tool path verification; no vendor material consulted.
 
-use crate::cl::PathBuilder;
+use crate::cl::{PathBuilder, Toolpath};
 use crate::geo2d::{Point2, Region};
 
-use super::contour::{PreparedBand, emit_band};
+use super::contour::{PreparedBand, emit_band, finish_contour};
 use super::contour_depth::Ladder;
 use super::contour_params::ContourParams;
 use super::contour_step::Said;
 use super::contour_whole_reach::band_sweep;
+use super::tab_band::line_up;
 use super::face::GenError;
 use super::fillet_tally::FilletTally;
 
@@ -51,8 +52,11 @@ fn shares(a: &[f64], b: &[f64]) -> bool {
 
 /// The lead room of band `i`: its center, with a fence around each ring of
 /// another band that is cut on a level band `i` cuts. `None` when no other
-/// band shares a level (the room is the center, as before #2677).
-fn room(planned: &[Planned], i: usize) -> Result<Option<Region>, GenError> {
+/// band shares a level (the room is the center, as before #2677). On the
+/// Outside side the center is the region a lead stays out of, so the fence
+/// joins it; on the Inside side (#4303's radial bands) it is the region a
+/// lead stays in, so the fence is cut out of it.
+pub(super) fn room(planned: &[Planned], i: usize, inside: bool) -> Result<Option<Region>, GenError> {
     let Some(me) = planned.get(i) else { return Ok(None) };
     let mut fence = Region::empty();
     for (j, other) in planned.iter().enumerate() {
@@ -72,6 +76,9 @@ fn room(planned: &[Planned], i: usize) -> Result<Option<Region>, GenError> {
         return Ok(None);
     }
     let fence = fence.difference(&band_sweep(&me.band.center, OWN_GAP)?)?;
+    if inside {
+        return Ok(Some(me.band.center.difference(&fence)?));
+    }
     Ok(Some(me.band.center.union(&fence)?))
 }
 
@@ -83,10 +90,52 @@ pub(super) fn flush(
     p: &ContourParams,
     sink: &mut Sink<'_>,
 ) -> Result<(), GenError> {
-    let rooms = (0..planned.len()).map(|i| room(planned, i)).collect::<Result<Vec<_>, _>>()?;
-    for (mut pl, room) in planned.drain(..).zip(rooms) {
+    // The whole-model bands are cut from the Outside side (#2677).
+    let rooms = (0..planned.len()).map(|i| room(planned, i, false)).collect::<Result<Vec<_>, _>>()?;
+    for (pl, room) in planned.iter_mut().zip(rooms) {
         pl.band.room = room;
+    }
+    // #2562: each band's tabbed cuts keep off the tabs of the bands below.
+    line_up(planned, p);
+    for pl in planned.drain(..) {
         emit_band(b, &pl.band, p, &pl.lad, pl.pick, pl.exit, sink.said, sink.lead_notes, sink.tally)?;
     }
     Ok(())
+}
+
+/// The planned depth bands of one whole-model contour and its emit state
+/// (#4308): planned once, emitted later, so that the radial finish bands
+/// can fence each other's rings before any of them is emitted.
+pub(super) struct WholePlan {
+    pub b: PathBuilder,
+    pub planned: Vec<Planned>,
+    pub walked: Vec<Region>,
+    pub said: Said,
+    pub tally: FilletTally,
+    pub lead_notes: Vec<String>,
+    /// A start or exit pick that matched no ring, refused after the emit.
+    pub pending: Option<GenError>,
+}
+
+impl WholePlan {
+    /// Emit every band with the rooms fenced among its own bands.
+    pub(super) fn finish(self, p: &ContourParams) -> Result<Toolpath, GenError> {
+        let rooms = (0..self.planned.len()).map(|i| room(&self.planned, i, false)).collect::<Result<Vec<_>, _>>()?;
+        self.emit_with(rooms, p)
+    }
+
+    /// Emit every band in order with the given lead rooms, then finish the path.
+    pub(super) fn emit_with(mut self, rooms: Vec<Option<Region>>, p: &ContourParams) -> Result<Toolpath, GenError> {
+        for (pl, room) in self.planned.iter_mut().zip(rooms) {
+            pl.band.room = room;
+        }
+        line_up(&mut self.planned, p);
+        for pl in self.planned.drain(..) {
+            emit_band(&mut self.b, &pl.band, p, &pl.lad, pl.pick, pl.exit, &mut self.said, &mut self.lead_notes, &mut self.tally)?;
+        }
+        if let Some(e) = self.pending {
+            return Err(e);
+        }
+        finish_contour(self.b, self.lead_notes, &self.tally, p)
+    }
 }

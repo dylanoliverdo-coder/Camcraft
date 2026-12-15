@@ -1,7 +1,7 @@
 //! #1953: pointer targets for behaviour tests that come from the live
 //! layout, not from fixed screen numbers, so a UI refit that moves a pane
 //! does not break a test that only asserts behaviour.
-//! Provenance: our own test helpers over egui_dock's laid-out leaves and
+//! Provenance: our own test helpers over the workspace's laid-out cards and
 //! the shell's viewport rect; no HSMWorks material involved.
 
 use super::*;

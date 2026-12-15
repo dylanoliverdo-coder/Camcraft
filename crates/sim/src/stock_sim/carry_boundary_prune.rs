@@ -59,7 +59,7 @@ pub(super) fn cut_current_bounds(cut: &Cut) -> (Point3, Point3) {
             } else if m.arc.is_some() {
                 let (mut x0, mut y0, mut z0) = (m.from.x, m.from.y, m.from.z);
                 let (mut x1, mut y1) = (m.from.x, m.from.y);
-                for (a, b) in m.segments3(cut.profile.chord_tol) {
+                for (a, b) in super::arc_true::arc_chords3(m, cut.profile.chord_tol) {
                     for p in [a, b] {
                         x0 = x0.min(p.x);
                         y0 = y0.min(p.y);

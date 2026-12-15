@@ -271,7 +271,7 @@ fn a_tool_without_turning_data_posts_g97_and_threading_never_runs_css() {
     let (world, mut h) = faced(insert(), Some(12000.0));
     generate(&world, &mut h);
     let p = post(FANUC, &world).program;
-    assert!(p.contains("G97 S3000 M03\n") && !p.contains("G96"), "unchanged before #891: {p}");
+    assert!(p.contains("G97 S2500 M03\n") && !p.contains("G96"), "unchanged before #891: {p}");
     let thread = OpParams::Threading {
         tolerance: 0.05,
         clearance_z: Height::fixed(25.0),

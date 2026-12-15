@@ -25,14 +25,15 @@ use egui_wgpu::wgpu;
 
 const SHADER: &str = include_str!("composite.wgsl");
 
-/// `struct C` in composite.wgsl: a mat4 and nine vec4s (five of frame
-/// geometry, four of verdict palette - M13.4).
-const UNIFORM_SIZE: u64 = 64 + 9 * 16;
+/// `struct C` in composite.wgsl: a mat4 and twelve vec4s (five of frame
+/// geometry, four of verdict palette - M13.4, two of the work turn -
+/// #5221, one of the view's place in the target - #5354).
+const UNIFORM_SIZE: u64 = 64 + 12 * 16;
 
 /// The viewport depth format - `viewport::DEPTH_FORMAT`'s twin.
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
-/// What the uniform needs besides the `mvp`: the eye in the trace's
+/// The uniform needs besides the `mvp`: the eye in the trace's
 /// own terms and the two frame sizes.
 #[derive(Clone, Copy, Debug)]
 pub struct FrameGeom {
@@ -45,6 +46,11 @@ pub struct FrameGeom {
     pub ortho_half_height: f32,
     /// Viewport extent in pixels.
     pub view: (u32, u32),
+    /// #5354: the viewport's top-left pixel in the 3D target. The target
+    /// covers the workspace ground under the cards; the trace is the
+    /// visible view's alone and draws only there. (0, 0) when the target
+    /// is the view.
+    pub origin: (u32, u32),
     /// Viewport pixels per trace pixel (>= 1).
     pub k: u32,
     /// Trace frame extent in pixels.
@@ -52,6 +58,22 @@ pub struct FrameGeom {
     /// The verdict palette (M13.4's colour-vision remap): clean, rest,
     /// gouge, unjudged - `fs_stock`'s, so sheet and trace agree.
     pub verdict: [[f32; 3]; 4],
+    /// The playhead's work turn the picture was marched under (#5221):
+    /// the march saw the lattice's own frame, and the fragment maps its
+    /// hit back into the machine frame through this turn, so the traced
+    /// stock sorts against the turned part and the posed tool. `None`
+    /// is the plain picture, depth as marched.
+    pub turn: Option<TurnGeom>,
+}
+
+/// `struct C`'s two turn rows: the line's origin and the signed angle,
+/// then the line's unit direction and the on/off flag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TurnGeom {
+    pub origin: [f32; 3],
+    pub dir: [f32; 3],
+    /// Radians about `dir` through `origin` (signed).
+    pub angle: f32,
 }
 
 /// The composite pipeline plus its uniform.
@@ -233,6 +255,17 @@ pub fn uniform_bytes(mvp: &[[f32; 4]; 4], g: &FrameGeom) -> Vec<u8> {
     for c in g.verdict {
         v4(c, 1.0);
     }
+    match g.turn {
+        Some(t) => {
+            v4(t.origin, t.angle);
+            v4(t.dir, 1.0);
+        }
+        None => {
+            v4([0.0; 3], 0.0);
+            v4([0.0; 3], 0.0);
+        }
+    }
+    v4([g.origin.0 as f32, g.origin.1 as f32, 0.0], 0.0);
     b
 }
 
@@ -250,9 +283,11 @@ mod tests {
             tan_half_fov: 0.5,
             ortho_half_height: 7.5,
             view: (640, 480),
+            origin: (30, 40),
             k: 2,
             trace: (320, 240),
             verdict: [[0.1, 0.2, 0.3], [0.4, 0.5, 0.6], [0.7, 0.8, 0.9], [1.0, 0.0, 0.5]],
+            turn: None,
         };
         let b = uniform_bytes(&[[0.0; 4]; 4], &g);
         assert_eq!(b.len() as u64, UNIFORM_SIZE);
@@ -264,5 +299,12 @@ mod tests {
         assert_eq!(f(128 + 8), 7.5); // frame.z = ortho half height (#609)
         assert_eq!(f(144 + 16 * 2 + 4), 0.8); // gouge.g
         assert_eq!(f(144 + 16 * 3 + 12), 1.0); // unjudged.w
+        // #5221: the turn rows, off by default.
+        assert_eq!(f(144 + 16 * 4), 0.0); // turn0.x
+        assert_eq!(f(144 + 16 * 4 + 12), 0.0); // turn0.w, the angle
+        assert_eq!(f(144 + 16 * 5 + 12), 0.0); // turn1.w, the flag
+        // #5354: the view's place in the target closes the struct.
+        assert_eq!(f(144 + 16 * 6), 30.0); // at.x
+        assert_eq!(f(144 + 16 * 6 + 4), 40.0); // at.y
     }
 }

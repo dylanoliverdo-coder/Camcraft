@@ -220,3 +220,32 @@ fn dxf_centreline_not_parallel_to_y_is_refused_by_name() {
         assert!(err.contains("centreline must be parallel to Y"), "{err}");
     }
 }
+
+/// #6559: a holder or tool-profile DXF whose stated unit differs from the call's explicit unit is
+/// refused by name with both units; a match and no call unit are unchanged.
+#[test]
+fn dxf_stated_unit_that_the_call_contradicts_is_refused_by_name() {
+    let half = |units| {
+        dxf_wrap(
+            units,
+            "0\nLINE\n8\nCENTRELINE\n10\n0\n20\n0\n11\n0\n21\n60\n\
+             0\nLINE\n8\nPROFILE\n10\n0\n20\n20\n11\n10\n21\n20\n\
+             0\nLINE\n8\nPROFILE\n10\n10\n20\n20\n11\n10\n21\n40\n\
+             0\nLINE\n8\nPROFILE\n10\n10\n20\n40\n11\n0\n21\n40\n",
+        )
+    };
+    let err = dxf_to_spun_with_unit(half(6).as_bytes(), Some(Unit::Millimeters))
+        .expect_err("metres file, mm call");
+    for part in ["unit conflict", "Meters", "$INSUNITS 6", "Millimeters"] {
+        assert!(err.contains(part), "{part} missing from {err:?}");
+    }
+    let mm = half(4);
+    let plain = dxf_to_spun(mm.as_bytes()).expect("mm file, no call unit");
+    let matched = dxf_to_spun_with_unit(mm.as_bytes(), Some(Unit::Millimeters)).expect("mm file, mm call");
+    assert_eq!(plain.points(), matched.points());
+    // No call unit: the file's own unit stands (#4711).
+    let cm = dxf_to_spun(half(5).as_bytes()).expect("cm file, no call unit");
+    assert_eq!(cm.points().len(), plain.points().len());
+    let max_r = |p: &camcraft_tools::spun::SpunProfile| p.points().iter().map(|q| q.r).fold(f64::MIN, f64::max);
+    assert!((max_r(&cm) - 10.0 * max_r(&plain)).abs() < 1e-9, "the file unit stands");
+}

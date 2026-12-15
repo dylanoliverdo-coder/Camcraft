@@ -126,8 +126,10 @@ fn resolve(settings: &Settings, ext: &str) -> Result<PathBuf, CommandError> {
         })
 }
 
-/// A file that the system can start.
-fn runnable(path: &Path) -> bool {
+/// A file that the system can start. The Settings row of the cadmpeg
+/// path (#1876) checks a path with this same test before it keeps it.
+#[must_use]
+pub fn runnable(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else { return false };
     #[cfg(unix)]
     {

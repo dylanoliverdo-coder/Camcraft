@@ -41,6 +41,7 @@ fn finish(pattern: FinishPattern, top_z: f64, bottom_z: f64) -> Finish3DParams {
         stepover: Some(2.0),
         tool_diameter: 2.0 * R,
         tolerance: TOL,
+        chord_tolerance: None,
         clearance_z: 40.0,
         retract_z: None,
         top_z,
@@ -402,19 +403,9 @@ fn flow5d_balls_are_the_flowline_balls() {
     assert_pivot("flow5d dome", measure(&planned_segments(&plan, R), &got, &facets, R));
 }
 
-#[test]
-fn swarf_balls_are_the_swarf_raster_balls() {
-    let blade = tube();
-    let p = finish(FinishPattern::Parallel, 11.0, -11.0);
-    let f = ruling::analyze(&blade).unwrap();
-    let plan = finishing3d::swarf(&blade, &p, f.ux, f.uy).unwrap();
-    let got = swarf5d(&blade, &p, &control()).unwrap();
-    assert_pivot("swarf tube", measure(&planned_segments(&plan, R), &got, &blade, R));
-    let plan = finishing3d::swarf_multi(&blade, &p, f.ux, f.uy, 2).unwrap();
-    let got = swarf5d_advanced(&blade, &p, &control(), 2).unwrap();
-    report("  (plan itself) adv swarf", measure(&planned_segments(&plan, R), &plan, &blade, R));
-    assert_pivot("advanced swarf tube", measure(&planned_segments(&plan, R), &got, &blade, R));
-}
+// The pivot law on the open tube under both swarf kinds (#6232).
+#[path = "pivot5d/swarf_tube.rs"]
+mod swarf_tube;
 
 #[test]
 fn multiaxis_rough_balls_are_the_ladder_balls() {
@@ -462,12 +453,12 @@ fn the_envelope_reads_every_posed_kind_as_its_plan() {
     let f = ruling::analyze(&blade).unwrap();
     type Case = (&'static str, Vec<Triangle>, Toolpath, Toolpath);
     let cases: Vec<Case> = vec![
-        ("swarf blade", blade.clone(), finishing3d::swarf(&blade, &p, f.ux, f.uy).unwrap(), swarf5d(&blade, &p, &control()).unwrap()),
+        ("swarf blade", blade.clone(), finishing3d::swarf(&blade, &p, f.ux, f.uy).unwrap(), swarf5d(&blade, &p, &control(), &swarf_tube::STACK).unwrap()),
         (
             "adv swarf blade",
             blade.clone(),
             finishing3d::swarf_multi(&blade, &p, f.ux, f.uy, 2).unwrap(),
-            swarf5d_advanced(&blade, &p, &control(), 2).unwrap(),
+            swarf5d_advanced(&blade, &p, &control(), &swarf_tube::STACK, 2).unwrap(),
         ),
         (
             "contour5d bar",
@@ -626,7 +617,7 @@ fn the_approach_rotates_before_it_descends() {
     no_pose_change_rides_the_air_to_cut_move("flow5d", &flow5d(&dome, &fp, &control(), None).unwrap());
     let blade = capped_blade();
     let sp = finish(FinishPattern::Parallel, 11.0, -11.0);
-    no_pose_change_rides_the_air_to_cut_move("swarf5d", &swarf5d(&blade, &sp, &control()).unwrap());
+    no_pose_change_rides_the_air_to_cut_move("swarf5d", &swarf5d(&blade, &sp, &control(), &swarf_tube::STACK).unwrap());
     // The rough ladder over the slab with a boss: its walls lean and
     // its floors cut upright, so a floor approach that follows a
     // link rapid under a lean must swing back to upright at a

@@ -1,12 +1,10 @@
 //! A milling tool's own drawn shape (#93, slice 2): the cutter, neck and
 //! shank as a spun half-outline (`spun::SpunProfile`), checked against
 //! the numbers the generators and the gouge and stack laws read. The
-//! numbers stay the truth: a drawn outline that states another cutting
-//! diameter, flute length or stickout, draws a shank wider than the
-//! laws judge, or folds back over itself is refused by name - so a drawn
-//! cutter never changes what a toolpath computes, and a check reads it
-//! only where it is narrower than the stated shank (#852, `neck`). Our
-//! own design over elementary plane geometry; no vendor source consulted.
+//! numbers define the cutting head and stickout. The outline can refine
+//! the shank bands for collision checks (#852, `neck`), including a
+//! T-slot neck wider than its shank (#4705). Our own design over
+//! elementary plane geometry. No vendor source consulted.
 
 use crate::spun::{SpunError, SpunPoint, SpunProfile};
 use crate::tools::{Tool, ToolKind};
@@ -29,8 +27,7 @@ pub enum CutterError {
     Diameter { drawn: f64, stated: f64 },
     /// The outline ends at another height than flute plus shank length.
     Length { drawn: f64, stated: f64 },
-    /// At the flute top wider than cutter and shank, or above it wider
-    /// than the shank the laws judge (point number, 1-based).
+    /// Wider than the tool allows at this height (point number, 1-based).
     TooWide { point: usize, limit: f64 },
     /// Two flat steps at one height run out and back over each other
     /// (point number, 1-based): the outline crosses itself.
@@ -53,7 +50,7 @@ impl core::fmt::Display for CutterError {
             ),
             Self::TooWide { point, limit } => write!(
                 f,
-                "point {point} is wider than the shank the tool states (r ≤ {limit:.3} mm there) - the checks judge the stated shank"
+                "point {point} is wider than the tool allows (r ≤ {limit:.3} mm there)"
             ),
             Self::Folds(i) => write!(f, "the outline folds back over itself at point {i}"),
         }
@@ -65,8 +62,8 @@ impl std::error::Error for CutterError {}
 /// Validate `points` as `tool`'s drawn cutter: a spun profile (every
 /// `SpunProfile::new` refusal), on a milling tool, from the tip
 /// (z = 0) to the shank top (flute + shank length), reaching exactly the
-/// stated diameter within the flute length, never wider above it than
-/// the stated shank, and not folding over itself.
+/// stated diameter within the flute length, within the width limits at
+/// every height, and without folds.
 pub fn check(tool: &Tool, points: Vec<SpunPoint>) -> Result<SpunProfile, CutterError> {
     if is_lathe(tool.kind) {
         return Err(CutterError::Lathe);
@@ -108,15 +105,21 @@ pub fn agrees(tool: &Tool, spun: &SpunProfile) -> Result<(), CutterError> {
     if (in_flutes - r).abs() > AGREE {
         return Err(CutterError::Diameter { drawn: 2.0 * in_flutes, stated: tool.diameter });
     }
-    // Above the flute top the laws judge the stated shank (`shank_d`), so
-    // nothing drawn there may be wider; AT the flute top the step runs
-    // between cutter and shank, so the larger of the two bounds it.
-    // #1444: an undercut head the laws read above the flute top (a
-    // lollipop's upper ball) may be drawn there, and no wider.
+    // The flute-top step is bounded by the larger of the cutter and
+    // shank. Above it the shank and any cutting head cap, such as a
+    // lollipop's upper ball, set the width limit. A T-slot accepts a
+    // neck up to the head width and must fit the stated shank at the top.
     let sr = tool.shank_d.max(0.0) * 0.5;
     let head = crate::undercut::Undercut::of(tool);
+    let wide_neck = tool.kind == ToolKind::TSlot && head.is_some();
     let limit_at = |z: f64| {
-        if z > zc + AGREE { sr.max(head.map_or(0.0, |u| u.rho(z))) } else { r.max(sr) }
+        if wide_neck && z >= top {
+            sr
+        } else if wide_neck || z <= zc + AGREE {
+            r.max(sr)
+        } else {
+            sr.max(head.map_or(0.0, |u| u.rho(z)))
+        }
     };
     let over = |z: f64, rr: f64| z >= zc - AGREE && rr > limit_at(z) + AGREE;
     // Checked on the drawn points (named in the refusal) and on the

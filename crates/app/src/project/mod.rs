@@ -109,6 +109,19 @@ mod area;
 pub use area::*;
 mod file;
 pub use file::*;
+mod floor_stock_version;
+pub use floor_stock_version::FLOOR_STOCK_PROJECT_VERSION;
+mod corner_relief_dto;
+pub use corner_relief_dto::*;
+// #5172: the per-operation spindle speed step (v101).
+mod op_spindle_version;
+pub use op_spindle_version::OP_SPINDLE_RPM_PROJECT_VERSION;
+mod pick_dto;
+mod post_source_dto;
+mod wcs_flip_dto;
+pub use wcs_flip_dto::WcsFlipDto;
+pub use post_source_dto::PostDto;
+pub use pick_dto::*;
 mod params;
 pub use params::*;
 mod pass_start_dto;
@@ -119,6 +132,10 @@ mod entity;
 // #2463: a linked model's source file and its digest.
 mod source_dto;
 pub use source_dto::SourceDto;
+// #3915: a `.sc` model's source face record (no version step).
+mod source_faces_dto;
+// #6594: a STEP model's B-rep face table (no version step).
+mod brep_faces_dto;
 // #1339: who vouched for a mesh of unknown fidelity.
 mod vouch_dto;
 pub use vouch_dto::VouchDto;
@@ -145,23 +162,41 @@ pub use thread_dto::{PassScheduleDto, ThreadCycleDto, ThreadHandDto, ThreadPasse
 mod touch_dto;
 pub use touch_dto::ProbeTouchDto;
 mod params_impl;
+// #6509: the Trace's edge-follow record and its v98 step.
+mod edge_follow_dto;
+pub use edge_follow_dto::EDGE_FOLLOW_PROJECT_VERSION;
 // #108: the Probe operation's file mirror.
 mod probe_dto;
 pub use probe_dto::*;
 // #670: the plasma profile's file mirror and its path record.
 mod plasma_dto;
+mod plasma_leads_dto;
+mod plasma_rules_dto;
 // #890: a tool's cutting data per workpiece material.
 mod cutting_rows_dto;
 pub use cutting_rows_dto::{CuttingRowDto, MaterialWord, StockMaterialWord};
 pub use plasma_dto::*;
 // #1883: the waterjet profile's file mirror.
+mod sheet_finish_dto;
+pub use sheet_finish_dto::*;
 mod waterjet_dto;
 pub use waterjet_dto::*;
+// #4081: the laser profile's file mirror.
+mod laser_dto;
+pub use laser_dto::*;
+// #4587: the center punch's file mirror.
+mod punch_dto;
+pub use punch_dto::*;
+// #6462: the Rotary Guided file mirror.
+mod rotary_guided_dto;
+pub use rotary_guided_dto::*;
 mod wire_edm_dto;
 pub use wire_edm_dto::*;
 // #541: the sinker burn's file mirror.
 mod sinker_dto;
 pub use sinker_dto::*;
+mod contour_finish_dto;
+pub use contour_finish_dto::*;
 mod trochoid_dto;
 pub use trochoid_dto::*;
 // #1444: the Slot Undercut's file mirror.
@@ -173,6 +208,9 @@ pub use multiaxis_deburr_dto::*;
 // #1862: a DXF profile's row.
 mod sketch_dto;
 pub use sketch_dto::{PrimitiveDto, SketchDto};
+// #3194: a recipe profile's shape.
+mod recipe_dto;
+pub use recipe_dto::{Across, RecipeDto};
 mod rest_dto;
 pub use rest_dto::*;
 mod approach;
@@ -182,6 +220,9 @@ pub use links::*;
 pub use entity::*;
 mod wire;
 pub use wire::*;
+mod save;
+pub use save::{save, save_text};
+mod cache_codec;
 // #3609: a project open read-only refuses a save over its own file.
 mod read_only;
 pub use read_only::refuse_read_only_save;
@@ -190,7 +231,16 @@ mod disk_stamp;
 pub use disk_stamp::DiskStamp;
 mod json;
 pub use json::*;
+// #3645: the component table and the tool stacks on file.
+mod component_wire;
+pub use component_wire::*;
+mod content_hash;
+pub use content_hash::content_hash;
+pub(crate) use content_hash::content_hash_with_facts;
+mod assembly_wire;
+pub use assembly_wire::{assembly_from_dto, assembly_to_dto, stack_from_dto, LinkDto, MountDto};
 mod apply;
+mod feed_start_settle;
 mod fidelity_migrate;
 mod pocket_adaptive_migrate;
 use apply::*;
@@ -200,6 +250,12 @@ mod swing_note;
 mod units_migrate;
 mod validate;
 use validate::*;
+// #5172: load checks of the per-operation spindle speed override.
+mod validate_spindle;
+// The cross-entity load checks, before any world write.
+mod cross_checks;
+// #4779: placement and unique names, over all rows.
+mod row_checks;
 mod wcs_migrate;
 // #342: the v53 -> v54 one-WCS-per-setup rung.
 mod wcs_one;
@@ -213,9 +269,21 @@ mod setup_options_dto;
 pub use setup_options_dto::SetupPostOptionsDto;
 // #316: setup links (v56), checked before any world write.
 mod setup_links;
+mod part_in_spindle_wire;
 // #368: a tool's modelled body on file (v57).
 mod tool_body_wire;
 pub use tool_body_wire::{body_to_dto, stated_body, HolderRefDto, ToolBodyDto};
 // #155: Pause / Home entries of the operation list.
 mod program_entry_dto;
+// #3012: pattern folders of the operation list.
+mod model_group_dto;
+// #5985: shared geometries (named pick lists).
+mod shared_geometry_dto;
+mod pattern_dto;
+// #4480: the stored failure record of an operation.
+mod failure_dto;
+pub use failure_dto::FailureDto;
+pub use model_group_dto::ModelGroupDto;
+pub use shared_geometry_dto::{SharedGeometryDto, SHARED_GEOMETRY_PROJECT_VERSION};
 pub use program_entry_dto::ProgramEntryDto;
+pub use pattern_dto::{PatternDto, PatternLayoutDto, PatternOrderDto};

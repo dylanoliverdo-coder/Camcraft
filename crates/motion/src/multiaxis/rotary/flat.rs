@@ -5,11 +5,15 @@ use crate::finishing3d::{self, Finish3DParams};
 use crate::geometry::{Point3, Triangle};
 use crate::machining2d::{GenError, ARC_FIT_TOL};
 
-use super::super::rotary_links;
+use super::super::{radial_band, rotary_links};
 
 /// Plan rings with the fitted axis as local Z. Top and bottom locate
 /// ball centers along that axis; clearance and retract are tip radii.
-pub(super) fn plan(local: &[Triangle], p: &Finish3DParams) -> Result<Toolpath, GenError> {
+pub(super) fn plan(
+    local: &[Triangle],
+    p: &Finish3DParams,
+    band: Option<(f64, f64)>,
+) -> Result<Toolpath, GenError> {
     if !(p.top_z.is_finite() && p.bottom_z.is_finite() && p.top_z >= p.bottom_z) {
         return Err(GenError::Invalid(
             "Rotary Contour needs finite axial stations with bottom at or below top".into(),
@@ -43,7 +47,15 @@ pub(super) fn plan(local: &[Triangle], p: &Finish3DParams) -> Result<Toolpath, G
     q.retract_z = None;
     q.ramp = false;
     q.entry_ramp = false;
-    let base = finishing3d::waterline(local, &q)?;
+    let mut base = finishing3d::waterline(local, &q)?;
+    // #3490: a laid bar must read the radial band too. Select the rings
+    // while the ladder is still in this frame (local z is the axis, so
+    // the tip radius is `hypot(x, y) - r`), BEFORE the radial relink
+    // below rebuilds the links: a band that misses every ring refuses
+    // here, and a keeper is relinked rather than left with a raw chord.
+    if let Some(b) = band {
+        base = radial_band::band_select(&base, b, &|x, y, _z| x.hypot(y) - r, "Rotary Contour")?;
+    }
     // Relink in the existing laid-frame convention: local X is the
     // rotary axis, and ball centers stand r above the planner tips.
     let lay = |v: Point3| Point3::new(v.z + r, v.x, v.y - r);

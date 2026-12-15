@@ -19,7 +19,7 @@ if ! command -v convert >/dev/null 2>&1; then
     exit 1
 fi
 bin_dir=${CAMCRAFT_BIN_DIR:-target/release}
-for binary in camcraft-ui camcraft-cli post; do
+for binary in camcraft-ui camcraft-cli camcraft-sim post; do
     if [[ ! -x $bin_dir/$binary ]]; then
         echo "package-appimage: missing executable $bin_dir/$binary" >&2
         exit 1
@@ -38,7 +38,7 @@ trap 'rm -rf "$work"' EXIT
 appdir="$work/CamCraft.AppDir"
 mkdir -p "$appdir/usr/bin/assets" "$appdir/usr/share/applications" \
     "$appdir/usr/share/icons/hicolor/256x256/apps"
-for binary in camcraft-ui camcraft-cli post; do
+for binary in camcraft-ui camcraft-cli camcraft-sim post; do
     install -m 755 "$bin_dir/$binary" "$appdir/usr/bin/$binary"
 done
 for asset in posts machines ui scripts themes; do

@@ -20,14 +20,30 @@ setCodePage = "utf-8";
 capabilities = 1;          // reference contract: integer feature mask
 coolantModes = true;       // reads PARAM Coolant - to refuse every ask but Off
 workOffsetIndex = true; // reads PARAM WorkOffset as the 1-based offset number (#931)
-workOffsetMax = 6;      // G54..G59; the plasma manuals read for this post state no more (#931)
+workOffsetMax = 500;    // #4230: G54-G59.3 (1-9) and G54.1 P10..P500, per the 1300PL manuals (UM10720, UM10770) and the LinuxCNC G-code reference
+endUnits = "G20 G21";      // #4230: switches end units before M30 when asked
 programUnits = "mm inch";  // #902: writes the document's unit (postOptions.Units), G21 / G20
 explains = "paren"; // #1389: PathPilot comments; torch meanings from UM10720 sections 7.1-7.2
 explainWords = {
+  "G59.1": "WORK OFFSET 7", "G59.2": "WORK OFFSET 8", "G59.3": "WORK OFFSET 9", // #4230: LinuxCNC G-code reference, G54-G59.3
   G15: "PROBE PLATE", G16: "TORCH ON", M200: "LOAD PLASMA SETTINGS", M205: "TORCH OFF",
+  G4: { said: "DWELL", takes: "P" },
   M207: { said: "PIERCE HEIGHT", takes: "P" },
   M208: { said: "CUT HEIGHT", takes: "P" },
   M209: { said: "PIERCE DELAY", takes: "P" }
+};
+
+// #4583: the THC lock of the path rules and action points. UM10720
+// names no THC lock code a program may write, so the post states none of
+// its own: the user writes the control's own lock and release blocks
+// here (for example a digital output the THC reads). Empty refuses a THC
+// lock by name - a lock is a safety signal, never dropped in silence.
+declaredOptions = {
+  thcOffCode: { type: "string", title: "THC lock block", group: "Machine", description: "The block that locks the torch height control where a path rule or action point asks for it; empty refuses such a lock", default: "" },
+  resumeFrom: { type: "integer", title: "Resume from cut", group: "Recovery", description: "Post the program from this cut number on; the cuts before it are already cut (the CUT number of each contour note)", min: 1, max: 9999999, default: 1 },
+  skipCuts: { type: "string", title: "Skip cuts", group: "Recovery", description: "Cut numbers and ranges that are already cut and are not posted again, for example 2,5-7", default: "" },
+  confirmSkips: { type: "boolean", title: "Skipped cuts are cut through", group: "Recovery", description: "States that each cut in Skip cuts is cut through, also where the contour that encloses it is still cut", default: false },
+  thcOnCode: { type: "string", title: "THC release block", group: "Machine", description: "The block that releases the THC lock; empty refuses a lock", default: "" },
 };
 
 // Determinism law: no timestamps, no randomness - the same stream always
@@ -46,6 +62,8 @@ var lastF = "";            // the F word in force since the last M200
 var atG30 = false;         // the last block written was G30
 var opName = "", opKind = "", setupName = "", setupSaid = "", toolName = "";
 var refused = {};          // one named refusal per key, not one per line
+var resume = null;         // #4589: the cut numbers and the partial program law (cutResumeNew)
+var skipping = false;      // #4589: inside a torch span that the partial program skips
 
 // ------------------------------------------------------------ helpers
 // The stream speaks mm and mm/min. An inch program gets every length and
@@ -86,7 +104,13 @@ function clean(s) {
   t = t.replace(/[()%;]/g, " ").replace(/[^\x20-\x7E]/g, "?").replace(/\s+/g, " ").trim();
   return t.length > 40 ? t.substring(0, 40).trim() : t;
 }
-function note(s) { block(["(" + s + ")"]); }
+// LinuxCNC reads some comments as commands - (MSG,..) (DEBUG,..)
+// (PRINT,..) (LOG..) (PROBEOPEN ..) (ABORT,..) and AXIS's (AXIS,..), the
+// keyword in any case (LinuxCNC G-code manual, "Comments", "Messages",
+// "Probe Logging", "Logging", "Debug Messages"). A comment whose text
+// would open with one is led by "- ", so user text stays inert.
+var ACTIVE = /^\s*(MSG|DEBUG|PRINT|LOG|LOGOPEN|LOGAPPEND|LOGCLOSE|PROBEOPEN|PROBECLOSE|ABORT|AXIS|PY|PYRUN)\b/i;
+function note(s) { block(["(" + (ACTIVE.test(s) ? "- " + s : s) + ")"]); }
 // Program notes use this dialect without truncating the stated bound.
 function onComment(s) { note(commentText(s)); }
 
@@ -126,6 +150,10 @@ function onOpen() {
   inch = typeof postOptions !== "undefined" && postOptions.Units === "inch";
   var nm = (typeof machine !== "undefined" && (machine.name || machine.model)) || "CAMCRAFT";
   note(clean(nm));
+  // #4589: a partial program says so first; a malformed resume option is refused by name.
+  resume = cutResumeNew(typeof postOptions !== "undefined" ? postOptions : null);
+  for (var i = 0; i < resume.errors.length; i++) refuse("resume-option" + i, resume.errors[i]);
+  if (cutResumeHeader(resume)) note(cutResumeHeader(resume));
   block([inch ? "G20" : "G21"]);
   block(["G90", "G91.1", "G94", "G17", "G40", "G49", "G80"]);
   block(["G64", "P0.005", "Q0.005"]);
@@ -134,7 +162,10 @@ function onOpen() {
 // #931: PARAM WorkOffset arrives as the 1-based offset number (the engine
 // refuses one above workOffsetMax by setup name); the word is ours to write.
 function workOffsetName(n) {  // offset n -> this control's word; "" when it has none
-  return n >= 1 && n <= 6 && n === Math.floor(n) ? "G" + (53 + n) : "";
+  if (!(n >= 1 && n <= workOffsetMax && n === Math.floor(n))) return "";
+  if (n <= 6) return "G" + (53 + n);
+  if (n <= 9) return "G59." + (n - 6);  // #4230: G59.1..G59.3 are systems 7-9
+  return "G54.1 P" + n;                 // #4230: PathPilot / LinuxCNC G54.1 P<n>
 }
 function offsetWord(value) {
   var n = Number(value), w = workOffsetName(n);
@@ -179,6 +210,13 @@ function startPreamble() {
         " is not plasma cutting - this post writes only Plasma Profile paths"));
     return;
   }
+  // #4586: an edge start pierces off the plate, but each contour here
+  // probes the plate with G15 at its pierce point (§7.1): the probe
+  // would find no plate there. Refused by name, never posted.
+  if (properties.PlasmaEdgeStart === true) {
+    refuse("edge" + opName, who() + "the path starts each cut off the plate edge, but PathPilot probes the plate with G15 at the pierce point - there is no plate under it; clear the edge start");
+    return;
+  }
   if (setupName && setupName !== setupSaid) { note("SETUP: " + setupName); setupSaid = setupName; }
   if (opName) note("OPERATION: " + opName + (opKind ? " - " + opKind.toUpperCase() : ""));
   note("T1 " + (toolName ? toolName + " - " : "") + "PLASMA TORCH - KERF " + fu(properties.PlasmaKerf));
@@ -187,13 +225,14 @@ function startPreamble() {
   block(["G30"]);
 }
 
-function plasmaOk() { return sectionOpen && has(properties.PlasmaKerf) && !refused.kind && !refused.rotary; }
+function plasmaOk() { return sectionOpen && has(properties.PlasmaKerf) && properties.PlasmaEdgeStart !== true && !refused.kind && !refused.rotary; }
 
 function onSection() { startPreamble(); }
 function onSectionEnd() {
   sectionOpen = false;
   compWord = ""; compOn = false;
   opName = ""; opKind = "";
+  cutResumeSection(resume);
 }
 
 // ------------------------------------------------------------- the torch
@@ -215,8 +254,12 @@ function onTorchOn() {
   startPreamble();
   if (!plasmaOk()) return;
   var p = properties;
-  var c = "C" + p.Contour + " " + String(p.ContourRole || "").toUpperCase();
+  // #4589: the cut number is unique in the program; a skipped cut writes its note only.
+  var cut = cutResumeNext(resume, p.Contour, p.ContourRole, p.ParentContour);
+  if (cut.error) refuse("resume" + cut.seq, who() + cut.error);
+  var c = "CUT " + cut.seq + " - C" + p.Contour + " " + String(p.ContourRole || "").toUpperCase();
   if (has(p.ParentContour)) c += " IN C" + p.ParentContour;
+  if (cut.skip) { note(c + " - SKIPPED AS ALREADY CUT"); skipping = true; pending = null; return; }
   if (has(p.SmallHole)) {
     c += p.PlasmaFeed === "auto"
       ? " - SMALL HOLE AT THE AUTOFS FEED"
@@ -249,6 +292,7 @@ function onTorchOn() {
 function onTorchOff() {
   var engage = compWord !== "" && compWord !== "G40";
   compWord = "";
+  if (skipping) { skipping = false; return; }  // #4589: a skipped cut wrote no torch word
   if (!plasmaOk()) { lit = false; return; }
   if (engage) refuse("comp-pending" + opName, who() + "the torch goes out with a G41/G42 engage no lit straight move carried - the kerf compensation would land on the next contour");
   if (compOn) refuse("comp-open" + opName, who() + "the torch goes out under G41/G42 - the compensation was never cancelled");
@@ -256,6 +300,92 @@ function onTorchOff() {
   block(["G30"]);
   lit = false;
 }
+
+// --------------------------------------------------------------- marks
+// A mark at a hole centre (#4587, a center punch): the stream's MARK
+// follows the rapid that names the point, and the PLASMA header states
+// MarkDwell (seconds) and MarkHead.
+//
+// MarkHead "torch": a short timed fire. The words are the contour's own
+// (UM10720 section 7.1-7.2): M200, then M209 P<dwell> - the pierce delay
+// is the time the arc stands at the pierce height - then G15 and G16,
+// and M205 at once: the arc goes out when the delay ends. No move is lit.
+//
+// MarkHead "marker": the machine file's marking head (tooling.
+// marking_head). It stands at (dx, dy) from the torch, so the torch
+// goes to the point minus that offset. Its on code, a G4 P<dwell>
+// (LinuxCNC G-code reference: G4 dwells P seconds) and its off code
+// make the mark; the torch is never struck. A machine that states no
+// marking head is refused by name - no offset and no code is invented.
+function onMark() {
+  startPreamble();
+  if (!plasmaOk()) return;
+  // #4589: a cut can already have removed the material under a mark.
+  if (resume.from > 1 || resume.ranges.length > 0) {
+    refuse("markpartial" + opName, who() + "Center Punch marks are refused in a partial program. Suppress Center Punch or post the full program.");
+    pending = null;
+    return;
+  }
+  var p = properties;
+  if (lit) { refuse("marklit" + opName, who() + "a mark while the torch is lit - refused"); return; }
+  var x = pending ? pending[0] : p.X, y = pending ? pending[1] : p.Y;
+  var dwell = Number(p.MarkDwell);
+  if (!has(x) || !has(y)) { refuse("markat" + opName, who() + "a mark with no point to stand at - refused"); return; }
+  if (!has(p.MarkDwell) || !(dwell >= 0.001 && dwell <= 60)) {
+    refuse("markdwell" + opName, who() + "a mark needs a dwell from 0.001 s to 60 s - refused");
+    return;
+  }
+  var d = trim(dwell.toFixed(3));
+  if (p.MarkHead === "marker") {
+    var h = typeof machine !== "undefined" && machine ? machine.markingHead : null;
+    var code = function (n) { return has(n) && n === Math.floor(n) && n >= 1 && n <= 999; };
+    if (!h || !has(h.dx) || !has(h.dy) || !code(h.on) || !code(h.off) || h.on === h.off) {
+      refuse("markhead" + opName, who() + "marks with the marking head, but the machine file states no marking head (tooling.marking_head: dx, dy, on_code, off_code) - refused");
+      return;
+    }
+    note("MARK - MARKING HEAD AT X" + fu(x - orgX) + " Y" + fu(y - orgY));
+    block(["G0", wo("X", x - h.dx, orgX), wo("Y", y - h.dy, orgY)]);
+    block(["M" + h.on]);
+    block(["G4", "P" + d]);
+    block(["M" + h.off]);
+  } else {
+    note("MARK - TORCH");
+    block(["G0", wo("X", x, orgX), wo("Y", y, orgY)]);
+    block(["M200"]);
+    block(["M209", "P" + d]);
+    block(["G15"]);
+    block(["G16"]);
+    block(["M205"]);
+    block(["G30"]);
+  }
+  pending = null;
+  lastF = "";
+}
+
+// ------------------------------------------------------------ THC lock
+// #4583: a THC lock opens and closes inside one lit contour (the engine's
+// law). The blocks are the user's own (declaredOptions); a block that is
+// empty, or that holds a comment, a ; or a % (PathPilot reads ( ) as a
+// comment, the guidelines forbid % and ;), is refused by name. There is
+// no onSignalOn / onSignalOff: a named signal is refused by the engine.
+var THC_BLOCK = /^[A-Z][A-Z0-9 .#=\-]*$/i;
+function thcBlock(key) {
+  var v = typeof postOptions !== "undefined" && postOptions && typeof postOptions[key] === "string" ? postOptions[key].trim() : "";
+  return THC_BLOCK.test(v) ? v : "";
+}
+function onThc(key) {
+  startPreamble();
+  if (!plasmaOk() || !lit) return;
+  var off = thcBlock("thcOffCode"), on = thcBlock("thcOnCode");
+  if (!off || !on) {
+    refuse("thc" + opName, who() + "a path rule or action point locks the THC, but the post options thcOffCode and thcOnCode state no valid block - set your control's THC lock and release blocks, or clear the THC lock");
+    return;
+  }
+  note(key === "thcOffCode" ? "THC LOCKED" : "THC RELEASED");
+  block([key === "thcOffCode" ? off : on]);
+}
+function onThcOff() { onThc("thcOffCode"); }
+function onThcOn() { onThc("thcOnCode"); }
 
 // --------------------------------------------------- cutter compensation
 // The guidelines: G41/G42 (D optional) and G41.1/G42.1 are plasma words.
@@ -266,7 +396,7 @@ function onTorchOff() {
 // (longer than the kerf radius - the PathPilot entry rule).
 function onRadiusCompensation(side) {
   var p = properties;
-  if (!plasmaOk()) return;
+  if (!plasmaOk() || skipping) return;
   if (p.PlasmaCompensation !== "control") {
     refuse("comp" + opName, who() + "a G41/G42 span in a path the computer offset - the stream disagrees with its own plasma header");
     return;
@@ -312,7 +442,7 @@ function feedWord(p) {
 // A cutting move: lit, flat (Z is the THC's), in the XY plane.
 function cutOk(p) {
   startPreamble();
-  if (!plasmaOk()) return false;
+  if (!plasmaOk() || skipping) return false;
   if (has(p.A)) { refuse("tilt" + opName, who() + "a tilted move - a plasma table states no rotary axis"); return false; }
   if (!lit) {
     refuse("dark" + opName, who() + "a cutting move with the torch off - every plasma feed rides a TORCH ON span");
@@ -364,7 +494,21 @@ function onCycle() {
 // ------------------------------------------------------------ footer
 // UM10720 §6.2.1 ends on G30 (the G30 height and position); M30 ends the
 // program (no % fence, per the guidelines).
+// #4230: M30 does not reset the length unit (LinuxCNC G-code reference,
+// "M2, M30 Program End"). Option EndUnits ("inch" / "mm") names the unit
+// to leave the control in; when it differs from the program's, its word
+// goes after the last G30, right before M30 - no move reads the new unit.
+function endUnitsWord() {
+  var want = typeof postOptions !== "undefined" && postOptions ? postOptions.EndUnits : undefined;
+  if (want === "inch" && !inch) return "G20";
+  if (want === "mm" && inch) return "G21";
+  return "";
+}
 function onClose() {
+  var left = cutResumeEnd(resume);  // #4589: a resume option that names no cut of this program
+  for (var i = 0; i < left.length; i++) refuse("resume-end" + i, left[i]);
   if (!atG30) block(["G30"]);
+  var u = endUnitsWord();
+  if (u) block([u]);
   block(["M30"]);
 }

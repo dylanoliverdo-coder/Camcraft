@@ -118,7 +118,11 @@ fn build_tool_xml(row: &ToolTableExportRow<'_>, unit: Unit) -> Result<String, St
     {
         elem("Angle", &fmt_num(row.tool.tip_angle));
     }
-    if row.tool.kind == ToolKind::BullNose && row.tool.corner_r > 0.0 {
+    // #3372: a flat or ball tipped chamfer mill keeps the nearest type,
+    // the chamfer mill (2), with its tip radius (the ball, or the flat
+    // tip's corner). The reader takes it back as a sharp chamfer mill.
+    let tip_r = row.tool.kind == ToolKind::BullNose || crate::taper::is_unread_tip(row.tool);
+    if tip_r && row.tool.corner_r > 0.0 {
         elem("TipRadius", &fmt_num(from_mm(row.tool.corner_r, unit)));
     }
     if let Some(vendor) = row.tool.catalog.vendor.as_deref() {

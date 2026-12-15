@@ -99,7 +99,8 @@ pub fn cutter_depth_limit(params: &OpParams, tool: &Tool) -> f64 {
 #[must_use]
 pub fn is_mark_kind(params: &OpParams) -> bool {
     // #1443: a V-carve marks the part as an engrave does.
-    matches!(params, OpParams::Engrave { .. } | OpParams::Trace { .. } | OpParams::VCarve { .. })
+    // #6509: an edge-follow Trace is no mark; the keep law judges it.
+    matches!(params, OpParams::Engrave { .. } | OpParams::Trace { edge: None, .. } | OpParams::VCarve { .. })
 }
 
 /// The mark an operation declares for the program sim (#1595, #1627):

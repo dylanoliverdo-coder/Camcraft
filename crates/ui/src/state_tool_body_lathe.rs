@@ -153,7 +153,7 @@ impl State {
         d.lathe = Some(LatheDraft::default());
         d.align_note = None;
         d.pick = BodyPickMode::Off;
-        self.status = format!(
+        *self.status = format!(
             "body {}: {} facets - set the radial and spindle directions and the tip, then Apply body",
             d.source,
             d.facets.len()
@@ -186,7 +186,7 @@ impl State {
         let named = |n: [f64; 3]| {
             tool_body_view::axis_label(n).map_or_else(|| format!("({:.3}, {:.3}, {:.3})", n[0], n[1], n[2]), str::to_owned)
         };
-        self.status = match (mode, hit.normal) {
+        *self.status = match (mode, hit.normal) {
             (BodyPickMode::Off | BodyPickMode::Axis, _) => return,
             (BodyPickMode::Tip, _) => {
                 l.place.tip = hit.vertex;
@@ -231,7 +231,7 @@ impl State {
             Ok(command) => {
                 self.history.execute(&self.world, command);
                 self.doc_version += 1;
-                self.status = format!("tool {name}: lathe body set");
+                *self.status = format!("tool {name}: lathe body set");
             }
             Err(err) => self.refuse(ErrorScope::Tool, format!("tool body not set: {err}")),
         }

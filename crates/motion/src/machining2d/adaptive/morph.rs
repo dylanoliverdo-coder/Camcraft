@@ -232,6 +232,7 @@ impl Planner<'_> {
         let mut dt = 0.25 * dt_cap;
         let mut overloaded = false;
         for _ in 0..MAX_REVS {
+            crate::cancel::check_inner()?;
             let rem = 1.0 - t;
             if rem <= 1e-12 {
                 break;

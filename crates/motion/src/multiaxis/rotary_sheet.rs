@@ -78,6 +78,28 @@ pub(super) fn polar(ax: &axis::Axis, b: Basis, rho_eps: f64, q0: Point3) -> (f64
 /// every facet sharing it. The mesh is then duplicated a full period
 /// so the seam's chords meet their own copy's ends.
 pub(super) fn lay(facets: &[Triangle], ax: &axis::Axis, b: Basis, rho_ref: f64, rho_eps: f64) -> Sheet {
+    lay_cut(facets, &[], ax, b, rho_ref, rho_eps)
+}
+
+/// Which end of the cover a facet lies at.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Lap {
+    /// The facet picks its own lap from its columns ([`lay`]).
+    Free,
+    /// A piece of a facet cut on the seam (#5794,
+    /// [`super::rotary_seam_cut`]) on the side just past the ±π branch:
+    /// its seam vertices read -π whichever way atan2 rounds them.
+    Low,
+    /// The piece on the side just short of the branch: they read +π.
+    High,
+}
+
+/// [`lay`] with a lap stated for each facet (`laps[i]` for `facets[i]`;
+/// a facet past the list's end is [`Lap::Free`]). A vertex of a cut
+/// piece that stands ON the branch has an azimuth of +π or -π by
+/// rounding alone; the stated lap decides it, so the piece never rides
+/// the wrong end of the cover.
+pub(super) fn lay_cut(facets: &[Triangle], laps: &[Lap], ax: &axis::Axis, b: Basis, rho_ref: f64, rho_eps: f64) -> Sheet {
     let period = TAU * rho_ref;
     let mut wrap: Vec<Triangle> = Vec::with_capacity(facets.len() * 3);
     let (mut s_lo, mut s_hi) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -85,12 +107,26 @@ pub(super) fn lay(facets: &[Triangle], ax: &axis::Axis, b: Basis, rho_ref: f64, 
     let mut seam_cols: Vec<(f64, f64, f64)> = Vec::new(); // straddlers' vertices
     let dev = |q0: Point3| polar(ax, b, rho_eps, q0);
     for shift in [0.0, period] {
-        for t in facets {
-            let (ta, va, ra) = dev(t.a);
-            let (tb, vb, rb) = dev(t.b);
-            let (tc, vc, rc) = dev(t.c);
-            let mn = ta.min(tb).min(tc);
-            let mx = ta.max(tb).max(tc);
+        for (i, t) in facets.iter().enumerate() {
+            let lap = laps.get(i).copied().unwrap_or(Lap::Free);
+            // A stated lap puts every off-axis azimuth on its side of
+            // the branch; an axis vertex has none and takes no part.
+            let side = |(th, v, rho): (f64, f64, f64)| match lap {
+                Lap::Low if rho > rho_eps && th > 0.0 => (th - TAU, v, rho),
+                Lap::High if rho > rho_eps && th < 0.0 => (th + TAU, v, rho),
+                _ => (th, v, rho),
+            };
+            let (ta, va, ra) = side(dev(t.a));
+            let (tb, vb, rb) = side(dev(t.b));
+            let (tc, vc, rc) = side(dev(t.c));
+            let (mn, mx) = if lap == Lap::Free {
+                (ta.min(tb).min(tc), ta.max(tb).max(tc))
+            } else {
+                [(ta, ra), (tb, rb), (tc, rc)]
+                    .into_iter()
+                    .filter(|&(_, rho)| rho > rho_eps)
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (th, _)| (lo.min(th), hi.max(th)))
+            };
             let base = if mx - mn > PI { mx } else { mn };
             if shift == 0.0 && mx - mn > PI {
                 for (th, v, rho) in [(ta, va, ra), (tb, vb, rb), (tc, vc, rc)] {

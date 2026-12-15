@@ -42,6 +42,22 @@ pub(super) fn centre_area(area: &Region, forbidden: &[(&'static str, Region)], r
     Ok(c)
 }
 
+/// #4734: the centre area under picked faces - within a tool radius of
+/// their `footprint`, and inside `clip` (the area controls' centre area)
+/// when one exists. No footprint changes nothing.
+pub(super) fn within_picks(clip: Option<Region>, footprint: Option<&Region>, r: f64) -> Result<Option<Region>, GenError> {
+    let Some(footprint) = footprint else { return Ok(clip) };
+    let reach = footprint.offset(r)?;
+    let Some(clip) = clip else { return Ok(Some(reach)) };
+    let both = clip.intersect(&reach)?;
+    if both.area().abs() < AREA_EPS {
+        return Err(GenError::Empty(
+            "the Boundary settings leave none of the picked faces for the tool to stand over - relax them, or re-pick".into(),
+        ));
+    }
+    Ok(Some(both))
+}
+
 fn inside(allow: &Region, p: Point3) -> bool {
     allow.contains(Point2::new(p.x, p.y))
 }
@@ -109,9 +125,12 @@ impl Edges {
         }
         ts.sort_by(f64::total_cmp);
         ts.dedup_by(|x, y| (*x - *y).abs() < T_EPS);
+        // A piece that reaches the move's own end takes that end to the bit: `a + (b - a) * 1` is not always `b`, and a
+        // chain is read by its moves meeting exactly ([`runs`]).
+        let at = |t: f64| if t <= 0.0 { a } else if t >= 1.0 { b } else { lerp(a, b, t) };
         let mut out: Vec<(Point3, Point3)> = Vec::new();
         for w in ts.windows(2) {
-            let (p, q) = (lerp(a, b, w[0]), lerp(a, b, w[1]));
+            let (p, q) = (at(w[0]), at(w[1]));
             if p == q {
                 continue;
             }
@@ -226,7 +245,7 @@ pub(super) fn clip_path(path: Toolpath, allow: &Region, fp: &Finish3DParams, ram
     {
         out.push(Move { rotary: None, kind: MoveKind::Rapid, from: p, to: Point3::new(p.x, p.y, clearance), feed: None, arc: None, axis: None });
     }
-    Ok(Toolpath { moves: out, cycles: path.cycles, notes: path.notes, comps: path.comps, threads: Vec::new(), probes: path.probes, breaks: path.breaks, plasma: path.plasma })
+    Ok(Toolpath { moves: out, cycles: path.cycles, notes: path.notes, comps: path.comps, threads: Vec::new(), probes: path.probes, breaks: path.breaks, plasma: path.plasma, skipped: path.skipped })
 }
 
 #[cfg(test)]
@@ -259,6 +278,7 @@ mod law {
             stepover: None,
             tool_diameter: 6.0,
             tolerance: 0.01,
+            chord_tolerance: None,
             clearance_z: 30.0,
             retract_z: None,
             top_z: 10.0,
@@ -287,6 +307,27 @@ mod law {
         assert_eq!(t.moves[0].kind, MoveKind::Plunge, "enters vertically from clearance");
         assert_eq!(t.moves[0].from.z, 30.0);
         assert_eq!(t.moves.last().map(|m| m.kind), Some(MoveKind::Rapid), "leaves to clearance");
+    }
+
+    /// Two moves wholly inside the area are one chain: the second starts on the first's own end. The clip once took a
+    /// kept piece's end from the interpolation, and `a + (b - a) * 1` is not always `b` (from 1.1 to 0.3 it lands a bit
+    /// over 0.3; one pair of lattice coordinates in three does): the chain then read as broken there, and the tool went
+    /// up to the clearance plane and came down again in the middle of an unbroken ring.
+    #[test]
+    fn moves_wholly_inside_stay_one_chain_to_the_bit() {
+        let (a, b) = (Point3::new(1.1, 0.0, 5.0), Point3::new(0.3, 0.0, 5.0));
+        assert_ne!(lerp(a, b, 1.0), b, "the case: the interpolated end is a bit off the move's own");
+        let allow = square(10.0);
+        let path = Toolpath::new(vec![feed((1.1, 0.0, 5.0), (0.3, 0.0, 5.0)), feed((0.3, 0.0, 5.0), (-2.0, 1.0, 5.0))]);
+        let t = clip_path(path, &allow, &params(), f64::INFINITY).expect("clipped");
+        let kinds: Vec<MoveKind> = t.moves.iter().map(|m| m.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![MoveKind::Plunge, MoveKind::Feed, MoveKind::Feed, MoveKind::Rapid],
+            "one way in, the two cuts, one way out: {:?}",
+            t.moves
+        );
+        assert_eq!(t.moves[1].to, b, "a move kept whole ends on its own end");
     }
 
     #[test]

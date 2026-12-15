@@ -3,7 +3,7 @@
 //! frames that move), and a plain line stays plain text.
 //! Provenance: our own page law.
 
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 use egui_kittest::kittest::Queryable;
 
 use super::status_banner_located;

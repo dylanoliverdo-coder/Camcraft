@@ -95,7 +95,7 @@ pub(crate) use morph::SAG as PLAN_SAG;
 
 use super::GenError;
 use raster::Raster;
-pub use rest::{REST_STOCK_FILM, RestStock, StockFloor, rest_adaptive, rest_levels};
+pub use rest::{REST_HELD_BACK_NOTE_PREFIX, REST_STOCK_FILM, RestStock, StockFloor, rest_adaptive, rest_held_back_move, rest_levels};
 
 /// The worst contact angle a trial walk read, and where.
 type Worst = (f64, Point2);
@@ -114,7 +114,7 @@ const SPIRAL_STEPS: [f64; 11] = [1.0, 0.85, 0.7, 0.55, 0.45, 0.35, 0.28, 0.22, 0
 
 /// Where no step of the ladder holds the load, the least overload up
 /// to this multiple of it is cut (and named) rather than left standing.
-const OVERLOAD_CAP: f64 = 2.0;
+pub(crate) const OVERLOAD_CAP: f64 = 2.0;
 
 /// A contact standing for less than this load (ae/D) is a graze.
 const BITE_LOAD: f64 = 0.005;

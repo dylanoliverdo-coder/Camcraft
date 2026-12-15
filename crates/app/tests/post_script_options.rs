@@ -15,21 +15,22 @@ use flecs_ecs::prelude::World;
 use serde_json::{json, Value};
 
 use camcraft_app::commands::{
-    AddTool, CreateOperation, CreateSetup, GenerateOperation, History, SelectPost, SetPostOptions,
-    SetPostScriptOptions, SetSetupPostScriptOptions, SetStock,
+    AddTool, CreateOperation, CreateSetup, GenerateOperation, History, PostSettingsEdit, SelectPost,
+    SetOperationDoNotTouch, SetPostOptions, SetPostScriptOptions, SetPostSettings,
+    SetSetupPostScriptOptions, SetStock,
 };
 use camcraft_app::operation::{Height, OpParams, SrcRef};
 use camcraft_app::post::options::OptionValue;
-use camcraft_app::schema::{BetweenSetups, PostOptions, PostRef, PostScriptOptions};
+use camcraft_app::schema::{BetweenSetups, PostOptions, PostRef, PostScriptOptions, ProgramInfo};
 use camcraft_app::stock::StockShape;
 use camcraft_app::tools::catalog;
 use camcraft_app::world::new_world;
-use camcraft_app::{cli, mcp::Server, posting, project, script, setup_post_options};
+use camcraft_app::{cli, mcp::Server, model, posting, project, script, setup_post_options};
 
 const TOOL: &str = "EM-0400-2FL";
 
 fn face() -> OpParams {
-    OpParams::Face {
+    OpParams::Face { floor_stock: 0.0,
         holes: Default::default(),
         blend_turns: false, blend_radius: None,
         tilt: None,
@@ -72,6 +73,39 @@ fn tmp(tag: &str, ext: &str) -> PathBuf {
 }
 
 #[test]
+fn invalid_document_script_replacement_refuses_the_whole_post_edit() {
+    let world = new_world();
+    let mut options = PostScriptOptions::default();
+    options.set_for_post(
+        &setup_post_options::post_key(&PostRef::Builtin),
+        BTreeMap::from([("sequenceNumberStart".into(), OptionValue::Float(f64::NAN))]),
+    );
+    let edit = PostSettingsEdit {
+        program_info: Some(ProgramInfo { number: Some(1001), comment: None }),
+        script_replace: Some(options),
+        ..Default::default()
+    };
+    let err = SetPostSettings::new(&world, edit).expect_err("an invalid script option refuses the entire edit");
+    assert_eq!(err.to_string(), "invalid parameters: post option 'sequenceNumberStart' must be a finite number");
+    assert_eq!(posting::program_info(&world), ProgramInfo::default());
+    assert!(setup_post_options::script_document(&world).is_empty());
+}
+
+#[test]
+fn unchanged_do_not_touch_preserves_the_generation_stamp() {
+    let (world, mut history) = single_face_doc();
+    let entity = model::find_by_name(&world, "Face1").expect("face operation");
+    let op = model::operation_of(&world, &entity).expect("operation data");
+    let stamp = op.stamp.expect("generated operation has a stamp");
+    match SetOperationDoNotTouch::new(&world, "Face1", op.area.do_not_touch) {
+        Ok(cmd) => history.execute(&world, cmd),
+        Err(err) => assert!(err.to_string().contains("already set"), "{err}"),
+    }
+    let after = model::operation_of(&world, &entity).expect("operation data");
+    assert_eq!(after.stamp, Some(stamp), "an unchanged protection edit must keep the generated operation fresh");
+}
+
+#[test]
 fn document_and_setup_script_options_undo_redo_and_keep_per_post_memory() {
     let (world, mut h) = single_face_doc();
     let fanuc = PostRef::Builtin;
@@ -93,6 +127,15 @@ fn document_and_setup_script_options_undo_redo_and_keep_per_post_memory() {
         &world,
         SetPostScriptOptions::for_post(&world, &fanuc, fanuc_ov.clone()).expect("fanuc set"),
     );
+    let unchanged = SetPostSettings::new(
+        &world,
+        PostSettingsEdit {
+            script_replace: Some(setup_post_options::script_document(&world)),
+            ..Default::default()
+        },
+    )
+    .expect("an unchanged script map is accepted");
+    assert!(unchanged.is_empty());
 
     // Post writes N50 sequence numbers!
     let nc = tmp("seq", "nc");

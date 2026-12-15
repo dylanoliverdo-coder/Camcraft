@@ -1,0 +1,24 @@
+## #6548 - 2D Contour level link `Auto`: closed rings step down in place
+
+**Decided.**
+- A new level-link value `Auto` is the default for a new 2D Contour. A single closed ring stays down between levels where `contour_link::plan_links` proves the descent. Where the proof fails, it lifts to the clearance plane. The motion tests `a_closed_ring_steps_down_in_place_between_levels` and `an_op_that_does_not_ask_keeps_the_clearance_retract` pin both schedules.
+- Tabs, overlap and control-side or wear compensation keep the original link. A picked exit keeps the original link on all bands. Multiple rings keep the level-by-level schedule. A ring-by-ring schedule can put the shank or holder deep beside uncut stock. The motion tests `a_stated_retract_link_tabs_and_an_overlap_keep_their_own_links` and `two_rings_keep_the_level_by_level_clearance_order` pin the link and ring choices. The picked-exit and compensation predicates are in `contour_stay_default::promote`.
+- `contour_stay_default::promote` checks flute reach from the highest of cut top, stock top and carried material top to the bottom of the cut. The app supplies the cutter's flute length after selecting the tool. A cut beyond the flute reach keeps its clearance links. The motion test `auto_requires_flutes_to_reach_from_every_material_ceiling` pins the guards.
+- The file word is `auto` in the `level` field of `links`. An explicit `Clearance` keeps the retract. A file with no stated link still reads as `Clearance`. New Contours write `"level": "auto"`. The app test `the_contour_level_link_auto_is_the_new_default_and_the_file_says_so` pins these choices.
+- The generators never see `Auto`: `generation_links` reads it as `Clearance` plus the runtime flag `Approach::stay_down_closed`. `Auto` is refused on any kind but 2D Contour and in the pass-link slot (`Links::validate`, `links_sane`).
+- The UI offers `Auto` in the Contour's "Between levels" list. The "Between passes" list keeps its existing choices. The UI test `contour_between_levels_offers_auto_and_between_passes_does_not` pins both lists. The app test `the_contour_level_link_words_are_accepted_through_the_patch` pins MCP input. `an_auto_contour_patch_refuses_an_invalid_ramp_angle` pins named refusals and a return to the default angle.
+- The scoped salt in `stamp_6548::write` changes the digest for eligible `Auto` output. Eligibility for cache invalidation includes a picked exit because an earlier build could promote other bands of that operation. The salt leaves non-`Auto` links unchanged. The stamp tests are in `stamp_6548::tests`.
+
+**Why.** The owner chose option B. A closed ring ends at its seam, where a proved descent can avoid the clearance travel between levels. An explicit `Clearance` keeps the travel the user chose. [Owner decision](https://github.com/NeoTech/Camcraft/issues/6548#issuecomment-7629985211)
+
+**What the first level does.** On the reported plate, the stock rim outside the faced footprint stands at the raw top, so the first lap cuts that rim. The full plate run remains unexercised in this fix round. Where the Face covers the whole reach, `remaining_top!` lowers the first level as pinned by `contour_after_facing_uses_one_depth_ladder`. [Plate diagnosis](https://github.com/NeoTech/Camcraft/issues/6548#issuecomment-7629985211)
+
+**Dropped.**
+- A flag with no new link value (the first version): it could not tell a stated `Clearance` from the default.
+- Making `Auto` the default for old files with no stated link would change their posted program. Those files retain `Clearance`.
+- Extending `Auto` to other operations would require a proof for their own ladder paths.
+- Automatic helix stay-down with the default pitch could attempt the whole drop in one lap. Reusing the clearance sequence preserves the entry law. `unproved_helix_and_non_center_arc_keep_clearance` pins the fallback.
+
+**Cost to change.** Making `Auto` the file default needs a file-version and cache review. Extending automatic stay-down to more entry types needs a descent proof, a review of the affected cache scope and hostile-case tests.
+
+**Safety.** The change posts different G-code for a new Contour and meets the safety floor. `Links::validate` requires a finite ramp angle within its strict bounds for `Auto`. Promotion checks the prospective keep-down links. `contour_link::ramp_laps` checks the same angle bounds before trigonometry. The tests `auto_link_validation_refuses_invalid_ramp_angles`, `invalid_runtime_auto_ramp_angles_keep_clearance` and `ring_ramp_laps_rejects_an_invalid_angle_before_tangent_math` exercise these checks. An automatic descent for a non-centre-cutting tool uses a ring ramp capped at the existing default angle or keeps clearance if the descent cannot be proved. The motion test `non_center_auto_ramps_use_at_most_the_default_angle` pins the cap. A helix transition keeps clearance. An arc transition with a non-centre-cutting tool also keeps clearance.

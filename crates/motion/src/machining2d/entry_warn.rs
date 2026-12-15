@@ -2,7 +2,8 @@
 //! or plunges into uncut stock (#3884, 2D "Pass starts at" Inside or
 //! Outside): each stand-in entry that the ladder names, and a selected
 //! Plunge at a pass start in material, become one advisory operation
-//! warning each, never a note only. Provenance: our own rule, from the
+//! warning each, never a note only; on each other planar ladder, a
+//! substituted axial dive into the stock is one too (#5730). Provenance: our own rule, from the
 //! maintainer's words on #3748 ("it uses a safe entry and names it in a
 //! warning") and the Prime Directive; no vendor material consulted.
 
@@ -140,14 +141,85 @@ pub(super) fn refuse_outside_arc(start: PassStart, entry: Entry3D, rings: bool, 
 
 /// The tails of the notes that name a stand-in entry: the entry that the
 /// ladder used where the selected one did not fit.
-const STAND_IN_TAILS: [&str; 6] = [
+const STAND_IN_TAILS: [&str; 8] = [
     " - ramp along the pass instead",
     " - helix entry instead",
     " - ramp along the first cut instead",
     "plunged into material at the plunge feed",
     "axial dive on the floor instead at (",
     "the floor has no dive room either; dived at the pass start",
+    "axial dive into uncut stock instead at (",
+    NO_ROOM_DIVE,
 ];
+
+/// #5784: the tail of the note of an axial dive that no certified area let
+/// the selected entry plan (`ladder_links`, `cert == None`).
+const NO_ROOM_DIVE: &str = "no certified room for the selected entry; dived axially at the pass start";
+
+/// #5784: a centre-cutting tool's axial dive at `e` into the stock at `z`
+/// (material top `mat_top`) where no certified area let the selected entry
+/// `arm` plan a helix, ramp or arc: named, and marked for the stand-in dive
+/// warning ([`mark_dive`]) - never a note only. A selected Plunge, a dive
+/// into a column already cut, and a tool that is not centre-cutting (the
+/// caller refuses it by name) are not marked here.
+pub(super) fn no_room_dive(b: &mut PathBuilder, m: &Motion, arm: Entry3D, e: Point2, z: f64, mat_top: f64) {
+    if arm == Entry3D::Plunge
+        || !m.links.approach.center_cutting
+        || !m.over_stock(e)
+        || !crate::plunge_law::into_solid(b, e, z, mat_top, m.tool_r())
+    {
+        return;
+    }
+    b.note_once(&format!("entry: {arm:?} at ({:.3}, {:.3}), Z {z:.3}: {NO_ROOM_DIVE}", e.x, e.y));
+    mark_dive(b, m, NO_ROOM_DIVE);
+}
+
+/// #5730: the marker note of a planar ladder that is not start-side: the
+/// asked entry did not fit at one or more levels, and an axial dive into
+/// the stock at the plunge feed stood in for it. The notes before it name
+/// each dive ([`is_stand_in_dive`]).
+pub const STAND_IN_DIVE_NOTE: &str =
+    "entry: the selected entry did not fit at one or more levels; each axial dive into the stock that stands in for it is named";
+
+/// The `why` of a selected Plunge whose disc has no room off the wall: the
+/// dive at the pass start is the asked entry, not a stand-in for it.
+pub(super) const PLUNGE_NO_ROOM: &str = "the disc fits nowhere here";
+
+/// #6254: a contour link's axial plunge at `e` down to `z` into stock that
+/// the level has not cut, where the asked entry `asked` is not Plunge (a
+/// later clipped piece, or a ring after a keep-down link that failed): a
+/// named stand-in dive, marked as [`mark_dive`] marks one.
+pub(super) fn contour_stand_in_dive(b: &mut PathBuilder, asked: Entry3D, e: Point2, z: f64) {
+    if asked == Entry3D::Plunge {
+        return;
+    }
+    let note = format!(
+        "entry: the {asked:?} entry is not taken on the link to Z {z:.3} - axial dive into uncut stock instead at ({:.3}, {:.3}) at the plunge feed",
+        e.x, e.y
+    );
+    b.note_once(&note);
+    b.note_once(STAND_IN_DIVE_NOTE);
+}
+
+/// Whether `note` names a substituted axial dive (the last four tails of
+/// [`STAND_IN_TAILS`]: the notes of `descent_dive::substituted_dive`, of
+/// [`contour_stand_in_dive`] and of [`no_room_dive`]).
+#[must_use]
+pub fn is_stand_in_dive(note: &str) -> bool {
+    STAND_IN_TAILS[4..].iter().any(|t| note.contains(t))
+}
+
+/// #5730: mark a substituted axial dive for `why`: on a start-side ladder
+/// the stand-in marker of #3884, on each other planar ladder the dive
+/// marker [`STAND_IN_DIVE_NOTE`] - never a note only. The selected
+/// Plunge's own dive ([`PLUNGE_NO_ROOM`]) is not a stand-in there.
+pub(super) fn mark_dive(b: &mut PathBuilder, m: &Motion, why: &str) {
+    if m.cleared_links {
+        mark_stand_in(b, m, None);
+    } else if why != PLUNGE_NO_ROOM {
+        b.note_once(STAND_IN_DIVE_NOTE);
+    }
+}
 
 /// Whether `note` names a stand-in entry.
 #[must_use]
@@ -189,7 +261,9 @@ pub(super) fn plunge_into_stock(b: &mut PathBuilder, m: &Motion, e: Point2, z: f
 /// The start-side entry warnings of `path`: one `EntryStandIn` that counts
 /// the named stand-ins, and one `PlungeIntoStock` for a selected Plunge
 /// (none where `advised`: the op already names the selected Plunge in its
-/// `EntryNotRecommended` warning, so the Plunge is named once).
+/// `EntryNotRecommended` warning, so the Plunge is named once); and, on
+/// each other planar ladder, one `StandInDive` that counts the named
+/// substituted axial dives (#5730).
 #[must_use]
 pub fn entry_warnings(path: &Toolpath, advised: bool) -> Vec<Warning> {
     let at = path.moves.iter().position(|m| m.kind != MoveKind::Rapid).unwrap_or(0);
@@ -199,6 +273,10 @@ pub fn entry_warnings(path: &Toolpath, advised: bool) -> Vec<Warning> {
     }
     if !advised && path.notes.iter().any(|n| n == PLUNGE_INTO_STOCK_NOTE) {
         out.push(Warning::PlungeIntoStock { at });
+    }
+    if path.notes.iter().any(|n| n == STAND_IN_DIVE_NOTE) {
+        let dives = path.notes.iter().filter(|n| is_stand_in_dive(n)).count();
+        out.push(Warning::StandInDive { at, dives: dives.max(1) });
     }
     out
 }

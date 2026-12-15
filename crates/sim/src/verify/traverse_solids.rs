@@ -85,15 +85,17 @@ pub fn acquit_traverses_by_solids(
 
 /// The highest any facet of `solids` stands over the rectangle enclosing
 /// the capsule of radius `r` about the plan segment `a`-`b`; `None` when
-/// no facet's plan meets it.
-fn top_under(solids: &[&[Triangle]], a: Point2, b: Point2, r: f64) -> Option<f64> {
+/// no facet's plan meets it. A trace of no length is a point (#5448's
+/// re-read of a column, [`super::kerf_stock_top`]): its rectangle is the
+/// square of half-side `r` about it.
+pub(super) fn top_under(solids: &[&[Triangle]], a: Point2, b: Point2, r: f64) -> Option<f64> {
     let (dx, dy) = (b.x - a.x, b.y - a.y);
     let len = dx.hypot(dy);
-    if !(len.is_finite() && len > 0.0 && r.is_finite() && r >= 0.0) {
+    if !(len.is_finite() && r.is_finite() && r >= 0.0) {
         return None;
     }
     // The strip's frame: `u` along the trace, `v` across it.
-    let (ux, uy) = (dx / len, dy / len);
+    let (ux, uy) = if len > 0.0 { (dx / len, dy / len) } else { (1.0, 0.0) };
     let along = |p: &Point3| (p.x - a.x) * ux + (p.y - a.y) * uy;
     let across = |p: &Point3| (p.y - a.y) * ux - (p.x - a.x) * uy;
     let mut top: Option<f64> = None;

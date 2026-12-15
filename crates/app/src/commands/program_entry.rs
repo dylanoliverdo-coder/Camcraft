@@ -57,7 +57,7 @@ impl AddProgramEntry {
         let prefix = key_prefix(action);
         let name = (1..=u32::MAX)
             .map(|n| format!("{prefix}{n}"))
-            .find(|n| model::find_by_name(world, n).is_none())
+            .find(|n| model::name_is_free(world, n))
             .ok_or_else(|| CommandError::Invalid("no free entry name".into()))?;
         let mut rows: Vec<String> = sequence(world)
             .into_iter()

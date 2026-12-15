@@ -109,7 +109,7 @@ fn s_import_dxf() -> Value {
         json!({
             "tool": { "type": "string", "description": "The document tool's name." },
             "path": { "type": "string", "description": "ASCII DXF file containing a LINE on layer CENTRELINE and one open half-profile chain." },
-            "units": { "type": "string", "enum": ["mm", "inch"], "description": "Fallback drawing unit when the DXF header omits $INSUNITS." }
+            "units": { "type": "string", "enum": ["mm", "inch"], "description": "Fallback drawing unit when the DXF header omits $INSUNITS; a different unit than the file states is refused by name (#6559)." }
         }),
         &["tool", "path"],
     )

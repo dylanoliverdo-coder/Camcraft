@@ -2,9 +2,10 @@
 //! outside contour (M11.1 follow-up to a hand-test report): the user's
 //! own part (`testdata/models/Milling-test.step`, a D-shaped plate with
 //! a blind bore) contoured by its whole section with a tangential lead
-//! and Entry = Arc, regenerated through the commands; and a single-ring
-//! wall to pin the level-to-level link - retract and re-enter by
-//! default, stay down and ramp when the user picks it (`links::Links`).
+//! and Entry = Arc, regenerated through the commands, linked level to
+//! level as the user picks (`links::Links`). The single-ring wall that
+//! pins the level-to-level link is in `wall_arc_ring.rs`; the shared
+//! path readers are `wall_arc_support`.
 //! Every path must verify silent - against the part SOLID, which is how
 //! the blind bore's ring below its floor stopped passing (the depth law).
 //!
@@ -12,19 +13,22 @@
 //! wall arc, seam leads, level link, depth ladder), app::operation,
 //! sim::verify, cl::cl.
 
+mod wall_arc_support;
+
 use camcraft_app::cl::{Move, MoveKind, Toolpath};
 use camcraft_app::commands::{AddTool, CreateOperation, GenerateOperation, History, ImportModel, SetStock};
-use camcraft_app::geo2d::{Loop, Point2, Region};
 use camcraft_app::geometry::Point3;
-use camcraft_app::machining2d::{contour, ContourParams, Lead, Side};
+use camcraft_app::machining2d::{Lead, Side};
 use camcraft_app::machining3d::Entry3D;
 use camcraft_app::model;
 use camcraft_app::operation::{Height, HeightReference, OpParams, SrcRef};
 use camcraft_app::schema::Location;
 use camcraft_app::stock::StockShape;
 use camcraft_app::tools::catalog;
-use camcraft_app::verify::{Mode, ToolGeom, VerifyContext, verify};
+use camcraft_app::verify::Warning;
 use camcraft_app::world::new_world;
+
+use wall_arc_support::{approach, dir_at, dot, fans, transitions};
 
 /// The reported op: Contour, EM-1000-4FL, clearance stock top +20.5,
 /// retract stock top +13.5, top = model top, bottom = Z -7 (the report's
@@ -33,6 +37,7 @@ use camcraft_app::world::new_world;
 /// no tabs, feed 1200 / plunge 300, climb.
 fn user_op() -> OpParams {
     OpParams::Contour {
+        floor_stock: 0.0,
         stock_to_leave: 0.0,
         clearance_z: Height::of(HeightReference::TopOfStock, 20.5),
         retract_z: Height::of(HeightReference::TopOfStock, 13.5),
@@ -54,17 +59,19 @@ fn user_op() -> OpParams {
         tilt: None,
         links: camcraft_app::links::Links::PLANAR,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: Default::default(),
     }
 }
 
 /// Import the part, a 70 x 70 block from Z -7 to the part's top (Z 20),
 /// the tool, the op - and generate it, all through commands.
-fn user_job() -> (Toolpath, usize) {
+fn user_job() -> (Toolpath, Vec<Warning>) {
     user_job_with(user_op())
 }
 
-fn user_job_with(params: OpParams) -> (Toolpath, usize) {
+fn user_job_with(params: OpParams) -> (Toolpath, Vec<Warning>) {
     let world = new_world();
     let mut h = History::default();
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/models/Milling-test.step");
@@ -81,87 +88,38 @@ fn user_job_with(params: OpParams) -> (Toolpath, usize) {
     h.execute(&world, GenerateOperation::new(&world, "C1").expect("generate"));
     let e = model::find_by_name(&world, "C1").expect("op");
     let tp = model::toolpath_of(&world, &e).expect("cached path");
-    (tp.path.clone(), tp.warnings.len())
+    (tp.path.clone(), tp.warnings.clone())
 }
 
-/// An arc entry's chord: a feed that descends while it moves in XY.
-fn is_chord(m: &Move) -> bool {
-    m.kind == MoveKind::Feed && m.to.z < m.from.z && (m.to.x - m.from.x).hypot(m.to.y - m.from.y) > 1e-9
-}
-
-/// The arc entries: (index of the first chord, index past the last).
-fn fans(t: &Toolpath) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < t.moves.len() {
-        if is_chord(&t.moves[i]) {
-            let s = i;
-            while i < t.moves.len() && is_chord(&t.moves[i]) {
-                i += 1;
-            }
-            out.push((s, i));
-        } else {
-            i += 1;
-        }
+/// #6262: the one warning a silent path may carry is the stand-in dive
+/// advice (#5730) for a named axial drop into uncut stock at a wall arc's
+/// start. Every other warning (a gouge, a crossing, any hazard) still
+/// fails. Returns the warnings that are not that advice, after checking
+/// that the advice, when present, is one warning whose dive count matches
+/// the named dives in the notes.
+fn hazards(t: &Toolpath, w: &[Warning]) -> Vec<Warning> {
+    let named = t.notes.iter().filter(|n| n.contains("axial dive into uncut stock instead")).count();
+    let advice: Vec<_> = w.iter().filter(|w| matches!(w, Warning::StandInDive { .. })).collect();
+    match advice.as_slice() {
+        [] => assert_eq!(named, 0, "a named dive with no StandInDive warning: {:?}", t.notes),
+        [Warning::StandInDive { dives, .. }] => assert_eq!(*dives, named, "{:?}", t.notes),
+        _ => panic!("more than one StandInDive warning: {advice:?}"),
     }
-    out
-}
-
-/// A readable token per move: kind and what it does to Z.
-fn token(m: &Move) -> &'static str {
-    let xy = (m.to.x - m.from.x).hypot(m.to.y - m.from.y) > 1e-9;
-    match (m.kind, m.to.z.total_cmp(&m.from.z), xy) {
-        (MoveKind::Rapid, std::cmp::Ordering::Greater, _) => "rapid-up",
-        (MoveKind::Rapid, std::cmp::Ordering::Less, false) => "rapid-down",
-        (MoveKind::Rapid, _, _) => "rapid-across",
-        (MoveKind::Plunge, _, _) => "plunge",
-        (MoveKind::Feed, std::cmp::Ordering::Less, true) => "arc-chord",
-        (MoveKind::Feed, std::cmp::Ordering::Equal, _) => "feed",
-        (MoveKind::Feed, _, _) => "feed-z",
-    }
-}
-
-/// The moves that carry the tool from the last planar cut before `at`
-/// to the first chord at `at`, as tokens.
-fn approach(t: &Toolpath, at: usize) -> Vec<&'static str> {
-    let mut s = at;
-    while s > 0 && !(t.moves[s - 1].kind == MoveKind::Feed && t.moves[s - 1].from.z == t.moves[s - 1].to.z) {
-        s -= 1;
-    }
-    t.moves[s..at].iter().map(token).collect()
-}
-
-fn unit(x: f64, y: f64) -> (f64, f64) {
-    let n = x.hypot(y);
-    (x / n, y / n)
-}
-
-/// XY travel direction of `m` at its start (a line's chord, an arc's
-/// tangent) and at its end.
-fn dir_at(m: &Move, start: bool) -> (f64, f64) {
-    match m.arc {
-        None => unit(m.to.x - m.from.x, m.to.y - m.from.y),
-        Some(a) => {
-            let p = if start { m.from } else { m.to };
-            let (rx, ry) = (p.x - a.center.x, p.y - a.center.y);
-            if a.ccw { unit(-ry, rx) } else { unit(ry, -rx) }
-        }
-    }
-}
-
-fn dot(a: (f64, f64), b: (f64, f64)) -> f64 {
-    a.0 * b.0 + a.1 * b.1
+    w.iter().filter(|w| !matches!(w, Warning::StandInDive { .. })).cloned().collect()
 }
 
 #[test]
 fn the_reported_outside_contour_enters_every_level_on_one_arc() {
-    let (t, warnings) = user_job();
+    let (t, w) = user_job();
     assert!(t.is_chained() && t.all_finite());
     // The verifier speaks silent: no gouge, no crossing - the 35 the
     // report carried were 14 lead gouges in the bore ring and 21
-    // lead-in/lead-out crossings at the two seams.
-    assert_eq!(warnings, 0, "{:?}", t.notes);
-    let summary = t.status_summary("C1", warnings, Default::default());
+    // lead-in/lead-out crossings at the two seams. #6262: the deeper
+    // levels' wall-arc drops into uncut stock are named stand-in dives,
+    // the one advice allowed here.
+    assert_eq!(hazards(&t, &w), Vec::new(), "{:?}", t.notes);
+    assert!(w.iter().any(|w| matches!(w, Warning::StandInDive { .. })), "the arc drops are named: {:?}", t.notes);
+    let summary = t.status_summary("C1", w.len(), Default::default());
     // #2004: the stock top is Top Z 20, so the air level at Z 20 is gone.
     assert!(summary.contains("6 level(s)"), "{summary}");
     let notes = t.notes.join(" | ");
@@ -268,214 +226,6 @@ fn the_reported_outside_contour_enters_every_level_on_one_arc() {
     assert_eq!(plunges, 8);
 }
 
-fn disc() -> Region {
-    let pts = (0..128)
-        .map(|k| {
-            let a = std::f64::consts::TAU * f64::from(k) / 128.0;
-            Point2::new(30.0 * a.cos(), 30.0 * a.sin())
-        })
-        .collect();
-    Region::new(vec![Loop::new(pts).expect("ring")]).expect("disc")
-}
-
-fn wall_params(entry: Entry3D, tabs: u32) -> ContourParams {
-    ContourParams {
-        tool_diameter: 10.0,
-        stock_to_leave: 0.0,
-        clearance_z: 40.0,
-        retract_z: 30.0,
-        top_z: 20.0,
-        bottom_z: 5.0,
-        stepdown: 5.0,
-        feed: 1200.0,
-        plunge_feed: 300.0,
-        climb: true,
-        side: Side::Outside,
-        lead: Lead::Tangential { radius: 5.0 },
-        tolerance: 0.01,
-        tab_count: tabs,
-        // Wider than the two lead arcs' reach over a tab (2 x 5): the
-        // tab-gap lead crossing is a separate, pre-existing law.
-        tab_width: 12.0,
-        tab_height: 2.0,
-        entry,
-        helix_radius: 1.0,
-        blend_turns: false, blend_radius: None,
-        links: camcraft_app::links::Links::PLANAR,
-        picks: Default::default(),
-    }
-}
-
-fn verify_wall(t: &Toolpath, region: &Region) -> Vec<camcraft_app::verify::Warning> {
-    let tool = ToolGeom {
-        radius: 5.0,
-        nose_radius: 0.0,
-        flute_len: 30.0,
-        shank_radius: 5.0,
-        shank_len: 40.0,
-        holder_radius: 20.0,
-        holder_len: 60.0,
-    };
-    let cx = VerifyContext {
-        region,
-        stock: None,
-        model: None,
-        tool: &tool,
-        cutter: None,
-        mode: Mode::Boundary,
-        stock_top_z: 20.0,
-        clearance_z: 40.0,
-        stock_to_leave: 0.0,
-        gouge_tol: 0.01,
-        z_tol: 1e-6,
-        finish_tol: None,
-        fixtures: &[],
-        spindle: None,
-        ..Default::default()
-    };
-    verify(t, &cx)
-}
-
-/// Level transitions in path order: for each change of planar-feed
-/// level, (level above, level below, the moves strictly between the
-/// last planar feed above and the first planar feed below).
-fn transitions(t: &Toolpath) -> Vec<(f64, f64, Vec<Move>)> {
-    let planar = |m: &Move| m.kind == MoveKind::Feed && m.from.z == m.to.z;
-    let mut out = Vec::new();
-    let mut last: Option<usize> = None;
-    for (i, m) in t.moves.iter().enumerate() {
-        if !planar(m) {
-            continue;
-        }
-        if let Some(j) = last
-            && t.moves[j].to.z != m.to.z
-        {
-            out.push((t.moves[j].to.z, m.to.z, t.moves[j + 1..i].to_vec()));
-        }
-        last = Some(i);
-    }
-    out
-}
-
-#[test]
-fn a_single_wall_ring_retracts_and_reenters_by_default() {
-    // The default link is the documented one: lead out, lift to the
-    // retract plane, move over, enter the next level by the Entry (here
-    // the wall arc) - nothing stays down unless the user asks.
-    let r = disc();
-    let t = contour(&r, &wall_params(Entry3D::Arc, 0)).expect("contour");
-    assert_eq!(verify_wall(&t, &r), Vec::new(), "{:?}", t.notes);
-    let f = fans(&t);
-    // #2004: Top Z 20 is the material top (the verify stock top), so the
-    // ladder starts one stepdown under it.
-    assert_eq!(f.len(), 3, "levels 15, 10, 5 each enter on one arc");
-    assert_eq!(approach(&t, f[0].0), ["rapid-across", "rapid-down"]);
-    let tr = transitions(&t);
-    assert_eq!(tr.len(), 2, "15 -> 10 -> 5 (#2004: no air level at Z 20)");
-    for (above, below, between) in &tr {
-        let top = between.iter().map(|m| m.to.z).fold(f64::NEG_INFINITY, f64::max);
-        assert!(top >= 30.0, "{above} -> {below}: lifts to the retract plane, got {top}");
-    }
-    // Every fan stands off the wall: never nearer the axis than the ring.
-    for &(s, e) in &f {
-        for m in &t.moves[s..e] {
-            assert!(m.to.x.hypot(m.to.y) >= 35.0 - 0.01, "fan point inside the offset: {m:?}");
-        }
-    }
-}
-
-#[test]
-fn a_single_wall_ring_stays_down_and_ramps_when_asked() {
-    use camcraft_app::links::{Link, Links};
-    let r = disc();
-    for angle in [3.0_f64, 1.0] {
-        let p = ContourParams { links: Links { level: Link::KeepDown, transition: Some(Entry3D::Ramp), ramp_angle: angle, ..Links::PLANAR }, ..wall_params(Entry3D::Arc, 0) };
-        let t = contour(&r, &p).expect("contour");
-        assert_eq!(verify_wall(&t, &r), Vec::new(), "{:?}", t.notes);
-        // One entry from clearance; after it the tool never plunges,
-        // never rapids, and never rises above the level it just cut.
-        // (`fans` also counts the ramps - descending feeds that move in
-        // XY - so the arc entries are the descents that leave the ring.)
-        let off_ring = fans(&t)
-            .into_iter()
-            .filter(|&(s, e)| t.moves[s..e].iter().any(|m| (m.to.x.hypot(m.to.y) - 35.0).abs() > 0.05))
-            .count();
-        assert_eq!(off_ring, 1, "only the first level enters on the arc");
-        let tr = transitions(&t);
-        assert_eq!(tr.len(), 2, "15 -> 10 -> 5 (#2004: no air level at Z 20)");
-        let tan = angle.to_radians().tan();
-        for (above, below, between) in &tr {
-            assert!(!between.is_empty(), "the ramp is between the levels");
-            for m in between {
-                assert_eq!(m.kind, MoveKind::Feed, "{above} -> {below}: stays at feed: {m:?}");
-                assert!(m.from.z <= *above + 1e-9 && m.to.z <= *above + 1e-9, "never above the level cut: {m:?}");
-                assert!(m.to.z >= *below - 1e-9, "never below the next level: {m:?}");
-                let run = (m.to.x - m.from.x).hypot(m.to.y - m.from.y);
-                let drop = m.from.z - m.to.z;
-                assert!(drop <= run * tan + 1e-9, "{above} -> {below}: descends at <= {angle} deg: {m:?}");
-                // On the ring itself: the center never leaves the path.
-                assert!((m.to.x.hypot(m.to.y) - 35.0).abs() < 0.05, "the ramp rides the ring: {m:?}");
-            }
-            assert_eq!(between.last().map(|m| m.to.z), Some(*below), "the ramp lands on the level");
-        }
-        assert!(!t.moves.iter().any(|m| m.kind == MoveKind::Plunge), "{:?}", t.notes);
-    }
-}
-
-#[test]
-fn the_stay_down_ramp_falls_back_to_retract_by_name() {
-    use camcraft_app::links::{Link, Links};
-    let r = disc();
-    // Tabbed bottom level: the ramp would ride through a standing tab.
-    let p = ContourParams { links: Links { level: Link::KeepDown, transition: Some(Entry3D::Ramp), ..Links::PLANAR }, ..wall_params(Entry3D::Arc, 3) };
-    let t = contour(&r, &p).expect("contour");
-    assert_eq!(verify_wall(&t, &r), Vec::new(), "{:?}", t.notes);
-    assert!(
-        t.notes.iter().any(|n| n.contains("no stay-down ramp onto Z 5.000") && n.contains("standing tab")),
-        "{:?}",
-        t.notes
-    );
-    // An angle the ring cannot hold: 0.01 deg over 5 mm wants ~130 laps.
-    let p = ContourParams { links: Links { level: Link::KeepDown, transition: Some(Entry3D::Ramp), ramp_angle: 0.01, ..Links::PLANAR }, ..wall_params(Entry3D::Arc, 0) };
-    let t = contour(&r, &p).expect("contour");
-    assert_eq!(verify_wall(&t, &r), Vec::new(), "{:?}", t.notes);
-    assert!(t.notes.iter().any(|n| n.contains("too short for a 0.0 deg ramp")), "{:?}", t.notes);
-    let tr = transitions(&t);
-    assert_eq!(tr.len(), 2, "15 -> 10 -> 5 (#2004: no air level at Z 20)");
-    for (above, below, between) in &tr {
-        let top = between.iter().map(|m| m.to.z).fold(f64::NEG_INFINITY, f64::max);
-        assert!(top >= 30.0, "{above} -> {below}: the fallback retracts, got {top}");
-    }
-    // A nonsense angle is refused, never guessed.
-    let p = ContourParams { links: Links { level: Link::KeepDown, transition: Some(Entry3D::Ramp), ramp_angle: 90.0, ..Links::PLANAR }, ..wall_params(Entry3D::Arc, 0) };
-    assert!(contour(&r, &p).is_err());
-}
-
-#[test]
-fn the_wall_arc_stands_down_by_name_on_tabbed_levels() {
-    let r = disc();
-    let t = contour(&r, &wall_params(Entry3D::Arc, 3)).expect("contour");
-    assert_eq!(verify_wall(&t, &r), Vec::new(), "{:?}", t.notes);
-    assert!(t.notes.iter().any(|n| n.contains("the arc stands down on tabbed levels")), "{:?}", t.notes);
-    // Untabbed levels (15, 10, and the tab top at 7: #2579) still arc;
-    // the tabbed bottom grazes (#2004: the air level at Z 20 is gone).
-    assert_eq!(fans(&t).len(), 3);
-}
-
-#[test]
-fn plunge_entry_on_the_wall_is_unchanged_by_the_arc_law() {
-    // Opt-in: the same ring under Plunge walks the same planar cut, and
-    // nothing about it descends on a fan.
-    let r = disc();
-    let plunge = contour(&r, &wall_params(Entry3D::Plunge, 0)).expect("contour");
-    assert!(fans(&plunge).is_empty());
-    let planar = |t: &Toolpath| -> Vec<_> {
-        t.moves.iter().filter(|m| m.kind == MoveKind::Feed && m.from.z == m.to.z && m.arc.is_some()).map(|m| (m.from, m.to)).collect()
-    };
-    let arc = contour(&r, &wall_params(Entry3D::Arc, 0)).expect("contour");
-    assert_eq!(planar(&plunge), planar(&arc), "the walked rings and leads are the same");
-}
-
 #[test]
 fn the_users_part_links_levels_as_the_user_picks() {
     use camcraft_app::links::{Link, Links};
@@ -483,7 +233,7 @@ fn the_users_part_links_levels_as_the_user_picks() {
     // Default: every level change of either ring lifts to the retract
     // plane (stock top + 13.5 = Z 33.5) before the next entry.
     let (t, w) = user_job();
-    assert_eq!(w, 0, "{:?}", t.notes);
+    assert_eq!(hazards(&t, &w), Vec::new(), "{:?}", t.notes);
     for (above, below, between) in transitions(&t) {
         let top = between.iter().map(|m| m.to.z).fold(f64::NEG_INFINITY, f64::max);
         assert!(top >= 33.5, "{above} -> {below}: retracts, got {top}");
@@ -495,7 +245,7 @@ fn the_users_part_links_levels_as_the_user_picks() {
         *links = Links { level: Link::KeepDown, transition: Some(Entry3D::Ramp), ramp_angle: 3.0, ..Links::PLANAR };
     }
     let (t, w) = user_job_with(op);
-    assert_eq!(w, 0, "{:?}", t.notes);
+    assert_eq!(hazards(&t, &w), Vec::new(), "{:?}", t.notes);
     let tr = transitions(&t);
     let levels: Vec<f64> = std::iter::once(tr[0].0).chain(tr.iter().map(|x| x.1)).collect();
     assert_eq!(

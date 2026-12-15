@@ -90,7 +90,8 @@ fn circular_world(stepover: f64, climb: bool) -> flecs_ecs::prelude::World {
 #[test]
 fn circular_stay_down_keeps_stock_entry_safe_and_does_not_gouge() {
     for climb in [true, false] {
-        for (stepover, rings) in [(1.0, 1), (0.5, 2)] {
+        // One ring, then two (#3755: the rings of a level link at depth).
+        for stepover in [1.0, 0.5] {
             let world = circular_world(stepover, climb);
             let entity = model::find_by_name(&world, "Circular").expect("operation entity");
             let cached = model::toolpath_of(&world, &entity).expect("generated path");
@@ -117,8 +118,8 @@ fn circular_stay_down_keeps_stock_entry_safe_and_does_not_gouge() {
                 .collect();
             assert_eq!(
                 lifts.len(),
-                rings,
-                "only a ring's final level retracts: {lifts:?}"
+                1,
+                "only the final level retracts: {lifts:?}"
             );
             let simulation =
                 simulate_document(&world).expect("a verified circular program simulates");

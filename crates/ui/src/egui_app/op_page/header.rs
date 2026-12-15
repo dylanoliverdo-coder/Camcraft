@@ -4,9 +4,18 @@ use egui::Ui;
 use camcraft_app::schema::Operation;
 use crate::state::{CommandKind, State};
 use super::super::fields::combo_owned;
+use super::super::layout::{list_row, named_by, prop_grid};
 
-/// Tool, Source and Setup as label | control rows of the header grid.
+/// Tool, Coolant, Source and Setup as label | control rows, in two grids:
+/// the tool half and the link half (#5502: the plan-B page puts each half
+/// in its own fold group).
 pub(super) fn header_rows(ui: &mut Ui, state: &mut State, target: &str, live: Option<&Operation>, exists: bool) {
+    prop_grid(ui, "op_header_tool", |ui| tool_rows(ui, state, target, live, exists));
+    prop_grid(ui, "op_header_link", |ui| link_rows(ui, state, target, live, exists));
+}
+
+/// The Tool and Coolant rows (call inside a property grid).
+pub(super) fn tool_rows(ui: &mut Ui, state: &mut State, target: &str, live: Option<&Operation>, exists: bool) {
     // #535: a kind that mounts no library tool (the wire EDM's) has no
     // Tool row - and must not adopt the rack's first tool into its draft.
     let toolless = !state.op_ui.params.kind().info().mounts_tool();
@@ -23,13 +32,14 @@ pub(super) fn header_rows(ui: &mut Ui, state: &mut State, target: &str, live: Op
     if toolless {
         // no row: the wire is the machine's
     } else if tools.is_empty() {
-        ui.label("Tool");
-        ui.label("none").on_hover_text("no tools in the document - the Tools page has a catalog");
+        list_row(ui, "Tool");
+        list_row(ui, "none").on_hover_text("no tools in the document - the Tools page has a catalog");
     } else {
-        ui.label("Tool");
+        let l = list_row(ui, "Tool");
         let mut t_idx = tools.iter().position(|t| *t == state.op_ui.tool).unwrap_or(0);
         let before = t_idx;
-        ui.horizontal(|ui| { super::super::tool_icons::named_glyph(ui, &state.world, &state.op_ui.tool); super::super::tool_icons::tool_combo(ui, &state.world, "op_tool", &mut t_idx, &tools); });
+        // #1119: the combo is named by the row's label.
+        named_by(ui, l.id, |ui| ui.horizontal(|ui| { super::super::tool_icons::named_glyph(ui, &state.world, &state.op_ui.tool); super::super::tool_icons::tool_combo(ui, &state.world, "op_tool", &mut t_idx, &tools); }));
         if t_idx != before
             && let Some(t) = tools.get(t_idx)
         {
@@ -51,7 +61,10 @@ pub(super) fn header_rows(ui: &mut Ui, state: &mut State, target: &str, live: Op
     if state.op_ui.params.kind().info().family() != camcraft_app::operation::Family::WireEdm {
         coolant_row(ui, state, target, live);
     }
+}
 
+/// The Source and Setup rows (call inside a property grid).
+pub(super) fn link_rows(ui: &mut Ui, state: &mut State, target: &str, live: Option<&Operation>, exists: bool) {
     // Source: the stock, one of the user's parts, or (for 2D milling,
     // plasma and wire EDM via `sketch_model::admits`) a placed DXF
     // profile in this operation's setup - never a work offset, setup or
@@ -62,7 +75,7 @@ pub(super) fn header_rows(ui: &mut Ui, state: &mut State, target: &str, live: Op
     };
     let mut src_items = super::super::op_source::source_items(&state.world, op_setup.as_deref(), &state.op_ui.params);
     let models: Vec<String> = src_items.iter().skip(1).cloned().collect();
-    ui.label("Source");
+    let source_label = list_row(ui, "Source");
     let mut s_idx: usize = if state.op_ui.src_kind == 2 {
         src_items.push("Selection".to_owned());
         src_items.len() - 1
@@ -79,7 +92,7 @@ pub(super) fn header_rows(ui: &mut Ui, state: &mut State, target: &str, live: Op
         0
     };
     let before = s_idx;
-    combo_owned(ui, "op_src", &mut s_idx, &src_items);
+    named_by(ui, source_label.id, |ui| combo_owned(ui, "op_src", &mut s_idx, &src_items));
     if s_idx != before {
         match s_idx.checked_sub(1).and_then(|i| models.get(i)) {
             None => {
@@ -104,15 +117,15 @@ pub(super) fn header_rows(ui: &mut Ui, state: &mut State, target: &str, live: Op
     // Setup membership (M3.2 A): moving is never a stamp edit -
     // SetOperationSetup keeps the stamp and lets the resolved-Z digest
     // say whether the op went Stale.
-    ui.label("Setup");
+    let setup_label = list_row(ui, "Setup");
     let setups = camcraft_app::setup::names(&state.world);
     if setups.is_empty() {
-        ui.label("global (no setups)").on_hover_text("this document has no setups yet - the global stock and offsets apply");
+        list_row(ui, "global (no setups)").on_hover_text("this document has no setups yet - the global stock and offsets apply");
     } else {
         let cur = live.and_then(|o| o.setup.clone()).or_else(|| setups.first().cloned());
         let mut s_idx = setups.iter().position(|n| Some(n) == cur.as_ref()).unwrap_or(0);
         let before = s_idx;
-        combo_owned(ui, "op_setup", &mut s_idx, &setups);
+        named_by(ui, setup_label.id, |ui| combo_owned(ui, "op_setup", &mut s_idx, &setups));
         if s_idx != before
             && let Some(n) = setups.get(s_idx)
         {
@@ -129,13 +142,13 @@ pub(super) fn header_rows(ui: &mut Ui, state: &mut State, target: &str, live: Op
 fn coolant_row(ui: &mut Ui, state: &mut State, target: &str, live: Option<&Operation>) {
     let Some(op) = live else { return };
     use camcraft_app::operation::CoolantMode;
-    ui.label("Coolant").on_hover_text(
+    let l = list_row(ui, "Coolant").on_hover_text(
         "the cutting fluid the post switches on for this operation - the machine's own code for it; a choice the machine states no code for blocks the post by name",
     );
     let labels: Vec<String> = CoolantMode::ALL.iter().map(|m| m.label().to_owned()).collect();
     let mut idx = CoolantMode::ALL.iter().position(|m| *m == op.coolant).unwrap_or(1);
     let before = idx;
-    combo_owned(ui, "op_coolant", &mut idx, &labels);
+    named_by(ui, l.id, |ui| combo_owned(ui, "op_coolant", &mut idx, &labels));
     if idx != before
         && let Some(m) = CoolantMode::ALL.get(idx)
     {

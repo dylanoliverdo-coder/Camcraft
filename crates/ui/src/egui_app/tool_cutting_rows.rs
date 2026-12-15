@@ -17,7 +17,7 @@ use camcraft_app::units::Unit;
 
 use crate::state::ToolUi;
 
-use super::fields::{combo, num_feed_named, num_feed_row, num_named, num_plain_named, num_row};
+use super::fields::{combo, named, search_combo, num_feed_named, num_feed_row, num_named, num_plain_named, num_row};
 use super::layout::prop_row;
 
 /// Append a row for the first material the table does not name yet,
@@ -45,9 +45,12 @@ pub(super) fn add_row(t: &mut ToolUi) -> bool {
 
 /// An optional step (mm) as a number field: 0 reads "not stated".
 fn step_field(ui: &mut Ui, u: Unit, v: &mut Option<f64>, name: &str) {
-    let mut x = v.unwrap_or(0.0);
+    let before = v.unwrap_or(0.0);
+    let mut x = before;
     num_named(ui, u, &mut x, name);
-    *v = (x > 0.0).then_some(x);
+    if x.to_bits() != before.to_bits() {
+        *v = (x > 0.0).then_some(x);
+    }
 }
 
 /// The rows: a table of material, spindle rpm, feed, stepdown and
@@ -58,13 +61,18 @@ pub(super) fn cutting_rows(ui: &mut Ui, t: &mut ToolUi, u: Unit, torch: bool) {
     cutting_rows_with(ui, t, u, torch, None);
 }
 
-/// #3896 (U5): read-only cells that the tool library window's Recipes tab
-/// adds after the own fields of each speed-and-feed row (surface speed,
-/// feed per tooth, the document material's mark): the column heads, then
-/// one call for each drawn row.
+/// #3896 (U5), #4337 (U11): the tool library window's Recipes tab adds a
+/// `lead` cell before the material of each speed-and-feed row (the stock
+/// material's star). With `Extra` the tab draws its own add button, so
+/// the table's "Add material row" stays away.
 pub(super) struct Extra<'a> {
-    pub heads: Vec<String>,
-    pub cells: &'a dyn Fn(&mut Ui, &CuttingRow),
+    pub lead: &'a dyn Fn(&mut Ui, &CuttingRow),
+    /// #4456: the cells of a line under each row, after a blank lead cell:
+    /// the index of the row among the speed-and-feed rows, the row.
+    pub under: &'a dyn Fn(&mut Ui, usize, &mut CuttingRow),
+    /// #4456: leave the Unknown row out of the table (the stock material
+    /// has its own row; the row stays in the draft).
+    pub hide_unknown: bool,
 }
 
 /// [`cutting_rows`], with the `extra` cells on each speed-and-feed row.
@@ -83,13 +91,23 @@ pub(super) fn cutting_rows_with(ui: &mut Ui, t: &mut ToolUi, u: Unit, torch: boo
     } else {
         egui::ScrollArea::horizontal()
             .id_salt("tool_cutting_table_scroll")
-            .show(ui, |ui| table(ui, t, u, torch, extra))
+            .show(ui, |ui| {
+                let remove = table(ui, t, u, torch, extra);
+                // #4456: the floating scroll bar must not cover the last line.
+                if extra.is_some() {
+                    ui.add_space(12.0);
+                }
+                remove
+            })
             .inner
     };
     if let Some(i) = remove
         && i < t.cutting.len()
     {
         t.cutting.remove(i);
+    }
+    if extra.is_some() {
+        return;
     }
     let full = !waterjet
         && WorkMaterial::ALL
@@ -125,23 +143,34 @@ fn table_rows(ui: &mut Ui, t: &mut ToolUi, u: Unit, torch: bool, extra: Option<&
     let keys = row_keys();
     let labels: Vec<&str> = keys.iter().skip(1).map(|m| material_label(*m)).collect();
     let mut remove = None;
-    let columns = 6 + extra.map_or(0, |x| x.heads.len());
-    egui::Grid::new("tool_cutting_table").num_columns(columns).striped(true).show(ui, |ui| {
+    let columns = 6 + usize::from(extra.is_some());
+    egui::Grid::new("tool_cutting_table").num_columns(columns).striped(extra.is_none()).show(ui, |ui| {
+        if extra.is_some() {
+            ui.label("");
+        }
         ui.label("Material");
         ui.label(if torch { "" } else { "Spindle rpm" });
         ui.label(format!("Feed ({})", u.feed_suffix()));
         ui.label("Stepdown");
         ui.label("Stepover");
-        for head in extra.iter().flat_map(|x| x.heads.iter()) {
-            ui.label(head);
-        }
         ui.label("");
         ui.end_row();
+        // The index of a speed-and-feed row among those rows (a hidden
+        // one counts), for the line under it.
+        let mut n = 0usize;
         for (i, row) in t.cutting.iter_mut().enumerate() {
             // #1521: a torch's thickness recipe is not a speed-and-feed
             // row. It rides the draft untouched until it has an editor.
             if row.is_recipe() {
                 continue;
+            }
+            let at = n;
+            n += 1;
+            if extra.is_some_and(|x| x.hide_unknown) && row.is_unknown() {
+                continue;
+            }
+            if let Some(x) = extra {
+                (x.lead)(ui, row);
             }
             ui.push_id(("tool_cutting_row", i), |ui| {
                 ui.horizontal(|ui| match row.material {
@@ -150,9 +179,11 @@ fn table_rows(ui: &mut Ui, t: &mut ToolUi, u: Unit, torch: bool, extra: Option<&
                             .on_hover_text("the tool's default row: what it runs when no row names the material, and the stepdown / stepover a row leaves blank");
                     }
                     Some(m) => {
-                        let mut idx = WorkMaterial::ALL.iter().position(|x| *x == m).unwrap_or(0);
-                        combo(ui, "material", &mut idx, &labels);
-                        if let Some(m) = WorkMaterial::ALL.get(idx) {
+                        let before = WorkMaterial::ALL.iter().position(|x| *x == m).unwrap_or(0);
+                        let mut idx = before;
+                        // #1119: a table cell has no row label; the combo takes the column's name.
+                        named(search_combo(ui, "material", &mut idx, &labels), "Material");
+                        if idx != before && let Some(m) = WorkMaterial::ALL.get(idx) {
                             row.material = Some(*m);
                         }
                     }
@@ -166,9 +197,6 @@ fn table_rows(ui: &mut Ui, t: &mut ToolUi, u: Unit, torch: bool, extra: Option<&
             num_feed_named(ui, u, &mut row.feed, "Feed");
             step_field(ui, u, &mut row.stepdown, "Stepdown");
             step_field(ui, u, &mut row.stepover, "Stepover");
-            if let Some(x) = extra {
-                (x.cells)(ui, row);
-            }
             if row.material.is_some() {
                 if ui.small_button("Remove").on_hover_text("drop this material's row").clicked() {
                     remove = Some(i);
@@ -177,6 +205,11 @@ fn table_rows(ui: &mut Ui, t: &mut ToolUi, u: Unit, torch: bool, extra: Option<&
                 ui.label("");
             }
             ui.end_row();
+            if let Some(x) = extra {
+                ui.label("");
+                (x.under)(ui, at, row);
+                ui.end_row();
+            }
         }
     });
     remove
@@ -184,19 +217,22 @@ fn table_rows(ui: &mut Ui, t: &mut ToolUi, u: Unit, torch: bool, extra: Option<&
 
 /// A waterjet's recipes, one block each; the index to remove, if any.
 fn waterjet_rows(ui: &mut Ui, t: &mut ToolUi, u: Unit) -> Option<usize> {
-    let labels: Vec<&str> = WorkMaterial::ALL.iter().map(|m| m.label()).collect();
+    let labels: Vec<&str> = std::iter::once("Choose material")
+        .chain(WorkMaterial::ALL.iter().map(|m| m.label()))
+        .collect();
     let mut remove = None;
     for (i, row) in t.cutting.iter_mut().enumerate() {
         ui.push_id(("tool_cutting_row", i), |ui| {
-            let mut idx = row.material.and_then(|m| WorkMaterial::ALL.iter().position(|x| *x == m)).unwrap_or(0);
+            let before = row.material.and_then(|m| WorkMaterial::ALL.iter().position(|x| *x == m)).map_or(0, |i| i + 1);
+            let mut idx = before;
             prop_row(ui, "Material", |ui| {
-                combo(ui, "material", &mut idx, &labels);
+                search_combo(ui, "material", &mut idx, &labels);
                 if ui.small_button("Remove").on_hover_text("drop this material's row").clicked() {
                     remove = Some(i);
                 }
             });
-            if let Some(m) = WorkMaterial::ALL.get(idx) {
-                row.material = Some(*m);
+            if idx != before {
+                row.material = idx.checked_sub(1).and_then(|i| WorkMaterial::ALL.get(i)).copied();
             }
             // The feed keeps the feed-rate widget: suffix `mm/min` or
             // `in/min`, feed precision, and the unit lens. A length row
@@ -209,11 +245,12 @@ fn waterjet_rows(ui: &mut Ui, t: &mut ToolUi, u: Unit) -> Option<usize> {
                 prop_row(ui, "Abrasive delay (s)", |ui| super::fields::num_plain_row(ui, &mut w.abrasive_delay));
                 prop_row(ui, "Re-pierce time (s)", |ui| super::fields::num_plain_row(ui, &mut w.re_pierce_time));
                 let methods = [PierceMethod::Stationary, PierceMethod::Dynamic, PierceMethod::Wiggle];
-                let mut method = methods.iter().position(|m| *m == w.pierce_method).unwrap_or(0);
+                let before = methods.iter().position(|m| *m == w.pierce_method).unwrap_or(0);
+                let mut method = before;
                 prop_row(ui, "Pierce method", |ui| {
                     combo(ui, "pierce_method", &mut method, &["Stationary", "Dynamic", "Wiggle"])
                 });
-                if let Some(m) = methods.get(method) { w.pierce_method = *m; }
+                if method != before && let Some(m) = methods.get(method) { w.pierce_method = *m; }
             }
         });
     }

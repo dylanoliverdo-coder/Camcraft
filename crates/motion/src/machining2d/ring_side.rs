@@ -12,12 +12,13 @@
 //! Springer LNCS 500, 1991); the mirror and the Auto rule are ours. No
 //! vendor material consulted.
 
-use crate::geo2d::{Loop, Point2, Region};
+use crate::geo2d::{ARC_TOL, Loop, Point2, Region, RingClip};
 
 use super::face::GenError;
-use super::level_order::{Piece, WALL, on_wall};
+use super::level_order::{Piece, WALL, on_wall_loop};
 use super::pass_start::{PassStart, StartSide};
-use super::ring_fill::RING;
+use super::ring_fill::{RING, clean_walk};
+use super::level_rings::push;
 use super::ring::dist;
 use super::pocket_strategy::PocketStrategy;
 
@@ -45,30 +46,64 @@ pub(super) fn mirror(pieces: &mut [Piece]) {
 /// area round a part (#3744): Outside when the stock footprint is known
 /// and the outer edge of the cutter-centre area stands in open air all
 /// round (an Outside start there owes no wall-first cut), else Inside.
-/// Every other case (a pocket, a row strategy, a side already chosen)
-/// is returned as it is.
+/// A pocket (not round a part) is [`resolve_pocket`]. Every other case
+/// (a row strategy, a side already chosen) is returned as it is.
 pub(super) fn resolve(center: &Region, strategy: PocketStrategy, tool_r: f64, side: &StartSide) -> Result<StartSide, GenError> {
+    if side.start == PassStart::Auto && !side.around_part && side.stock.is_some() {
+        return resolve_pocket(center, strategy, tool_r, side);
+    }
     if !resolves(strategy, side) {
         return Ok(side.clone());
     }
-    if !(tool_r.is_finite() && tool_r > 0.0) {
-        return Err(GenError::Invalid("the tool radius must be positive and finite".into()));
-    }
+    check_radius(tool_r)?;
     let open = match side.stock.as_ref() {
-        Some(stock) => {
-            let mut open = true;
-            for l in outer_loops(center)? {
-                if on_wall(l.points(), Some(stock), tool_r, 0.25 * tool_r) {
-                    open = false;
-                    break;
-                }
-            }
-            open
-        }
+        Some(stock) => in_air(center, stock, tool_r)?,
         None => false,
     };
     let start = if open { PassStart::Outside } else { PassStart::Inside };
     Ok(StartSide { start, ..side.clone() })
+}
+
+/// #5608: Auto on a pocket whose stock footprint is known. When the
+/// cutter-centre area has an island and its outer edge stands in open air
+/// all round (the outer loop lies outside the stock), the core-first ring
+/// order cuts the rings next to the island through first and frees the
+/// skin between them and the stock edge. There Auto is Outside, with the
+/// footprint kept (its start rings read as open air, not as a wall).
+/// Every other pocket keeps the core-first Auto, byte for byte (the
+/// footprint dropped, as before).
+fn resolve_pocket(center: &Region, strategy: PocketStrategy, tool_r: f64, side: &StartSide) -> Result<StartSide, GenError> {
+    let rings = matches!(strategy, PocketStrategy::Waterline | PocketStrategy::OffsetRings);
+    let island = center.loops().iter().any(|l| !l.is_ccw());
+    if let Some(stock) = side.stock.as_ref()
+        && rings
+        && island
+    {
+        check_radius(tool_r)?;
+        if in_air(center, stock, tool_r)? {
+            return Ok(StartSide { start: PassStart::Outside, stock: Some(stock.clone()), around_part: false });
+        }
+    }
+    Ok(StartSide::from(PassStart::Auto))
+}
+
+fn check_radius(tool_r: f64) -> Result<(), GenError> {
+    if tool_r.is_finite() && tool_r > 0.0 {
+        Ok(())
+    } else {
+        Err(GenError::Invalid("the tool radius must be positive and finite".into()))
+    }
+}
+
+/// Does each outer edge of `center` stand off the stock wall all round
+/// (no start disc on it wholly in the stock)?
+fn in_air(center: &Region, stock: &Region, tool_r: f64) -> Result<bool, GenError> {
+    for l in outer_loops(center)? {
+        if on_wall_loop(l, Some(stock), tool_r, 0.25 * tool_r) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Does [`resolve`] choose a side for `side` (Auto round a part, a ring
@@ -165,6 +200,80 @@ fn foot(e: Point2, a: Point2, b: Point2) -> (f64, f64) {
     let dd = dx * dx + dy * dy;
     let t = if dd > 0.0 && dd.is_finite() { (((e.x - a.x) * dx + (e.y - a.y) * dy) / dd).clamp(0.0, 1.0) } else { 0.0 };
     (t, dist(e, Point2::new(a.x + t * dx, a.y + t * dy)))
+}
+
+/// #5445: splits a zero-offset area (`c == part`) into ring 0 on its CW holes
+/// and `WALL` on its CCW outer boundaries without slicing hairline corridors
+/// (`<= SIDE_EPS`, e.g. `wall_reach`) into alternating wall fragments.
+pub(super) fn sides_exact(c: &Region, climb: bool, out: &mut Vec<Piece>) {
+    for l in c.loops() {
+        let rev = if l.is_ccw() { !climb } else { climb };
+        let pts: Vec<Point2> = if rev { l.points().iter().rev().copied().collect() } else { l.points().to_vec() };
+        push(out, if l.is_ccw() { WALL } else { 0 }, &pts, RingClip::Whole);
+    }
+}
+
+/// #5445: the cutter-centre area whose disc reaches the stock of an
+/// `around_part` plan, keeping the `2 * ARC_TOL` air-entry skin.
+fn stock_reach(side: &StartSide, tool_r: f64) -> Result<Option<Region>, GenError> {
+    let Some(stock) = side.stock.as_ref().filter(|s| side.around_part && !s.is_empty()) else {
+        return Ok(None);
+    };
+    Ok(Some(stock.offset(tool_r + 2.0 * ARC_TOL)?))
+}
+
+/// #5445: returns the intersection of `center` with `stock_reach` when
+/// `center` extends past it (`unswept` then checks only what reaches stock).
+pub(super) fn reach_check_area(center: &Region, side: &StartSide, tool_r: f64) -> Result<Region, GenError> {
+    match stock_reach(side, tool_r)? {
+        Some(reach) if !center.difference(&reach.offset(ARC_TOL)?)?.is_empty() => Ok(center.intersect(&reach)?),
+        _ => Ok(center.clone()),
+    }
+}
+
+/// #5445: trims pieces in `out[first..]` whose tool disc leaves `stock_reach`
+/// before joining, when `c` extends past `stock_reach`.
+pub(super) fn trim_outside_stock(
+    out: &mut Vec<Piece>,
+    first: usize,
+    c: &Region,
+    side: &StartSide,
+    tool_r: f64,
+    min_piece: f64,
+) -> Result<(), GenError> {
+    let Some(reach) = stock_reach(side, tool_r)? else {
+        return Ok(());
+    };
+    if c.difference(&reach.offset(ARC_TOL)?)?.is_empty() {
+        return Ok(());
+    }
+    let mut kept = Vec::new();
+    for p in out.drain(first..) {
+        if p.core {
+            kept.push(p);
+            continue;
+        }
+        let pieces = if p.closed {
+            match reach.clip_ring(&p.pts, true)? {
+                RingClip::Whole => {
+                    kept.push(p);
+                    continue;
+                }
+                RingClip::Pieces(ps) => ps,
+            }
+        } else {
+            reach.clip_polyline(&p.pts, true)?
+        };
+        for pts in pieces {
+            let pts = clean_walk(pts, false);
+            let len: f64 = pts.windows(2).map(|w| dist(w[0], w[1])).sum();
+            if pts.len() >= 2 && len >= min_piece {
+                kept.push(Piece { level: p.level, pts, closed: false, core: false });
+            }
+        }
+    }
+    out.extend(kept);
+    Ok(())
 }
 
 /// A ring piece as a set of points: open pieces from the smaller end,

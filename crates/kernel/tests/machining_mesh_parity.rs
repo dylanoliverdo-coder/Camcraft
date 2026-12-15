@@ -1,7 +1,7 @@
 //! The machining mesh's parity laws for the STEP switch (#917): positions
 //! snapped off their last-bit noise and never moved past the 1e-9 mm
 //! window, a solid whose faces all point inward turned outward and said
-//! (one shell only: a solid with a void is refused),
+//! (one shell only: a solid with a void turns its outer shell alone, #6304),
 //! and the fillet fixture meshed at the app chord (adaptive refinement of
 //! the deviation bound).
 //! Provenance: our own test design; fixtures are the repo's own.
@@ -11,7 +11,7 @@
 
 use std::path::PathBuf;
 
-use camcraft_kernel::machining_mesh::{MeshRefusal, machining_mesh};
+use camcraft_kernel::machining_mesh::machining_mesh;
 use camcraft_kernel::mesh_weld::{SNAP_WINDOW_MM, shells, snap, turn_outward};
 use camcraft_kernel::solidcore_impl::SolidcoreKernel;
 use camcraft_kernel::solidcore_step::{StepSolid, import_step};
@@ -201,34 +201,33 @@ fn with_void(outer_inward: bool) -> String {
     out.join("\n")
 }
 
-/// Review of #2843: a solid with a void whose outer shell points inward
-/// is refused by name, never turned whole (which would make the void
-/// solid). solidcore's reader refuses it when it measures the solid; if a
-/// later reader lets it through, the mesher's `Volume` refusal must hold.
-/// The same solid with its outer shell outward still meshes.
+/// Review of #2843: a solid with a void whose outer shell points inward is
+/// never turned whole (which would make the void solid). #6304: the reader
+/// certifies the side of each shell and turns the outer shell alone, so the
+/// void stays a void (0.875) and the turn is said. The same solid with its
+/// outer shell outward meshes, and says nothing.
 #[test]
-fn a_solid_with_a_void_and_its_outer_shell_inward_is_refused() {
+fn a_solid_with_a_void_and_its_outer_shell_inward_is_turned_outward_and_said() {
     let good = solid_of("box.step with a void", &with_void(false));
     let m = machining_mesh(&good, TOL, &CancelToken::new())
         .unwrap_or_else(|e| panic!("a box with a void meshes: {e}"));
     assert!((m.report.volume - 0.875).abs() < 1e-9, "volume {}", m.report.volume);
+    assert!(!m.report.turned_outward, "nothing turned");
     let mut k = SolidcoreKernel::default();
-    let said = match import_step(&mut k, with_void(true).as_bytes(), &CancelToken::new()) {
-        Err(e) => e.to_string(),
-        Ok(mut import) => {
-            assert_eq!(import.solids.len(), 1);
-            let bad = import.solids.remove(0);
-            let err = machining_mesh(&bad, TOL, &CancelToken::new())
-                .expect_err("a void solid with its outer shell inward is never turned");
-            assert!(matches!(err, MeshRefusal::Volume(v) if v < 0.0), "{err}");
-            err.to_string()
-        }
-    };
+    let import = import_step(&mut k, with_void(true).as_bytes(), &CancelToken::new())
+        .unwrap_or_else(|e| panic!("the turned void solid imports: {e}"));
+    assert_eq!(import.solids.len(), 1);
+    let bad = import.solids.into_iter().next().expect("one solid");
+    assert!(bad.turned_outward, "the reader turned the outer shell");
     assert!(
-        said.contains("#16") && said.contains("not a positive")
-            || said.contains("encloses volume") && said.contains("not a positive one"),
-        "refused by name: {said}"
+        !bad.notes.iter().any(|n| n.contains("turned outward")),
+        "the reader's note is taken into the flag: {:?}",
+        bad.notes
     );
+    let m = machining_mesh(&bad, TOL, &CancelToken::new())
+        .unwrap_or_else(|e| panic!("the turned void solid meshes: {e}"));
+    assert!((m.report.volume - 0.875).abs() < 1e-9, "volume {}", m.report.volume);
+    assert!(m.report.turned_outward, "the mesh says the turn");
 }
 
 /// Review of #2843: the turn itself. Two cube shells (a box and a void)

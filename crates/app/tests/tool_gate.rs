@@ -59,7 +59,7 @@ fn world_with(machine: Option<&str>, tools: &[&str]) -> (World, History) {
 }
 
 fn face() -> OpParams {
-    OpParams::Face { holes: Default::default(),
+    OpParams::Face { floor_stock: 0.0, holes: Default::default(),
         blend_turns: false, blend_radius: None,
         tilt: None,
         stepover: 3.0,
@@ -136,7 +136,7 @@ fn the_query_agrees_with_the_door() {
     assert!(tool_gate::create_refusal(&world, drill).is_none());
     assert_eq!(
         tool_gate::kinds_phrase(drill.tool_kinds),
-        "drill, tap or boring bar"
+        "drill, tap, boring bar, reamer or counterbore"
     );
 }
 
@@ -227,6 +227,7 @@ fn the_refusal_names_a_fitting_catalog_entry() {
         (OpType::FormTurning, "'FG-0600-04' (4 mm form gauge)"),
         (OpType::WireContour, "'EDM-W025' (0.25 mm wire)"),
         (OpType::WaterjetProfile, "'WJ-KERF-080' (0.8 mm waterjet nozzle)"),
+        (OpType::LaserProfile, "'LZ-KERF-020' (0.2 mm laser head)"),
         (OpType::SlotUndercut, "'TS-2000-0600' (20 mm T-slot cutter)"),
     ] {
         let why = tool_gate::create_refusal(&world, ty.info()).expect("empty rack");

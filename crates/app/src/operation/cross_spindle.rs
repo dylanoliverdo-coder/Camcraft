@@ -115,10 +115,16 @@ pub(super) fn cross_drill(
     // Issue #84: no hole deeper from the stock surface than the flute
     // (the wider of drill and shank sets where the stock surface is).
     let part_grow = if st.raw.is_some() { 0.0 } else { st.grow };
-    super::drill_reach::cross_reach(&local, &extra, part_grow, p.holes, p.cycle, p.tool, tool_name, unit)?;
+    // #4757: the reach reads the kernel's own through run (clearance and drill point).
+    let through_run = if local.iter().any(|h| h.through) {
+        drilling::through_tip_run(p.tool, p.cycle, p.through_clear, p.break_through_from)?
+    } else {
+        0.0
+    };
+    super::drill_reach::cross_reach(&local, &extra, part_grow, p.holes, p.cycle, through_run, p.tool, tool_name, unit)?;
     // A shank wider than the drill raises the planes to clear it.
     let (clearance_d, hop_d) = super::cross_stock::body_clear(p.clearance_d, p.hop_d, p.tool);
-    let mut t = drilling::cross_drill(&CrossParams {
+    let mut t = drilling::cross_drill_with_mesh_entry(&CrossParams {
         clearance_d,
         hop_d,
         stock_r: st.r.max(1.0),

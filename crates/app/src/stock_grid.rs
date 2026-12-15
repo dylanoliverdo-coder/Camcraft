@@ -99,3 +99,26 @@ pub fn stock_grid(
     };
     Ok(dex)
 }
+
+/// World-frame XY footprint `(x0, x1, y0, y1)` of `setup`'s stock when it is
+/// an axis-aligned analytic box (`None` for cylinders, meshes, oblique boxes,
+/// or missing stock).
+pub fn stock_box_xy(
+    world: &flecs_ecs::prelude::World,
+    setup: Option<&str>,
+) -> Option<(f64, f64, f64, f64)> {
+    use crate::model;
+    use crate::stock::StockShape;
+    let stock_name = crate::setup::stock_entity_name(world, setup);
+    let stock_e = model::find_by_name(world, &stock_name)?;
+    let shape = model::stock_def_of(world, &stock_e)?;
+    let (StockShape::Box { dx, dy, .. }, loc) =
+        crate::stock_follow::sim_frame(&shape, model::transform_of(world, &stock_e).unwrap_or_default()).ok()?
+    else {
+        return None;
+    };
+    if !(dx.is_finite() && dy.is_finite() && dx > 0.0 && dy > 0.0 && loc.pos.x.is_finite() && loc.pos.y.is_finite()) {
+        return None;
+    }
+    Some((loc.pos.x - dx * 0.5, loc.pos.x + dx * 0.5, loc.pos.y - dy * 0.5, loc.pos.y + dy * 0.5))
+}

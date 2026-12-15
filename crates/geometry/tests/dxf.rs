@@ -5,8 +5,18 @@ use camcraft_geometry::dxf::{Limits, Primitive, Unit, Units, parse, parse_with_l
 use camcraft_geometry::geo2d::Point2;
 use std::f64::consts::{FRAC_PI_2, PI};
 
+#[path = "dxf/block_curves.rs"]
+mod block_curves;
+#[path = "dxf/blocks.rs"]
+mod blocks;
+// #3194: shapes stated by their dimensions.
+#[path = "dxf/sketch_recipe.rs"]
+mod sketch_recipe;
 #[path = "dxf/curves.rs"]
 mod curves;
+// #4581: move chains between layers, split a multi-part sketch.
+#[path = "dxf/sketch_edit.rs"]
+mod sketch_edit;
 
 fn drawing(header: &str, tables: &str, entities: &str) -> String {
     format!(
@@ -421,4 +431,50 @@ fn all_drawing_units_keep_both_persistence_code_apis() {
         assert_eq!(unit.insunits_code(), code, "main's DXF writer");
         assert_eq!(Units::Known(unit).code(), code, "drawing provenance");
     }
+}
+
+#[test]
+fn dxf_polyline_repeated_vertex_is_skipped_and_counted() {
+    // #5610: a repeated vertex is a zero-length segment. The reader skips it and counts it,
+    // in place of refusing the whole drawing. A closed polyline that ends on its first vertex
+    // skips its zero-length closing segment the same way.
+    let polyline = |vertices: &[(f64, f64)]| {
+        let mut text = format!("0\nLWPOLYLINE\n8\ncut\n90\n{}\n70\n1\n", vertices.len());
+        for (x, y) in vertices {
+            text += &format!("10\n{x}\n20\n{y}\n");
+        }
+        text
+    };
+    let repeated = polyline(&[
+        (0.0, 0.0),
+        (50.0, 0.0),
+        (50.0, 0.0),
+        (50.0, 30.0),
+        (0.0, 30.0),
+    ]);
+    let closing = polyline(&[
+        (0.0, 0.0),
+        (50.0, 0.0),
+        (50.0, 30.0),
+        (0.0, 30.0),
+        (0.0, 0.0),
+    ]);
+    let doc =
+        parse(drawing("", "", &(repeated + &closing)).as_bytes()).expect("both polylines read");
+    assert_eq!(
+        doc.primitives.len(),
+        8,
+        "four sides each: {:?}",
+        doc.primitives
+    );
+    for p in &doc.primitives {
+        let Primitive::Line { start, end } = p.primitive else {
+            panic!("{p:?}")
+        };
+        assert!(start != end, "{p:?}");
+    }
+    assert_eq!(
+        doc.summary.skipped.get("zero-length polyline segment"),
+        Some(&2)
+    );
 }

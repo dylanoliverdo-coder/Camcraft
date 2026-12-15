@@ -1,5 +1,5 @@
 //! The "Add fixture plate…" dialog body (#819), drawn inside the fixture
-//! library's modal: pick a preset, edit any figure to match the shop's
+//! library's window: pick a preset, edit any figure to match the shop's
 //! plate (size, grid pitch and first-hole offset, thread, an optional
 //! dowel pattern and counterbores), then lay it centred on the machine
 //! table or type where its frame goes. Place queues one undoable
@@ -13,8 +13,8 @@ use camcraft_app::units::Unit;
 
 use crate::state::{CommandKind, PlateDraft};
 
-use super::fields::{num_by, num_plain_by};
-use super::fixture_vise_dialog::ViseAct;
+use super::fields::{num_plain_row, num_row};
+use super::layout::prop_row;
 
 /// The Place button's command for this draft.
 #[must_use]
@@ -29,18 +29,14 @@ pub(crate) fn place_command(d: &PlateDraft) -> CommandKind {
 }
 
 fn grid(ui: &mut Ui, id: &str, u: Unit, rows: Vec<(&str, &mut f64)>) {
-    egui::Grid::new(id).num_columns(2).show(ui, |ui| {
+    ui.push_id(id, |ui| {
         for (label, v) in rows {
-            let l = ui.label(label);
-            num_by(ui, u, v, l.id);
-            ui.end_row();
+            prop_row(ui, label, |ui| num_row(ui, u, v));
         }
     });
 }
 
-pub(crate) fn body(ui: &mut Ui, u: Unit, d: &mut PlateDraft) -> Option<ViseAct> {
-    let mut act = None;
-    ui.heading("Add fixture plate");
+pub(crate) fn body(ui: &mut Ui, u: Unit, d: &mut PlateDraft) {
     ui.label(
         RichText::new(
             "A generic grid plate; edit the figures to match yours. Holes are named by row letter (A, B, ... along +Y) \
@@ -104,29 +100,13 @@ pub(crate) fn body(ui: &mut Ui, u: Unit, d: &mut PlateDraft) -> Option<ViseAct> 
     }
     ui.checkbox(&mut d.on_table, "Lay it on the machine table (centred)");
     if !d.on_table {
-        egui::Grid::new("plate-place").num_columns(2).show(ui, |ui| {
-            for (k, axis) in ["Corner X", "Corner Y", "Top Z"].iter().enumerate() {
-                let l = ui.label(*axis);
-                num_by(ui, u, &mut d.pos[k], l.id);
-                ui.end_row();
-            }
-            let l = ui.label("Turn about Z (yaw)");
-            num_plain_by(ui, &mut d.yaw_deg, l.id);
-            ui.end_row();
-        });
+        for (k, axis) in ["Corner X", "Corner Y", "Top Z"].iter().enumerate() {
+            prop_row(ui, axis, |ui| num_row(ui, u, &mut d.pos[k]));
+        }
+        prop_row(ui, "Turn about Z (yaw)", |ui| num_plain_row(ui, &mut d.yaw_deg));
     }
     ui.label(RichText::new("The collision check sees the plate as a solid slab (holes drawn solid).").small());
     if let Some(err) = &d.error {
         super::error_text::error_text(ui, ui.visuals().error_fg_color, err);
     }
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        if ui.button("Place").clicked() {
-            act = Some(ViseAct::Place(Box::new(place_command(d))));
-        }
-        if ui.button("Cancel").clicked() {
-            act = Some(ViseAct::Close);
-        }
-    });
-    act
 }

@@ -272,3 +272,56 @@ fn bad_nested_edm_codes_are_named_and_leave_the_machine_unchanged() {
         assert_eq!(c.ok("get_job", json!({})), before);
     }
 }
+
+#[test]
+fn edit_machine_sets_and_clears_marking_head_on_sheet_machines_and_refuses_bad_ones() {
+    let plasma = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/machines/tormach-1300pl.mch");
+    let mut c = Client::new();
+    c.ok("load_machine", json!({ "path": plasma.display().to_string() }));
+    let before = c.ok("get_job", json!({}));
+
+    let block = json!({ "dx": 50.0, "dy": -25.0, "on_code": 110, "off_code": 111 });
+    let edited = c.ok("edit_machine", json!({ "patch": { "marking_head": block } }));
+    assert_eq!(edited["machine"]["marking_head"], block);
+    assert_eq!(c.ok("get_job", json!({}))["machine"]["definition"]["marking_head"], block);
+
+    c.ok("undo", json!({}));
+    assert_eq!(c.ok("get_job", json!({}))["machine"], before["machine"]);
+    let after_undo = c.ok("get_job", json!({}));
+
+    for bad in [
+        json!({ "dx": 0.0, "dy": 0.0, "on_code": 110, "off_code": 111 }),
+        json!({ "dx": 50.0, "dy": -25.0, "on_code": 30, "off_code": 111 }),
+        json!({ "dx": 50.0, "dy": -25.0, "on_code": 110, "off_code": 110 }),
+    ] {
+        let r = c.refused("edit_machine", json!({ "patch": { "marking_head": bad } }));
+        assert!(r.contains("patch refused: tooling.marking_head"), "{r}");
+        assert_eq!(c.ok("get_job", json!({}))["machine"], after_undo["machine"]);
+    }
+
+    c.ok("load_machine", json!({ "path": sinker().display().to_string() }));
+    let non_sheet = c.refused("edit_machine", json!({ "patch": { "marking_head": block } }));
+    assert!(non_sheet.contains("tooling.marking_head"), "{non_sheet}");
+}
+
+#[test]
+fn path_tolerance_round_trips_clears_and_refuses_non_positive() {
+    let mut c = Client::new();
+    c.ok("load_machine", json!({ "path": sinker().display().to_string() }));
+    let v = c.ok("edit_machine", json!({ "patch": { "path_tolerance": 0.01 } }));
+    assert_eq!(v["machine"]["path_tolerance"], json!(0.01));
+
+    let job = c.ok("get_job", json!({}));
+    assert_eq!(job["machine"]["definition"]["path_tolerance"], json!(0.01));
+
+    // Clearing with null removes the field; undo restores it.
+    let cleared = c.ok("edit_machine", json!({ "patch": { "path_tolerance": null } }));
+    assert!(cleared["machine"].get("path_tolerance").is_none_or(|x| x.is_null()));
+
+    c.ok("undo", json!({}));
+    let restored = c.ok("get_job", json!({}));
+    assert_eq!(restored["machine"]["definition"]["path_tolerance"], json!(0.01));
+
+    let bad = c.refused("edit_machine", json!({ "patch": { "path_tolerance": 0.0 } }));
+    assert!(bad.contains("controller.path_tolerance"), "{bad}");
+}

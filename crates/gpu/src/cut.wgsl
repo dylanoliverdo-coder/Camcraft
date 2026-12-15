@@ -8,8 +8,8 @@
 // key into the bits of its f32 (the pack_cut layout).
 // The math is the CPU law of cut.rs, operation for operation.
 // Provenance: the swept-solid distance laws of camcraft-sim's f32 twin
-// (#2626): capsule closed form, upright flat cylinder in the (rho, z)
-// half-plane, golden section (Kiefer 1953); the radix-sort float key.
+// (#2626, #2628): capsule closed form, shanked parallelogram, upright
+// revolved profiles in (rho, z), golden section (Kiefer 1953); radix key.
 
 struct Params {
     dims: vec3<u32>,
@@ -30,12 +30,25 @@ struct Item {
     b: vec3<f32>,
     flank: f32,
     base: vec3<i32>,
-    ball: u32,
+    kind: u32,
     lo: vec3<u32>,
     margin: f32,
     hi: vec3<u32>,
     pad: u32,
+    // #2628: the sizes of the other tools
+    cot: f32,
+    corner: f32,
+    shank: f32,
+    pad2: u32,
 }
+
+// The tool codes of `Item.kind` (the twin's KIND_*).
+const KIND_FLAT: u32 = 0u;
+const KIND_BALL: u32 = 1u;
+const KIND_TAPER: u32 = 2u;
+const KIND_DRILL: u32 = 3u;
+const KIND_BULL: u32 = 4u;
+const KIND_SHANKED: u32 = 5u;
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> items: array<Item>;
@@ -111,60 +124,198 @@ fn ball_dist(it: Item, q: vec3<f32>) -> f32 {
     return sqrt(dot(w, w)) - it.r;
 }
 
-fn pose(it: Item, t: f32, q: vec3<f32>) -> f32 {
+fn hyp(a: f32, b: f32) -> f32 {
+    return sqrt(a * a + b * b);
+}
+
+fn flat_pose(rho: f32, zl: f32, r: f32, flank: f32) -> f32 {
+    let e = vec3<f32>(rho - r, -zl, zl - flank);
+    let m = max(max(e.x, e.y), e.z);
+    if (m > 0.0) {
+        let p = max(e, vec3<f32>(0.0));
+        return sqrt(p.x * p.x + p.y * p.y + p.z * p.z);
+    }
+    return m;
+}
+
+fn seg2(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let dx = bx - ax;
+    let dy = by - ay;
+    let dd = dx * dx + dy * dy;
+    var t = 0.0;
+    if (dd > 0.0) {
+        t = clamp(((px - ax) * dx + (py - ay) * dy) / dd, 0.0, 1.0);
+    }
+    return hyp(px - (ax + dx * t), py - (ay + dy * t));
+}
+
+fn taper_dist(rho: f32, zl: f32, r: f32, cot: f32) -> f32 {
+    let h = r * cot;
+    let g1 = (rho * cot - zl) / sqrt(cot * cot + 1.0);
+    if (g1 <= 0.0 && zl <= h) {
+        return -min(abs(g1), h - zl);
+    }
+    return min(min(seg2(rho, zl, 0.0, 0.0, r, h), seg2(rho, zl, 0.0, h, r, h)), hyp(rho, zl - clamp(zl, 0.0, h)));
+}
+
+fn drill_dist(rho: f32, zl: f32, r: f32, cot: f32, flank: f32) -> f32 {
+    let h = r * cot;
+    let f = max(flank, h);
+    let len = hyp(r, h);
+    let d_cone = (rho * h - zl * r) / len;
+    if (rho <= r && zl <= f && d_cone <= 0.0) {
+        return max(max(d_cone, rho - r), zl - f);
+    }
+    let l2 = r * r + h * h;
+    var tc = 0.0;
+    if (l2 > 0.0) {
+        tc = clamp((rho * r + zl * h) / l2, 0.0, 1.0);
+    }
+    let dist_cone = hyp(rho - tc * r, zl - tc * h);
+    let dist_cyl = hyp(max(rho - r, 0.0), zl - clamp(zl, h, f));
+    return min(dist_cone, dist_cyl);
+}
+
+fn bull_dist(rho: f32, zl: f32, r: f32, c: f32, h: f32) -> f32 {
+    let k = r - c;
+    let in_corner = rho > k && zl < c;
+    let arc = hyp(rho - k, zl - c);
+    let inside = zl >= 0.0 && zl <= h && rho <= r && !(in_corner && arc > c);
+    if (!inside) {
+        if (in_corner) {
+            return arc - c;
+        }
+        let p = vec3<f32>(max(rho - r, 0.0), max(-zl, 0.0), max(zl - h, 0.0));
+        return sqrt(p.x * p.x + p.y * p.y + p.z * p.z);
+    }
+    let top = h - zl;
+    var flank = r - rho;
+    if (zl < c) {
+        flank = hyp(r - rho, c - zl);
+    }
+    var floor = zl;
+    if (rho > k) {
+        floor = hyp(rho - k, zl);
+    }
+    var curve = 3.4028235e38; // f32::MAX stands for the CPU's infinity: a min never takes it
+    if (rho >= k && zl <= c) {
+        curve = c - arc;
+    }
+    return -min(min(min(top, flank), floor), curve);
+}
+
+// One upright pose with its tip at fraction t of the chord, flank h.
+fn pose(it: Item, t: f32, q: vec3<f32>, h: f32) -> f32 {
     let tip = it.a + t * (it.b - it.a);
     let x = q.x - tip.x;
     let y = q.y - tip.y;
     let zl = q.z - tip.z;
     let rho = sqrt(x * x + y * y);
-    let e = vec3<f32>(rho - it.r, -zl, zl - it.flank);
-    let m = max(max(e.x, e.y), e.z);
-    if (m > 0.0) {
-        let p = max(e, vec3<f32>(0.0));
-        return sqrt(dot(p, p));
+    if (it.kind == KIND_TAPER) {
+        return taper_dist(rho, zl, it.r, it.cot);
     }
-    return m;
+    if (it.kind == KIND_DRILL) {
+        return drill_dist(rho, zl, it.r, it.cot, h);
+    }
+    if (it.kind == KIND_BULL) {
+        return bull_dist(rho, zl, it.r, it.corner, h);
+    }
+    return flat_pose(rho, zl, it.r, h);
 }
 
-fn flat_dist(it: Item, q: vec3<f32>) -> f32 {
+fn swept_dist(it: Item, q: vec3<f32>) -> f32 {
     let d = it.b - it.a;
-    if (d.z == 0.0) {
-        let dd = d.x * d.x + d.y * d.y;
-        var t = 0.0;
-        if (dd > TINY) {
-            t = clamp(((q.x - it.a.x) * d.x + (q.y - it.a.y) * d.y) / dd, 0.0, 1.0);
-        }
-        return pose(it, t, q);
+    if (all(d == vec3<f32>(0.0))) {
+        return pose(it, 0.0, q, it.flank);
     }
-    if (d.x == 0.0 && d.y == 0.0) {
-        var t = 0.0;
-        if (abs(d.z) > TINY) {
-            t = clamp((q.z - it.a.z - 0.5 * it.flank) / d.z, 0.0, 1.0);
+    if (it.kind == KIND_FLAT) {
+        if (d.z == 0.0) {
+            let dd = d.x * d.x + d.y * d.y;
+            var t = 0.0;
+            if (dd > TINY) {
+                t = clamp(((q.x - it.a.x) * d.x + (q.y - it.a.y) * d.y) / dd, 0.0, 1.0);
+            }
+            return pose(it, t, q, it.flank);
         }
-        return pose(it, t, q);
+        if (d.x == 0.0 && d.y == 0.0) {
+            var t = 0.0;
+            if (abs(d.z) > TINY) {
+                t = clamp((q.z - it.a.z - 0.5 * it.flank) / d.z, 0.0, 1.0);
+            }
+            return pose(it, t, q, it.flank);
+        }
+    }
+    if (it.kind == KIND_BULL) {
+        if (d.z == 0.0) {
+            let dd = d.x * d.x + d.y * d.y;
+            if (dd > TINY) {
+                let t = clamp(((q.x - it.a.x) * d.x + (q.y - it.a.y) * d.y) / dd, 0.0, 1.0);
+                return pose(it, t, q, it.flank);
+            }
+        } else if (d.x == 0.0 && d.y == 0.0) {
+            var t = 0.0;
+            if (d.z < 0.0) {
+                t = 1.0;
+            }
+            return pose(it, t, q, it.flank + abs(d.z));
+        }
     }
     var lo = 0.0;
     var hi = 1.0;
     var c = hi - PHI * (hi - lo);
     var e = lo + PHI * (hi - lo);
-    var fc = pose(it, c, q);
-    var fe = pose(it, e, q);
+    var fc = pose(it, c, q, it.flank);
+    var fe = pose(it, e, q, it.flank);
     for (var k = 0u; k < GS_ITERS; k = k + 1u) {
         if (fc < fe) {
             hi = e;
             e = c;
             fe = fc;
             c = hi - PHI * (hi - lo);
-            fc = pose(it, c, q);
+            fc = pose(it, c, q, it.flank);
         } else {
             lo = c;
             c = e;
             fc = fe;
             e = lo + PHI * (hi - lo);
-            fe = pose(it, e, q);
+            fe = pose(it, e, q, it.flank);
         }
     }
     return min(fc, fe);
+}
+
+fn seg3(q: vec3<f32>, a: vec3<f32>, d: vec3<f32>) -> f32 {
+    let dd = dot(d, d);
+    let v = q - a;
+    var t = 0.0;
+    if (dd > 0.0) {
+        t = clamp(dot(v, d) / dd, 0.0, 1.0);
+    }
+    let w = v - t * d;
+    return sqrt(dot(w, w));
+}
+
+// The shanked ball: the center's chord swept up the shank is a
+// parallelogram, dilated by r (field_solid::dist_pt_para). Because e2
+// is +Z only, projecting onto the XY chord direction avoids small-XY
+// cancellation on near-vertical plunges.
+fn shanked_dist(it: Item, q: vec3<f32>) -> f32 {
+    let e1 = it.b - it.a;
+    let e2 = vec3<f32>(0.0, 0.0, it.shank);
+    let w = q - it.a;
+    let e1_xy2 = e1.x * e1.x + e1.y * e1.y;
+    if (it.shank > 0.0 && e1_xy2 > 1e-6 * dot(e1, e1)) {
+        let len_xy = sqrt(e1_xy2);
+        let hx = e1.x / len_xy;
+        let hy = e1.y / len_xy;
+        let s = (w.x * hx + w.y * hy) / len_xy;
+        let t = (w.z - s * e1.z) / it.shank;
+        if (s >= 0.0 && s <= 1.0 && t >= 0.0 && t <= 1.0) {
+            return abs(w.x * hy - w.y * hx) - it.r;
+        }
+    }
+    let m = min(min(seg3(q, it.a, e1), seg3(q, it.a, e2)), min(seg3(q, it.a + e1, e2), seg3(q, it.a + e2, e1)));
+    return m - it.r;
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -180,10 +331,12 @@ fn cs_cut(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_id) li
         }
         let q = (vec3<f32>(l) + vec3<f32>(0.5)) * params.cell;
         var dist: f32;
-        if (it.ball != 0u) {
+        if (it.kind == KIND_BALL) {
             dist = ball_dist(it, q);
+        } else if (it.kind == KIND_SHANKED) {
+            dist = shanked_dist(it, q);
         } else {
-            dist = flat_dist(it, q);
+            dist = swept_dist(it, q);
         }
         let phi = dist + it.margin;
         // written so that a NaN claims nothing, as on the CPU

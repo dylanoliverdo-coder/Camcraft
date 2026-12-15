@@ -37,6 +37,7 @@ fn flank_area() -> ThreadInfeed {
         spring_passes: 1,
         repeat_each_depth: false,
         dips: Default::default(),
+        starts: 1,
     }
 }
 

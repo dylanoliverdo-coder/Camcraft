@@ -6,10 +6,17 @@
 //! shallower than a level keeps the asked helix there, said by name; the
 //! posted program carries the straight plunge at the hole centre. The
 //! flag is an ordinary parameter edit (undoable) and an MCP field.
+//! "Pre-drilled only" keeps no asked entry: a pocket, a level or a piece
+//! of the area that no proved hole serves is refused by name, and no
+//! path is stored.
 //!
 //! Gate map (#1449): covers app::operation (predrilled_entry, the Pocket
-//! arm of generate, job's drills ahead, the stamp's 0xC7 byte, sane's
-//! pocket-only refusal), app::project (approach DTO), app::mcp (edit).
+//! arm of generate, job's drills ahead, the stamp's 0xC7 and 0xCF bytes,
+//! sane's pocket-only refusals), app::project (approach DTO), app::mcp
+//! (edit).
+//! Fifth slice (`rough3d`): the 3D Pocket's plain ladder reads the same
+//! proof; covers app::operation (predrilled_entry::rough3d, the Pocket3D
+//! arm of generate) and camcraft_motion::machining3d (predrilled).
 //! Provenance: our own fixtures; no vendor material consulted.
 
 use flecs_ecs::prelude::World;
@@ -118,7 +125,7 @@ fn drill(tip: f64, radius: f64) -> OpParams {
 }
 
 fn pocket(predrilled: bool) -> OpParams {
-    OpParams::Pocket { pass_start: Default::default(), rest: None,
+    OpParams::Pocket { floor_stock: 0.0, pass_start: Default::default(), rest: None,
         blend_radius: None,
         stepover: 1.6,
         stock_to_leave: 0.0,
@@ -155,12 +162,17 @@ fn generate(world: &World, h: &mut History, name: &str) -> Toolpath {
 
 /// The job: the drill (when given) then the pocket; the pocket's path.
 fn job(drill_op: Option<(f64, f64, &str)>, predrilled: bool) -> (World, History, Toolpath) {
+    job_of(drill_op, pocket(predrilled))
+}
+
+/// [`job`] with the pocket's own parameters `p`.
+fn job_of(drill_op: Option<(f64, f64, &str)>, p: OpParams) -> (World, History, Toolpath) {
     let (world, mut h) = world();
     if let Some((tip, r, tool)) = drill_op {
         create(&world, &mut h, "D1", tool, drill(tip, r));
         generate(&world, &mut h, "D1");
     }
-    create(&world, &mut h, "P1", "EM-0400-2FL", pocket(predrilled));
+    create(&world, &mut h, "P1", "EM-0400-2FL", p);
     let t = generate(&world, &mut h, "P1");
     (world, h, t)
 }
@@ -196,6 +208,10 @@ fn helix_moves(t: &Toolpath) -> usize {
 fn noted(t: &Toolpath, s: &str) -> bool {
     t.notes.iter().any(|n| n.contains(s))
 }
+
+/// #1449: the typed entry point and its choice "the hole exists".
+#[path = "predrilled_entry/typed.rs"]
+mod typed;
 
 #[test]
 fn a_drilled_hole_ahead_is_plunged_to_full_depth_and_posted() {
@@ -261,7 +277,7 @@ fn a_shallow_hole_serves_only_the_levels_it_reaches() {
     );
     assert!(!first_entry_is_plunge(&t, FLOOR), "the floor level is entered by its helix");
     assert!(helix_moves(&t) > 0);
-    assert!(t.moves.iter().filter(|m| m.arc.is_some() && m.to.z < m.from.z).all(|m| m.from.z <= 16.0 + 1e-9));
+    assert!(t.moves.iter().filter(|m| m.arc.is_some() && m.to.z < m.from.z).all(|m| m.from.z <= 16.0 + Approach::DEFAULT.plunge_height + 1e-9)); // #6138
     assert!(noted(&t, "above this level at Z 12.000"), "{:?}", t.notes);
 }
 
@@ -292,7 +308,7 @@ fn the_flag_is_an_undoable_edit_and_refused_off_the_pocket() {
     let back = camcraft_app::project::params_from_json(&camcraft_app::project::params_to_json(&p)).expect("round trip");
     assert_eq!(back.links().map(|l| l.approach.predrilled), Some(true));
     // Another kind never silently drops it.
-    let mut off = camcraft_app::operation::seed_params(kind_of("Adaptive2D"));
+    let mut off = camcraft_app::operation::seed_params(kind_of("Contour"));
     if let Some(l) = off.links_mut() {
         l.approach.predrilled = true;
     }
@@ -300,8 +316,19 @@ fn the_flag_is_an_undoable_edit_and_refused_off_the_pocket() {
         .err()
         .map(|e| e.to_string())
         .unwrap_or_default();
-    assert!(err.contains("pre-drilled entry is read by the 2D Pocket only"), "{err}");
+    assert!(err.contains("pre-drilled entry is read by the 2D Pocket, the 2D Adaptive, the 3D Pocket and the Slot only"), "{err}");
 }
+
+#[path = "predrilled_entry/rough3d.rs"]
+mod rough3d;
+
+/// #1449, fourth slice: the 2D Adaptive twin of this file's tests.
+#[path = "predrilled_entry/adaptive.rs"]
+mod adaptive;
+
+/// #1449: the file step of "pre-drilled only".
+#[path = "predrilled_entry/only_file.rs"]
+mod only_file;
 
 fn kind_of(variant: &str) -> usize {
     (0..camcraft_app::operation::KindInfo::ALL.len())
@@ -338,7 +365,124 @@ fn mcp_sets_and_undoes_the_flag() {
     assert!(!err, "{body}");
     let (_, job) = call("get_job", json!({}));
     assert!(!job.to_string().contains("predrilled"), "undone: {job}");
-    let (err, _) = call("add_operation", json!({ "kind": "adaptive", "tool": "EM-0400-2FL", "source": "part", "name": "A",
+    // #1449, fourth slice: the 2D Adaptive carries the flag; a kind that
+    // does not read it still refuses it by name.
+    let (_, kinds) = call("list_operation_types", json!({}));
+    let key = |label: &str| {
+        let all = kinds["kinds"].as_array().cloned().unwrap_or_default();
+        let k = all.iter().find(|k| k["label"] == json!(label)).and_then(|k| k["key"].as_str().map(str::to_owned));
+        k.unwrap_or_else(|| panic!("no kind labelled {label}"))
+    };
+    let (err, body) = call("add_operation", json!({ "kind": key("2D Adaptive"), "tool": "EM-0400-2FL", "source": "part", "name": "A",
         "params": { "links": { "approach": { "predrilled": true } } } }));
-    assert!(err, "an adaptive cannot carry pre-drilled entry yet");
+    assert!(!err, "an adaptive carries pre-drilled entry: {body}");
+    let (_, job) = call("get_job", json!({}));
+    assert!(job.to_string().contains("\"predrilled\":true"), "kept on the adaptive: {job}");
+    let (err, body) = call("add_operation", json!({ "kind": key("2D Contour"), "tool": "EM-0400-2FL", "source": "part", "name": "C",
+        "params": { "links": { "approach": { "predrilled": true } } } }));
+    assert!(err && body.to_string().contains("pre-drilled entry is read by the 2D Pocket"), "a contour cannot carry it: {body}");
+    // "Pre-drilled only" (#1449): the pair is set and read back; alone it is refused.
+    let (err, body) = call("edit_operation", json!({ "name": "P", "params": { "links": { "approach": { "predrilled_only": true } } } }));
+    assert!(err && body.to_string().contains("pre-drilled only needs pre-drilled entry"), "{body}");
+    let both = json!({ "links": { "approach": { "predrilled": true, "predrilled_only": true } } });
+    let (err, body) = call("edit_operation", json!({ "name": "P", "params": both }));
+    assert!(!err, "{body}");
+    assert_eq!(body["params"].pointer("/pocket/links/approach/predrilled_only"), Some(&json!(true)), "{body}");
+    let (err, body) = call("undo", json!({}));
+    assert!(!err, "{body}");
+    let (_, job) = call("get_job", json!({}));
+    assert!(!job.to_string().contains("predrilled_only"), "undone: {job}");
+}
+
+// --- "Pre-drilled only" (#1449): no proved hole, no entry - the pocket
+// is refused by name and nothing is stored to post.
+
+fn only(mut p: OpParams) -> OpParams {
+    if let Some(l) = p.links_mut() {
+        l.approach.predrilled_only = true;
+    }
+    p
+}
+
+/// The pocket by waterline: each pass start of this block is reached with
+/// no descent into stock, so a served pocket generates under the switch.
+fn waterline(mut p: OpParams) -> OpParams {
+    if let OpParams::Pocket { strategy, .. } = &mut p {
+        *strategy = PocketStrategy::Waterline;
+    }
+    p
+}
+
+/// The refusal of the only-pocket after the drill (when given).
+fn only_refused(drill_op: Option<(f64, f64, &str)>) -> String {
+    let (world, mut h) = world();
+    if let Some((tip, r, tool)) = drill_op {
+        create(&world, &mut h, "D1", tool, drill(tip, r));
+        generate(&world, &mut h, "D1");
+    }
+    create(&world, &mut h, "P1", "EM-0400-2FL", only(waterline(pocket(true))));
+    let why = GenerateOperation::new(&world, "P1").err().map(|e| e.to_string()).unwrap_or_default();
+    let e = model::find_by_name(&world, "P1").expect("op");
+    assert!(model::toolpath_of(&world, &e).is_none(), "a refused pocket stores no path");
+    why
+}
+
+#[test]
+fn pre_drilled_only_refuses_the_pocket_that_has_no_proved_hole_by_name() {
+    let said = "entry refused: pre-drilled only is on";
+    let why = only_refused(None);
+    assert!(why.contains(said) && why.contains("no drilling operation ahead"), "{why}");
+    let why = only_refused(Some((9.0, 2.0, "DR-0400")));
+    assert!(why.contains(said) && why.contains("is 4.000 mm across - under the 4.200 mm the 4.000 mm tool needs"), "{why}");
+    // Tip at Z 14: the Z 16 level has its hole, the floor level has none.
+    let why = only_refused(Some((14.0, 3.0, "DR-0600")));
+    assert!(why.contains(said) && why.contains("the level at Z 12.000 has no pre-drilled entry"), "{why}");
+    assert!(why.contains("above this level at Z 12.000"), "{why}");
+}
+
+#[test]
+fn pre_drilled_only_refuses_a_zigzag_pass_start_over_uncut_stock() {
+    // #5477 review: the zigzag lifts to a pass start whose cutter disc is
+    // partly over stock it did not cut. The switch refuses that descent
+    // by its site; nothing is stored to post.
+    let (world, mut h, _) = job(Some((5.0, 3.0, "DR-0600")), true);
+    h.execute(&world, EditOperationParams::new(&world, "P1", only(pocket(true))).expect("edit"));
+    let why = GenerateOperation::new(&world, "P1").err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(why.contains("entry refused: pre-drilled only is on - the pass start at"), "{why}");
+    assert!(why.contains("the path has not cleared the full cutter disc there"), "{why}");
+}
+
+#[test]
+fn pre_drilled_only_keeps_the_plunge_where_the_hole_serves_and_is_an_undoable_edit() {
+    let (world, mut h, plain) = job_of(Some((5.0, 3.0, "DR-0600")), waterline(pocket(true)));
+    let read = |w: &World| {
+        let e = model::find_by_name(w, "P1").expect("op");
+        model::operation_of(w, &e).and_then(|o| o.params.links().map(|l| l.approach.predrilled_only))
+    };
+    h.execute(&world, EditOperationParams::new(&world, "P1", only(waterline(pocket(true)))).expect("edit"));
+    assert_eq!(read(&world), Some(true));
+    // The stamp reads the switch: the cached path is stale at once.
+    let e = model::find_by_name(&world, "P1").expect("op");
+    assert_eq!(camcraft_app::operation::status_of(&world, &e), camcraft_app::operation::OpStatus::Stale);
+    let strict = generate(&world, &mut h, "P1");
+    assert_eq!(strict.moves, plain.moves, "the hole serves every level: the same path");
+    assert_eq!(centre_plunges(&strict), vec![16.0, FLOOR]);
+    // The file keeps it; undo and redo move it.
+    let p = model::operation_of(&world, &e).expect("op").params;
+    let back = camcraft_app::project::params_from_json(&camcraft_app::project::params_to_json(&p)).expect("round trip");
+    assert_eq!(back.links().map(|l| l.approach.predrilled_only), Some(true));
+    h.undo(&world);
+    h.undo(&world);
+    assert_eq!(read(&world), Some(false));
+    h.redo(&world);
+    assert_eq!(read(&world), Some(true));
+    // Alone, or on another kind, the switch is refused at the door.
+    let why = EditOperationParams::new(&world, "P1", only(pocket(false))).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(why.contains(camcraft_app::operation::PREDRILLED_ONLY_NEEDS_ENTRY), "{why}");
+    let off = only(camcraft_app::operation::seed_params(kind_of("Adaptive2D")));
+    let why = CreateOperation::new(&world, "A1", "EM-0400-2FL", SrcRef::Entity("block".into()), off)
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+    assert!(why.contains(camcraft_app::operation::PREDRILLED_ONLY_POCKET_ONLY), "{why}");
 }

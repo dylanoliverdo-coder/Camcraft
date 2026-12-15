@@ -21,25 +21,58 @@ refusal means in general, see [Reading a refusal](@/guide/reference/refusals.md)
 >   (Multitasking 5-axis) and the **Mill-turning** tab on the ribbon.
 > - **Turning on a mill**: a mill used as a lathe. The part turns in the
 >   mill spindle, the lathe tools stand on the table, and each tool has
->   its own work offset. CamCraft does not support this yet (#2580).
+>   its own work offset. The setup mode is available through MCP, following
+>   the research in #2580. It permits turning and an on-centre Drill, but
+>   refuses milling and cross-hole drilling. The complete UI and posting
+>   workflow is not available yet.
 >
 > In this guide, "mill-turn" always means the live-tooling kind.
 
 Lengths are in mm (inches in an inch document), feeds in mm/min (in/min).
 The defaults below are what a freshly created operation starts with:
 feed 1200, plunge feed 300, clearance 25 above the stock top, Top of
-Part Z at the model top, the low height (Bottom of Part Z, Facing Plane
-Z or Parting Plane Z) at the model bottom, and tolerance 0.05. A retyped
+Part Z at the model top, the low height (Bottom of Part Z or Parting Plane
+Z) at the model bottom, and tolerance 0.05. Facing is the exception: it
+starts at the stock top and faces down to the model top. A retyped
 operation keeps the numbers it already had.
 
 Blue shows the operation travel; dashed orange shows approach and retract; gray shows the workpiece. These schematics are not generated NC paths and have no scale.
 
 ## What every turning kind shares
 
-**No picks.** A turning kind works from the model turned about its axis:
-its limit is the turned profile's own silhouette, read between the two
-heights. The Geometry tab carries only the tool, and the Boundary
-settings do not apply.
+**Start and exit points.** A turning kind works from the model turned
+about its axis: its limit is the turned profile's own silhouette, read
+between the two heights, and the Boundary settings do not apply. Every
+kind except Threading takes a **Start point** and an **Exit point** on the
+Geometry tab, each a point in the lathe (Z, X) plane (MCP: `picks`, where
+each pick states its `z`, and the radius is read about the turning axis).
+The first pass starts at the start point and the last pass leaves at the
+exit point. With no point stated the path is the same as before. Threading
+keeps its own start rule. A point that cannot be used is refused by name,
+with the operation and the point:
+
+- Facing, Profile Rough, Profile Finish, Chamfer, Taper and Multi-Pass
+  (the nose-insert kinds): the point must be in air, the rapid to and from
+  it must not cross the bar, and the feed between the point and the cut must
+  keep the nose off the part. An impossible point is refused by name.
+- Groove Rough and Groove Finish: the blade law tests the width of the
+  blade, not one circle. A point inside the bar radius or before the free
+  end of the bar by half the blade width, a rapid that crosses the bar, a
+  feed whose band touches the part plus the stock to leave (so a side of the
+  blade would pass through a groove wall), a feed that does not come along
+  the length of the blade, and a point on a blade path that has an arc are
+  all refused.
+- Part keeps the kerf centre, both blade flanks and the selected piece; the
+  final kerf check runs on the whole path. Form Turning keeps the crown
+  profile and the radial cut at each valley, and a change in Z travels in air
+  at the selected radius. Boring takes a radius on the radial approach or
+  withdrawal between the centred nose and the wall, and, at the centred nose
+  radius, a Z along the axial route. Boring checks the nose, head and shank
+  against the part, the raw stock and the completed cuts, and refuses a
+  diagonal route that it cannot prove. The check of the full insert includes
+  fixed fixtures and spinning jaws, and posting repeats it against the
+  current fixture placement. A pick can be refused beside a local step
+  because the clearance envelope of the exterior kinds is conservative.
 
 **The tool.** Each kind checks its tool kind: Facing, Profile Rough,
 Profile Finish, Chamfer, Taper and Multi-Pass take a turning insert;
@@ -101,7 +134,7 @@ profiling; a profile kind turns along the bar, not across its end.
 
 | Tab | Setting | Default |
 |---|---|---|
-| Heights | Clearance Z / Top of Part Z / Facing Plane Z | 25 above stock top / model top / model bottom |
+| Heights | Clearance Z / Top of Part Z / Facing Plane Z | 25 above stock top / stock top / model top |
 | Heights | Stepdown (axial infeed per rung) | 0.5 |
 | Passes | Tolerance | 0.05 |
 | Feeds | Feed / Plunge feed | 1200 / 300 |
@@ -140,6 +173,13 @@ Multi-Pass for roughing and finishing in one operation.
 
 The tool plunges in at one end of the window and slides out at the
 other.
+
+Profile Rough accepts a revolved part with a cone and square shoulders. A
+generation that refused such a model because its normals shared no rotation
+axis now refits the common point of the facet normals within the usual
+distance tolerance and uses the refit only when every original contact
+stays within that tolerance. The bearing and refusal checks keep their
+limits, and a part with a large off-axis lump is still refused by name.
 
 **Common refusals:** "a stepdown of ... is past the nose's reach: a ball
 of radius ... clears a shell ... thick ... - tighten the stepdown";
@@ -318,6 +358,10 @@ or a doubled flank angle outside 0, 29, 30, 55, 60 or 80 degrees. It also
 refuses a rounded-word schedule that cannot match the verified pass count.
 These are software checks; Fanuc flank G76 behavior still needs a control
 run. Read the program and confirm the control's cycle before machining.
+
+The thread kernel refuses a pitch, depth or infeed that is not finite and
+positive, and a feed or plunge feed that is not finite, by name. It does not
+write moves for them.
 
 **Common refusals:** "nothing to thread - no valley ... down from the
 bar's surface stands in the window: threading cuts a MODELED thread ...";

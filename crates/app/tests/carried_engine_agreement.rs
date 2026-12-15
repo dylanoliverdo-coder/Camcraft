@@ -210,7 +210,7 @@ fn judge(doc: &Doc, out: &mut Vec<String>) {
             }
         }
         let at = format!("{name} / verify prior of {op}");
-        let read = || rest::prior_plan(w, op, setup, r)?.map(rest::PriorPlan::simulate).transpose();
+        let read = || rest::prior_plan(w, op, setup, r)?.map(|p| p.simulate()).transpose();
         match both(&at, out, read) {
             Some((Some(c), Some(f))) => took(compare_tops(&at, &c, &f, out)),
             Some((None, None)) | None => {}

@@ -79,6 +79,20 @@ fn post(cps: &str, stream: &str, u: &str) -> Result<engine::PostOutput, PostErro
     engine::run_with(cps, &vmc(), stream, &units(u))
 }
 
+/// #4569: Mazak refuses G84 until the control's tapping mode is stated;
+/// the goldens stand for the asynchronous mode (F = feed per minute).
+fn tap_mode(stem: &str) -> serde_json::Value {
+    if stem == "mazak" { json!({ "tapMode": "asynchronous" }) } else { serde_json::Value::Null }
+}
+
+fn post_tapping(stem: &str, cps: &str, stream: &str, u: &str) -> Result<engine::PostOutput, PostError> {
+    let mut options = units(u);
+    if let Some(mode) = tap_mode(stem).get("tapMode") {
+        options["tapMode"] = mode.clone();
+    }
+    engine::run_with(cps, &vmc(), stream, &options)
+}
+
 /// The words of a line, comments dropped (`( )`, and `;` to the end).
 fn words(line: &str) -> Vec<String> {
     let mut out = String::new();
@@ -129,7 +143,11 @@ fn same_program_in_inch(stem: &str, g: &str, mm: &str, inch: &str, (mm_word, inc
                 (Some((lx, vx)), Some((ly, vy))) if lx == ly && LENGTHS.contains(lx) => {
                     let want = vx / 25.4;
                     // mm is rounded to 0.0005 before the divide, inch to 0.00005.
-                    assert!((vy - want).abs() <= 0.0005 / 25.4 + 0.00005 + 1e-9, "{stem} on {g}: {x} -> {y} (want {want:.5})");
+                    // #4656: these posts take a centre word from the written
+                    // start, so the rounding of the start (0.00005) adds to it.
+                    let from_written_start = matches!(lx, 'I' | 'J' | 'K') && matches!(stem, "tormach" | "linuxcnc");
+                    let slack = if from_written_start { 0.00005 } else { 0.0 };
+                    assert!((vy - want).abs() <= 0.0005 / 25.4 + 0.00005 + slack + 1e-9, "{stem} on {g}: {x} -> {y} (want {want:.5})");
                 }
                 (Some(('F', vx)), Some(('F', vy))) => {
                     let want = vx / 25.4;
@@ -160,8 +178,8 @@ fn every_inch_post_writes_the_mm_program_in_inches() {
             // (tool, spindle, each cycle's feed) - a bare legacy stream is
             // refused by name (a cycle with no feed, a stopped spindle).
             let stream = as_program(g, &read(&format!("crates/app/tests/golden/{g}.cl")));
-            let mm = post(&cps, &stream, "mm").unwrap_or_else(|e| panic!("{stem} on {g}: {e}"));
-            let inch = post(&cps, &stream, "inch").unwrap_or_else(|e| panic!("{stem} on {g}: {e}"));
+            let mm = post_tapping(stem, &cps, &stream, "mm").unwrap_or_else(|e| panic!("{stem} on {g}: {e}"));
+            let inch = post_tapping(stem, &cps, &stream, "inch").unwrap_or_else(|e| panic!("{stem} on {g}: {e}"));
             assert_eq!(mm.warnings, inch.warnings, "{stem} on {g}: the unit changes no verdict");
             if !mm.warnings.is_empty() {
                 continue; // refused in either unit alike
@@ -169,7 +187,8 @@ fn every_inch_post_writes_the_mm_program_in_inches() {
             posted += 1;
             same_program_in_inch(stem, g, &mm.program, &inch.program, (mm_word, inch_word));
             // The mm program is the one an unstated unit posts: byte-identical.
-            let plain = engine::run(&cps, &vmc(), &stream).unwrap_or_else(|e| panic!("{stem} on {g}: {e}"));
+            let plain = engine::run_with(&cps, &vmc(), &stream, &tap_mode(stem))
+                .unwrap_or_else(|e| panic!("{stem} on {g}: {e}"));
             assert_eq!(plain.program, mm.program, "{stem} on {g}: Units mm must post what no unit posted");
             if COMMITTED.contains(g) {
                 let path = repo(&format!("crates/app/tests/golden/nc/inch/{stem}/{g}.nc"));
@@ -274,8 +293,10 @@ fn rotary_angle_words_are_degrees_in_an_inch_program() {
     let index = "PARAM ClearancePlane 10\nTOOL 1 T1\nPARAM SpindleSpeed 6000\nSECTION\nRapid X 0 Y 0 Z 10000 A 90000\nFeed X 50000 Y 0 Z -1000 F 400000 A 90000\nRapid X 50000 Y 0 Z 10000 A 127500\nFeed X 0 Y 0 Z -1000 F 400000 A 127500\nENDSECTION\n";
     let cases: [(&str, &str, &str, &[&str]); 3] = [
         // #3540: the last two words are the program end's return to zero.
-        ("fanuc", "assets/machines/tilthead.mch", rtcp, &["A37.5", "B0.", "A0.", "B12.25", "A-45.", "A0.", "B0."]),
-        ("doosan-dnm", "assets/machines/tilthead.mch", rtcp, &["A37.5", "B0.", "A0.", "B12.25", "A-45.", "A0.", "B0."]),
+        // #4417: A-45 B12.25 turns both rotaries; on the tilt head (A carries
+        // B) its joint angles are A-45.66 B8.629.
+        ("fanuc", "assets/machines/tilthead.mch", rtcp, &["A37.5", "B0.", "A0.", "B12.25", "A-45.66", "B8.629", "A0.", "B0."]),
+        ("doosan-dnm", "assets/machines/tilthead.mch", rtcp, &["A37.5", "B0.", "A0.", "B12.25", "A-45.66", "B8.629", "A0.", "B0."]),
         ("doosan-dnm", "assets/machines/doosan-dnm.mch", index, &["A90.", "A127.5", "A0."]),
     ];
     for (stem, mch_rel, stream, want) in cases {

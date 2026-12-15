@@ -6,7 +6,7 @@
 //! Provenance: our own tests over our own server; the cancellation form is
 //! the public MCP specification's (revision 2025-06-18).
 //!
-//! Gate map: covers app::mcp (background, serve), app::script::api (generate_targets).
+//! Gate map: covers app::mcp (background, serve), app::script::api (generate_targets), app::script::generate.
 
 use camcraft_app::mcp::{self, Server};
 use serde_json::{json, Value};
@@ -14,6 +14,8 @@ use std::io::{BufReader, Read, Write};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 use std::time::Duration;
+#[path = "background_target.rs"]
+mod background_target;
 
 /// The client's end of the input: each message is one chunk of bytes.
 struct Pipe {
@@ -310,4 +312,86 @@ fn an_undone_queued_add_is_skipped() {
     assert_eq!(job["operations"].as_array().expect("operations").len(), 1, "{job}");
     assert_eq!(status_of_first(&s, 13), "ok");
     s.finish();
+}
+
+/// An 8 x 8 mm stock with a 4 mm and a 10 mm end mill, and a stock-source
+/// 2D Pocket named `Wide` on the 10 mm tool, which refuses at generate
+/// (the fixture of pocket_tool_fit.rs).
+fn wide_pocket(s: &Session) {
+    s.ok(1, "set_stock", json!({ "box": { "dx": 8.0, "dy": 8.0, "dz": 10.0 } }));
+    s.ok(2, "add_tool", json!({ "catalog": "EM-0400-2FL" }));
+    s.ok(3, "add_tool", json!({ "catalog": "EM-1000-4FL" }));
+    s.ok(4, "add_operation", json!({ "kind": "Pocket", "name": "Wide", "tool": "EM-1000-4FL", "params": {
+        "top_z": { "reference": "fixed", "offset": 10.0 }, "bottom_z": { "reference": "fixed", "offset": 6.0 }
+    } }));
+}
+
+fn error_text(done: &Value) -> String {
+    assert_eq!(done["result"]["isError"], json!(true), "{done}");
+    done["result"]["content"][0]["text"].as_str().expect("text").to_owned()
+}
+
+/// #6127: on the stdio lane too, a refused operation does not stop the
+/// queue. The later operation lands and the answer names the refusal.
+#[test]
+fn a_refused_operation_does_not_stop_the_queue() {
+    let s = Session::start();
+    wide_pocket(&s);
+    s.ok(5, "add_operation", json!({ "kind": "Face", "name": "After", "tool": "EM-0400-2FL" }));
+    s.call(10, "generate", json!({}));
+    // One release for each worker that the queue can start.
+    s.release();
+    s.release();
+    let done = s.next();
+    assert_eq!(done["id"], json!(10), "{done}");
+    let text = error_text(&done);
+    assert!(text.starts_with("generate: Wide - "), "{text}");
+    assert_eq!(text.lines().last(), Some("generated: After"), "{text}");
+    let job = s.ok(11, "get_job", json!({}));
+    // #6876: the worker's refusal is recorded on its operation.
+    assert_eq!(job["operations"][0]["status"], json!("failed"), "{job}");
+    assert_eq!(job["operations"][1]["status"], json!("ok"), "{job}");
+    s.finish();
+}
+
+/// #6876: a refusal is recorded only for the inputs that its run read.
+/// An edit while the worker ran leaves the new inputs untried.
+#[test]
+fn a_refusal_for_inputs_edited_meanwhile_is_not_recorded() {
+    let s = Session::start();
+    wide_pocket(&s);
+    s.call(10, "generate", json!({ "name": "Wide" }));
+    s.ok(11, "edit_operation", json!({ "name": "Wide", "params": { "stepover": 2.0 } }));
+    s.release();
+    error_text(&s.next());
+    let job = s.ok(12, "get_job", json!({}));
+    assert_eq!(job["operations"][0]["status"], json!("never"), "{job}");
+    s.finish();
+}
+
+/// #6127: one refusal with nothing generated answers exactly what the
+/// synchronous tool answers, as before.
+#[test]
+fn a_lone_refusal_keeps_todays_text_on_the_background_lane() {
+    let s = Session::start();
+    wide_pocket(&s);
+    s.call(10, "generate", json!({}));
+    s.release();
+    let done = s.next();
+    assert_eq!(done["id"], json!(10), "{done}");
+    let text = error_text(&done);
+    s.finish();
+
+    let mut c = super::Client::new();
+    c.ok("set_stock", json!({ "box": { "dx": 8.0, "dy": 8.0, "dz": 10.0 } }));
+    c.ok("add_tool", json!({ "catalog": "EM-0400-2FL" }));
+    c.ok("add_tool", json!({ "catalog": "EM-1000-4FL" }));
+    c.ok("add_operation", json!({ "kind": "Pocket", "name": "Wide", "tool": "EM-1000-4FL", "params": {
+        "top_z": { "reference": "fixed", "offset": 10.0 }, "bottom_z": { "reference": "fixed", "offset": 6.0 }
+    } }));
+    let (refused, sync) = c.call("generate", json!({}));
+    assert!(refused, "{sync}");
+    let sync = sync.as_str().expect("text");
+    assert_eq!(text, sync);
+    assert!(!text.contains("generated:"), "{text}");
 }

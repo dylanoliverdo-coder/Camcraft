@@ -49,6 +49,7 @@ pub struct DxfOptions {
 pub struct ImportDxf {
     name: String,
     sketch: Sketch,
+    warning: Option<String>,
 }
 
 impl ImportDxf {
@@ -105,7 +106,9 @@ impl ImportDxf {
             other => CommandError::Dxf(other.to_string()),
         })?;
         let name = profile_name(world, path, options.name.as_deref())?;
-        Ok(ImportDxf { name, sketch: Sketch { setup, data: Arc::new(data) } })
+        let warning = sketch::off_stock_mm(world, setup.as_deref(), &data, Location::default())
+            .map(|mm| sketch::off_stock_warning_text(&name, mm));
+        Ok(ImportDxf { name, sketch: Sketch { setup, data: Arc::new(data), recipe: None }, warning })
     }
 
     /// The name the profile lands under.
@@ -126,10 +129,18 @@ impl ImportDxf {
         &self.sketch.data
     }
 
+    /// Warning when the imported profile extends off the top face of its stock.
+    #[must_use]
+    pub fn warning(&self) -> Option<&str> {
+        self.warning.as_deref()
+    }
+
     /// A profile read by another importer (#1880: `ImportSvg`), already checked, placed and
     /// removed as a DXF one is.
-    pub(super) fn placed(name: String, sketch: Sketch) -> Self {
-        ImportDxf { name, sketch }
+    pub(super) fn placed(world: &World, name: String, sketch: Sketch) -> Self {
+        let warning = sketch::off_stock_mm(world, sketch.setup.as_deref(), &sketch.data, Location::default())
+            .map(|mm| sketch::off_stock_warning_text(&name, mm));
+        ImportDxf { name, sketch, warning }
     }
 }
 
@@ -151,7 +162,7 @@ pub(super) fn profile_name(world: &World, path: &Path, stated: Option<&str>) -> 
         if name.trim().is_empty() || reserved(name) {
             return Err(CommandError::Invalid(format!("'{name}' is not a usable name for a DXF profile")));
         }
-        if model::find_by_name(world, name).is_some() {
+        if !model::name_is_free(world, name) {
             return Err(CommandError::NameConflict(name.to_owned()));
         }
         return Ok(name.to_owned());

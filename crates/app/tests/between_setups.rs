@@ -30,6 +30,7 @@ const TOOL: &str = "EM-0400-2FL";
 
 fn face() -> OpParams {
     OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         blend_turns: false, blend_radius: None,
         tilt: None,
@@ -247,6 +248,9 @@ fn the_mcp_post_tool_takes_the_choice_through_the_undoable_command() {
     let (refused, body) = mcp(&mut server, "post", json!({ "output": out, "post": "Fanuc", "between_setups": "file-per-setup" }));
     assert!(!refused, "{body}");
     assert_eq!(body["files"].as_array().map(Vec::len), Some(2), "one file per setup: {body}");
+    assert_eq!(body["readback"]["verdict"], json!("not-checked"), "{body}");
+    assert_eq!(body["readback"]["findings"][0]["rule"], json!("read-back"), "{body}");
+    assert!(body["readback"]["findings"][0]["message"].as_str().is_some_and(|m| m.contains("written as 2 files")), "{body}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

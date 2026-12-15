@@ -20,6 +20,24 @@ use crate::schema::ThemeRef;
 /// preferences file's `{"named": ...}` are checked against.
 pub const BUILTINS: [&str; 2] = ["dark", "light"];
 
+/// The other built-in themes, by name, as the surface installs them once
+/// per process (#5964: the SolidCraft kit's themes; app cannot see the
+/// kit, so the ui hands over the ids it lists). None before the install.
+static INSTALLED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// Install the surface's other built-in theme names, once per process; a
+/// later call finds them installed and does nothing.
+pub fn install_builtins(names: impl FnOnce() -> Vec<String>) {
+    INSTALLED.get_or_init(names);
+}
+
+/// Whether `name` is a built-in theme: one of [`BUILTINS`], or a name the
+/// surface installed.
+#[must_use]
+pub fn is_builtin(name: &str) -> bool {
+    BUILTINS.contains(&name) || INSTALLED.get().is_some_and(|names| names.iter().any(|n| n == name))
+}
+
 /// The theme in force. Absent singleton = the default (a fresh world has
 /// never been themed).
 #[must_use]
@@ -46,8 +64,8 @@ pub fn check_theme(next: &ThemeRef) -> Result<(), String> {
             }
         }
         ThemeRef::Named(name) => {
-            if !BUILTINS.contains(&name.as_str()) {
-                return Err(format!("built-in theme {name} is not one of {}", BUILTINS.join(", ")));
+            if !is_builtin(name) {
+                return Err(format!("built-in theme {name} is not one of {} or the installed themes", BUILTINS.join(", ")));
             }
         }
         ThemeRef::Dark => {}

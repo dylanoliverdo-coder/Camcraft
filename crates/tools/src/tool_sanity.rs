@@ -6,13 +6,43 @@
 use crate::tools::{Tool, ToolKind};
 use crate::turning_data::{MAX_FEED_PER_REV, MAX_RPM_CLAMP, MAX_VC, TurningData};
 
+/// Tolerance (degrees) around 180 degrees within which a drill point is treated
+/// as flat-bottomed (#3902): `f64::tan(90 deg)` is finite (~1.63e16), so angles
+/// within this band collapse to a square end instead of a cone.
+pub const FLAT_DRILL_ANGLE_TOL: f64 = 1e-9;
+
+/// True when `tip_angle` (degrees) lies within [`FLAT_DRILL_ANGLE_TOL`] of 180,
+/// where a drill point is flat rather than conical (#3902).
+#[must_use]
+pub fn is_flat_drill_angle(tip_angle: f64) -> bool {
+    (tip_angle - 180.0).abs() <= FLAT_DRILL_ANGLE_TOL
+}
+
 impl Tool {
+    /// True when this tool is a flat-bottom drill (`ToolKind::Drill` with a
+    /// 180-degree point within [`FLAT_DRILL_ANGLE_TOL`], #3902).
+    #[must_use]
+    pub fn is_flat_drill(&self) -> bool {
+        self.kind == ToolKind::Drill && is_flat_drill_angle(self.tip_angle)
+    }
+
     /// The first rule this tool's numbers break, in plain words (e.g.
     /// "corner radius 4 mm is more than half the 6 mm diameter"), or
     /// `None` when the tool is sane: finite, positive where it must be,
     /// and geometrically consistent for its kind.
     #[must_use]
     pub fn why_not_sane(&self) -> Option<String> {
+        self.sanity_refusal(false)
+    }
+
+    /// Project load may hold a dovetail that passes this check and fails
+    /// [`Self::why_not_sane`] on the corner radius limit or arc fit.
+    #[must_use]
+    pub fn why_not_sane_for_project_load(&self) -> Option<String> {
+        self.sanity_refusal(self.kind == ToolKind::Dovetail)
+    }
+
+    fn sanity_refusal(&self, allow_held_corner: bool) -> Option<String> {
         let named = [
             ("diameter", self.diameter),
             ("corner radius", self.corner_r),
@@ -39,10 +69,16 @@ impl Tool {
         if self.corner_r < 0.0 {
             return Some(format!("corner radius {} mm is negative", self.corner_r));
         }
-        if self.corner_r > d * 0.5 {
+        if !allow_held_corner && self.corner_r > d * 0.5 {
             return Some(format!("corner radius {} mm is more than half the {d} mm diameter", self.corner_r));
         }
-        if self.tip_angle >= 180.0 {
+        // #3902: a flat-bottom drill carries a 180-degree point; every other
+        // kind keeps tip_angle strictly under 180.
+        if self.kind == ToolKind::Drill {
+            if self.tip_angle > 180.0 {
+                return Some(format!("tip angle {} degrees must be at most 180", self.tip_angle));
+            }
+        } else if self.tip_angle >= 180.0 {
             return Some(format!("tip angle {} degrees must be under 180", self.tip_angle));
         }
         let lengths = [
@@ -61,10 +97,10 @@ impl Tool {
         if self.flute_len <= 0.0 {
             return Some(format!("flute length {} mm must be over 0", self.flute_len));
         }
-        // A torch, a sinker electrode (#541), a waterjet nozzle and an
-        // EDM wire (#2011) turn no spindle: their rpm is 0 by law, and
+        // A torch, a sinker electrode (#541), a waterjet nozzle, a laser
+        // head (#4081) and an EDM wire (#2011) turn no spindle: their rpm is 0 by law, and
         // every spinning kind states a positive one.
-        if matches!(self.kind, ToolKind::Torch | ToolKind::Electrode | ToolKind::Waterjet | ToolKind::Wire) {
+        if matches!(self.kind, ToolKind::Torch | ToolKind::Electrode | ToolKind::Waterjet | ToolKind::Laser | ToolKind::Wire) {
             if self.rpm != 0.0 {
                 return Some(format!("a {} turns no spindle: its spindle speed must be 0, not {} rpm", self.kind, self.rpm));
             }
@@ -88,6 +124,11 @@ impl Tool {
         if let Some(why) = crate::cutting_rows::refusal_for_kind(&self.cutting, self.kind) {
             return Some(why);
         }
+        if let Some(idx) = &self.indexable
+            && let Some(why) = idx.why_not_sane()
+        {
+            return Some(why);
+        }
         // #891: stated turning data is sane, and the constant rpm the
         // tool states never runs over its own max-rpm clamp.
         if let Some(t) = &self.turning {
@@ -106,12 +147,12 @@ impl Tool {
         if let Some(why) = crate::form_mill::refusal(self) {
             return Some(why);
         }
-        self.kind_rule()
+        self.kind_rule(allow_held_corner)
     }
 
     /// The kind-scoped rules: each kind's own fields (see the notes on
     /// [`ToolKind`]); an inert field may carry any sane number.
-    fn kind_rule(&self) -> Option<String> {
+    fn kind_rule(&self, allow_held_corner: bool) -> Option<String> {
         let (d, a, w, r) = (self.diameter, self.tip_angle, self.width, self.nose_radius);
         match self.kind {
             // A point that cannot self-center is not a drill, and a tap
@@ -158,12 +199,17 @@ impl Tool {
                 Some(format!("a plasma torch carries no corner radius, not {} mm", self.corner_r))
             }
             ToolKind::Waterjet => crate::waterjet::refusal(self),
+            ToolKind::Laser => crate::laser::refusal(self),
             // An EDM wire (#2011): a diameter in the wire range, no
             // corner radius, no cutting data rows.
             ToolKind::Wire => crate::wire::refusal(self),
             ToolKind::Electrode => self.electrode_rule(),
             ToolKind::ThreadMill | ToolKind::ThreadMillSingle => self.thread_mill_rule(),
-            ToolKind::TSlot | ToolKind::Keyseat | ToolKind::Dovetail | ToolKind::Lollipop => crate::undercut::refusal(self),
+            ToolKind::TSlot | ToolKind::Keyseat | ToolKind::Dovetail | ToolKind::Lollipop => {
+                crate::undercut::refusal_with_corner_hold(self, allow_held_corner)
+            }
+            // #3573: a reamer's lead chamfer and a counterbore's pilot.
+            ToolKind::Reamer | ToolKind::Counterbore => crate::hole_kinds::refusal(self),
             // No kind rule, or each guarded rule above held. Each kind is
             // named, with no catch-all: a new `ToolKind` does not compile
             // until this match names it (#2505).
@@ -207,7 +253,7 @@ impl Tool {
         if p <= 0.0 {
             return Some(format!("a thread mill's pitch {p} mm must be over 0"));
         }
-        if d * 0.5 <= crate::thread_mill::EXTERNAL_DEPTH_PER_PITCH * p {
+        if d * 0.5 <= self.thread_form.tooth_height(p) {
             return Some(format!("a thread mill of {d} mm diameter leaves no core under the teeth of a {p} mm pitch"));
         }
         if self.kind == ToolKind::ThreadMill && self.flute_len < p {

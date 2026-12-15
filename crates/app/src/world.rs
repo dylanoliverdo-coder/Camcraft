@@ -16,9 +16,53 @@ pub fn new_world() -> World {
     init_flecs_os_api();
     // #321: a new document starts with no carried body cached.
     crate::rest::clear_carried_cache();
+    // #5933, #6629: a closed document's meshes leave the kept answers.
+    forget_closed_document();
     let world = World::new();
     schema::register_schema(&world);
     world
+}
+
+/// The blank document (#6880): a fresh [`new_world`], so every document
+/// singleton (units, machine, post, post options, program info, active
+/// setup, work offset, component table, material, ribbon pins, and any
+/// added later) is at its default by construction, never by a list kept
+/// by hand. Only the user's preferences carry over from `prev`
+/// ([`carry_preferences`]). The UI's New and MCP's `new_document` call
+/// this one function; the caller drops `prev` and its history.
+#[must_use]
+pub fn blank_document(prev: &World) -> World {
+    let blank = new_world();
+    carry_preferences(prev, &blank);
+    blank
+}
+
+/// Copy the window's preferences - the theme and the colour-vision remap
+/// (#877) - from the document being replaced into its replacement (a
+/// blank or an opened project). They belong to the user, not the
+/// document, so the project file neither saves nor loads them.
+pub fn carry_preferences(from: &World, to: &World) {
+    use crate::commands::{color_vision_of, color_vision_set, theme_of, theme_set};
+    theme_set(to, &theme_of(from));
+    color_vision_set(to, color_vision_of(from));
+}
+
+/// Drop every kept answer that names a released mesh: the model bounds
+/// in a setup's frame (#5933) and the selection Z span (#6629). Call it
+/// after a closed or replaced document's world and history let go of
+/// their meshes, so no `Weak` keeps a dead allocation until a later
+/// lookup.
+pub fn forget_closed_document() {
+    crate::setup_align::prune_bounds_memo();
+    crate::operation::prune_picks_z_memo();
+}
+
+/// Whether any kept answer still names the mesh allocation `w` points
+/// at (the lifecycle pins of the UI, #6629).
+#[doc(hidden)]
+#[must_use]
+pub fn holds_kept_mesh(w: &std::sync::Weak<[crate::geometry::Triangle]>) -> bool {
+    crate::setup_align::bounds_memo_holds(w) || crate::operation::picks_z_memo_holds(w)
 }
 
 /// Fill in flecs' process-global OS API (malloc, free, abort, the clock)
@@ -42,4 +86,29 @@ pub fn new_world() -> World {
 fn init_flecs_os_api() {
     static FLECS_OS_API: Once = Once::new();
     FLECS_OS_API.call_once(ecs_os_api::ensure_initialized);
+}
+
+#[cfg(test)]
+mod tests {
+    /// #379: no source of this crate but this module builds a world
+    /// itself; each world goes through [`super::new_world`].
+    #[test]
+    fn only_new_world_builds_a_world() {
+        fn walk(dir: &std::path::Path, hits: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).expect("the source folder").flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, hits);
+                } else if path.extension().is_some_and(|x| x == "rs") && !path.ends_with("src/world.rs") {
+                    let text = std::fs::read_to_string(&path).unwrap_or_default();
+                    if text.contains(concat!("World", "::new()")) {
+                        hits.push(path.display().to_string());
+                    }
+                }
+            }
+        }
+        let mut hits = Vec::new();
+        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut hits);
+        assert!(hits.is_empty(), "a world built past new_world: {hits:?}");
+    }
 }

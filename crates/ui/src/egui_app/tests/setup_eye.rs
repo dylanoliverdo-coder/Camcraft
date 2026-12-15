@@ -35,8 +35,8 @@ fn setup_row(state: &State, name: &str) -> (bool, usize) {
 fn a_setup_row_wears_an_eye_and_only_the_active_setup_is_shown() {
     let shell = two_setups();
     let state = &shell.state;
-    assert!(painted::has_eye(painted::Kind::Setup(true)));
-    assert!(painted::has_eye(painted::Kind::Setup(false)));
+    assert!(tree_rows::has_eye(tree_rows::Kind::Setup(true)));
+    assert!(tree_rows::has_eye(tree_rows::Kind::Setup(false)));
     assert!(!setup_row(state, "Setup2").0, "the active setup is shown");
     assert!(setup_row(state, "Setup1").0, "another setup is hidden by default");
 }

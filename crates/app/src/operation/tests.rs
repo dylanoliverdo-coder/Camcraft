@@ -31,7 +31,7 @@ fn params_sanity_gates() {
     // unresolved reference is never a lie there: refusing happens at
     // generate, by name.
     let world = crate::world::new_world();
-    let ok = OpParams::Face { holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
+    let ok = OpParams::Face { floor_stock: 0.0, holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
         stepover: 8.0,
         clearance_z: Height::fixed(5.0),
         cut_z: Height::fixed(-0.5),
@@ -45,7 +45,7 @@ fn params_sanity_gates() {
     assert!(ok.is_sane() && depth_sane(&world, None, None, &ok));
     // Staged facing is sane when it descends: a top below the
     // finished height, or a zero stepdown, is not.
-    let staged = OpParams::Face { holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
+    let staged = OpParams::Face { floor_stock: 0.0, holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
         stepover: 8.0,
         clearance_z: Height::fixed(5.0),
         cut_z: Height::fixed(-0.5),
@@ -57,7 +57,7 @@ fn params_sanity_gates() {
         picks: Default::default(),
     };
     assert!(staged.is_sane() && depth_sane(&world, None, None, &staged));
-    let low = OpParams::Face { holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
+    let low = OpParams::Face { floor_stock: 0.0, holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
         stepover: 8.0,
         clearance_z: Height::fixed(5.0),
         cut_z: Height::fixed(-0.5),
@@ -73,7 +73,7 @@ fn params_sanity_gates() {
         !depth_sane(&world, None, None, &low),
         "staged top below the finished height"
     );
-    let no_step = OpParams::Face { holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
+    let no_step = OpParams::Face { floor_stock: 0.0, holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
         stepover: 8.0,
         clearance_z: Height::fixed(5.0),
         cut_z: Height::fixed(-0.5),
@@ -85,7 +85,7 @@ fn params_sanity_gates() {
         picks: Default::default(),
     };
     assert!(!no_step.is_sane(), "stepdown must be positive when set");
-    let bad = OpParams::Pocket { rest: None, tilt: None, blend_radius: None,
+    let bad = OpParams::Pocket { floor_stock: 0.0, rest: None, tilt: None, blend_radius: None,
         links: crate::links::Links::PLANAR,
         stepover: f64::NAN,
         stock_to_leave: 0.0,
@@ -109,7 +109,7 @@ fn params_sanity_gates() {
     assert!(!bad.is_sane());
     // A depth range that runs upward is nonsense, refused at command
     // creation - not by the shape of the numbers but by their z's.
-    let up = OpParams::Trace { tilt: None,
+    let up = OpParams::Trace { tilt: None, edge: None,
         clearance_z: Height::fixed(5.0),
         retract_z: None,
         top_z: Height::fixed(-4.0),
@@ -134,7 +134,7 @@ fn stamp_follows_every_input() {
     // param path is deterministic here (Fixed heights resolve without
     // touching the world).
     let world = crate::world::new_world();
-    let a = OpParams::Face { holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
+    let a = OpParams::Face { floor_stock: 0.0, holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
         stepover: 8.0,
         clearance_z: Height::fixed(5.0),
         cut_z: Height::fixed(-0.5),
@@ -146,7 +146,7 @@ fn stamp_follows_every_input() {
         picks: Default::default(),
     };
     // (No struct-update syntax on enum variants: write it out.)
-    let b = OpParams::Face { holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
+    let b = OpParams::Face { floor_stock: 0.0, holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
         stepover: 8.0,
         clearance_z: Height::fixed(5.0),
         cut_z: Height::fixed(-0.6),
@@ -157,7 +157,7 @@ fn stamp_follows_every_input() {
         climb: true,
         picks: Default::default(),
     };
-    let c = OpParams::Face { holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
+    let c = OpParams::Face { floor_stock: 0.0, holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
         stepover: 8.0,
         clearance_z: Height::fixed(5.0),
         cut_z: Height::fixed(-0.5),
@@ -237,8 +237,11 @@ fn stamp_follows_every_input() {
     // appended behind that, to 46 - #1883's waterjet profile,
     // appended as the waterjet's own section, to 47 - #1894's multi-axis deburr,
     // appended behind that, to 48 - #2826's Rotary Flow, appended
-    // as the Multi-axis section's flow-line kind, to 49.)
-    assert_eq!(KindInfo::ALL.len(), 49);
+    // as the Multi-axis section's flow-line kind, to 49 - #4081's laser
+    // profile, appended as the laser cutter's own section, to 50 -
+    // #4587's center punch, appended in the plasma section, to 51 -
+    // #6462's Rotary Guided, appended in the Multi-axis section, to 52.)
+    assert_eq!(KindInfo::ALL.len(), 52);
     for (i, row) in KindInfo::ALL.iter().enumerate() {
         assert_eq!(row.ty.ordinal(), i, "row {i} out of step with ordinal");
         assert_eq!(row.tag as usize, i, "digest tag must equal table order");
@@ -257,7 +260,7 @@ fn face_stamp_moves_with_stepdown() {
     // answer for a staged one - and two stagings that cut different
     // stacks must not claim each other's cache either.
     let world = crate::world::new_world();
-    let face_with = |top_z: Option<Height>, stepdown: Option<f64>| OpParams::Face { holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
+    let face_with = |top_z: Option<Height>, stepdown: Option<f64>| OpParams::Face { floor_stock: 0.0, holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
         stepover: 8.0,
         clearance_z: Height::fixed(5.0),
         cut_z: Height::fixed(-0.5),
@@ -293,6 +296,7 @@ fn advanced_swarf_stamp_moves_with_passes() {
     let world = crate::world::new_world();
     let ladder = |passes: u32| OpParams::AdvancedSwarf {
         tolerance: 0.05,
+        chord_tolerance: None,
         stepover: None,
         clearance_z: Height::fixed(25.0),
         retract_z: None,
@@ -316,6 +320,7 @@ fn advanced_swarf_stamp_moves_with_passes() {
     assert_eq!(digest(&ladder(2)), digest(&ladder(2)));
     let plain = OpParams::Swarf {
         tolerance: 0.05,
+        chord_tolerance: None,
         stepover: None,
         clearance_z: Height::fixed(25.0),
         retract_z: None,
@@ -342,10 +347,15 @@ fn rotary_twins_stamp_apart_and_with_their_stepover() {
     let world = crate::world::new_world();
     let contour = OpParams::RotaryContour {
         tolerance: 0.05,
+        chord_tolerance: None,
         clearance_z: Height::fixed(25.0),
         retract_z: None,
         top_z: Height::fixed(10.0),
         bottom_z: Height::fixed(-5.0),
+        clearance_r: None,
+        retract_r: None,
+        top_r: None,
+        bottom_r: None,
         feed: 500.0,
         plunge_feed: 100.0,
         climb: true,
@@ -357,11 +367,16 @@ fn rotary_twins_stamp_apart_and_with_their_stepover() {
     };
     let parallel = |stepover: Option<f64>| OpParams::RotaryParallel {
         tolerance: 0.05,
+        chord_tolerance: None,
         stepover,
         clearance_z: Height::fixed(25.0),
         retract_z: None,
         top_z: Height::fixed(10.0),
         bottom_z: Height::fixed(-5.0),
+        clearance_r: None,
+        retract_r: None,
+        top_r: None,
+        bottom_r: None,
         feed: 500.0,
         plunge_feed: 100.0,
         climb: true,
@@ -398,6 +413,8 @@ fn rotary_offset_stamp_moves_with_its_wrap_numbers() {
             clearance_z: Height::fixed(25.0),
             top_z: Height::fixed(10.0),
             bottom_z: Height::fixed(-5.0),
+            clearance_r: None,
+            top_r: None,
             stepdown,
             feed: 800.0,
             plunge_feed: 150.0,
@@ -525,7 +542,7 @@ fn the_arc_entry_splits_the_stamp_and_leaves_the_others_alone() {
     // Arc op is never served a Ramp or Helix cache - and the three old
     // words keep the bytes they always wrote.
     let world = crate::world::new_world();
-    let pocket = |entry: Entry3D| OpParams::Pocket { rest: None,
+    let pocket = |entry: Entry3D| OpParams::Pocket { floor_stock: 0.0, rest: None,
         blend_radius: None,
         links: crate::links::Links::PLANAR,
         tilt: None,

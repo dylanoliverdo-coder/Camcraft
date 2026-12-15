@@ -10,7 +10,7 @@ use crate::geo2d::Region;
 use super::face::GenError;
 use super::adaptive_method::AdaptiveMethod;
 use super::level_rings::ring_plan;
-use super::pass_start::{PassStart, StartSide};
+use super::pass_start::{PassStart, StartSide, pass_start_fallbacks, uncounted};
 use super::pocket::{PocketParams, PocketStrategy};
 use super::pocket_hsm::{Planned, RINGS_FALLBACK, adaptive_ordered};
 
@@ -40,7 +40,7 @@ pub(crate) fn adaptive_passes_from(
     side: &StartSide,
 ) -> Result<Planned, GenError> {
     match side.start {
-        PassStart::Auto => adaptive_ordered(None, center, p, what, true, None, side.start, side.around_part),
+        PassStart::Auto => adaptive_ordered(None, center, p, what, true, None, side.start, side.around_part, None),
         PassStart::Outside => match side.stock.as_ref().filter(|s| !s.is_empty()) {
             Some(st) => adaptive_ordered(
                 Some(region),
@@ -51,6 +51,7 @@ pub(crate) fn adaptive_passes_from(
                 Some(st),
                 side.start,
                 side.around_part,
+                None,
             ),
             None => rings(region, center, p, what, side, "has no stock outline to start from in the air"),
         },
@@ -58,7 +59,7 @@ pub(crate) fn adaptive_passes_from(
             rings(region, center, p, what, side, "cannot start on a hole wall without a full-width slot")
         }
         PassStart::Inside => {
-            adaptive_ordered(Some(region), center, p, what, false, None, side.start, side.around_part)
+            adaptive_ordered(Some(region), center, p, what, false, None, side.start, side.around_part, None)
         }
     }
 }
@@ -92,10 +93,25 @@ fn rings(
         side.start.label()
     );
     let (passes, ring_notes) = ring_plan(region, center, p, s, side)?;
-    let mut notes = vec![note];
-    notes.extend(ring_notes);
-    Ok((passes, notes, s, None, Vec::new()))
+    Ok((passes, area_notes(note, ring_notes), s, None, Vec::new()))
 }
+
+/// The notes of one area that the Offset rings cut in place of the HSM
+/// plan (#3622). `note` names the fallback, and it is the one note that
+/// [`super::pocket_hsm::rings_fallbacks`] counts for the area. Where the
+/// completeness guard of the rings fell back too (`ring_notes`), `note`
+/// names the Auto order that was cut, and the guard's note loses its
+/// counted words: one area counts one time.
+pub(super) fn area_notes(note: String, ring_notes: Vec<String>) -> Vec<String> {
+    let note = match note.strip_suffix(IN_THAT_ORDER) {
+        Some(head) if pass_start_fallbacks(&ring_notes) > 0 => format!("{head} in the Auto order instead"),
+        _ => note,
+    };
+    std::iter::once(note).chain(ring_notes.into_iter().map(uncounted)).collect()
+}
+
+/// The last words of an Adaptive fallback note under Inside or Outside.
+const IN_THAT_ORDER: &str = " in that order instead";
 
 #[cfg(test)]
 #[path = "pocket_hsm_start_tests.rs"]

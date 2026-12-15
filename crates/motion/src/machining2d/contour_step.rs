@@ -23,7 +23,7 @@ use super::contour_entry::Engage;
 use super::contour_params::Lead;
 use super::contour_peck;
 use super::contour_wall_ramp::wall_ramp;
-use super::descent::feed_down;
+use super::descent::feed_down_over;
 
 /// What one level's engagement reads beyond the shared [`Engage`].
 pub(super) struct Step {
@@ -55,6 +55,15 @@ pub(super) struct Step {
     /// ring's first (`contour_peck::uncut_floor`); the dive pecks where it
     /// would go more than one stepdown below the floor under the disc.
     pub uncut: Option<f64>,
+}
+
+/// [`Step::opened`] for the descent of level `rzi` by `arm` (#2004): an
+/// earlier descent of the same arm opened the column down to `prev_z`.
+/// The arc entry never does (#5077): each level's arc starts where its
+/// own drop puts it, and the arc above passed that start shallower than
+/// `prev_z`, so the descent starts over the material's top.
+pub(super) fn column_opened(rzi: usize, arm: Entry3D, entry: Entry3D) -> bool {
+    arm != Entry3D::Arc && (rzi >= 2 || (rzi == 1 && arm == entry))
 }
 
 /// Structural refusals, each said once per path.
@@ -172,7 +181,8 @@ pub(super) fn engage_level(b: &mut PathBuilder, eng: &Engage, s: &Step, lead: &[
 fn graze(b: &mut PathBuilder, eng: &Engage, e2: Point2, z: f64, arm: Entry3D, uncut: Option<f64>) {
     let p = eng.p;
     let a = &p.links.approach;
-    if !a.center_cutting {
+    let over = p.over_stock(e2);
+    if !a.center_cutting && over {
         b.note_once(&format!(
             "{CENTER_CUT_REFUSAL} - the dive at the lead-in ({:.3}, {:.3}) is into material no helix or ramp can be proved beside; {}",
             e2.x,
@@ -181,7 +191,9 @@ fn graze(b: &mut PathBuilder, eng: &Engage, e2: Point2, z: f64, arm: Entry3D, un
         ));
     }
     let feed = a.plunge(p.plunge_feed);
-    contour_peck::dive(b, p, e2, z, uncut, eng.m.hop_z, feed, |b, d| feed_down(b, e2, d, p.entry_top(), eng.m, feed));
+    contour_peck::dive(b, p, e2, z, uncut, eng.m.hop_z, feed, |b, d| {
+        feed_down_over(b, e2, d, p.entry_top(), eng.m, feed, over)
+    });
 }
 
 /// What the user can change to lift the refusal. The Arc entry is already

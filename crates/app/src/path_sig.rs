@@ -4,25 +4,27 @@
 //! question reads a stored word instead of cloning and hashing every
 //! predecessor's path.
 //!
-//! Every float is hashed on the 1 um lattice ([`crate::cl::lattice`]),
-//! the form the project file stores a move in (`project::entity`'s
-//! `MoveDto`): a generated path and the same path saved and loaded
-//! then sign alike, so a dependent op's rest digest survives a reopen
-//! (#1351). A change of half a micron or more still moves the sign.
+//! Every float is hashed on the 1 um lattice ([`crate::cl::lattice`]):
+//! a generated path and the same path saved and loaded then sign alike,
+//! so a dependent op's rest digest survives a reopen (#1351). The
+//! project file writes each value exact since #5790, and a file that
+//! an earlier version wrote holds lattice-snapped values: the snap here
+//! makes both sign alike. A change of half a micron or more still moves
+//! the sign.
 //!
 //! Provenance: our own design (a content hash memoised at the write, the
 //! same idea as M5.3 A's geometry signature); no vendor material.
 
 use crate::cl::{lattice, Move};
 
-/// One float as the project file stores it: snapped to the lattice.
-/// Values already on the lattice hash exactly as they always did.
+/// One float snapped to the lattice before it is hashed. Values
+/// already on the lattice hash exactly as they always did.
 fn put(h: &mut impl std::hash::Hasher, v: f64) {
     h.write(&lattice(v).to_bits().to_le_bytes());
 }
 
 /// Identity of a cached path: every field a move carries, on the
-/// lattice the file keeps. The generators are deterministic functions
+/// 1 um lattice. The generators are deterministic functions
 /// of what the stamp digests, so equal paths here means the rest mask
 /// builds identically.
 pub fn of(moves: &[Move]) -> u64 {

@@ -20,6 +20,10 @@ use super::link::{self, Entry};
 use super::link_owner::{self, Owner};
 use super::wire::Stream;
 
+// #3850: one session for many calls (`--ui script`).
+mod session;
+pub use session::Session;
+
 /// How long a connect and the hello answer may take before a window is
 /// read as not answering (a stale file, a hung window).
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -299,42 +303,7 @@ pub fn read_answer_line(reader: &mut impl BufRead, limit: usize) -> Result<Strin
 /// # Errors
 /// See [`connect`]; or the session broke before the answer came.
 pub fn call(dir: &Path, select: &Select, tool: &str, args: &Value) -> Result<Value, LinkError> {
-    let (entry, stream) = connect(dir, select)?;
-    let lost = |e: std::io::Error| LinkError::Failed(format!("the link to {} broke: {e}", describe(&entry)));
-    let mut writer = stream.try_clone().map_err(lost)?;
-    let line = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": args } });
-    writeln!(writer, "{line}").and_then(|()| writer.flush()).map_err(lost)?;
-    let mut reader = BufReader::new(stream);
-    loop {
-        let text = match read_answer_line(&mut reader, MAX_ANSWER_LINE) {
-            Ok(t) => t,
-            Err(ReadLineError::Eof) => {
-                return Err(LinkError::Failed(format!(
-                    "the window {} closed the link before it answered",
-                    describe(&entry)
-                )));
-            }
-            Err(ReadLineError::TooLong { limit, .. }) => {
-                return Err(LinkError::Failed(format!(
-                    "the window {} sent an answer line exceeding the limit of {limit} bytes",
-                    describe(&entry)
-                )));
-            }
-            Err(ReadLineError::Io(e)) => {
-                return Err(LinkError::Failed(format!("the link to {} broke: {e}", describe(&entry))));
-            }
-        };
-        let Ok(msg) = serde_json::from_str::<Value>(text.trim()) else { continue };
-        // A notification (an idle note) has no id; only our answer counts.
-        if msg.get("id") != Some(&json!(1)) {
-            continue;
-        }
-        if let Some(result) = msg.get("result") {
-            return Ok(result.clone());
-        }
-        let why = msg["error"]["message"].as_str().unwrap_or("an unreadable answer");
-        return Err(LinkError::Failed(format!("the window refused the call: {why}")));
-    }
+    Session::open(dir, select)?.call(tool, args)
 }
 
 /// `--ui mcp`: a stdio bridge to the selected window's session, for an

@@ -7,10 +7,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::contributors;
 use crate::package::{self as pkg, PackageArgs, Packed};
 use crate::release::{Cut, ReleaseArgs, parse};
 use crate::release_bump::{bump_lock, bump_toml, check_notes, lock_diff_versions_only, unexpected_changes};
 use crate::release_pack::{self as pack, Os};
+
+mod packages;
+#[cfg(windows)]
+mod windows;
 
 struct Repo(PathBuf);
 
@@ -41,6 +46,7 @@ fn git(root: &Path, args: &[&str]) {
 
 const TOML: &str = "[workspace]\nmembers = [\"a\"]\n\n[workspace.package]\nversion = \"0.16.0\"\nedition = \"2024\"\n\n[workspace.dependencies]\nregex = { version = \"1\" }\n";
 const LOCK: &str = "# auto\nversion = 4\n\n[[package]]\nname = \"camcraft-app\"\nversion = \"0.16.0\"\ndependencies = [\n \"regex\",\n]\n\n[[package]]\nname = \"other\"\nversion = \"0.16.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"ab\"\n\n[[package]]\nname = \"xtask\"\nversion = \"0.16.0\"\n";
+const CONTRIBUTORS: &str = "[\n  \"A-contributor\",\n  \"z-contributor\"\n]\n";
 
 /// A fixture workspace: manifest, lock, notes for `version`, the shipped assets and docs.
 fn repo(branch: &str, version: &str) -> Repo {
@@ -70,6 +76,7 @@ fn repo(branch: &str, version: &str) -> Repo {
     ] {
         write(&root, f, "x");
     }
+    write(&root, contributors::MANIFEST, CONTRIBUTORS);
     git(&root, &["init", "-q", "-b", branch]);
     git(&root, &["add", "-A"]);
     git(&root, &["commit", "-q", "-m", "fixture"]);
@@ -145,6 +152,27 @@ fn preflight_ignores_the_files_the_cut_commits() {
 }
 
 #[test]
+fn contributors_manifest_writes_only_sorted_public_logins() {
+    let r = repo("main", "0.17.0");
+    write(&r.0, contributors::EXCLUDE, "# One login per line.\r\n  opt-OUT  \r\n\r\n");
+    let rows = [
+        "z-contributor\tUser", "an-automation\tBot", "A-contributor\tUser", "opt-out\tUser",
+        "neotech\tUser", "other[bot]\tUser", "A-contributor\tUser", "a-contributor\tUser",
+    ];
+    let manifest = r.0.join(contributors::MANIFEST);
+    std::fs::remove_file(&manifest).expect("start with no manifest");
+    contributors::update(&r.0, &rows.join("\r\n")).expect("write manifest");
+    assert_eq!(std::fs::read(&manifest).expect("manifest bytes"), CONTRIBUTORS.as_bytes());
+    let reversed: Vec<&str> = rows.into_iter().rev().collect();
+    contributors::update(&r.0, &reversed.join("\n")).expect("refresh manifest");
+    assert_eq!(std::fs::read(&manifest).expect("same bytes"), CONTRIBUTORS.as_bytes());
+    for invalid in ["name@example.test\tUser", "C:\\Users\\someone\tUser", "missing-type"] {
+        assert!(contributors::update(&r.0, invalid).is_err(), "refuse {invalid:?}");
+        assert_eq!(std::fs::read(&manifest).expect("previous bytes"), CONTRIBUTORS.as_bytes());
+    }
+}
+
+#[test]
 fn zip_layout_mirrors_release_yml() {
     let r = repo("release/v0.17.0", "0.17.0");
     let bin = r.0.join("bin");
@@ -155,9 +183,11 @@ fn zip_layout_mirrors_release_yml() {
         [
             "camcraft-ui.exe",
             "camcraft-cli.exe",
+            "camcraft-sim.exe",
             "post.exe",
             "assets/posts/fanuc.cps",
             "assets/machines/vmc.json",
+            contributors::MANIFEST,
             "assets/ui/cube.png",
             "assets/ui/fonts/sans.ttf",
             "assets/scripts/job.js",
@@ -173,15 +203,21 @@ fn zip_layout_mirrors_release_yml() {
     );
     assert_eq!(list[0].0, bin.join("camcraft-ui.exe"));
     let linux = pack::stage_list(&r.0, &bin, Os::Linux).expect("linux list");
-    assert_eq!(linux[2].1, PathBuf::from("post"), "no .exe off Windows");
+    assert_eq!(linux[2].1, PathBuf::from("camcraft-sim"), "the G-code simulator ships beside camcraft-ui (#2590)");
+    assert_eq!(linux[3].1, PathBuf::from("post"), "no .exe off Windows");
     // Staging copies every listed file (fake exes stand in for the build).
     for e in pack::EXES {
         write(&bin, &format!("{e}.exe"), "exe");
     }
     let stage = r.0.join("dist").join(pack::stage_name("0.17.0"));
-    assert_eq!(pack::stage(&list, &stage), Ok(16));
+    assert_eq!(pack::stage(&list, &stage), Ok(18));
+    assert!(stage.join("camcraft-sim.exe").is_file(), "camcraft-sim is staged beside camcraft-ui (#2590)");
+    assert_eq!(std::fs::read(stage.join(contributors::MANIFEST)).expect("staged contributor manifest"), CONTRIBUTORS.as_bytes());
     assert!(stage.join("assets/ui/fonts/sans.ttf").is_file());
     assert!(stage.join("examples/first-part.camproj").is_file() && stage.join("examples/models/first-part.obj").is_file());
+    std::fs::remove_file(r.0.join(contributors::MANIFEST)).expect("remove contributor manifest");
+    assert!(pack::stage_list(&r.0, &bin, Os::Windows).expect_err("no manifest").contains(contributors::MANIFEST));
+    write(&r.0, contributors::MANIFEST, CONTRIBUTORS);
     std::fs::remove_file(r.0.join("NOTICE")).expect("rm NOTICE");
     assert!(pack::stage_list(&r.0, &bin, Os::Windows).expect_err("no NOTICE").contains("NOTICE"));
     std::fs::remove_dir_all(r.0.join("examples")).expect("rm examples");
@@ -195,9 +231,12 @@ fn release_build_never_builds_xtask() {
         for step in pack::build_steps(os) {
             assert!(!step.iter().any(|a| a == "xtask"), "{os:?}: {step:?}");
             assert!(step.iter().any(|a| a == "-p"), "{os:?} builds named packages only");
+            assert!(step.iter().any(|a| a == "camcraft-simview"), "{os:?} builds camcraft-sim (#2590): {step:?}");
         }
     }
-    assert_eq!(pack::build_steps(Os::Macos).len(), 2, "universal: both architectures");
+    let mac = pack::build_steps(Os::Macos);
+    assert_eq!(mac.len(), 1, "macOS release builds Apple Silicon only (#5844)");
+    assert!(mac[0].iter().any(|a| a == "aarch64-apple-darwin"), "macOS target is Apple Silicon: {mac:?}");
 }
 
 #[test]
@@ -311,10 +350,11 @@ fn package_dry_run_lists_the_release_yml_tree_on_any_host() {
         let mut out = Vec::new();
         let p = pkg::package(&r.0, &pkg_args(Some("0.17.0"), &r.0, true), os, &mut |l| out.push(l)).expect("dry");
         let stage = r.0.join("dist").join("camcraft-0.17.0-win-x64");
-        assert_eq!(p, Packed { version: "0.17.0".into(), stage: stage.clone(), zip: r.0.join("dist/camcraft-0.17.0-win-x64.zip"), files: 16 });
+        assert_eq!(p, Packed { version: "0.17.0".into(), stage: stage.clone(), zip: r.0.join("dist/camcraft-0.17.0-win-x64.zip"), files: 18 });
         let listed: Vec<&str> = out.iter().filter_map(|l| l.strip_prefix("[dry-run]   ")).collect();
-        assert_eq!(listed[..3], ["camcraft-ui.exe", "camcraft-cli.exe", "post.exe"], "{os:?}: always the win-x64 exes");
-        assert_eq!(listed.len(), 16);
+        assert_eq!(listed[..4], ["camcraft-ui.exe", "camcraft-cli.exe", "camcraft-sim.exe", "post.exe"], "{os:?}: always the win-x64 exes");
+        assert_eq!(listed.len(), 18);
+        assert!(listed.contains(&contributors::MANIFEST));
         assert!(out.iter().any(|l| l.contains("Compress-Archive")));
         assert!(!r.0.join("dist").exists(), "a dry run writes nothing");
     }
@@ -339,7 +379,7 @@ fn package_reports_what_github_actions_steps_read() {
         version: "0.17.0".into(),
         stage: PathBuf::from("dist/camcraft-0.17.0-win-x64"),
         zip: PathBuf::from("dist/camcraft-0.17.0-win-x64.zip"),
-        files: 16,
+        files: 17,
     };
     let out = p.github_output();
     assert_eq!(out[0], "version=0.17.0", "release.yml's windows job output `version`");
@@ -355,25 +395,4 @@ fn package_reports_what_github_actions_steps_read() {
     let text = std::fs::read_to_string(&f).expect("read");
     assert_eq!(text.lines().count(), 4);
     assert!(text.starts_with("version=0.17.0\n"));
-}
-
-#[cfg(windows)]
-#[test]
-fn package_stages_and_zips_on_windows() {
-    let r = repo("main", "0.17.0");
-    for e in pack::EXES {
-        write(&r.0.join("bin"), &format!("{e}.exe"), "exe");
-    }
-    let mut out = Vec::new();
-    let p = pkg::package(&r.0, &pkg_args(Some("0.17.0"), &r.0, false), Os::Windows, &mut |l| out.push(l))
-        .expect("package");
-    assert_eq!(p.files, 16);
-    assert!(p.stage.join("post.exe").is_file() && p.stage.join("assets/ui/fonts/sans.ttf").is_file());
-    assert!(p.zip.is_file(), "{out:?}");
-    // The release cut's zip phase is this same function: its dry run prints the same file list.
-    let rc = repo("release/v0.17.0", "0.17.0");
-    let mut cut = Cut::new(&rc.0, ReleaseArgs { skip_gate: true, skip_build: true, ..args("0.17.0") }, Os::Windows);
-    assert_eq!(cut.phases(), Ok(()));
-    let listed: Vec<&String> = cut.out.iter().filter(|l| l.starts_with("[dry-run]   ")).collect();
-    assert_eq!(listed.len(), 16, "{:?}", cut.out);
 }

@@ -24,7 +24,7 @@ use crate::interact::{feature_segments, project_uv};
 use crate::state::State;
 
 /// The pick violet (`interact::feature_lines`' own colour), 0..255.
-pub const PICK_RGB8: [u8; 3] = [184, 112, 219];
+pub const PICK_RGB8: [u8; 3] = crate::egui_app::theme::LineInks::DARK_GROUND.pick8;
 /// A picked face's fill: the violet, this opaque (of 255).
 pub const FACE_ALPHA: u8 = 96;
 /// A picked edge's stroke width (px) - bold; the hover outline is 1 px.
@@ -52,6 +52,10 @@ fn draft_picks(state: &State) -> Vec<GeoSel> {
     if let Some(d) = state.plane_pick.as_ref().filter(|d| d.picking) {
         return d.picks.clone();
     }
+    // #4565: the Model page's face, armed or previewed.
+    if let Some(picks) = crate::model_align_pick::shown_picks(state) {
+        return picks;
+    }
     if let Some(d) = &state.points_pick {
         return d.picks.clone();
     }
@@ -72,7 +76,10 @@ pub fn align_marks(state: &State, aspect: f64) -> AlignMarks {
         }
         let Some(e) = model::find_by_name(&state.world, &g.entity) else { continue };
         let Some(features) = model::features_of(&state.world, &e) else { continue };
-        let loc = camcraft_app::setup_align::view_pose(&state.world, &e).unwrap_or_default();
+        // #4565: a previewed model wears its fill where the preview draws it.
+        let loc = crate::model_align_pick::preview_pose(state, &g.entity)
+            .or_else(|| camcraft_app::setup_align::view_pose(&state.world, &e))
+            .unwrap_or_default();
         let uv = |p: Point3| {
             let w = transform_point(p, loc.pos, loc.rot);
             project_uv(&mvp, [w.x, w.y, w.z])
@@ -128,7 +135,7 @@ pub fn paint(painter: &egui::Painter, rect: egui::Rect, state: &State, aspect: f
         painter.line_segment([to_px(*a), to_px(*bb)], egui::Stroke::new(EDGE_PX, ink));
     }
     let disc = egui::Color32::from_rgba_unmultiplied(r, g, b, POINT_ALPHA);
-    let rim = egui::Stroke::new(1.5, egui::Color32::from_rgb(245, 240, 250));
+    let rim = egui::Stroke::new(1.5, crate::egui_app::theme::current().pick_rim);
     for p in &m.points {
         painter.circle(to_px(*p), POINT_RADIUS_PX, disc, rim);
     }

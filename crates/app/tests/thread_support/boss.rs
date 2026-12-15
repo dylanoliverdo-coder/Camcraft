@@ -89,6 +89,7 @@ pub fn external(bosses: Vec<Hole>, pitch: Option<f64>, hand: ThreadHand, climb: 
 /// `leave` on the boss's wall.
 pub fn clearing(bottom: f64, leave: f64) -> OpParams {
     OpParams::Contour {
+        floor_stock: 0.0,
         tilt: None,
         stock_to_leave: leave,
         clearance_z: Height::fixed(TOP + 10.0),
@@ -110,6 +111,8 @@ pub fn clearing(bottom: f64, leave: f64) -> OpParams {
         blend_turns: false, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: Default::default(),
     }
 }

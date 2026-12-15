@@ -211,6 +211,13 @@ impl OpParams {
                             w(h, v);
                         }
                     }
+                    // #4740: the start count sets the lead - bytes only
+                    // for a multi-start thread, so every earlier plan's
+                    // digest is unchanged.
+                    if infeed_plan.starts != 1 {
+                        h.write_u8(0xDA);
+                        h.write_u8(infeed_plan.starts);
+                    }
                     for v in [infeed_plan.flank_angle, infeed_plan.min_depth, infeed_plan.finish_allowance] {
                         w(h, v);
                     }

@@ -7,7 +7,7 @@
 //! Provenance: our own page law; no vendor material consulted.
 
 use egui::accesskit::{Role, Toggled};
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
 use camcraft_app::geo2d::Point2;
@@ -19,6 +19,22 @@ use super::super::dialog_tests::{face, opened, page};
 use super::super::op_tabs::{SEC_GEO, SEC_LEADS};
 use super::{EXIT_GROUP, START_GROUP};
 use crate::state::State;
+
+// #3325: the Trace's typed groups (a module of its own, the 400-line law).
+#[path = "start_exit_trace_tests.rs"]
+mod trace;
+// #3325: the Wire Contour's groups.
+#[path = "start_exit_wire_tests.rs"]
+mod wire;
+// #4674: the Face and hole viewport picks.
+#[path = "start_exit_hole_pick_tests.rs"]
+mod hole_pick;
+// #6098: Pick holes - one hole in or out of the list.
+#[path = "hole_list_pick_tests.rs"]
+mod hole_list_pick;
+// #6370: Drill hole count, Detect holes and the depth summary.
+#[path = "drill_summary_tests.rs"]
+mod drill_summary;
 
 fn kind(label: &str) -> usize {
     KindInfo::ALL.iter().position(|k| k.label == label).expect("the kind")
@@ -103,6 +119,8 @@ fn a_typed_start_point_applies_through_the_history_and_undoes() {
         .expect("editing")
         .type_text("12.5");
     harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
     assert!(same(draft(&harness).0, 12.5, 0.0), "the draft took the typed X: {:?}", draft(&harness));
     assert_eq!(live(harness.state()), (None, None), "the world waits for Apply");
 
@@ -178,12 +196,48 @@ fn the_slot_lead_tab_has_both_point_groups_and_takes_a_start() {
 }
 
 #[test]
+fn the_trochoidal_slot_lead_tab_seeds_both_authored_ends_and_applies() {
+    let prm = crate::operations::retype(&face(), kind("Trochoidal slot"));
+    let OpParams::TrochoidalSlot { a, b, .. } = &prm else {
+        panic!("expected a Trochoidal Slot");
+    };
+    let ends = (Some(*a), Some(*b));
+    let mut state = opened(prm);
+    state.op_tab = SEC_LEADS;
+    let mut harness = page(state);
+    harness.run();
+    assert_eq!(draft(&harness), (None, None));
+    for (group, pick, rows, expected) in [
+        (EXIT_GROUP, "Pick exit", ["Exit X", "Exit Y"], (None, ends.1)),
+        (START_GROUP, "Pick start", ["Start X", "Start Y"], ends),
+    ] {
+        assert_eq!(harness.query_all_by_label(group).count(), 1);
+        assert!(harness.query_by_label(pick).is_some());
+        let switch = on_row(&harness, group, Role::CheckBox);
+        assert_eq!(switch.accesskit_node().toggled(), Some(Toggled::False));
+        switch.scroll_to_me();
+        harness.run_steps(4);
+        on_row(&harness, group, Role::CheckBox).click();
+        harness.run();
+        assert_eq!(draft(&harness), expected, "{group} seeds its authored end");
+        for row in rows {
+            assert!(harness.query_by_label(row).is_some(), "{row}");
+        }
+    }
+    assert_eq!(live(harness.state()), (None, None));
+    harness.get_by_label("Apply").click();
+    harness.run();
+    harness.state_mut().drain_actions();
+    assert_eq!(live(harness.state()), ends);
+}
+
+#[test]
 fn kinds_without_a_picked_start_say_so_by_name() {
-    // #3324: the maintainer's 2D Offset, a lead-tab kind (2D Pocket) and
-    // a Geometry-only kind (Engrave; the Face takes its picks since
-    // #3326): each draws both groups, no switch and no X / Y row, and a
+    // #3324: a lead-tab kind (2D Pocket) and a Geometry-only kind
+    // (Circular; Trace, Engrave and 2D Offset take picks since #3325):
+    // each draws both groups, no switch and no X / Y row, and a
     // line that says why the pick is not taken.
-    for label in ["2D Offset", "2D Pocket", "Engrave"] {
+    for label in ["2D Pocket", "Circular"] {
         let mut state = opened(crate::operations::retype(&face(), kind(label)));
         state.op_tab = SEC_LEADS;
         let mut harness = page(state);
@@ -281,75 +335,6 @@ fn the_hole_kinds_type_their_first_and_last_hole() {
         }
         assert!(harness.query_all_by_label_contains("is refused by name").count() >= 2, "{label}: each group says the law");
     }
-}
-
-#[test]
-fn the_wire_geometry_tab_shows_the_start_hole_and_an_editable_exit() {
-    let mut state = opened(face());
-    let machine = camcraft_app::machine::parse_mch(include_str!("../../../app/tests/edm/wire-iso-fixture.mch"))
-        .expect("wire machine fixture");
-    state.pending.push_back(crate::state::CommandKind::EditMachineApply {
-        path: "wire-test.mch".into(), machine: Box::new(machine),
-    });
-    state.pending.push_back(crate::state::CommandKind::AddTool {
-        name: "EDM-W025".into(), tool: camcraft_app::wire_tools::wire_tool(0.25),
-    });
-    state.drain_actions();
-    crate::actions::add_operation(&mut state, kind("Wire Contour"));
-    state.drain_actions();
-    state.sync_ops_ui();
-    if let OpParams::WireContour(wire) = &mut state.op_ui.params {
-        wire.picks.start = vec![PathPick::xy(Point2::new(2.0, 3.0))];
-        wire.picks.exit = vec![PathPick::xy(Point2::new(7.0, 8.0))];
-    }
-    state.op_tab = super::super::op_tabs::SEC_GEO;
-    let mut harness = page(state);
-    harness.run();
-    for label in [START_GROUP, EXIT_GROUP, "Start hole stated", "Start hole X", "Start hole Y", "Exit point stated", "Exit X", "Exit Y", "Clear exit"] {
-        assert!(harness.query_by_label(label).is_some(), "Wire Contour has {label} on Geometry");
-    }
-    assert_eq!(harness.query_all_by_label_contains(super::NOT_TAKEN).count(), 0, "the wire takes both picks");
-    assert!(same(draft(&harness).1, 7.0, 8.0), "the saved exit is preserved while drawn");
-    harness.get_by_label("Apply").click();
-    harness.run();
-    harness.state_mut().drain_actions();
-    let name = harness.state().selected_operation().expect("selected wire operation");
-    let committed_exit = |state: &State| {
-        let op = model::find_by_name(&state.world, &name)
-            .and_then(|e| model::operation_of(&state.world, &e)).expect("wire operation");
-        points(&op.params).1
-    };
-    assert!(same(committed_exit(harness.state()), 7.0, 8.0), "Apply stores the exit");
-    harness.get_by_label(START_GROUP).click();
-    harness.run();
-    for label in ["Start hole stated", "Start hole X", "Start hole Y"] {
-        assert!(harness.query_by_label(label).is_none(), "{label} folds with the Start point group");
-    }
-    assert!(harness.query_by_label(EXIT_GROUP).is_some(), "folding the start leaves the exit group visible");
-    let OpParams::WireContour(wire) = &harness.state().op_ui.params else { panic!("wire draft") };
-    assert_eq!(
-        wire.picks.first(PickRole::Start).map(|p| [p.xy.x, p.xy.y]),
-        Some([2.0, 3.0]),
-        "folding the group preserves the threading point"
-    );
-    harness.get_by_label("Clear exit").click();
-    harness.run();
-    assert_eq!(draft(&harness).1, None, "Clear exit restores the automatic exit");
-    assert!(harness.query_by_label("Exit X").is_none(), "the cleared exit rows leave the tree");
-    assert!(same(committed_exit(harness.state()), 7.0, 8.0), "clearing waits for Apply");
-    harness.get_by_label("Apply").click();
-    harness.run();
-    harness.state_mut().drain_actions();
-    assert_eq!(committed_exit(harness.state()), None, "Apply clears the stored exit");
-    let st = harness.state_mut();
-    assert!(st.history.undo(&st.world));
-    assert!(same(committed_exit(harness.state()), 7.0, 8.0), "undo restores the stated exit");
-    let st = harness.state_mut();
-    assert!(st.history.redo(&st.world));
-    assert_eq!(committed_exit(harness.state()), None, "redo clears the stated exit again");
-    harness.get_by_label("Exit point stated").click();
-    harness.run();
-    assert!(same(draft(&harness).1, 0.0, 0.0), "the switch seeds an exit for typing");
 }
 
 #[test]

@@ -51,7 +51,37 @@ impl Stock {
                     return Ok(());
                 }
                 let tool = SdfTool::Flat { r, flank: spanning_flank(f) };
-                f.subtract(m, &tool, chord_tol).map_err(|e| named_op(0, e))
+                f.subtract_batch_fitted(std::slice::from_ref(m), &tool, chord_tol).map_err(|e| named_op(0, e))
+            }
+        }
+    }
+
+    /// [`Stock::subtract_flat`] for a tool with the corner radius `c`
+    /// (#4967): a bull nose, and a ball at `c = r`. The moves carry tip
+    /// positions. A `c` that is not over 0 is the flat call.
+    pub fn subtract_tip(&mut self, m: &Move, r: f64, c: f64, chord_tol: f64) -> Result<(), StockError> {
+        if c.is_nan() || c <= 0.0 || r.is_nan() || r <= 0.0 {
+            return self.subtract_flat(m, r, chord_tol);
+        }
+        if let Some(k) = first_posed(std::slice::from_ref(m)) {
+            return Err(StockError::Invalid(format!("move {k}: {POSED_REFUSAL}")));
+        }
+        match self {
+            Stock::Column(d) if c >= r => {
+                d.subtract_ball(m, r, chord_tol);
+                Ok(())
+            }
+            Stock::Column(d) => {
+                d.subtract_bull(m, r, c, chord_tol);
+                Ok(())
+            }
+            Stock::Field(f) => {
+                if m.kind == MoveKind::Rapid || !m.is_finite() {
+                    return Ok(());
+                }
+                let corner = c.min(r);
+                let tool = SdfTool::BullNose { r, corner, flank: spanning_flank(f).max(corner) };
+                f.subtract_batch_fitted(std::slice::from_ref(m), &tool, chord_tol).map_err(|e| named_op(0, e))
             }
         }
     }
@@ -71,7 +101,7 @@ impl Stock {
                 }
                 let chord_tol = (f.cell() * 0.25).max(1e-9);
                 let tool = SdfTool::Flat { r, flank: spanning_flank(f) };
-                f.subtract(&Move::new(MoveKind::Feed, a, b, None), &tool, chord_tol)
+                f.subtract_batch_fitted(&[Move::new(MoveKind::Feed, a, b, None)], &tool, chord_tol)
             }
         }
     }

@@ -51,6 +51,7 @@ fn contour5d(start: Option<(f64, f64)>, exit: Option<(f64, f64)>) -> camcraft_ap
     let pick = |(x, y)| camcraft_app::path_picks::PathPick::xy(Point2::new(x, y));
     let params = OpParams::Contour5D {
         tolerance: 0.1,
+        chord_tolerance: None,
         clearance_z: Height::fixed(25.0),
         retract_z: None,
         top_z: Height::fixed(11.0),
@@ -73,7 +74,7 @@ fn contour5d(start: Option<(f64, f64)>, exit: Option<(f64, f64)>) -> camcraft_ap
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     }
 }
 

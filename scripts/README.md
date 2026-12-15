@@ -78,8 +78,9 @@ filter by default, the exact fn name with `--exact`. A match that is
 
 `cargo xtask release` cuts a release (xtask/src/release*.rs, #749):
 preflight, the release gate tier (in process), version bump, commits
-(`--no-tag` on a `release/vX.Y.Z` branch: no tag - main is tagged after the
-release PR merges, AGENTS.md "A cut goes PR review"), release build of the
+(`--no-tag` on a `release/vX.Y.Z` branch: no tag - `cut.yml` tags the gated
+tip of that branch, AGENTS.md "A cut goes split -> gate -> tag -> merge
+back"), release build of the
 product packages, signing (Windows, if configured), the portable zip (the
 section below, `cargo xtask package`) and, on request, the installer
 (Windows). On Linux and macOS the packaging phase runs that OS's
@@ -104,7 +105,7 @@ this, so the local cut and the published release cannot drift apart.
     cargo xtask package [--version X.Y.Z] [--out dist] [--bin-dir target/release] [--dry-run]
 
 - Stages `<out>/camcraft-<ver>-win-x64/`: `camcraft-ui.exe`,
-  `camcraft-cli.exe`, `post.exe` from `--bin-dir`; `assets/{posts,machines,
+  `camcraft-cli.exe`, `camcraft-sim.exe`, `post.exe` from `--bin-dir`; `assets/{posts,machines,
   ui,scripts,themes}`; `RELEASE_NOTES.md`, `TESTING.md`, `LICENSE`, `NOTICE`.
   Then zips that folder to `<out>/camcraft-<ver>-win-x64.zip` with
   PowerShell's `Compress-Archive` (`pwsh` when on PATH, else Windows
@@ -184,9 +185,10 @@ is the local-thumbprint route).
 
 ### macOS signing and notarization (#1642)
 
-`package-macos.sh` can sign the universal app and disk image with Developer
-ID and submit them to Apple for notarization. It works in `release.yml` and
-when run locally on macOS with Xcode tools.
+`package-macos.sh` packages the Apple Silicon app and disk image by default
+(or a universal app with `--universal`), and can sign and submit them to Apple
+for notarization with Developer ID. It works in `build-macos.yml` (called by
+`release.yml`) and when run locally on macOS with Xcode tools.
 
 Export one Developer ID Application identity, including its private key, as
 a password-protected PKCS#12 file. Include the matching Apple Developer ID

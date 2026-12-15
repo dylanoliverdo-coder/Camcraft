@@ -35,6 +35,10 @@ fn params() -> PlasmaParams {
         pierce_delay: None,
         model_excess: 0.0,
         file_tolerance: false,
+        rules: Default::default(),
+        tabs: None,
+        leads: Default::default(),
+        finish: Default::default(),
     }
 }
 
@@ -229,6 +233,7 @@ fn open_runs_are_cut_on_their_centre_line_and_nested() {
     let rec = path.plasma.unwrap();
     assert_eq!((rec.torches[0].role, rec.torches[0].parent), (ContourRole::Open, Some(1)));
 }
+mod open_cut_order;
 
 #[test]
 fn the_torch_records_round_trip_through_the_cl_text() {

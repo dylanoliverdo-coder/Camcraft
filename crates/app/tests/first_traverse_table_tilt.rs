@@ -24,7 +24,10 @@
 //! Gate map (#3100): covers post::dialect (turns_rotaries_first), app::operation (first_traverse_posed,
 //! generate), sim::verify (first_traverse_posed).
 
-use camcraft_app::commands::{AddTool, CreateOperation, GenerateOperation, History, LoadMachine, SelectPost, SetStock, SetWcsOrigin};
+use camcraft_app::commands::{
+    AddTool, CreateOperation, CreateSetup, GenerateOperation, History, LoadMachine, SelectPost, SetSetupWcsFromPivot,
+    SetStock, SetWcsOrigin,
+};
 use camcraft_app::geometry::{Point3, IDENTITY_Q};
 use camcraft_app::machine::parse_mch;
 use camcraft_app::operation::{Height, OpParams, OpStatus, SrcRef, Tilt};
@@ -43,6 +46,8 @@ const ORIGIN_Z: f64 = 20.0;
 enum Rig {
     /// A about X on the table.
     TableA,
+    /// A about X on the table, with stated clearance for the index swing.
+    TableAClear,
     /// A about X on the table, B about Y on A.
     Trunnion,
 }
@@ -53,7 +58,7 @@ fn machine_text(rig: Rig) -> String {
     };
     let head = r#"{ "id": "hed", "name": "head", "type": "head", "spindle": { "min_speed": 50.0, "max_speed": 15000.0 } }"#;
     let (table, b) = match rig {
-        Rig::TableA => (rot("ra", "A", "[1.0, 0.0, 0.0]", ""), ""),
+        Rig::TableA | Rig::TableAClear => (rot("ra", "A", "[1.0, 0.0, 0.0]", ""), ""),
         Rig::Trunnion => (rot("ra", "A", "[1.0, 0.0, 0.0]", &format!(r#", "parts": [ {} ]"#, rot("rb", "B", "[0.0, 1.0, 0.0]", ""))), r#", "B": { "coordinate": 4 }"#),
     };
     format!(
@@ -91,17 +96,31 @@ fn face_on(rig: Rig, a_deg: f64, b_deg: f64, over: f64) -> (World, OpStatus, Vec
 fn face_posted(rig: Rig, a_deg: f64, b_deg: f64, over: f64, post: Option<PostRef>) -> (World, OpStatus, Vec<Warning>, Vec<String>) {
     let world = camcraft_app::world::new_world();
     let mut h = History::default();
-    let m = parse_mch(&machine_text(rig)).unwrap_or_else(|e| panic!("test machine: {e}"));
+    let mut m = parse_mch(&machine_text(rig)).unwrap_or_else(|e| panic!("test machine: {e}"));
+    if matches!(rig, Rig::TableAClear) {
+        let a = m.axes.iter_mut().find(|a| a.name == "A").expect("table A");
+        a.nose_to_axis = Some(250.0);
+        a.axis_to_table = Some(100.0);
+    }
     h.execute(&world, LoadMachine::new(&world, "test-table-tilt.mch".into(), Some(m)).expect("machine"));
     if let Some(p) = post {
         h.execute(&world, SelectPost::new(&world, p).expect("post"));
     }
     h.execute(&world, SetWcsOrigin::new(&world, Location { pos: Point3::ZERO, rot: IDENTITY_Q }).expect("G54 on the lines"));
+    // #5455: the setup states that G54 is on the rotary lines.
+    h.execute(&world, CreateSetup::new(&world, None, None).expect("setup"));
+    h.execute(&world, SetSetupWcsFromPivot::new(&world, "Setup1", Some([0.0; 3])).expect("pivot"));
     let at = Location { pos: Point3::ZERO, rot: IDENTITY_Q };
     h.execute(&world, SetStock::new(&world, StockShape::Box { dx: 60.0, dy: 60.0, dz: 20.0 }, at).expect("stock"));
-    let t = catalog().into_iter().find(|(n, _)| *n == "EM-0400-2FL").map(|(_, t)| t).expect("catalog");
+    let mut t = catalog().into_iter().find(|(n, _)| *n == "EM-0400-2FL").map(|(_, t)| t).expect("catalog");
+    if matches!(rig, Rig::TableAClear) {
+        // This synthetic long-flute cutter clears the tilted stock.
+        // Keep the stock, tool-body checks and all verdicts intact.
+        t.flute_len = 80.0;
+    }
     h.execute(&world, AddTool::new(&world, "EM-0400-2FL", t).expect("tool"));
     let p = OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         tilt: Some(Tilt { basis_version: 1, a_deg, b_deg, origin: [0.0, 0.0, ORIGIN_Z] }),
         blend_turns: false,
@@ -157,6 +176,25 @@ fn a_3_2_plane_under_the_work_a_turning_table_can_leave_turned_up_is_refused_by_
 }
 
 #[test]
+fn the_posed_verdict_alone_refuses_the_post_by_operation_name() {
+    let (world, status, warns) = face_on(Rig::TableAClear, 30.0, 0.0, 16.0);
+    assert_eq!(status, OpStatus::Ok);
+    let problems = posting::verification_gate(&world);
+    assert!(!problems.iter().any(|p| p.contains("index") || p.contains("nose_to_axis")), "the index swing must not mask the posed refusal: {problems:?}");
+    let blocking: Vec<_> = warns.iter().filter(|w| w.blocks_post()).collect();
+    assert_eq!(blocking.len(), 1, "only the posed verdict blocks: {warns:?}");
+    assert!(matches!(blocking[0], Warning::FirstTraverseLow { at: 0, fixture: false, tilted: true, .. }));
+    let err = posting::post_setup_unwritten(&world).expect_err("the posed verdict must hold the post");
+    assert!(err.contains("Face1: the first rapid (move 0) comes from an unknown position at the clearance height 36.000 mm, under the stock top at 38.735 mm (both measured along the tilted tool axis) - raise the clearance height by at least 2.735 mm"), "{err}");
+    // Changing only the clearance removes the posed verdict and posts.
+    let (world, status, warns) = face_on(Rig::TableAClear, 30.0, 0.0, 20.0);
+    assert_eq!(status, OpStatus::Ok);
+    assert_eq!(low(&warns), None, "{warns:?}");
+    assert!(posting::verification_gate(&world).is_empty(), "the control clears the verification gate");
+    posting::post_setup_unwritten(&world).expect("the control must post, not fail another clause");
+}
+
+#[test]
 fn a_3_2_plane_over_every_pose_of_a_turning_table_passes() {
     let (_, status, warns) = face_on(Rig::TableA, 30.0, 0.0, 20.0);
     assert_eq!(status, OpStatus::Ok);
@@ -179,6 +217,41 @@ fn a_post_that_turns_the_table_first_reads_the_plane_at_its_own_pose() {
     assert_eq!(status, OpStatus::Ok);
     assert_eq!(low(&warns), None, "{warns:?}");
     assert!(!notes.iter().any(|n| n.contains("rotariesBeforeTraverse")), "{notes:?}");
+}
+
+/// #5769: a script given at post time is judged in its own first-traverse
+/// order, not in the mounted post's. The Fanuc script sends X/Y before
+/// the rotary words, so the plane 16 over the origin is refused under a
+/// Fanuc mount AND under a Tormach PathPilot mount (which turns A first,
+/// so its own cache holds no posed verdict), with no regeneration.
+#[test]
+fn a_script_given_at_post_time_is_judged_in_its_own_order_under_each_mount() {
+    let fanuc = posting::builtin_post_text("Fanuc").expect("fanuc.cps");
+    let tormach = posting::builtin_post_text("Tormach PathPilot").expect("tormach.cps");
+    let dir = std::env::temp_dir().join(format!("camcraft_5769_explicit_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let refusal = "Face1: the first rapid (move 0) comes from an unknown position at the clearance height 36.000 mm, under the stock top at 38.735 mm (both measured along the tilted tool axis) - raise the clearance height by at least 2.735 mm";
+    for mount in ["Fanuc", "Tormach PathPilot"] {
+        let (world, status, warns, _) = face_posted(Rig::TableAClear, 30.0, 0.0, 16.0, Some(PostRef::Named(mount.into())));
+        assert_eq!(status, OpStatus::Ok, "{mount}");
+        assert_eq!(low(&warns).is_some(), mount == "Fanuc", "{mount}: the cache holds the mounted post's order: {warns:?}");
+        let out = dir.join(format!("{}.nc", mount.replace(' ', "_")));
+        let err = posting::post_script(&world, &out, fanuc).expect_err("the Fanuc script must not post this plane");
+        assert!(err.contains(refusal), "{mount} mounted, one file: {err}");
+        assert!(!out.exists(), "{mount}: a refused post writes nothing");
+        let err = posting::post_mounts_script(&world, &out, fanuc).map(|_| ()).expect_err("the Fanuc script must not post this plane per mount");
+        assert!(err.contains(refusal), "{mount} mounted, per mount: {err}");
+        let err = posting::post_per_op_script(&world, &dir, "explicit", fanuc).map(|_| ()).expect_err("the Fanuc script must not post this plane per operation");
+        assert!(err.contains(refusal), "{mount} mounted, per operation: {err}");
+        assert!(!out.exists(), "{mount}: a refused post writes nothing");
+        if mount != "Fanuc" {
+            // The control: the same document posts through the script
+            // that turns A at the safe Z first, mounted or given.
+            posting::post_setup_unwritten(&world).expect("the Tormach mount posts its own order");
+            posting::post_script(&world, &out, tormach).expect("the Tormach script given at post time posts");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

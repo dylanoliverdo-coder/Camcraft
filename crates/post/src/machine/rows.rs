@@ -1,6 +1,6 @@
 //! The machine overview as label/value rows (#745): one structured
-//! reading the Machine page and the machine editor's header both draw
-//! as a property grid, so neither re-derives the facts from
+//! reading the Machine page (an `egui::Grid`) and the machine editor's
+//! header (the kit table, #5960) both draw as a property grid, so neither re-derives the facts from
 //! [`Machine::summary`]'s one-liner. Unstated limits read "not stated",
 //! never a bare `?` or an invented number.
 //!

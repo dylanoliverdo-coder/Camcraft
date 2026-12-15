@@ -45,6 +45,7 @@ fn params(retract_z: Option<f64>) -> Finish3DParams {
         stepover: None,
         tool_diameter: 2.0 * R,
         tolerance: 0.1,
+        chord_tolerance: None,
         clearance_z: CLEAR,
         retract_z,
         top_z: TOP,
@@ -143,4 +144,10 @@ fn a_retract_above_the_part_is_the_plain_hop() {
             (MoveKind::Plunge, p(9.0, -2.0, BASE)),
         ]
     );
+}
+
+#[test]
+fn straight_refuses_non_finite_input() {
+    let sups = build_sups(&mesa(), R);
+    assert!(!straight_ok(p(f64::NAN, 0.0, TOP), p(9.0, -2.0, BASE), R, &sups));
 }

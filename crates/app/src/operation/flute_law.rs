@@ -27,7 +27,13 @@ fn judged(params: &OpParams) -> bool {
 
 /// The findings of the body above the flutes: the shank and holder laws.
 fn body_hit(w: &Warning) -> bool {
-    matches!(w, Warning::ShankHit { .. } | Warning::HolderHit { .. } | Warning::SweepHit { .. })
+    matches!(
+        w,
+        Warning::ShankHit { .. }
+            | Warning::HolderHit { .. }
+            | Warning::SweepHit { .. }
+            | Warning::ShankEnclosure { .. }
+    )
 }
 
 /// Put the flute-reach note first in the path's notes and, when the body
@@ -45,5 +51,22 @@ pub(super) fn name_first(params: &OpParams, path: &mut Toolpath, warns: &mut Vec
     }
     if warns.iter().any(body_hit) {
         warns.insert(0, w);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::body_hit;
+    use crate::verify::Warning;
+
+    /// #5645: a leaning shank whose cylinder could not be read is still a
+    /// finding of the shank law, so the flute-reach warning explains it.
+    #[test]
+    fn a_shank_enclosure_is_a_body_finding() {
+        assert!(body_hit(&Warning::ShankEnclosure {
+            at: 0,
+            part: true,
+            over_mm: 1.5,
+        }));
     }
 }

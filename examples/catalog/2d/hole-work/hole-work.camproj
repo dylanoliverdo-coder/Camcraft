@@ -1,5 +1,5 @@
 {
-  "version": 73,
+  "version": 88,
   "entities": [
     {
       "name": "Bolt circle",
@@ -87,7 +87,7 @@
             "break_through_from": "full_diameter"
           }
         },
-        "stamp": 4465496295396486256,
+        "stamp": 13605526889335578327,
         "cache": {
           "moves": [
             {
@@ -398,7 +398,8 @@
             }
           ],
           "notes": [
-            "through holes run 2.803 mm past the part bottom (Break-through), the deepest to Z-2.803",
+            "R plane on hole top: R plane Z 20.000 mm sits on 4 holes (first at (0.000, 30.000), top Z 20.000 mm) with no approach gap - raise top_z (R plane) above the hole top",
+            "through holes run 2.803 mm past the part bottom (Break-through 1.000 mm from the full diameter, plus the 1.803 mm drill point), the deepest to Z-2.803",
             "Break-through below stock: the through hole at (0.000, 30.000) runs to Z-2.803, 2.803 mm under the stock bottom Z0.000 - whatever the stock sits on is cut there; model the parallels, spoil board or fixture under it so the fixture laws judge it, or lower the Break-through"
           ]
         }
@@ -457,14 +458,14 @@
             ]
           }
         },
-        "stamp": 10888754982730306268,
+        "stamp": 12273273338894502333,
         "cache": {
           "moves": [
             {
               "kind": "rapid",
               "from": [
-                0.0,
-                0.0,
+                -30.0,
+                30.0,
                 30.0
               ],
               "to": [
@@ -2391,14 +2392,14 @@
             "helix_radius": 1.0
           }
         },
-        "stamp": 13155949884933421909,
+        "stamp": 1797304881488977646,
         "cache": {
           "moves": [
             {
               "kind": "rapid",
               "from": [
-                0.0,
-                0.0,
+                31.499617,
+                30.362836,
                 30.0
               ],
               "to": [
@@ -3702,7 +3703,7 @@
             "break_through_from": "full_diameter"
           }
         },
-        "stamp": 181315492304396882,
+        "stamp": 11904872753416243795,
         "cache": {
           "moves": [
             {
@@ -3774,6 +3775,9 @@
               "dwell": 0.0,
               "first_move": 1
             }
+          ],
+          "notes": [
+            "R plane on hole top: R plane Z 20.000 mm sits on hole at (0.000, 0.000) (top Z 20.000 mm) with no approach gap - raise top_z (R plane) above the hole top"
           ]
         }
       }
@@ -3831,7 +3835,7 @@
             "hand": "right"
           }
         },
-        "stamp": 7122224758499288214,
+        "stamp": 6903064570342793825,
         "cache": {
           "moves": [
             {

@@ -1,0 +1,104 @@
+# Build Linux release packages (TAR.GZ, DEB, RPM, AppImage) (#5844).
+# Called by release.yml via workflow_call, or run standalone by
+# workflow_dispatch on any ref and runner label JSON.
+name: Build Linux
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref (branch, tag, or commit SHA) to build (empty for caller ref)
+        required: false
+        type: string
+        default: ''
+      runner:
+        description: Runner label(s) as JSON (string or array)
+        required: false
+        type: string
+        default: '"ubuntu-22.04"'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Git ref (branch, tag, or commit SHA) to build (empty for dispatched ref)
+        required: false
+        type: string
+        default: ''
+      runner:
+        description: Runner label(s) as JSON (string or array)
+        required: false
+        type: string
+        default: '"ubuntu-22.04"'
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ fromJSON(inputs.runner || '"ubuntu-22.04"') }}
+    permissions:
+      contents: read
+    env:
+      RUSTC_WRAPPER: sccache
+      CARGO_INCREMENTAL: "0"
+      SCCACHE_GHA_ENABLED: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.21.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux build and package tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libx11-dev rpm imagemagick
+      - name: Build release binaries
+        run: cargo build --locked --release -p camcraft-ui -p camcraft-app -p camcraft-post -p camcraft-simview
+      - name: Assemble Linux packages
+        run: scripts/package-linux.sh
+      - name: Install pinned linuxdeploy
+        run: |
+          curl -LfsS -o /tmp/linuxdeploy-x86_64.AppImage https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
+          echo 'c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d  /tmp/linuxdeploy-x86_64.AppImage' | sha256sum -c -
+          chmod +x /tmp/linuxdeploy-x86_64.AppImage
+      - name: Assemble AppImage
+        env:
+          LINUXDEPLOY: /tmp/linuxdeploy-x86_64.AppImage
+        run: scripts/package-appimage.sh
+      - name: Check package contents
+        run: |
+          tar -tzf dist/*.tar.gz | grep '/examples/first-part.camproj$'
+          tar -tzf dist/*.tar.gz | grep '/examples/models/first-part.obj$'
+          tar -tzf dist/*.tar.gz | grep '/camcraft-ui$'
+          tar -tzf dist/*.tar.gz | grep '/camcraft-sim$'
+          dpkg-deb --contents dist/*.deb | grep '/usr/lib/camcraft/camcraft-ui$'
+          dpkg-deb --contents dist/*.deb | grep '/usr/lib/camcraft/camcraft-sim$'
+          dpkg-deb --contents dist/*.deb | grep '/usr/bin/camcraft-sim$'
+          rpm -qpl dist/*.rpm | grep '/usr/lib/camcraft/camcraft-ui$'
+          rpm -qpl dist/*.rpm | grep '/usr/lib/camcraft/camcraft-sim$'
+          rpm -qpl dist/*.rpm | grep '/usr/bin/camcraft-sim$'
+          test -s dist/*.AppImage
+          # This runner has no GPU adapter, so compare the packaged ELF to
+          # the binary we just built. This catches linuxdeploy's .init damage.
+          appimage_check=$(mktemp -d "$RUNNER_TEMP/camcraft-appimage.XXXXXX")
+          (cd "$appimage_check" && "$GITHUB_WORKSPACE"/dist/*.AppImage --appimage-extract)
+          cmp target/release/camcraft-ui "$appimage_check/squashfs-root/usr/bin/camcraft-ui"
+          cmp target/release/camcraft-sim "$appimage_check/squashfs-root/usr/bin/camcraft-sim"
+          test -x "$appimage_check/squashfs-root/AppRun"
+          test -d "$appimage_check/squashfs-root/usr/bin/assets/themes"
+          dpkg-deb --contents dist/*.deb | grep '/usr/lib/camcraft/examples/first-part.camproj$'
+          rpm -qpl dist/*.rpm | grep '/usr/lib/camcraft/examples/first-part.camproj$'
+          test -f "$appimage_check/squashfs-root/usr/bin/examples/first-part.camproj"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-packages
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
+            dist/*.rpm
+            dist/*.AppImage
+          if-no-files-found: error
+          retention-days: 7

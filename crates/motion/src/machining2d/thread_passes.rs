@@ -16,7 +16,11 @@
 //! clean-room from those statements; no CAM product consulted.
 //!
 //! Every default is the #894 ride: equal passes, no finish or spring
-//! pass, no allowance, M3 with a right-hand-cut mill.
+//! pass, no allowance, M3 with a right-hand-cut mill, one start.
+//!
+//! Starts (#4740): a multi-start thread's lead is its number of starts
+//! times its pitch, and the starts stand `360 / starts` degrees apart
+//! (Machinery's Handbook, "Screw thread systems").
 
 /// How the radial passes divide the roughing depth.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -31,7 +35,7 @@ pub enum PassSchedule {
 }
 
 /// The pass controls of one thread-milling operation.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ThreadPasses {
     pub schedule: PassSchedule,
     /// Radial depth of a finishing pass of its own after the roughing
@@ -46,10 +50,33 @@ pub struct ThreadPasses {
     pub spindle_reverse: bool,
     /// The mill is left-hand cut (its teeth cut turning M4).
     pub cutter_left: bool,
+    /// The number of starts (#4740): the helix's lead is `starts x
+    /// pitch`, and each start is the same pass ladder turned by
+    /// `360 / starts` degrees about the axis. 1 is every thread before
+    /// the field existed.
+    pub starts: u8,
+}
+
+impl Default for ThreadPasses {
+    fn default() -> Self {
+        Self {
+            schedule: PassSchedule::Equal,
+            finish: 0.0,
+            spring: 0,
+            allowance: 0.0,
+            spindle_reverse: false,
+            cutter_left: false,
+            starts: 1,
+        }
+    }
 }
 
 /// At most this many spring passes: more polishes nothing a fourth did not.
 pub const MAX_SPRING_PASSES: u32 = 4;
+/// At most this many starts (#4740): past it the lead angle of a thread
+/// on any common diameter is steeper than a thread mill's teeth or a
+/// threading insert's flank clearance can follow.
+pub const MAX_THREAD_STARTS: u8 = 8;
 /// The allowance may leave at most this fraction of the thread depth.
 pub const MAX_ALLOWANCE_PER_DEPTH: f64 = 0.25;
 /// A constant-area schedule may ask at most this many roughing passes.
@@ -64,6 +91,16 @@ impl ThreadPasses {
     pub fn refusal(&self, depth: Option<f64>, infeed: f64) -> Option<String> {
         if !(self.finish.is_finite() && self.allowance.is_finite()) {
             return Some("the thread's finishing depth and allowance must be finite".into());
+        }
+        // #4740: the start count, before anything reads the lead.
+        if self.starts == 0 {
+            return Some("0 starts asked - a thread needs at least 1 start (1 is a single-start thread)".into());
+        }
+        if self.starts > MAX_THREAD_STARTS {
+            return Some(format!(
+                "{} starts asked - at most {MAX_THREAD_STARTS} starts stand on one thread",
+                self.starts
+            ));
         }
         if self.spindle_reverse != self.cutter_left {
             let (cutter, spindle) =

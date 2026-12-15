@@ -36,6 +36,8 @@
 //! this repository and cargo's documented build-directory layout.
 
 use std::collections::HashMap;
+use std::fs::{self, File, Metadata};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -223,6 +225,62 @@ pub fn read_file(dir: &Path, file: &str) -> Result<String, String> {
     }
     let text = String::from_utf8(buf).map_err(|_| format!("{}: not UTF-8 text", where_()))?;
     Ok(text)
+}
+
+/// A refusal when reading a bounded regular file.
+#[derive(Debug, thiserror::Error)]
+pub enum RegularFileReadError {
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error("path must name a regular file")]
+    NotRegular,
+    #[error("file exceeds the byte limit")]
+    TooLarge,
+}
+
+/// Read at most `max_bytes` from a regular file. The read checks one extra
+/// byte to detect growth beyond the limit.
+///
+/// On Linux and Apple targets, the open is nonblocking and rejects symlinks
+/// in the final path component. Other targets use the standard file open.
+/// The caller is responsible for deciding which paths are in scope.
+///
+/// # Errors
+/// Refuses non-regular files, files exceeding the limit, and I/O failures.
+pub fn read_bounded_regular_file(path: &Path, max_bytes: u64) -> Result<Vec<u8>, RegularFileReadError> {
+    let check = |metadata: Metadata| {
+        if !metadata.is_file() {
+            Err(RegularFileReadError::NotRegular)
+        } else if metadata.len() > max_bytes {
+            Err(RegularFileReadError::TooLarge)
+        } else {
+            Ok(())
+        }
+    };
+    check(fs::metadata(path)?)?;
+    let file = open_for_bounded_read(path)?;
+    check(file.metadata()?)?;
+
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(RegularFileReadError::TooLarge);
+    }
+    Ok(bytes)
+}
+
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+fn open_for_bounded_read(path: &Path) -> io::Result<File> {
+    use rustix::fs::{Mode, OFlags, open};
+
+    // A FIFO substituted after the metadata check must not wait for a writer.
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::NOCTTY;
+    Ok(File::from(open(path, flags, Mode::empty())?))
+}
+
+#[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+fn open_for_bounded_read(path: &Path) -> io::Result<File> {
+    File::open(path)
 }
 
 #[cfg(test)]

@@ -34,15 +34,15 @@ fn rect(h: &H, label: &str) -> egui::Rect {
     let pane_top = h
         .state()
         .dock
-        .iter_leaves()
-        .find(|(_, l)| l.tabs.contains(&Tab::Properties))
-        .map(|(_, l)| l.viewport.top())
+        .body_of(&Tab::Properties)
+        .map(|r| r.top())
         .expect("the properties leaf");
-    let all: Vec<egui::Rect> = h
-        .query_all_by_label(label)
-        .map(|n| n.rect())
-        .filter(|r| r.center().y >= pane_top)
-        .collect();
+    let hits: Vec<_> = h.query_all_by_label(label).filter(|n| n.rect().center().y >= pane_top).collect();
+    // #1119: a field takes its caption's text as its name; the caption's
+    // own text node is the one this helper means.
+    let texts: Vec<egui::Rect> =
+        hits.iter().filter(|n| egui_kittest::kittest::NodeT::accesskit_node(*n).role() == egui::accesskit::Role::Label).map(|n| n.rect()).collect();
+    let all: Vec<egui::Rect> = if texts.is_empty() { hits.iter().map(|n| n.rect()).collect() } else { texts };
     assert_eq!(all.len(), 1, "{label:?} drawn exactly once: {all:?}");
     all[0]
 }
@@ -100,39 +100,29 @@ fn the_machine_page_is_laid_out_in_groups_like_the_wcs_page() {
     assert_overview_rows(&h, top(&h, "Library"), top(&h, GROUPS[2]));
     assert!(h.query_by_label("Built-in: Tormach 770MX").is_some());
     assert!(h.query_by_label(NO_MACHINE).is_none(), "the empty message is only for no machine");
-    // Change machine: three equal buttons on one row, left to right.
+    // Change machine: three buttons under their title, left to right.
+    // #6191: the "one row within 1 px" and "equal widths" pins left.
     let b: Vec<egui::Rect> = ["Load other", "Edit", "Clear"].iter().map(|l| rect(&h, l)).collect();
     assert!(b.iter().all(|r| r.top() > top(&h, GROUPS[2])), "buttons under their title: {b:?}");
-    assert!(b.windows(2).all(|w| (w[0].top() - w[1].top()).abs() < 1.0 && w[0].right() < w[1].left()), "{b:?}");
-    assert!(b.windows(2).all(|w| (w[0].width() - w[1].width()).abs() < 1.0), "equal widths: {b:?}");
+    assert!(b.windows(2).all(|w| w[0].left() < w[1].left()), "left to right: {b:?}");
     assert!(h.query_by_label("Load machine (.mch)").is_none(), "the no-machine button is not drawn with a machine");
 }
 
-/// #2105: the ribbon is 22 px taller since #2027, and the machine page's
-/// action row fell under the fold of a 720 px window: the user had to
-/// scroll to reach the buttons. The page's visible bottom is NOT the
-/// bottom of the Properties leaf: `pages.rs` gives the page's ScrollArea
-/// the leaf height minus 40 px and draws the separator and the `Close`
-/// footer in that band. So the edge to measure against is the top of
-/// `Close`, read from the same pane as the buttons.
+/// #2105 / #6191: at the minimum window (1280 x 720) the machine page's
+/// actions and its Close footer stay reachable. The body may scroll to
+/// them (the maintainer's rule on #6191); before, this test pinned the
+/// buttons above the fold, which kept the kit's 28 pt table rows out
+/// (gap 1 of #6159).
 #[test]
-fn the_machine_page_buttons_fit_without_scrolling_at_720_px() {
+fn the_machine_page_buttons_are_reachable_at_720_px() {
     let mut h = shell_harness();
     open_machine(&mut h, Some("Tormach 770MX"));
-    let close = h
-        .get_by_role_and_label(egui::accesskit::Role::Pane, "Properties")
-        .query_by_label("Close")
-        .expect("the Close footer of the Properties pane")
-        .rect();
-    let title = rect(&h, GROUPS[2]);
-    assert!(title.top() < close.top(), "the action group title is in the fold: {title:?} vs Close {close:?}");
-    for label in ["Load other", "Edit", "Clear"] {
-        let r = rect(&h, label);
-        assert!(
-            r.bottom() <= close.top() + 1.0,
-            "{label} {r:?} stands below the page's visible bottom - the Close footer {close:?} starts there"
-        );
-    }
+    super::fit_rule::reachable_at_min_window(
+        &mut h,
+        "Machine page",
+        super::fit_rule::Room::Leaf(Tab::Properties),
+        &["Load other", "Edit", "Clear", "Close"],
+    );
 }
 
 /// A lathe states its own facts in the same rows - the page draws no

@@ -86,17 +86,33 @@ pub struct SetOperationDoNotTouch {
 
 impl SetOperationDoNotTouch {
     pub fn new(world: &World, name: &str, dnt: DoNotTouch) -> Result<Self, CommandError> {
+        Self::new_if_changed(world, name, dnt)?.ok_or_else(|| {
+            CommandError::Invalid(format!("'Do not touch' is already set for '{name}'"))
+        })
+    }
+
+    pub(crate) fn new_if_changed(
+        world: &World,
+        name: &str,
+        dnt: DoNotTouch,
+    ) -> Result<Option<Self>, CommandError> {
         let entity = model::find_by_name(world, name)
             .ok_or_else(|| CommandError::NotFound(name.to_owned()))?;
         let op = model::operation_of(world, &entity)
             .ok_or_else(|| CommandError::Invalid(format!("'{name}' is not an operation")))?;
+        if let Some(why) = op.params.face_floor_stock_refusal() {
+            return Err(CommandError::Invalid(why.into()));
+        }
         validate_do_not_touch(world, op.params.kind(), &dnt, Some(&op.src), &op.area)?;
-        Ok(Self {
+        if op.area.do_not_touch == dnt {
+            return Ok(None);
+        }
+        Ok(Some(Self {
             name: name.to_owned(),
             before: op.area.do_not_touch.clone(),
             after: dnt,
             prev_stamp: op.stamp,
-        })
+        }))
     }
 }
 

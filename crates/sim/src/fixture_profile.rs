@@ -3,9 +3,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use camcraft_geometry::dxf::Unit;
 use camcraft_geometry::dxf_profile::{
-    ClosedProfile, ExtrudeAxis as GeoAxis, HalfProfile, ProfileVertex, extruded_from_dxf,
-    extruded_to_dxf, spun_from_dxf, spun_to_dxf,
+    ClosedProfile, ExtrudeAxis as GeoAxis, HalfProfile, ProfileVertex,
+    extruded_from_dxf_with_units, extruded_to_dxf, spun_from_dxf_with_units, spun_to_dxf,
 };
 use camcraft_geometry::geometry::{Mesh, Triangle};
 use camcraft_geometry::profile_derive::{derive_extruded_from_facets, derive_spun_from_facets};
@@ -111,18 +112,36 @@ impl FixtureProfile {
     }
 
     /// Parse a turning spun half-profile from ASCII DXF (`CENTRELINE` + half-profile).
+    /// A file that states no units is refused by name (#4711).
     pub fn spun_from_dxf(bytes: &[u8]) -> Result<Self, String> {
-        let half = spun_from_dxf(bytes).map_err(|e| e.to_string())?;
+        Self::spun_from_dxf_with_units(bytes, None)
+    }
+
+    /// As `spun_from_dxf`; `units` is the drawing unit of a file that states none.
+    pub fn spun_from_dxf_with_units(bytes: &[u8], units: Option<Unit>) -> Result<Self, String> {
+        let half = spun_from_dxf_with_units(bytes, units).map_err(|e| e.to_string())?;
         Ok(Self::from_half(&half))
     }
 
     /// Parse a milling extruded closed profile + depth from ASCII DXF.
+    /// A file that states no units is refused by name (#4711).
     pub fn extruded_from_dxf(
         bytes: &[u8],
         axis: ExtrudeAxis,
         depth_mm: Option<f64>,
     ) -> Result<Self, String> {
-        let (closed, depth) = extruded_from_dxf(bytes, depth_mm).map_err(|e| e.to_string())?;
+        Self::extruded_from_dxf_with_units(bytes, axis, depth_mm, None)
+    }
+
+    /// As `extruded_from_dxf`; `units` is the drawing unit of a file that states none.
+    pub fn extruded_from_dxf_with_units(
+        bytes: &[u8],
+        axis: ExtrudeAxis,
+        depth_mm: Option<f64>,
+        units: Option<Unit>,
+    ) -> Result<Self, String> {
+        let (closed, depth) =
+            extruded_from_dxf_with_units(bytes, depth_mm, units).map_err(|e| e.to_string())?;
         Ok(Self::Extruded {
             points: closed
                 .points

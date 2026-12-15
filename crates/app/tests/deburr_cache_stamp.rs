@@ -18,7 +18,12 @@ const CONE: &str = "CM-0600-90";
 const LEGACY_SELECTED_STAMP: u64 = 10_384_171_768_072_239_596;
 // Captured again at the #2901 salt (v3 -> v4): the salt moves every
 // stamp once; the automatic deburr's stamp still holds no filter word.
-const LEGACY_AUTOMATIC_STAMP: u64 = 8_060_236_086_598_552_561;
+// Recaptured at the #3704 generator-output term: that term moves every
+// stamp once, the same churn. Recaptured again at the #2443 bump of
+// GENERATOR_OUTPUT_VERSION (1 -> 2), at the #4798 bump (2 -> 3), and at
+// the #5781 bump (3 -> 4), and at the #5640 bump (4 -> 5), and at the
+// #6048 bump (5 -> 6), and at the #6138 bump (6 -> 7).
+const LEGACY_AUTOMATIC_STAMP: u64 = 4_178_325_898_838_425_850;
 
 fn generated(selected: bool, excluded: bool) -> (World, History) {
     let world = camcraft_app::world::new_world();

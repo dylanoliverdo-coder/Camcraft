@@ -11,3 +11,7 @@ rust-version.workspace = true
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 camcraft-geometry = { workspace = true }
+# #4500: the tilt chain's rotaries are read out of the machine mirror's
+# `kinematics.static.rotaries` JSON - the same read the post's script
+# grammar makes, so the shared solve sees the one machine.
+serde_json = { workspace = true }

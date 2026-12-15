@@ -22,10 +22,12 @@
 //! path is a chain, no gaps); generators build through [`PathBuilder`],
 //! which maintains it by construction.
 
+mod arc_floor;
 mod comp;
 mod cycle;
 mod edge_break;
 mod edge_volume;
+mod edge_volume_joint;
 mod frame;
 mod jet;
 mod moves;
@@ -34,29 +36,41 @@ mod plane;
 mod pose;
 mod rotary;
 mod rotary_unwind;
+pub mod sheet_report;
+pub mod sheet_report_write;
 pub mod text;
 pub mod transform;
 mod thread;
+mod mark;
 mod torch;
+mod torch_signal;
 mod touch;
 
+pub use arc_floor::{arc_under_floor, move_under_floor, short_arc_on_lattice, ARC_FLOOR_CHORD};
 pub use comp::{CompSide, CompSpan};
 pub use cycle::{Cycle, CycleKind};
 pub use edge_break::EdgeBreak;
 pub use edge_volume::{BreakFrame, BreakProfile, EdgeBreakVolume};
 pub use frame::TiltedFrame;
 pub use jet::{parse_header as parse_waterjet_header, parse_off as parse_jet_off, parse_on as parse_jet_on, JetSpan, WaterjetCut};
+pub use mark::{dwell_ok as mark_dwell_ok, MarkSet, MARK_LINE, MAX_MARK_DWELL};
 pub use moves::{arc_chords, lattice, ArcMove, Move, MoveKind, MAX_ARC_CHORDS};
 pub use path::{PathBuilder, Toolpath};
 pub use plane::ArcPlane;
 pub use thread::{ThreadCycle, ThreadHand};
+pub use torch_signal::{canonical as canonical_signals, Signal, SignalSpan, SIGNAL_NAME_MAX};
 pub use torch::{parse_header as parse_plasma_header, parse_off as parse_torch_off, parse_on as parse_torch_on, ContourRole, PlasmaCut, TorchSpan};
 pub use touch::ProbeTouch;
 pub use rotary::{stamp_c, unwrap_near};
 pub use rotary_unwind::unwind_c;
+pub mod tilt_chain;
 pub use pose::{angles_to_axis, axis_to_angles, is_vertical, normalize_axis};
 
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod plane_tests;
+#[cfg(test)]
+mod arc_floor_tests;
+#[cfg(test)]
+mod arc_chord_tests;

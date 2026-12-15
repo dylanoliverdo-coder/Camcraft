@@ -372,7 +372,29 @@ fn named_setup_vertex_origin_uses_its_pose_when_inactive() {
     c.ok("activate_setup", json!({"name": "Setup1"}));
     let active = c.ok("place_setup_origin", args);
     assert_eq!(inactive, active, "the named setup's pose must not depend on the active setup");
-    for (got, expected) in inactive["origin"].as_array().expect("origin").iter().zip([35.0, 35.0, 60.0]) {
+    // The picked cylinder stays centred at (0, 0, 5), independently of the block.
+    for (got, expected) in inactive["origin"].as_array().expect("origin").iter().zip([45.0, 30.0, 55.0]) {
         assert!((got.as_f64().expect("coordinate") - expected).abs() < 1e-8, "origin: {inactive}");
     }
 }
+
+#[test]
+fn turn_part_turns_to_and_by_angles_in_one_undo_step_and_refuses_by_name() {
+    let mut c = Client::new("turn");
+    c.import("part", cube(Point3::new(0.0, 0.0, 0.0), Point3::new(20.0, 10.0, 5.0)));
+    c.ok("add_setup", json!({}));
+    let x_of = |r: &Value| rotated(&r["alignment"]["rotation"], [1.0, 0.0, 0.0]);
+    let quarter = x_of(&c.ok("turn_part", json!({"deg": [0.0, 0.0, 90.0]})));
+    assert!(quarter[0].abs() < 1e-9 && (quarter[1].abs() - 1.0).abs() < 1e-9, "a quarter turn about Z: {quarter:?}");
+    let half = x_of(&c.ok("turn_part", json!({"deg": [0.0, 0.0, 90.0], "by": true})));
+    assert!((half[0] + 1.0).abs() < 1e-9 && half[1].abs() < 1e-9, "by turns on from where the part sits: {half:?}");
+    c.ok("undo", json!({}));
+    c.refused("turn_part", json!({"deg": [0.0, 0.0, 90.0]}), "already holds the part that way");
+    let centred = x_of(&c.ok("turn_part", json!({"deg": [0.0, 0.0, 90.0], "by": true, "pivot": "part_centre"})));
+    assert!((0..3).all(|i| (centred[i] - half[i]).abs() < 1e-9), "the pivot moves the part, not the turn: {centred:?}");
+    c.refused("turn_part", json!({"deg": [0.0, 90.0]}), "three numbers");
+    c.refused("turn_part", json!({"deg": [0.0, 0.0, 0.0], "pivot": "corner"}), "wcs_origin or part_centre");
+    c.refused("turn_part", json!({"setup": "missing", "deg": [0.0, 0.0, 0.0]}), "missing");
+}
+#[path = "mcp_orient_dropdowns/cylinder_pivot.rs"]
+mod cylinder_pivot;

@@ -22,7 +22,7 @@ use camcraft_app::setup_align;
 use flecs_ecs::prelude::Entity;
 
 use crate::interact::{project_uv, ray_at};
-use crate::state::{CommandKind, State};
+use crate::state::{CommandKind, State, UiTarget};
 
 /// How long an arm looks on screen, logical px, whatever the zoom.
 pub(crate) const ARM_PX: f64 = 70.0;
@@ -31,7 +31,6 @@ pub(crate) const BALL_PX: f32 = 7.0;
 pub(crate) const BALL_HIT_PX: f32 = 11.0;
 /// Below this (mm) a release is "no move" and queues nothing.
 pub(crate) const MIN_MOVE_MM: f64 = 1e-6;
-
 const AXES: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 /// A live handle drag - view state like the camera's orbit, never saved,
@@ -86,10 +85,13 @@ fn draggable(state: &State) -> Option<(String, Entity)> {
 /// The one selected, shown part - the body a Move or a Rotate handle grabs
 /// (#1198 b, #2047). None for no selection, several, a fixture or the stock.
 pub(crate) fn one_part(state: &State) -> Option<(String, Entity)> {
+    if matches!(state.pane_target(), UiTarget::ModelGroup(_)) {
+        return None;
+    }
     let mut picked = model::model_entities(&state.world).into_iter().filter(|(name, e)| {
         setup_align::is_part(&state.world, e)
             && model::is_selected(&state.world, e)
-            && !state.hidden_models.iter().any(|h| h == name)
+            && !state.hidden_in_view(name)
     });
     let one = picked.next()?;
     picked.next().is_none().then_some(one)

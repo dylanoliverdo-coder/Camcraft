@@ -73,7 +73,7 @@ fn posted_contour5d() -> String {
     let stock = StockShape::Box { dx: 30.0, dy: 30.0, dz: 10.0 };
     h.execute(&world, ok(SetStock::new(&world, stock, Location { pos: Point3::new(0.0, 0.0, -5.0), rot: IDENTITY_Q }), "stock"));
     let params = OpParams::Contour5D {
-        tolerance: 0.1, clearance_z: Height::fixed(20.0), retract_z: None,
+        tolerance: 0.1, chord_tolerance: None, clearance_z: Height::fixed(20.0), retract_z: None,
         top_z: Height::of(HeightReference::TopOfModel, -0.5), bottom_z: Height::of(HeightReference::TopOfModel, -2.5),
         feed: 500.0, plunge_feed: 100.0, climb: true, lead_deg: 15.0, lag_deg: 0.0, max_tilt_deg: 60.0, shank_avoid: false,
         picks: Default::default(),

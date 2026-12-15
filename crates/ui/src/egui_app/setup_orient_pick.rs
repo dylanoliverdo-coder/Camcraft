@@ -18,12 +18,17 @@
 //! Provenance: our own UI over plain fixture practice (the 3-2-1
 //! setup: plane first, then the point); no vendor material consulted.
 
-use egui::{ComboBox, RichText, Ui};
+use egui::{RichText, Ui};
+
+use super::layout::kit_choice;
 
 use camcraft_app::commands::{AlignPartToSetup, BoxPoint, OriginAt};
 use camcraft_app::pick::TargetAxis;
 
 use crate::state::{CommandKind, State};
+
+/// The least width of this page's dropdowns; one grows to fit its text (#6302).
+const PICK_W: f32 = 190.0;
 
 /// How the part's frame is set.
 #[derive(Clone, Copy, PartialEq)]
@@ -98,18 +103,14 @@ fn plane_side(ui: &mut Ui, state: &mut State, setup: &str) {
     // The id must be read once, outside the horizontal: a child Ui (the
     // horizontal's own) would name a different temp slot than the match
     // below reads, and the dropdown would never switch the content.
-    let id = ui.id().with(("orient_plane", setup));
+    let id = ui.scope_id().with(("orient_plane", setup));
     let mut method: PlaneMethod = ui.data_mut(|m| *m.get_temp_mut_or_insert_with(id, || PlaneMethod::Axes));
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Plane orientation").strong());
-        ComboBox::from_id_salt(id)
-            .selected_text(method.label())
-            .show_ui(ui, |ui| {
-                ui.set_min_width(150.0);
-                for m in PlaneMethod::ALL {
-                    ui.selectable_value(&mut method, m, m.label()).on_hover_text(m.hint());
-                }
-            });
+        let lab = ui.label(RichText::new("Plane orientation").strong());
+        let rows: Vec<_> = PlaneMethod::ALL.into_iter().map(|m| (m, m.label().to_string(), Some(m.hint()))).collect();
+        let r = kit_choice(ui, id, &mut method, &rows, PICK_W);
+        // #1119: the row's label is the combo's accessible name.
+        let _ = r.labelled_by(lab.id);
     });
     ui.data_mut(|m| m.insert_temp(id, method));
     match method {
@@ -123,23 +124,18 @@ fn plane_side(ui: &mut Ui, state: &mut State, setup: &str) {
 
 fn point_side(ui: &mut Ui, state: &mut State, setup: &str) {
     // Same law as plane_side: one id, read outside the horizontal.
-    let id = ui.id().with(("orient_point", setup));
+    let id = ui.scope_id().with(("orient_point", setup));
     let mut method: PointMethod = ui.data_mut(|m| *m.get_temp_mut_or_insert_with(id, || PointMethod::ModelBox));
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Orientation point").strong());
-        ComboBox::from_id_salt(id)
-            .selected_text(method.label())
-            .show_ui(ui, |ui| {
-                ui.set_min_width(150.0);
-                for m in PointMethod::ALL {
-                    ui.selectable_value(&mut method, m, m.label());
-                }
-            })
-            .response
+        let lab = ui.label(RichText::new("Orientation point").strong());
+        let rows: Vec<_> = PointMethod::ALL.into_iter().map(|m| (m, m.label().to_string(), None)).collect();
+        let r = kit_choice(ui, id, &mut method, &rows, PICK_W)
             .on_hover_text(
                 "Where this setup's WCS origin sits. The frame comes from the plane side; \
                  the point only moves the origin, the rotation is kept.",
             );
+        // #1119: the row's label is the combo's accessible name.
+        let _ = r.labelled_by(lab.id);
     });
     ui.data_mut(|m| m.insert_temp(id, method));
     match method {
@@ -166,7 +162,7 @@ fn cylinder_panel(ui: &mut Ui, state: &mut State, setup: &str) {
             CylDraft { target: TargetAxis::Z, angle: 0.0, flip: false }
         }
     }
-    let id = ui.id().with(("setup_cylinder", setup));
+    let id = ui.scope_id().with(("setup_cylinder", setup));
     let mut d: CylDraft = ui.data_mut(|m| *m.get_temp_mut_or_insert_with(id, CylDraft::default));
     ui.label("    Pick the bore's or cylinder's curved wall - its facet normals name the axis");
     let mine = state.cylinder_pick.as_ref().is_some_and(|p| p.setup == setup);
@@ -190,16 +186,16 @@ fn cylinder_panel(ui: &mut Ui, state: &mut State, setup: &str) {
         ui.label(format!("      wall: {}", camcraft_app::pick::geo_label(&state.world, g)));
     }
     ui.horizontal(|ui| {
-        ui.label("      Lands on");
-        ComboBox::from_id_salt(id.with("target"))
-            .selected_text(d.target.label())
-            .show_ui(ui, |ui| {
-                for t in [TargetAxis::X, TargetAxis::Y, TargetAxis::Z] {
-                    ui.selectable_value(&mut d.target, t, t.label());
-                }
-            });
-        ui.add(egui::DragValue::new(&mut d.angle).speed(1.0).suffix("°"))
+        let lab = ui.label("      Lands on");
+        let rows: Vec<_> = [TargetAxis::X, TargetAxis::Y, TargetAxis::Z].into_iter().map(|t| (t, t.label().to_string(), None)).collect();
+        let r = kit_choice(ui, id.with("target"), &mut d.target, &rows, 80.0);
+        // #1119: the row's label is the combo's accessible name.
+        let _ = r.labelled_by(lab.id);
+        // #5038: the seam's commit policy - focus without typing writes nothing.
+        let field = super::fields::numeric::Field { suffix: "°", ..super::fields::numeric::Field::new(1.0) };
+        let r = super::fields::numeric::add(ui, &mut d.angle, super::fields::numeric::UNBOUNDED, field)
             .on_hover_text("The angle about the axis it landed on, applied after the landing.");
+        let _ = super::fields::named(r, "Angle after landing");
         ui.checkbox(&mut d.flip, "Flip axis").on_hover_text("Run the wall's axis the other way.");
         ui.data_mut(|m| m.insert_temp(id, d));
     });
@@ -239,19 +235,14 @@ fn box_panel(ui: &mut Ui, state: &mut State, setup: &str, stock: bool) {
     if !state.setup_pick_rows.iter().any(|s| s == setup) {
         state.setup_pick_rows.push(setup.to_owned()); // #664
     }
-    let id = ui.id().with((if stock { "orient_stock" } else { "orient_model" }, setup));
+    let id = ui.scope_id().with((if stock { "orient_stock" } else { "orient_model" }, setup));
     let mut point: BoxPoint = ui.data_mut(|m| *m.get_temp_mut_or_insert_with(id, || BoxPoint::Corner));
     ui.horizontal(|ui| {
-        ComboBox::from_id_salt(id)
-            .selected_text(point.label())
-            .show_ui(ui, |ui| {
-                ui.set_min_width(90.0);
-                for p in [BoxPoint::Corner, BoxPoint::Centre] {
-                    ui.selectable_value(&mut point, p, p.label());
-                }
-            })
-            .response
+        let rows: Vec<_> = [BoxPoint::Corner, BoxPoint::Centre].into_iter().map(|p| (p, p.label().to_string(), None)).collect();
+        let r = kit_choice(ui, id, &mut point, &rows, 110.0)
             .on_hover_text("Which reading of the box the origin takes.");
+        // #1119: no row label beside it, so the combo carries a plain name.
+        let _ = super::fields::named(r, "Box point");
         ui.data_mut(|m| m.insert_temp(id, point));
         let read = if stock {
             camcraft_app::model::stock_world_aabb_for(&state.world, Some(setup))
@@ -313,5 +304,89 @@ fn vertex_panel(ui: &mut Ui, state: &mut State, setup: &str) {
                 at: OriginAt::Vertex(g.clone()),
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::Vec2;
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    use crate::egui_app::test_harness::Harness;
+    use camcraft_app::commands::ImportModel;
+    use camcraft_app::geometry::{Point3, cube, cylinder, feature};
+    use camcraft_app::model;
+    use camcraft_app::operation::{FeatureSel, GeoSel};
+
+    use crate::state::{CommandKind, State};
+
+    fn with_part() -> State {
+        let mut state = State::new();
+        let part = ImportModel::from_mesh("part", cube(Point3::new(0.0, 0.0, 0.0), Point3::new(20.0, 20.0, 10.0)));
+        state.history.execute(&state.world, part);
+        state.pending.push_back(CommandKind::CreateSetup { name: None, datum_from: None });
+        state.drain_actions();
+        state
+    }
+
+    fn frame(ui: &mut egui::Ui, st: &mut State) {
+        st.drain_actions();
+        super::section(ui, st, "Setup1");
+    }
+
+    fn pick_row(h: &mut Harness<'static, State>, shown: &str, row: &str) {
+        h.get_by(|n| n.role() == Role::ComboBox && n.value().as_deref() == Some(shown)).click();
+        h.run();
+        h.get_by(|n| n.role() != Role::ComboBox && n.label().as_deref() == Some(row)).click();
+        h.run();
+    }
+
+    fn origin(state: &State) -> [f64; 3] {
+        let e = camcraft_app::setup::wcs_entity(&state.world, Some("Setup1")).expect("the WCS entity");
+        let l = model::transform_of(&state.world, &e).expect("its pose");
+        [l.pos.x, l.pos.y, l.pos.z]
+    }
+
+    /// #6302: the Box point dropdown writes the box reading the origin
+    /// takes: "centre" puts the origin half a box away from "corner".
+    #[test]
+    fn the_box_point_dropdown_places_the_origin_at_the_reading_it_names() {
+        let mut origins = Vec::new();
+        for row in [None, Some("centre")] {
+            let mut h = Harness::builder().with_size(Vec2::new(1100.0, 500.0)).build_ui_state(frame, with_part());
+            h.run();
+            if let Some(row) = row {
+                pick_row(&mut h, "corner", row);
+            }
+            h.get_by_label("Place origin").click();
+            h.run();
+            h.run();
+            origins.push(origin(h.state()));
+        }
+        let d: Vec<f64> = (0..3).map(|i| (origins[1][i] - origins[0][i]).abs()).collect();
+        assert!((d[0] - 10.0).abs() < 1e-6 && (d[1] - 10.0).abs() < 1e-6 && (d[2] - 5.0).abs() < 1e-6, "{origins:?}");
+    }
+
+    /// #6302: the Lands on dropdown writes the axis the wall's axis lands on.
+    #[test]
+    fn the_lands_on_dropdown_names_the_axis_the_wall_lands_on() {
+        let mut state = with_part();
+        let boss = ImportModel::from_mesh("boss", cylinder(20.0, 10.0, 16));
+        state.history.execute(&state.world, boss);
+        let e = model::find_by_name(&state.world, "boss").expect("boss");
+        let f = model::features_of(&state.world, &e).expect("boss features");
+        let patch = feature::patches(&f).into_iter().next().expect("welded cylinder patch");
+        let wall = GeoSel { entity: "boss".into(), feature: FeatureSel::Patch(patch.id) };
+        let mut h = Harness::builder().with_size(Vec2::new(1100.0, 500.0)).build_ui_state(frame, state);
+        h.run();
+        pick_row(&mut h, "Axes", "Cylinder angle");
+        h.state_mut().cylinder_pick =
+            Some(crate::cylinder_pick::CylinderPick { setup: "Setup1".into(), pick: Some(wall), picking: false });
+        h.run();
+        pick_row(&mut h, "+Z", "+X");
+        assert!(h.query_by_label_contains("applies the wall's axis onto +X").is_some(), "the draft target is +X");
+        pick_row(&mut h, "+X", "+Y");
+        assert!(h.query_by_label_contains("applies the wall's axis onto +Y").is_some(), "the draft target is +Y");
     }
 }

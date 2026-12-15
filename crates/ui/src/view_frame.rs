@@ -70,7 +70,7 @@ impl ViewFrame {
     #[must_use]
     pub fn home(self) -> (f64, f64) {
         match self {
-            ViewFrame::Mill => (0.9, 0.5),
+            ViewFrame::Mill => (-0.9, 0.5),
             ViewFrame::Lathe => (std::f64::consts::FRAC_PI_2, 0.35),
         }
     }

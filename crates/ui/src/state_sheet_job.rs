@@ -26,7 +26,7 @@ impl State {
             Ok(c) => {
                 self.history.execute(&self.world, c);
                 self.doc_version += 1;
-                self.status = match job {
+                *self.status = match job {
                     Some(j) => format!("{name}: sheet job set, through-cut allowance {:.2} mm", j.allowance),
                     None => format!("{name} states no sheet job"),
                 };

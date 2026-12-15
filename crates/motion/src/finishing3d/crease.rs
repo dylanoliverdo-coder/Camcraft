@@ -7,8 +7,9 @@
 
 use crate::geometry::{Point3, Triangle};
 
-use super::params::Finish3DParams;
+use super::params::{above_ceiling, below_floor, Finish3DParams};
 use super::grid::SupSet;
+use super::seg_dist::seg_tri;
 use super::support::{dist2_pt_tri};
 
 /// The model's float skin: welded vertices agree to this. The weld
@@ -87,13 +88,16 @@ pub(super) fn rests(c: Point3, na: Point3, nb: Point3, p: &Finish3DParams, r: f6
         return false;
     }
     // Tip keeps the window: the locus never cuts below the floor the
-    // op programmed, and never centers above the clearance plane.
-    if c.z - r < p.bottom_z - p.tolerance || c.z > p.clearance_z {
+    // op programmed (exact: the tolerance is no slack on it, #4755),
+    // never above its Top (#4973, as Geodesic: `above_ceiling`), and
+    // never centers above the clearance plane.
+    let tip = c.z - r;
+    if below_floor(tip, p) || above_ceiling(tip, p) || c.z > p.clearance_z {
         return false;
     }
     let eps = 1e-6 * r.max(1.0);
     let mut touch = f64::INFINITY;
-    for s in sups {
+    for s in sups.near(c.x, c.y) {
         if c.x < s.xmin || c.x > s.xmax || c.y < s.ymin || c.y > s.ymax {
             continue;
         }
@@ -113,7 +117,7 @@ pub(super) fn rests(c: Point3, na: Point3, nb: Point3, p: &Finish3DParams, r: f6
 }
 
 fn on_solid(q: Point3, skin: f64, sups: &SupSet) -> bool {
-    for s in sups {
+    for s in sups.near(q.x, q.y) {
         if q.x < s.xmin || q.x > s.xmax || q.y < s.ymin || q.y > s.ymax {
             continue;
         }
@@ -124,11 +128,37 @@ fn on_solid(q: Point3, skin: f64, sups: &SupSet) -> bool {
     false
 }
 
+/// Is the whole chord `a -> b` of ball centers clear of the solid
+/// (#4754)? Two resting ends do not prove the stretch between them: a
+/// facet smaller than the sample spacing can stand inside the sweep.
+/// The exact segment-to-facet distance asks every facet, with the bite
+/// allowance of `rests`. A NaN distance fails closed.
+fn chord_clear(a: Point3, b: Point3, r: f64, sups: &SupSet) -> bool {
+    let eps = 1e-6 * r.max(1.0);
+    let (x0, x1) = (a.x.min(b.x), a.x.max(b.x));
+    let (y0, y1) = (a.y.min(b.y), a.y.max(b.y));
+    for s in sups {
+        // The facet's box is padded by r: a chord whose own box misses
+        // it stays more than r away.
+        if x1 < s.xmin || x0 > s.xmax || y1 < s.ymin || y0 > s.ymax {
+            continue;
+        }
+        let d = seg_tri(a, b, &Triangle::new(s.tri[0], s.tri[1], s.tri[2]));
+        if d.is_nan() || d < r - eps {
+            return false;
+        }
+    }
+    true
+}
+
 /// The longest stretch of resting centers along the locus segment;
 /// None when nothing but air answers. The segment's OWN endpoints
 /// are kept untouched when they rest - they are the welded
 /// coincidences the chain walks on, and clipping must not disturb a
-/// joint, so a clipped end only appears mid-edge.
+/// joint, so a clipped end only appears mid-edge. A stretch is a run
+/// of PROVED chords: both ends rest and the chord between them is
+/// clear (`chord_clear`), so the kept span is clear along its whole
+/// length, not only at the samples.
 pub(super) fn shrink(
     p0: Point3,
     p1: Point3,
@@ -151,21 +181,22 @@ pub(super) fn shrink(
     for (i, f) in flags.iter_mut().enumerate().take(n + 1) {
         *f = rests(at(i), na, nb, p, r, sups);
     }
+    // Chord i joins the samples i and i + 1.
+    let mut links = [false; 32];
+    for (i, (l, w)) in links.iter_mut().zip(flags.windows(2)).enumerate().take(n) {
+        *l = w[0] && w[1] && chord_clear(at(i), at(i + 1), r, sups);
+    }
     let mut best: Option<(usize, usize)> = None;
-    let mut open = false;
     let mut a = 0;
-    for (i, &on) in flags.iter().take(n + 1).enumerate() {
-        if on && !open {
-            open = true;
-            a = i;
+    for i in 0..=n {
+        if i < n && links.get(i).copied().unwrap_or(false) {
+            continue;
         }
-        if open && (!on || i == n) {
-            let b = if on { i } else { i - 1 };
-            if b > a && best.is_none_or(|(x, y)| b - a > y - x) {
-                best = Some((a, b));
-            }
-            open = false;
+        // Chords a..i are proved: the samples a..=i are one stretch.
+        if i > a && best.is_none_or(|(x, y)| i - a > y - x) {
+            best = Some((a, i));
         }
+        a = i + 1;
     }
     let (a, b) = best?;
     Some((if a == 0 { p0 } else { at(a) }, if b == n { p1 } else { at(b) }))

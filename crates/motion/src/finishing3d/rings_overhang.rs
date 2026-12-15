@@ -2,6 +2,7 @@
 
 use crate::geo2d::Point2;
 use crate::geometry::{Point3, Triangle};
+use crate::machining2d::GenError;
 use crate::stock_sim::dist_seg_tri;
 
 use super::super::params::SPLIT_MZ;
@@ -26,10 +27,14 @@ fn overhang_column_clear(q: Point2, law: &ColumnLaw<'_>) -> bool {
     let (x, y, cz, top_cz) = (q.x, q.y, law.cz, law.top);
     let (hi, lo) = (top_cz.max(cz), top_cz.min(cz));
     let (a, b, c) = (Point3::new(x, y, hi), Point3::new(x, y, lo), Point3::new(x, y, cz));
+    let z_cut = lo - law.strict_lim - 1e-4;
     let mut min_col = f64::INFINITY;
     let mut upper_tier_hit = false;
-    for s in law.sups {
+    for s in law.sups.near(x, y) {
         if x < s.xmin || x > s.xmax || y < s.ymin || y > s.ymax {
+            continue;
+        }
+        if s.tri[0].z.max(s.tri[1].z).max(s.tri[2].z) < z_cut {
             continue;
         }
         let d = dist_seg_tri(a, b, &Triangle::new(s.tri[0], s.tri[1], s.tri[2]));
@@ -52,8 +57,11 @@ fn overhang_column_clear(q: Point2, law: &ColumnLaw<'_>) -> bool {
         return true;
     }
     let mut min_cz = f64::INFINITY;
-    for s in law.sups {
+    for s in law.sups.near(x, y) {
         if x < s.xmin || x > s.xmax || y < s.ymin || y > s.ymax {
+            continue;
+        }
+        if s.tri[0].z.max(s.tri[1].z).max(s.tri[2].z) < z_cut {
             continue;
         }
         min_cz = min_cz.min(dist2_pt_tri(c, &s.tri).sqrt());
@@ -78,6 +86,8 @@ fn bisect_column_edge(
     ok
 }
 
+pub(super) type TrimmedRuns = (Vec<(Vec<Point2>, bool)>, bool);
+
 /// Trim a ring or run against overhead solid material using `overhang_column_clear`.
 /// Subdivides long edges and bisects boundary crossings so no segment passes
 /// beneath an overhang; returns surviving clear runs and whether any part was trimmed.
@@ -85,9 +95,9 @@ pub(super) fn trim_blocked_columns(
     pts: &[Point2],
     closed: bool,
     law: &ColumnLaw<'_>,
-) -> (Vec<(Vec<Point2>, bool)>, bool) {
+) -> Result<TrimmedRuns, GenError> {
     if pts.len() < 2 {
-        return (Vec::new(), false);
+        return Ok((Vec::new(), false));
     }
     let is_clear = |q: Point2| overhang_column_clear(q, law);
     let step = (law.r * 0.1).clamp(0.05, 0.25);
@@ -98,6 +108,7 @@ pub(super) fn trim_blocked_columns(
     let mut any_blocked = false;
     let mut ca = is_clear(pts[0]);
     for i in 0..edge_count {
+        crate::cancel::check_inner()?;
         let a = pts[i];
         let b = pts[(i + 1) % n];
         dense_pts.push(a);
@@ -150,7 +161,7 @@ pub(super) fn trim_blocked_columns(
         }
     }
     if !any_blocked {
-        return (vec![(pts.to_vec(), closed)], false);
+        return Ok((vec![(pts.to_vec(), closed)], false));
     }
-    (split_true_runs(&dense_pts, &dense_flags, closed), true)
+    Ok((split_true_runs(&dense_pts, &dense_flags, closed), true))
 }

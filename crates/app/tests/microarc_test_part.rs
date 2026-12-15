@@ -17,8 +17,8 @@
 //! (tormach.cps), app::operation (tilted Slot, Rotary Parallel), app::project.
 
 use camcraft_app::commands::{
-    AddTool, CreateOperation, GenerateOperation, History, ImportModel, LoadMachine, SelectPost,
-    SetStock,
+    AddTool, CreateOperation, CreateSetup, GenerateOperation, History, ImportModel, LoadMachine, SelectPost,
+    SetSetupWcsFromPivot, SetStock,
 };
 use camcraft_app::geometry::{Mesh, Point3, Triangle};
 use camcraft_app::geo2d::Point2;
@@ -29,6 +29,9 @@ use camcraft_app::stock::StockShape;
 use camcraft_app::tools::{Tool, catalog};
 use flecs_ecs::prelude::World;
 use std::path::{Path, PathBuf};
+
+#[path = "microarc_test_part/document_post.rs"]
+mod document_post;
 
 const IN: f64 = 25.4;
 /// 3/4" bar, 1.5" sticking out of the chuck.
@@ -103,6 +106,7 @@ fn flat(tilt: Option<Tilt>) -> OpParams {
         tilt,
         extend_start: 0.0,
         extend_end: 0.0,
+        floor_radius: 0.0,
         picks: Default::default(),
     }
 }
@@ -131,6 +135,7 @@ fn cross() -> OpParams {
         tilt: None,
         extend_start: 0.0,
         extend_end: 0.0,
+        floor_radius: 0.0,
         picks: Default::default(),
     }
 }
@@ -141,6 +146,12 @@ fn ok<T, E: std::fmt::Debug>(r: Result<T, E>, what: &str) -> T {
 
 /// The document: machine, post, stock, model, tools, the three indexed ops.
 fn build() -> World {
+    build_with(true)
+}
+
+/// [`build`]; `pivot` false leaves the document without a setup, so its
+/// WCS-from-pivot figure is not stated (#5455).
+fn build_with(pivot: bool) -> World {
     let world = camcraft_app::world::new_world();
     let mut h = History::default();
     h.execute(&world, ok(LoadMachine::builtin(&world, "Tormach 770MX + microARC 4"), "machine"));
@@ -155,6 +166,11 @@ fn build() -> World {
         Location { pos: Point3::new(-STICK / 2.0, 0.0, -R), ..Location::default() },
     );
     h.execute(&world, ok(stock, "stock"));
+    // #5455: G54 Y0 Z0 is on the A centerline, so the WCS origin is on the pivot.
+    if pivot {
+        h.execute(&world, ok(CreateSetup::new(&world, None, None), "setup"));
+        h.execute(&world, ok(SetSetupWcsFromPivot::new(&world, "Setup1", Some([0.0; 3])), "pivot"));
+    }
     h.execute(&world, ImportModel::from_mesh("bar core", prism(0.340 * IN)));
     h.execute(&world, ok(AddTool::new(&world, "EM 1/4 3FL", tool("EM-0600-4FL", 0.25, 6000.0, 15.0 * IN)), "T1"));
     h.execute(&world, ok(AddTool::new(&world, "EM 1/8 2FL", tool("EM-0300-2FL", 0.125, 8000.0, 8.0 * IN)), "T2"));
@@ -224,15 +240,25 @@ fn the_microarc_test_part_posts_its_indexed_program() {
 const WRAP_GOLDEN: &str = "crates/app/tests/golden/nc/tormach/wrap_rotary_parallel_microarc4.nc";
 
 fn wrap_world() -> World {
-    let world = build();
+    wrap_world_with(true)
+}
+
+/// [`wrap_world`] over [`build_with`] `pivot`.
+fn wrap_world_with(pivot: bool) -> World {
+    let world = build_with(pivot);
     let mut h = History::default();
     let wrap = OpParams::RotaryParallel {
         tolerance: 0.5,
+        chord_tolerance: None,
         stepover: Some(3.0),
         clearance_z: Height::fixed(R + 0.5 * IN),
         retract_z: None,
         top_z: Height::fixed(R),
         bottom_z: Height::fixed(-R),
+        clearance_r: None,
+        retract_r: None,
+        top_r: None,
+        bottom_r: None,
         feed: 8.0 * IN,
         plunge_feed: 2.0 * IN,
         climb: true,

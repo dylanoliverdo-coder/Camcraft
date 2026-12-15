@@ -40,6 +40,19 @@ fn a_hand_drawn_neck_that_keeps_the_numbers_is_accepted() {
 }
 
 #[test]
+fn only_the_t_slot_neck_may_exceed_its_stated_shank_radius() {
+    let tool = crate::undercut::cutter(ToolKind::TSlot, 29.0, 8.0, 8.0, 33.0, 0.0);
+    let profile = |neck, shank| vec![
+        p(0.0, 0.0), p(0.0, 14.5), p(8.0, 14.5), p(8.0, neck),
+        p(19.0, neck), p(19.0, shank), p(41.0, shank), p(41.0, 0.0),
+    ];
+    assert_eq!(check(&tool, profile(15.0, 4.0)), Err(CutterError::TooWide { point: 4, limit: 14.5 }));
+    assert_eq!(check(&tool, profile(5.5, 4.5)), Err(CutterError::TooWide { point: 7, limit: 4.0 }));
+    let end_mill = Tool { kind: ToolKind::EndMill, ..tool };
+    assert_eq!(check(&end_mill, profile(5.5, 4.0)), Err(CutterError::TooWide { point: 5, limit: 4.0 }));
+}
+
+#[test]
 fn a_cutter_that_disagrees_with_the_numbers_is_refused_by_name() {
     let t = em10();
     let refuse = |pts: Vec<SpunPoint>| check(&t, pts).unwrap_err();

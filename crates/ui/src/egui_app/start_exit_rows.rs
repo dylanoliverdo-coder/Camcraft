@@ -12,7 +12,7 @@
 //! chosen entry and exit position on a closed profile; no vendor
 //! material or text.
 
-use egui::{Align, Label, Layout, Margin, RichText, Ui};
+use egui::{Align, Layout, Margin, RichText, Ui};
 
 use camcraft_app::geo2d::Point2;
 use camcraft_app::operation::{OpParams, OpType, PickCapability};
@@ -22,7 +22,7 @@ use camcraft_app::units::Unit;
 use crate::start_exit_pick::{StartExitAct, StartExitRole, act_id, armed_id};
 
 use super::fields::num;
-use super::layout::{GROUP_GAP, check_row, consequence, group, hint, prop_row, small_button};
+use super::layout::{GROUP_GAP, check_row, checkbox, consequence, fold_open, group, group_id, hint, list_row, note, prop_row, small_button};
 use super::pick_button::pick_button;
 
 /// The two group titles, as the tab's structural tests find them.
@@ -85,19 +85,39 @@ const SLOT_EXIT: PointRows = PointRows {
 
 /// Both groups, for a kind whose pick is one of two ends (the Slot, #3325).
 pub(super) fn end_groups(ui: &mut Ui, u: Unit, picks: &mut PathPicks) {
-    pick_list_group(ui, u, &SLOT_START, &mut picks.start);
-    pick_list_group(ui, u, &SLOT_EXIT, &mut picks.exit);
+    pick_list_group(ui, u, &SLOT_START, &mut picks.start, Point2::default());
+    pick_list_group(ui, u, &SLOT_EXIT, &mut picks.exit, Point2::default());
+}
+
+const TROCHOID_START: PointRows = PointRows {
+    pick_help: "click a face, edge or corner in the viewport to place the Trochoidal Slot start point",
+    help: "the bore starts at the slot end nearest this model X and Y point",
+    says: "a point out of reach or equally distant from both ends is refused by name",
+    ..START
+};
+
+const TROCHOID_EXIT: PointRows = PointRows {
+    pick_help: "click a face, edge or corner in the viewport to place the Trochoidal Slot exit point",
+    help: "the last loop ends at the slot end nearest this model X and Y point",
+    says: "the exit must be opposite the entry bore. Picks at the same end are refused by name",
+    ..EXIT
+};
+
+/// Both groups for the Trochoidal Slot, seeded at the authored ends.
+pub(super) fn trochoidal_end_groups(ui: &mut Ui, u: Unit, a: Point2, b: Point2, picks: &mut PathPicks) {
+    pick_list_group(ui, u, &TROCHOID_START, &mut picks.start, a);
+    pick_list_group(ui, u, &TROCHOID_EXIT, &mut picks.exit, b);
 }
 
 /// Both groups, for the closed 2D contour's lead tab.
 pub(super) fn start_exit_groups(ui: &mut Ui, u: Unit, picks: &mut PathPicks) {
-    pick_list_group(ui, u, &START, &mut picks.start);
-    pick_list_group(ui, u, &EXIT, &mut picks.exit);
+    pick_list_group(ui, u, &START, &mut picks.start, Point2::default());
+    pick_list_group(ui, u, &EXIT, &mut picks.exit, Point2::default());
 }
 
-fn pick_list_group(ui: &mut Ui, u: Unit, rows: &PointRows, list: &mut Vec<PathPick>) {
+fn pick_list_group(ui: &mut Ui, u: Unit, rows: &PointRows, list: &mut Vec<PathPick>, seed: Point2) {
     let mut pt = list.first().map(|p| p.xy);
-    point_group(ui, u, rows, &mut pt);
+    point_group(ui, u, rows, &mut pt, seed);
     match pt {
         Some(xy) if list.is_empty() => list.push(PathPick::xy(xy)),
         Some(xy) => {
@@ -166,12 +186,14 @@ pub(super) fn hole_order_groups(ui: &mut Ui, u: Unit, params: &mut OpParams) {
     let Some(picks) = params.path_picks_mut() else {
         return;
     };
-    hole_group(ui, u, &FIRST_HOLE, first, &mut picks.start);
-    hole_group(ui, u, &LAST_HOLE, last, &mut picks.exit);
+    hole_group(ui, u, &FIRST_HOLE, StartExitRole::Start, first, &mut picks.start);
+    hole_group(ui, u, &LAST_HOLE, StartExitRole::Exit, last, &mut picks.exit);
 }
 
-fn hole_group(ui: &mut Ui, u: Unit, rows: &HoleRows, seed: Option<Point2>, list: &mut Vec<PathPick>) {
+fn hole_group(ui: &mut Ui, u: Unit, rows: &HoleRows, role: StartExitRole, seed: Option<Point2>, list: &mut Vec<PathPick>) {
     group(ui, rows.title, None, |ui| {
+        let help = format!("click a hole of the operation in the viewport to place the {}", role.label());
+        pick_row(ui, role, &help);
         let mut stated = !list.is_empty();
         check_row(ui, rows.stated, &mut stated);
         match (stated, list.first_mut()) {
@@ -182,6 +204,23 @@ fn hole_group(ui: &mut Ui, u: Unit, rows: &HoleRows, seed: Option<Point2>, list:
             }
             (true, None) => list.push(PathPick::xy(seed.unwrap_or(Point2::new(0.0, 0.0)))),
             (false, _) => list.clear(),
+        }
+    });
+}
+
+/// #4674: the Pick button of a group that has no header row of its own.
+/// It arms the viewport pick for `role`, or disarms it; `op_page` reads
+/// the act after the groups are drawn.
+fn pick_row(ui: &mut Ui, role: StartExitRole, help: &str) {
+    let armed: Option<StartExitRole> = ui.ctx().data(|d| d.get_temp(armed_id())).flatten();
+    let is_armed = armed == Some(role);
+    let label = if is_armed { "Stop picking" } else if role == StartExitRole::Start { "Pick start" } else { "Pick exit" };
+    // One row high: `with_layout` alone would take the whole space below.
+    let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+        if pick_button(ui, is_armed, label).on_hover_text(help).clicked() {
+            ui.ctx().data_mut(|d| d.insert_temp(act_id(), Some(StartExitAct::Toggle(role))));
+            ui.ctx().request_repaint();
         }
     });
 }
@@ -216,14 +255,33 @@ pub(super) fn wire_exit_group(ui: &mut Ui, u: Unit, picks: &mut PathPicks) {
 pub(super) fn raster_groups(ui: &mut Ui, u: Unit, picks: &mut PathPicks) {
     let start = ["Start point stated", "Start X", "Start Y", "Clear start"];
     let exit = ["Exit point stated", "Exit X", "Exit Y", "Clear exit"];
-    typed_group(ui, u, START_GROUP, start, "the raster starts at the corner of the face nearest this point; the first row and the step direction follow from that corner", &mut picks.start);
-    typed_group(ui, u, EXIT_GROUP, exit, "the last row ends on the side nearest this point; a side that the row count cannot reach from the start corner is refused by name", &mut picks.exit);
+    let help = "click the part or the stock in the viewport; the raster snaps to the corner of the face nearest the click";
+    typed_group(ui, u, START_GROUP, start, "the raster starts at the corner of the face nearest this point; the first row and the step direction follow from that corner", Some((StartExitRole::Start, help)), &mut picks.start);
+    typed_group(ui, u, EXIT_GROUP, exit, "the last row ends on the side nearest this point; a side that the row count cannot reach from the start corner is refused by name", Some((StartExitRole::Exit, help)), &mut picks.exit);
+}
+
+/// #3325: the start and exit groups that seat a closed loop in model X/Y.
+pub(super) fn closed_loop_groups(ui: &mut Ui, u: Unit, params: &mut OpParams) {
+    let chamfer = matches!(params, OpParams::Chamfer2D { .. });
+    let (OpParams::Trace { picks, .. } | OpParams::Engrave { picks, .. } | OpParams::Chamfer2D { picks, .. }) = params else {
+        return;
+    };
+    let start = ["Start point stated", "Start X", "Start Y", "Clear start"];
+    let exit = ["Exit point stated", "Exit X", "Exit Y", "Clear exit"];
+    if chamfer {
+        note(ui, "Chamfer points need closed model boundaries, zero tip offset and no tilt.");
+    }
+    typed_group(ui, u, START_GROUP, start, "the loop nearest this point is cut first, from where the point meets its line; a point far from every loop is refused by name", None, &mut picks.start);
+    typed_group(ui, u, EXIT_GROUP, exit, "the loop nearest this point is cut last, and its pass starts and stops where the point meets its line; a start and an exit at two places of one loop are refused by name", None, &mut picks.exit);
 }
 
 /// One typed pick group: a switch, the X and Y rows, a Clear button and
 /// what the pick does. `labels` is [switch, X, Y, clear].
-fn typed_group(ui: &mut Ui, u: Unit, title: &str, labels: [&str; 4], says: &str, list: &mut Vec<PathPick>) {
+pub(super) fn typed_group(ui: &mut Ui, u: Unit, title: &str, labels: [&str; 4], says: &str, pick: Option<(StartExitRole, &str)>, list: &mut Vec<PathPick>) {
     group(ui, title, None, |ui| {
+        if let Some((role, help)) = pick {
+            pick_row(ui, role, help);
+        }
         let mut stated = !list.is_empty();
         check_row(ui, labels[0], &mut stated);
         if stated {
@@ -259,7 +317,7 @@ pub(super) fn not_taken_groups(ui: &mut Ui, kind: OpType) {
             _ => "this kind takes a start point only",
         };
         group(ui, title, None, |ui| {
-            ui.add(Label::new(RichText::new(format!("{NOT_TAKEN}{why}")).weak()).wrap());
+            note(ui, format!("{NOT_TAKEN}{why}"));
         });
     }
 }
@@ -267,21 +325,23 @@ pub(super) fn not_taken_groups(ui: &mut Ui, kind: OpType) {
 /// The lead words of a not-taken group's line, as the tests find it.
 pub(super) const NOT_TAKEN: &str = "Not taken - ";
 
-fn point_group(ui: &mut Ui, u: Unit, rows: &PointRows, p: &mut Option<Point2>) {
+fn point_group(ui: &mut Ui, u: Unit, rows: &PointRows, p: &mut Option<Point2>, seed: Point2) {
     let was_on = p.is_some();
     let mut on = was_on;
-    let mut q = p.unwrap_or(Point2 { x: 0.0, y: 0.0 });
+    let mut q = p.unwrap_or(seed);
     let armed: Option<StartExitRole> = ui.ctx().data(|d| d.get_temp(armed_id())).flatten();
     let is_armed = armed == Some(rows.role);
     let pick_label = if is_armed { "Stop picking" } else { rows.pick };
     let mut picked = false;
     let mut cleared = false;
 
-    let id = ui.make_persistent_id(("camcraft.group", rows.title));
-    let collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
+    let id = group_id(ui, rows.title);
+    // #5962: the one fold reader seeds this ad hoc header, as for `group`.
+    let open = fold_open(ui.ctx(), id, true);
+    let collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, open);
     let header = collapsing.show_header(ui, |ui| {
-        ui.checkbox(&mut on, "").on_hover_text(format!("use {}", rows.title));
-        ui.label(RichText::new(rows.title).strong());
+        checkbox(ui, &mut on, "").on_hover_text(format!("use {}", rows.title));
+        list_row(ui, RichText::new(rows.title).strong());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if pick_button(ui, is_armed, pick_label).on_hover_text(rows.pick_help).clicked() {
                 picked = true;
@@ -298,7 +358,7 @@ fn point_group(ui: &mut Ui, u: Unit, rows: &PointRows, p: &mut Option<Point2>) {
                     prop_row(ui, rows.y, |ui| num(ui, u, &mut q.y));
                     hint(ui, rows.help);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button(rows.clear).on_hover_text(rows.clear_help).clicked() {
+                        if small_button(ui, rows.clear).on_hover_text(rows.clear_help).clicked() {
                             cleared = true;
                         }
                     });

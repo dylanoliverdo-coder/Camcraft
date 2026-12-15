@@ -9,11 +9,13 @@ use super::ahead::ahead_of;
 use crate::cl::Move;
 use flecs_ecs::prelude::World;
 
-/// A twist drill ahead in the setup, as the turned family's rapid law
-/// credits it (#103): its cut moves, the drill's radius and the cot of
-/// its point's half-angle. A drill that states no point (tip angle 0 or
-/// 180) is read as the standard 118-degree point: a flat point would
-/// credit the full radius down to the tip - MORE removed (review S3).
+/// A drill ahead in the setup, as the turned family's rapid law and
+/// pre-drilled entry credit it (#103, #3902): its cut moves, the drill's
+/// radius and the cot of its point's half-angle. A drill that states no
+/// point (tip angle 0) is read as the standard 118-degree point: an
+/// unstated point must not credit full radius down to the tip (review
+/// S3). A 180-degree flat-bottom drill (#3902) explicitly states a flat
+/// point and credits the full radius down to its tip (`cone: None`).
 pub struct DrillAhead {
     pub radius: f64,
     pub cone: Option<f64>,
@@ -54,6 +56,10 @@ pub fn drills_ahead(world: &World, name: &str, setup: Option<&str>) -> Vec<Drill
     ahead_of(world, name, setup, true)
         .into_iter()
         .filter(|a| a.cut && a.kind == crate::operation::OpType::Drill && a.radius > 0.0)
-        .map(|a| DrillAhead { radius: a.radius, cone: a.cone.map(|c| c.cot).or(Some(STANDARD_POINT_COT)), moves: a.moves })
+        .map(|a| DrillAhead {
+            radius: a.radius,
+            cone: if a.flat_drill { None } else { a.cone.map(|c| c.cot).or(Some(STANDARD_POINT_COT)) },
+            moves: a.moves,
+        })
         .collect()
 }

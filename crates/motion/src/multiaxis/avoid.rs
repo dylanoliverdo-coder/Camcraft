@@ -10,17 +10,15 @@
 //! and where no angle inside the cone clears, the path refuses by name
 //! instead of shipping a warning post-time would have to catch.
 //!
-//! The collision test mirrors `camcraft_sim::verify`'s law (c) exactly
-//! where it can: each shank band's swept solid is enclosed in a
+//! The conservative collision test mirrors `camcraft_sim::verify`'s
+//! law (c): each shank band is enclosed in a
 //! vertical column - shifted to the band's mid-height point on the
 //! leaning axis, widened by the band's half-length spread, bottomed at
-//! the lower axis end minus the band radius - and the annulus about
-//! the column center inside the cutting radius is the flute's own
-//! kerf, excused. The motion side tests the CONTINUOUS facets (the
-//! verifier samples them), so a graze may be over-reported here and
-//! stay clean there: over-report a graze, never hide a gouge. The
-//! verifier remains the law - this module only ever changes poses,
-//! and a pose F escapes to is still judged by `verify` at post time.
+//! the lower axis end minus the band radius. The inner disc is
+//! excluded from that conservative annulus test. It is not proof of
+//! a cut above the flute: a second test checks the actual finite
+//! bands in tool coordinates, including inside that disc. Both tests
+//! read continuous facets. The verifier still judges poses at post time.
 //!
 //! Provenance: tool-axis tilt optimization against shank collision is
 //! published 5-axis practice (the sphere-envelope freedom is the
@@ -31,11 +29,15 @@
 //! leaning band, whose swept rim dips below the axis-plane end. No
 //! vendor material consulted.
 
+use crate::geo2d::{Point2, point_segment_distance};
 use crate::geometry::{Point3, Triangle};
 
-/// The kerf margin: material within the cutting radius plus this of
-/// the band axis is the surface the tool itself owns, tilt or no tilt.
+use super::axis_point::frame;
+use super::facet_clip::{Plane, intersection};
+
+/// Kerf margin for the legacy conservative annulus.
 const EXC: f64 = 1e-6;
+const BAND_EPS: f64 = 1e-9;
 
 /// The upright test, as strict as the `camcraft_cl::is_vertical` the
 /// verifier branches on: a pose stated as exactly vertical keeps its
@@ -44,8 +46,8 @@ const VERT_EPS: f64 = 1e-12;
 
 /// The tool above the ball, in the stack `verify`'s law (c) reads:
 /// a shank standing on the flute, a holder on the shank. Lengths
-/// stack upward from the tool center; radii are the physical bands'
-/// (the flute's own body is the ball's, not a band).
+/// stack upward from the tool tip along its axis. The radii are those
+/// of the physical shank and holder bands.
 #[derive(Clone, Copy, Debug)]
 pub struct Shank {
     pub flute_len: f64,
@@ -56,20 +58,12 @@ pub struct Shank {
 }
 
 impl Shank {
-    /// The two bands as `(above, radius, length)`, zeroed where they do
-    /// not exist - not wider than the cutter plus the kerf margin, or
-    /// of no length. Same filter law (c) applies.
-    fn bands(&self, r: f64) -> [(f64, f64, f64); 2] {
-        let mut b = [
+    /// The two physical bands as `(axial offset from tip, radius, length)`.
+    fn bands(&self) -> [(f64, f64, f64); 2] {
+        [
             (self.flute_len, self.shank_r, self.shank_len),
             (self.flute_len + self.shank_len, self.holder_r, self.holder_len),
-        ];
-        for e in &mut b {
-            if e.1 <= r + EXC || e.2 <= 0.0 {
-                *e = (0.0, 0.0, 0.0);
-            }
-        }
-        b
+        ]
     }
 }
 
@@ -86,56 +80,127 @@ pub(crate) fn shank_hits_at(
     facets: &[Triangle],
     boxes: &[[f64; 6]],
 ) -> bool {
-    shank_hits(super::retip::tip_of(c, Some(a), r), a, r, s, facets, boxes)
+    bands_hit_at(c, a, r, s.flute_len, &s.bands(), facets, boxes)
+}
+
+/// [`shank_hits_at`] for any stack of bands `(axial offset from tip,
+/// radius, length)` above flutes `flute_len` long (#5637: a holder
+/// outline's own bands). The same test, band by band.
+pub(crate) fn bands_hit_at(
+    c: Point3,
+    a: [f64; 3],
+    r: f64,
+    flute_len: f64,
+    bands: &[(f64, f64, f64)],
+    facets: &[Triangle],
+    boxes: &[[f64; 6]],
+) -> bool {
+    bands_hit(super::retip::tip_of(c, Some(a), r), a, r, flute_len, bands, facets, boxes)
 }
 
 /// Does the shank at tip `p` posing `a` (unit, tip-to-spindle) touch
 /// material? Facets come with their AABB shells; the box gate carries
 /// both bands' worst-case reach, so the exact test only runs where a
 /// box says the column could even stand.
-fn shank_hits(
+fn bands_hit(
     p: Point3,
     a: [f64; 3],
     r: f64,
-    s: &Shank,
+    flute_len: f64,
+    bands: &[(f64, f64, f64)],
     facets: &[Triangle],
     boxes: &[[f64; 6]],
 ) -> bool {
-    for &(above, br, bl) in &s.bands(r) {
-        if bl <= 0.0 {
+    let axis = Point3::new(a[0], a[1], a[2]);
+    let Some((u, v)) = frame(axis) else {
+        return true; // Cannot prove clearance without a tool frame.
+    };
+    let axy = f64::hypot(a[0], a[1]);
+    let local = |q: Point3| {
+        let d = q - p;
+        Point3::new(d.dot(u), d.dot(v), d.dot(axis))
+    };
+    for &(above, br, bl) in bands {
+        if br <= 0.0 || bl <= 0.0 {
             continue;
         }
+        let top = above + bl;
+        if ![above, br, top].into_iter().all(f64::is_finite) {
+            return true;
+        }
         let mid = above + bl * 0.5;
-        let axy = f64::hypot(a[0], a[1]);
-        let reach = br + bl * 0.5 * axy + 1e-9;
+        let reach = br + bl * 0.5 * axy + BAND_EPS;
         let (cx, cy) = (p.x + mid * a[0], p.y + mid * a[1]);
+        let check_annulus = br > r + EXC;
         // The column floor mirrors law (c) exactly: an upright band
         // starts AT its lower end - the floor being cut stands below
         // that plane and is the flute's own kerf, never a graze - and
         // only a LEANING band pays the disc-radius discount, because
         // only its swept rim dips below the axis-plane end.
-        let ends = (p.z + above * a[2]).min(p.z + (above + bl) * a[2]);
-        let h0 = ends - if axy <= VERT_EPS { 0.0 } else { br };
+        let (z0, z1) = (p.z + above * a[2], p.z + top * a[2]);
+        let h0 = z0.min(z1) - if axy <= VERT_EPS { 0.0 } else { br };
+        let band_floor = z0.min(z1) - br * axy;
+        let h1 = z0.max(z1) + br + BAND_EPS;
+        let bottom = (above - BAND_EPS).max(flute_len);
+        let axial_planes = [
+            Plane {
+                n: Point3::new(0.0, 0.0, -1.0),
+                d: -bottom,
+            },
+            Plane {
+                n: Point3::new(0.0, 0.0, 1.0),
+                d: top + BAND_EPS,
+            },
+        ];
         for (f, bx) in facets.iter().zip(boxes) {
-            // The box must REACH ABOVE the column floor, as law (c)'s
-            // `h0 < surface(q)` demands: a facet standing no higher
-            // than the floor is below the band's own feet, not a
-            // graze. The strict form keeps the floor being cut from
-            // ever reporting itself.
-            if bx[5] <= h0
-                || bx[3] < cx - reach
+            if bx[3] < cx - reach
                 || bx[0] > cx + reach
                 || bx[4] < cy - reach
                 || bx[1] > cy + reach
             {
                 continue;
             }
-            if face_in_column(f, cx, cy, reach, r + EXC) {
+            // Keep law (c)'s strict floor and width filter for the annulus.
+            if check_annulus && bx[5] > h0 && face_in_column(f, cx, cy, reach, r + EXC) {
+                return true;
+            }
+            if bx[5] < band_floor - BAND_EPS || bx[2] > h1 {
+                continue;
+            }
+            let f = Triangle::new(local(f.a), local(f.b), local(f.c));
+            if band_hits_face(&f, flute_len, br + BAND_EPS, &axial_planes) {
                 return true;
             }
         }
     }
     false
+}
+
+/// Above the flute a facet can hit even a band narrower than the cutter.
+/// Clip before projecting: the portion below the flute must not supply
+/// the radial overlap for an otherwise clear crossing face.
+fn band_hits_face(f: &Triangle, flute_len: f64, radius: f64, planes: &[Plane; 2]) -> bool {
+    if [f.a, f.b, f.c].into_iter().all(|q| q.is_finite() && q.z <= flute_len) {
+        return false; // Includes a face on the flute's end plane.
+    }
+    let Some(poly) = intersection(f, planes) else {
+        return true;
+    };
+    // In the radial plane the convex polygon meets the disc if an edge
+    // reaches it or the polygon encloses its centre. A collapsed projection
+    // is handled by the edge distances alone.
+    let origin = Point2::new(0.0, 0.0);
+    let (mut positive, mut negative) = (false, false);
+    for (p, q) in poly.iter().zip(poly.iter().cycle().skip(1)) {
+        let distance = point_segment_distance(origin, Point2::new(p.x, p.y), Point2::new(q.x, q.y));
+        let side = p.x * q.y - p.y * q.x;
+        if !distance.is_finite() || !side.is_finite() || distance <= radius {
+            return true;
+        }
+        positive |= side > 0.0;
+        negative |= side < 0.0;
+    }
+    positive != negative
 }
 
 /// The continuous form of the column test on one triangle: some point
@@ -148,7 +213,7 @@ fn shank_hits(
 fn face_in_column(f: &Triangle, cx: f64, cy: f64, reach: f64, kerf: f64) -> bool {
     let (da, db, dc) = (dxy(f.a, cx, cy), dxy(f.b, cx, cy), dxy(f.c, cx, cy));
     if da.max(db.max(dc)) <= kerf {
-        return false; // the whole face stands in the flute's own kerf
+        return false; // outside the scope of the annulus test
     }
     dist_tri_2d(cx, cy, da, db, dc, f) <= reach
 }

@@ -32,7 +32,7 @@ impl State {
                 let warning = command.warning().map(str::to_owned);
                 self.history.execute(&self.world, command);
                 self.doc_version += 1;
-                self.status = with_warning(format!("moved fixture {name}"), warning);
+                *self.status = with_warning(format!("moved fixture {name}"), warning);
             }
             Err(err) => self.refuse(ErrorScope::Setup, format!("fixture not moved: {err}")),
         }
@@ -47,7 +47,7 @@ impl State {
                 self.history.execute(&self.world, command);
                 self.doc_version += 1;
                 let about = ["X", "Y", "Z"].get(axis).copied().unwrap_or("?");
-                self.status = with_warning(format!("turned fixture {name} {degrees} degrees about {about}"), warning);
+                *self.status = with_warning(format!("turned fixture {name} {degrees} degrees about {about}"), warning);
                 if self.fixture_ui.name == name
                     && let Some(loc) = model::find_by_name(&self.world, name).and_then(|e| model::transform_of(&self.world, &e))
                 {

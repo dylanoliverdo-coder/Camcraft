@@ -84,11 +84,9 @@ pub(crate) fn plan_from_air(mat: &Region, stock: &Region, center: &Region, s: &A
     ras.open_air(&stock.offset(4.0 * r)?.difference(stock)?);
     let ras0 = ras.clone();
     let rim = crate::quality::rim_for(d, ras.h);
-    let read = (r, rim, r / 10.0);
-    let bite = deg_at_rim(super::BITE_LOAD, d, rim);
+    let (read, bite) = ((r, rim, r / 10.0), deg_at_rim(super::BITE_LOAD, d, rim));
     let mut passes: Vec<Vec<Point2>> = Vec::new();
-    let mut worst = (0.0f64, s.start);
-    let mut ends = (0.0f64, s.start);
+    let (mut worst, mut ends) = ((0.0f64, s.start), (0.0f64, s.start));
     let mut spiral: Vec<Point2> = Vec::new();
     let (mut closed, mut open) = (0usize, 0usize);
     let mut last_closed: Option<Vec<Point2>> = None;
@@ -98,6 +96,7 @@ pub(crate) fn plan_from_air(mat: &Region, stock: &Region, center: &Region, s: &A
     let mut kept = super::air_uncross::Kept::default();
     let bound = deg_at_rim(s.load * (1.0 + s.tol.max(0.0)), d, rim);
     for k in 1..=MAX_FRONTS {
+        crate::cancel::check_inner()?;
         let front = stock.offset(r - k as f64 * w)?;
         if front.is_empty() {
             break;
@@ -148,6 +147,7 @@ pub(crate) fn plan_from_air(mat: &Region, stock: &Region, center: &Region, s: &A
     // its chain in the material plane where the link reads within the
     // bound (`air_chain`), so only the move between regions is a hop.
     for chain in super::air_chain::chains(fronts, 3.0 * r) {
+        crate::cancel::check_inner()?;
         let mut tail: Option<usize> = None;
         for run in chain.into_iter().filter(|run| run.len() >= 2) {
             // Lead in from the cleared side (the last front's level) on

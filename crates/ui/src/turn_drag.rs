@@ -213,7 +213,7 @@ pub(crate) fn press(state: &mut State, p: [f32; 2]) -> bool {
     let Some((axis, ring_phi)) = ring_hit(&rings_px(state), p) else { return false };
     let Some(r) = rings(state) else { return false };
     if !ring_enabled(state, r.center, axis) {
-        state.status = edge_on_hint(axis);
+        *state.status = edge_on_hint(axis);
         return true;
     }
     // A usable plane supplies the angle; the nearest ring point handles

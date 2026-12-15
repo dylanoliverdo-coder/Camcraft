@@ -127,7 +127,9 @@ fn paint_and_capture(h: &mut Harness<'static, ShellUi>) -> Vec<u8> {
     let mut view = View3D::new(&gpu.device, super::super::shell::VIEW3D_FORMAT, w, height);
     let scene = world::collect(&sh.state);
     view.set_document(&gpu.device, &gpu.queue, &scene.parts);
-    view.set_overlay(&gpu.device, &gpu.queue, &scene.overlay);
+    view.set_overlay(&gpu.device, &gpu.queue, &scene.overlay.flat());
+    view.set_arrows(&gpu.device, &gpu.queue, &scene.arrows.flat());
+    view.set_marks(&gpu.device, &gpu.queue, &scene.marks.flat());
 
     let (vw, vh) = view.extent();
     let mvp = sh.state.cam.mvp(f64::from(vw.max(1)) / f64::from(vh.max(1)));
@@ -283,11 +285,13 @@ fn render_all_guide_images() {
         else {
             panic!("2D Contour1 should be OpParams::Contour");
         };
-        let contour_with_lead = |lead: Lead| OpParams::Contour {
+        let contour_with_lead = |lead: Lead| OpParams::Contour { floor_stock: 0.0,
             stock_to_leave, clearance_z, retract_z, top_z, bottom_z, stepdown,
             feed, plunge_feed, climb, side, lead, tolerance, tab_count, tab_width,
             tab_height, entry, helix_radius, blend_turns, blend_radius, links, tilt,
             chain_overrides: Vec::new(),
+            finish: None,
+            finish_feed: None,
             picks: Default::default(),
         };
         edit_and_generate(&mut h, "2D Contour1", contour_with_lead(Lead::Arc { radius: 6.0 }));
@@ -385,7 +389,7 @@ fn pocket_variant(base: &OpParams, strategy: PocketStrategy, stepover: f64,
     let OpParams::Pocket { stock_to_leave, clearance_z, retract_z, top_z, bottom_z,
         stepdown, feed, plunge_feed, climb, optimal_load, blend_turns,
         blend_radius, tilt, rest, ref corner_relief, .. } = *base else { panic!("expected guide pocket"); };
-    OpParams::Pocket { pass_start: Default::default(), stock_to_leave, clearance_z, retract_z, top_z, bottom_z,
+    OpParams::Pocket { floor_stock: 0.0, pass_start: Default::default(), stock_to_leave, clearance_z, retract_z, top_z, bottom_z,
         stepdown, feed, plunge_feed, climb, optimal_load, blend_turns,
             picks: Default::default(),
         blend_radius, tilt, rest, corner_relief: corner_relief.clone(), strategy, stepover, entry, helix_radius, links }

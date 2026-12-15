@@ -6,9 +6,11 @@
 // M13.2: workpiece material + the feeds-and-speeds suggestion.
 pub mod accessory;
 pub mod batch;
+mod history_undo;
 pub mod builtin_vise;
 pub mod cutting_data;
 pub mod delete_entity;
+pub mod duplicate_model;
 pub mod fixture;
 pub mod fixture_move;
 pub mod fixture_plate;
@@ -23,8 +25,11 @@ pub mod import_model;
 pub mod import_dxf;
 pub mod import_svg;
 pub mod move_sketch;
+// #4581: move chains of a profile to a layer, split a profile into parts.
+pub mod sketch_edit;
 // #2679: typed text placed as a profile of engraving strokes.
 pub mod insert_text;
+pub mod sketch_recipe;
 // #3072: typed text in an outline font placed as a profile of closed shapes.
 pub mod insert_outline_text;
 // #339 slice 6: a fixture library entry placed into a setup.
@@ -34,6 +39,7 @@ pub mod profile_fixture;
 pub mod load_machine;
 // #561: locate the part in a fixture (or the fixture on the part) by mates.
 pub mod locate;
+pub mod align_model;
 pub mod move_model;
 pub mod operation;
 pub mod post;
@@ -43,6 +49,7 @@ pub mod post_script_options;
 pub mod program_info;
 // #155: Pause / Home entries of the operation list.
 pub mod program_entry;
+pub mod pattern_folder;
 // M13.11: mesh repair (weld + fill holes) as one undo unit over UpdateModel.
 pub mod repair_model;
 // Issue #143: ribbon pins are saved with the project, so they are a command.
@@ -62,8 +69,16 @@ pub mod setup_mount;
 pub mod setup_post_options;
 // #821: a setup's stated nose-to-rotary figure (a raised rotary).
 pub mod setup_nose;
+// #3592: a setup's stated trunnion pivot and work datum.
+pub mod setup_trunnion;
+// #5455: a setup's stated WCS origin from its rotary pivot.
+pub mod setup_wcs_pivot;
 pub mod setup_workholding;
 pub mod sheet_job;
+// #3406: part-in-spindle mode and table tool stations.
+pub mod part_in_spindle;
+// #3196: face a block to height from numbers, one undo step.
+pub mod face_to_size;
 // #316: a setup placed relative to another (flip / turn presets).
 pub mod setup_relative;
 // #320: a setup's stock source.
@@ -81,6 +96,17 @@ pub mod wcs_circle;
 pub mod tool;
 // #368: a tool's modelled body.
 pub mod tool_body;
+pub mod tool_assembly;
+// #6120: one-step creation of an indexable milling cutter from body + insert.
+pub mod create_indexable_mill;
+// #4339: standalone tools converted to component stacks in one step.
+pub mod tool_convert;
+// #3645: the undoable pull of a user library component.
+pub mod component_sync;
+// #3643: a component's body from a mesh file.
+pub mod component_mesh;
+// #4389: holder files - export, and the import as one undo step.
+pub mod holder_file;
 // #93 slice 2: a milling tool's drawn cutter outline.
 pub mod tool_cutter;
 // #300: a tool library file imported as one undo unit.
@@ -88,8 +114,16 @@ pub mod tool_import;
 // #221: a tool's controller number.
 pub mod tool_number;
 pub mod update_model;
+// #3915: picks follow their faces by SolidCraft name at a re-import.
+pub mod update_model_follow;
 // #2463: link a model to its source file, or unlink it.
+pub mod model_group;
+// #5985: named pick lists that operations can share.
+pub mod shared_geometry;
 pub mod model_link;
+pub mod linked_model_update;
+// #3691: a save into another folder keeps relative model links on their files.
+pub mod model_link_rebase;
 // #1339: a person vouches for a mesh of unknown fidelity.
 pub mod vouch_fidelity;
 // #547: a sinker electrode generated from a cavity's picked faces.
@@ -102,6 +136,7 @@ pub use batch::BatchCommand;
 pub use builtin_vise::{InsertVise, SetVise, VisePlacement};
 pub use cutting_data::{ApplyCuttingData, SetWorkMaterial};
 pub use delete_entity::DeleteEntity;
+pub use duplicate_model::DuplicateModel;
 pub use fixture::{
     AddFixtureModel, DeleteFixture, MoveFixture, SetFixtureFixed, TagFixture, UntagFixture,
 };
@@ -109,6 +144,8 @@ pub use fixture_turn::TurnFixture;
 pub use fixture_plate::{InsertPlate, PlaceOnPlate, PlatePlacement, SetPlate, SetPlateGrid};
 pub use mod_vise::PlaceModVisePair;
 pub use mod_vise_edit::{RefitModVise, SetModJaw};
+pub use model_group::{CreateModelGroup, DeleteModelGroup, RenameModelGroup, SetModelGroupMembers};
+pub use shared_geometry::{CreateGeometry, DeleteGeometry, RenameGeometry};
 pub use import_fixture::ImportFixture;
 pub use import_dxf::{DxfOptions, ImportDxf};
 pub use import_svg::ImportSvg;
@@ -116,17 +153,23 @@ pub use import_model::ImportModel;
 pub use insert_text::{InsertText, TextOptions};
 pub use insert_outline_text::{InsertOutlineText, OutlineTextOptions};
 pub use move_sketch::MoveSketch;
+pub use sketch_edit::{MoveChainsToLayer, SplitSketch};
+pub use sketch_recipe::{AddQuickOp, CreateSketchRecipe, EditSketchRecipe, RecipePlacement};
 pub use insert_fixture::InsertFixture;
 pub use profile_fixture::{DeriveFixtureProfile, InsertProfileFixture, SetFixtureProfile};
 pub use load_machine::LoadMachine;
 pub use locate::{Locate, LocateFixture, LocatePart};
+pub use align_model::AlignModelToZPlane;
 pub use move_model::MoveModel;
 pub use operation::{
     ApplyCutRecipe, ChangeOperationKind, ClearToolpath, CreateOperation, DeleteOperation, EditOperationLinks,
-    EditOperationParams, GenerateOperation, MarkOperationReviewed, PasteOperation, RegenerateAll,
-    RenameOperation, ReorderOperation, SetOperationDoNotTouch, SetOperationGeometry,
-    StagedGeneration,
+    EditOperationParams, FinishedRound, GenRead, GenerateOperation, MarkOperationReviewed, PasteOperation,
+    record_refusal, RecordGenerationFailure, RegenerateAll, RegenerateBatch, RegenerateRound, RenameOperation, ReorderOperation,
+    FinishedProgramRound, ProgramBatch, ProgramRound, RegenerateProgram,
+    SetOperationDoNotTouch, SetOperationGeometry, StagedGeneration,
 };
+// #4444: the live progress of a background generation, for the UI.
+pub use camcraft_motion::progress::Progress as GenerationProgress;
 pub use post::SelectPost;
 pub use post_options::SetPostOptions;
 pub use post_script_options::{
@@ -134,7 +177,13 @@ pub use post_script_options::{
 };
 pub use program_info::SetProgramInfo;
 pub use program_entry::{AddProgramEntry, EditProgramEntry};
+pub use pattern_folder::{
+    CreatePatternFolder, DeletePatternFolder, EditPatternFolder, PatternEdit, SetPatternInstanceEnabled,
+    SetPatternMembers,
+};
 pub use model_link::SetModelSource;
+pub use linked_model_update::LinkedModelUpdate;
+pub use model_link_rebase::RebaseModelLinks;
 pub use repair_model::RepairModel;
 pub use vouch_fidelity::VouchModelFidelity;
 pub use ribbon_pins::SetRibbonPins;
@@ -148,8 +197,12 @@ pub use setup_wcs::SetSetupWorkOffset;
 pub use setup_mount::{SetSetupMachine, SetSetupPost};
 pub use setup_post_options::SetSetupPostOptions;
 pub use setup_nose::SetSetupNoseToAxis;
+pub use setup_trunnion::SetSetupTrunnion;
+pub use setup_wcs_pivot::SetSetupWcsFromPivot;
 pub use setup_workholding::SetSetupWorkholdingRpm;
 pub use sheet_job::SetSheetJob;
+pub use part_in_spindle::{SetPartInSpindle, SetTableStation};
+pub use face_to_size::{FaceToSize, FaceToSizeSpec};
 pub use setup_relative::SetSetupRelative;
 pub use setup_stock::SetSetupStockSource;
 pub use set_units::SetUnits;
@@ -158,8 +211,14 @@ pub use color_vision::{color_vision_of, color_vision_set};
 pub use set_wcs::{BoxPoint, OriginAt, SetWcsOrigin, place_setup_origin};
 pub use wcs_circle::SetWcsAtCircleCentre;
 pub use set_wcs_flip::SetWcsFlip;
-pub use tool::{AddTool, ChangeTool, DeleteTool, HolderPick};
+pub use tool::{AddTool, ChangeTool, DeleteTool, DuplicateTool, HolderPick, RenameTool};
 pub use tool_body::{LatheBodySpec, SetToolBody, ToolBodySpec};
+pub use tool_assembly::{DeleteDocumentComponent, EditDocumentComponent, SetToolAssembly, UpsertDocumentComponent};
+pub use create_indexable_mill::CreateIndexableMill;
+pub use component_sync::SyncDocumentComponent;
+pub use component_mesh::{ComponentMeshFile, MeshJudge, SetComponentMesh};
+pub use holder_file::{ImportHolders, export_holders};
+pub use tool_convert::ConvertToComponents;
 pub use tool_cutter::{ReshapeTool, SetToolCutter};
 pub use tool_import::{ImportMode, ImportReport, ImportTools};
 pub use electrode::ElectrodeFromFaces;
@@ -189,6 +248,13 @@ pub enum CommandError {
         "the DXF file states no units ($INSUNITS is absent or 0) - state \"mm\" or \"in\"; the drawing is {width} x {height} drawing units"
     )]
     DxfUnitsMissing { width: f64, height: f64 },
+    /// #5148: the SVG file states no physical size and the caller stated
+    /// no unit. As for `DxfUnitsMissing`, the extents are in drawing units
+    /// so a caller can show them in each candidate unit before it asks.
+    #[error(
+        "the SVG file states no physical size (width and height in mm, cm, in, pt, pc or px) - state \"mm\" or \"in\" for one drawing unit; the drawing is {width} x {height} drawing units"
+    )]
+    SvgUnitsMissing { width: f64, height: f64 },
     /// #1862: every other refusal of a DXF import, in the reader's words.
     #[error("DXF import: {0}")]
     Dxf(String),
@@ -237,6 +303,10 @@ pub trait Command {
     fn apply(&self, world: &World);
     /// Exact inverse of `apply`.
     fn invert(&self, world: &World);
+    /// Refuse an inverse that would restore an invalid Face from a saved job.
+    fn undo_refusal(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 // Globally unique identities survive Undo/Redo but never a replacement edit or document.
@@ -332,30 +402,17 @@ impl History {
         self.done.last().and_then(|entry| entry.label.as_deref())
     }
 
-    pub fn undo(&mut self, world: &World) -> bool {
-        match self.done.pop() {
-            Some(command) => {
-                tracing::debug!("undo");
-                command.command.invert(world);
-                self.redo.push(command);
-                for frame in &mut self.groups {
-                    frame.start_len = frame.start_len.min(self.done.len());
-                }
-                true
-            }
-            None => false,
-        }
+    /// Id of the newest undo step, if any (#5890: the pick step a
+    /// double-click folds into).
+    #[must_use]
+    pub fn top_id(&self) -> Option<u64> {
+        self.done.last().map(|entry| entry.id)
     }
 
-    pub fn redo(&mut self, world: &World) -> bool {
-        match self.redo.pop() {
-            Some(command) => {
-                command.command.apply(world);
-                self.done.push(command);
-                true
-            }
-            None => false,
-        }
+    /// Undo the newest step only when it is the step `id`; `false` and no
+    /// change otherwise.
+    pub fn undo_if_top(&mut self, world: &World, id: u64) -> bool {
+        self.top_id() == Some(id) && self.undo(world)
     }
 
     /// Run a command without touching either stack. Selection is a command

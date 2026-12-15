@@ -74,8 +74,9 @@ fn the_wcs_page_shows_the_work_offset_dropdown_and_no_setups_page_pointer() {
     let _g = snapshot_guard();
     let mut h = Harness::builder()
         // #870: the page's origin line made it one row taller; 900 px
-        // keeps its foot in view without scrolling.
-        .with_size(Vec2::new(1280.0, 900.0))
+        // keeps its foot in view without scrolling. #655: SolidCraft's IBM
+        // Plex lines are taller: 1000 px.
+        .with_size(Vec2::new(1280.0, 1000.0))
         .build_ui_state(frame, ShellUi::blank());
     {
         let st = &mut h.state_mut().state;
@@ -87,7 +88,9 @@ fn the_wcs_page_shows_the_work_offset_dropdown_and_no_setups_page_pointer() {
     for _ in 0..6 {
         if super::structural::painted(&h)
             .iter()
-            .any(|(t, _)| t == "Work offset: the G54-G59 slot this setup posts. It does not move the origin.")
+            // #655: the line the assert below reads (the old G54-G59
+            // wording never matched, so the loop always scrolled).
+            .any(|(t, _)| t.starts_with("Work offset:") && t.ends_with("It does not move the origin."))
         {
             break;
         }
@@ -138,4 +141,62 @@ fn the_work_offset_control_is_on_the_wcs_page_and_not_the_setup_page() {
     // The row label carries no Setup-page indent inside its own group.
     assert_eq!(h.query_all_by_label("Work offset").count(), 1, "one plain row label");
     assert!(h.query_all_by_label("    Work offset").next().is_none(), "no indented row label");
+}
+
+/// #6132: on a Heidenhain post (whose work offsets are presets), the WCS
+/// page's work-offset group title uses the post's word ("preset"), not
+/// "G54-G59", and the picker is available even without a declared setup.
+#[test]
+fn the_wcs_page_work_offset_group_title_uses_the_posts_word_without_a_setup() {
+    let _g = snapshot_guard();
+    let mut h = Harness::builder()
+        .with_size(Vec2::new(1280.0, 1000.0))
+        .build_ui_state(frame, ShellUi::blank());
+    {
+        let st = &mut h.state_mut().state;
+        st.pending.push_back(CommandKind::SelectPostNamed("Heidenhain Klartext".into()));
+        st.drain_actions();
+        crate::actions::target(st, UiTarget::Wcs);
+    }
+    h.run_steps(3);
+    for _ in 0..6 {
+        if super::structural::painted(&h)
+            .iter()
+            .any(|(t, _)| t.starts_with("WORK OFFSET ("))
+        {
+            break;
+        }
+        let pane = super::anchors::pane_center(&h, &Tab::Properties);
+        wheel(&mut h, pane, -220.0);
+    }
+    let texts = super::structural::painted(&h);
+    assert!(
+        texts.iter().any(|(t, _)| t.starts_with("WORK OFFSET (") && t.contains("PRESET")),
+        "the WCS page work-offset group title must use the post's word ('preset'): {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|(t, _)| t == "WORK OFFSET (G54-G59)"),
+        "a Heidenhain post must not show the G54-G59 group title: {texts:?}"
+    );
+    h.get_by(|n| {
+        n.role() == egui::accesskit::Role::ComboBox
+            && n.value().as_deref() == Some("Work offset 1 (preset 1)")
+    });
+}
+
+/// #6132: NewDocument resets the document-level work offset singleton so a
+/// fresh blank never inherits a preset from the previous document.
+#[test]
+fn new_document_resets_document_work_offset() {
+    let mut state = State::new();
+    run(&mut state, CommandKind::SelectPostNamed("Heidenhain Klartext".into()));
+    run(&mut state, CommandKind::SetDocumentWorkOffset { slot: Some(4) });
+    assert_eq!(camcraft_app::setup::document_work_offset(&state.world), Some(4));
+    assert_eq!(camcraft_app::setup_offsets::index(&state.world, None), 5);
+
+    state.discard_confirmed = true;
+    run(&mut state, CommandKind::NewDocument);
+    assert_eq!(camcraft_app::setup::document_work_offset(&state.world), None);
+    assert_eq!(camcraft_app::setup_offsets::index(&state.world, None), 1);
+    assert_eq!(camcraft_app::setup::wcs_name(&state.world, None), "G54");
 }

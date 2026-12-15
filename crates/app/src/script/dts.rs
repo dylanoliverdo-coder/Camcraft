@@ -1,0 +1,153 @@
+//! The shapes that the generated job-script header (`cam.d.ts`) names,
+//! before the verb lines that `super::bindings` renders from `VERBS`.
+//!
+//! Provenance: our own text, specced from this repo's views (the setup
+//! sheet, the tool list, the post gate); moved here from `script/mod.rs`.
+
+/// The shared preamble of every generated header: the shapes the
+/// verbs return, specced from this repo's own views (the setup sheet,
+/// the tool list, the post gate).
+pub(super) const DTS_TYPES: &str = r#"// CamCraft job-script API - the `cam` global of a batch run.
+//
+// GENERATED SHAPE: the verb lines below are the VERBS table in
+// crates/app/src/script/mod.rs, and the law test in
+// crates/app/tests/scripting.rs fails if the two drift. The types
+// they name are this repo's own views: the operation table, the tool
+// list, the post gate. Provenance: clean-room, specced from ROADMAP
+// M5.3 F ("Typescript bindings for batch ops").
+//
+// There is no `fs`, no `fetch`, no `console` in a job - every side
+// effect is a cam verb, so every world write rides the command
+// history and nothing happens the batch report cannot show.
+
+type OpStatus = "ok" | "stale" | "never" | "failed";
+
+interface OperationInfo {
+  name: string;
+  kind: string;
+  /** null for the implicit first setup (the document's own law). */
+  setup: string | null;
+  status: OpStatus;
+  /** Per-operation spindle speed override in rpm, when stated. */
+  spindle_rpm?: number;
+  /** Generation warnings carried by the cached path, if any. */
+  warnings?: string[];
+  /** Why the last generation failed; present only when status is "failed". */
+  failure?: { message: string; at: [number, number, number] | null };
+}
+
+/** A DXF profile placed on the stock of a setup (not a model). */
+interface DxfProfile {
+  profile: string;
+  /** null for the implicit first setup. */
+  setup: string | null;
+  /** stated: the file's own unit (null: none stated); used: the unit the drawing was read in. */
+  units: { stated: string | null; used: string; from: "file" | "caller"; mm_per_unit: number };
+  layers: string[];
+  primitives: number;
+  join_tol: number;
+  chains: { closed: number; open: number; rejected: number };
+  /** Skipped DXF entities, counted by kind (TEXT, DIMENSION, ...). */
+  skipped: { [kind: string]: number };
+  skipped_total: number;
+  bounds: { min: number[]; max: number[] } | null;
+  /** On the top face of the setup's stock, from the stock origin: mm and degrees. */
+  placement: { x: number; y: number; angle: number };
+  origin: number[] | null;
+  rotation: number[] | null;
+  summary?: string;
+}
+
+/** A text engraving profile placed on the stock of a setup. */
+interface TextProfile extends DxfProfile {
+  text: string;
+  height: number;
+}
+
+interface DocumentInfo {
+  path: string;
+  operations: OperationInfo[];
+}
+
+interface VerifyReport {
+  /** The post's whole verdict: every op in scope fresh, the gate passed,
+   *  and no op in scope holding the post with its own warnings. A
+   *  suppressed op holds nothing; named by the caller it makes this false. */
+  ok: boolean;
+  /** Every op in scope; a suppressed one carries `suppressed: true`. */
+  operations: (OperationInfo & { suppressed?: true })[];
+  /** The gate over the program (the ops that are not suppressed); skipped
+   *  (with reason) while an op of the program is stale. */
+  gate: { ok: boolean; problems: string[]; skipped?: string };
+  /** Ops in scope whose own cached warnings refuse the post (#722). */
+  held_by: string[];
+  /** Suppressed ops in scope: in the document, not in the program (#5855). */
+  not_in_program: string[];
+}
+
+interface PostOptions {
+  /** The .nc (or .cnc) file to write. Required. */
+  to: string;
+  /** A built-in post name - "Fanuc", "Haas", "Siemens 840D",
+   *  "Heidenhain", "Mazak", "Tormach PathPilot", "grblHAL", "TinyG", "LinuxCNC" - or the
+   *  path of a .cps file.
+   *  Omitted means the document's own post. */
+  cps?: string;
+  /** Also return the program text in the result. */
+  program?: boolean;
+  /** Per-post declared option overrides for this run. */
+  options?: Record<string, boolean | number | string>;
+}
+
+interface PostResult {
+  path: string;
+  ops: number;
+  lines: number;
+  warning?: string;
+  program?: string;
+  /** Setups on different machines or posts, or per-op output: every file written. */
+  files?: string[];
+  mounts?: PostedMountInfo[];
+  /** One file per operation (`per_op` enabled): per-operation summaries when multiple files are written. */
+  operations?: PostedOpInfo[];
+  /** One file per operation (`per_op` enabled): existing matching NC files in the folder not written by this post. */
+  leftover_files?: string[];
+}
+
+interface PostedMountInfo {
+  path: string;
+  setups: string[];
+  machine: string;
+  post: string;
+  ops: number;
+  lines: number;
+  program?: string;
+}
+
+interface PostedOpInfo {
+  path: string;
+  operation: string;
+  lines: number;
+  program?: string;
+}
+
+interface ToolRow {
+  tool: string;
+  ops: string[];
+  cut_mm: number;
+  rapid_mm: number;
+  minutes: number;
+  changes: number;
+}
+
+interface JobReport {
+  document: string | null;
+  posted: string | null;
+  operations: OperationInfo[];
+  tools: ToolRow[];
+  minutes: number;
+  cut_mm: number;
+  rapid_mm: number;
+}
+
+"#;

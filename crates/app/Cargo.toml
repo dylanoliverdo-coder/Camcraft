@@ -9,6 +9,9 @@ rust-version.workspace = true
 flecs_ecs = { workspace = true }
 camcraft-geometry = { workspace = true }
 camcraft-cl = { workspace = true }
+# #2218: external NC programs are parsed by camcraft-gcode and simulated here
+# (docs/decisions/2218-nc-sim-runner.md).
+camcraft-gcode = { workspace = true }
 camcraft-tools = { workspace = true }
 camcraft-post = { workspace = true }
 camcraft-sim = { workspace = true }
@@ -16,6 +19,7 @@ camcraft-motion = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 clipper2-rust = { workspace = true }
 rayon = { workspace = true }
 png = { workspace = true }

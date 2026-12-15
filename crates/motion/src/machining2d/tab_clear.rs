@@ -20,9 +20,9 @@ use super::tab_kerf::kerf_gap;
 
 /// The tab fit of every loop of a band (`loops` index to fit), each ring
 /// seated as its tabbed levels walk it. `levels[i]` holds the tabbed
-/// levels (`f64::to_bits`) that loop `i` is cut at: a tab is held only
-/// against the cuts of a level that it stands at. Empty when no loop
-/// walks a tabbed level.
+/// levels (`f64::to_bits`) that loop `i` is cut at: a tab is held against
+/// the cuts of every loop that is cut under the tab top. Empty when no
+/// loop walks a tabbed level.
 pub(super) fn fit_loops(
     loops: &[Loop],
     levels: &[Vec<u64>],
@@ -66,24 +66,28 @@ pub(super) fn level_start(seated: Vec<Point2>, raw: Vec<Point2>, fit: Option<&Ta
 /// other cuts of the level, as first fitted. A tab that another cut cuts
 /// into holds the whole loop (its tabbed levels cut nothing), by name. A
 /// tab that keeps its width but has less than that width of material
-/// beside it gets a note. Only the rings that share a tabbed level with
-/// ring `i` (`levels`) are read against its tabs: a ring that stops on a
-/// shelf above the tabs cuts nothing beside them.
+/// beside it gets a note. Every ring that is cut at a tabbed level
+/// (`levels`) is read against the tabs of ring `i`, at the same level or
+/// not (#2768): a cut at any level under the tab top takes the material
+/// from that level up to the tab top, and a tab stands over that whole
+/// height. A ring that stops on a shelf above the tabs cuts nothing beside
+/// them.
 fn fit_band(rings: &[Ring], levels: &[Vec<u64>], picked: Option<usize>, p: &ContourParams, legal: &Legal) -> Vec<TabFit> {
     let mut fits: Vec<TabFit> = rings.iter().enumerate().map(|(i, r)| fit_tabs(r, p, picked == Some(i), legal)).collect();
     let need = tab_window(p.tab_width, p.tool_diameter);
     let d = need - p.tab_width;
     let cuts: Vec<Vec<((f64, f64), Cut)>> = rings.iter().zip(&fits).map(|(r, f)| ring_cuts(r, &f.keeps, p, legal)).collect();
-    let lv = |k: usize| levels.get(k).map_or(&[][..], Vec::as_slice);
+    let shares: Vec<bool> = (0..rings.len()).map(|k| levels.get(k).is_some_and(|z| !z.is_empty())).collect();
     for (i, ring) in rings.iter().enumerate() {
-        let mine = lv(i);
-        if mine.is_empty() {
+        if !shares[i] {
             continue;
         }
-        let shares: Vec<bool> = (0..rings.len()).map(|k| lv(k).iter().any(|z| mine.contains(z))).collect();
         let m = cuts[i].len();
         // The nearest other cut to any tab of this ring: (distance, tab).
         let mut worst: Option<(f64, Point2)> = None;
+        // The narrowest way out past the tab's own two leads (#6747):
+        // (material, tab).
+        let mut ends: Option<(f64, Point2)> = None;
         for j in 0..m {
             let (from, to) = (cuts[i][j].0.1, cuts[i][(j + 1) % m].0.0);
             let line = ring.arc_between(from, from + (to - from).rem_euclid(ring.len));
@@ -94,8 +98,16 @@ fn fit_band(rings: &[Ring], levels: &[Vec<u64>], picked: Option<usize>, p: &Cont
             if worst.is_none_or(|w| gap < w.0) {
                 worst = Some((gap, line[line.len() / 2]));
             }
+            let room = lead_room(&cuts, &shares, i, j, need, d);
+            if ends.is_none_or(|w| room < w.0) {
+                ends = Some((room, line[line.len() / 2]));
+            }
         }
         let Some((gap, at)) = worst else { continue };
+        // The narrowest material beside a tab: the strip (`gap - d`), or
+        // the way out past the leads when that is narrower.
+        let (room, room_at) = ends.unwrap_or((f64::INFINITY, at));
+        let (thin, thin_at) = if room < gap - d { (room, room_at) } else { (gap - d, at) };
         if gap < d - SLACK {
             fits[i] = held(
                 p,
@@ -105,14 +117,20 @@ fn fit_band(rings: &[Ring], levels: &[Vec<u64>], picked: Option<usize>, p: &Cont
                     at.x, at.y
                 ),
             );
-        } else if gap < need - SLACK {
+        } else if room <= SLACK {
+            fits[i] = held(
+                p,
+                format!(
+                    "the tab near ({:.3}, {:.3}) is cut free: its own two leads and another cut of this level \
+                     cut through the material beside it, so it joins nothing",
+                    room_at.x, room_at.y
+                ),
+            );
+        } else if thin < need - d - SLACK {
             fits[i].notes.push(format!(
                 "tabs: the tab near ({:.3}, {:.3}) keeps its {:.3} mm, but another cut of this level leaves only \
                  {:.3} mm of material beside it",
-                at.x,
-                at.y,
-                p.tab_width,
-                gap - d
+                thin_at.x, thin_at.y, p.tab_width, thin
             ));
         }
     }
@@ -135,7 +153,7 @@ fn ring_cuts(ring: &Ring, keeps: &[(f64, f64)], p: &ContourParams, legal: &Legal
 /// first `need` of walk and their leads on the tab's side, and the rest
 /// stays out until it is `need` away from the line for the first time, or
 /// until it turns back toward the line. `shares[ri]`: ring `ri` is cut at
-/// a tabbed level of ring `i`. The two cuts beside the tab are also read
+/// a tabbed level (under the tab top). The two cuts beside the tab are also read
 /// against the tab's core (`tab_kerf`, second review of #2705): a run
 /// beside the tab that does not come nearer is not a departure. That read
 /// counts only when it cuts into the tab (under `d`, the tool diameter).
@@ -191,6 +209,41 @@ fn nearest_other(cuts: &[Vec<((f64, f64), Cut)>], shares: &[bool], i: usize, j: 
         }
     }
     best
+}
+
+/// #6747: the material left between the two leads that join the tab after
+/// cut `j` of ring `i` (the lead-out of cut `j`, the lead-in of the next
+/// cut) and the other cuts of the level. Each lead runs from a tab end out
+/// across the material beside the tab; where its kerf meets the kerf of
+/// another cut (centre lines under `d`, the tool diameter, apart), that
+/// side is shut. The material beside the tab leaves through the wider of
+/// its two ends, so the room is the larger of the two gaps (centre-line
+/// distance less `d`): 0 or less when both ends are shut, and the tab
+/// joins nothing. A lead farther than `need` from every other cut leaves
+/// the tab's width or more (infinite); so does a ring with no leads.
+/// The other cuts are those `nearest_other` reads in full: every cut of a
+/// ring that `shares` a tabbed level, less the two cuts beside the tab.
+fn lead_room(cuts: &[Vec<((f64, f64), Cut)>], shares: &[bool], i: usize, j: usize, need: f64, d: f64) -> f64 {
+    let m = cuts[i].len();
+    let (before, after) = (j, (j + 1) % m);
+    let gap = |lead: &[Point2]| {
+        let mut best = f64::INFINITY;
+        for (ri, ring) in cuts.iter().enumerate() {
+            if ri != i && !shares.get(ri).copied().unwrap_or(false) {
+                continue;
+            }
+            for (ci, (_, c)) in ring.iter().enumerate() {
+                if ri == i && (ci == before || ci == after) {
+                    continue;
+                }
+                best = best.min(near(lead, &c.lead_in, need)).min(near(lead, &c.walk, need)).min(near(lead, &c.lead_out, need));
+            }
+        }
+        best - d
+    };
+    // A NaN end reads as shut (a touch), like the other reads of the band.
+    let shut = |g: f64| if g.is_nan() { 0.0 } else { g };
+    shut(gap(&cuts[i][before].1.lead_out)).max(shut(gap(&cuts[i][after].1.lead_in)))
 }
 
 /// `walk` (it starts at the tab) from where it has left the tab: past

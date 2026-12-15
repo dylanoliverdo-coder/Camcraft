@@ -40,12 +40,13 @@ pub enum MoveKind {
 /// builder drops zero-sweep arcs, so fitted full circles are split by
 /// `machining2d::fit_arcs` before they get here).
 ///
-/// Centers stand on the 1 um lattice (see [`lattice`]): a fitted
-/// circle's center is an ill-conditioned float, and the shortest
-/// decimal of an off-lattice float need not parse back to the exact
-/// bits it was written from - an arc cache could not then round-trip
-/// byte-identically. Endpoints stay exact, so chaining and the sagitta
-/// law are measured against the plan, never against the snap.
+/// The generator doors ([`Move::with_arc`], [`Move::with_arc_in`]) put
+/// centers on the 1 um lattice (see [`lattice`]): a fitted circle's
+/// center is an ill-conditioned float. A later exact shift (a tilted
+/// frame's origin) can move a center off the lattice; the project file
+/// writes and reads it exact (#5790). Endpoints stay exact, so chaining
+/// and the sagitta law are measured against the plan, never against
+/// the snap.
 ///
 /// `plane` (M11.2 A) names the plane the circle lies in; `center` is
 /// then that plane's word-order pair and `ccw` is G3 by the RS-274
@@ -185,7 +186,7 @@ impl Move {
     /// door for callers that carry an already-stated value: the
     /// builder (whose `set_axis` normalized on the way in) and the
     /// project loader (whose stored components are the file's own
-    /// lattice numbers, and a load that re-normalized them would
+    /// exact numbers, and a load that re-normalized them would
     /// break the save-load-save byte law). Anyone holding a raw
     /// vector uses [`Move::with_axis`], which normalizes and refuses
     /// loudly.
@@ -255,6 +256,19 @@ impl Move {
 /// generation never approaches it (1024 chords is ~2.5 degrees each).
 pub const MAX_ARC_CHORDS: usize = 1024;
 
+/// Largest radius difference, relative to the larger radius, that is
+/// float noise and not a radius ramp (#2520). A computed radius carries
+/// a few ulps (~1e-15 relative); 1e-10 keeps a wide margin over that
+/// and stays under the micron lattice for radii up to 1 m.
+pub(crate) const ARC_RADIUS_NOISE: f64 = 1e-10;
+
+/// `Some(|rb - ra|)` when the two endpoint radii of an arc are one
+/// circle read through float noise; `None` for a real radius ramp.
+pub(crate) fn circle_radius_noise(ra: f64, rb: f64) -> Option<f64> {
+    let noise = (rb - ra).abs();
+    (noise <= ARC_RADIUS_NOISE * ra.max(rb)).then_some(noise)
+}
+
 /// Tessellate the arc from `a` to `b` about `arc.center`, travelling in
 /// `arc.ccw`'s direction (sweep in (0, 2pi]), into chords whose sagitta
 /// stays under `tol`. Radius interpolates linearly with sweep for a
@@ -288,9 +302,14 @@ pub fn arc_chords(a: Point2, b: Point2, arc: ArcMove, tol: f64) -> Vec<(Point2, 
         return straight;
     }
     let tol = if tol.is_finite() && tol > 0.0 { tol } else { 0.01 };
+    // #2520: radii that differ by float noise are one circle. Each
+    // endpoint is then within `noise` of that circle, so the circle's
+    // chords at `tol - noise` stay inside `tol` of the real curve.
+    let noise = circle_radius_noise(ra, rb).filter(|n| *n < tol);
+    let circle_tol = tol - noise.unwrap_or(0.0);
     // Sagitta r(1 - cos(step/2)) <= tol bounds the sweep per chord.
-    let mut max_step = 2.0 * (1.0 - (tol / r).clamp(-1.0, 1.0)).clamp(-1.0, 1.0).acos();
-    if ra != rb {
+    let mut max_step = 2.0 * (1.0 - (circle_tol / r).clamp(-1.0, 1.0)).clamp(-1.0, 1.0).acos();
+    if noise.is_none() {
         // For p(theta) = r(theta) * (cos(theta), sin(theta)),
         // |p''| <= hypot(max_radius, 2 * |dr/dtheta|). Linear
         // interpolation error is at most |p''| * step^2 / 8.

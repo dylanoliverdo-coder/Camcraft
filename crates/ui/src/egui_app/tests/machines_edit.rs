@@ -52,7 +52,7 @@ pub(super) fn press(h: &mut Harness<'static, ShellUi>, label: &str) {
 
 /// Replace a grid field's text the way a user does: click it, select
 /// all, type.
-fn type_into(h: &mut Harness<'static, ShellUi>, field: &str, text: &str) {
+pub(super) fn type_into(h: &mut Harness<'static, ShellUi>, field: &str, text: &str) {
     h.get_by_role_and_label(Role::TextInput, field).scroll_to_me();
     h.run_steps(6);
     h.get_by_role_and_label(Role::TextInput, field).click();
@@ -71,11 +71,11 @@ fn type_into(h: &mut Harness<'static, ShellUi>, field: &str, text: &str) {
     h.run_steps(3);
 }
 
-fn draft_at(h: &Harness<'static, ShellUi>, pointer: &str) -> Option<serde_json::Value> {
-    h.state().state.machines_pane.editor.as_ref().and_then(|e| e.draft.value.pointer(pointer).cloned())
+pub(super) fn draft_at(h: &Harness<'static, ShellUi>, pointer: &str) -> Option<serde_json::Value> {
+    h.state().state.machines_pane.editor.as_ref().and_then(|e| e.draft.value().pointer(pointer).cloned())
 }
 
-fn prompt(h: &Harness<'static, ShellUi>) -> Option<Prompt> {
+pub(super) fn prompt(h: &Harness<'static, ShellUi>) -> Option<Prompt> {
     h.state().state.machines_pane.editor.as_ref().and_then(|e| e.prompt.clone())
 }
 
@@ -265,6 +265,9 @@ fn new_blank_disabled(h: &Harness<'static, ShellUi>) -> bool {
 /// Open a dropdown (a ComboBox showing `now`) and pick `to`, the kind
 /// dropdown or the editor's Post field (#2374), with real pointer events like a user.
 pub(super) fn pick_kind(h: &mut Harness<'static, ShellUi>, now: &str, to: &str) {
+    // A dropdown below the pane's fold is scrolled into view first.
+    h.get_by(|n| n.role() == Role::ComboBox && n.value().as_deref() == Some(now)).scroll_to_me();
+    h.run_steps(6);
     let at = h
         .get_by(|n| n.role() == Role::ComboBox && n.value().as_deref() == Some(now))
         .rect()
@@ -357,4 +360,41 @@ fn a_blank_mill_swaps_its_flood_for_air_m7_and_keeps_it_through_save_and_reload(
     );
     assert_no_commands(&h);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #5546: the colour of the painted "New blank" and the fill under it.
+fn new_blank_paint(h: &Harness<'static, ShellUi>) -> (egui::Color32, egui::Color32) {
+    let room = h.get_by_label("New blank").rect().expand(1.0);
+    let (mut flat, mut todo): (Vec<egui::Shape>, Vec<_>) = (Vec::new(), h.output().shapes.iter().map(|s| s.shape.clone()).collect());
+    while let Some(s) = todo.pop() {
+        if let egui::Shape::Vec(v) = s { todo.extend(v) } else { flat.push(s) }
+    }
+    let text = flat.iter().find_map(|s| if let egui::Shape::Text(t) = s && t.galley.text() == "New blank" { Some(t) } else { None }).unwrap_or_else(|| panic!("no painted New blank"));
+    let at = text.visual_bounding_rect().center();
+    let fill = |s: &egui::Shape| if let egui::Shape::Rect(r) = s && r.fill.a() > 0 && r.rect.contains(at) && room.contains_rect(r.rect) { Some(r.fill) } else { None };
+    let under: Vec<_> = flat.iter().filter_map(fill).collect();
+    assert_eq!(under.len(), 1, "one filled rect under New blank: {under:?}");
+    let section = text.galley.job.sections.first().map_or(text.fallback_color, |s| s.format.color);
+    (text.override_text_color.unwrap_or(if section == egui::Color32::PLACEHOLDER { text.fallback_color } else { section }), under[0])
+}
+
+/// #5546: enabled, New blank reads 4.5:1 on its fill; disabled, it stays plain.
+#[test]
+fn the_new_blank_label_reads_at_the_body_tier_on_its_fill() {
+    let mut h = harness_with_user_dir(None);
+    h.run();
+    open_machines(&mut h);
+    for (t, name) in [(theme::Tokens::DARK, "dark"), (theme::Tokens::LIGHT, "light")] {
+        theme_set(&h.state_mut().state.world, &ThemeRef::Named(name.to_owned()));
+        h.state_mut().state.machines_pane.kind_filter = Some(0);
+        h.run_steps(4);
+        assert!(theme::current() == t, "the frame is painted in the {name} theme");
+        let (ink, fill) = new_blank_paint(&h);
+        let r = crate::egui_app::contrast::ratio(ink, fill);
+        assert!(r >= crate::egui_app::contrast::BODY, "{name}: {ink:?} on {fill:?} reads {r:.2}:1");
+        h.state_mut().state.machines_pane.kind_filter = None;
+        h.run_steps(4);
+        let (off_ink, off_fill) = new_blank_paint(&h);
+        assert!(off_fill != fill && off_fill != t.accent && off_ink != theme::on_accent(&t), "{name}: disabled keeps the plain button");
+    }
 }

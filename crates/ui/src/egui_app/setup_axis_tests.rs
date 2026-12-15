@@ -7,7 +7,7 @@
 
 use egui::{Event, Key, Modifiers, Vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 
 use camcraft_app::commands::ImportModel;
 use camcraft_app::geometry::{Point3, cube, feature, quat_rotate_point};

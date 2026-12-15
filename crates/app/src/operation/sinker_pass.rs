@@ -44,7 +44,8 @@ fn same_cavity(op: &SinkerBurnOp, other: &SinkerBurnOp) -> bool {
         && near(op.y, other.y)
         && near(op.cavity_x, other.cavity_x)
         && near(op.cavity_y, other.cavity_y)
-        && op.cavity_outline == other.cavity_outline
+        && op.cavity_outline.len() == other.cavity_outline.len()
+        && op.cavity_outline.iter().zip(&other.cavity_outline).all(|(a, b)| near(a[0], b[0]) && near(a[1], b[1]))
 }
 
 /// The rough burn a finish follows: the nearest Sinker Burn before it

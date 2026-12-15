@@ -17,9 +17,18 @@ use camcraft_app::tool_table::{self, ToolTableFormat};
 use super::{ErrorScope, State};
 
 impl State {
-    /// "Export library…": ask where, then write every document tool.
+    /// "Export library…": ask where, then write every document tool; in
+    /// the browser, download them as a CamCraft library (#1437).
     pub(crate) fn export_tool_library_dialog(&mut self) {
-        if self.refuse_in_browser(crate::browser_files::NO_EXPORT) {
+        if self.browser_build {
+            let name = format!("tools.{EXTENSION}");
+            let offered = self
+                .tool_library_text(ToolTableFormat::CamTools)
+                .and_then(|text| crate::browser_files::offer(&name, text.as_bytes(), "application/json"));
+            match offered {
+                Ok(()) => *self.status = format!("tool library saved as {name} (downloaded)"),
+                Err(err) => self.refuse(ErrorScope::Tool, format!("tool library not exported: {err}")),
+            }
             return;
         }
         let Some(path) = crate::file_dialog::FileDialog::new()
@@ -59,16 +68,23 @@ impl State {
         }
     }
 
-    pub(crate) fn export_tool_library_to(&mut self, path: &Path) {
-        let format = tool_table::detect_format(path, None).unwrap_or(ToolTableFormat::CamTools);
+    /// The library text of `format`: millimetres for CamCraft's own
+    /// format, the document's units for the machine tables.
+    fn tool_library_text(&self, format: ToolTableFormat) -> Result<String, String> {
         let unit = match format {
             ToolTableFormat::CamTools => camcraft_app::units::Unit::Millimeters,
             ToolTableFormat::PathPilot | ToolTableFormat::Hurco => self.units(),
         };
-        let written = tool_table::export(&self.world, format, unit)
+        tool_table::export(&self.world, format, unit)
+    }
+
+    pub(crate) fn export_tool_library_to(&mut self, path: &Path) {
+        let format = tool_table::detect_format(path, None).unwrap_or(ToolTableFormat::CamTools);
+        let written = self
+            .tool_library_text(format)
             .and_then(|text| std::fs::write(path, text).map_err(|e| e.to_string()));
         match written {
-            Ok(()) => self.status = format!("tool library written to {}", path.display()),
+            Ok(()) => *self.status = format!("tool library written to {}", path.display()),
             Err(err) => self.refuse(ErrorScope::Tool, format!("tool library not exported: {err}")),
         }
     }
@@ -87,7 +103,7 @@ impl State {
                 let summary = command.report().summary();
                 self.history.execute(&self.world, command);
                 self.doc_version += 1;
-                self.status = summary;
+                *self.status = summary;
             }
             Err(err) => self.refuse(ErrorScope::Tool, format!("tool library not imported: {err}")),
         }

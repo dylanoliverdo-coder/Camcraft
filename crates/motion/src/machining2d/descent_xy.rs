@@ -64,7 +64,7 @@ impl XyArc {
 
     /// The level as the inner descent reads it: this arc's pass.
     pub(super) fn lvl<'a>(&'a self, l: &Lvl<'a>) -> Lvl<'a> {
-        Lvl { cen: l.cen, passes: l.passes, pass: &self.pass, walk: None, mat_top: l.mat_top }
+        Lvl { cen: l.cen, passes: l.passes, pass: &self.pass, walk: None, mat_top: l.mat_top, lift_mat_top: l.lift_mat_top }
     }
 }
 

@@ -68,6 +68,15 @@ pub struct Pocket3DParams {
 }
 
 impl Pocket3DParams {
+    /// The highest the material stands over the region (#4749): Top Z,
+    /// or the carried stock's top where the application stated one above
+    /// it (`Approach::entry_top`, #1559). Every descent that starts "over
+    /// the material" starts over this plane, never over Top Z alone.
+    #[must_use]
+    pub fn material_top(&self) -> f64 {
+        self.links.approach.entry_top(self.top_z)
+    }
+
     pub(super) fn validate(&self) -> Result<(), GenError> {
         let mut finite = [
             self.tool_diameter,
@@ -110,6 +119,19 @@ impl Pocket3DParams {
         if self.stock_to_leave < 0.0 {
             return Err(GenError::Invalid("stock to leave must not be negative".into()));
         }
+        // #4739: the tip's corner radius, laid over from the tool.
+        let c = self.links.approach.tool_corner;
+        if !c.is_finite() || c < 0.0 || c > self.tool_diameter * 0.5 {
+            return Err(GenError::Invalid(format!(
+                "the tool's corner radius {c} mm must be between 0 and the tool radius ({} mm)",
+                self.tool_diameter * 0.5
+            )));
+        }
+        // #4976: the flute length the tip's arc stands in, laid over too.
+        let f = self.links.approach.tool_flute;
+        if f.is_nan() || f < 0.0 {
+            return Err(GenError::Invalid(format!("the tool's flute length {f} mm must not be negative")));
+        }
         if self.top_z < self.bottom_z {
             return Err(GenError::Invalid("cut top below cut bottom".into()));
         }
@@ -120,13 +142,10 @@ impl Pocket3DParams {
             return Err(GenError::Invalid("retract plane sits inside the material".into()));
         }
         self.links.validate().map_err(|e| GenError::Invalid(e.into()))?;
-        if self.entry == Entry3D::Helix || self.links.transition == Some(Entry3D::Helix) {
-            let r = self.tool_diameter * 0.5;
-            if self.helix_radius <= 0.0 || self.helix_radius > r {
-                return Err(GenError::Invalid(
-                    "helix radius must be positive and at most the tool radius".into(),
-                ));
-            }
+        // #4704: the one helix law, capped at the tool radius.
+        let cap = Some(self.tool_diameter * 0.5);
+        if let Some(why) = crate::entry::helix_radius_refusal(self.entry, &self.links, self.helix_radius, cap) {
+            return Err(GenError::Invalid(why));
         }
         if matches!(self.strategy, PocketStrategy::Adaptive | PocketStrategy::OffsetRings) {
             // The law's own bounds: a zero load is a zero step (an

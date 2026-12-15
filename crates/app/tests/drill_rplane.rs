@@ -139,7 +139,7 @@ fn params(cycle: CycleChoice) -> OpParams {
 }
 
 fn op_with(tool: &str, p: OpParams) -> Operation {
-    Operation { tool: tool.into(), src: SrcRef::Entity("block".into()), params: p, stamp: None, setup: None, area: Default::default(), coolant: Default::default(), after: Default::default(), suppressed: false }
+    Operation { tool: tool.into(), src: SrcRef::Entity("block".into()), params: p, stamp: None, setup: None, area: Default::default(), coolant: Default::default(), after: Default::default(), suppressed: false, spindle_rpm: None }
 }
 
 fn raw_op(p: OpParams) -> Operation {
@@ -208,10 +208,17 @@ fn every_axial_cycle_kind_refuses_an_r_plane_below_the_stock_top() {
         let e = operation::generate(&world, &op, "").err().map(|e| e.to_string());
         let e = e.unwrap_or_else(|| panic!("{cycle:?}: a rapid down through 5 mm of stock generated"));
         assert_r_refusal(&e, "20.000", "stock", "25.000", &format!("{cycle:?}"));
-        // The same cycle with R on the stock top generates.
+        // The same cycle with R on the stock top generates. #5180 (by
+        // design): the tap passes the R law there, and is then refused
+        // only because nothing ahead drilled its hole in the box stock.
         let op = op_with(tool, params_at(cycle, radius, Height::fixed(TOP + 5.0)));
-        let r = operation::generate(&world, &op, "");
-        assert!(r.is_ok(), "{cycle:?}: R on the stock top generates: {:?}", r.err().map(|e| e.to_string()));
+        let r = operation::generate(&world, &op, "").map_err(|e| e.to_string());
+        if cycle == CycleChoice::Tap {
+            let e = r.expect_err("a tap into undrilled stock");
+            assert!(e.contains("is not drilled yet") && !e.contains("R plane"), "{cycle:?}: R on the stock top passes the R law: {e}");
+        } else {
+            assert!(r.is_ok(), "{cycle:?}: R on the stock top generates: {:?}", r.err());
+        }
     }
 }
 

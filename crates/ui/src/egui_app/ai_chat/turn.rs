@@ -181,6 +181,9 @@ impl ChatTurn {
             .end_depth
             .unwrap_or(self.start_depth)
             .saturating_sub(self.start_depth);
+        if let Some(why) = history.undo_refusal(undo_steps) {
+            return Err(why.into());
+        }
         for _ in 0..undo_steps {
             let _ = history.undo(world);
         }

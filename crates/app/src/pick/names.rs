@@ -18,7 +18,7 @@ use crate::model;
 use crate::operation::{FeatureSel, GeoSel};
 use crate::schema::{Facets, FeatureNamesMemo};
 
-use super::feature_graph_shared;
+use super::feature_graph_shared_in;
 
 thread_local! {
     /// How many times a `FeatureNames` table was constructed on this thread
@@ -47,7 +47,7 @@ pub fn feature_names_of(world: &World, entity: &Entity) -> Option<Arc<FeatureNam
         return Some(hit);
     }
     NAME_BUILDS.with(|n| n.set(n.get().saturating_add(1)));
-    let g = feature_graph_shared(&tris);
+    let g = feature_graph_shared_in(&tris, super::source_partition(world, entity).as_ref());
     let patches = model::patches(&g.features);
     let chains = g.chains();
     let runs = g.runs();

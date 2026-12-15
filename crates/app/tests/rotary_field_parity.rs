@@ -23,11 +23,14 @@
 //!
 //! Gate map (M4.4): covers app::stock_sim, sim::stock_sim (plan_program's rotary
 //! clause, stock_sim::rotary), app::stock_view, app::fixture, sim::fixture, and
-//! app::operation's RotaryFlow arm (the Flow fixture's generate).
+//! app::operation's RotaryFlow arm (the Flow fixture's generate) and
+//! its RotaryGuided arm (#6462, the Guided fixture's generate).
 
 mod common;
+#[path = "rotary_field_parity/radial_law.rs"]
+mod radial_law;
 
-use camcraft_app::cl::{angles_to_axis, axis_to_angles, Move, MoveKind};
+use camcraft_app::cl::Move;
 use camcraft_app::geometry::Point3;
 use flecs_ecs::prelude::World;
 use camcraft_app::stock_sim::{
@@ -36,131 +39,10 @@ use camcraft_app::stock_sim::{
 };
 use camcraft_app::stock_view::field_view;
 use common::rotary_bar::{field_stock, params, program, run, world_for, world_for_stated, Kind, BAR_R, CELL, HALF_L, R};
+use radial_law::{law_floor, Floor, RadialLaw, H};
 
 /// The verdict-class chord sag at the tool's farthest point.
 const POSE_TOL: f64 = 1e-4;
-/// The law's sample spacing along the centre curve, mm: its union of
-/// balls scallops by `H²/(8R)` - 4.2e-6, under the verdict class.
-const H: f64 = 0.01;
-/// The flute above the ball the law sweeps: past the bar's skin the
-/// engines agree on air, so the stock's own reach is enough.
-const FLUTE: f64 = 2.0 * BAR_R;
-/// The march's convergence: the exit bracketed to within this.
-const MARCH_EPS: f64 = 1e-7;
-/// The march's least step inside the sweep: sphere tracing alone
-/// stalls beside a grazing side wall (the distance to ANY boundary
-/// vanishes while the ray runs on inside), so a step never shrinks
-/// under this - a steel sliver thinner than it is no column's top
-/// anyway (`Floor::Sliver`).
-const MARCH_MIN: f64 = 1e-3;
-/// Steps a march may take before it is called unreadable.
-const MARCH_STEPS: usize = 4096;
-
-/// The radial law's samples: (ball centre, pose) along every cutting
-/// move at spacing `H`, the pose the letters hold at each.
-fn centers(moves: &[Move]) -> Vec<(Point3, [f64; 3])> {
-    let mut out = Vec::new();
-    let mut held = moves.first().and_then(|m| m.axis).unwrap_or([0.0, 0.0, 1.0]);
-    for m in moves {
-        let to = m.axis.unwrap_or(held);
-        let (la, lb) = (axis_to_angles(held), axis_to_angles(to));
-        if m.kind != MoveKind::Rapid {
-            let len = ((m.to.x - m.from.x).powi(2) + (m.to.y - m.from.y).powi(2) + (m.to.z - m.from.z).powi(2)).sqrt();
-            let dth = ((la[0] - lb[0]).abs() + (la[1] - lb[1]).abs()).to_radians();
-            let n = ((len.max(dth * (BAR_R + 2.0 * R)) / H).ceil() as usize).clamp(1, 40_000);
-            for k in 0..=n {
-                let s = k as f64 / n as f64;
-                let l = [la[0] + (lb[0] - la[0]) * s, la[1] + (lb[1] - la[1]) * s, la[2] + (lb[2] - la[2]) * s];
-                let a = angles_to_axis(l).unwrap_or([0.0, 0.0, 1.0]);
-                let t = Point3::new(m.from.x + (m.to.x - m.from.x) * s, m.from.y + (m.to.y - m.from.y) * s, m.from.z + (m.to.z - m.from.z) * s);
-                out.push((Point3::new(t.x + R * a[0], t.y + R * a[1], t.z + R * a[2]), a));
-            }
-        }
-        held = to;
-    }
-    out
-}
-
-/// Signed distance to the swept tool (ball and flute at every sample),
-/// negative where cut, and whether a sphere (not a flute) is nearest.
-fn law_cut(cs: &[(Point3, [f64; 3])], p: Point3) -> (f64, bool) {
-    let (mut best, mut sphere) = (f64::INFINITY, false);
-    for (c, a) in cs {
-        let w = [p.x - c.x, p.y - c.y, p.z - c.z];
-        let ww = w[0] * w[0] + w[1] * w[1] + w[2] * w[2];
-        if ww > (FLUTE + R + 1.0).powi(2) {
-            continue;
-        }
-        let ds = ww.sqrt() - R;
-        if ds < best {
-            (best, sphere) = (ds, true);
-        }
-        let t = w[0] * a[0] + w[1] * a[1] + w[2] * a[2];
-        let rho = (ww - t * t).max(0.0).sqrt();
-        let (dr, dt) = (rho - R, (-t).max(t - FLUTE));
-        let d = if dr > 0.0 || dt > 0.0 { dr.max(0.0).hypot(dt.max(0.0)) } else { dr.max(dt) };
-        if d < best {
-            (best, sphere) = (d, false);
-        }
-    }
-    (best, sphere)
-}
-
-/// What the law reads over a column, marched down from its uncut skin.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Floor {
-    /// The sweep never reaches the skin: the column stands uncut from
-    /// above, with this clearance to the nearest sweep.
-    Standing(f64),
-    /// The top of the steel the sweep leaves, and whether a sphere set it.
-    Cut(f64, bool),
-    /// The steel under the exit is thinner than a cell: the field's
-    /// own `top` climbs to a material cell CENTRE first, so a sliver
-    /// holding none is no column's top on either side - not asserted.
-    Sliver,
-    /// The march ran out of steps: a grazing flank, no verdict.
-    Unreadable,
-}
-
-/// The law's column top, read the way the field reads its own: down
-/// from the skin through the swept union - sphere-traced (inside a
-/// union, the deepest member's depth never exceeds the distance to the
-/// union's skin, so a step of that depth stays inside), never under
-/// `MARCH_MIN` (a grazing side wall stalls the trace while the ray runs
-/// on inside: measured 2026-11-06 on Contour at (-3.25, -3.75), the
-/// trace halting 0.015 under the cap where the exit stands 0.47 under
-/// it) - to the first probe outside, then the exit bisected.
-fn law_floor(cs: &[(Point3, [f64; 3])], x: f64, y: f64, skin: f64) -> Floor {
-    let at = |z: f64| law_cut(cs, Point3::new(x, y, z));
-    let (d0, _) = at(skin);
-    if d0 >= 0.0 {
-        return Floor::Standing(d0);
-    }
-    let (mut z_in, mut d_in) = (skin, d0);
-    let mut exit = None;
-    for _ in 0..MARCH_STEPS {
-        let z = z_in + d_in.min(-MARCH_MIN);
-        let (d, _) = at(z);
-        if d >= 0.0 {
-            exit = Some(z);
-            break;
-        }
-        (z_in, d_in) = (z, d);
-    }
-    let Some(mut z_out) = exit else { return Floor::Unreadable };
-    while z_in - z_out > MARCH_EPS {
-        let zm = 0.5 * (z_in + z_out);
-        if at(zm).0 >= 0.0 {
-            z_out = zm;
-        } else {
-            z_in = zm;
-        }
-    }
-    if at(z_out - 0.5 * CELL).0 <= 0.0 || at(z_out - CELL).0 <= 0.0 {
-        return Floor::Sliver;
-    }
-    Floor::Cut(z_out, at(z_out).1)
-}
 
 /// The uncut stock's top over (x, y), `None` outside its footprint.
 fn uncut_top(lying: bool, x: f64, y: f64) -> Option<f64> {
@@ -201,7 +83,7 @@ fn parity_on(world: &World, lying: bool, label: &str) {
         moves.len(), stats.turning_moves, stats.sub_chords, stats.half_angle, stats.center_sag, wall
     );
     assert!(stats.center_sag <= POSE_TOL);
-    let cs = centers(&moves);
+    let oracle = RadialLaw::new(&moves);
     let n = (BAR_R / CELL) as i32 + 1;
     let (x_lo, x_hi) = if lying { (-(HALF_L / CELL) as i32, (HALF_L / CELL) as i32) } else { (-n, n) };
     let (mut worst, mut tops, mut flutes, mut standing, mut grazing, mut slivers) = (0.0f64, 0usize, 0usize, 0usize, 0usize, 0usize);
@@ -217,7 +99,7 @@ fn parity_on(world: &World, lying: bool, label: &str) {
             let skin = uncut.top(x, y);
             let got = f.top(x, y);
             assert!(got.is_finite() && skin.is_finite(), "{label}: no top at ({x}, {y})");
-            match law_floor(&cs, x, y, skin) {
+            match law_floor(&oracle, x, y, skin) {
                 // Untouched from above by more than the flute's chord
                 // band: the field must leave the column's own top.
                 Floor::Standing(clear) if clear > band => {
@@ -232,7 +114,7 @@ fn parity_on(world: &World, lying: bool, label: &str) {
                     // Steep flanks are no column verdict's to read either.
                     let d = 1e-3;
                     let steep = [(x + d, y), (x - d, y), (x, y + d), (x, y - d)].iter().any(|&(u, v)| {
-                        !matches!(law_floor(&cs, u, v, skin), Floor::Cut(t, _) if (t - want).abs() <= 2.0 * d)
+                        !matches!(law_floor(&oracle, u, v, skin), Floor::Cut(t, _) if (t - want).abs() <= 2.0 * d)
                     });
                     if steep || !sphere {
                         flutes += usize::from(!sphere);
@@ -269,7 +151,7 @@ fn parity_on(world: &World, lying: bool, label: &str) {
                 if !in_bar(lying, p) {
                     continue;
                 }
-                let (law, _) = law_cut(&cs, p);
+                let (law, _) = oracle.cut(p);
                 if law.abs() <= band {
                     continue;
                 }
@@ -332,6 +214,15 @@ fn the_flow_kind_reads_the_radial_law() {
     parity(Kind::Flow);
 }
 
+/// #6462: the guided passes' parity - end to end over the laid bar,
+/// steered by its axial seam, the same radial pose stream the flow
+/// band emits, chorded through the same pre-pass.
+#[test]
+#[ignore = "heavy lane (M13.1 rotary parity, #6462): Rotary Guided's passes at the verdict class, the law marched per column - run at milestone close with --release -- --ignored"]
+fn the_guided_kind_reads_the_radial_law() {
+    parity(Kind::Guided);
+}
+
 /// #2772 parts 1-2: the same Parallel parity about the microARC 4's
 /// STATED A line ([1, 0, 0] through the work offset origin), judged
 /// against the same facets and chorded by the same consumers
@@ -370,6 +261,12 @@ fn the_flow_kinds_eye_cost_is_measured() {
     eye_cost(Kind::Flow);
 }
 
+#[test]
+#[ignore = "heavy lane (M13.1 rotary parity, #6462): Rotary Guided's eye chord-class cost, measured - run at milestone close with --release -- --ignored"]
+fn the_guided_kinds_eye_cost_is_measured() {
+    eye_cost(Kind::Guided);
+}
+
 /// The column verdict never judges a rotary program (M13.1): a lifted
 /// kind refuses with the verdict's own words, an unmeasured kind with
 /// the plan's - by name either way, never an un-chorded posed cut. The
@@ -377,7 +274,7 @@ fn the_flow_kinds_eye_cost_is_measured() {
 /// refuses the picture with the same words, never a silent chord.
 #[test]
 fn the_column_verdict_refuses_every_rotary_kind_by_name() {
-    for kind in [Kind::Parallel, Kind::Contour, Kind::Offset, Kind::Flow] {
+    for kind in [Kind::Parallel, Kind::Contour, Kind::Offset, Kind::Flow, Kind::Guided] {
         let world = world_for(kind);
         let err = simulate_document(&world).expect_err("the column verdict does not judge a rotary program");
         let lift = rotary_kind_lift(&params(kind)).unwrap_or_else(|| panic!("{kind:?} is rotary"));
@@ -400,6 +297,13 @@ fn the_column_verdict_refuses_every_rotary_kind_by_name() {
 fn the_eye_draws_the_flow_kinds_band() {
     let world = world_for(Kind::Flow);
     field_view(&world).expect("the eye cuts the flow band");
+}
+
+/// #6462: the eye draws the lifted Guided kind the same way.
+#[test]
+fn the_eye_draws_the_guided_kinds_passes() {
+    let world = world_for(Kind::Guided);
+    field_view(&world).expect("the eye cuts the guided passes");
 }
 
 /// The eye draws the laid bar from its placed stock mesh (#2758).

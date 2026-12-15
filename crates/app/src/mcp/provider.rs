@@ -1,12 +1,14 @@
 //! Provider-neutral schemas for the live MCP tool table (#1943).
 //! Provenance: public Anthropic Messages, OpenAI function calling and Gemini FunctionDeclaration documentation.
 
+use super::external_tools::ExternalTool;
 use super::tools as registry;
 use serde_json::{Value, json};
 
 pub use super::fallback::{
     FallbackMode, PendingCall, is_read_only_tool, parse_prompt, prompt_context, qa_context,
 };
+pub use super::native_system::{CHAT_RULES, NATIVE_SYSTEM_CAP, document_line, native_context, native_system};
 pub use super::provider_calls::{ToolCall, parse_calls, tool_result};
 
 /// Select the wire format by endpoint, including Responses-only models.
@@ -26,12 +28,12 @@ pub enum ToolSet {
     Core,
 }
 
-/// The core set: open, read, set up, add and edit operations, pick
-/// features, generate, verify, post and undo. Every name is a live tool.
+/// The core set: open, read, link models, set up, add and edit operations,
+/// pick features, generate, verify, post and undo. Every name is a live tool.
 pub const CORE_TOOLS: &[&str] = &[
-    "open_project", "save_project", "import_model", "get_job", "get_selection",
-    "list_operation_types", "list_tool_catalog", "add_tool", "set_stock", "add_setup",
-    "activate_setup", "set_wcs", "add_operation", "edit_operation", "delete_operation",
+    "open_project", "save_project", "import_model", "set_model_link", "get_job", "get_selection",
+    "list_operation_types", "list_tool_catalog", "add_tool", "edit_tool", "set_work_material", "set_stock", "add_setup",
+    "activate_setup", "set_wcs", "add_operation", "edit_operation", "rename_operation", "delete_operation",
     "set_tool", "detect_holes", "detect_pockets", "list_features", "set_operation_geometry",
     "generate", "verify", "post", "undo", "redo",
 ];
@@ -43,12 +45,22 @@ pub fn tools(provider: Provider) -> Vec<Value> {
 }
 
 /// The `tools` request field for one tool set.
-/// OpenAI stays non-strict: MCP has optional fields and typed additional properties.
 #[must_use]
 pub fn tools_in(provider: Provider, set: ToolSet) -> Vec<Value> {
-    let rows: Vec<Value> = registry::list()
+    tools_with_external(provider, set, &[])
+}
+
+/// The `tools` request field for one tool set and the external tools
+/// (#3812), which follow the built-in ones under their namespaced names.
+/// OpenAI stays non-strict: MCP has optional fields and typed additional properties.
+#[must_use]
+pub fn tools_with_external(provider: Provider, set: ToolSet, external: &[ExternalTool]) -> Vec<Value> {
+    let rows: Vec<Value> = registry::list(false)
         .into_iter()
         .filter(|tool| set == ToolSet::Full || tool["name"].as_str().is_some_and(|n| CORE_TOOLS.contains(&n)))
+        .chain(external.iter().map(|tool| {
+            json!({"name":tool.full_name(),"description":tool.description(),"inputSchema":tool.schema()})
+        }))
         .map(|tool| {
             let name = &tool["name"];
             let description = &tool["description"];

@@ -8,6 +8,17 @@
 //! kind's own module names its sources); no vendor material or text.
 
 use super::fields::*;
+use super::layout::prop_row_hint;
+use camcraft_app::machine::Kind;
+use camcraft_app::machining2d::BoreStrategy;
+use camcraft_app::machining3d::Entry3D;
+use camcraft_app::setup_mount;
+mod axial;
+mod bore_strategy;
+pub(super) mod summary;
+use axial::axial_hole_rows;
+pub(crate) use bore_strategy::HELICAL_ENTRY_REFUSED;
+use bore_strategy::{bore_strategy_rows, HELICAL_ENTRY_HINT};
 
 pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut Cx<'_>) {
     let (u, tab, op_ctx) = (cx.u, cx.tab, cx.op_ctx);
@@ -31,11 +42,12 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
             break_through_from, picks: _,
         } => {
             if tab == SEC_GEO {
-                field(ui, "Holes");
+                summary::head(ui, holes.len() + cross.len(), &mut cx.detect_holes);
+                summary::rows(ui, cx.drill_tip.as_deref());
                 if holes.is_empty() && cross.is_empty() {
                     hint(ui, "none yet - Detect holes reads them from the model");
                 }
-                axial_hole_rows(ui, u, holes);
+                axial_hole_rows(ui, u, holes, &mut cx.remove_hole);
                 // The radial half of the list (M5.2 F2): a cross hole
                 // states its mouth in world XYZ, its plunge by the
                 // station's axis, and its floor as a travel INWARD
@@ -60,12 +72,9 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
                         ),
                     );
                 }
-                // Edge-driven, one recognize pass per click (never per
-                // paint frame): the list it finds replaces the draft's,
-                // and the command lands so undo restores the old one.
-                if button(ui, "Detect holes").clicked() {
-                    cx.detect_holes = true;
-                }
+                // Detect holes sits in the head (one recognize pass per
+                // click, never per paint frame): the list it finds replaces
+                // the draft's, and the command lands so undo restores it.
             }
             if tab == SEC_HEIGHTS {
                 height_editor(
@@ -81,7 +90,9 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
                     retract_hop(ui, world, op_ctx.as_deref(), retract_z, top_z, clearance_z, "drill.retract");
                     hole_floor(ui, world, op_ctx.as_deref(), bottom_z, top_z, "drill.bottom");
                     break_through_row(ui, u, break_through, &drill_default(u));
-                    break_through_from_row(ui, break_through_from);
+                    let lathe = setup_mount::kind_of_setup(world, op_ctx.as_deref()) == Kind::Lathe && cross.is_empty();
+                    let idle = break_through_from_idle(lathe, bottom_z.is_some(), holes, cross, cycle, cx.tool);
+                    break_through_from_row(ui, break_through_from, idle);
                 });
             }
             if tab == SEC_PASSES {
@@ -124,12 +135,26 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
             tolerance,
             holes,
             break_through,
-            pass_start, picks: _,
+            strategy,
+            pass_start,
+            entry,
+            picks: _,
         } => {
+            let helical = *strategy != BoreStrategy::Rings;
             if tab == SEC_LEADS {
-                // Each hole opens with the dive at its centre; the
-                // descents between levels and the links are the user's.
-                hint(ui, "each hole opens with a plunge at its centre");
+                // Each hole opens with the entry the user chose (plunge by
+                // default); the descents between levels and the links are
+                // the user's. Ramp and helix angles cap the descent.
+                lead_page::bore_entry_group(ui, u, entry, links);
+                // #2830 x #3828: a helical bore has one level, and its helix
+                // is the entry. The group stays, so a Ramp or Helix entry can
+                // be set back to Plunge; it is refused by name, never ignored.
+                if helical {
+                    hint(ui, HELICAL_ENTRY_HINT);
+                    if *entry != Entry3D::Plunge {
+                        consequence(ui, HELICAL_ENTRY_REFUSED);
+                    }
+                }
                 lead_page::leads_tab(ui, u, "bore", None, links);
             }
             if tab == SEC_GEO {
@@ -137,7 +162,7 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
                 if holes.is_empty() {
                     hint(ui, "none yet - Detect holes reads them from the model");
                 }
-                axial_hole_rows(ui, u, holes);
+                axial_hole_rows(ui, u, holes, &mut cx.remove_hole);
                 if button(ui, "Detect holes").clicked() {
                     cx.detect_holes = true;
                 }
@@ -157,13 +182,21 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
                     retract_hop(ui, world, op_ctx.as_deref(), retract_z, top_z, clearance_z, "bore.retract");
                     hole_floor(ui, world, op_ctx.as_deref(), bottom_z, top_z, "bore.bottom");
                     break_through_row(ui, u, break_through, &drill_default(u));
-                    prop_row(ui, "Stepdown", |ui| num(ui, u, stepdown));
+                    if helical {
+                        prop_row_hint(ui, "Helix pitch", "Z per turn of the helix", |ui| num(ui, u, stepdown));
+                    } else {
+                        prop_row(ui, "Stepdown", |ui| num(ui, u, stepdown));
+                    }
                 });
             }
             if tab == SEC_PASSES {
+                bore_strategy_rows(ui, strategy);
                 // #3360: the shared pass-order row; the rings of a level.
                 super::pass_start_row::pass_start_row(ui, "bore", pass_start);
                 hint(ui, super::pass_start_row::BORE_PASS_START_HINT);
+                if helical && *pass_start != camcraft_app::machining2d::PassStart::Auto {
+                    consequence(ui, super::pass_start_row::HELICAL_PASS_START_REFUSED);
+                }
                 prop_row(ui, "Stock to leave", |ui| num(ui, u, stock_to_leave));
                 prop_row(ui, "Tolerance", |ui| num(ui, u, tolerance));
                 hint(ui, "the ring is chords to this tolerance - the same fit law the pocket walls keep");
@@ -198,7 +231,7 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
         } => {
             if tab == SEC_GEO {
                 // #985: holes, or bosses for an external thread.
-                cx.detect_holes |= super::thread_page::geometry_rows(ui, u, holes, external);
+                cx.detect_holes |= super::thread_page::geometry_rows(ui, u, holes, external, &mut cx.remove_hole);
             }
             if tab == SEC_HEIGHTS {
                 height_editor(
@@ -232,28 +265,6 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
             }
         }
         _ => {}
-    }
-}
-
-/// Axial hole list rows shared by Drill and Bore Geometry tabs.
-fn axial_hole_rows(ui: &mut Ui, u: Unit, holes: &[camcraft_app::drilling::Hole]) {
-    for (i, h) in holes.iter().enumerate() {
-        let floor = if h.through {
-            "through".to_owned()
-        } else {
-            format!("floor {}", units::len(h.floor_z, u, 3))
-        };
-        list_row(
-            ui,
-            format!(
-                "{}  X {}  Y {}  Ø{}  entry {}  {floor}",
-                i + 1,
-                units::len(h.xy.x, u, 3),
-                units::len(h.xy.y, u, 3),
-                units::len(2.0 * h.radius, u, 3),
-                units::len(h.entry_z, u, 3),
-            ),
-        );
     }
 }
 
@@ -292,20 +303,67 @@ fn fine_bore_shift_rows(ui: &mut Ui, u: Unit, cycle: &mut camcraft_app::drilling
     hint(ui, "give the direction that takes the tip away from the wall at the spindle's oriented stop; there is no default");
 }
 
+/// #2528: why the Break-through from choice changes nothing for this
+/// draft, or `None` when it does. The order follows the generator: a
+/// lathe's axial drill always measures to the tip; a stated Bottom sets
+/// every depth; only a through hole breaks through; and the point is the
+/// generator's own answer for this tool and cycle
+/// (`drilling::through_tip_run` from the full diameter, with no
+/// allowance). A zero point - a spot, tap or ream cycle, or a tool with
+/// no point cone (a tap, a boring bar, a flat-bottom drill, also on
+/// Auto) - leaves the choice idle. An unknown tool or a refused tip
+/// angle keeps it live: there the choice can still change the result.
+pub(super) fn break_through_from_idle(
+    lathe: bool,
+    bottom_set: bool,
+    holes: &[camcraft_app::drilling::Hole],
+    cross: &[camcraft_app::drilling::CrossHole],
+    cycle: &camcraft_app::drilling::CycleChoice,
+    tool: Option<&camcraft_app::tools::Tool>,
+) -> Option<&'static str> {
+    use camcraft_app::drilling::{self as d, CycleChoice as C};
+    let no_point = tool.is_some_and(|t| {
+        d::through_tip_run(t, *cycle, 0.0, d::BreakThroughFrom::FullDiameter).is_ok_and(|p| p <= 0.0)
+    });
+    if lathe {
+        Some("no effect on a lathe: the axial drill always measures to the tip")
+    } else if bottom_set {
+        Some("no effect: the stated Bottom sets the depth of every hole")
+    } else if !holes.iter().any(|h| h.through) && !cross.iter().any(|h| h.through) {
+        Some("no effect: no hole in the list is through")
+    } else if matches!(cycle, C::Spot | C::Tap | C::FloatingTap | C::Ream) {
+        Some("no effect: a spot, tap or ream cycle measures to the tip")
+    } else if no_point {
+        Some("no effect: this tool has no point cone, so its tip run is the same")
+    } else {
+        None
+    }
+}
+
 /// #2441: whether Drill's break-through is measured from the full cutting
-/// diameter (adds the point cone) or from the tip.
-fn break_through_from_row(ui: &mut Ui, from: &mut camcraft_app::drilling::BreakThroughFrom) {
+/// diameter (adds the point cone) or from the tip. #2528: disabled, with
+/// the reason, where it changes nothing (`break_through_from_idle`).
+fn break_through_from_row(ui: &mut Ui, from: &mut camcraft_app::drilling::BreakThroughFrom, idle: Option<&str>) {
     use camcraft_app::drilling::BreakThroughFrom;
     let mut idx = match from {
         BreakThroughFrom::FullDiameter => 0,
         BreakThroughFrom::Tip => 1,
     };
     let before = idx;
-    prop_row(ui, "Break-through from", |ui| combo(ui, "d_bt_from", &mut idx, &["Full diameter", "Tip"]));
+    let row = ui.add_enabled_ui(idle.is_none(), |ui| {
+        prop_row(ui, "Break-through from", |ui| combo(ui, "d_bt_from", &mut idx, &["Full diameter", "Tip"]));
+    });
     if idx != before {
         *from = if idx == 1 { BreakThroughFrom::Tip } else { BreakThroughFrom::FullDiameter };
     }
-    hint(ui, "Full diameter adds the drill point cone so the full diameter breaks through; Tip measures to the point tip");
+    match idle {
+        // A disabled row shows no plain hover text: the reason rides the
+        // disabled hover of the whole row.
+        Some(why) => {
+            row.response.on_disabled_hover_text(why);
+        }
+        None => hint(ui, "Axial and radial through holes: Full diameter adds the drill point cone; Tip measures to the point tip"),
+    }
 }
 
 /// The hole kinds' depth override, inside the Levels group: off, every

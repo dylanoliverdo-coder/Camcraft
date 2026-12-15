@@ -2,12 +2,15 @@
 
 use camcraft_tools::undercut::{self, Undercut};
 
+use super::heights::ResolvedHeights;
 use super::kinds::Carried;
+use super::material::req_z;
 use super::types::{OpParams, SlotUndercutOp};
 use crate::cl::Toolpath;
 use crate::geo2d::{Loop, Point2, Region};
 use crate::machining2d::{self, GenError, UndercutParams};
 use crate::tools::Tool;
+use crate::verify::Cutter;
 
 /// The Slot Undercut's draft: the plain Slot's authored line, a 20 mm
 /// undercut and a 15 mm run-in. Numbers to edit, never a part's values;
@@ -73,12 +76,21 @@ pub(super) fn generate(
     op: &SlotUndercutOp,
     name: &str,
     tool: &Tool,
-    clearance: f64,
-    retract: Option<f64>,
-    bottom: f64,
+    heights: &ResolvedHeights,
+    assembly: &Cutter,
 ) -> Result<Toolpath, GenError> {
+    let bottom = req_z(heights.bottom, "Bottom of Part Z")?;
     let cutter = cutter_of(name, tool)?;
-    machining2d::undercut(op.a, op.b, &params_of(op, cutter, clearance, retract, bottom))
+    // Only the shank bands below the declared material top must fit
+    // through the entry slot. A zero width leaves this check disabled.
+    let entry_neck_r = match (op.neck_slot > 0.0, heights.top, assembly.neck.as_ref()) {
+        (true, Some(top), Some(neck)) => neck.bands().iter()
+            .filter(|b| b.above < top - bottom)
+            .fold(cutter.neck_r, |radius, b| radius.max(b.r)),
+        _ => cutter.neck_r,
+    };
+    let params = params_of(op, cutter, heights.clearance, heights.retract, bottom);
+    machining2d::undercut_with_entry_neck(op.a, op.b, &params, entry_neck_r)
 }
 
 /// The slot's footprint: the band of the authored width about the

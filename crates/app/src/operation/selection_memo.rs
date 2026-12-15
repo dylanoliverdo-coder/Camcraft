@@ -130,8 +130,8 @@ pub(super) struct Answer {
     pub(super) notes: Vec<String>,
     /// The early-door refusal the walk found (`door_refusal`).
     pub(super) refusal: Option<String>,
-    /// Auto's side for a Contour: `Some(true)` inside, `None` when there
-    /// is no verdict to quote (see [`contour_auto_side`]).
+    /// Auto's side for a Contour or 2D Chamfer: `Some(true)` inside, `None` when
+    /// there is no verdict to quote (see [`contour_auto_side`]).
     pub(super) inside: Option<bool>,
 }
 
@@ -145,11 +145,27 @@ impl Answer {
                 Err(why) => Self { notes: Vec::new(), refusal: Some(why), inside: None },
             };
         }
-        if super::contour_sketch::is_sketch_contour(world, src, params) {
+        let sketch_chamfer = super::chamfer_sketch::is_sketch_chamfer(world, src, params);
+        let sketch_plasma = super::plasma_sketch::is_sketch_plasma(world, src, params);
+        if sketch_chamfer || sketch_plasma || super::contour_sketch::is_sketch_contour(world, src, params) {
             if let Some(why) = crate::sketch_model::source_problem(world, setup, src, params) {
                 return Self { notes: Vec::new(), refusal: Some(why), inside: None };
             }
-            let (notes, refusal, inside) = super::contour_sketch::account(world, src, params);
+            let (notes, refusal, inside) = if sketch_chamfer {
+                super::chamfer_sketch::account(world, src, params)
+            } else if sketch_plasma {
+                super::plasma_sketch::account(world, src, params)
+            } else {
+                super::contour_sketch::account(world, src, params)
+            };
+            return Self { notes, refusal, inside };
+        }
+        // #1867: only picked chains are judged here. Generate refuses a whole profile.
+        if matches!(src, SrcRef::Selection(_)) && super::area_sketch::is_sketch_area(world, src, params) {
+            if let Some(why) = crate::sketch_model::source_problem(world, setup, src, params) {
+                return Self { notes: Vec::new(), refusal: Some(why), inside: None };
+            }
+            let (notes, refusal, inside) = super::area_sketch::account(world, src, params);
             return Self { notes, refusal, inside };
         }
         let items = match src {
@@ -236,7 +252,10 @@ pub fn selection_walks() -> u64 {
 /// reads the side from its own walk in `job`).
 #[must_use]
 pub fn contour_auto_side_fresh(world: &World, setup: Option<&str>, src: &SrcRef, params: &OpParams) -> Option<bool> {
-    if super::contour_sketch::is_sketch_contour(world, src, params) {
+    if super::contour_sketch::is_sketch_contour(world, src, params)
+        || super::chamfer_sketch::is_sketch_chamfer(world, src, params)
+        || super::plasma_sketch::is_sketch_plasma(world, src, params)
+    {
         return Answer::fresh(world, setup, src, params).inside;
     }
     match src {

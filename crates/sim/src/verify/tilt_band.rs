@@ -88,6 +88,86 @@ pub(super) fn lean(a: &[f64; 3], above: f64, r: f64, len: f64) -> Lean {
     Lean { off: (mid * a[0], mid * a[1]), r: r + spread, lo: za.min(zb), hi: za.max(zb), dip: rim_dip(a, r) }
 }
 
+/// How the vertical line `(dx, dy)` off the tip meets the capped
+/// cylinder of one band (#5645). The column from [`lean`] holds that
+/// cylinder and is wider beside a long lean; a sample in the column
+/// can still miss the cylinder by millimetres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum LineMeet {
+    Miss,
+    /// Lowest point of the meeting, z relative to the tip.
+    Hit { z_min: f64 },
+    /// The axis is no direction. `over_mm` is how far the column may
+    /// stand past the cylinder (the extra dip, or the extra radius).
+    Enclosure { over_mm: f64 },
+}
+
+/// The vertical line at `(dx, dy)` against the band `above..above+len`
+/// of radius `r` on axis `a`. A graze counts as a hit. An axis with
+/// no direction returns [`LineMeet::Enclosure`] and does not clear.
+#[must_use]
+pub(super) fn line_meets(a: &[f64; 3], above: f64, r: f64, len: f64, dx: f64, dy: f64) -> LineMeet {
+    let finite = |v: &[f64; 3]| v.iter().all(|c| c.is_finite());
+    let over = enclosure_over_mm(a, r, len);
+    if !finite(a) || !above.is_finite() || !r.is_finite() || !len.is_finite() || !dx.is_finite() || !dy.is_finite() {
+        return LineMeet::Enclosure { over_mm: over };
+    }
+    let alen = a[0].hypot(a[1]).hypot(a[2]);
+    if !(alen.is_finite() && alen > 0.0) {
+        return LineMeet::Enclosure { over_mm: over };
+    }
+    let a = [a[0] / alen, a[1] / alen, a[2] / alen];
+    let r = r.abs();
+    let (s0, s1) = (above.min(above + len), above.max(above + len));
+    let (c, az) = (dx * a[0] + dy * a[1], a[2]);
+    let h2 = a[0] * a[0] + a[1] * a[1];
+    let horiz2 = dx * dx + dy * dy;
+    let r2 = r * r;
+    // rad^2(u) <= r^2, u = z - tip.z, on the infinite cylinder.
+    // h2·u² - 2·c·az·u + (horiz² - c² - r²) <= 0.
+    let (b, cc) = (-2.0 * c * az, horiz2 - c * c - r2);
+    if h2 <= 1e-24 {
+        if horiz2 > r2 {
+            return LineMeet::Miss;
+        }
+        let (z0, z1) = (s0 * az, s1 * az);
+        return LineMeet::Hit { z_min: z0.min(z1) };
+    }
+    let disc = b * b - 4.0 * h2 * cc;
+    // A tiny negative discriminant is a graze the float split. Fail closed.
+    if disc < -1e-9 * r2.max(1.0) {
+        return LineMeet::Miss;
+    }
+    let root = disc.max(0.0).sqrt();
+    let inv = 0.5 / h2;
+    let (u_lo, u_hi) = ((-b - root) * inv, (-b + root) * inv);
+    if az.abs() < 1e-15 {
+        if c < s0 || c > s1 {
+            return LineMeet::Miss;
+        }
+        return LineMeet::Hit { z_min: u_lo };
+    }
+    let u_at = |s: f64| (s - c) / az;
+    let (ua, ub) = (u_at(s0).min(u_at(s1)), u_at(s0).max(u_at(s1)));
+    let lo = u_lo.max(ua);
+    let hi = u_hi.min(ub);
+    if lo <= hi {
+        LineMeet::Hit { z_min: lo }
+    } else {
+        LineMeet::Miss
+    }
+}
+
+/// How far [`lean`]'s column may stand past the cylinder: the extra
+/// radius beside the lean, or the rim dip, whichever is larger. An
+/// unreadable axis gets the whole radius for the dip.
+fn enclosure_over_mm(a: &[f64; 3], r: f64, len: f64) -> f64 {
+    let side = (len.abs() * 0.5) * rim_sine(a);
+    let dip = rim_dip(a, r.abs());
+    let over = side.max(dip);
+    if over.is_finite() { over } else { r.abs().max(len.abs() * 0.5).max(0.0) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,6 +282,30 @@ mod tests {
             let a = axis(t, 0.7).map(|c| c * k);
             let d = rim_dip(&a, 5.0);
             assert!(d >= 5.0 * t.sin() - 1e-12 && d <= 5.0, "scale {k}: {d}");
+        }
+    }
+
+    /// #5645: a vertical line through a cylinder point meets it, and a
+    /// line past the cylinder's own reach misses even when it stands
+    /// inside the enclosing column.
+    #[test]
+    fn a_vertical_line_meets_the_cylinder_and_misses_past_it() {
+        let up = [0.0, 0.0, 1.0];
+        assert!(matches!(line_meets(&up, 30.0, 20.0, 40.0, 0.0, 10.0), LineMeet::Hit { z_min } if (z_min - 30.0).abs() < 1e-9));
+        assert_eq!(line_meets(&up, 30.0, 20.0, 40.0, 0.0, 25.0), LineMeet::Miss);
+        // 30 degrees toward -Y. The cylinder reaches about Y -52.32;
+        // the column reaches Y -55. A line at -54 is in the column
+        // and 1.6 mm clear of the cylinder.
+        let a = [0.0, -0.5, 30f64.to_radians().cos()];
+        assert!(matches!(line_meets(&a, 30.0, 20.0, 40.0, 0.0, -54.0), LineMeet::Miss));
+        assert!(matches!(line_meets(&a, 30.0, 20.0, 40.0, 0.0, -51.0), LineMeet::Hit { .. }));
+        let col = lean(&a, 30.0, 20.0, 40.0);
+        assert!(-54.0 - col.off.1 < col.r, "the clear line is inside the column");
+        for bad in [[0.0, 0.0, 0.0], [f64::NAN, 0.0, 1.0]] {
+            let LineMeet::Enclosure { over_mm } = line_meets(&bad, 30.0, 20.0, 40.0, 0.0, 0.0) else {
+                panic!("unreadable axis must keep the enclosure: {bad:?}");
+            };
+            assert!(over_mm.is_finite() && over_mm > 0.0, "{bad:?} {over_mm}");
         }
     }
 }

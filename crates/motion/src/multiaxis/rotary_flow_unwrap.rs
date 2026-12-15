@@ -45,6 +45,9 @@ const UP: Point3 = Point3 {
 pub(super) struct Basis {
     pub e1: Point3,
     pub e2: Point3,
+    /// The lateral tool shift (#6037), mm along `n = dir x u` at each
+    /// station (`rotary_flow_frame`). 0 is the unshifted frame.
+    pub shift: f64,
 }
 
 /// The basis about `ax`; refused by name when the axis direction is
@@ -62,7 +65,7 @@ pub(super) fn basis(ax: &Axis) -> Result<Basis, GenError> {
             "the stated axis is not a direction - no frame can be unwrapped about it".into(),
         ));
     };
-    Ok(Basis { e1, e2: u.cross(e1) })
+    Ok(Basis { e1, e2: u.cross(e1), shift: 0.0 })
 }
 
 /// `c` moved by whole turns to the value nearest `prev` - the radian
@@ -82,6 +85,22 @@ pub(super) struct Unwrapped {
     pub v: Vec<f64>,
     pub rho: Vec<f64>,
     pub u: Vec<f64>,
+}
+
+impl Unwrapped {
+    /// The track walked backwards (#2829): the coordinates reversed,
+    /// the place knots rebuilt ascending. The feature layer reads a
+    /// chain's direction from the mesh, never from the pick, so the
+    /// kernel walks a backward-wound chain backwards instead of
+    /// refusing a pick the user cannot reverse - the matched-place
+    /// pairing of two chains wound against each other twists the
+    /// band a whole turn, and the reversal untwists it.
+    pub(super) fn reverse(&mut self) {
+        self.th.reverse();
+        self.v.reverse();
+        self.rho.reverse();
+        self.u = self.u.iter().rev().map(|x| 1.0 - x).collect();
+    }
 }
 
 /// The chain `pts` (validated finite, distinct and off the axis) as
@@ -245,9 +264,19 @@ pub(super) fn extent(facets: &[Triangle]) -> f64 {
 /// the first point's azimuth plus a whole turn, so the closing span
 /// is walked like any other (dropping it lost a whole strip, #3630).
 pub(super) fn clean_chain(ch: &[Point3], ci: usize, eps2: f64) -> Result<Vec<Point3>, GenError> {
+    clean_chain_as("Rotary Flow", ch, ci, eps2)
+}
+
+/// [`clean_chain`] in the words of the `kind` named (#6461).
+pub(super) fn clean_chain_as(
+    kind: &str,
+    ch: &[Point3],
+    ci: usize,
+    eps2: f64,
+) -> Result<Vec<Point3>, GenError> {
     if !ch.iter().all(|q| q.is_finite()) {
         return Err(GenError::Invalid(format!(
-            "Rotary Flow: guide chain {} carries a non-finite point",
+            "{kind}: guide chain {} carries a non-finite point",
             ci + 1
         )));
     }
@@ -262,7 +291,7 @@ pub(super) fn clean_chain(ch: &[Point3], ci: usize, eps2: f64) -> Result<Vec<Poi
     }
     if pts.len() < 2 {
         return Err(GenError::Invalid(format!(
-            "Rotary Flow: guide chain {} stands on fewer than two distinct points - nothing to \
+            "{kind}: guide chain {} stands on fewer than two distinct points - nothing to \
              walk",
             ci + 1
         )));
@@ -306,6 +335,27 @@ mod tests {
     }
 
     #[test]
+    fn reverse_walks_the_track_backwards_with_ascending_knots() {
+        let t = Unwrapped {
+            th: vec![0.0, 1.0, 2.5],
+            v: vec![1.0, 2.0, 3.0],
+            rho: vec![8.0, 8.5, 9.0],
+            u: vec![0.0, 0.4, 1.0],
+        };
+        let mut r = t.clone();
+        r.reverse();
+        assert_eq!(r.th, vec![2.5, 1.0, 0.0]);
+        assert_eq!(r.v, vec![3.0, 2.0, 1.0]);
+        // The place knots stay ascending, each point's own fraction
+        // of the chord length read from the new start.
+        assert_eq!(r.u, vec![0.0, 0.6, 1.0]);
+        // Twice is the identity.
+        r.reverse();
+        assert_eq!(r.th, t.th);
+        assert_eq!(r.u, t.u);
+    }
+
+    #[test]
     fn lerp_at_reads_between_its_own_knots() {
         let knots = [0.0, 0.4, 1.0];
         let y = [2.0, 4.0, 10.0];
@@ -313,5 +363,22 @@ mod tests {
         assert!((lerp_at(&knots, &y, 0.7) - 7.0).abs() < 1e-12);
         assert!((lerp_at(&knots, &y, -1.0) - 2.0).abs() < 1e-12);
         assert!((lerp_at(&knots, &y, 2.0) - 10.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn align_pair_takes_the_nearest_whole_turn() {
+        // B answers for +0.3 rad and for +0.3 - TAU alike; the band the
+        // user picked is the one under half a turn wide.
+        let track = |dth: f64| Unwrapped {
+            th: (0..5).map(|i| i as f64 + dth).collect(),
+            v: vec![0.0; 5],
+            rho: vec![8.0; 5],
+            u: (0..5).map(|i| i as f64 / 4.0).collect(),
+        };
+        let a = track(0.0);
+        let mut b = track(0.3 - TAU);
+        let shift = align_pair(&a, &mut b, 17);
+        assert!((shift - TAU).abs() < 1e-9, "{shift}");
+        assert!((b.th[0] - 0.3).abs() < 1e-9, "{:?}", b.th);
     }
 }

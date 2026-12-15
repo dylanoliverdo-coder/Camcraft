@@ -24,12 +24,20 @@ const HARNESS: [&str; 3] = ["test-lib-", "test-integration-test-", "test-bin-"];
 /// The cargo profile directories that the gate builds into.
 const PROFILES: [&str; 2] = ["debug", "release"];
 
-/// One test-harness unit directory: its target key (profile, package, fingerprint file) and the
-/// time cargo last wrote its fingerprint.
+/// Whether a unit directory holds a linked test binary (`Test`) or a metadata-only
+/// check/clippy artifact (`Check`, `.rmeta` in `out/`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum UnitKind {
+    Test,
+    Check,
+}
+
+/// One test-harness unit directory: its target key (profile, package, fingerprint file, kind) and
+/// the time cargo last wrote its fingerprint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unit {
     pub dir: PathBuf,
-    pub key: (String, String, String),
+    pub key: (String, String, String, UnitKind),
     pub written: SystemTime,
 }
 
@@ -64,18 +72,16 @@ fn harness_json(fingerprint: &Path) -> Option<(String, SystemTime)> {
 /// The sweep never reads through, or deletes, a link: it could lead out of `target/`.
 pub fn plain_dir(path: &Path) -> bool {
     let Ok(m) = fs::symlink_metadata(path) else { return false };
-    if !m.is_dir() || m.file_type().is_symlink() {
-        return false;
-    }
+    let plain = m.is_dir() && !m.file_type().is_symlink();
+    // One expression on each OS: an early `return false` before a `#[cfg(windows)]` block reads as a
+    // needless bool to clippy on Linux and macOS (Rust 1.100, #4133).
     #[cfg(windows)]
-    {
+    let plain = plain && {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return false;
-        }
-    }
-    true
+        m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+    };
+    plain
 }
 
 /// The plain subdirectories of `dir` (see `plain_dir`); a link is skipped.
@@ -83,8 +89,26 @@ fn plain_children(dir: &Path) -> Vec<PathBuf> {
     fs::read_dir(dir).into_iter().flatten().filter_map(Result::ok).map(|e| e.path()).filter(|p| plain_dir(p)).collect()
 }
 
+fn unit_kind(dir: &Path) -> Option<UnitKind> {
+    let out = dir.join("out");
+    if !plain_dir(&out) {
+        return None;
+    }
+    let entries = fs::read_dir(&out).ok()?;
+    let mut saw_entry = false;
+    let mut has_rmeta = false;
+    for entry in entries {
+        let entry = entry.ok()?;
+        saw_entry = true;
+        if entry.path().extension().is_some_and(|ext| ext == "rmeta") {
+            has_rmeta = true;
+        }
+    }
+    saw_entry.then_some(if has_rmeta { UnitKind::Check } else { UnitKind::Test })
+}
+
 /// The test-harness units under `target/<profile>/build/<package>/<hash>/` of `target`. Each level
-/// (`target`, the profile, `build`, the package, the unit, `fingerprint`) must be a plain directory.
+/// (`target`, the profile, `build`, the package, the unit, `fingerprint`, `out`) must be a plain directory.
 pub fn scan(target: &Path) -> Vec<Unit> {
     let mut out = Vec::new();
     if !plain_dir(target) {
@@ -101,8 +125,10 @@ pub fn scan(target: &Path) -> Vec<Unit> {
                 if !plain_dir(&dir.join("fingerprint")) {
                     continue;
                 }
-                if let Some((json, written)) = harness_json(&dir.join("fingerprint")) {
-                    out.push(Unit { dir, key: (profile.into(), pkg.clone(), json), written });
+                if let (Some((json, written)), Some(kind)) =
+                    (harness_json(&dir.join("fingerprint")), unit_kind(&dir))
+                {
+                    out.push(Unit { dir, key: (profile.into(), pkg.clone(), json, kind), written });
                 }
             }
         }
@@ -113,7 +139,7 @@ pub fn scan(target: &Path) -> Vec<Unit> {
 /// The units to remove: of each target that has a variant written at or after `start`, every variant
 /// written before `start`. The newest variant of a target is never in the list.
 pub fn superseded(units: &[Unit], start: SystemTime) -> Vec<&Unit> {
-    let mut groups: BTreeMap<&(String, String, String), Vec<&Unit>> = BTreeMap::new();
+    let mut groups: BTreeMap<&(String, String, String, UnitKind), Vec<&Unit>> = BTreeMap::new();
     for u in units {
         groups.entry(&u.key).or_default().push(u);
     }

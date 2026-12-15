@@ -15,7 +15,7 @@
 
 use crate::geometry::Point3;
 
-use super::super::moves::{ArcMove, Move};
+use super::super::moves::{circle_radius_noise, ArcMove, Move};
 use super::super::path::Toolpath;
 use super::{Rigid, TransformError, checked, map_breaks, map_path, refuse_records, sin_cos_deg};
 
@@ -99,7 +99,7 @@ pub fn rotate_about_axis(
         );
     }
     let breaks = map_breaks(tp, &r, &mut notes);
-    checked(Toolpath { moves, notes, breaks, ..Toolpath::default() })
+    checked(Toolpath { moves, notes, breaks, skipped: tp.skipped, ..Toolpath::default() })
 }
 
 fn distance(a: Point3, b: Point3) -> f64 {
@@ -121,11 +121,50 @@ fn chord_error_bound(m: &Move, arc: ArcMove, count: usize) -> f64 {
     // the sampler falls back to a single chord for degenerate input.
     let sweep = if sweep == 0.0 { std::f64::consts::TAU } else { sweep };
     let step = sweep / count.max(1) as f64;
-    if ra == rb {
+    if let Some(noise) = circle_radius_noise(ra, rb) {
+        // One circle through float noise (#2520): its sagitta, plus the
+        // noise by which each endpoint is off that circle.
         let s = (step * 0.25).sin();
-        ra * (2.0 * s * s)
+        ra.max(rb) * (2.0 * s * s) + noise
     } else {
         // For radius linear in angle: |p''| <= hypot(r, 2*|dr/dtheta|).
         ra.max(rb).hypot(2.0 * (rb - ra).abs() / sweep) * step * step / 8.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cl::MoveKind;
+    use crate::geo2d::Point2;
+
+    fn bound(to: Point3, count: usize) -> f64 {
+        let m = Move::new(MoveKind::Feed, Point3::new(5.0, 0.0, 0.0), to, Some(100.0)).with_arc(Point2::new(0.0, 0.0), true);
+        let Some(arc) = m.arc else {
+            panic!("the move has no arc");
+        };
+        chord_error_bound(&m, arc, count)
+    }
+
+    #[test]
+    fn noise_radii_get_the_circle_bound_plus_the_noise() {
+        // #2520: an end radius off by float steps is one circle, not a
+        // spiral; its bound is the sagitta plus that noise.
+        let on = Point3::new(5.0 * 0.8_f64.cos(), 5.0 * 0.8_f64.sin(), 0.0);
+        let circle = bound(on, 7);
+        let noisy = (1..64u64)
+            .map(|i| Point3::new(f64::from_bits(on.x.to_bits() + i), on.y, 0.0))
+            .find(|p| p.x.hypot(p.y) != 5.0);
+        let Some(noisy) = noisy else {
+            panic!("no float step changes the end radius");
+        };
+        let noise = (noisy.x.hypot(noisy.y) - 5.0).abs();
+        assert!(noise > 0.0 && noise < 1e-14);
+        let b = bound(noisy, 7);
+        assert!(b >= circle && b <= circle + noise + 1e-15, "bound {b}, circle {circle}, noise {noise}");
+        // A real ramp keeps the spiral bound.
+        let ramp = bound(Point3::new(5.5 * 0.8_f64.cos(), 5.5 * 0.8_f64.sin(), 0.0), 7);
+        let step: f64 = 0.8 / 7.0;
+        assert!((ramp - 5.5_f64.hypot(2.0 * 0.5 / 0.8) * step * step / 8.0).abs() < 1e-12);
     }
 }

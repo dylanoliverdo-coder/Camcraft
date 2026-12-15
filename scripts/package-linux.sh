@@ -19,7 +19,7 @@ done
 
 bin_dir=${CAMCRAFT_BIN_DIR:-target/release}
 dist=${CAMCRAFT_DIST_DIR:-dist}
-for binary in camcraft-ui camcraft-cli post; do
+for binary in camcraft-ui camcraft-cli camcraft-sim post; do
     if [[ ! -x "$bin_dir/$binary" ]]; then
         echo "package-linux: missing executable $bin_dir/$binary" >&2
         exit 1
@@ -44,7 +44,7 @@ mkdir -p "$stage/assets" "$pkg_root/usr/lib/camcraft" \
     "$pkg_root/usr/share/pixmaps" "$pkg_root/DEBIAN" \
     "$rpm_dir/SPECS" "$rpm_dir/RPMS"
 
-for binary in camcraft-ui camcraft-cli post; do
+for binary in camcraft-ui camcraft-cli camcraft-sim post; do
     install -m 755 "$bin_dir/$binary" "$stage/$binary"
 done
 for asset in posts machines ui scripts themes; do
@@ -55,7 +55,7 @@ install -m 644 RELEASE_NOTES.md TESTING.md LICENSE NOTICE README.md "$stage/"
 tar -C "$work" -czf "$dist/$name.tar.gz" "$name"
 
 cp -a "$stage/." "$pkg_root/usr/lib/camcraft/"
-for pair in camcraft:camcraft-ui camcraft-cli:camcraft-cli camcraft-post:post; do
+for pair in camcraft:camcraft-ui camcraft-cli:camcraft-cli camcraft-sim:camcraft-sim camcraft-post:post; do
     command_name=${pair%%:*}
     binary=${pair#*:}
     cat > "$pkg_root/usr/bin/$command_name" <<EOF
@@ -90,7 +90,7 @@ Architecture: amd64
 Maintainer: CamCraft contributors <noreply@github.com>
 Depends: libc6 (>= 2.35), libgcc-s1, libstdc++6, libxkbcommon0, libxkbcommon-x11-0, libx11-6 | libwayland-client0, libvulkan1 | libgl1
 Description: CamCraft computer-aided manufacturing application
- Desktop CAM application, headless CLI, post processor, and supporting data.
+ Desktop CAM application, headless CLI, G-code simulator, post processor, and supporting data.
 EOF
 dpkg-deb --build --root-owner-group "$pkg_root" "$dist/$name.deb"
 
@@ -105,7 +105,7 @@ Requires: vulkan-loader
 Requires: libxkbcommon-x11
 
 %description
-Desktop CAM application, headless CLI, post processor, and supporting data.
+Desktop CAM application, headless CLI, G-code simulator, post processor, and supporting data.
 
 %prep
 
@@ -118,6 +118,7 @@ cp -a "%{camcraft_package_root}/usr/." "%{buildroot}/usr/"
 %files
 /usr/bin/camcraft
 /usr/bin/camcraft-cli
+/usr/bin/camcraft-sim
 /usr/bin/camcraft-post
 /usr/lib/camcraft
 /usr/share/applications/camcraft.desktop

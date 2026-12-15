@@ -60,3 +60,24 @@ fn a_machine_without_a_work_turning_rotary_draws_no_rotary_rows() {
     harness.run_steps(2);
     assert!(harness.query_by_label(crate::egui_app::setup_rotary_page::HEADING).is_none());
 }
+
+/// #5038: the stated nose figure, in an inch document, clicked in and left
+/// by Tab without typing: no `SetupNoseToAxis`, the figure keeps its bits.
+#[test]
+fn the_stated_nose_left_untouched_sends_no_command() {
+    const STATED: f64 = 254.123_456_789;
+    let mut h = shell_harness();
+    let pending = &mut h.state_mut().state.pending;
+    pending.push_back(CommandKind::LoadBuiltinMachine(ARC4.into()));
+    pending.push_back(CommandKind::CreateSetup { name: None, datum_from: None });
+    pending.push_back(CommandKind::SetUnits(Unit::Inches));
+    pending.push_back(CommandKind::SetupNoseToAxis { setup: "Setup1".into(), value: Some(STATED) });
+    h.run_steps(2);
+    crate::actions::target(&mut h.state_mut().state, UiTarget::SetupNode("Setup1".into(), SetupPage::Machine));
+    h.run_steps(3);
+    let done = h.state().state.history.done_len();
+    super::untouched_fields::click_in_and_out(&mut h, "spindle nose to rotary centerline", 0, super::untouched_fields::Leave::Tab, "");
+    assert_eq!(h.state().state.history.done_len(), done, "no command");
+    let stated = rotary_stack::stated(&h.state().state.world, Some("Setup1"));
+    assert_eq!(stated.map(f64::to_bits), Some(STATED.to_bits()));
+}

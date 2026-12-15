@@ -50,11 +50,11 @@ fn fields(ui: &mut Ui, state: &mut State, ctx: Option<&str>) {
     );
     if crate::browser_files::button(
         ui,
-        state.browser_refusal_of(&CommandKind::ImportAgieDrawing),
+        state.browser_refusal_of(&CommandKind::ImportInspectionDrawing),
         "Import DXF drawing",
         "Place a drawing on the active setup",
     ) {
-        state.pending.push_back(CommandKind::ImportAgieDrawing);
+        state.pending.push_back(CommandKind::ImportInspectionDrawing);
     }
     let id = ui.make_persistent_id(("agie-inspection-input", ctx));
     let mut draft = ui.data_mut(|d| d.get_temp::<Draft>(id)).unwrap_or_default();
@@ -66,7 +66,7 @@ fn fields(ui: &mut Ui, state: &mut State, ctx: Option<&str>) {
         140.0,
     );
     prop_row(ui, "Wire tool", |ui| {
-        ComboBox::from_id_salt("agie-inspection-tool")
+        let r = ComboBox::from_id_salt("agie-inspection-tool")
             .width(ui.available_width())
             .truncate()
             .selected_text(if draft.tool.is_empty() {
@@ -83,9 +83,11 @@ fn fields(ui: &mut Ui, state: &mut State, ctx: Option<&str>) {
                     }
                 }
             });
+        // #1119: the property row's label names the combo.
+        super::layout::name_by_row(ui, r.response);
     });
     prop_row(ui, "DXF opening", |ui| {
-        ComboBox::from_id_salt("agie-inspection-chain")
+        let r = ComboBox::from_id_salt("agie-inspection-chain")
             .width(ui.available_width())
             .truncate()
             .selected_text(
@@ -111,6 +113,8 @@ fn fields(ui: &mut Ui, state: &mut State, ctx: Option<&str>) {
                     }
                 }
             });
+        // #1119: the property row's label names the combo.
+        super::layout::name_by_row(ui, r.response);
     });
     text_row(
         ui,
@@ -132,7 +136,7 @@ fn fields(ui: &mut Ui, state: &mut State, ctx: Option<&str>) {
                     state.pending.push_back(CommandKind::CreateAgieInspection {name:draft.name.trim().into(),tool:draft.tool.clone(),
                         drawing:drawing.clone(),chain:*chain,start:[x,y],setup:setup::active(&state.world)});
                 }
-                _ => state.status="Enter an operation name, choose a wire and a closed chain, and enter both hole coordinates.".into(),
+                _ => *state.status="Enter an operation name, choose a wire and a closed chain, and enter both hole coordinates.".into(),
             }
     }
     ui.data_mut(|d| d.insert_temp(id, draft));

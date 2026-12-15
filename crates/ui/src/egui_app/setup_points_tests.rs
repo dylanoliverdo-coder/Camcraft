@@ -7,9 +7,10 @@
 //! touched.
 //! Provenance: our own page law; no vendor material consulted.
 
+use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, Vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 
 use camcraft_app::commands::ImportModel;
 use camcraft_app::geometry::{Point3, cube, feature, quat_rotate_point};
@@ -196,4 +197,31 @@ fn the_pick_status_counts_the_points_and_never_shows_an_id() {
     assert!(h.state().status.contains("is a face"), "{}", h.state().status);
     assert!(!h.state().status.contains("0x"), "no id on the status line: {}", h.state().status);
     assert!(h.query_all_by_label_contains("0x").next().is_none(), "no id on the row");
+}
+
+/// #6302: the Points plane dropdown writes the plane the points are laid
+/// on. Choosing G19 (YZ) rests the top (+Z) face against -X, G18 against
+/// -Y; a row mapped to another plane goes red.
+#[test]
+fn the_points_plane_dropdown_lays_the_points_on_the_plane_it_names() {
+    for (row, want) in [("G19 (YZ)", [-1.0, 0.0, 0.0]), ("G18 (ZX)", [0.0, -1.0, 0.0])] {
+        let mut h = harness();
+        h.get_by_label("Pick three points").click();
+        h.run();
+        for p in [[0.0, 0.0, 10.0], [20.0, 0.0, 10.0], [20.0, 20.0, 10.0]] {
+            let c = corner(h.state(), p);
+            crate::points_pick::take(h.state_mut(), c);
+        }
+        h.run();
+        h.get_by(|n| n.role() == Role::ComboBox && n.value().as_deref() == Some("G17 (XY)")).click();
+        h.run();
+        h.get_by(|n| n.role() != Role::ComboBox && n.label().as_deref() == Some(row)).click();
+        h.run();
+        h.get_by_label("Apply points").click();
+        h.run();
+        let up = held_up(h.state()).expect("Setup1 holds the part laid");
+        for (a, w) in up.iter().zip(want) {
+            assert!((a - w).abs() < 1e-9, "{row}: the top faces {want:?}, got {up:?}");
+        }
+    }
 }

@@ -60,12 +60,23 @@ On an operation's **Feeds** tab:
   [Toolpath strategy](@/guide/fundamentals/toolpath-strategy.md)).
 - The **Cutting data** group holds the document's workpiece material, the
   tool's edge material (HSS or carbide) and flute count. With all three
-  stated, **Suggest feeds & speeds** shows a starting rpm and feed from
+  stated, **Suggested** shows a starting rpm and feed from
   the formulas above. Nothing changes until you click **Apply
   suggestion**, and the apply is one undoable step.
+- `camcraft-tools speeds` refuses a tool diameter that is zero, negative,
+  not finite or above 1000 mm, and a diameter so small that the spindle
+  speed or the feed overflows. It prints no figure then. The refusal names
+  the tool material and the diameter. The command takes a diameter above 0
+  and up to 1000 mm. The tool library's **Suggest feeds and speeds** also
+  refuses a diameter that is not above zero.
 - The suggestion's numbers come from a small built-in table of workpiece
-  groups (steel, stainless, cast iron, non-ferrous, plastics) with
+  groups, including metals, plastics and wood-based router materials, with
   conservative starting values. They are a starting point, not a limit.
+  The suggestion keeps to the spindle limit of the setup's machine. With
+  no machine mounted, it keeps to the limit of the default machine file,
+  which is the one the post checks the setup against, so the suggested
+  rpm posts. The notes then say so ("no machine is mounted on this setup:
+  the post checks it against the default machine file").
   The table does not speak for every tool kind: it says so by name when it
   cannot suggest.
 - Chip thinning compensation is applied only where the operation states an
@@ -81,12 +92,14 @@ whose estimated spindle power exceeds the machine's stated power (only when
 the machine, material, flutes and engagement are all stated; CamCraft makes no
 claim from an unstated number).
 
-A lathe setup can also state a **workholding rpm limit** (the chuck or
-collet rating). Under constant surface speed the rpm ceiling becomes the
-lowest of the machine's, the tool's and the workholding's. Under constant
-rpm, an operation over that limit is refused by name, not capped, because
-the cut was planned at that speed. The limit is lathe-only; mill setups
-have no equivalent setting. See [Setups](@/guide/set-up/setups.md) and
+A setup that turns the workpiece can also state a **workholding rpm limit**
+(the chuck or collet rating). Under constant surface speed the rpm ceiling
+becomes the lowest of the machine's, the tool's and the workholding's.
+Under constant rpm, an operation over that limit is refused by name, not
+capped, because the cut was planned at that speed. This includes
+part-in-spindle turning on a mill, which requires the collet rating.
+Ordinary milling does not turn the workpiece. See
+[Setups](@/guide/set-up/setups.md) and
 [Workholding](@/guide/set-up/workholding.md).
 
 CamCraft does not measure sound or chip colour and does not model machine

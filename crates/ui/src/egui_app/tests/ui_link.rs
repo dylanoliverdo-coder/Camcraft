@@ -82,3 +82,47 @@ fn a_cli_ui_call_shows_in_the_window_and_ctrl_z_removes_it() {
     assert!(camcraft_app::mcp::link::entries(&dir).is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// #3850: `camcraft-cli --ui script <job.js>` runs each verb of a job on
+/// the window's History; one Ctrl+Z undoes the last verb. A verb the
+/// window lane refuses exits 1 and changes nothing.
+#[test]
+fn a_cli_ui_script_runs_its_verbs_in_the_window_and_ctrl_z_undoes_them() {
+    let dir: PathBuf = std::env::temp_dir().join(format!("camcraft-ui-link-script-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut harness = Harness::builder()
+        .with_size(Vec2::new(1280.0, 720.0))
+        .build_ui_state(frame, ShellUi::blank());
+    let inbox = Inbox::link(&dir, Box::new(|| {})).expect("the window opens its link");
+    harness.state_mut().state.ui_link = Some(inbox);
+    let job = dir.join("job.js");
+    std::fs::write(
+        &job,
+        "cam.call(\"set_stock\", {box: {dx: 60, dy: 60, dz: 20}});\n\
+         cam.call(\"add_tool\", {catalog: \"EM-0400-2FL\"});\n\
+         cam.call(\"add_operation\", {kind: \"Face\", tool: \"EM-0400-2FL\"});\n",
+    )
+    .expect("write the job");
+    assert!(!has_op_row(&harness.state().state, "Face1"));
+    let code = cli_ui(&mut harness, &dir, &["script", &job.display().to_string()]);
+    assert_eq!(code, 0, "the window ran the job");
+    harness.run();
+    assert!(has_op_row(&harness.state().state, "Face1"), "the browser lists the job's operation");
+
+    ctrl_z(&mut harness);
+    let st = &harness.state().state;
+    assert!(!has_op_row(st, "Face1"), "Ctrl+Z undid the job's last verb");
+    assert!(st.history.can_redo());
+
+    // A verb the window lane refuses: exit 1, and the window is unchanged.
+    let refused = dir.join("refused.js");
+    std::fs::write(&refused, "cam.operations();\n").expect("write the job");
+    let code = cli_ui(&mut harness, &dir, &["script", &refused.display().to_string()]);
+    assert_eq!(code, 1, "a refused verb exits 1");
+    harness.run();
+    let st = &harness.state().state;
+    assert!(!has_op_row(st, "Face1") && st.history.can_redo(), "the refused job changed nothing");
+
+    harness.state_mut().state.ui_link = None;
+    let _ = std::fs::remove_dir_all(&dir);
+}

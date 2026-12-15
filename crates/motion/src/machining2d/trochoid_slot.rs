@@ -92,7 +92,7 @@ pub struct TrochoidParams {
 }
 
 impl TrochoidParams {
-    fn validate(&self) -> Result<(), GenError> {
+    pub(super) fn validate(&self) -> Result<(), GenError> {
         let mut nums = vec![
             self.tool_diameter,
             self.width,
@@ -157,7 +157,7 @@ impl TrochoidParams {
     }
 
     /// The loop band's half-width, or why the channel has none.
-    fn band(&self) -> Result<f64, GenError> {
+    pub(super) fn band(&self) -> Result<f64, GenError> {
         let room = self.width - self.tool_diameter - 2.0 * self.stock_to_leave;
         if room <= MIN_BAND_PER_D * self.tool_diameter {
             return Err(GenError::Invalid(format!(

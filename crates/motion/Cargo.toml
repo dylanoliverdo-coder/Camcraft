@@ -12,8 +12,16 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 camcraft-cl = { workspace = true }
 camcraft-geometry = { workspace = true }
+# #4055: the path kernel (record RECOMMENDED.md `## #4024`, "Dependency
+# decision"; the items: docs/decisions/4407-pathkernel-dependency-edges.md). The kernel never imports motion.
+camcraft-pathkernel = { workspace = true }
 camcraft-sim = { workspace = true }
 camcraft-tools = { workspace = true }
 thiserror = { workspace = true }
+# #4444 part 2: the independent parts of one generation run on rayon's
+# global pool, the one the app's batch generation uses (already in
+# Cargo.lock through camcraft-app and camcraft-kernel). The browser build
+# runs the parts serially: docs/decisions/4444-part-threads.md.
+rayon = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -55,10 +55,13 @@ use crate::geometry::{Point3, Triangle};
 use crate::machining2d::{GenError, ARC_FIT_TOL};
 
 use super::axis::{self, Axis};
+use super::radial::{self, RadialHeights};
+use super::radial_band;
 use super::retip::{along, radial_at, tip_of};
 use super::{rotary_ends, rotary_links, rotary_pick};
 use super::tilt::{command_axis, AxisControl};
 
+mod contact;
 mod flat;
 mod gaps;
 mod halves;
@@ -83,8 +86,23 @@ pub fn rotary_contour(
     p: &Finish3DParams,
     c: &AxisControl,
 ) -> Result<Toolpath, GenError> {
+    rotary_contour_radial(facets, p, c, RadialHeights::NONE)
+}
+
+/// [`rotary_contour`] with #2774's radial heights: `clearance`/`retract` are
+/// TIP radii about the fitted axis, and the ladder's axial lifts are rebuilt
+/// as radial retracts and plunges. `top`/`bottom` cut between two CYLINDERS
+/// about that axis: the ladder is trimmed to the radial band before it is
+/// linked, and a band that crosses no skin refuses by name. All `None` is
+/// the Z-plane law, byte for byte.
+pub fn rotary_contour_radial(
+    facets: &[Triangle],
+    p: &Finish3DParams,
+    c: &AxisControl,
+    radial: RadialHeights,
+) -> Result<Toolpath, GenError> {
     let ax = axis::fit(facets)?;
-    rotary_contour_about(facets, ax, p, c)
+    rotary_contour_about(facets, ax, p, c, radial)
 }
 
 /// [`rotary_contour`] about an axis the caller STATES and has judged
@@ -92,14 +110,17 @@ pub fn rotary_contour(
 /// line or the operation's own direction, anchored through the work
 /// offset's origin - never a line the model's faces were not read
 /// against. The fit stays inside the plain entry, so turning and
-/// drilling and every golden path keep their own axis.
+/// drilling and every golden path keep their own axis. `radial` is
+/// #2774's clearance and retract radii about that axis (see
+/// [`rotary_contour_radial`]).
 pub fn rotary_contour_stated(
     facets: &[Triangle],
     ax: Axis,
     p: &Finish3DParams,
     c: &AxisControl,
+    radial: RadialHeights,
 ) -> Result<Toolpath, GenError> {
-    rotary_contour_about(facets, ax, p, c)
+    rotary_contour_about(facets, ax, p, c, radial)
 }
 
 /// The contour ladder about `ax`, the plain entry's own body.
@@ -108,21 +129,90 @@ fn rotary_contour_about(
     ax: Axis,
     p: &Finish3DParams,
     c: &AxisControl,
+    radial: RadialHeights,
 ) -> Result<Toolpath, GenError> {
     let lean = ax.dir.dot(UP).abs();
+    let f = frame(&ax)?;
+    let r = p.tool_diameter * 0.5;
+    let band = radial_band::band_window(&radial, "Rotary Contour").map_err(|e| to_world(e, &f, &ax, c, r))?;
+    // #3490 review F2: a band alone turned on the radial relink, where the
+    // axial clearance station was read as a radius (a 33 mm axial plane
+    // became a 33 mm tip radius). Refuse the mix by name: a radial band
+    // needs a RADIAL clearance, never a Z station from the other frame.
+    if band.is_some() && radial.clearance.is_none() {
+        return Err(to_world(
+            GenError::Invalid(
+                "Rotary Contour: a radial band needs a radial Clearance radius - the axial clearance station is not a radius about the bar's axis"
+                    .into(),
+            ),
+            &f,
+            &ax,
+            c,
+            r,
+        ));
+    }
+    // #3490 review F2, second round: a radial Retract alone falls back
+    // to the axial clearance station, which the relink reads as a radius
+    // - the stated hop clamps to that station and is silently lost. The
+    // generator must refuse the mix by name, the way a band alone is
+    // refused; a path straight through the API skips the command gate.
+    if radial.retract.is_some() && radial.clearance.is_none() {
+        return Err(to_world(
+            GenError::Invalid(
+                "Rotary Contour: a radial Retract needs a radial Clearance radius - the axial clearance station is not a radius about the bar's axis"
+                    .into(),
+            ),
+            &f,
+            &ax,
+            c,
+            r,
+        ));
+    }
     if lean < LEAN_MIN {
-        let f = frame(&ax)?;
-        let r = p.tool_diameter * 0.5;
-        let base = flat::plan(&f.local_facets(facets), p)
+        // #3490: a laid bar read the four radial fields not at all. The
+        // clearance and retract radii replace the frame's Z heights
+        // (they ARE radii here), and the band selects the rings before
+        // the laid relink - so every stated field has an effect.
+        let mut laid_p = *p;
+        if let Some(clear) = radial.clearance {
+            laid_p.clearance_z = clear;
+        }
+        if let Some(hop) = radial.retract {
+            laid_p.retract_z = Some(hop);
+        }
+        let base = flat::plan(&f.local_facets(facets), &laid_p, band)
             .map_err(|e| to_world(e, &f, &ax, c, r))?;
         return posed(&f, &base, &ax, c, r);
     }
-    let f = frame(&ax)?;
     let local = f.local_facets(facets);
     let uz = if ax.dir.dot(UP) < 0.0 { -lean } else { lean };
     let q = stations(&local, p, &f, &|h| (h - ax.origin.z) / uz);
-    let r = p.tool_diameter * 0.5;
-    let base = finishing3d::waterline(&local, &q).map_err(|e| to_world(e, &f, &ax, c, r))?;
+    let mut base = finishing3d::waterline(&local, &q).map_err(|e| to_world(e, &f, &ax, c, r))?;
+    if radial.clearance.is_some() || radial.retract.is_some() || band.is_some() {
+        let clear = radial.clearance.unwrap_or(q.clearance_z);
+        let hop = radial.retract.map_or(clear, |h| h.min(clear));
+        let rho = local
+            .iter()
+            .flat_map(|t| [t.a, t.b, t.c])
+            .map(|p| p.x.hypot(p.y))
+            .filter(|v| v.is_finite())
+            .fold(0.0f64, f64::max);
+        // #2774: keep the whole rings whose tip radius touches the band of
+        // cylinders first: the select drops the other rings and their links,
+        // and the relink below owns every link.
+        // #2774: keep the whole rings whose tip radius touches the band of
+        // cylinders first: the select drops the other rings and their links,
+        // and the relink below owns every link.
+        if let Some(b) = band {
+            base = radial_band::band_select(&base, b, &|x, y, _z| x.hypot(y) - r, "Rotary Contour")
+                .map_err(|e| to_world(e, &f, &ax, c, r))?;
+        }
+        // The stated radii are TIP radii; the relink places each link's ball
+        // center one ball radius outside it, so the posed tip stands at the
+        // stated radius (`radial.rs` - the parallel twin's own conversion).
+        base = radial::radial_relink_z(&base, r, clear, hop, rho, p.feed, p.plunge_feed, "Rotary Contour")
+            .map_err(|e| to_world(e, &f, &ax, c, r))?;
+    }
     posed(&f, &base, &ax, c, r)
 }
 
@@ -164,14 +254,32 @@ pub fn rotary_parallel_over(
     c: &AxisControl,
 ) -> Result<Toolpath, GenError> {
     let ax = axis::fit(facets)?;
-    rotary_parallel_about(facets, stock, picked, ax, p, c)
+    rotary_parallel_about(facets, stock, picked, ax, p, c, RadialHeights::NONE)
+}
+
+/// [`rotary_parallel_in`] with #2774's radial heights. In the laid-down
+/// frame the local z IS the radial direction, so `clearance`/`retract` are
+/// the tip radii of the rapid cylinders and `top`/`bottom` the radial band
+/// of the cut ladder. `None` on a field keeps the Z-plane reading.
+#[allow(clippy::too_many_arguments)]
+pub fn rotary_parallel_radial(
+    facets: &[Triangle],
+    stock: Option<&[Triangle]>,
+    p: &Finish3DParams,
+    c: &AxisControl,
+    radial: RadialHeights,
+) -> Result<Toolpath, GenError> {
+    let ax = axis::fit(facets)?;
+    rotary_parallel_about(facets, stock, None, ax, p, c, radial)
 }
 
 /// [`rotary_parallel_over`] about an axis the caller STATES and has
 /// judged (#2772 parts 1-2, `axis_stated::judged_any`) - the machine's
 /// rotary line or the operation's own direction, anchored through the
 /// work offset's origin. The same body the plain entry runs about its
-/// fit; the fit stays inside the plain entry.
+/// fit; the fit stays inside the plain entry. `radial` is #2774's band
+/// and rapid radii about that axis (see [`rotary_parallel_radial`]).
+#[allow(clippy::too_many_arguments)]
 pub fn rotary_parallel_over_stated(
     facets: &[Triangle],
     stock: Option<&[Triangle]>,
@@ -179,11 +287,13 @@ pub fn rotary_parallel_over_stated(
     ax: Axis,
     p: &Finish3DParams,
     c: &AxisControl,
+    radial: RadialHeights,
 ) -> Result<Toolpath, GenError> {
-    rotary_parallel_about(facets, stock, picked, ax, p, c)
+    rotary_parallel_about(facets, stock, picked, ax, p, c, radial)
 }
 
 /// The raster ladder about `ax`, the plain entry's own body.
+#[allow(clippy::too_many_arguments)]
 fn rotary_parallel_about(
     facets: &[Triangle],
     stock: Option<&[Triangle]>,
@@ -191,6 +301,7 @@ fn rotary_parallel_about(
     ax: Axis,
     p: &Finish3DParams,
     c: &AxisControl,
+    radial: RadialHeights,
 ) -> Result<Toolpath, GenError> {
     let flat = 1.0 - ax.dir.dot(UP) * ax.dir.dot(UP);
     if flat < LEAN_MIN * LEAN_MIN {
@@ -220,6 +331,9 @@ fn rotary_parallel_about(
     };
     let local = f.local_facets(facets);
     let mut q = stations(&local, p, &f, &|h| h - ax.origin.z);
+    // #2774: a stated band is two CYLINDERS about the axis, not two Z
+    // planes: the ladder plans the whole work and the radial trim below
+    // cuts each pass back to the band.
     // #15: the raster's certified diagonal hops and the rings' ramped
     // first contacts are an UPRIGHT tool's verbs - on the bar's flank
     // and end, posed radially, they run down the tool's own axis. The
@@ -228,6 +342,36 @@ fn rotary_parallel_about(
     q.ramp = false;
     q.entry_ramp = false;
     let r = p.tool_diameter * 0.5;
+    let band = radial_band::band_window(&radial, "Rotary Parallel").map_err(|e| to_world(e, &f, &ax, c, r))?;
+    // #3490 review F2, parallel twin: the same refusal - a radial band
+    // needs a radial Clearance radius, never the axial relink station.
+    if band.is_some() && radial.clearance.is_none() {
+        return Err(to_world(
+            GenError::Invalid(
+                "Rotary Parallel: a radial band needs a radial Clearance radius - the axial clearance station is not a radius about the bar's axis"
+                    .into(),
+            ),
+            &f,
+            &ax,
+            c,
+            r,
+        ));
+    }
+    // #3490 review F2, parallel twin, second round: the same refusal for
+    // a radial Retract alone - the stated hop clamps to the axial
+    // clearance station read as a radius and is silently lost.
+    if radial.retract.is_some() && radial.clearance.is_none() {
+        return Err(to_world(
+            GenError::Invalid(
+                "Rotary Parallel: a radial Retract needs a radial Clearance radius - the axial clearance station is not a radius about the bar's axis"
+                    .into(),
+            ),
+            &f,
+            &ax,
+            c,
+            r,
+        ));
+    }
     // #2970: the laid raster finishes the bar from above only. Half B
     // is the same frame turned half a turn about the axis; each half
     // keeps the cut over its own upper half, B carried back into A's
@@ -257,6 +401,17 @@ fn rotary_parallel_about(
         Some(w) => rotary_ends::clip(&base, w),
         None => base,
     };
+    // #2774: trim each generatrix pass to the band of cylinders about the
+    // axis. A parallel pass at one azimuth follows the skin across every
+    // radius it reaches, so only the trim can window it: the band edge is
+    // the entry and exit there. The tip read follows the laid frame's retip
+    // law: its ball center stands `r` up the frame's own z. The trim leaves
+    // a Rapid between kept runs; the relink below owns every link.
+    let base = match band {
+        Some(b) => radial_band::band_trim(&base, b, &|_x, y, z| y.hypot(z + r) - r, "Rotary Parallel")
+            .map_err(|e| to_world(e, &f, &ax, c, r))?,
+        None => base,
+    };
     // #2848: picked faces keep the cut to their radial shadow, before
     // the links are built - the relink then links the kept pieces.
     let base = match picked {
@@ -277,13 +432,18 @@ fn rotary_parallel_about(
     // M13.8: the raster's Z lifts become radial links - out along the
     // radius to the retract cylinder, index, back in along the radius
     // ([`rotary_links`]); the planes read as radii in the laid frame.
-    let hop = q.retract_z.map_or(q.clearance_z, |h| h.min(q.clearance_z));
+    // #2774: when the op states radial heights, those are the cylinders.
+    let clear = radial.clearance.unwrap_or(q.clearance_z);
+    let hop = match radial.retract {
+        Some(h) => h.min(clear),
+        None => q.retract_z.map_or(clear, |h| h.min(clear)),
+    };
     let rho = rotary_links::local_rho_max(&local);
     // #15: under the sloped-entry law (`entry_ramp`, the centre-cutting
     // guard's retry) each infeed ramps along the pass where the ramp is
     // proved clear of the part; off, every infeed stays a radial plunge.
     let ramp = p.entry_ramp.then_some(rotary_links::Ramp { deg: p.ramp_angle, facets: &local, tol: p.tolerance, span });
-    let base = rotary_links::radial_relink(&base, r, q.clearance_z, hop, rho, p.feed, p.plunge_feed, ramp)
+    let base = rotary_links::radial_relink(&base, r, clear, hop, rho, p.feed, p.plunge_feed, ramp)
         .map_err(|e| to_world(e, &f, &ax, c, r))?;
     let mut out = posed(&f, &base, &ax, c, r)?;
     // #2970: the raster's and the rings' notes (samples refused, rest

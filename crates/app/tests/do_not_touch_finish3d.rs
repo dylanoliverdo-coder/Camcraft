@@ -34,14 +34,20 @@ fn setup(tag: &str) -> (PathBuf, Client, String, String, String) {
 }
 
 fn saved_path(c: &mut Client, dir: &Path, op: &str) -> Toolpath {
+    let (path, problems) = saved(c, dir, op);
+    assert!(problems.is_empty(), "full-tool clearance check: {problems:?}");
+    path
+}
+
+/// The cached path of `op` and the live post gate's 'Do not touch' problems.
+fn saved(c: &mut Client, dir: &Path, op: &str) -> (Toolpath, Vec<String>) {
     let file = dir.join("finish.camproj");
     c.ok("save_project", json!({ "path": file }));
     let w = new_world();
     project::load(&w, &file).expect("load cached Finish3D");
     let problems = operation::avoid::live_avoid_problems(&w);
-    assert!(problems.is_empty(), "full-tool clearance check: {problems:?}");
     let entity = model::find_by_name(&w, op).expect("Finish3D entity");
-    model::toolpath_of(&w, &entity).expect("Finish3D path").path
+    (model::toolpath_of(&w, &entity).expect("Finish3D path").path, problems)
 }
 
 fn protect(c: &mut Client, op: &str, face: &str, clearance: f64) {
@@ -165,11 +171,18 @@ fn finish3d_lifts_links_above_a_protected_face_higher_than_clearance() {
     c.ok("move_model", json!({ "name": "tower", "position": [0.0, 0.0, 46.0] }));
     protect(&mut c, &op, &face, 1.0);
     c.ok("generate", json!({ "name": op }));
-    let protected = saved_path(&mut c, &dir, &op);
+    let (protected, problems) = saved(&mut c, &dir, &op);
     assert_ne!(protected.moves, original.moves);
     assert!(protected.moves.iter().any(|m| m.from.z > 50.0 || m.to.z > 50.0),
         "links must rise above the nominal clearance plane");
     assert_face_clear(&protected, centre);
+    // #5747: the opening traverse from the tool-change position still runs
+    // on the 50 mm plane, under the protected top (70 + 1), so the post
+    // refuses it by name.
+    assert!(
+        problems.len() == 1 && problems[0].contains("opening traverse") && problems[0].contains("tower") && problems[0].contains("71.000"),
+        "{problems:?}"
+    );
     std::fs::remove_dir_all(dir).expect("remove fixture");
 }
 

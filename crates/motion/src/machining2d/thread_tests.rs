@@ -6,17 +6,18 @@
 use crate::cl::{MoveKind, ThreadHand, Toolpath};
 use crate::geo2d::Point2;
 
-use super::thread_mill::{thread_mill, ThreadHole, ThreadParams, EXTERNAL_THREAD_DEPTH_PER_PITCH, THREAD_DEPTH_PER_PITCH};
+use super::thread_mill::{thread_mill, ThreadForm, ThreadHole, ThreadParams, EXTERNAL_THREAD_DEPTH_PER_PITCH, THREAD_DEPTH_PER_PITCH};
 
 const R: f64 = 5.0;
 const TOP: f64 = 0.0;
 const FLOOR: f64 = -6.0;
 
-fn params(rows: u32, external: bool, hand: ThreadHand, climb: bool) -> ThreadParams {
+pub(super) fn params(rows: u32, external: bool, hand: ThreadHand, climb: bool) -> ThreadParams {
     ThreadParams {
         through_run: None,
         holes: vec![ThreadHole { xy: Point2::new(10.0, 20.0), radius: R, top_z: TOP, floor_z: FLOOR, stepped: false, through: false }],
         pitch: 1.5,
+        form: Default::default(),
         tool_diameter: 6.0,
         rows,
         infeed: 0.3,
@@ -151,11 +152,14 @@ fn the_tip_keeps_the_floor_and_no_rapid_runs_below_the_top() {
 
 #[test]
 fn the_teeth_never_leave_the_thread_form_on_the_lead_arcs() {
-    // A 60-degree tooth displaced axially by dz from the groove stays inside it only if it has backed out
-    // radially by at least sqrt(3) x dz. Inside a hole the lead-in from the axis is on the helix exactly.
-    for external in [false, true] {
+    // A tooth displaced axially by dz from the groove stays inside it only if it has backed out radially by
+    // at least dz / tan(half the form angle): sqrt(3) x dz at 60 degrees, 1.921 x dz at 55 degrees (#987).
+    // Inside a hole the lead-in from the axis is on the helix exactly.
+    for (external, form) in [(false, ThreadForm::Iso60), (true, ThreadForm::Iso60), (false, ThreadForm::Whitworth55), (true, ThreadForm::Whitworth55)] {
+        let back_out = 1.0 / form.half_angle_deg().to_radians().tan();
+        assert!(form != ThreadForm::Iso60 || (back_out - 3f64.sqrt()).abs() < 1e-12);
         for hand in ThreadHand::ALL {
-            let p = params(1, external, hand, true);
+            let p = ThreadParams { form, ..params(1, external, hand, true) };
             let c = p.holes[0].xy;
             let path = ride_of(&p);
             for (i, m) in path.moves.iter().enumerate() {
@@ -178,14 +182,45 @@ fn the_teeth_never_leave_the_thread_form_on_the_lead_arcs() {
                     dth -= (dth / std::f64::consts::TAU).round() * std::f64::consts::TAU;
                     let off_helix = (q.z - (on_circle.z + rate * dth)).abs();
                     let backed_out = (big - r).abs();
-                    assert!(backed_out + 1e-3 >= 3f64.sqrt() * off_helix, "external {external}: {backed_out} vs {off_helix}");
+                    assert!(backed_out + 1e-3 >= back_out * off_helix, "external {external} {form:?}: {backed_out} vs {off_helix}");
                     if !external {
-                        assert!(off_helix < 2e-6, "the semicircle from the axis is on the helix: {off_helix}");
+                        // The ISO pin keeps its 2e-6. The Whitworth pass radii are not on the path's micron
+                        // lattice (2.240122625 is written 2.240123), and near the axis that half micron
+                        // turns the angle: 2.7e-6 mm at 0.09 mm from the axis, 2.15 mm out of the groove.
+                        let exact = if form == ThreadForm::Iso60 { 2e-6 } else { 5e-6 };
+                        assert!(off_helix < exact, "the semicircle from the axis is on the helix: {off_helix} at radius {r} of {big}");
                     }
                 }
             }
         }
     }
+}
+
+/// #987: a Whitworth mill rides to the BS 84 depth (0.640327 x pitch, in
+/// a hole and on a boss), never past it, and the depth doors read it.
+#[test]
+fn a_whitworth_mill_lands_on_the_whitworth_depth_and_never_past_it() {
+    let h = 1.5 * 0.640327;
+    for external in [false, true] {
+        let p = ThreadParams { form: ThreadForm::Whitworth55, ..params(1, external, ThreadHand::Right, true) };
+        assert_eq!(p.depth(), h);
+        let radii: Vec<f64> = orbit(&p, &ride_of(&p)).iter().map(|m| rho(&p, m.to.x, m.to.y)).collect();
+        let (lo, hi) = (radii.iter().copied().fold(f64::INFINITY, f64::min), radii.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+        // The tooth crests (centre circle and the 3 mm tool radius) end on the depth: outward in a hole, inward on a boss.
+        let (deepest, want) = if external { (lo, R + 3.0 - h) } else { (hi, R - 3.0 + h) };
+        assert!((deepest - want).abs() < 2e-6, "external {external}: {deepest} vs {want}");
+        // The ISO ride of the same thread stops short of it (internal) or at a shallower root (external).
+        let iso = params(1, external, ThreadHand::Right, true);
+        assert!(h > iso.depth() + 0.03, "the two forms differ by more than the tolerance of the pin");
+    }
+    // The infeed door reads the form's depth: 0.9 mm is past the ISO depth (0.812) and inside the Whitworth depth (0.960).
+    let iso = ThreadParams { infeed: 0.9, ..params(1, false, ThreadHand::Right, true) };
+    assert!(err_of(&iso).contains("infeed must sit between 0 and the"));
+    assert!(thread_mill(&ThreadParams { form: ThreadForm::Whitworth55, ..iso.clone() }).is_ok());
+    // The core door too: a 1.9 mm mill keeps an ISO core (0.812 < 0.95) and none at the Whitworth depth (0.960).
+    let thin = ThreadParams { tool_diameter: 1.9, ..params(1, false, ThreadHand::Right, true) };
+    assert!(thread_mill(&thin).is_ok());
+    assert!(err_of(&ThreadParams { form: ThreadForm::Whitworth55, ..thin }).contains("its teeth leave no core"));
 }
 
 #[test]

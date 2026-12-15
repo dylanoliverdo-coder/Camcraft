@@ -46,7 +46,12 @@ impl SetWcsFlip {
                 }
                 Some(setup_wcs_flip::of_entity(world, &entity))
             }
-            None => None,
+            None => {
+                if !model::name_is_free(world, &entity_name) {
+                    return Err(CommandError::NameConflict(entity_name));
+                }
+                None
+            }
         };
         Ok(SetWcsFlip { entity_name, flip, prev })
     }

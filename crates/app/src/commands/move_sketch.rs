@@ -21,6 +21,7 @@ pub struct MoveSketch {
     name: String,
     prev: Location,
     next: Location,
+    warning: Option<String>,
 }
 
 impl MoveSketch {
@@ -28,9 +29,9 @@ impl MoveSketch {
     /// `angle_deg` counterclockwise seen from above.
     pub fn new(world: &World, name: &str, x: f64, y: f64, angle_deg: f64) -> Result<Self, CommandError> {
         let entity = model::find_by_name(world, name).ok_or_else(|| CommandError::NotFound(name.to_owned()))?;
-        if !sketch::is_sketch(world, &entity) {
+        let Some(sketch) = sketch::sketch_of(world, &entity) else {
             return Err(CommandError::Invalid(format!("'{name}' is not a DXF profile")));
-        }
+        };
         if !(x.is_finite() && y.is_finite() && angle_deg.is_finite()) {
             return Err(CommandError::Invalid(format!("'{name}' placement must be finite")));
         }
@@ -42,11 +43,21 @@ impl MoveSketch {
         }
         // One turn is every turn: keep the angle in (-180, 180].
         let angle = 180.0 - (180.0 - angle_deg).rem_euclid(360.0);
+        let next = sketch::on_face(x, y, angle);
+        let warning = sketch::off_stock_mm(world, sketch.setup.as_deref(), &sketch.data, next)
+            .map(|mm| sketch::off_stock_warning_text(name, mm));
         Ok(MoveSketch {
             name: name.to_owned(),
             prev: model::transform_of(world, &entity).unwrap_or_default(),
-            next: sketch::on_face(x, y, angle),
+            next,
+            warning,
         })
+    }
+
+    /// Warning when the placement extends off the top face of its stock.
+    #[must_use]
+    pub fn warning(&self) -> Option<&str> {
+        self.warning.as_deref()
     }
 
     fn write(&self, world: &World, at: Location) {

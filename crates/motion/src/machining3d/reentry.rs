@@ -6,12 +6,17 @@
 //! G-code manuals and machining handbooks; the cleared-column test is this
 //! crate's own geometry. No vendor material.
 
-use super::descent::{Ask, descend, fallback, mat_top, push_zig3, zig_fallback};
-use super::level_ctx::LevelCtx;
+use super::descent::{Ask, descend, fallback, feed_down, mat_top, push_zig3, zig_fallback};
+use super::level_ctx::{LevelCtx, feed_leg, rest_top};
 use super::params::Entry3D;
 
 use crate::cl::{Move, MoveKind, PathBuilder};
 use crate::geo2d::Point2;
+use crate::geometry::Point3;
+
+/// Said once per path where a pass start inside a ring level is entered
+/// from its open side by a tool that is not centre-cutting.
+pub const OPEN_SIDE_ENTRY: &str = "entry: a pass start inside the level is entered by a plunge where an earlier cut of the level cleared the cutter, then a feed in sideways";
 
 /// A straight cut by this same tool clears its full disc at every point
 /// of its centre line. Require the restart axis on that line, rather
@@ -47,6 +52,29 @@ fn disc_into_solid(moves: &[Move], xy: Point2, z: f64, top: f64) -> bool {
     })
 }
 
+/// The open side of a restart at `s` (a face mill enters from the edge,
+/// never onto the stock): the nearest end, within one tool diameter, of
+/// an earlier cut of this level, a straight or an arc (#5440) - [`disc_into_solid`] proves its
+/// disc cleared - from which a feed at the level reaches `s` inside the
+/// cutter-center area, crossing no planned path and no earlier cut.
+fn open_side(moves: &[Move], lvl: &LevelCtx, s: Point2, tip: f64) -> Option<Point2> {
+    let reach2 = lvl.p.tool_diameter * lvl.p.tool_diameter;
+    let mut ends: Vec<(f64, Point2)> = moves
+        .iter()
+        .filter(|m| m.kind == MoveKind::Feed && m.from.z.max(m.to.z) <= tip + 1e-6)
+        .flat_map(|m| [Point2::new(m.from.x, m.from.y), Point2::new(m.to.x, m.to.y)])
+        .map(|e| ((e.x - s.x).powi(2) + (e.y - s.y).powi(2), e))
+        .filter(|&(d2, _)| d2 > 1e-12 && d2 <= reach2)
+        .collect();
+    ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+    ends.into_iter().map(|(_, e)| e).find(|&e| {
+        let leg = Move::new(MoveKind::Feed, Point3::new(e.x, e.y, tip), Point3::new(s.x, s.y, tip), Some(lvl.p.feed));
+        crate::machining2d::chord_clears(lvl.cen, e, s)
+            && !crate::entry::chord_hits_plan(e, s, lvl.passes)
+            && !crate::machining2d::moves_cross_prior(&[leg], moves)
+    })
+}
+
 /// A pass start inside a level, reached by a hop (#3670): a straight
 /// plunge stands only over a cleared column, or when the user's entry is
 /// itself the plunge on a centre-cutting tool. A tool that is not
@@ -55,11 +83,14 @@ fn disc_into_solid(moves: &[Move], xy: Point2, z: f64, top: f64) -> bool {
 /// else the plunge that the core law permits, named. Any other tool takes
 /// the op's own `entry` (helix, ramp, arc) where that descent posts no
 /// plunge into solid itself, else the ramp along the pass, else the
-/// plunge, named. `None`: plunge as before; `Some(dive start)`: posted.
+/// plunge, named. On a ring level (no HSM plan, no shell) a tool that is
+/// not centre-cutting first takes its [`open_side`]: a plunge over the
+/// cleared disc, then a feed in. `None`: plunge as before; `Some(dive
+/// start)`: posted.
 pub(super) fn reenter(b: &mut PathBuilder, lvl: &LevelCtx, a: &Ask, entry: Entry3D) -> Option<Option<Point2>> {
     const WHY: &str = "a pass start inside the level";
     let (top, tip) = (mat_top(lvl, a), lvl.tip(a.entry, 0.0));
-    if !disc_into_solid(b.moves(), a.entry, tip, top) {
+    if !disc_into_solid(b.moves(), a.entry, tip, rest_top(lvl, a.entry, tip, top)) {
         return None;
     }
     // Each candidate runs on a copy and is kept only if it is clean: no
@@ -72,12 +103,30 @@ pub(super) fn reenter(b: &mut PathBuilder, lvl: &LevelCtx, a: &Ask, entry: Entry
         !crate::machining2d::moves_cross_prior(&mv[n0..], &mv[..n0])
             && !(n0..mv.len()).any(|i| {
                 let m = &mv[i];
-                m.kind == MoveKind::Plunge
-                    && disc_into_solid(&mv[..i], Point2::new(m.to.x, m.to.y), m.to.z, top)
+                let q = Point2::new(m.to.x, m.to.y);
+                m.kind == MoveKind::Plunge && disc_into_solid(&mv[..i], q, m.to.z, rest_top(lvl, q, m.to.z, top))
             })
     };
     if !lvl.p.links.approach.center_cutting {
-        if crate::plunge_law::into_solid(b, a.entry, tip, top, lvl.p.tool_diameter * 0.5) {
+        // #5440: a ring level rides arcs too; only the HSM plan (Adaptive
+        // with its arcs) keeps its own hops.
+        let ring_level = lvl.arcs.is_none() || lvl.p.strategy != crate::machining2d::PocketStrategy::Adaptive;
+        if let Some(e) = (ring_level && lvl.field.is_none()).then(|| open_side(b.moves(), lvl, a.entry, tip)).flatten() {
+            let mut trial = b.clone();
+            let at = trial.at();
+            if (at.x, at.y) != (e.x, e.y) {
+                trial.push(MoveKind::Rapid, Point3::new(e.x, e.y, at.z), None);
+            }
+            feed_down(&mut trial, lvl, &Ask { entry: e, ..*a }, e, tip, lvl.p.plunge_feed);
+            feed_leg(&mut trial, lvl, a.entry, 0.0);
+            let refused = trial.notes().iter().any(|n| n.starts_with(crate::approach::CENTER_CUT_REFUSAL));
+            if !refused && clean(&trial) {
+                *b = trial;
+                b.note_once(OPEN_SIDE_ENTRY);
+                return Some(Some(e));
+            }
+        }
+        if crate::plunge_law::into_solid(b, a.entry, tip, rest_top(lvl, a.entry, tip, top), lvl.p.tool_diameter * 0.5) {
             return Some(fallback(b, lvl, a, WHY, false));
         }
         let mut trial = b.clone();
@@ -141,7 +190,7 @@ mod tests {
     /// Z 0) for a radius-3 tool that is not centre-cutting. One earlier
     /// cut at the level ran at `y = prior_y`. `room` gives the helix and
     /// the ramp space; without it, neither fits.
-    fn non_cc_restart(prior_y: f64, room: bool) -> (Option<Option<Point2>>, crate::cl::Toolpath, usize) {
+    fn non_cc_restart(prior_y: f64, cut_end: f64, room: bool) -> (Option<Option<Point2>>, crate::cl::Toolpath, usize) {
         let mut p = crate::machining3d::Pocket3DParams {
             pass_start: Default::default(),
             tool_diameter: 6.0,
@@ -180,6 +229,8 @@ mod tests {
             hop_z: 2.0,
             p: &p,
             field: None,
+            rest: None,
+            rest_whole: false,
             tz: 2.0,
             kept: false,
             settle: std::cell::Cell::new(0.0),
@@ -197,8 +248,8 @@ mod tests {
             restart: true,
         };
         let mut b = PathBuilder::new(Point3::new(-10.0, prior_y, -1.0));
-        b.push(MoveKind::Feed, Point3::new(10.0, prior_y, -1.0), Some(p.feed));
-        b.push(MoveKind::Rapid, Point3::new(10.0, prior_y, 2.0), None);
+        b.push(MoveKind::Feed, Point3::new(cut_end, prior_y, -1.0), Some(p.feed));
+        b.push(MoveKind::Rapid, Point3::new(cut_end, prior_y, 2.0), None);
         let n0 = b.moves().len();
         let re = reenter(&mut b, &lvl, &a, p.entry);
         (re, b.finish(), n0)
@@ -211,7 +262,7 @@ mod tests {
     /// is not refused.
     #[test]
     fn a_non_centre_cutting_restart_over_a_cleared_core_plunges_without_room() {
-        let (re, path, n0) = non_cc_restart(1.0, false);
+        let (re, path, n0) = non_cc_restart(1.0, 10.0, false);
         assert_eq!(crate::approach::refusal(&path), None, "a legal plunge is not refused: {:?}", path.notes);
         assert_eq!(re, None, "the caller posts the plunge");
         assert_eq!(path.moves.len(), n0, "no helix or ramp is posted: {:?}", &path.moves[n0..]);
@@ -222,11 +273,28 @@ mod tests {
     /// non-centre-cutting fallback: the outer disc is not proven clear.
     #[test]
     fn a_non_centre_cutting_restart_over_a_cleared_core_prefers_an_entry() {
-        let (re, path, n0) = non_cc_restart(1.0, true);
+        let (re, path, n0) = non_cc_restart(1.0, 10.0, true);
         assert_eq!(crate::approach::refusal(&path), None, "{:?}", path.notes);
         assert!(re.is_some(), "an entry is posted, not a plunge");
         assert!(path.moves.len() > n0, "the entry moves are posted");
         assert!(!path.moves[n0..].iter().any(|m| m.kind == MoveKind::Plunge && m.to.z < 0.0), "no plunge into the material: {:?}", &path.moves[n0..]);
+    }
+
+    /// A face mill never enters onto the stock: an earlier cut of the
+    /// level ends 4.5 mm from the restart, inside one diameter, so the
+    /// restart plunges at that end - its disc is cleared - and feeds in
+    /// sideways to the pass start; no helix, no ramp.
+    #[test]
+    fn a_non_centre_cutting_restart_enters_from_its_open_side() {
+        let (re, path, n0) = non_cc_restart(4.0, 2.0, true);
+        let new = &path.moves[n0..];
+        assert_eq!(re, Some(Some(Point2::new(2.0, 4.0))), "{new:?}");
+        assert!(path.notes.iter().any(|n| n == OPEN_SIDE_ENTRY), "{:?}", path.notes);
+        assert!(new.iter().all(|m| m.arc.is_none()), "no helix: {new:?}");
+        let dives: Vec<_> = new.iter().filter(|m| m.kind == MoveKind::Plunge).map(|m| (m.to.x, m.to.y, m.to.z)).collect();
+        assert_eq!(dives, vec![(2.0, 4.0, -1.0)], "one plunge, at the cut's end: {new:?}");
+        let last = new.last().expect("moves");
+        assert!(last.kind == MoveKind::Feed && (last.to.x, last.to.y, last.to.z) == (0.0, 0.0, -1.0), "fed in to the pass start: {new:?}");
     }
 
     /// The core law is unchanged: over an uncleared core (the earlier cut
@@ -234,7 +302,7 @@ mod tests {
     /// room, the operation is refused by name.
     #[test]
     fn a_non_centre_cutting_restart_over_solid_core_is_refused_without_room() {
-        let (_, path, _) = non_cc_restart(2.0, false);
+        let (_, path, _) = non_cc_restart(2.0, 10.0, false);
         let why = crate::approach::refusal(&path).expect("refused by the centre-cutting law");
         assert!(why.contains("a pass start inside the level"), "{why}");
     }

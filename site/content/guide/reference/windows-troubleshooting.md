@@ -88,22 +88,21 @@ Information**. The report describes your graphics hardware and drivers.
 It includes the **PC name**. Read the report before sharing and remove
 personal information you do not want to publish.
 
-This version writes diagnostics to the launching terminal; it does not yet
-save an automatic persistent log file. To capture a log, open **Command
-Prompt** (`cmd.exe`) and run the following, using your executable's path:
+CamCraft keeps a log file, `%APPDATA%\camcraft\camcraft.log`, and writes
+the same diagnostics to a launching terminal. Each start adds to the file.
+To find it, press **Windows+R**, type `%APPDATA%\camcraft` and press
+**Enter**.
+
+To try a different graphics backend, open **Command Prompt** (`cmd.exe`)
+and run the following, using your executable's path:
 
 ```bat
-cd /d "%USERPROFILE%"
-"C:\CamCraft\camcraft-ui.exe" --gpu-backend dx12 2> camcraft-log.txt
+"C:\CamCraft\camcraft-ui.exe" --gpu-backend dx12
 ```
 
-Reproduce the problem and close CamCraft. The file is
-`%USERPROFILE%\camcraft-log.txt`, in your Windows user folder. This command
-replaces an existing file of that name. Inspect it for personal information
-before sharing. A whole-PC freeze may prevent the final messages being
-written. Automatic file logging is tracked in
-[#2421](https://github.com/NeoTech/Camcraft/issues/2421); its location will
-need documenting when that feature ships.
+Reproduce the problem and close CamCraft. Inspect the log for personal
+information before sharing it. A whole-PC freeze may prevent the final
+messages being written.
 
 Send the report and available log in a
 [GitHub issue](https://github.com/NeoTech/Camcraft/issues) or the

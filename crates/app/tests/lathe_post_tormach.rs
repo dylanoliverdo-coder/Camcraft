@@ -108,13 +108,13 @@ fn turning_posts_to_the_pathpilot_lathe_goldens_in_mm_and_inch() {
         assert!(text.starts_with("(TestBench PathPilot lathe)\n"), "{text}");
         let unit = if inch { "G20" } else { "G21" };
         assert!(text.contains(&format!("G7 G18 {unit} G90 G91.1 G40 G95\n")), "{text}");
-        assert_eq!(text.matches("G97 S3000 M3").count(), 2, "one spindle start per section: {text}");
+        assert_eq!(text.matches("G97 S2500 M3").count(), 2, "one spindle start per section: {text}");
         assert!(text.contains("G30\nT0101\n"), "G30 then the T word, no M6: {text}");
         if inch {
-            // 150 mm/min at 3000 rpm: 0.05 mm/rev = 0.00197 in/rev.
-            assert!(text.contains("F0.00197"), "{text}");
+            // 150 mm/min at 2500 rpm: 0.06 mm/rev = 0.00236 in/rev.
+            assert!(text.contains("F0.00236"), "{text}");
         } else {
-            assert!(text.contains("F0.05") && text.contains("F0.04"), "{text}");
+            assert!(text.contains("F0.06") && text.contains("F0.048"), "{text}");
         }
         assert!(text.ends_with("M5\nG30\nM30\n"), "{text}");
         // #630: the stream is the r0.8 insert's control point for
@@ -207,9 +207,9 @@ fn css_arcs_part_load_and_a_trip_home_speak_linuxcnc() {
         r.extend(preface());
         r.insert(0, cnc::Record::Param { name: "AfterOperation".into(), value: json!("home") });
         r.push(cnc::Record::Part { loading: true, advance: 25.4 });
-        r.push(mv(MoveKind::Rapid, 0.0, 5.0, 2.0, None));
+        r.push(mv(MoveKind::Rapid, 0.0, 3.0, 4.0, None));
         r.push(cnc::Record::Move(cnc::MoveRec {
-            kind: MoveKind::Feed, x: 0.0, y: 7.0, z: 0.0, feed: Some(100.0), center: Some((0.0, 0.0)),
+            kind: MoveKind::Feed, x: 0.0, y: 5.0, z: 0.0, feed: Some(100.0), center: Some((0.0, 0.0)),
             ccw: false, plane: camcraft_app::cl::ArcPlane::Yz, abc: None,
         }));
         r.push(cnc::Record::Section { begin: false });
@@ -224,9 +224,11 @@ fn css_arcs_part_load_and_a_trip_home_speak_linuxcnc() {
         } else {
             assert!(p.contains("G96 D12000 S200 M3\n"), "{p}");
             assert!(p.contains("(PART LOAD ADVANCE 25.4 MM)"), "{p}");
-            // r 5 -> r 7 about (r 0, z 0) seen on the +Y meridian: CW
-            // there reads CCW in ZX; X diameter 14, I K from the start.
-            assert!(p.contains("G3 X14 Z0 I-5 K-2 F0.1\n"), "{p}");
+            // r 3, z 4 -> r 5, z 0 about (r 0, z 0), one radius of 5 at the
+            // two ends (#4656: the post refuses an arc whose radii differ),
+            // seen on the +Y meridian: CW there reads CCW in ZX; X
+            // diameter 10, I K from the start.
+            assert!(p.contains("G3 X10 Z0 I-3 K-4 F0.1\n"), "{p}");
         }
         // #1173: the CSS section cancels its G96 after M5, before the home.
         assert!(p.ends_with("M9\nM5\nG97\nG30\nM30\n"), "home once, not twice: {p}");

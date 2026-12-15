@@ -4,24 +4,27 @@
 //! Operations (its 1+n operations, in machining order). A document without
 //! setups shows the same children straight under the Setup section, for
 //! its implicit setup. Models and the document's tool library follow.
-//! Rows are pure data (`painted::Row` plus a parallel `Leaf`), so the
-//! tree's shape is testable without a harness; the click law is
-//! `browser_pane`.
+//! Rows are pure data (`tree_rows::Row` plus a parallel `Leaf`), so the
+//! tree's shape is testable without a harness; the kit's Browser draws
+//! them (`browser_kit`) and the click law is `browser_pane`.
 //! Provenance: our own tree layout (issue #343, the maintainer's node
 //! list); no HSMWorks material consulted.
 
 use camcraft_app::model;
-use camcraft_app::operation;
 use camcraft_app::tools::ToolKind;
 use camcraft_app::{setup, setup_mount};
 
 use crate::state::{SetupPage, State, UiTarget};
 
 use super::icons::Icon;
-use super::painted;
 use super::op_icons::op_icon;
 use super::tool_icons::tool_icon;
-use super::tree_badges::status_badge;
+use super::tree_rows;
+pub(crate) use super::tree_state::row_state;
+use super::tree_state::{RowState, Tone};
+#[cfg(test)]
+pub(crate) use super::tree_state::row_tag;
+pub(crate) use super::tree_state::{setup_hint_shown, SETUP_HINT};
 
 /// The tree's collapsible top-level sections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,8 +35,13 @@ pub(crate) enum BrowserSection {
 }
 
 impl BrowserSection {
-    pub(super) const fn index(self) -> usize {
-        self as usize
+    /// The section's fold key in the Browser's `FoldMemory` (#5952).
+    pub(crate) const fn key(self) -> &'static str {
+        match self {
+            Self::Setup => "section:setup",
+            Self::Models => "section:models",
+            Self::Tools => "section:tools",
+        }
     }
 }
 
@@ -55,6 +63,7 @@ pub(crate) enum Leaf {
     /// A setup's Operations node: the menu row for Paste.
     SetupOps(String),
     Model(String),
+    ModelGroup(String),
     /// A DXF profile placed on a setup's stock (#1863): its setup, its name.
     Sketch(String, String),
     Tool(String),
@@ -67,25 +76,25 @@ pub(crate) enum Leaf {
 /// for the row's subject, `None` for headers (and the setup radio).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn push_row(
-    rows: &mut Vec<painted::Row>,
+    rows: &mut Vec<tree_rows::Row>,
     leaves: &mut Vec<Leaf>,
     label: String,
     suffix: String,
-    kind: painted::Kind,
+    kind: tree_rows::Kind,
     icon: Option<Icon>,
     selected: bool,
     hidden: bool,
     depth: usize,
     leaf: Leaf,
 ) {
-    rows.push(painted::Row { label, suffix, kind, icon, badge: None, selected, hidden, depth });
+    rows.push(tree_rows::Row { label, suffix, kind, icon, state: None, live: None, selected, hidden, depth });
     leaves.push(leaf);
 }
 
 /// What a Models row says about its model (M3.2 B): the fixture marker
 /// rides the suffix column ahead of the hidden marker, and the kind/icon
 /// pair picks the vise glyph for steel the program must dodge.
-pub(crate) fn model_row_marks(is_fixture: bool, hidden: bool) -> (String, painted::Kind, Icon) {
+pub(crate) fn model_row_marks(is_fixture: bool, hidden: bool) -> (String, tree_rows::Kind, Icon) {
     let mut suffix = String::new();
     if is_fixture {
         suffix.push_str(" (fixture)");
@@ -95,13 +104,13 @@ pub(crate) fn model_row_marks(is_fixture: bool, hidden: bool) -> (String, painte
     }
     (
         suffix,
-        if is_fixture { painted::Kind::Fixture } else { painted::Kind::Model },
+        if is_fixture { tree_rows::Kind::Fixture } else { tree_rows::Kind::Model },
         if is_fixture { Icon::Fixture } else { Icon::Model },
     )
 }
 
 /// A Fixtures child row's suffix (#339 slice 4): how the gate judges
-/// the steel - `mesh`, or `box only: <reason>` - then the hidden marker.
+/// the steel - `mesh`, or `box only` (its reason is in the Issues card) - then the hidden marker.
 pub(crate) fn fixture_row_suffix(mesh: Option<camcraft_app::fixture_view::MeshState>, hidden: bool) -> String {
     let mut suffix = mesh.map(|m| m.label()).unwrap_or_default();
     if hidden {
@@ -126,6 +135,7 @@ pub(crate) fn kind_name(k: ToolKind) -> &'static str {
         ToolKind::Probe => "touch probe",
         ToolKind::Torch => "plasma torch",
         ToolKind::Waterjet => "waterjet nozzle",
+        ToolKind::Laser => "laser head",
         ToolKind::Electrode => "sinker electrode",
         ToolKind::ThreadMill => "thread mill",
         ToolKind::ThreadMillSingle => "single-form thread mill",
@@ -135,23 +145,25 @@ pub(crate) fn kind_name(k: ToolKind) -> &'static str {
         ToolKind::Dovetail => "dovetail cutter",
         ToolKind::Lollipop => "lollipop cutter",
         ToolKind::FormMill => "form mill",
+        ToolKind::Reamer => "reamer",
+        ToolKind::Counterbore => "counterbore",
     }
 }
 
 /// The whole tree: the Setup section (the manager row, then one node per
 /// setup - or the implicit setup's children), Models, and the document's
 /// tool library. Empty lists show a faint placeholder row.
-pub(crate) fn browser_rows(state: &State) -> (Vec<painted::Row>, Vec<Leaf>) {
+pub(crate) fn browser_rows(state: &State) -> (Vec<tree_rows::Row>, Vec<Leaf>) {
     let mut rows = Vec::new();
     let mut leaves = Vec::new();
     let t = state.pane_target();
 
-    let setup_open = state.browser_expanded[BrowserSection::Setup.index()];
-    push_row(&mut rows, &mut leaves, "SETUP".into(), String::new(), painted::Kind::Parent(setup_open), None, false, false, 0, Leaf::Parent(BrowserSection::Setup));
+    let setup_open = state.section_open(BrowserSection::Setup);
+    push_row(&mut rows, &mut leaves, "SETUP".into(), String::new(), tree_rows::Kind::Parent(setup_open), None, false, false, 0, Leaf::Parent(BrowserSection::Setup));
     if setup_open {
         // The manager row stands whenever the section is open (#322): its
         // page is where the FIRST setup is created.
-        push_row(&mut rows, &mut leaves, "Setups".to_owned(), String::new(), painted::Kind::Section, Some(Icon::Setup), matches!(t, UiTarget::Setups), false, 1, Leaf::Setups);
+        push_row(&mut rows, &mut leaves, "Setups".to_owned(), String::new(), tree_rows::Kind::Section, Some(Icon::Setup), matches!(t, UiTarget::Setups), false, 1, Leaf::Setups);
         let names = setup::names(&state.world);
         if names.is_empty() {
             setup_children(state, &t, "", 1, &mut rows, &mut leaves);
@@ -161,31 +173,21 @@ pub(crate) fn browser_rows(state: &State) -> (Vec<painted::Row>, Vec<Leaf>) {
             let is_active = active.as_deref() == Some(name.as_str());
             let selected = matches!(&t, UiTarget::SetupNode(n, SetupPage::Settings) if *n == name);
             let suffix = if is_active { "active".to_owned() } else { String::new() };
-            push_row(&mut rows, &mut leaves, name.clone(), suffix, painted::Kind::Setup(is_active), None, selected, !state.setup_displayed(&name), 1, Leaf::Setup(name.clone()));
+            push_row(&mut rows, &mut leaves, name.clone(), suffix, tree_rows::Kind::Setup(is_active), None, selected, !state.setup_displayed(&name), 1, Leaf::Setup(name.clone()));
             setup_children(state, &t, &name, 2, &mut rows, &mut leaves);
         }
     }
 
-    let models_open = state.browser_expanded[BrowserSection::Models.index()];
-    push_row(&mut rows, &mut leaves, "MODELS".into(), String::new(), painted::Kind::Parent(models_open), None, false, false, 0, Leaf::Parent(BrowserSection::Models));
+    let models_open = state.section_open(BrowserSection::Models);
+    push_row(&mut rows, &mut leaves, "MODELS".into(), String::new(), tree_rows::Kind::Parent(models_open), None, false, false, 0, Leaf::Parent(BrowserSection::Models));
     if models_open {
-        let entities = model::model_entities(&state.world);
-        if entities.is_empty() {
-            push_row(&mut rows, &mut leaves, "(no models yet)".into(), String::new(), painted::Kind::Section, None, false, true, 1, Leaf::Section);
-        }
-        for (name, entity) in entities {
-            let selected = model::is_selected(&state.world, &entity);
-            let hidden = state.hidden_models.contains(&name);
-            let (suffix, kind, icon) = model_row_marks(model::is_fixture(&state.world, &entity), hidden);
-            let target = matches!(&t, UiTarget::Model(n) if *n == name) || selected;
-            push_row(&mut rows, &mut leaves, name.clone(), suffix, kind, Some(icon), target, hidden, 1, Leaf::Model(name));
-        }
+        super::browser_models::rows(state, &t, &mut rows, &mut leaves);
     }
 
     // The document's tool LIBRARY (decision #343 (b)): every setup's Tool
     // list is a view over these entries.
-    let tools_open = state.browser_expanded[BrowserSection::Tools.index()];
-    push_row(&mut rows, &mut leaves, "TOOLS".into(), String::new(), painted::Kind::Parent(tools_open), None, false, false, 0, Leaf::Parent(BrowserSection::Tools));
+    let tools_open = state.section_open(BrowserSection::Tools);
+    push_row(&mut rows, &mut leaves, "Project tools".into(), String::new(), tree_rows::Kind::Parent(tools_open), None, false, false, 0, Leaf::Parent(BrowserSection::Tools));
     if tools_open {
         let tools: Vec<(String, camcraft_app::tools::Tool)> = model::named_entities(&state.world)
             .into_iter()
@@ -193,14 +195,15 @@ pub(crate) fn browser_rows(state: &State) -> (Vec<painted::Row>, Vec<Leaf>) {
             .filter_map(|(name, e)| model::tool_of(&state.world, &e).map(|t| (name, t)))
             .collect();
         if tools.is_empty() {
-            push_row(&mut rows, &mut leaves, "(no tools yet)".into(), String::new(), painted::Kind::Section, None, false, true, 1, Leaf::Section);
+            push_row(&mut rows, &mut leaves, "(no tools yet)".into(), String::new(), tree_rows::Kind::Section, None, false, true, 1, Leaf::Section);
         }
         for (name, tool) in tools {
             let suffix = format!("Ø{} {}", tool.diameter, kind_name(tool.kind));
             let selected = matches!(&t, UiTarget::Tool(n) if *n == name);
-            push_row(&mut rows, &mut leaves, name.clone(), suffix, painted::Kind::Tool, Some(tool_icon(tool.kind)), selected, false, 1, Leaf::Tool(name));
+            push_row(&mut rows, &mut leaves, name.clone(), suffix, tree_rows::Kind::Tool, Some(tool_icon(tool.kind)), selected, false, 1, Leaf::Tool(name));
         }
     }
+    super::browser_live::mark_live(state, &mut rows, &leaves);
     (rows, leaves)
 }
 
@@ -210,7 +213,7 @@ fn setup_children(
     t: &UiTarget,
     name: &str,
     depth: usize,
-    rows: &mut Vec<painted::Row>,
+    rows: &mut Vec<tree_rows::Row>,
     leaves: &mut Vec<Leaf>,
 ) {
     let w = &state.world;
@@ -220,23 +223,23 @@ fn setup_children(
     // #342: one WCS per setup - plain "WCS", the word its post writes beside it.
     let word = setup::wcs_name(w, ctx);
     let wcs_hidden = state.hidden_offsets.contains(&setup::wcs_entity_name(w, ctx));
-    push_row(rows, leaves, "WCS".to_owned(), word, painted::Kind::Wcs, Some(Icon::WorkOffset), is_active && matches!(t, UiTarget::Wcs), wcs_hidden, depth, Leaf::Wcs(name.to_owned()));
+    push_row(rows, leaves, "WCS".to_owned(), word, tree_rows::Kind::Wcs, Some(Icon::WorkOffset), is_active && matches!(t, UiTarget::Wcs), wcs_hidden, depth, Leaf::Wcs(name.to_owned()));
     let stock_hidden = state.hidden_stocks.contains(&setup::stock_entity_name(w, ctx));
     let stock_text = if model::stock_world_aabb_for(w, ctx).is_some() { String::new() } else { "not set".to_owned() };
-    push_row(rows, leaves, "Stock".to_owned(), stock_text, painted::Kind::Stock, Some(Icon::Stock), is_active && matches!(t, UiTarget::Stock), stock_hidden, depth, Leaf::Stock(name.to_owned()));
-    // #1863: the DXF profiles placed on this stock's top.
+    push_row(rows, leaves, "Stock".to_owned(), stock_text, tree_rows::Kind::Stock, Some(Icon::Stock), is_active && matches!(t, UiTarget::Stock), stock_hidden, depth, Leaf::Stock(name.to_owned()));
+    // Profiles placed on this stock's top.
     for profile in camcraft_app::sketch::placed_in(w, ctx) {
         let hidden = state.hidden_models.contains(&profile);
         let selected = model::find_by_name(w, &profile).is_some_and(|e| model::is_selected(w, &e));
-        let suffix = if hidden { "DXF profile (hidden)" } else { "DXF profile" }.to_owned();
-        push_row(rows, leaves, profile.clone(), suffix, painted::Kind::Model, Some(Icon::Contour), selected, hidden, depth + 1, Leaf::Sketch(name.to_owned(), profile));
+        let suffix = if hidden { "Profile (hidden)" } else { "Profile" }.to_owned();
+        push_row(rows, leaves, profile.clone(), suffix, tree_rows::Kind::Model, Some(Icon::Contour), selected, hidden, depth + 1, Leaf::Sketch(name.to_owned(), profile));
     }
     let ops = setup_ops(state, ctx);
     let tools = count(distinct_tools(state, &ops), "tool");
     // Operations first - the core CAM workflow stays near the top.
-    push_row(rows, leaves, "Operations".to_owned(), count(ops.len(), "operation"), painted::Kind::Section, Some(Icon::OpGroup), false, false, depth, Leaf::SetupOps(name.to_owned()));
+    push_row(rows, leaves, "Operations".to_owned(), count(ops.len(), "operation"), tree_rows::Kind::Section, Some(Icon::OpGroup), false, false, depth, Leaf::SetupOps(name.to_owned()));
     if ops.is_empty() {
-        push_row(rows, leaves, "(no operations yet)".into(), String::new(), painted::Kind::Section, None, false, true, depth + 1, Leaf::Section);
+        push_row(rows, leaves, "(no operations yet)".into(), String::new(), tree_rows::Kind::Section, None, false, true, depth + 1, Leaf::Section);
     }
     for (key, entity) in &ops {
         if camcraft_app::program_entry::is_entry(w, entity) {
@@ -245,14 +248,14 @@ fn setup_children(
             op_row(state, t, key, entity, depth + 1, rows, leaves);
         }
     }
-    push_row(rows, leaves, "Tool list".to_owned(), tools, painted::Kind::Section, Some(Icon::Tools), page_open(SetupPage::Tools), false, depth, Leaf::Page(name.to_owned(), SetupPage::Tools));
+    push_row(rows, leaves, "Tools in this setup".to_owned(), tools, tree_rows::Kind::Section, Some(Icon::Tools), page_open(SetupPage::Tools), false, depth, Leaf::Page(name.to_owned(), SetupPage::Tools));
     let fixtures = camcraft_app::fixture::tagged(w, ctx);
-    push_row(rows, leaves, "Fixtures".to_owned(), count(fixtures.len(), "fixture"), painted::Kind::Section, Some(Icon::Fixture), page_open(SetupPage::Fixtures), false, depth, Leaf::Page(name.to_owned(), SetupPage::Fixtures));
+    push_row(rows, leaves, "Fixtures".to_owned(), count(fixtures.len(), "fixture"), tree_rows::Kind::Section, Some(Icon::Fixture), page_open(SetupPage::Fixtures), false, depth, Leaf::Page(name.to_owned(), SetupPage::Fixtures));
     for (fixture, entity) in fixtures {
         let hidden = state.hidden_models.contains(&fixture);
         let selected = matches!(t, UiTarget::Model(n) if *n == fixture) || model::is_selected(w, &entity);
         let suffix = fixture_row_suffix(state.fixture_mesh_state(&fixture), hidden);
-        push_row(rows, leaves, fixture.clone(), suffix, painted::Kind::Fixture, Some(Icon::Fixture), selected, hidden, depth + 1, Leaf::Model(fixture));
+        push_row(rows, leaves, fixture.clone(), suffix, tree_rows::Kind::Fixture, Some(Icon::Fixture), selected, hidden, depth + 1, Leaf::Model(fixture));
     }
     let own = |owns: bool| if owns { "  (own)" } else { "" };
     let machine = format!(
@@ -260,13 +263,29 @@ fn setup_children(
         setup_mount::machine_label(&setup_mount::machine_of(w, ctx)),
         own(setup_mount::own_machine(w, ctx).is_some()),
     );
-    push_row(rows, leaves, "Machine".to_owned(), machine, painted::Kind::Section, Some(Icon::Machine), page_open(SetupPage::Machine), false, depth, Leaf::Page(name.to_owned(), SetupPage::Machine));
+    push_row(rows, leaves, "Machine".to_owned(), machine, tree_rows::Kind::Section, Some(Icon::Machine), page_open(SetupPage::Machine), false, depth, Leaf::Page(name.to_owned(), SetupPage::Machine));
+    // revD (#5498): no machine reads "not set" with a warning glyph in the warn ink.
+    if machine_missing(&setup_mount::machine_of(w, ctx))
+        && let Some(row) = rows.last_mut()
+    {
+        row.suffix.clear();
+        row.state = Some(RowState {
+            word: "not set",
+            tone: Tone::Warn,
+            hover: "No machine: travel and fixture checks do not run. Click to choose one.".to_owned(),
+        });
+    }
     let post = format!(
         "{}{}",
         camcraft_app::posting::post_ref_label(&setup_mount::post_of(w, ctx)),
         own(setup_mount::own_post(w, ctx).is_some()),
     );
-    push_row(rows, leaves, "Post".to_owned(), post, painted::Kind::Section, Some(Icon::Post), page_open(SetupPage::Post), false, depth, Leaf::Page(name.to_owned(), SetupPage::Post));
+    push_row(rows, leaves, "Post".to_owned(), post, tree_rows::Kind::Section, Some(Icon::Post), page_open(SetupPage::Post), false, depth, Leaf::Page(name.to_owned(), SetupPage::Post));
+}
+
+/// True when the setup has no machine at all (the label would say "no machine").
+pub(crate) fn machine_missing(m: &(String, Option<camcraft_app::machine::Machine>)) -> bool {
+    m.1.is_none() && m.0.is_empty()
 }
 
 /// "1 word" / "N words", empty for none (the browser suffixes, #2340's status count).
@@ -304,15 +323,15 @@ fn distinct_tools(state: &State, ops: &[(String, flecs_ecs::prelude::Entity)]) -
     seen.len()
 }
 
-/// One operation row: kind, generation tag, warnings, flow marks, and a
-/// BLOCKED reason when the tool law refuses it.
+/// One operation row: warnings and flow marks in the suffix, the state word
+/// and glyph in the fixed column, the kind and a refusal reason on hover.
 fn op_row(
     state: &State,
     t: &UiTarget,
     name: &str,
     entity: &flecs_ecs::prelude::Entity,
     depth: usize,
-    rows: &mut Vec<painted::Row>,
+    rows: &mut Vec<tree_rows::Row>,
     leaves: &mut Vec<Leaf>,
 ) {
     let w = &state.world;
@@ -322,17 +341,11 @@ fn op_row(
             (k.to_string(), op_icon(k))
         })
         .unwrap_or_else(|| (String::new(), Icon::Generate));
-    let status = operation::status_of(w, entity);
-    let tag = match status {
-        operation::OpStatus::Never => "never",
-        operation::OpStatus::Ok => "ok",
-        operation::OpStatus::Stale => "STALE",
-    };
-    let warns = model::with_toolpath(w, entity, |tp| tp.warnings.len()).unwrap_or(0);
-    let warn_text = match warns {
-        0 => String::new(),
-        1 => "  1 warning".to_owned(),
-        n => format!("  {n} warnings"),
+    // The one operation state (#5488): the same count and word as the band.
+    let op_state = crate::operation_state::OperationState::of(w, entity);
+    let warn_text = match op_state.warning_count_text() {
+        t if t.is_empty() => t,
+        t => format!("  {t}"),
     };
     // #110: a suppressed op and a stop / home after it say so on the row.
     let flow = model::operation_of(w, entity).map_or_else(String::new, |op| {
@@ -348,17 +361,21 @@ fn op_row(
     });
     let meta = model::operation_meta_of(w, entity);
     let review = if meta.needs_review.is_empty() { "" } else { "  needs review" };
-    let problem = operation::tool_gate::tool_problem_of(w, entity);
-    let badge = status_badge(status, problem.is_some() || !review.is_empty(), warns);
-    let suffix = match problem {
-        Some(why) => format!("{kind}{review}  BLOCKED{warn_text}{flow}  {why}"),
-        None => format!("{kind}{review}  {tag}{warn_text}{flow}"),
-    };
+    // The kind word left the row (#5498): it rides the hover text, the icon
+    // says it too. The state is the fixed column, not part of the suffix.
+    // #6108: a current op's estimated time; a state row shows it on its tooltip (row_tip).
+    let est = crate::operation_state::estimate_text(w, entity, op_state.word).map_or_else(String::new, |t| format!("  {t}"));
+    let suffix = format!("{review}{warn_text}{flow}{est}").trim_start().to_owned();
+    let mut state_col = row_state(op_state.word, &kind);
+    // #661 section 7: warnings or a review ask mark a quiet row too.
+    if state_col.tone == Tone::Quiet && (op_state.warnings > 0 || !review.is_empty()) {
+        state_col.tone = Tone::Warn;
+    }
     let hidden = state.hidden_paths.iter().any(|p| p == name);
     let selected = matches!(t, UiTarget::Operation(n) if n == name);
     let label = model::operation_label(w, name, entity);
-    push_row(rows, leaves, label, suffix, painted::Kind::Op, Some(icon), selected, hidden, depth, Leaf::Op(name.to_owned()));
+    push_row(rows, leaves, label, suffix, tree_rows::Kind::Op, Some(icon), selected, hidden, depth, Leaf::Op(name.to_owned()));
     if let Some(row) = rows.last_mut() {
-        row.badge = Some(badge);
+        row.state = Some(state_col);
     }
 }

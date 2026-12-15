@@ -19,6 +19,10 @@ use std::collections::HashMap;
 
 use crate::inverted_support::ORIGIN;
 
+mod arcs;
+pub use arcs::arc_dense;
+use arcs::{polar_helix, radius_centre};
+
 /// What a program does, in physical (CAM) millimetres.
 #[derive(Debug, Default)]
 pub struct Trace {
@@ -28,46 +32,6 @@ pub struct Trace {
     pub rapids: Vec<[f64; 3]>,
     /// The physical compensation side, with the cut run it engages in.
     pub engages: Vec<(usize, CompSide)>,
-}
-
-/// The largest chord sagitta of a sampled arc, mm.
-const SAG: f64 = 0.0002;
-
-fn axes(plane: u8) -> (usize, usize, usize) {
-    match plane {
-        18 => (2, 0, 1), // G18: Z X about +Y
-        19 => (1, 2, 0), // G19: Y Z about +X
-        _ => (0, 1, 2),
-    }
-}
-
-/// Points along an arc (a helix when the normal coordinate travels) from
-/// `s` to `e` about the in-plane centre `c`, the end last. CCW is a
-/// positive rotation about the plane normal (the RS-274 sense).
-pub fn arc_dense(s: [f64; 3], e: [f64; 3], c: [f64; 3], plane: u8, ccw: bool) -> Vec<[f64; 3]> {
-    let (u, v, h) = axes(plane);
-    let r = ((s[u] - c[u]).powi(2) + (s[v] - c[v]).powi(2)).sqrt();
-    let a0 = (s[v] - c[v]).atan2(s[u] - c[u]);
-    let a1 = (e[v] - c[v]).atan2(e[u] - c[u]);
-    let tau = std::f64::consts::TAU;
-    let mut sweep = if ccw { a1 - a0 } else { a0 - a1 };
-    if sweep <= 1e-12 {
-        sweep += tau;
-    }
-    let step = 2.0 * (1.0 - (SAG / r.max(1e-9)).min(1.0)).acos();
-    let n = ((sweep / step.max(1e-6)).ceil() as usize).clamp(2, 100_000);
-    let mut out = Vec::with_capacity(n);
-    for k in 1..n {
-        let t = k as f64 / n as f64;
-        let a = a0 + if ccw { sweep * t } else { -sweep * t };
-        let mut p = [0.0; 3];
-        p[u] = c[u] + r * a.cos();
-        p[v] = c[v] + r * a.sin();
-        p[h] = s[h] + (e[h] - s[h]) * t;
-        out.push(p);
-    }
-    out.push(e);
-    out
 }
 
 #[derive(Default)]
@@ -140,7 +104,8 @@ pub fn cam_trace(records: &[Record]) -> Trace {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Dialect {
     /// Heidenhain DIN/ISO: an `I J` block states the absolute circle
-    /// centre for the next G02/G03; a G200 definition is called by M99.
+    /// centre for the next G02/G03 and the pole of a `G12/G13 G91 H.. Z..`
+    /// polar helix (#4095); a G200 definition is called by M99.
     pub heidenhain: bool,
 }
 
@@ -155,23 +120,8 @@ const KNOWN_G: &[u32] = &[
     540, 550, 560, 570, 580, 590, 610, 640, // work offsets, exact stop / blending
     730, 800, 810, 820, 830, 850, 860, 890, 980, 990, // canned cycles and their return level
     900, 911, 940, // absolute positions, incremental arc centres, feed per minute
+    921, 970, // G92 offsets cleared (none are modelled), constant spindle rpm: no motion
 ];
-
-/// The centre of an R-word arc (RS-274: a positive R is the arc of 180
-/// degrees or less, a negative R the larger one).
-fn radius_centre(s: [f64; 3], e: [f64; 3], r: f64, plane: u8, ccw: bool) -> [f64; 3] {
-    let (u, v, _) = axes(plane);
-    let (du, dv) = (e[u] - s[u], e[v] - s[v]);
-    let chord = (du * du + dv * dv).sqrt();
-    assert!(chord > 1e-9 && chord <= 2.0 * r.abs() + 2e-3, "an R arc that cannot reach its end: chord {chord}, R {r}");
-    let h = (r * r - chord * chord / 4.0).max(0.0).sqrt();
-    // The centre is left of the chord for a CCW minor arc.
-    let side = if ccw == (r > 0.0) { 1.0 } else { -1.0 };
-    let mut c = s;
-    c[u] = (s[u] + e[u]) / 2.0 - side * h * dv / chord;
-    c[v] = (s[v] + e[v]) / 2.0 + side * h * du / chord;
-    c
-}
 
 fn strip(line: &str) -> String {
     let mut out = String::new();
@@ -202,6 +152,8 @@ pub fn controller_trace(program: &str, flip: [bool; 3], d: Dialect) -> Trace {
     let mut cycle: Option<(Option<f64>, Option<f64>)> = None;
     let mut q: HashMap<u32, f64> = HashMap::new();
     let mut centre: Option<(f64, f64)> = None;
+    // Heidenhain G91: modal, read only by the polar helix (#4095).
+    let mut inc = false;
     for raw in program.lines() {
         let line = strip(raw);
         if line.is_empty() || line.starts_with('%') || line.starts_with('O') {
@@ -233,7 +185,9 @@ pub fn controller_trace(program: &str, flip: [bool; 3], d: Dialect) -> Trace {
             let cycle_def = d.heidenhain && (2000..=2999).contains(g);
             // `G91 G28 Z0`: the increment belongs to the return only.
             let home_inc = home && *g == 910;
-            assert!(KNOWN_G.contains(g) || cycle_def || home_inc, "G{} is not modelled: {raw}", f64::from(*g) / 10.0);
+            // Heidenhain: G12/G13 polar arcs and G91 (only for the helix).
+            let polar = d.heidenhain && [120, 130, 910].contains(g);
+            assert!(KNOWN_G.contains(g) || cycle_def || home_inc || polar, "G{} is not modelled: {raw}", f64::from(*g) / 10.0);
         }
         let get = |l: char| words.iter().find(|(c, _)| *c == l).map(|(_, v)| *v);
         if home {
@@ -253,10 +207,12 @@ pub fn controller_trace(program: &str, flip: [bool; 3], d: Dialect) -> Trace {
         let mut comp: Option<u32> = None;
         for g in &gs {
             match g {
-                0 | 10 | 20 | 30 => {
+                0 | 10 | 20 | 30 | 120 | 130 => {
                     motion = *g;
                     cycle = None;
                 }
+                900 => inc = false,
+                910 => inc = true,
                 170 => plane = 17,
                 180 => plane = 18,
                 190 => plane = 19,
@@ -269,8 +225,21 @@ pub fn controller_trace(program: &str, flip: [bool; 3], d: Dialect) -> Trace {
         let (x, y, z) = (get('X'), get('Y'), get('Z'));
         if d.heidenhain && x.is_none() && y.is_none() && z.is_none() {
             if let (Some(i), Some(j)) = (get('I'), get('J')) {
+                assert!(!inc, "a pole under G91 is not modelled: {raw}");
                 centre = Some((i, j));
             }
+            continue;
+        }
+        if d.heidenhain && (inc || motion == 120 || motion == 130) {
+            // #4095: `G12/G13 G91 H.. Z..` about the pole; nothing else.
+            assert!(inc && (motion == 120 || motion == 130) && x.is_none() && y.is_none(), "only the G91 polar helix is modelled: {raw}");
+            let from = pos.map(|v| v.unwrap_or_else(|| panic!("a helix from an unknown position: {raw}")));
+            let pole = centre.unwrap_or_else(|| panic!("a polar helix with no pole: {raw}"));
+            let h = get('H').unwrap_or_else(|| panic!("a polar helix with no H: {raw}"));
+            let pts = polar_helix(from, pole, h, z.unwrap_or(0.0), motion == 130);
+            let end = pts[pts.len() - 1];
+            b.cut(phys(from), pts.into_iter().map(phys).collect());
+            pos = end.map(Some);
             continue;
         }
         if x.is_none() && y.is_none() && z.is_none() {

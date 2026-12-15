@@ -55,7 +55,7 @@ impl State {
         if self.unsaved_prompt.is_none() {
             self.unsaved_prompt = Some(action);
         }
-        self.status = String::from("unsaved changes");
+        *self.status = String::from("unsaved changes");
         None
     }
 
@@ -67,7 +67,7 @@ impl State {
         };
         match choice {
             UnsavedChoice::Cancel => {
-                self.status = String::from("cancelled - the document stays open");
+                *self.status = String::from("cancelled - the document stays open");
             }
             UnsavedChoice::DontSave => self.run_confirmed(action),
             UnsavedChoice::Save if self.browser_build => {
@@ -80,7 +80,7 @@ impl State {
             }
             UnsavedChoice::Save => {
                 let Some(path) = self.save_target() else {
-                    self.status = String::from("save cancelled - the document stays open");
+                    *self.status = String::from("save cancelled - the document stays open");
                     return;
                 };
                 self.save_project_path(path);

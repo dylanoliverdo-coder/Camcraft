@@ -2,8 +2,8 @@
 //! 5-axis, rotary and swarf kinds. Provenance: moved verbatim from
 //! `params.rs`; our own digest law.
 
-use super::*;
 use super::digest::{self, w};
+use super::*;
 
 impl OpParams {
     /// The digest bytes of the 5-axis, rotary and swarf kinds;
@@ -17,7 +17,9 @@ impl OpParams {
         h: &mut std::hash::DefaultHasher,
     ) {
         let wh = |h: &mut std::hash::DefaultHasher, v: Height| digest::wh(world, setup, src, h, v);
-        let wh_opt = |h: &mut std::hash::DefaultHasher, v: Option<Height>| digest::wh_opt(world, setup, src, h, v);
+        let wh_opt = |h: &mut std::hash::DefaultHasher, v: Option<Height>| {
+            digest::wh_opt(world, setup, src, h, v)
+        };
         match self {
             // The 5-axis twins and plain swarf (tags 8/9/10): the
             // finish's scalar law with the pattern byte dropped - the
@@ -164,6 +166,15 @@ impl OpParams {
                 for v in [*lead_deg, *lag_deg, *max_tilt_deg] {
                     w(h, v);
                 }
+                // #2774: the radial heights of the rotary twins ride the
+                // same read-back law, absent on every Z-plane op.
+                if let OpParams::RotaryContour { clearance_r, retract_r, top_r, bottom_r, .. }
+                | OpParams::RotaryParallel { clearance_r, retract_r, top_r, bottom_r, .. } = self
+                {
+                    for v in [*clearance_r, *retract_r, *top_r, *bottom_r] {
+                        digest::wr_opt(h, v);
+                    }
+                }
                 // The or-pattern cannot bind stage F's flag (the
                 // swarf and rotary twins answer shank contact with
                 // surface truth, not a free axis - it is not their
@@ -188,6 +199,24 @@ impl OpParams {
                         w(h, *c);
                     }
                 }
+                // #4627: only a stated chord tolerance digests (a tag
+                // byte, then the number), so every op from before it and
+                // every op at Auto keeps the stamp it had. Read back the
+                // stepover's way: the or-pattern above cannot bind it
+                // (MultiAxisContour has no such field - it is verify-only
+                // and states nothing).
+                if let Some(c) = match self {
+                    OpParams::Contour5D { chord_tolerance, .. }
+                    | OpParams::Parallel5D { chord_tolerance, .. }
+                    | OpParams::Swarf { chord_tolerance, .. }
+                    | OpParams::RotaryContour { chord_tolerance, .. }
+                    | OpParams::RotaryParallel { chord_tolerance, .. }
+                    | OpParams::Flow5D { chord_tolerance, .. } => *chord_tolerance,
+                    _ => None,
+                } {
+                    h.write_u8(0x51);
+                    w(h, c);
+                }
             }
             // The flow band's digest (#2826, tag 48): the or-pattern
             // above cannot take it - the picks replaced the station
@@ -203,6 +232,8 @@ impl OpParams {
                 feed,
                 plunge_feed,
                 climb,
+                link_style,
+                lateral_shift,
                 lead_deg,
                 lag_deg,
                 max_tilt_deg,
@@ -220,7 +251,17 @@ impl OpParams {
                 for v in [*feed, *plunge_feed] {
                     w(h, v);
                 }
-                h.write_u8(u8::from(*climb));
+                // climb bit | link style shifted one: Lift 0, Spiral 1,
+                // SpiralLap 3 - a style edit regenerates, and the
+                // pre-#5584 bytes stay where they were.
+                h.write_u8(
+                    u8::from(*climb)
+                        | (match link_style {
+                            crate::multiaxis::RotaryLinkStyle::Lift => 0u8,
+                            crate::multiaxis::RotaryLinkStyle::Spiral => 1,
+                            crate::multiaxis::RotaryLinkStyle::SpiralLap => 3,
+                        } << 1),
+                );
                 wh_opt(h, *retract_z);
                 for v in [*lead_deg, *lag_deg, *max_tilt_deg] {
                     w(h, v);
@@ -231,146 +272,30 @@ impl OpParams {
                         w(h, *c);
                     }
                 }
+                // #6037: a shift edit regenerates; 0 adds no bytes, so
+                // every unshifted op keeps its hash.
+                if *lateral_shift != 0.0 {
+                    h.write(b"rotary-flow-lateral-shift");
+                    w(h, *lateral_shift);
+                }
             }
-            // The wrap ladder (M5.1 stage E2, tag 14): the Pocket3D
-            // door's bytes without the fields the kernel overrides or
-            // never runs (retract, rest, feed-opt), the tolerance and
-            // the three pose angles appended - the ladder's numbers,
-            // read the wrap's way, digest as the ladder it is.
-            OpParams::RotaryOffset {
-                links: _,
+            // The guided passes' digest (#6462, tag 51): every number
+            // the kernel reads, the window and the stated axis only
+            // when stated; the guides enter through op.src's digest.
+            OpParams::RotaryGuided {
                 tolerance,
                 stepover,
-                stock_to_leave,
                 clearance_z,
-                top_z,
-                bottom_z,
-                stepdown,
+                retract_z,
                 feed,
                 plunge_feed,
                 climb,
-                strategy,
-                entry,
-                helix_radius,
-                optimal_load,
+                lateral_shift,
+                axial_window,
                 lead_deg,
                 lag_deg,
                 max_tilt_deg,
                 stated_axis,
-                picks: _,
-            } => {
-                w(h, *stepover);
-                w(h, *stock_to_leave);
-                wh(h, *clearance_z);
-                wh(h, *top_z);
-                wh(h, *bottom_z);
-                for v in [*stepdown, *feed, *plunge_feed, *helix_radius, *optimal_load] {
-                    w(h, v);
-                }
-                h.write_u8(u8::from(*climb));
-                h.write_u8(match strategy {
-                    PocketStrategy::Zigzag => 0,
-                    PocketStrategy::Waterline => 1,
-                    PocketStrategy::Auto => 2,
-                    PocketStrategy::Adaptive | PocketStrategy::OffsetRings => 3,
-                });
-                h.write_u8(match entry {
-                    Entry3D::Plunge => 0,
-                    Entry3D::Ramp => 1,
-                    Entry3D::Helix => 2,
-                    Entry3D::Arc => 3,
-                });
-                // #2772: the op's own stated rotation axis rides the
-                // digest - written only when one is stated, so no
-                // stamp of an op that follows the machine or the fit
-                // moves.
-                if let Some(v) = stated_axis {
-                    h.write(b"rotary-op-stated-axis");
-                    for c in v {
-                        w(h, *c);
-                    }
-                }
-                for v in [*tolerance, *lead_deg, *lag_deg, *max_tilt_deg] {
-                    w(h, v);
-                }
-            }
-            // The stamped ladder (M5.1 stage E3, tag 15): the Pocket3D
-            // arm's bytes verbatim - the hop plane included, the rest
-            // and feed-opt switches absent (the kernel runs neither,
-            // variant docs) - then the tolerance and the three pose
-            // angles: leaning the spindle rewrites every pose on the
-            // path, so it moves the stamp even though no position
-            // moves.
-            OpParams::MultiAxisRough {
-                links: _,
-                tolerance,
-                stepover,
-                stock_to_leave,
-                clearance_z,
-                retract_z,
-                top_z,
-                bottom_z,
-                stepdown,
-                feed,
-                plunge_feed,
-                climb,
-                strategy,
-                entry,
-                helix_radius,
-                optimal_load,
-                lead_deg,
-                lag_deg,
-                max_tilt_deg,
-                shank_avoid, picks: _
-            } => {
-                w(h, *stepover);
-                w(h, *stock_to_leave);
-                wh(h, *clearance_z);
-                wh(h, *top_z);
-                wh(h, *bottom_z);
-                for v in [*stepdown, *feed, *plunge_feed, *helix_radius, *optimal_load] {
-                    w(h, v);
-                }
-                h.write_u8(u8::from(*climb));
-                h.write_u8(match strategy {
-                    PocketStrategy::Zigzag => 0,
-                    PocketStrategy::Waterline => 1,
-                    PocketStrategy::Auto => 2,
-                    PocketStrategy::Adaptive | PocketStrategy::OffsetRings => 3,
-                });
-                h.write_u8(match entry {
-                    Entry3D::Plunge => 0,
-                    Entry3D::Ramp => 1,
-                    Entry3D::Helix => 2,
-                    Entry3D::Arc => 3,
-                });
-                wh_opt(h, *retract_z);
-                for v in [*tolerance, *lead_deg, *lag_deg, *max_tilt_deg] {
-                    w(h, v);
-                }
-                // The dodge rides the digest: the flag changes the
-                // poses the stamp states, and a stale path must not
-                // survive its flip (stage F).
-                h.write_u8(u8::from(*shank_avoid));
-            }
-            // The ladder is the swarf door's bytes plus the rung count
-            // (an integer on the digest rides `write_u32` like the tab
-            // law's count above): two and three passes are different
-            // programs, and the stamp says so.
-            OpParams::AdvancedSwarf {
-                tolerance,
-                stepover,
-                clearance_z,
-                retract_z,
-                top_z,
-                bottom_z,
-                feed,
-                plunge_feed,
-                climb,
-                lead_deg,
-                lag_deg,
-                max_tilt_deg,
-                passes, picks: _
             } => {
                 w(h, *tolerance);
                 match stepover {
@@ -381,17 +306,29 @@ impl OpParams {
                     None => h.write_u8(0),
                 }
                 wh(h, *clearance_z);
-                wh(h, *top_z);
-                wh(h, *bottom_z);
-                for v in [*feed, *plunge_feed] {
+                wh_opt(h, *retract_z);
+                for v in [*feed, *plunge_feed, *lateral_shift, *lead_deg, *lag_deg, *max_tilt_deg] {
                     w(h, v);
                 }
                 h.write_u8(u8::from(*climb));
-                wh_opt(h, *retract_z);
-                for v in [*lead_deg, *lag_deg, *max_tilt_deg] {
-                    w(h, v);
+                if let Some([a, b]) = axial_window {
+                    h.write(b"rotary-guided-window");
+                    w(h, *a);
+                    w(h, *b);
                 }
-                h.write_u32(*passes);
+                if let Some(v) = stated_axis {
+                    h.write(b"rotary-op-stated-axis");
+                    for c in v {
+                        w(h, *c);
+                    }
+                }
+            }
+            // The wrap ladder, the stamped ladder and the advanced
+            // swarf: the pocket door's arms, split by the 400-line law
+            // (`multiaxis_pocket`; the #4627 split's bytes moved there,
+            // with the stated chord tolerance of the swarf arm).
+            OpParams::RotaryOffset { .. } | OpParams::MultiAxisRough { .. } | OpParams::AdvancedSwarf { .. } => {
+                super::multiaxis_pocket::pocket_arms(self, world, setup, src, h);
             }
             _ => {}
         }

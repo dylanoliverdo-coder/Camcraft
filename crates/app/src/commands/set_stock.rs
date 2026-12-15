@@ -6,21 +6,18 @@
 //! the `StockDef` component; the mirrored `Facets` keep render and pick
 //! free of stock-specific paths.
 
+use flecs_ecs::core::EntityViewGet;
 use flecs_ecs::prelude::World;
 
 use crate::commands::{Command, CommandError};
 use crate::geometry::{Triangle, normalize_quat};
 use crate::model;
-use crate::schema::{Location, StockDef};
+use crate::schema::{Facets, GeoSig, Location, Revision, StockDef};
 use crate::stock::{self, MAX_STOCK_DIM, StockShape};
 
 pub struct SetStock {
-    /// The stock ENTITY this command targets - resolved from the active
-    /// setup at construction (M3.2 A): `Stock` while setups are implicit,
-    /// `Setup2/Stock` (or the setup's own name) once the user declares
-    /// them. Undo replays against this name, not against a re-read of
-    /// the active-setup singleton, so activating another setup mid-
-    /// history cannot move an undo's target.
+    /// The stock entity resolved at construction. Undo replays against
+    /// this name regardless of the active setup.
     stock_name: String,
     shape: StockShape,
     location: Location,
@@ -30,6 +27,7 @@ pub struct SetStock {
     /// the flag itself and keeps it when the model is deleted or renamed.
     coarse_mm: Option<f64>,
     file_tolerance: bool,
+    coarse_cause: crate::schema::CoarseCause,
     /// #1700: the copied model's hole when it was imported incomplete
     /// (`mesh_open`), carried beside the sentinel for the same reason.
     hole: Option<String>,
@@ -41,9 +39,17 @@ pub struct SetStock {
     marks: super::stock_source_only::MarkDrops,
 }
 
-/// A stock as it stood: shape, placement, facets, its own
-/// reduced-fidelity chord (#1056) and its hole (#1700).
-type Prev = (StockShape, Location, std::sync::Arc<[Triangle]>, Option<f64>, Option<String>, bool);
+/// The stock's prior state, including its saved geometry revision.
+struct Prev {
+    shape: StockShape,
+    location: Option<Location>,
+    facets: Option<std::sync::Arc<[Triangle]>>,
+    revision: Option<Revision>,
+    coarse_mm: Option<f64>,
+    hole: Option<String>,
+    file_tolerance: bool,
+    coarse_cause: crate::schema::CoarseCause,
+}
 
 impl SetStock {
     /// Validates against the world now. `location` places the stock; for
@@ -52,6 +58,37 @@ impl SetStock {
     pub fn new(world: &World, shape: StockShape, location: Location) -> Result<Self, CommandError> {
         let active = crate::setup::active(world);
         let stock_name = crate::setup::stock_entity_name(world, active.as_deref());
+        Self::prepare(world, stock_name, active.as_deref(), shape, location)
+    }
+
+    /// Prepare block stock for a setup that has not been created yet.
+    pub(super) fn for_planned_block(
+        world: &World,
+        stock_name: &str,
+        [dx, dy, dz]: [f64; 3],
+        location: Location,
+    ) -> Result<Self, CommandError> {
+        Self::prepare(
+            world,
+            stock_name.to_owned(),
+            None,
+            StockShape::Box { dx, dy, dz },
+            location,
+        )
+    }
+
+    fn prepare(
+        world: &World,
+        stock_name: String,
+        setup: Option<&str>,
+        shape: StockShape,
+        location: Location,
+    ) -> Result<Self, CommandError> {
+        if model::find_by_name(world, &stock_name).is_none()
+            && !model::name_is_free(world, &stock_name)
+        {
+            return Err(CommandError::NameConflict(stock_name));
+        }
         if !shape.is_sane() {
             return Err(CommandError::Invalid(format!(
                 "stock parameters must be finite and positive: {shape:?}"
@@ -79,9 +116,12 @@ impl SetStock {
             ),
             _ => (None, None),
         };
-        let file_tolerance = match &shape {
-            StockShape::FromModel { source } => crate::model_fidelity::file_tolerance_behind(world, source),
-            _ => false,
+        let (file_tolerance, coarse_cause) = match &shape {
+            StockShape::FromModel { source } => (
+                crate::model_fidelity::file_tolerance_behind(world, source),
+                crate::model_fidelity::cause_behind(world, source),
+            ),
+            _ => (false, crate::schema::CoarseCause::General),
         };
         let facets = match &shape {
             StockShape::FromModel { source } => {
@@ -106,7 +146,7 @@ impl SetStock {
                 if location == Location::default() {
                     // Copy the source's placement too: same facets, same spot -
                     // the spot the setup holds it at (#326's part alignment).
-                    location = crate::setup_align::pose_in(world, &entity, active.as_deref())
+                    location = crate::setup_align::pose_in(world, &entity, setup)
                         .unwrap_or_default();
                 }
                 tris
@@ -123,14 +163,16 @@ impl SetStock {
                         "an entity named '{stock_name}' exists but is not stock"
                     ))
                 })?;
-                Some((
-                    prev_shape,
-                    model::transform_of(world, &entity).unwrap_or_default(),
-                    model::facets_of(world, &entity).unwrap_or_default(),
-                    crate::model_fidelity::chord_of(world, &entity),
-                    crate::mesh_open::hole_of(world, &entity),
-                    crate::model_fidelity::file_tolerance_of(world, &entity),
-                ))
+                Some(Prev {
+                    shape: prev_shape,
+                    location: model::transform_of(world, &entity),
+                    facets: model::facets_of(world, &entity),
+                    revision: entity.entity_view(world).try_get::<&Revision>(|r| *r),
+                    coarse_mm: crate::model_fidelity::chord_of(world, &entity),
+                    hole: crate::mesh_open::hole_of(world, &entity),
+                    file_tolerance: crate::model_fidelity::file_tolerance_of(world, &entity),
+                    coarse_cause: crate::model_fidelity::cause_of(world, &entity),
+                })
             }
             None => None,
         };
@@ -142,6 +184,7 @@ impl SetStock {
             facets,
             coarse_mm,
             file_tolerance,
+            coarse_cause,
             hole,
             prev,
         })
@@ -157,7 +200,8 @@ impl Command for SetStock {
         };
         model::set_transform(world, &entity, self.location);
         model::set_facets(world, &entity, self.facets.clone());
-        crate::model_fidelity::set_with_cause(world, &entity, self.coarse_mm, self.file_tolerance);
+        entity.entity_view(world).remove(world.component::<GeoSig>());
+        crate::model_fidelity::set_with_reason(world, &entity, self.coarse_mm, self.file_tolerance, self.coarse_cause);
         crate::mesh_open::set(world, &entity, self.hole.as_deref());
         entity
             .entity_view(world)
@@ -170,14 +214,32 @@ impl Command for SetStock {
             return; // already undone (idempotent undo path)
         };
         match &self.prev {
-            Some((shape, location, facets, coarse_mm, hole, file_tolerance)) => {
-                model::set_transform(world, &entity, *location);
-                model::set_facets(world, &entity, facets.clone());
-                crate::model_fidelity::set_with_cause(world, &entity, *coarse_mm, *file_tolerance);
-                crate::mesh_open::set(world, &entity, hole.as_deref());
-                entity
-                    .entity_view(world)
-                    .set(StockDef { shape: shape.clone() });
+            Some(prev) => {
+                let view = entity.entity_view(world);
+                match prev.location {
+                    Some(location) => {
+                        view.set(location);
+                    }
+                    None => {
+                        view.remove(world.component::<Location>());
+                    }
+                }
+                match &prev.facets {
+                    Some(facets) => model::set_facets(world, &entity, facets.clone()),
+                    None => {
+                        view.remove(world.component::<Facets>());
+                    }
+                }
+                match prev.revision {
+                    Some(revision) => model::set_rev(world, &entity, revision.0),
+                    None => {
+                        view.remove(world.component::<Revision>());
+                    }
+                }
+                view.remove(world.component::<GeoSig>());
+                crate::model_fidelity::set_with_reason(world, &entity, prev.coarse_mm, prev.file_tolerance, prev.coarse_cause);
+                crate::mesh_open::set(world, &entity, prev.hole.as_deref());
+                view.set(StockDef { shape: prev.shape.clone() });
             }
             None => model::remove(world, &entity), // we created it
         }
