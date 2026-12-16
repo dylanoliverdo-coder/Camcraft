@@ -13,7 +13,7 @@ use super::setup_tools::{cmd_err, obj, opt_nums};
 use super::tools::{opt_str, req_str, Tool};
 use crate::commands::{AddQuickOp, CreateSketchRecipe, EditSketchRecipe, RecipePlacement};
 use crate::model;
-use crate::operation::{Height, HeightReference, OpParams, OpType};
+use crate::operation::{free_name, seed_for_tool, Height, HeightReference, OpParams, OpType};
 use crate::project::RecipeDto;
 use crate::script::{dxf, Env};
 use crate::sketch_recipe::SketchRecipe;
@@ -76,14 +76,14 @@ fn add_quick_op(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> 
     let tool = req_str(a, "tool")?;
     let operation = match opt_str(a, "operation")? {
         Some(n) => n.to_owned(),
-        None => (1..)
-            .map(|n| format!("Contour{n}"))
-            .find(|c| model::name_is_free(&env.world, c))
-            .unwrap_or_else(|| "Contour".to_owned()),
+        // #6882: the one free-name rule, refused by name when no serial
+        // is free.
+        None => free_name(&env.world, "Contour").ok_or_else(|| "no free name for Contour".to_owned())?,
     };
     let mut params = seed(OpType::Contour.ordinal());
     if let Some(t) = model::find_by_name(&env.world, tool).and_then(|e| model::tool_of(&env.world, &e)) {
-        crate::cutting_rows::seed_feed_for_tool(&env.world, &mut params, &t);
+        // #6882: the one seed chain, as the UI quick-op applies it.
+        seed_for_tool(&env.world, &mut params, &t);
     }
     if let Some(v) = a.get("depth").filter(|v| !v.is_null()) {
         let depth = v.as_f64().filter(|d| d.is_finite() && *d > 0.0).ok_or_else(|| format!("\"depth\" must be a positive number of mm, got {v}"))?;

@@ -9,10 +9,10 @@ use std::collections::HashMap;
 use solidcraft_ui_kit::browser::BrowserState;
 
 use crate::egui_app::browser_tree::Leaf;
-use crate::egui_app::{browser_kit, browser_pane, op_page, op_tabs, theme, theme_files, tree_rows};
+use crate::egui_app::{browser_kit, browser_pane, op_page, theme, theme_files, tree_rows};
 use crate::state::HoverHit;
 use camcraft_app::commands::CreateOperation;
-use camcraft_app::operation::{OpType, SrcRef};
+use camcraft_app::operation::SrcRef;
 
 const CUSTOM_THEME_JSON: &str = r##"{
   "format": "camcraft-theme/1",
@@ -29,20 +29,6 @@ const CUSTOM_THEME_JSON: &str = r##"{
     "highlight_stroke_px": 5.0
   }
 }"##;
-
-const CLAMP_EXTREME_JSON: &str = r#"{
-  "format": "camcraft-theme/1",
-  "descriptor": { "name": "Issue2066 Clamped" },
-  "base": "dark",
-  "geometry": {
-    "font_label": 16.0, "font_label_min": 999.0, "op_tab_h": 2.0, "op_tab_pad_x": -10.0,
-    "op_tab_gap": 999.0, "op_tab_bottom_gap": 999.0, "op_tab_icon_px": 999.0,
-    "op_tab_icon_gap": -5.0, "op_tab_radius": 400, "font_op_tab": 2.0, "tree_glyph_px": 1.0,
-    "tree_inset_x": -10.0, "tree_indent": 999.0, "tree_eye_reserve": 1.0, "tree_pad_x": 999.0,
-    "tree_pad_y": 999.0, "tree_suffix_gap": -5.0, "tree_header_boost": 99.0,
-    "highlight_stroke_px": -5.0
-  }
-}"#;
 
 fn collect_shapes<S>(h: &Harness<'_, S>) -> Vec<egui::Shape> {
     fn walk(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
@@ -69,12 +55,6 @@ fn image_rect(shape: &egui::Shape) -> Option<egui::Rect> {
 fn parse_custom() -> theme::Tokens {
     theme_files::parse_text(CUSTOM_THEME_JSON, "custom-2066")
         .expect("custom #2066 theme tokens must parse")
-        .tokens
-}
-
-fn parse_clamped() -> theme::Tokens {
-    theme_files::parse_text(CLAMP_EXTREME_JSON, "clamped-2066")
-        .expect("clamped #2066 theme tokens must parse")
         .tokens
 }
 
@@ -123,112 +103,6 @@ fn geo_row_highlight_reads_widget_radius_and_stroke() {
     let outline2 = measure_geo_outline(parse_custom());
     assert_eq!(outline2.corner_radius, egui::CornerRadius::same(9));
     near(outline2.stroke.width, 5.0, "custom highlight stroke width");
-}
-
-fn measure_op_tabs(pal: theme::Tokens) -> (Vec<egui::Shape>, f32, egui::Rect, egui::Rect) {
-    use egui_kittest::kittest::Queryable;
-    let mut h = Harness::builder()
-        .with_size(Vec2::new(700.0, 200.0))
-        .build_ui_state(
-            move |ui, (open, after_y): &mut (usize, f32)| {
-                if IconSet::from_ctx(ui.ctx()).is_none() {
-                    let _ = IconSet::load(ui.ctx());
-                }
-                op_tabs::tab_bar(ui, OpType::Contour, open, &pal);
-                *after_y = ui.cursor().min.y;
-            },
-            (0_usize, 0.0_f32),
-        );
-    h.run_steps(2);
-    let after_y = h.state().1;
-    let geo = h.get_by_label("Geometry").rect();
-    let heights = h.get_by_label("Heights").rect();
-    (collect_shapes(&h), after_y, geo, heights)
-}
-
-struct OpTabExpect {
-    h: f32,
-    gap: f32,
-    radius: u8,
-    icon_px: f32,
-    rule_w: f32,
-    bottom_gap: f32,
-    details: Option<(f32, f32, f32)>,
-}
-
-fn check_op_tabs(tag: &str, pal: theme::Tokens, exp: OpTabExpect) {
-    let (shapes, after_y, geo, heights) = measure_op_tabs(pal);
-    near(geo.height(), exp.h, &format!("{tag} op tab height"));
-    near(heights.left() - geo.right(), exp.gap, &format!("{tag} op tab gap"));
-    let sel = shapes
-        .iter()
-        .find_map(|s| match s {
-            egui::Shape::Rect(r) if r.fill == pal.accent_fill() => Some(r.clone()),
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("{tag} selected tab fill"));
-    assert_eq!(sel.corner_radius, egui::CornerRadius { nw: exp.radius, ne: exp.radius, sw: 0, se: 0 });
-    let icon = shapes.iter().find_map(image_rect).unwrap_or_else(|| panic!("{tag} tab icon image"));
-    near(icon.width(), exp.icon_px, &format!("{tag} tab icon size"));
-    let rule = shapes
-        .iter()
-        .find_map(|s| match s {
-            egui::Shape::LineSegment { points, stroke } if stroke.color == pal.accent => Some((points[0].y, stroke.width)),
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("{tag} tab bottom rule"));
-    near(rule.1, exp.rule_w, &format!("{tag} tab rule width"));
-    near(after_y - rule.0, exp.bottom_gap, &format!("{tag} tab bottom gap"));
-    if let Some((outline_w, label_dx, font_px)) = exp.details {
-        let outline = shapes
-            .iter()
-            .find_map(|s| match s {
-                egui::Shape::Rect(r) if r.stroke.color == pal.accent_hover => Some(r.clone()),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("{tag} selected tab outline"));
-        near(outline.stroke.width, outline_w, &format!("{tag} tab outline width"));
-        let label = shapes
-            .iter()
-            .find_map(|s| match s {
-                egui::Shape::Text(t) if t.galley.text() == "Geometry" => Some(t.clone()),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("{tag} Geometry tab text"));
-        near(label.pos.x - geo.left(), label_dx, &format!("{tag} tab pad + icon + icon_gap"));
-        near(label.galley.job.sections[0].format.font_id.size, font_px, &format!("{tag} tab font"));
-    }
-}
-
-#[test]
-fn op_tabs_respect_theme_tokens_and_clamps() {
-    check_op_tabs("dark", theme::Tokens::DARK, OpTabExpect {
-        h: 22.0,
-        gap: 1.0,
-        radius: 4,
-        icon_px: 12.0,
-        rule_w: 2.0,
-        bottom_gap: 4.0,
-        details: Some((1.0, 6.0 + 12.0 + 3.0, 12.0)),
-    });
-    check_op_tabs("custom", parse_custom(), OpTabExpect {
-        h: 34.0,
-        gap: 9.0,
-        radius: 7,
-        icon_px: 20.0,
-        rule_w: 5.0,
-        bottom_gap: 11.0,
-        details: Some((2.5, 14.0 + 20.0 + 8.0, 18.0)),
-    });
-    check_op_tabs("clamped", parse_clamped(), OpTabExpect {
-        h: 12.0,
-        gap: 32.0,
-        radius: 12,
-        icon_px: 64.0,
-        rule_w: 0.5,
-        bottom_gap: 24.0,
-        details: None,
-    });
 }
 
 #[test]

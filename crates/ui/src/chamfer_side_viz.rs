@@ -192,7 +192,7 @@ pub(crate) fn for_each_mark(state: &State, aspect: f64, mut f: impl FnMut([f32; 
     let Some(strokes) = current(state).filter(|s| !s.is_empty()) else {
         return;
     };
-    let rgb = palette_of(&state.world).bound_include;
+    let rgb = palette_of(&state.session_prefs).bound_include;
     let mvp = state.cam.mvp(aspect);
     for (a, b) in strokes.iter() {
         if let (Some(a), Some(b)) = (project_uv(&mvp, *a), project_uv(&mvp, *b))

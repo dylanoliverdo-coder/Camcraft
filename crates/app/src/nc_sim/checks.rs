@@ -66,6 +66,7 @@ fn kind_at(w: &Warning) -> (NcFindingKind, usize) {
         | Warning::NonFinite { at }
         | Warning::Envelope { at, .. }
         | Warning::RestUnjudged { at, .. }
+        | Warning::EnvelopeUnjudged { at, .. }
         | Warning::RestUnformed { at, .. }
         | Warning::Scallop { at, .. }
         | Warning::ProbeSearch { at, .. }

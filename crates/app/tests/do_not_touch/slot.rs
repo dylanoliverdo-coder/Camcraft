@@ -97,14 +97,18 @@ fn slot_beside_a_protected_tower_keeps_the_whole_tool_clear() {
         // 14 mm holder plus the 1 mm clearance.
         let name = add_slot(&mut c, -25.0, round);
         let gen_plain = c.ok("generate", json!({ "name": name }));
-        assert_eq!(gen_plain["generated"][0]["status"], json!("ok"), "{gen_plain}");
+        // The plate is the finished part here and the Slot cuts 2 mm into it, so its own
+        // findings hold the post (#6123): the row reads the word of verify, never "ok".
+        let plain_ver = c.ok("verify", json!({ "name": name }));
+        crate::common::status_word::assert_word(&gen_plain["generated"][0], &plain_ver);
         let original = saved_path(&mut c, &dir, &name);
         assert!(!original.moves.is_empty());
         c.ok("set_operation_do_not_touch", json!({ "operation": name, "clearance": CLEARANCE, "picks": picks }));
         let got = c.ok("get_operation_do_not_touch", json!({ "operation": name }));
         assert_eq!(got["picks"].as_array().map(Vec::len), Some(2), "{got}");
         let gen_protected = c.ok("generate", json!({ "name": name }));
-        assert_eq!(gen_protected["generated"][0]["status"], json!("ok"), "{gen_protected}");
+        let protected_ver = c.ok("verify", json!({ "name": name }));
+        crate::common::status_word::assert_word(&gen_protected["generated"][0], &protected_ver);
         let clear = saved_path(&mut c, &dir, &name);
         assert_eq!(clear.moves, original.moves, "a clear Slot keeps its authored line (round {round})");
         assert_whole_tool_clear(&clear);

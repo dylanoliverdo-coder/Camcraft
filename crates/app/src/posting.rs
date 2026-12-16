@@ -406,7 +406,7 @@ mod program;
 pub use program::{
     check as check_program_info, document_program_id, document_program_id_for_setups,
     parse_number as parse_program_number, program_id, program_info, program_info_set,
-    PROGRAM_COMMENT_MAX, PROGRAM_NUMBER_MAX,
+    posted_program_name, KLARTEXT_POST, PROGRAM_COMMENT_MAX, PROGRAM_NUMBER_MAX,
 };
 pub(crate) use program::normalised as normalised_program_info;
 #[path = "posting_units.rs"]
@@ -991,12 +991,11 @@ pub fn verification_report_by(world: &World, voice: &dyn Fn(Option<&str>) -> pos
         (Some(s), Some(w)) => Some(format!("{s}; {w}")),
         (s, w) => s.or(w),
     };
-    // #3012 pattern copies, #5722 the part-in-spindle contacts, and #5775
-    // a spindle housing the fixture check could not judge.
     let not_judged = [
-        pattern::not_judged(world),
-        crate::part_in_spindle::not_judged(world),
-        crate::fixture_struck::housing_not_judged(world),
+        pattern::not_judged(world),                       // #3012 the pattern copies
+        crate::part_in_spindle::not_judged(world),        // #5722 the part-in-spindle contacts
+        crate::fixture_struck::housing_not_judged(world), // #5775 a spindle housing
+        crate::operation::feed_rating::not_judged(world), // #2725 a hole op with no tool feed
     ]
     .into_iter()
     .flatten()

@@ -114,7 +114,8 @@ fn the_browsers_stock_row_reads_not_set_until_the_stock_has_a_body() {
         rows.iter().find(|r| r.label == "Stock").map(|r| r.suffix.clone())
     };
     assert_eq!(row(&State::new()).as_deref(), Some("not set"));
-    assert_eq!(row(&stocked(40.0)).as_deref(), Some(""));
+    // #7018: a stock with a body shows its size (X x Y x Z) in the document units.
+    assert_eq!(row(&stocked(40.0)).as_deref(), Some("60 × 40 × 20 mm"));
 }
 
 #[test]

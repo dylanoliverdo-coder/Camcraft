@@ -72,6 +72,15 @@ Tool number,Description,Z offset,Diameter,Z offset wear,Diameter wear,Max RPM\r\
 10,drill dia:0.500,2.0000000,0.5000000,0.0000000,0.0000000,0.0\r\n\
 99,,3.0000000,0.0000000,0.0000000,0.0000000,-2.0\r\n";
 
+// #7153: the two rows of the reported table - a plain mill and a
+// single-form thread mill whose Description says "Threadmill". The
+// PathPilot format has no pitch column.
+const THREADMILL_SAMPLE: &str = "\
+Mill Tool Table,2026-12-15 10:00:00 - v1,This must be the first row - do not edit\r\n\
+Tool number,Description,Z offset,Diameter,Z offset wear,Diameter wear,Max RPM\r\n\
+31,\"1/4\"\" 3 FL\",3.7403150,0.2500000,0.0000000,0.0000000,0.0\r\n\
+20,.388 Single Form Carbide Threadmill,4.6944590,0.3880000,0.0000000,0.0000000,0.0\r\n";
+
 const HURCO_SAMPLE: &str = "\u{FEFF}<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n\
 <Hurco_Document Version=\"1.1\">\r\n\
   <FileInfo>\r\n\
@@ -164,6 +173,35 @@ fn pathpilot_csv_imports_with_numbers_diameters_undo_and_roundtrips() {
     assert!(c.ok("get_job", json!({}))["tools"].as_array().unwrap().is_empty(), "one undo clears import");
     c.ok("redo", json!({}));
     assert_eq!(c.ok("get_job", json!({}))["tools"].as_array().unwrap().len(), 2);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #7153: a PathPilot table has no pitch column, so a thread-mill row
+/// imports with the pitch unset; the operation that uses the tool asks
+/// for the pitch. The row does not refuse the whole table.
+#[test]
+fn pathpilot_thread_mill_row_imports_with_the_pitch_unset() {
+    let dir = tmp_dir("pathpilot-threadmill");
+    let csv = dir.join("770mx.csv");
+    std::fs::write(&csv, THREADMILL_SAMPLE).expect("write csv");
+
+    let mut c = Client::new();
+    let imp = c.ok(
+        "import_tool_library",
+        json!({ "path": csv.display().to_string(), "units": "inch" }),
+    );
+    assert_eq!(imp["added"].as_array().map(Vec::len), Some(2), "{imp}");
+
+    let job = c.ok("get_job", json!({}));
+    let tools = job["tools"].as_array().expect("tools");
+    assert_eq!(tools.len(), 2, "both rows import: {job}");
+
+    let tm = tools.iter().find(|t| t["number"] == json!(20)).expect("T20");
+    assert_eq!(tm["definition"]["kind"], json!("thread_mill_single"));
+    let d = tm["definition"]["diameter"].as_f64().expect("diameter");
+    assert!((d - 0.388 * 25.4).abs() < 1e-6, "T20 diameter {d}");
+    assert_eq!(tm["definition"]["pitch"], json!(0.0), "the pitch stays unset");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

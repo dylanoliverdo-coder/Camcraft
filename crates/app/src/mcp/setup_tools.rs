@@ -15,7 +15,7 @@ use crate::commands::{
 use crate::geometry::{Point3, IDENTITY_Q};
 use crate::model;
 use crate::schema::{Location, PostRef};
-use crate::script::{api, fnum, inventory, Env};
+use crate::script::{fnum, inventory, Env};
 use crate::setup;
 
 use serde_json::{json, Map, Value};
@@ -26,11 +26,11 @@ mod machine_names;
 pub(super) const TOOLS: &[Tool] = &[
     Tool { name: "add_setup", description: "Declare a new setup and make it active. With datum_from, it starts as a copy of that setup's stock and WCS placement. The first setup on a document without setups adopts the existing stock and G54.", schema: s_add_setup, run: add_setup },
     Tool { name: "activate_setup", description: "Make a declared setup the active one: where new operations, stock and WCS edits go.", schema: s_setup_name, run: activate_setup },
-    Tool { name: "set_operation_setup", description: "Move an operation into another declared setup (setup null: the implicit first position). The stamp is kept, so the operation reads ok or stale by the staleness law. One undo step. Refused by name: an unknown operation or setup, a move to where it already is.", schema: s_set_operation_setup, run: set_operation_setup },
+    Tool { name: "set_operation_setup", description: "Move an operation into another declared setup (setup null: the implicit first position). The stamp is kept, so the operation reads stale by the staleness law, or ok, incomplete, unsafe or needs_review once its path is current (the status words of get_job). One undo step. Refused by name: an unknown operation or setup, a move to where it already is.", schema: s_set_operation_setup, run: set_operation_setup },
     Tool { name: "delete_setup", description: "Delete a declared setup with its private stock and WCS; one undo restores them. Refused by name while an operation still machines in it (move or delete it first) or another setup is placed relative to it.", schema: s_setup_name, run: delete_setup },
     Tool { name: "set_wcs", description: "Place the active setup's work coordinate system: an absolute origin, or a point of the stock's bounding box (min/center/max per axis) plus an optional offset. Rotation is a unit quaternion [x, y, z, w]; omitted keeps the current one.", schema: s_set_wcs, run: set_wcs },
     Tool { name: "set_work_offset", description: "Set the work offset the post uses for a declared setup's WCS, or for the document when no setup is declared: index is 1-based (G54-G59 accepted as aliases of 1-6), bounded by the setup's or document's post - an offset it cannot express is refused by name. null clears it (offset 1). Returns index and the post's name for it (word is an alias of name). Moves no origin.", schema: s_work_offset, run: set_work_offset },
-    Tool { name: "set_program", description: "State the document's program number (1 to 9999: the O-word O0001-O9999) and program comment (the program's name on Heidenhain and SINUMERIK). An omitted key keeps its value; null clears it (O0001 and the machine's name). One undo step.", schema: s_set_program, run: set_program },
+    Tool { name: "set_program", description: "State the document's program number (1 to 9999: the O-word O0001-O9999) and program comment (a header comment; the program name on the Heidenhain ISO and SINUMERIK posts, but not on Heidenhain Klartext, where BEGIN PGM and END PGM hold the number, or CAMCRAFT when no number is set). An omitted key keeps its value; null clears it (O0001 and the machine's name). One undo step.", schema: s_set_program, run: set_program },
     Tool { name: "set_raw_stock_only", description: "For a stock made from a model (set_stock from_model): say whether that source model is raw stock only - a casting or blank you cut into, not the finished part - so the post's gouge verdict does not judge it (on), or is judged like every model (off, the default). An operation that machines the model judges it again. With report_inherited_deficits also on, the post reports the stock's deficits that the program leaves at their incoming heights as a located note instead of gouges; it resets when the project is opened. One undo step.", schema: s_raw_stock_only, run: set_raw_stock_only },
     Tool { name: "load_machine", description: "Mount a machine: a built-in by name or a .mch file, or clear it. With setup, the machine is that setup's own (clear: the setup follows the document's machine again); without, it is the document's.", schema: s_load_machine, run: load_machine },
     Tool { name: "set_setup_post", description: "Give a declared setup its own post: a built-in post name or a .cps path; null clears it (the setup follows the document's post again). One undo step. This sets the field only - posting judges whether the post serves the setup's machine.", schema: s_setup_post, run: set_setup_post },
@@ -117,11 +117,11 @@ fn set_operation_setup(env: &mut Env, a: &Map<String, Value>) -> Result<Value, S
     };
     let cmd = SetOperationSetup::new(&env.world, op, target).map_err(cmd_err)?;
     env.history.execute(&env.world, cmd);
-    let status = inventory(env)
-        .iter()
-        .find(|(k, e, _)| k == op || model::operation_label(&env.world, k, e) == op)
-        .map(|(_, _, s)| api::st_str(*s));
-    Ok(json!({ "operation": op, "setup": target, "status": status }))
+    let mut row = json!({ "operation": op, "setup": target, "status": Value::Null });
+    if let Some((_, e, s)) = inventory(env).into_iter().find(|(k, e, _)| k == op || model::operation_label(&env.world, k, e) == op) {
+        super::do_not_touch::put_status(&env.world, &e, s, &mut row);
+    }
+    Ok(row)
 }
 
 fn delete_setup(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> {

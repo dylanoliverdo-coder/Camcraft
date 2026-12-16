@@ -47,6 +47,35 @@ mod catalog_multiaxis_guided {
         assert_eq!(turns, 1, "A reverses once within the pass: {a:?}");
     }
 
+    /// #6919: the guided kernel turns and reads azimuths by the
+    /// host-independent trig (`det_trig`), not the platform `libm`, so
+    /// generating the op again gives the saved moves bit for bit on
+    /// every host - not only the same program after the post rounds
+    /// it. On the platform `libm` one `sin` result one unit in the last
+    /// place apart moved the pass family and 106 lines of `guided.nc`.
+    #[test]
+    fn regenerates_the_saved_moves_bit_for_bit() {
+        use camcraft_app::commands::{GenerateOperation, History};
+        use camcraft_app::{model, project, setup, world};
+        let dir = repo("examples/catalog/multiaxis/guided");
+        let w = world::new_world();
+        project::load_noted(&w, &dir.join("guided.camproj")).expect("the guided project must load");
+        let (name, entity) = setup::operation_order(&w).into_iter().next().expect("one guided finish");
+        let moves = |what: &str| model::toolpath_of(&w, &entity).expect(what).path.moves;
+        let saved = moves("saved toolpath");
+        let mut history = History::default();
+        history.execute(&w, GenerateOperation::new(&w, &name).expect("regenerate the guided finish"));
+        let fresh = moves("regenerated toolpath");
+        assert_eq!(saved.len(), fresh.len(), "move count");
+        let bits = |m: &camcraft_app::cl::Move| {
+            let (f, t) = (m.from, m.to);
+            let ends = [f.x, f.y, f.z, t.x, t.y, t.z].map(f64::to_bits);
+            (ends, m.feed.map(f64::to_bits), m.axis.map(|a| a.map(f64::to_bits)))
+        };
+        let first = saved.iter().zip(&fresh).position(|(a, b)| bits(a) != bits(b));
+        assert!(first.is_none(), "move {first:?} differs: saved {:?}, regenerated {:?}", first.map(|i| &saved[i]), first.map(|i| &fresh[i]));
+    }
+
     #[test]
     fn regenerates() {
         run_case("multiaxis", "guided", "regenerates", regenerate);

@@ -96,8 +96,11 @@ pub struct Pocket {
     pub slot: Option<SlotShape>,
 }
 
-/// The pockets and slots of one named model, ordered by floor Z (deepest
-/// first) then by position, so the list reads the same every call.
+/// The pockets and slots of one named model, in the active setup's frame
+/// (its part alignment composed onto the document pose, or the document
+/// pose alone when nothing is aligned, the frame `detect_holes` reads),
+/// ordered by floor Z (deepest first) then by position, so the list reads
+/// the same every call.
 ///
 /// # Errors
 /// A name that is no model, or a model with no usable geometry.
@@ -124,9 +127,19 @@ pub(crate) fn pockets_in(world: &World, name: &str, setup: Option<&str>) -> Resu
     if let Some(why) = winding_refusal(verdict) {
         return Err(format!("'{name}' {why}"));
     }
+    // A declared setup reads the part's pose in that setup. Otherwise
+    // (#7120) weld keys stay on the file-frame corners and only the pose
+    // that places them changes, the same compose hole recognition uses
+    // for the active setup.
+    let own = model::transform_of(world, &e).unwrap_or_default();
     let loc = match setup {
-        None => model::transform_of(world, &e).unwrap_or_default(),
         Some(s) => crate::setup_align::pose_in(world, &e, Some(s)).ok_or("missing part pose")?,
+        None => match crate::setup_align::alignment(world, crate::setup::active(world).as_deref())
+            .filter(|_| crate::setup_align::is_part(world, &e))
+        {
+            Some(a) => crate::setup_align::compose(a, own),
+            None => own,
+        },
     };
     let mesh = walls::Mesh::new(&tris, &loc);
     if mesh.usable == 0 {

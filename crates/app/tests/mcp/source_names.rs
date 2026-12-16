@@ -306,3 +306,7 @@ fn a_sc_import_names_every_face_and_patch() {
 // #6594: the read-only B-rep face table readout.
 #[path = "model_brep.rs"]
 mod model_brep;
+
+// #6594 S2: hole centres from the B-rep cylinder faces, and their source.
+#[path = "hole_centres.rs"]
+mod hole_centres;

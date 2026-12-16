@@ -12,7 +12,10 @@
 //!   post by name ([`problems`]), in the per-move form of the machine's
 //!   feed ceiling. The clause reads the op as it stands, so a project
 //!   saved before #2598 with the old 1200 / 300 seed loads unchanged and
-//!   is refused at its first post, never silently re-fed.
+//!   is refused at its first post, never silently re-fed;
+//! - a program op whose tool states no usable feed (zero, or not a
+//!   number) has no rating to judge against: the post names it in its
+//!   not-judged line ([`not_judged`], #2725), never a silent skip.
 //!
 //! The rating stays the user's: raising the tool's feed (its maker allows
 //! more) or lowering the op's clears the refusal. Milling kinds are not
@@ -23,7 +26,7 @@
 //! feed for the tool and the work material); our own law, no vendor
 //! material consulted.
 
-use flecs_ecs::prelude::World;
+use flecs_ecs::prelude::{Entity, World};
 
 use crate::cl::{MoveKind, Toolpath};
 use crate::drilling::CycleChoice;
@@ -93,10 +96,8 @@ pub fn seed_into(
 /// edge and plunge feeds (its posted arcs are scaled to the tool centre).
 fn judged_feed(tool: &Tool, params: &OpParams, path: Option<&Toolpath>) -> Option<f64> {
     match params {
-        OpParams::Drill { cycle, .. } => {
-            let taps = matches!(cycle, CycleChoice::Tap | CycleChoice::FloatingTap)
-                || (matches!(cycle, CycleChoice::Auto) && tool.kind == ToolKind::Tap);
-            if taps {
+        OpParams::Drill { .. } => {
+            if taps(tool, params) {
                 return None;
             }
             path?
@@ -112,6 +113,18 @@ fn judged_feed(tool: &Tool, params: &OpParams, path: Option<&Toolpath>) -> Optio
     }
 }
 
+/// A Drill op that runs a tapping cycle: it feeds at the tool's pitch x
+/// rpm, so the tool's stated feed is not its rating.
+fn taps(tool: &Tool, params: &OpParams) -> bool {
+    match params {
+        OpParams::Drill { cycle, .. } => {
+            matches!(cycle, CycleChoice::Tap | CycleChoice::FloatingTap)
+                || (matches!(cycle, CycleChoice::Auto) && tool.kind == ToolKind::Tap)
+        }
+        _ => false,
+    }
+}
+
 fn per_minute(unit: Unit) -> &'static str {
     match unit {
         Unit::Millimeters => "mm/min",
@@ -119,38 +132,82 @@ fn per_minute(unit: Unit) -> &'static str {
     }
 }
 
-/// The post clause: one blocking line for each program op (Drill or
-/// Thread) that feeds above its tool's rating, naming the op, the feed,
-/// the tool and its rating in the document's unit.
-#[must_use]
-pub fn problems(world: &World) -> Vec<String> {
-    // An unreadable op list is named by the gate's other clauses.
+/// A program op this check reads: a Drill or a Thread, its tool, and the
+/// material in force on its setup.
+struct HoleOp {
+    name: String,
+    params: OpParams,
+    tool_name: String,
+    tool: Tool,
+    material: Option<WorkMaterial>,
+    entity: Entity,
+}
+
+/// Each program op (Drill or Thread) with its tool, in program order. An
+/// unreadable op list, and an op whose tool is gone, are named by the
+/// gate's other clauses.
+fn hole_ops(world: &World) -> Vec<HoleOp> {
     let Ok(ops) = crate::posting::program_ops(world) else {
         return Vec::new();
     };
-    let unit = units::of(world);
-    let u = per_minute(unit);
-    let document = crate::cutting::material_of(world);
-    ops.iter()
+    ops.into_iter()
         .filter_map(|(name, e)| {
-            let op = model::operation_of(world, e)?;
+            let op = model::operation_of(world, &e)?;
             if !matches!(op.params, OpParams::Drill { .. } | OpParams::Thread { .. }) {
                 return None;
             }
             let tool = model::find_by_name(world, &op.tool).and_then(|t| model::tool_of(world, &t))?;
             let material = crate::stock_material::in_force(world, op.setup.as_deref());
-            let rated = rated_feed(&tool, material, document)?;
-            let cache = model::toolpath_of(world, e);
-            let feed = judged_feed(&tool, &op.params, cache.as_ref().map(|c| &c.path))?;
+            Some(HoleOp { name, params: op.params, tool_name: op.tool, tool, material, entity: e })
+        })
+        .collect()
+}
+
+/// The post clause: one blocking line for each program op (Drill or
+/// Thread) that feeds above its tool's rating, naming the op, the feed,
+/// the tool and its rating in the document's unit.
+#[must_use]
+pub fn problems(world: &World) -> Vec<String> {
+    let unit = units::of(world);
+    let u = per_minute(unit);
+    let document = crate::cutting::material_of(world);
+    hole_ops(world)
+        .into_iter()
+        .filter_map(|op| {
+            let rated = rated_feed(&op.tool, op.material, document)?;
+            let cache = model::toolpath_of(world, &op.entity);
+            let feed = judged_feed(&op.tool, &op.params, cache.as_ref().map(|c| &c.path))?;
             (feed > rated + SLACK).then(|| {
                 format!(
-                    "{name}: feeds {} {u}, above the {} {u} that tool {} states - lower the operation's feed, \
+                    "{}: feeds {} {u}, above the {} {u} that tool {} states - lower the operation's feed, \
                      or raise the tool's feed if its maker allows more",
+                    op.name,
                     units::feed(feed, unit),
                     units::feed(rated, unit),
-                    op.tool,
+                    op.tool_name,
                 )
             })
         })
         .collect()
+}
+
+/// The head of [`not_judged`]'s line.
+pub const FEED_NOT_JUDGED: &str = "hole feed check did not judge";
+
+/// #2725: the program ops (Drill or Thread) that [`problems`] cannot judge
+/// because their tool states no usable feed for the material in force
+/// (not a finite number above zero: [`rated_feed`] is `None`), named in one line for
+/// the post's not-judged report. Not a refusal: it adds no problem, so the
+/// check is not made tighter or looser. A tapping cycle is left out: it is
+/// not judged against the tool's feed at all. `None` when every op has a
+/// rating.
+#[must_use]
+pub fn not_judged(world: &World) -> Option<String> {
+    let document = crate::cutting::material_of(world);
+    let ops: Vec<String> = hole_ops(world)
+        .into_iter()
+        .filter(|op| !taps(&op.tool, &op.params) && rated_feed(&op.tool, op.material, document).is_none())
+        .map(|op| format!("{} (tool {} states no finite feed above zero)", op.name, op.tool_name))
+        .collect();
+    (!ops.is_empty()).then(|| format!("{FEED_NOT_JUDGED}: {}", ops.join(", ")))
 }

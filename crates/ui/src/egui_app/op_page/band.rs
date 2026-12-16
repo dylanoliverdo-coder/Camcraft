@@ -70,7 +70,7 @@ pub(crate) fn band(state: &State, target: &str, os: &OperationState, tone: Tone,
 /// pushes the action band off the card. Returns whether the details are
 /// open, and whether the failed band's "See Issues" link was clicked.
 pub(super) fn draw(ui: &mut Ui, state: &State, pal: &Tokens, b: &Band, key: egui::Id, sub_max: f32) -> (bool, bool) {
-    let inks = text_inks(ui, &state.world);
+    let inks = text_inks(ui, &state.session_prefs);
     let ink = match b.tone {
         Tone::Ok => pal.accent,
         Tone::Warn => inks.warn,

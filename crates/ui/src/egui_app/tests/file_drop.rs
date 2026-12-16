@@ -166,7 +166,7 @@ mod issue_2064_pins {
 
         let f1 = TempTheme::write("radius_font", r#""radius_window": 14, "font_label": 18.0"#);
         theme_set(
-            &h.state_mut().state.world,
+            &mut h.state_mut().state.session_prefs,
             &ThemeRef::File(f1.0.to_string_lossy().into_owned()),
         );
         h.input_mut().hovered_files.push(egui::HoveredFile::default());
@@ -201,7 +201,7 @@ mod issue_2064_pins {
 
         let f2 = TempTheme::write("margin14", r#""window_margin": 14.0"#);
         theme_set(
-            &h.state_mut().state.world,
+            &mut h.state_mut().state.session_prefs,
             &ThemeRef::File(f2.0.to_string_lossy().into_owned()),
         );
         h.run_steps(2);
@@ -219,7 +219,7 @@ mod issue_2064_pins {
         );
 
         h.input_mut().hovered_files.clear();
-        theme_set(&h.state_mut().state.world, &ThemeRef::Dark);
+        theme_set(&mut h.state_mut().state.session_prefs, &ThemeRef::Dark);
         h.run_steps(2);
     }
 }

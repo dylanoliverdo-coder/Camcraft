@@ -82,7 +82,7 @@ pub(crate) fn fresh(state: &State) -> Vec<[f32; 6]> {
     let e = model::find_by_name(&state.world, "Face1").expect("op");
     let tp = model::toolpath_of(&state.world, &e).expect("path");
     let arm = state.frame_cache.paths.arm(&state.world);
-    let pal = crate::egui_app::colorvision::palette_of(&state.world);
+    let pal = crate::egui_app::colorvision::palette_of(&state.session_prefs);
     let mut d = crate::path_lines::PathDraw::default();
     crate::path_lines::cache_lines(&mut d, &tp, pal, 1.0, arm);
     d.lines
@@ -182,7 +182,7 @@ fn each_changed_input_builds_exactly_once() {
     assert_eq!(builds(&state), (lines0 + 2, arms0), "a new dim builds once");
 
     // Another colour-vision palette.
-    color_vision_set(&state.world, ColorVision::Tritan);
+    color_vision_set(&mut state.session_prefs, ColorVision::Tritan);
     let _ = toolpath_lines(&state);
     let _ = toolpath_lines(&state);
     assert_eq!(builds(&state), (lines0 + 3, arms0), "a new palette builds once");

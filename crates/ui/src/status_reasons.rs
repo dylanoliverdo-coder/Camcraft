@@ -12,6 +12,10 @@ use std::collections::BTreeMap;
 #[path = "status_reasons_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "status_reasons_windows_tests.rs"]
+mod windows_tests;
+
 /// The reasons of failed actions, by area ("Open", "Save", "Export", ...).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StatusReasons {
@@ -71,6 +75,26 @@ impl State {
     /// The user dismissed the row of `area` (Issues card).
     pub(crate) fn dismiss_reason(&mut self, area: &str) {
         self.clear_reason(area);
+    }
+}
+
+impl State {
+    /// The result of a write of the held settings (#6300): the files that
+    /// were not kept are one row of the Issues card; the window gets the
+    /// word and the refusals that name their own place.
+    pub(crate) fn settings_write_result(&mut self, failed: &[String]) -> Result<(), String> {
+        let (kept, others): (Vec<&String>, Vec<&String>) = failed.iter().partition(|w| w.starts_with("settings not kept"));
+        if kept.is_empty() {
+            self.clear_reason("Settings write");
+        } else {
+            let why = kept.iter().map(|w| w.as_str()).collect::<Vec<_>>().join("; ");
+            self.fail("Settings write", "settings not kept", why);
+        }
+        let mut shown: Vec<String> = others.into_iter().cloned().collect();
+        if !kept.is_empty() {
+            shown.push(word_line("settings not kept"));
+        }
+        if shown.is_empty() { Ok(()) } else { Err(shown.join("; ")) }
     }
 }
 

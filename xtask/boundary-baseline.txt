@@ -1,0 +1,7 @@
+# The boundary ratchet of `cargo xtask boundary` (#6886): production counts of the front-end bypass
+# classes. A rise fails the quick gate; after a fall, lower the count (`cargo xtask boundary --lower`).
+flecs_ecs_lines 108
+deny_list_calls 7
+history_execute_sites 297
+fs_writes 15
+raw_apply_invert 0

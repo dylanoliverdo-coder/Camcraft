@@ -312,10 +312,22 @@ fn cache_of(world: &World) -> crate::schema::FirstTraverseCache {
     observe_rev::<crate::schema::Facets>(world, rev);
     observe_rev::<crate::schema::StockDef>(world, rev);
     observe_rev::<crate::schema::WcsFlip>(world, rev);
+    // The document's post decides the live recheck (rotary order, axis-top
+    // traverse), so a switch of post moves the revision.
+    observe_rev::<crate::schema::PostRef>(world, rev);
     observe_rev::<crate::schema::ToolDef>(world, rev);
     observe_rev::<crate::schema::Operation>(world, rev);
     observe_rev::<crate::schema::Toolpath>(world, rev);
     cache
+}
+
+pub(super) fn cache_revision(world: &World) -> u64 {
+    use flecs_ecs::core::WorldGet;
+    use std::sync::atomic::Ordering;
+
+    world
+        .try_get::<&crate::schema::FirstTraverseCache>(|cache| cache.rev.load(Ordering::Relaxed))
+        .unwrap_or_else(|| cache_of(world).rev.load(Ordering::Relaxed))
 }
 
 /// Revision-keyed cached [`entity_warnings`] for UI state and banners (#5886).

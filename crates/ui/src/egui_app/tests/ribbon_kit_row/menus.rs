@@ -90,7 +90,7 @@ fn a_theme_with_a_narrow_cell_width_draws_the_row() {
     let path = dir.join("narrow.json");
     std::fs::write(&path, json).expect("write test theme file");
     let mut h = shell_on(1024.0, 640.0, Kind::Mill, WorkTab::Ops(Section::Mill2D));
-    theme_set(&h.state().state.world, &ThemeRef::File(path.to_string_lossy().into_owned()));
+    theme_set(&mut h.state_mut().state.session_prefs, &ThemeRef::File(path.to_string_lossy().into_owned()));
     h.run_steps(3);
     assert!((theme::current().cell_w - 24.0).abs() < f32::EPSILON, "the narrow theme is active");
     let row = drawn(&h);
@@ -99,7 +99,7 @@ fn a_theme_with_a_narrow_cell_width_draws_the_row() {
         assert!(cell.rect.width() >= panes::COMPACT.min_width - 0.5, "{:?}: the kit's size, not cell_w", cell.cmd);
     }
     assert!(unreachable(&h, &row).is_empty());
-    theme_set(&h.state().state.world, &ThemeRef::Dark);
+    theme_set(&mut h.state_mut().state.session_prefs, &ThemeRef::Dark);
     h.run_steps(2);
     theme::set_current(&theme::Tokens::DARK);
     let _ = std::fs::remove_dir_all(&dir);

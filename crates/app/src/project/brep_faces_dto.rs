@@ -61,6 +61,10 @@ struct EdgeDto {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     seam: bool,
     tolerance: f64,
+    /// The measured gap (mm), #6594. Optional: a file without it reads as
+    /// "not measured", and an older build drops it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gap: Option<f64>,
     ends: [V3; 2],
 }
 
@@ -144,6 +148,7 @@ impl BrepFacesDto {
                     faces: e.faces.clone(),
                     seam: e.seam,
                     tolerance: e.tolerance,
+                    gap: e.gap_mm,
                     ends: e.ends,
                 })
                 .collect(),
@@ -231,6 +236,7 @@ impl BrepFacesDto {
                     faces: e.faces.clone(),
                     seam: e.seam,
                     tolerance: e.tolerance,
+                    gap_mm: e.gap,
                     ends: e.ends,
                 })
                 .collect(),

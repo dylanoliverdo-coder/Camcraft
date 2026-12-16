@@ -5,8 +5,10 @@
 //! Provenance: our own code; no HSMWorks material involved.
 
 use camcraft_app::{model, posting_family};
-use camcraft_app::operation::{self, OpStatus};
+use camcraft_app::operation::{self, HoldInputs, OpStatus, PostHold};
 use flecs_ecs::prelude::{Entity, World};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
 /// The state word every surface shows (the post gate's own verdict is
 /// untouched: this only says what the gate will do).
@@ -22,7 +24,9 @@ pub enum Word {
     /// The last generation failed for these inputs (#4480; reason in
     /// `failure`). An old toolpath may stay, but it is not current.
     Failed,
-    /// Current, and a warning that stops the post (`Warning::blocks_post`).
+    /// Current, and the post refuses it: a warning that stops the post
+    /// (`Warning::blocks_post`) or review notes (#6123: the same predicate
+    /// as MCP's "unsafe" / "needs_review", `operation::post_hold`).
     PostRefused,
     /// Current, but the generator skipped edge stretches out of reach
     /// (#5942; count in `skipped`). The cut is correct, not complete.
@@ -47,10 +51,13 @@ pub struct OperationState {
     pub failure: Option<String>,
     /// Moves of the cached toolpath.
     pub moves: usize,
-    /// All warnings of the cached toolpath: the one count of every surface.
+    /// All live warnings (the cached ones plus the first-traverse recheck,
+    /// as verify, MCP and the post read them): the one count of every surface.
     pub warnings: usize,
     /// How many of them stop the post.
     pub refusing: usize,
+    /// Review notes that hold the post (`needs_review`).
+    pub review: usize,
     /// Entry notes of the path (not warnings; they make the word "Review").
     pub notes: usize,
     /// Edge stretches the path skipped as out of reach (#5942).
@@ -58,9 +65,22 @@ pub struct OperationState {
 }
 
 impl OperationState {
-    /// Read the operation `e` of `w`.
+    /// Read the operation `e` of `w`, with its post hold computed now.
     #[must_use]
     pub fn of(w: &World, e: &Entity) -> Self {
+        Self::with_hold(w, e, operation::post_hold(w, e))
+    }
+
+    /// Read the operation `e` of the document, with its post hold from the
+    /// per-change cache (#6123; the #2201 frame-cost law): the per-frame
+    /// readers (Browser rows, chips, op pages, the Issues card) use this.
+    #[must_use]
+    pub fn read(state: &crate::state::State, e: &Entity) -> Self {
+        let hold = state.checks_cache.holds.get(&state.world, e, state.doc_version);
+        Self::with_hold(&state.world, e, hold)
+    }
+
+    fn with_hold(w: &World, e: &Entity, hold: PostHold) -> Self {
         let (moves, notes, skipped) = model::with_toolpath(w, e, |tp| {
             (
                 tp.path.len(),
@@ -69,9 +89,8 @@ impl OperationState {
             )
         })
         .unwrap_or((0, 0, 0));
-        let live_warnings = operation::first_traverse_entity_warnings_cached(w, e);
-        let warnings = live_warnings.len();
-        let refusing = live_warnings.iter().filter(|x| x.blocks_post()).count();
+        // #6123: the live hold, the one predicate of MCP, verify and the post.
+        let (warnings, refusing, review) = (hold.warnings, hold.blocking, hold.review);
         let misfit_why = posting_family::misfit(w, e);
         let misfit = misfit_why.is_some();
         let blocked = misfit_why.or_else(|| operation::tool_gate::tool_problem_of(w, e));
@@ -86,13 +105,13 @@ impl OperationState {
                     failure = operation::failure_of(w, e).map(|f| f.message);
                     Word::Failed
                 }
-                OpStatus::Ok if refusing > 0 => Word::PostRefused,
+                OpStatus::Ok if hold.holds() => Word::PostRefused,
                 OpStatus::Ok if skipped > 0 => Word::Incomplete,
                 OpStatus::Ok if warnings > 0 || notes > 0 => Word::Review,
                 OpStatus::Ok => Word::UpToDate,
             }
         };
-        Self { word, blocked, misfit, failure, moves, warnings, refusing, notes, skipped }
+        Self { word, blocked, misfit, failure, moves, warnings, refusing, review, notes, skipped }
     }
 
     /// "93 warnings", "1 warning", or empty without any.
@@ -133,8 +152,13 @@ impl OperationState {
     /// The explanation of a refusal: how many of the warnings stop the post.
     #[must_use]
     pub fn refusal_line(&self) -> Option<String> {
-        (self.word == Word::PostRefused)
-            .then(|| format!("{} of {} warnings stop the post", self.refusing, self.warnings))
+        (self.word == Word::PostRefused).then(|| {
+            if self.refusing == 0 {
+                "it needs review before posting".to_owned()
+            } else {
+                format!("{} of {} warnings stop the post", self.refusing, self.warnings)
+            }
+        })
     }
 
     /// The explanation of an incomplete path (#5942): how many edge
@@ -145,6 +169,54 @@ impl OperationState {
             1 => "Incomplete: 1 edge stretch skipped".to_owned(),
             n => format!("Incomplete: {n} edge stretches skipped"),
         })
+    }
+}
+
+/// The post hold of each operation, computed once per change, not per
+/// frame (#6123): `operation::post_hold` clones the path and runs the live
+/// first-traverse recheck. `State` owns it (in the Issues card's caches);
+/// the post gate never reads it.
+#[derive(Default)]
+pub(crate) struct PostHoldCache {
+    holds: RefCell<HashMap<Entity, (HoldInputs, PostHold)>>,
+    /// The edit revision the entries were computed at. A new revision
+    /// clears them all (every entry is stale then), so deleted operations
+    /// and earlier documents leave nothing behind.
+    at: Cell<Option<u64>>,
+    computed: Cell<usize>,
+}
+
+impl PostHoldCache {
+    /// The hold of `e`, from the cache while its key is unchanged.
+    pub(crate) fn get(&self, w: &World, e: &Entity, doc: u64) -> PostHold {
+        // The document edit revision bounds the cache. `hold_inputs` also
+        // tracks direct world edits and the selected post file.
+        if self.at.get() != Some(doc) {
+            self.holds.borrow_mut().clear();
+            self.at.set(Some(doc));
+        }
+        let inputs = operation::hold_inputs(w, e);
+        if let Some((i, hold)) = self.holds.borrow().get(e)
+            && *i == inputs
+        {
+            return *hold;
+        }
+        let hold = operation::post_hold(w, e);
+        self.computed.set(self.computed.get() + 1);
+        self.holds.borrow_mut().insert(*e, (inputs, hold));
+        hold
+    }
+
+    /// How many holds were computed (the frame-cost test reads it).
+    #[cfg(test)]
+    pub(crate) fn computed(&self) -> usize {
+        self.computed.get()
+    }
+
+    /// How many operations hold an entry (the leak test reads it).
+    #[cfg(test)]
+    pub(crate) fn entries(&self) -> usize {
+        self.holds.borrow().len()
     }
 }
 

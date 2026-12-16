@@ -104,7 +104,8 @@ impl Unwrapped {
 }
 
 /// The chain `pts` (validated finite, distinct and off the axis) as
-/// one continuous track about the stated axis.
+/// one continuous track about the stated axis (azimuths by `det_trig`,
+/// #6919).
 pub(super) fn unwrap(ax: &Axis, b: &Basis, pts: &[Point3]) -> Unwrapped {
     let mut th = Vec::with_capacity(pts.len());
     let mut v = Vec::with_capacity(pts.len());
@@ -125,7 +126,7 @@ pub(super) fn unwrap(ax: &Axis, b: &Basis, pts: &[Point3]) -> Unwrapped {
         let d = *q - ax.origin;
         let s = d.dot(ax.dir);
         let w = d - Point3::new(ax.dir.x * s, ax.dir.y * s, ax.dir.z * s);
-        let raw = w.dot(b.e2).atan2(w.dot(b.e1));
+        let raw = crate::det_trig::atan2(w.dot(b.e2), w.dot(b.e1));
         let t = prev.map_or(raw, |p| unwrap_near(raw, p));
         prev = Some(t);
         th.push(t);

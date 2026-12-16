@@ -58,12 +58,17 @@ pub(super) const OUTER_OFFSET_HINT: &str = "Moves only the outer side of an open
 const CORNER_HINT: &str = "How the offset treats convex corners: Round arcs them, Sharp keeps them square.";
 const EXTEND_HINT: &str = "Carries the area past its exterior edges - edges with no part material beyond them - by this distance. An open boundary is never crossed.";
 
+/// The state word of a kind with no machining area; the reason is an Issues
+/// row (#6300).
+pub(crate) const NOT_USED: &str = "Boundary not used - see Issues";
+
 /// Draw the group for the open operation's draft; a kind without a
 /// machining area says why instead of drawing controls it would ignore
 /// - the app's one list (`area_unsupported`), never a UI copy.
 pub(super) fn boundary_group(ui: &mut Ui, state: &mut State) {
-    if let Some(why) = area_unsupported(state.op_ui.params.kind()) {
-        list_row(ui, RichText::new(format!("Boundary settings do not apply to it: {why}.")).weak());
+    if area_unsupported(state.op_ui.params.kind()).is_some() {
+        // #6300: the state word only; the reason is an Issues row (page_reasons).
+        list_row(ui, RichText::new(NOT_USED).weak());
         protected_only(ui, state);
         return;
     }
@@ -77,9 +82,9 @@ pub(super) fn boundary_group(ui: &mut Ui, state: &mut State) {
     }
 }
 
-/// #5370: a kind without a machining area that still honors "Do not
-/// touch" (a Slot) shows only the protected rows; any other boundary
-/// collecting stops.
+/// #5370, #5371: a kind without a machining area that still honors "Do
+/// not touch" (a Slot, a 2D Chamfer) shows only the protected rows; any
+/// other boundary collecting stops.
 fn protected_only(ui: &mut Ui, state: &mut State) {
     let applies = operation::do_not_touch_applies(state.op_ui.params.kind());
     if !applies || state.boundary_pick != Some(BoundaryPick::DoNotTouch) {
@@ -101,7 +106,7 @@ fn body(ui: &mut Ui, state: &mut State, u: camcraft_app::units::Unit) {
     crate::frame_cost::time("ui/properties.boundary.warm", || boundary_draft::warm(state));
     crate::frame_cost::time("ui/properties.boundary.preview", || boundary_draft::refresh_preview(state));
     let s = crate::frame_cost::time("ui/properties.boundary.summary", || boundary_summary::summarize(state));
-    let inks = text_inks(ui, &state.world);
+    let inks = text_inks(ui, &state.session_prefs);
     for (k, line) in s.lines.iter().enumerate() {
         let t = RichText::new(line);
         list_row_wrapped(ui, if k == 0 { t.strong() } else { t });
@@ -224,7 +229,7 @@ fn apply(state: &mut State, act: Act) {
 }
 
 fn role_rgb(state: &State, role: Role) -> egui::Color32 {
-    let p = palette_of(&state.world);
+    let p = palette_of(&state.session_prefs);
     ink(match role {
         Role::Include => p.bound_include,
         Role::Exclude => p.bound_exclude,
@@ -287,7 +292,7 @@ fn entry_row(ui: &mut Ui, state: &State, n: usize, e: &Entry, acts: &mut Vec<Act
         }
     });
     if let Some(issue) = &e.issue {
-        ui.colored_label(text_inks(ui, &state.world).warn, issue);
+        ui.colored_label(text_inks(ui, &state.session_prefs).warn, issue);
     }
 }
 
@@ -379,7 +384,7 @@ fn do_not_touch_ui(ui: &mut Ui, state: &mut State, u: units::Unit, acts: &mut Ve
         .and_then(|e| model::operation_of(&state.world, &e))
         .map(|op| op.src);
     if let Some(why) = operation::avoid_overlap_issue(&state.world, &picks, src.as_ref(), &state.op_ui.area) {
-        ui.colored_label(text_inks(ui, &state.world).warn, why);
+        ui.colored_label(text_inks(ui, &state.session_prefs).warn, why);
     }
 }
 

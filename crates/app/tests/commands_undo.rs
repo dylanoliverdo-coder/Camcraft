@@ -2,19 +2,18 @@
 //! malformed input never enters the history.
 //!
 //! Gate map (M4.4): covers app::commands, app::geometry, app::model, app::model_group, app::shared_geometry, app::operation, app::schema, geometry::geometry::stock, tools::tools, app::units, app::world,
-//! app::pick::model_plane, app::commands::align_model (#4565).
+//! app::pick::model_plane, app::commands::align_model (#4565), app::modeled_threads (#6374).
 
-#[path = "commands_undo/model_groups.rs"]
-mod model_groups;
+#[path = "commands_undo/model_groups.rs"] mod model_groups;
 // #5985: shared geometries (named pick lists).
 #[path = "commands_undo/shared_geometry.rs"]
 mod shared_geometry;
 #[path = "commands_undo/model_duplicate.rs"]
 mod model_duplicate;
+#[path = "commands_undo/model_threads.rs"] mod model_threads; // #6374: the modeled threads of a STEP model
 
 // #4565: one model's picked face onto the setup Z plane - the solve.
-#[path = "commands_undo/model_z_solve.rs"]
-mod model_z_solve;
+#[path = "commands_undo/model_z_solve.rs"] mod model_z_solve;
 // #4565: the same, as the one undoable `AlignModelToZPlane`.
 #[path = "commands_undo/model_z_align.rs"]
 mod model_z_align;

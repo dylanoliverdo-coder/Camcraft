@@ -29,7 +29,7 @@ fn armed_slot() -> Harness<'static, ShellUi> {
         crate::actions::target(st, UiTarget::Operation("Slot9".into()));
     }
     h.run_steps(3);
-    assert!(h.query_by_label_contains("Boundary settings do not apply").is_some(), "the Boundary note stays");
+    assert!(h.query_by_label(crate::egui_app::boundary::NOT_USED).is_some(), "the Boundary note stays");
     for hidden in ["Containment", "Inside boundary offset", "Outside boundary offset", "+ Pick a boundary"] {
         assert!(h.query_by_label(hidden).is_none(), "a Slot hides '{hidden}'");
     }

@@ -92,7 +92,7 @@ fn op_dropdown_icon_and_label_follow_menu_metrics() {
     std::fs::create_dir_all(&dir).expect("create test theme dir");
     let path = dir.join("wide_pad.json");
     std::fs::write(&path, json).expect("write test theme file");
-    theme_set(&h.state_mut().state.world, &ThemeRef::File(path.to_string_lossy().into_owned()));
+    theme_set(&mut h.state_mut().state.session_prefs, &ThemeRef::File(path.to_string_lossy().into_owned()));
     h.run_steps(2);
     let g = theme::current().dropdown();
     assert_eq!((g.pad_x, g.clip_inset_x, g.icon_text_x), (16.0, 8.0, 40.0));

@@ -44,6 +44,8 @@ pub struct Step {
     /// The site tests (#4133): not a cargo command; `site_step::execute` runs it, and a missing tool
     /// gives the row that this says.
     pub site: Option<crate::site_step::Missing>,
+    /// An xtask check run in-process, not a cargo command (#6886: the boundary ratchet, `boundary::not_cargo`).
+    pub internal: bool,
 }
 
 impl Step {
@@ -54,6 +56,7 @@ impl Step {
             in_ui: dir == "ui",
             expect_fail: None,
             site: None,
+            internal: false,
         }
     }
     pub fn with(mut self, more: &[String]) -> Step {

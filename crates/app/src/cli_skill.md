@@ -19,6 +19,15 @@ commands to a CamCraft window that is open on this machine.
   running windows. `camcraft-cli --ui call <tool> '<json-args>'` runs one MCP
   tool in that window. The change shows at once and Ctrl+Z in the window undoes
   it. Use `--window <pid|project>` when more than one window runs.
+- A call that writes a file or posts G-code in that window needs the operator's
+  approval. The first call exits `1` and says `approval pending`: the window
+  shows the tool and each path as an absolute path with Approve and Refuse.
+  Tell the user to answer in the window, then send the same call again. An
+  approval covers that one call once, for 5 minutes, for the open document. A
+  refusal says so and writes nothing. You cannot approve your own request.
+  While one request waits, another gated call is refused (`another approval
+  request ... waits`); send it again after the answer. `approval unavailable`
+  means another prompt covers the window: no request is open.
 - A job script on that window: `camcraft-cli --ui script <job.js>` runs each
   `cam` verb in the window, each its own undo step there.
 

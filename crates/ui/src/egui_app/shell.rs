@@ -226,14 +226,14 @@ pub(crate) fn shell_layout(
     // pane, so the kit reads its words from the catalog.
     super::browser_pane::cut_recipe_dialog::window(ui.ctx(), state);
     super::guided_setup::window(ui.ctx(), state);
-    // #1874: the length unit of a STEP file that states none.
-    super::step_units_prompt::window(ui.ctx(), state);
+    super::step_units_prompt::window(ui.ctx(), state); // #1874: the length unit of a STEP file that states none.
     // #1863: the DXF units prompt (None on a fresh State).
     super::dxf_units_dialog::window(ui.ctx(), state);
     // #3608: the changed-on-disk prompt of a held Save (None on a fresh State).
     super::overwrite_prompt::window(ui.ctx(), state);
     // #5489: the machine-mode prompt (None on a fresh State).
     super::machine_mode_prompt::window(ui.ctx(), state);
+    super::kit_prompt::live_approval::window(ui.ctx(), state); // #7033: a live call waits for the operator.
     // #107: the unsaved-changes prompt, last so it sits over everything.
     unsaved_prompt::window(ui.ctx(), state);
     drop(windows);
@@ -369,7 +369,7 @@ fn viewport_panel(
     // it takes its strip before the image, and draws only while the
     // sheet is armed (a snapshot with no verdict sees zero churn). The
     // sentence is re-derived from the frozen verdict every frame through
-    // the one pure string (actions::deviate_readout - the status line
+    // the one pure string (program_readout, #7052 - the status line
     // says the same thing at arming time, from the same function). The
     // buttons fly the camera to the worst rest and gouge cells: a
     // located verdict you cannot look at is only half located. Ephemeral
@@ -377,8 +377,8 @@ fn viewport_panel(
     if let Some(ps) = &state.program_sim {
         let mut fly: Option<[f64; 3]> = None;
         let mut export = false;
+        ui.add(egui::Label::new(crate::program_readout::program_readout(ps, state.units())).wrap()); // #7052: own row, wraps
         ui.horizontal(|ui| {
-            ui.label(crate::actions::deviate_readout(&ps.dev, state.units()));
             if ps.dev.rest_cells > 0
                 && let Some(q) = ps.dev.max_rest_at
                 && ui.button("Frame rest").on_hover_text("Look at the worst uncut cell").clicked()
@@ -909,7 +909,7 @@ fn viewport_panel(
             let mvp = state.cam.mvp(aspect);
             // M13.4: the rings wear the colour-vision palette (Off's
             // rest/gouge round to the 250,184,51 / 230,46,36 they were).
-            let pal = super::colorvision::palette_of(&state.world);
+            let pal = super::colorvision::palette_of(&state.session_prefs);
             for (q, col) in [
                 (ps.dev.max_rest_at, super::colorvision::ink(pal.rest)),
                 (ps.dev.max_gouge_at, super::colorvision::ink(pal.gouge)),

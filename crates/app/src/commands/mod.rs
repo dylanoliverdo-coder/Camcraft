@@ -6,6 +6,7 @@
 // M13.2: workpiece material + the feeds-and-speeds suggestion.
 pub mod accessory;
 pub mod batch;
+mod history_read;
 mod history_undo;
 pub mod builtin_vise;
 pub mod cutting_data;
@@ -133,6 +134,7 @@ use flecs_ecs::prelude::World;
 
 pub use accessory::{AccessoryPlacement, InsertAccessory, SetAccessory};
 pub use batch::BatchCommand;
+pub use history_read::Revision;
 pub use builtin_vise::{InsertVise, SetVise, VisePlacement};
 pub use cutting_data::{ApplyCuttingData, SetWorkMaterial};
 pub use delete_entity::DeleteEntity;
@@ -338,6 +340,7 @@ pub struct History {
     groups: Vec<GroupFrame>,
     identity: u64,
     saved: Option<usize>,
+    revision: Revision,
 }
 
 impl Default for History {
@@ -348,6 +351,7 @@ impl Default for History {
             groups: Vec::new(),
             saved: Some(0),
             identity: next_history_id(),
+            revision: Revision::next(),
         }
     }
 }
@@ -355,6 +359,7 @@ impl Default for History {
 impl History {
     pub fn execute(&mut self, world: &World, command: impl Command + 'static) {
         tracing::debug!(command = command_name(&command), "execute");
+        self.keep_state_before_group_change();
         if self.saved.is_some_and(|depth| depth > self.done.len()) {
             self.saved = None;
         }
@@ -365,48 +370,7 @@ impl History {
             command: Box::new(command),
         });
         self.redo.clear();
-    }
-
-    /// Begin a labelled undo group (`BatchCommand`) so commands executed
-    /// before [`Self::commit_group`] fold into one undo/redo step (#1942).
-    pub fn begin_group(&mut self, label: impl Into<String>) {
-        self.groups.push(GroupFrame {
-            label: label.into(),
-            start_len: self.done.len(),
-        });
-    }
-
-    /// Fold commands executed since the matching [`Self::begin_group`] into
-    /// one [`BatchCommand`] undo step. Empty groups add nothing and return `false`.
-    pub fn commit_group(&mut self) -> bool {
-        let Some(frame) = self.groups.pop() else {
-            return false;
-        };
-        batch::commit_frame(frame, &mut self.done, &mut self.saved)
-    }
-
-    /// Close the innermost open group without collapsing its commands into one batch.
-    pub fn cancel_group(&mut self) -> bool {
-        self.groups.pop().is_some()
-    }
-
-    /// True while an undo group opened by [`Self::begin_group`] is active.
-    #[must_use]
-    pub fn in_group(&self) -> bool {
-        !self.groups.is_empty()
-    }
-
-    /// Label of the top committed [`BatchCommand`], if any.
-    #[must_use]
-    pub fn top_label(&self) -> Option<&str> {
-        self.done.last().and_then(|entry| entry.label.as_deref())
-    }
-
-    /// Id of the newest undo step, if any (#5890: the pick step a
-    /// double-click folds into).
-    #[must_use]
-    pub fn top_id(&self) -> Option<u64> {
-        self.done.last().map(|entry| entry.id)
+        self.bump_revision();
     }
 
     /// Undo the newest step only when it is the step `id`; `false` and no
@@ -429,48 +393,13 @@ impl History {
         self.redo.clear();
         self.groups.clear();
         self.saved = Some(0);
+        self.bump_revision();
     }
 
     /// Record the current position as the saved state (after a save or a
-    /// load succeeded).
+    /// load succeeded). Not a content change: the revision stays.
     pub fn mark_clean(&mut self) {
         self.saved = Some(self.done.len());
-    }
-
-    /// True when the document differs from the last save or load: the
-    /// history position is not the recorded saved position.
-    pub fn is_dirty(&self) -> bool {
-        self.saved != Some(self.done.len())
-    }
-
-    pub fn can_undo(&self) -> bool {
-        !self.done.is_empty()
-    }
-
-    pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
-    }
-
-    /// Number of committed commands currently on the undo stack.
-    #[must_use]
-    pub fn done_len(&self) -> usize {
-        self.done.len()
-    }
-
-    /// Identity of the document timeline; clearing history starts a new timeline.
-    #[must_use]
-    pub fn identity(&self) -> u64 {
-        self.identity
-    }
-
-    /// Exact committed entries, preserved by Undo/Redo and unique across replacement edits.
-    #[must_use]
-    pub fn done_entry_ids(&self) -> Vec<u64> {
-        self.done.iter().map(|entry| entry.id).collect()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.done.is_empty() && self.redo.is_empty()
     }
 }
 

@@ -16,6 +16,10 @@
 //! Gate map (M4.4): covers app::mcp, app::posting, app::posting_sim,
 //! app::stock_sim, sim::stock_sim, motion::machining2d.
 
+// #6123: the exact status word of a current operation row.
+#[path = "common/status_word.rs"]
+mod status_word;
+
 use camcraft_app::mcp::Server;
 
 use serde_json::{json, Value};
@@ -94,8 +98,8 @@ fn contour_job(tag: &str) -> Value {
     let add = json!({ "kind": "2D Contour", "tool": "EM-0600-4FL", "name": "Contour1", "source": "StepBlock" });
     ok(&mut s, &mut id, "add_operation", add);
     let generated = ok(&mut s, &mut id, "generate", json!({}));
-    assert_eq!(generated["generated"][0]["status"], json!("ok"), "{generated}");
     let ver = ok(&mut s, &mut id, "verify", json!({}));
+    status_word::assert_word(&generated["generated"][0], &ver);
     let _ = std::fs::remove_dir_all(&dir);
     ver
 }

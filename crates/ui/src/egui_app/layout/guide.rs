@@ -54,7 +54,6 @@ pub(crate) fn navigation_bar(
     last: bool,
     blocked: Option<&str>,
 ) -> Option<Direction> {
-    let t = super::super::theme::current();
     let forward = if last { "Finish" } else { "Next" };
     let actions = [
         super::Action {
@@ -67,9 +66,7 @@ pub(crate) fn navigation_bar(
         super::Action { label: forward, kind: super::ActionKind::Primary, enabled: blocked.is_none(), hint: None, why_not: blocked },
         super::Action { label: "Cancel", kind: super::ActionKind::Secondary, enabled: true, hint: None, why_not: None },
     ];
-    // No destructive action here, so the danger ink is never painted.
-    let inks = super::BarInks { danger: t.text };
-    match super::action_bar(ui, &actions, &inks)? {
+    match super::action_bar(ui, &actions)? {
         0 => Some(Direction::Back),
         1 if last => Some(Direction::Finish),
         1 => Some(Direction::Next),

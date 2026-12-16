@@ -116,3 +116,35 @@ fn a_sheet_is_a_sheet_body() {
     assert_eq!(t.bodies[0].kind, BodyKind::Sheet);
     assert_eq!(t.faces.len(), 5);
 }
+
+/// #6594 (owner decision O4): each edge of a solid carries the gap that the
+/// import measured, on the right edge of the right body; a sheet's edges are
+/// not measured. A measured gap is never under the true gap of the file.
+#[test]
+fn each_solid_edge_carries_its_measured_gap() {
+    let m = step::parse_open(&bytes("box.step"), BUDGET, CHORD).expect("imports");
+    let gaps: Vec<Option<f64>> = kept(&m).edges.iter().map(|e| e.gap_mm).collect();
+    assert_eq!(gaps.len(), 12);
+    assert!(gaps.iter().all(|g| g.is_some_and(|g| (0.0..1e-3).contains(&g))), "a clean box has a near-zero gap on each edge: {gaps:?}");
+    let m = step::parse_open(&bytes("sample_ap214.step"), BUDGET, CHORD).expect("imports");
+    let t = kept(&m);
+    for b in &t.bodies {
+        let measured = t.edges[b.edges.clone()].iter().filter(|e| e.gap_mm.is_some()).count();
+        assert!(measured > 0, "body {b:?} has no measured edge");
+    }
+    let m = step::parse_open(&bytes("edge_gap/edge_gap_018_stated_010.step"), BUDGET, CHORD).expect("imports at reduced fidelity");
+    let widest = kept(&m).edges.iter().filter_map(|e| e.gap_mm).fold(0.0, f64::max);
+    assert!(widest >= 0.018 - 1e-6, "the measured gaps are never under the true 0.018 mm gap: {widest}");
+}
+
+#[test]
+fn a_sheet_edge_is_not_measured() {
+    let text = String::from_utf8(bytes("box.step")).expect("text");
+    let sheet = text
+        .replace("#16 = MANIFOLD_SOLID_BREP('', #17);", "#16 = SHELL_BASED_SURFACE_MODEL('', (#17));")
+        .replace("#17 = CLOSED_SHELL('', (#18, #25, #32, #39, #46, #53));", "#17 = OPEN_SHELL('', (#18, #25, #32, #39, #46));");
+    let m = step::parse_open(sheet.as_bytes(), BUDGET, CHORD).expect("the sheet lands");
+    let t = table(&m);
+    assert!(!t.edges.is_empty());
+    assert!(t.edges.iter().all(|e| e.gap_mm.is_none()), "a sheet edge is marked not measured");
+}

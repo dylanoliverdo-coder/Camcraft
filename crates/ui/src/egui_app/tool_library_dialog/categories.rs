@@ -104,12 +104,28 @@ pub(super) fn draw(ui: &mut Ui, counts: &[(ToolCategory, usize)], total: usize, 
 }
 
 /// One category row: the name as a selectable label, the count at the
-/// column's right (none for an empty category).
+/// column's right (none for an empty category). #7023: the count takes
+/// its room first and the name is cut to what is left, so a long name
+/// never runs under its count.
 fn row(ui: &mut Ui, selected: bool, text: &str, n: usize) -> bool {
+    let gap = ui.spacing().item_spacing.x;
+    let count = (n > 0).then(|| n.to_string());
+    // The room of the digits from the font's glyph widths (each digit's own): no layout and no
+    // allocation in the frame (crates/ui/AGENTS.md, Frame cost).
+    let count_w = count.as_ref().map_or(0.0, |c| {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        ui.ctx().fonts_mut(|f| c.chars().map(|d| f.glyph_width(&font, d)).sum::<f32>()) + gap
+    });
+    let name_w = (ui.available_width() - count_w).max(0.0);
     ui.horizontal(|ui| {
-        let clicked = ui.selectable_label(selected, text).clicked();
-        if n > 0 {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.weak(n.to_string()));
+        let clicked = ui
+            .scope(|ui| {
+                ui.set_max_width(name_w);
+                ui.add(egui::Button::selectable(selected, text).truncate()).on_hover_text(text).clicked()
+            })
+            .inner;
+        if let Some(c) = count {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.weak(c));
         }
         clicked
     })

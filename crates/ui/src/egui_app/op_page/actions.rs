@@ -17,7 +17,7 @@ use crate::start_exit_pick;
 use crate::state::{CommandKind, ErrorScope, State};
 
 use super::super::colorvision::text_inks;
-use super::super::layout::{Action, ActionKind, BarInks, action_bar};
+use super::super::layout::{Action, ActionKind, action_bar};
 use super::REFUSAL_LINK_HINT;
 use crate::operation_state::{OperationState, Word};
 
@@ -71,13 +71,13 @@ pub(super) fn actions(ui: &mut Ui, state: &mut State, target: &str, live: Option
     let apply_hint = crate::feedback::apply_hint(live.map(|o| &o.params), &state.op_ui.params, unchanged);
     let has_path =
         exists && model::find_by_name(&state.world, target).is_some_and(|e| model::has_toolpath(&state.world, &e));
-    let inks = text_inks(ui, &state.world);
+    let inks = text_inks(ui, &state.session_prefs);
     // #5887: a generation failure that stands on the operation is told in
     // the Issues card, once. The page does not repeat it; the spot it names
     // stays a link, in its own short words. A refusal of another kind (the
     // worker did not start, a pick refused) is never hidden.
     let stored = model::find_by_name(&state.world, target)
-        .is_some_and(|e| OperationState::of(&state.world, &e).word == Word::Failed);
+        .is_some_and(|e| OperationState::read(state, &e).word == Word::Failed);
     let msg = state.error_for(ErrorScope::Operation).map(str::to_owned);
     let told_in_issues = stored && msg.as_deref().is_some_and(|m| m.starts_with(crate::gen_worker::GENERATE_FAILED));
     if told_in_issues {
@@ -167,8 +167,7 @@ pub(super) fn actions(ui: &mut Ui, state: &mut State, target: &str, live: Option
         _ => true,
     };
     let (keys, bar): (Vec<Verb>, Vec<Action<'_>>) = all.into_iter().filter(|(v, _)| shown(*v)).unzip();
-    let bar_inks = BarInks { danger: inks.error };
-    match action_bar(ui, &bar, &bar_inks).and_then(|i| keys.get(i).copied()) {
+    match action_bar(ui, &bar).and_then(|i| keys.get(i).copied()) {
         Some(Verb::Generate) => {
             start_exit_pick::disarm(state);
             state.generate_operation(target);

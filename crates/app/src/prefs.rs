@@ -3,9 +3,10 @@
 //! kept per user in the OS config folder beside the recent-files list
 //! and survive restarts; no project file carries them.
 //!
-//! The values live in the world as the `ThemeRef` / `ColorVision`
-//! singletons the shell reads every frame; this module only reads and
-//! writes the file. A missing file is a quiet default start; an
+//! #6893: in a running session the two values live in [`SessionPrefs`],
+//! which the window owns beside its document and the shell reads every
+//! frame - never in a document world, so New and Open cannot touch them.
+//! This module reads and writes the file. A missing file is a quiet default start; an
 //! unreadable or corrupt one, or a value this build does not know, is a
 //! default start too, with the reason returned for the status line -
 //! never a crash. A theme FILE reference is kept as written even when
@@ -45,6 +46,15 @@ use crate::schema::{ColorVision, ThemeRef};
 pub const FILE_NAME: &str = "prefs.json";
 /// The format tag the file carries; any other tag is refused.
 pub const FORMAT: &str = "camcraft-prefs/1";
+
+/// The theme and colour vision in force for this session (#6893): the
+/// window owns one, outside every document world. The commands
+/// `theme_set` / `color_vision_set` change it; a file load fills it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SessionPrefs {
+    pub theme: ThemeRef,
+    pub color_vision: ColorVision,
+}
 
 /// What the user chose for the screen.
 #[derive(Clone, Debug, PartialEq)]

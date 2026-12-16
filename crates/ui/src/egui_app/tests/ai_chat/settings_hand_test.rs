@@ -357,3 +357,25 @@ fn local_test_shows_testing_then_a_named_result() {
     );
     assert!(empty.is_ok_and(|text| text.starts_with("Ollama is running")));
 }
+
+/// #6300 slice D: a failed provider run is a row of the Issues card; the key
+/// entry window shows the word, not the reason; a run that works removes the row.
+#[test]
+fn a_failed_provider_run_is_a_row_and_the_key_entry_shows_only_the_word() {
+    use crate::egui_app::issues_card::rows::{self, Fix};
+    const REASON: &str = "host-6300 refused the request with code 7";
+    let backend = Recorder::new(Err(REASON));
+    let mut h = harness(backend.clone(), "Anthropic (Cloud)");
+    let row = rows::collect(&h.state().state).into_iter().find(|r| r.fix == Fix::Dismiss("AI provider".into()));
+    assert!(row.is_some_and(|r| r.cause.contains(REASON)), "the reason is a row of the card");
+    assert!(h.state().state.issues_view.reasons.get("AI provider").is_some_and(|r| r.contains(REASON)));
+    h.state_mut().state.ai_chat.settings.editing = true;
+    h.run_steps(2);
+    assert!(h.query_all_by_label("Provider check failed - see Issues").count() >= 2, "the panel and the key entry say the word");
+    let shown = h.query_all_by_label_contains(REASON).count();
+    assert_eq!(shown, 0, "the reason shows on no page and in no window");
+    *backend.status.lock().expect("status") = Ok("Ready (key from keychain)".into());
+    h.state_mut().state.ai_chat.settings.start(SettingsAction::Check);
+    settle(&mut h);
+    assert!(h.state().state.issues_view.reasons.get("AI provider").is_none(), "a run that works removes the row");
+}

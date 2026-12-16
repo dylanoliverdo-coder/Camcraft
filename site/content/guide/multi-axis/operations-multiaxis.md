@@ -306,6 +306,7 @@ along it: Rotary Parallel".
 <!-- catalog:examples:start -->
 **Example cases**
 
+- [multiaxis/wrap-right-inch](https://github.com/NeoTech/Camcraft/tree/main/examples/catalog/multiaxis/wrap-right-inch)
 - [multiaxis/wrapped](https://github.com/NeoTech/Camcraft/tree/main/examples/catalog/multiaxis/wrapped)
 <!-- catalog:examples:end -->
 

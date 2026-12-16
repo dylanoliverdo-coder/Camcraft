@@ -190,8 +190,8 @@ fn contour_do_not_touch_keeps_full_tool_clear_of_protected_face_and_edge() {
         "picks": [{ "model": "tower", "id": tower_top_face }]
     }));
     let tgen = c.ok("generate", json!({ "name": tilted }));
-    assert_eq!(tgen["generated"][0]["status"], json!("ok"), "{tgen}");
     let tver = c.ok("verify", json!({ "name": tilted }));
+    crate::common::status_word::assert_word(&tgen["generated"][0], &tver);
     assert!(
         !tver["findings"].as_array().is_some_and(|fs| fs.iter().any(|f| f["kind"] == json!("avoid_hit"))),
         "tilted Contour must have zero avoid_hit findings: {tver}"
@@ -410,8 +410,8 @@ fn contour_modes_picked_open_and_dxf_sketch_stay_clear() {
         "picks": [{ "model": "tower", "id": tower_top_face }]
     }));
     let sgen = c.ok("generate", json!({ "name": sk_op }));
-    assert_eq!(sgen["generated"][0]["status"], json!("ok"), "{sgen}");
     let sver = c.ok("verify", json!({ "name": sk_op }));
+    crate::common::status_word::assert_word(&sgen["generated"][0], &sver);
     assert!(finding_kinds(&sver).is_subset(&plain), "protection added a finding: {sver}");
     assert!(!finding_kinds(&sver).contains("avoid_hit"), "sketch Contour must have zero avoid_hit findings: {sver}");
 

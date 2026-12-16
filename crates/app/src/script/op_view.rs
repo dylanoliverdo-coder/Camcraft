@@ -18,17 +18,21 @@ pub(crate) fn ops_view(env: &Env) -> Value {
     )
 }
 
-/// One operation as the script sees it: the tree row, plus the cached
-/// path's warnings when the caller is asking for a verdict.
+/// One operation as the script sees it: the tree row with its warning
+/// counts, plus the warnings themselves when the caller is asking for a
+/// verdict. #6123: a current path with a blocking warning is "unsafe".
 pub(crate) fn op_view(env: &Env, name: &str, entity: &Entity, warnings: bool) -> Value {
     let op = model::operation_of(&env.world, entity);
     let status = crate::operation::status_of(&env.world, entity);
+    let hold = crate::operation::post_hold(&env.world, entity);
     let mut row = json!({
         "name": model::operation_label(&env.world, name, entity),
         "key": name,
         "kind": op.as_ref().map(|o| o.params.kind().info().label).unwrap_or("?"),
         "setup": op.as_ref().and_then(|o| o.setup.clone()),
-        "status": st_str(status),
+        "status": crate::operation::status_word(status, &hold),
+        "warning_count": hold.warnings,
+        "blocking": hold.blocking,
     });
     if let Some(rpm) = op.as_ref().and_then(|o| o.spindle_rpm) {
         row["spindle_rpm"] = json!(rpm);
@@ -65,22 +69,14 @@ pub(crate) fn failure_view(world: &flecs_ecs::prelude::World, entity: &Entity, s
     crate::operation::failure_of(world, entity).map(|f| json!({ "message": f.message, "at": f.at }))
 }
 
-/// #5942: a current path that skipped edge stretches reads `incomplete`
-/// with the count in `skipped`; each other row stays as it is (the
-/// `skipped` key is absent). The gates read `OpStatus`, not this word.
+/// A current path reports its skipped edge count. Skips change `ok` to
+/// `incomplete` (#5942). A post refusal keeps its own status word (#6123).
 pub(crate) fn mark_incomplete(world: &flecs_ecs::prelude::World, entity: &Entity, status: OpStatus, row: &mut Value) {
     let skipped = crate::operation::skipped_of(world, entity);
     if status == OpStatus::Ok && skipped > 0 {
-        row["status"] = json!("incomplete");
         row["skipped"] = json!(skipped);
-    }
-}
-
-pub(crate) fn st_str(s: OpStatus) -> &'static str {
-    match s {
-        OpStatus::Ok => "ok",
-        OpStatus::Stale => "stale",
-        OpStatus::Never => "never",
-        OpStatus::Failed => "failed",
+        if row["status"].as_str() == Some("ok") {
+            row["status"] = json!("incomplete");
+        }
     }
 }

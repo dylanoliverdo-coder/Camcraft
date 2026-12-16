@@ -34,7 +34,7 @@ pub(crate) fn browser_state(state: &State) -> Option<ChipState> {
         total += 1;
         // The one operation state (#5488): the tree row and the band count
         // the same warnings.
-        let st = OperationState::of(w, &e);
+        let st = OperationState::read(state, &e);
         warned += st.warnings;
         match st.word {
             Word::Blocked => blocked += 1,
@@ -71,14 +71,15 @@ pub(crate) fn properties_state(state: &State) -> Option<ChipState> {
     let UiTarget::Operation(name) = &state.ui_target else { return None };
     let w = &state.world;
     let e = model::find_by_name(w, name)?;
-    let st = OperationState::of(w, &e);
+    let st = OperationState::read(state, &e);
     let count = st.warning_count_text();
     Some(match st.word {
         // #6185: the chip is the word; every reason is a row of the Issues card.
         Word::Blocked => chip(ChipTone::Attention, "Blocked", ""),
         Word::Failed => chip(ChipTone::Attention, "Failed", ""),
         Word::UpToDate => chip(ChipTone::Ok, "Up to date", ""),
-        Word::PostRefused => chip(ChipTone::Attention, format!("Post refused \u{b7} {count}"), ""),
+        // #6123: the reason is the Issues card's; no trailing separator.
+        Word::PostRefused => chip(ChipTone::Attention, if count.is_empty() { "Post refused".to_owned() } else { format!("Post refused \u{b7} {count}") }, ""),
         Word::Incomplete => chip(ChipTone::Attention, "Incomplete", ""),
         Word::Review => chip(
             ChipTone::Attention,

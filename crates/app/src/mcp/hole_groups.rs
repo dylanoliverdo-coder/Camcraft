@@ -42,6 +42,23 @@ fn hole_view(h: &Hole) -> Value {
     })
 }
 
+/// Where the centres of `holes` came from (#6594 S2): how many from the
+/// model's B-rep cylinder faces, how many from the mesh fit, and why.
+fn centre_view(world: &flecs_ecs::prelude::World, setup: Option<&str>, src: &SrcRef, holes: &[Hole]) -> Result<Value, String> {
+    let sources = operation::hole_centre_sources(world, setup, src, holes).map_err(|e| e.to_string())?;
+    let brep = sources.iter().filter(|s| matches!(s, operation::HoleCentreSource::Brep { .. })).count();
+    let mut why: Vec<&str> = sources
+        .iter()
+        .filter_map(|s| match s {
+            operation::HoleCentreSource::MeshFit { why } => Some(why.as_str()),
+            operation::HoleCentreSource::Brep { .. } => None,
+        })
+        .collect();
+    why.sort_unstable();
+    why.dedup();
+    Ok(json!({ "brep_face": brep, "mesh_fit": sources.len() - brep, "mesh_fit_reasons": why }))
+}
+
 fn group_view(env: &Env, idx: usize, g: &HoleGroup) -> Value {
     let suggested = HoleOpKind::default_for(&env.world, g);
     json!({
@@ -133,12 +150,15 @@ fn detect_for_model(env: &mut Env, a: &Map<String, Value>, model_name: &str) -> 
     let groups = operation::detect_hole_groups(&env.world, setup.as_deref(), &src)?;
     let hole_count: usize = groups.iter().map(|g| g.holes.len()).sum();
     let rows: Vec<Value> = groups.iter().enumerate().map(|(i, g)| group_view(env, i, g)).collect();
+    let found: Vec<Hole> = groups.iter().flat_map(|g| g.holes.iter().copied()).collect();
+    let centres = centre_view(&env.world, setup.as_deref(), &src, &found)?;
     let mut out = json!({
         "model": model_name,
         "frame": "world",
         "hole_count": hole_count,
         "group_count": groups.len(),
         "groups": rows,
+        "centre_source": centres,
     });
     let Some(indices) = parse_create_indices(a, groups.len())? else {
         if a.get("operations").is_some_and(|v| !v.is_null()) {
@@ -204,6 +224,12 @@ fn detect_for_op(env: &mut Env, a: &Map<String, Value>, op_name: &str) -> Result
     };
     let operation::DetectedHoles { params: next, skipped, undersize, counterbores } =
         operation::detect_holes_filtered(&env.world, &key, &op.params, op.setup.as_deref(), &op.src, &filter)?;
+    // An external thread lists bosses, which no hole face answers.
+    let stored: &[Hole] = match &next {
+        OpParams::Drill { holes, .. } | OpParams::Bore { holes, .. } | OpParams::Thread { holes, external: false, .. } => holes,
+        _ => &[],
+    };
+    let centres = centre_view(&env.world, op.setup.as_deref(), &op.src, stored)?;
     let (holes, radial) = match &next {
         OpParams::Drill { holes, cross, .. } => (holes.len(), cross.len()),
         OpParams::Bore { holes, .. } | OpParams::Thread { holes, .. } => (holes.len(), 0),
@@ -218,6 +244,7 @@ fn detect_for_op(env: &mut Env, a: &Map<String, Value>, op_name: &str) -> Result
         "skipped": skipped,
         "undersize": undersize,
         "counterbores": counterbores,
+        "centre_source": centres,
         "status": "stale"
     }))
 }

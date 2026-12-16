@@ -4,11 +4,14 @@
 //! (an edit, an undo of a generation, a delete), so the UI never writes
 //! old parameters over newer ones.
 //!
-//! Gate map: covers app::commands::operation (generate).
+//! Gate map: covers app::commands::operation (generate), app::jobs.
 //! Provenance: our own tests over our own commands; no HSMWorks material.
 
 mod area_support;
 mod common;
+// #6891: the job service that lands a staged generation.
+#[path = "generate_staged/jobs.rs"]
+mod job_service;
 
 use area_support::*;
 use camcraft_app::commands::{CreateSetup, DeleteOperation, GenerateOperation, StagedGeneration};

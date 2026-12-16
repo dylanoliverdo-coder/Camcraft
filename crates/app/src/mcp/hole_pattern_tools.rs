@@ -14,6 +14,7 @@ use super::edit::{kind_index, patched};
 use super::tools::{opt_str, req_str, Tool};
 use crate::geo2d::Point2;
 use crate::hole_pattern_op::{self, HoleKind, HolePatternSpec, SpotSpec};
+use crate::operation;
 use crate::script::Env;
 use camcraft_geometry::hole_pattern::{CircleSpacing, HolePattern};
 
@@ -138,7 +139,12 @@ fn add_hole_pattern(env: &mut Env, a: &Map<String, Value>) -> Result<Value, Stri
     if patch.contains_key("holes") {
         return Err("the pattern makes the holes - leave \"holes\" out of params".into());
     }
-    let name = opt_str(a, "name")?.map_or_else(|| hole_pattern_op::free_name(&env.world, kind.label()), str::to_owned);
+    let name = match opt_str(a, "name")? {
+        Some(n) => n.to_owned(),
+        // #6882: the one free-name rule, refused by name when no serial
+        // is free.
+        None => operation::free_name(&env.world, kind.label()).ok_or_else(|| format!("no free name for {}", kind.label()))?,
+    };
 
     let spot = match a.get("spot") {
         None | Some(Value::Null) => None,

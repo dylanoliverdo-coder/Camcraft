@@ -312,13 +312,15 @@ fn legacy_zero_floor_path_and_stamp() {
     assert_eq!(gouges(&warnings), 0, "{warnings:?}");
     let op = camcraft_app::project::collect(&world).entities.into_iter()
         .find(|entity| entity.name == "C").and_then(|entity| entity.operation).expect("saved contour");
-    // These records are from the generated cache on base e3e8b30d4.
+    // These records are from the generated cache on base e3e8b30d4; #7026
+    // moved the seam chord of each level onto its corner arc.
     let expected: Vec<camcraft_app::project::MoveDto> =
         serde_json::from_str(include_str!("contour_auto_level/legacy_zero_moves.json")).expect("base moves");
     assert_eq!(op.cache.expect("saved cache").moves, expected, "zero floor stock changed the moves");
     // GenStamp includes machine-width hash inputs and GENERATOR_OUTPUT_VERSION
-    // (moved 3 -> 6 on main, 6 -> 7 in #6138). The pin is from 64-bit
+    // (moved 3 -> 6 on main, 6 -> 7 in #6138), and the #7026 scoped salt.
+    // The pin is from 64-bit
     // little-endian Rust. The move comparison runs on all targets.
     #[cfg(all(target_pointer_width = "64", target_endian = "little"))]
-    assert_eq!(op.stamp, Some(10_679_054_585_461_418_614), "zero floor stock changed the stamp");
+    assert_eq!(op.stamp, Some(16_489_416_790_721_488_519), "zero floor stock changed the stamp");
 }

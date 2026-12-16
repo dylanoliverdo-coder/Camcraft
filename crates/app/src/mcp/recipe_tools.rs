@@ -15,8 +15,7 @@ use super::setup_tools::{cmd_err, obj};
 use super::tools::{Tool, opt_str, req_str};
 use crate::commands::ApplyCutRecipe;
 use crate::cut_recipe::{self, CutRecipe};
-use crate::model;
-use crate::operation::SrcRef;
+use crate::operation::{free_name, SrcRef};
 use crate::script::Env;
 
 pub(super) const TOOLS: &[Tool] = &[
@@ -95,10 +94,9 @@ fn apply_cut_recipe(env: &mut Env, a: &Map<String, Value>) -> Result<Value, Stri
     let label = recipe.params.kind().info().label;
     let name = match opt_str(a, "name")? {
         Some(n) => n.to_owned(),
-        None => (1..)
-            .map(|n| format!("{label}{n}"))
-            .find(|c| model::name_is_free(&env.world, c))
-            .unwrap_or_else(|| label.to_owned()),
+        // #6882: the one free-name rule, as the UI's apply cut recipe;
+        // refused by name when no serial is free.
+        None => free_name(&env.world, label).ok_or_else(|| format!("no free name for {label}"))?,
     };
     let cmd = ApplyCutRecipe::new(&env.world, &recipe, &name, src).map_err(cmd_err)?;
     env.history.execute(&env.world, cmd);

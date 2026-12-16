@@ -182,14 +182,13 @@ clears the picked closed chains of the letters. A letter's inner loop
 
 ## Typed text for engraving
 
-On the **Stock** page, in the profiles group, **Add text…** opens a form
-for the text, the cap height, the letter spacing, the stock X and Y and
-the angle. **Pick on stock** fills X and Y from a point on the active
-stock top. **Insert text** makes an undoable profile. Choose that profile
-as the **Source** of an Engrave operation and set the tool on the
-operation page. The control is off while the setup has no stock, and a
-refused text stays in the form for you to correct. Opening or starting
-another project clears the text draft.
+Type the text on the Engrave operation page: see
+[Engrave: Typed text](../../operations/operations-2d/#typed-text). On
+the **Stock** page, in the profiles group, **Add text…** opens the same
+form. **Insert text** makes an undoable profile; choose it as the
+**Source** of an Engrave operation. The control is off while the setup
+has no stock, and a refused text stays in the form for you to correct.
+Opening or starting another project clears the text draft.
 
 ## Linked models
 

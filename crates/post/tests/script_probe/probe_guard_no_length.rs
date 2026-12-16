@@ -1,14 +1,14 @@
-//! #6755 (as #6704 for Mazak): a protected probe move (`GUARD`) that
-//! moves no axis. The tool already stands at its target after the move to
-//! its start, so there is nothing to protect. The Fanuc and Doosan posts
-//! wrote a G31 skip block and then left out every per-axis check (each
-//! axis holds still), so the skip had no check after it; the Sinumerik
-//! post wrote a measuring move of no length. None is written now, and a
-//! note says why. A guard that moves one axis keeps its skip and its
-//! check.
+//! #6755 (as #6704 for Mazak) and #7041: a protected probe move (`GUARD`)
+//! that moves no axis. The tool already stands at its target after the
+//! move to its start, so there is nothing to protect. The Fanuc, Doosan
+//! and Haas posts wrote a G31 skip block and then left out every per-axis
+//! check (each axis holds still), so the skip had no check after it; the
+//! Sinumerik post wrote a measuring move of no length. None is written
+//! now, and a note says why. A guard that moves one axis keeps its skip
+//! and its check.
 //! Provenance: our own synthetic stream; the rule of #6704/#6722.
-//! Gate map: covers assets/posts fanuc.cps, doosan-dnm.cps and
-//! sinumerik.cps (onProbeGuard), camcraft_post::post::engine.
+//! Gate map: covers assets/posts fanuc.cps, doosan-dnm.cps, sinumerik.cps
+//! and haas.cps (onProbeGuard), camcraft_post::post::engine.
 
 use camcraft_post::post::engine;
 use serde_json::Value;
@@ -16,6 +16,7 @@ use serde_json::Value;
 const FANUC: &str = include_str!("../../../../assets/posts/fanuc.cps");
 const DOOSAN: &str = include_str!("../../../../assets/posts/doosan-dnm.cps");
 const SINUMERIK: &str = include_str!("../../../../assets/posts/sinumerik.cps");
+const HAAS: &str = include_str!("../../../../assets/posts/haas.cps");
 
 const NOTE: &str = "PROTECTED PROBE MOVE OF NO LENGTH - NOT WRITTEN";
 
@@ -73,4 +74,11 @@ fn doosan_guard_that_moves_no_axis_writes_no_g31() {
 #[test]
 fn sinumerik_guard_that_moves_no_axis_writes_no_measuring_move() {
     assert_no_length_guard_is_not_written(SINUMERIK, "sinumerik", "MEAS=1", "PROBE HIT ON POSITIONING");
+}
+
+/// #7041: the Haas post, default `probeSkipAlarm` position. A guard that
+/// moves no axis wrote `G31` and then no check. Same rule as #6755.
+#[test]
+fn haas_guard_that_moves_no_axis_writes_no_g31() {
+    assert_no_length_guard_is_not_written(HAAS, "haas", "G31", "PROBE HIT ON POSITIONING");
 }

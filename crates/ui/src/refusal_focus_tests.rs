@@ -61,7 +61,7 @@ fn refused() -> State {
 }
 
 fn gouge(state: &State) -> [f32; 3] {
-    crate::egui_app::colorvision::palette_of(&state.world).gouge
+    crate::egui_app::colorvision::palette_of(&state.session_prefs).gouge
 }
 
 #[test]

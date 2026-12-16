@@ -42,7 +42,7 @@ pub(super) fn picker(ui: &mut Ui, state: &mut State, name: &str) {
     }
     match (&refusal, now) {
         (Some(why), StockSource::FromPrevious) => {
-            let ink = super::colorvision::text_inks(ui, &state.world).error;
+            let ink = super::colorvision::text_inks(ui, &state.session_prefs).error;
             // #866: what happened, then what to do - in the page's words.
             super::error_text::error_text(
                 ui,

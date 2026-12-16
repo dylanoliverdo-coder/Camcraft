@@ -25,6 +25,7 @@
 //! colour-science practice. No vendor material consulted.
 
 use camcraft_app::commands::color_vision_of;
+use camcraft_app::prefs::SessionPrefs;
 use camcraft_app::schema::ColorVision;
 use egui::{Color32, Ui};
 
@@ -164,11 +165,11 @@ pub const fn palette_for(mode: ColorVision, light: bool) -> &'static Semantic {
     }
 }
 
-/// The palette the world's view preference selects, on the live
-/// theme's viewport ground.
+/// The palette the session's view preference selects (#6893), on the
+/// live theme's viewport ground.
 #[must_use]
-pub fn palette_of(world: &flecs_ecs::prelude::World) -> &'static Semantic {
-    palette_for(color_vision_of(world), light_ground(theme::current().viewport))
+pub fn palette_of(session: &SessionPrefs) -> &'static Semantic {
+    palette_for(color_vision_of(session), light_ground(theme::current().viewport))
 }
 
 /// A palette colour as egui ink (the located-verdict rings). Half-up
@@ -180,11 +181,11 @@ pub fn ink(c: [f32; 3]) -> Color32 {
     Color32::from_rgb(u(c[0]), u(c[1]), u(c[2]))
 }
 
-/// The page text inks the world's colour-vision mode gives for this
+/// The page text inks the session's colour-vision mode gives for this
 /// panel (the live ground is the visuals' panel fill, the theme's ink).
 #[must_use]
-pub fn text_inks(ui: &Ui, world: &flecs_ecs::prelude::World) -> TextInks {
-    palette_of(world).text_on(ui.visuals().panel_fill)
+pub fn text_inks(ui: &Ui, session: &SessionPrefs) -> TextInks {
+    palette_of(session).text_on(ui.visuals().panel_fill)
 }
 
 fn rgb(c: Color32) -> [f64; 3] {

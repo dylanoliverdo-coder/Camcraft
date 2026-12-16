@@ -205,6 +205,31 @@ fn render_stock_shows_what_the_program_cut() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #7052: faced to the part top, the 60 x 60 blank's ring around the
+/// 40 x 40 part still stands to z 15. The summary is not clean, says
+/// why in `off_part` with the amount and the place, and says what
+/// `clean` covers.
+#[test]
+fn render_stock_reports_the_uncut_outer_ring() {
+    let dir = tmp_dir("ring");
+    let mut s = faced_job(&dir);
+    face_to(&mut s, -5.0);
+    let r = ok(&mut s, "render_stock", json!({ "width": 160, "height": 120 }));
+    let sc = &r["structuredContent"];
+    assert_eq!(sc["clean"], json!(false), "{sc}");
+    assert_eq!(sc["surface_clean"], json!(true), "{sc}");
+    assert!(sc["scope"].as_str().is_some_and(|t| t.contains("off_part")), "{sc}");
+    let o = &sc["off_part"];
+    assert_eq!(o["judged"], json!(true), "{sc}");
+    assert_eq!(o["floor"], json!(0.0), "{sc}");
+    assert!(o["cells"].as_u64().is_some_and(|n| n > 0), "{sc}");
+    assert!(o["volume"].as_f64().is_some_and(|v| (v - 30000.0).abs() < 1500.0), "2000 mm2 x 15 mm of ring: {sc}");
+    assert_eq!(o["max"], json!(15.0), "{sc}");
+    assert_eq!(o["max_at"][2], json!(15.0), "{sc}");
+    assert_eq!(o["xy_bounds"], json!([-30.0, -30.0, 30.0, 30.0]), "{sc}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Facing below the stock's floor leaves no material: a named refusal,
 /// never a picture of a sheet hanging under the block.
 #[test]

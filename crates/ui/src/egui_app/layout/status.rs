@@ -6,9 +6,10 @@
 //! click is returned to the page, which queues its command.
 //!
 //! Provenance: our own layout code over egui's layouts (the vendored
-//! egui 0.36 docs). No vendor material, strings or layouts copied.
+//! egui 0.36 docs) and SolidCraft's public kit (MIT OR Apache-2.0 at the
+//! pinned rev; decision 655). No vendor material, strings or layouts copied.
 
-use egui::{Align, Button, Color32, Label, Layout, RichText, Ui, Vec2};
+use egui::{Align, Label, Layout, RichText, Sense, Ui, Vec2};
 
 /// Width of the status band's accent bar (#655).
 pub(crate) const BAND_BAR_W: f32 = 3.0;
@@ -22,18 +23,19 @@ pub enum Tone {
     Quiet,
 }
 
-/// The one-line coloured status at the top of a page: `line` in its
-/// tone's ink; with `details`, a click expands them as a compact list
-/// (view state, never a command).
-pub fn status_banner(ui: &mut Ui, id: &str, line: &str, ink: Color32, details: &[String]) {
-    let _ = status_banner_located(ui, id, line, ink, details, &[]);
+/// The one-line status at the top of a page, drawn by the kit (#5962):
+/// the kit's check line for Ok, Warn and Error (a tick, "!" or "x" mark
+/// and the line) and its dim status line for Quiet. With `details`, a click
+/// expands them as a compact list (view state, never a command).
+pub fn status_banner(ui: &mut Ui, id: &str, line: &str, tone: Tone, details: &[String]) {
+    let _ = status_banner_located(ui, id, line, tone, details, &[]);
 }
 
 /// [`status_banner`] whose detail lines can be links (#261): a detail
 /// `i` with `links[i]` true reads as a link (hover says so) and a click
 /// on it returns `Some(i)` - the caller decides what it shows. A
 /// missing `links` entry is plain text.
-pub fn status_banner_located(ui: &mut Ui, id: &str, line: &str, ink: Color32, details: &[String], links: &[bool]) -> Option<usize> {
+pub fn status_banner_located(ui: &mut Ui, id: &str, line: &str, tone: Tone, details: &[String], links: &[bool]) -> Option<usize> {
     let key = banner_key(ui, id);
     let mut open: bool = ui.ctx().data(|d| d.get_temp(key)).unwrap_or(false);
     let arrow = if details.is_empty() {
@@ -43,27 +45,24 @@ pub fn status_banner_located(ui: &mut Ui, id: &str, line: &str, ink: Color32, de
     } else {
         "> "
     };
-    let text = RichText::new(format!("{arrow}{line}")).color(ink).strong();
-    // #655: SolidCraft's slim status band - a short accent bar in the
-    // tone's ink left of the line, no box or card around it.
-    let r = ui
-        .horizontal(|ui| {
-            ui.add_space(BAND_BAR_W + ui.spacing().item_spacing.x);
-            ui.add(Label::new(text).sense(egui::Sense::click()).truncate())
-        })
-        .inner;
-    let bar = egui::Rect::from_min_size(
-        egui::pos2(r.rect.left() - BAND_BAR_W - ui.spacing().item_spacing.x, r.rect.top()),
-        Vec2::new(BAND_BAR_W, r.rect.height()),
-    );
-    ui.painter().rect_filled(bar, 1.0, ink);
-    if !details.is_empty() && r.clicked() {
+    let text = format!("{arrow}{line}");
+    let kit_key = format!("camcraft:banner:{id}");
+    let drawn = match tone {
+        Tone::Ok => solidcraft_ui_kit::check_status_line(ui, &kit_key, &text, solidcraft_ui_kit::CheckStatus::Ok),
+        Tone::Warn => solidcraft_ui_kit::check_status_line(ui, &kit_key, &text, solidcraft_ui_kit::CheckStatus::Warning),
+        Tone::Error => solidcraft_ui_kit::check_status_line(ui, &kit_key, &text, solidcraft_ui_kit::CheckStatus::Error),
+        Tone::Quiet => solidcraft_ui_kit::status_line(ui, &text, solidcraft_ui_kit::StatusTone::Dim),
+    };
+    if details.is_empty() {
+        return None;
+    }
+    // The kit's line only hovers; a click toggles the details.
+    let r = ui.interact(drawn.rect, key.with("toggle"), Sense::click());
+    if r.clicked() {
         open = !open;
         ui.ctx().data_mut(|d| d.insert_temp(key, open));
     }
-    if !details.is_empty() {
-        r.on_hover_text(if open { "hide the details" } else { "show the details" });
-    }
+    r.on_hover_text(if open { "hide the details" } else { "show the details" });
     if open { banner_details(ui, key, details, links) } else { None }
 }
 
@@ -114,30 +113,19 @@ pub struct Action<'a> {
     pub why_not: Option<&'a str>,
 }
 
-/// The inks the bar paints with (theme tokens and the colour-vision
-/// palette - never literals).
-pub struct BarInks {
-    pub danger: Color32,
-}
-
 /// The bottom action bar: the primary action filled with the accent,
 /// the secondaries plain, the destructive ones pushed to the far right
 /// in the danger ink. Returns the index of the clicked action.
-pub fn action_bar(ui: &mut Ui, actions: &[Action<'_>], inks: &BarInks) -> Option<usize> {
+pub fn action_bar(ui: &mut Ui, actions: &[Action<'_>]) -> Option<usize> {
     let mut clicked = None;
     ui.separator();
     let draw = |ui: &mut Ui, i: usize, a: &Action<'_>, clicked: &mut Option<usize>| {
-        // #655: the working verbs are SolidCraft kit buttons (its primary
-        // fill and white label - a bold label, the 3:1 tier - and its
-        // normal button). The destructive ones keep the colour-vision
-        // danger ink, a CAM state colour.
+        // #5962: each verb is a kit button: the primary fill, the normal
+        // button, the kit's outlined danger button for a destructive one.
         let mut r = match a.kind {
             ActionKind::Primary => super::kit_primary(ui, a.enabled, a.label),
             ActionKind::Secondary => super::kit_button(ui, a.enabled, false, a.label),
-            ActionKind::Destructive => {
-                let btn = Button::new(RichText::new(a.label).color(inks.danger)).stroke(egui::Stroke::new(1.0, inks.danger));
-                ui.add_enabled(a.enabled, btn.min_size(Vec2::new(0.0, 24.0)))
-            }
+            ActionKind::Destructive => super::kit_danger(ui, a.enabled, a.label),
         };
         if let Some(h) = a.hint {
             r = r.on_hover_text(h);

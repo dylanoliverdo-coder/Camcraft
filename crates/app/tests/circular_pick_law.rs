@@ -13,6 +13,10 @@
 //! Gate map: covers app::operation::generate (depth_law_of, authored_law,
 //! Circular arm), app::posting, app::posting_sim (uncovered).
 
+// #6123: the exact status word of a current operation row.
+#[path = "common/status_word.rs"]
+mod status_word;
+
 mod pocket_support;
 
 use flecs_ecs::prelude::World;
@@ -222,8 +226,8 @@ fn mcp_verify(tag: &str, bottom: f64) -> Value {
     assert_eq!(floor.len(), 1, "the pocket floor: {f}");
     call(&mut s, &mut id, "set_operation_geometry", json!({ "operation": "C1", "picks": floor }));
     let g = call(&mut s, &mut id, "generate", json!({}));
-    assert_eq!(g["generated"][0]["status"], json!("ok"), "{g}");
     let ver = call(&mut s, &mut id, "verify", json!({}));
+    status_word::assert_word(&g["generated"][0], &ver);
     let _ = std::fs::remove_dir_all(&dir);
     ver
 }

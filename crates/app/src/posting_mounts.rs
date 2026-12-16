@@ -243,7 +243,7 @@ fn post_mounts_with(
     explicit: Option<(Option<&PostRef>, &str)>,
     extra: Option<&BTreeMap<String, OptionValue>>,
 ) -> Result<Vec<PostedMount>, String> {
-    refuse_per_op(world, "one file per mount")?;
+    refuse_per_op(world, "one file per mount").and_then(|()| super::preview::option_conflicts(world))?; // #7054
     // #1532: "One file per setup" writes each setup as its own mount's file.
     let mounts = super::setup_change::split(world, program_mounts(world, explicit.is_none()));
     if mounts.len() > 1 && match explicit {

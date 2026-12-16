@@ -53,6 +53,8 @@ pub struct Preview {
     /// #2246: the triangles of the fill (`footprint`, else `region`),
     /// made with the preview, so a still frame never triangulates.
     pub fill: Option<crate::boundary_viz::Fill>,
+    /// #6866: the draft's tilted plane the fill and marks stand on.
+    pub(crate) plane: Option<crate::region_plane::RegionPlane>,
 }
 
 fn key_of(doc: u64, what: &impl std::fmt::Debug) -> u64 {
@@ -381,6 +383,7 @@ pub fn refresh_preview(state: &mut State) {
         (region.is_none() && op.area.has_boundary_edits())
             .then(|| "the Boundary settings leave nothing to preview - Generate names the step".to_owned())
     });
-    let fill = z.and(footprint.as_ref().or(region.as_ref())).and_then(crate::boundary_viz::fill_of);
-    state.boundary_view.preview = z.map(|z| Preview { key, z, region, footprint, refusal, fill });
+    let plane = crate::region_plane::RegionPlane::of(state, &op);
+    let fill = plane.and(z).and(footprint.as_ref().or(region.as_ref())).and_then(crate::boundary_viz::fill_of);
+    state.boundary_view.preview = z.map(|z| Preview { key, z, region, footprint, refusal, fill, plane: plane.flatten() });
 }

@@ -146,7 +146,7 @@ fn body(ui: &mut Ui, state: &mut State, target: &str, live_setup: Option<&str>, 
         .filter(|m| m.starts_with("geometry selection not updated") || m.starts_with("links not updated"))
         .map(str::to_owned);
     if let Some(msg) = refusal.or(door) {
-        super::error_text::error_text(ui, text_inks(ui, &state.world).error, &msg);
+        super::error_text::error_text(ui, text_inks(ui, &state.session_prefs).error, &msg);
     }
     if state.op_ui.src_kind == 1 && !state.op_ui.src_name.is_empty() {
         let n = state.op_ui.src_name.clone();
@@ -269,7 +269,7 @@ fn chips(ui: &mut Ui, state: &mut State, target: &str, pal: &Tokens) {
                 // The label takes the width left and is shortened to fit
                 // (#1688); hovering a shortened label shows it whole.
                 let text = if missing {
-                    RichText::new(&label).color(text_inks(ui, &state.world).missing)
+                    RichText::new(&label).color(text_inks(ui, &state.session_prefs).missing)
                 } else {
                     RichText::new(&label)
                 };

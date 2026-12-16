@@ -15,17 +15,19 @@
 //! worker's flag: the job stops at its next cancel point (a Z level of
 //! the 3D Pocket ladder or the waterline rings, the start and end of its
 //! rest simulation; `camcraft_motion::cancel`), and its result is dropped.
+//! #6891: the worker, the cancel flag and the landing are the app's one
+//! job service (`crate::jobs`), the same as the GUI's.
 
 use std::collections::VecDeque;
 use std::io::{BufRead, Read, Write};
 use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
 use super::{tool_err, tool_ok, Server, MAX_LINE_BYTES};
-use crate::commands::{record_refusal, CommandError, GenRead, GenerateOperation, StagedGeneration};
+use crate::commands::{GenRead, StagedGeneration};
+use crate::jobs::{self, GenRun, Landed, Outcome, Started};
 use crate::model;
 use crate::operation::OpStatus;
 use crate::script::api;
@@ -39,7 +41,7 @@ pub(super) enum Event {
     /// Reading the input failed.
     Failed(std::io::Error),
     /// A worker finished the job of `ticket`.
-    Done { ticket: u64, result: Box<Result<GenerateOperation, CommandError>> },
+    Done { ticket: u64, result: Box<Outcome> },
 }
 
 /// A test hook: each worker waits for one message before it runs.
@@ -57,16 +59,15 @@ struct Running {
     id: Value,
     ticket: u64,
     current: String,
-    /// #6876: the inputs that the current operation's run read.
-    read: GenRead,
+    /// #6891: the current operation's run: what it read (#6876) and the
+    /// worker's cancel flag (#3035).
+    job: GenRun,
     queue: VecDeque<String>,
     unnamed: bool,
     done: Vec<Value>,
     /// #6127: each refusal's text; a refusal does not stop the queue.
     refused: Vec<String>,
     cancelled: bool,
-    /// The worker's cancel flag (#3035): set by a cancel.
-    stop: Arc<AtomicBool>,
 }
 
 impl Server {
@@ -117,7 +118,7 @@ impl Server {
         let Some(bg) = self.bg.as_mut() else { return };
         if let Some(run) = bg.running.as_mut().filter(|r| r.id == *id) {
             run.cancelled = true;
-            run.stop.store(true, Ordering::Relaxed);
+            run.job.cancel();
             run.queue.clear();
             tracing::info!(op = %run.current, "mcp: generate cancelled by the client; its result will be dropped");
         }
@@ -133,7 +134,7 @@ impl Server {
             Err(e) => return Some(answer(&id, tool_err(&format!("generate: {e}")))),
         };
         let unnamed = names.is_empty();
-        self.advance(Running { id, ticket: 0, current: String::new(), read: GenRead::Now, queue, unnamed, done: Vec::new(), refused: Vec::new(), cancelled: false, stop: Arc::new(AtomicBool::new(false)) })
+        self.advance(Running { id, ticket: 0, current: String::new(), job: GenRun::new("", GenRead::Now), queue, unnamed, done: Vec::new(), refused: Vec::new(), cancelled: false })
     }
 
     /// Stage the next operation and hand it to a worker; `None` while a
@@ -141,6 +142,9 @@ impl Server {
     /// operation is noted and the queue goes on.
     fn advance(&mut self, mut run: Running) -> Option<Value> {
         loop {
+            if run.cancelled {
+                return None;
+            }
             let Some(name) = run.queue.pop_front() else {
                 let names: Vec<String> = run.done.iter().filter_map(|op| op["key"].as_str().map(str::to_owned)).collect();
                 return Some(answer(&run.id, match api::outcome_text(&run.refused, &names) {
@@ -156,42 +160,49 @@ impl Server {
             if run.unnamed && crate::operation::status_of(&self.env.world, &entity) == OpStatus::Ok {
                 continue;
             }
+            run.current.clone_from(&name);
             let staged = match StagedGeneration::new(&self.env.world, &name) {
                 Ok(s) => s,
                 Err(e) => {
-                    record_refusal(&self.env.world, &mut self.env.history, &name, &e, GenRead::Now);
-                    run.refused.push(api::refusal_text(&name, &e));
+                    // A refusal at staging lands as each other refusal.
+                    run.job = GenRun::new(name, GenRead::Now);
+                    if let Err(reply) = self.land(&mut run, Err(e), false) {
+                        return Some(reply);
+                    }
                     continue;
                 }
             };
-            run.read = staged.read();
-            run.current = name;
             let Some(bg) = self.bg.as_mut() else {
                 return Some(answer(&run.id, tool_err("generate: the session has no background lane")));
             };
             bg.next_ticket = bg.next_ticket.wrapping_add(1);
             let ticket = bg.next_ticket;
-            match spawn(staged, ticket, Arc::clone(&run.stop), bg.events.clone(), self.gate.clone()) {
-                Ok(()) => {
+            let events = bg.events.clone();
+            let deliver = move |outcome: Outcome| {
+                // The session may have ended; nobody waits for the result then.
+                let _ = events.send(Event::Done { ticket, result: Box::new(outcome) });
+            };
+            match jobs::start(staged, self.gate.clone().map(hold), deliver) {
+                Started::Worker(job) => {
+                    run.job = job;
                     run.ticket = ticket;
-                    bg.running = Some(run);
+                    if let Some(bg) = self.bg.as_mut() {
+                        bg.running = Some(run);
+                    }
                     return None;
                 }
-                // No thread: run the job here, as the synchronous tool does.
-                Err(Some(staged)) => {
-                    if let Err(reply) = self.land(&mut run, staged.finish(), false) {
+                // No thread: the job ran here, as the synchronous tool does.
+                Started::Here(job, outcome) => {
+                    run.job = job;
+                    if let Err(reply) = self.land(&mut run, *outcome, false) {
                         return Some(reply);
                     }
-                }
-                Err(None) => {
-                    let why = format!("generate: {} - the worker could not start", run.current);
-                    return Some(answer(&run.id, tool_err(&why)));
                 }
             }
         }
     }
 
-    fn on_done(&mut self, ticket: u64, result: Result<GenerateOperation, CommandError>) -> Option<Value> {
+    fn on_done(&mut self, ticket: u64, result: Outcome) -> Option<Value> {
         let bg = self.bg.as_mut()?;
         if !bg.running.as_ref().is_some_and(|r| r.ticket == ticket) {
             tracing::info!("mcp: dropped the result of a cancelled generate");
@@ -207,25 +218,25 @@ impl Server {
         }
     }
 
-    /// Write one finished generation through the History, or record and
-    /// note its refusal (#6127, #6876), or the answer that ends the call. A background result
-    /// whose operation changed while it ran is discarded by name (#2257).
-    fn land(&mut self, run: &mut Running, result: Result<GenerateOperation, CommandError>, background: bool) -> Result<(), Value> {
+    /// Land one finished generation through the app's job service (#6891):
+    /// a write, or a refusal that is recorded and noted (#6127, #6876), or
+    /// the answer that ends the call. A background result whose operation
+    /// changed while it ran is discarded by name (#2257).
+    fn land(&mut self, run: &mut Running, outcome: Outcome, background: bool) -> Result<(), Value> {
         let name = run.current.clone();
-        let cmd = match result {
-            Ok(cmd) => cmd,
-            Err(e) => {
-                // #6876: as in the app, the refusal goes on the operation.
-                record_refusal(&self.env.world, &mut self.env.history, &name, &e, run.read);
-                run.refused.push(api::refusal_text(&name, &e));
+        match jobs::land(&self.env.world, &mut self.env.history, &run.job, outcome, background) {
+            Landed::Written => {}
+            // A cancelled call gets no answer (MCP); `advance` stops.
+            Landed::Cancelled => return Ok(()),
+            Landed::Discarded => {
+                let why = format!("generate: {name} - discarded: the operation changed while it generated - generate it again");
+                return Err(answer(&run.id, tool_err(&why)));
+            }
+            Landed::Refused { err, .. } => {
+                run.refused.push(api::refusal_text(&name, &err));
                 return Ok(());
             }
-        };
-        if background && !cmd.still_current(&self.env.world) {
-            let why = format!("generate: {name} - discarded: the operation changed while it generated - generate it again");
-            return Err(answer(&run.id, tool_err(&why)));
         }
-        self.env.history.execute(&self.env.world, cmd);
         let Some(entity) = model::find_by_name(&self.env.world, &name) else {
             return Err(answer(&run.id, tool_err(&format!("generate: {name} - the operation no longer exists"))));
         };
@@ -238,39 +249,19 @@ fn answer(id: &Value, result: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": result })
 }
 
-/// Run `staged` on a worker thread; hand the job back if no thread starts.
-fn spawn(staged: StagedGeneration, ticket: u64, stop: Arc<AtomicBool>, events: SyncSender<Event>, gate: Option<Gate>) -> Result<(), Option<Box<StagedGeneration>>> {
-    let slot = Arc::new(Mutex::new(Some(staged)));
-    let worker_slot = Arc::clone(&slot);
-    let started = std::thread::Builder::new().name("mcp-generate".into()).spawn(move || {
-        let Some(job) = worker_slot.lock().ok().and_then(|mut s| s.take()) else { return };
-        if let Some(gate) = gate
-            && let Ok(rx) = gate.lock()
-        {
+/// The test hook as the worker's first step: wait for one message.
+fn hold(gate: Gate) -> jobs::BeforeRun {
+    Box::new(move || {
+        if let Ok(rx) = gate.lock() {
             let _ = rx.recv();
         }
-        let name = job.name().to_owned();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.finish_cancellable(stop))).unwrap_or_else(|_| {
-            Err(CommandError::Machining(format!(
-                "{name}: internal error - the generator stopped unexpectedly (a bug; please report it)"
-            )))
-        });
-        // The session may have ended; nobody waits for the result then.
-        let _ = events.send(Event::Done { ticket, result: Box::new(result) });
-    });
-    match started {
-        Ok(_) => Ok(()),
-        Err(e) => {
-            tracing::warn!("mcp: no generate worker ({e}); generating on the session thread");
-            Err(slot.lock().ok().and_then(|mut s| s.take()).map(Box::new))
-        }
-    }
+    })
 }
 
 /// A `tools/call` of `generate` that the background lane takes: a request
 /// with an id and no argument but an optional non-empty `name`. Each other
 /// form goes to the synchronous handler, which answers or refuses it.
-fn generate_call(msg: &Value) -> Option<(Value, Vec<Value>)> {
+pub(super) fn generate_call(msg: &Value) -> Option<(Value, Vec<Value>)> {
     let id = tool_call_id(msg, "generate")?;
     let names = match msg.get("params").and_then(|p| p.get("arguments")) {
         None | Some(Value::Null) => Vec::new(),
@@ -368,24 +359,24 @@ mod tests {
     #[test]
     fn a_cancel_sets_the_running_workers_flag() {
         let (events, _rx) = mpsc::sync_channel(1);
-        let stop = Arc::new(AtomicBool::new(false));
+        let job = GenRun::new("First", GenRead::Now);
+        let stop = job.cancel_flag();
         let run = Running {
             id: json!(10),
             ticket: 1,
             current: "First".into(),
-            read: GenRead::Now,
+            job,
             queue: VecDeque::new(),
             unnamed: false,
             done: Vec::new(),
             refused: Vec::new(),
             cancelled: false,
-            stop: Arc::clone(&stop),
         };
         let mut server = Server::new();
         server.bg = Some(Background { events, running: Some(run), next_ticket: 1 });
         server.cancel(&json!(11));
-        assert!(!stop.load(Ordering::Relaxed), "another request's cancel");
+        assert!(!stop.load(std::sync::atomic::Ordering::Relaxed), "another request's cancel");
         server.cancel(&json!(10));
-        assert!(stop.load(Ordering::Relaxed), "the running request's cancel");
+        assert!(stop.load(std::sync::atomic::Ordering::Relaxed), "the running request's cancel");
     }
 }

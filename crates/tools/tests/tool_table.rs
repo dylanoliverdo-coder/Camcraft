@@ -276,16 +276,35 @@ Tool number,Description,Z offset,Diameter,Z offset wear,Diameter wear,Max RPM\n\
 }
 
 #[test]
-fn pathpilot_refuses_threading_tools_without_known_pitch() {
-    for name in ["tap M6x0.5", "tap M6", "thread mill M6x0.5", "single thread mill M6"] {
+fn pathpilot_thread_mill_rows_import_with_the_pitch_unset_and_taps_still_refuse() {
+    // #7153: the PathPilot format has no pitch column, so a thread-mill
+    // row imports with its pitch not set. A tap still refuses: its pitch
+    // is not optional. Neither description supplies an invented pitch.
+    for name in ["tap M6x0.5", "tap M6"] {
         let csv = format!(
             "Mill Tool Table,x - v1,This must be the first row - do not edit\n\
 Tool number,Description,Z offset,Diameter,Z offset wear,Diameter wear,Max RPM\n\
 17,{name},0,6,0,0,0\n"
         );
         let err = parse_controller_table(ToolTableFormat::PathPilot, &csv, Unit::Millimeters)
-            .expect_err("a description must not supply an invented thread pitch");
+            .expect_err("a tap without a pitch refuses by name");
         assert!(err.contains(name) && err.contains("pitch"), "{err}");
+    }
+    for (name, kind) in [
+        ("thread mill M6x0.5", ToolKind::ThreadMill),
+        ("single thread mill M6", ToolKind::ThreadMillSingle),
+    ] {
+        let csv = format!(
+            "Mill Tool Table,x - v1,This must be the first row - do not edit\n\
+Tool number,Description,Z offset,Diameter,Z offset wear,Diameter wear,Max RPM\n\
+17,{name},0,6,0,0,0\n"
+        );
+        let entries = parse_controller_table(ToolTableFormat::PathPilot, &csv, Unit::Millimeters)
+            .expect("a thread mill imports with its pitch not set");
+        assert_eq!(entries[0].name, name);
+        assert_eq!(entries[0].tool.kind, kind);
+        assert_eq!(entries[0].tool.pitch, 0.0, "a description must not supply an invented thread pitch");
+        assert_eq!(entries[0].tool.pitch_min, 0.0);
     }
 }
 

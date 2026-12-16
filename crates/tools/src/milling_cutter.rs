@@ -28,10 +28,13 @@ mod assembly;
 mod error;
 #[path = "milling_cutter_facts.rs"]
 mod facts;
+#[path = "milling_cutter_lead.rs"]
+mod lead;
 #[path = "milling_cutter_seats.rs"]
 mod seats;
 pub use error::MillingError;
 pub use facts::{BodyMaterial, DiameterBasis, IndexableFacts};
+pub use lead::check_lead_angle;
 pub use seats::{SeatAssignment, derive_seats, effective_seats};
 
 /// The most seats one cutter has: a tool record counts 1..=32 flutes.

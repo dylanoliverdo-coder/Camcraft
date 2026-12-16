@@ -293,10 +293,10 @@ fn layout_playback_card_fits_at_both_sizes_and_themes() {
     for size in [Vec2::new(1366.0, 768.0), Vec2::new(1024.0, 640.0)] {
         for theme in [ThemeRef::Dark, ThemeRef::Named("light".to_owned())] {
             let mut h = armed(size);
-            theme_set(&h.state_mut().state.world, &theme);
+            theme_set(&mut h.state_mut().state.session_prefs, &theme);
             h.run_steps(3);
             let laid = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| assert_card_fits(&h, size)));
-            theme_set(&h.state_mut().state.world, &ThemeRef::Dark);
+            theme_set(&mut h.state_mut().state.session_prefs, &ThemeRef::Dark);
             h.run_steps(1);
             if let Err(e) = laid {
                 std::panic::resume_unwind(e);

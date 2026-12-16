@@ -32,17 +32,32 @@ impl Tool {
     /// and geometrically consistent for its kind.
     #[must_use]
     pub fn why_not_sane(&self) -> Option<String> {
-        self.sanity_refusal(false)
+        self.sanity_refusal(false, false)
     }
 
     /// Project load may hold a dovetail that passes this check and fails
     /// [`Self::why_not_sane`] on the corner radius limit or arc fit.
+    /// #7153: it also holds a thread mill whose pitch is not set (a
+    /// controller table without a pitch column landed it so); the
+    /// operation that uses the mill asks for the pitch.
     #[must_use]
     pub fn why_not_sane_for_project_load(&self) -> Option<String> {
-        self.sanity_refusal(self.kind == ToolKind::Dovetail)
+        let pitch_unset = matches!(self.kind, ToolKind::ThreadMill | ToolKind::ThreadMillSingle) && self.pitch == 0.0;
+        self.sanity_refusal(self.kind == ToolKind::Dovetail, pitch_unset)
     }
 
-    fn sanity_refusal(&self, allow_held_corner: bool) -> Option<String> {
+    /// #7153: a source without a pitch column (the PathPilot table)
+    /// states no pitch, so a thread mill imports with its pitch not set.
+    /// This check holds the pitch rules of a thread mill and runs every
+    /// other rule, the form angle first: the operation that uses the
+    /// mill asks for the pitch, and refuses by name until it is stated.
+    /// The source that can state a pitch keeps [`Self::why_not_sane`].
+    #[must_use]
+    pub fn why_not_sane_with_the_pitch_unknown(&self) -> Option<String> {
+        self.sanity_refusal(false, true)
+    }
+
+    fn sanity_refusal(&self, allow_held_corner: bool, pitch_unknown: bool) -> Option<String> {
         let named = [
             ("diameter", self.diameter),
             ("corner radius", self.corner_r),
@@ -147,12 +162,12 @@ impl Tool {
         if let Some(why) = crate::form_mill::refusal(self) {
             return Some(why);
         }
-        self.kind_rule(allow_held_corner)
+        self.kind_rule(allow_held_corner, pitch_unknown)
     }
 
     /// The kind-scoped rules: each kind's own fields (see the notes on
     /// [`ToolKind`]); an inert field may carry any sane number.
-    fn kind_rule(&self, allow_held_corner: bool) -> Option<String> {
+    fn kind_rule(&self, allow_held_corner: bool, pitch_unknown: bool) -> Option<String> {
         let (d, a, w, r) = (self.diameter, self.tip_angle, self.width, self.nose_radius);
         match self.kind {
             // A point that cannot self-center is not a drill, and a tap
@@ -204,7 +219,7 @@ impl Tool {
             // corner radius, no cutting data rows.
             ToolKind::Wire => crate::wire::refusal(self),
             ToolKind::Electrode => self.electrode_rule(),
-            ToolKind::ThreadMill | ToolKind::ThreadMillSingle => self.thread_mill_rule(),
+            ToolKind::ThreadMill | ToolKind::ThreadMillSingle => self.thread_mill_rule(pitch_unknown),
             ToolKind::TSlot | ToolKind::Keyseat | ToolKind::Dovetail | ToolKind::Lollipop => {
                 crate::undercut::refusal_with_corner_hold(self, allow_held_corner)
             }
@@ -245,10 +260,19 @@ impl Tool {
 
     /// A thread mill (#894): a V form, a core left under the teeth at
     /// the coarsest pitch, and a pitch (range) the cutter can cut.
-    fn thread_mill_rule(&self) -> Option<String> {
+    /// #7153: `pitch_unknown` holds the pitch rules of a thread mill
+    /// whose source states no pitch (the PathPilot table has no pitch
+    /// column): the form angle still refuses, and the pitch-dependent
+    /// rules below wait for the pitch the tool or the operation states.
+    fn thread_mill_rule(&self, pitch_unknown: bool) -> Option<String> {
         let (d, a, p, pm) = (self.diameter, self.tip_angle, self.pitch, self.pitch_min);
         if !(a > 0.0 && a < 180.0) {
             return Some(format!("a thread mill's form angle {a} degrees must be over 0 and under 180"));
+        }
+        if p <= 0.0 && pitch_unknown {
+            // #7153: the pitch rules wait for the pitch the tool or the
+            // operation states; every rule below needs a stated pitch.
+            return None;
         }
         if p <= 0.0 {
             return Some(format!("a thread mill's pitch {p} mm must be over 0"));

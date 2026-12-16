@@ -42,6 +42,7 @@ mod launch_file_tests;
 mod law_floor_stock_tests;
 
 pub mod actions;
+pub mod program_readout;
 pub(crate) mod regenerate_actions;
 pub mod play_precalc;
 pub mod play_layer;
@@ -107,10 +108,12 @@ mod off_stock_memo;
 mod sketch_chip_memo;
 mod sketch_memo;
 mod floor;
+mod gizmo_label;
 mod work_envelope;
 mod operator_side;
 pub mod view_frame;
 pub mod mcp_host;
+pub mod mcp_generate;
 pub mod operations;
 mod warning_fold;
 pub mod update_check;
@@ -123,6 +126,7 @@ mod path_stale;
 pub mod overlay_parts;
 pub mod pick_line_memo;
 pub(crate) mod refusal_ghost;
+pub(crate) mod region_plane;
 pub mod post_file;
 pub mod plane_pick;
 pub mod pick_words;
@@ -192,6 +196,8 @@ mod centre_pick_tests;
 mod setup_chip_tests;
 #[cfg(test)]
 mod pockets_tests;
+#[cfg(test)]
+mod gizmo_label_tests;
 #[cfg(test)]
 mod wcs_gizmo_tests;
 #[cfg(test)]

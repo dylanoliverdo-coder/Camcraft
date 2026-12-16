@@ -159,7 +159,7 @@ pub(crate) const USE_FOR_SETUP: &str = "Use for this setup";
 
 pub(crate) fn draw(ui: &mut Ui, state: &mut State, pal: &Tokens) {
     refresh(state);
-    let inks = text_inks(ui, &state.world);
+    let inks = text_inks(ui, &state.session_prefs);
     let mounted = camcraft_app::machine::of(&state.world).0;
     let mut assign = None;
     let p = &mut state.machines_pane;

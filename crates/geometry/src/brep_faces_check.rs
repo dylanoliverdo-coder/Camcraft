@@ -93,6 +93,9 @@ impl BrepFaces {
             if !e.tolerance.is_finite() || e.tolerance < 0.0 || !finite(&e.ends[0]) || !finite(&e.ends[1]) || !curve_ok(&e.curve) {
                 return Err(format!("edge {i} has a number that is not usable"));
             }
+            if e.gap_mm.is_some_and(|g| !g.is_finite() || g < 0.0) {
+                return Err(format!("edge {i} has a measured gap that is not a length"));
+            }
             for &f in &e.faces {
                 let face = self.face(f).ok_or_else(|| format!("edge {i} names face {f}, which is not in the table"))?;
                 if face.edges.binary_search(&id).is_err() {
@@ -290,8 +293,8 @@ mod tests {
             ranges: vec![FacetRange { start: 0, end: 1, face: 0 }, FacetRange { start: 1, end: 2, face: 1 }],
             faces: vec![face(vec![0]), face(vec![0, 1])],
             edges: vec![
-                crate::brep_faces::BrepEdge { curve: EdgeCurve::Line { a: [0.0; 3], b: [1.0, 0.0, 0.0] }, faces: vec![0, 1], seam: false, tolerance: 0.01, ends: [[0.0; 3], [1.0, 0.0, 0.0]] },
-                crate::brep_faces::BrepEdge { curve: EdgeCurve::Circle { center: [0.0; 3], axis: [0.0, 0.0, 1.0], x: [1.0, 0.0, 0.0], radius: 1.0, start: 0.0, sweep: 1.0 }, faces: vec![1], seam: true, tolerance: 0.01, ends: [[1.0, 0.0, 0.0], [0.5, 0.8, 0.0]] },
+                crate::brep_faces::BrepEdge { curve: EdgeCurve::Line { a: [0.0; 3], b: [1.0, 0.0, 0.0] }, faces: vec![0, 1], seam: false, tolerance: 0.01, gap_mm: Some(0.002), ends: [[0.0; 3], [1.0, 0.0, 0.0]] },
+                crate::brep_faces::BrepEdge { curve: EdgeCurve::Circle { center: [0.0; 3], axis: [0.0, 0.0, 1.0], x: [1.0, 0.0, 0.0], radius: 1.0, start: 0.0, sweep: 1.0 }, faces: vec![1], seam: true, tolerance: 0.01, gap_mm: None, ends: [[1.0, 0.0, 0.0], [0.5, 0.8, 0.0]] },
             ],
             bodies: vec![BodySpan { kind: BodyKind::Solid, facets: 0..2, faces: 0..2, edges: 0..2 }],
             chord_mm: 0.01,
@@ -301,6 +304,10 @@ mod tests {
     #[test]
     fn list_check_passes_lists_that_agree() {
         assert_eq!(two().list_check(), Ok(()));
+        // A gap of zero is a length (#6594): a bare edge with no measured trim gap.
+        let mut t = two();
+        t.edges[0].gap_mm = Some(0.0);
+        assert_eq!(t.list_check(), Ok(()));
     }
 
     #[test]
@@ -343,6 +350,11 @@ mod tests {
         let mut t = two();
         t.edges[0].tolerance = -0.1;
         cases.push(("negative tolerance", t));
+        for (name, gap) in [("negative gap", -1e-9), ("gap not a number", f64::NAN), ("gap not finite", f64::INFINITY)] {
+            let mut t = two();
+            t.edges[1].gap_mm = Some(gap);
+            cases.push((name, t));
+        }
         let mut t = two();
         t.edges[0].ends[1][2] = f64::INFINITY;
         cases.push(("an end that is not finite", t));

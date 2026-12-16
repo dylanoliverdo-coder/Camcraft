@@ -5,6 +5,8 @@
 
 use egui::accesskit::Role;
 use super::*;
+
+mod initial_width_7023;
 use crate::egui_app::tool_library_dialog::categories::ALL;
 use crate::egui_app::tool_library_dialog::list::{ADD, NO_MATCH};
 use crate::egui_app::tool_library_dialog::list_header::SEARCH;

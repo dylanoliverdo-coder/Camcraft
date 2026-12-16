@@ -41,7 +41,8 @@ pub(super) fn parse_after(word: &str) -> Result<AfterOperation, String> {
 }
 
 /// Run `first`, then set `key`'s after action, as one undo step (#5802).
-/// A failed after-action folds and undoes the group, so the caller sees no change.
+/// A failed after-action rolls the group back (#6879), so the caller sees
+/// no change and both stacks stay as they were.
 pub(super) fn execute_with_after(
     env: &mut Env,
     first: impl Command + 'static,
@@ -58,8 +59,7 @@ pub(super) fn execute_with_after(
             Ok(())
         }
         Err(e) => {
-            env.history.commit_group();
-            let _ = env.history.undo(&env.world);
+            env.history.rollback_group(&env.world);
             Err(cmd_err(e))
         }
     }
@@ -172,8 +172,7 @@ fn edit_program_entry(env: &mut Env, a: &Map<String, Value>) -> Result<Value, St
             Ok(cmd) => env.history.execute(&env.world, cmd),
             Err(e) => {
                 if grouped {
-                    env.history.commit_group();
-                    let _ = env.history.undo(&env.world);
+                    env.history.rollback_group(&env.world);
                 }
                 return Err(cmd_err(e));
             }

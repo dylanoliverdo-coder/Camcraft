@@ -28,6 +28,8 @@ pub struct DuplicateModel {
     facet_budget: Option<u64>,
     hole: Option<String>,
     step_source: Option<String>,
+    /// #6374: the copy has the same B-rep, so it has the same finds.
+    threads: Option<crate::modeled_threads::Copied>,
     model_source: Option<ModelSource>,
     source_faces: Option<Arc<SourceFaces>>,
     brep_faces: Option<Arc<BrepFaces>>,
@@ -62,6 +64,7 @@ impl DuplicateModel {
             facet_budget: crate::model_fidelity::budget_of(world, &entity),
             hole: crate::mesh_open::hole_of(world, &entity),
             step_source: crate::step_source::of(world, &entity),
+            threads: crate::modeled_threads::copied(world, &entity),
             model_source: crate::model_source::of(world, &entity),
             source_faces: crate::source_faces::of(world, &entity),
             brep_faces: crate::brep_faces::of(world, &entity),
@@ -149,6 +152,7 @@ impl Command for DuplicateModel {
         crate::model_fidelity::set_budget(world, &entity, self.facet_budget);
         crate::mesh_open::set(world, &entity, self.hole.as_deref());
         crate::step_source::set(world, &entity, self.step_source.as_deref());
+        crate::modeled_threads::put_copied(world, &entity, self.threads.as_ref());
         crate::model_source::set(world, &entity, self.model_source.as_ref());
         crate::source_faces::set(world, &entity, self.source_faces.as_ref());
         crate::brep_faces::set(world, &entity, self.brep_faces.as_ref());

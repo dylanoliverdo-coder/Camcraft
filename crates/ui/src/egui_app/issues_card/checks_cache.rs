@@ -10,8 +10,9 @@
 //! revision (`doc_version`), so an edit to any other input the machine
 //! check reads (tools, numbers, bodies, speeds) computes the rows again.
 //! `doc_version` is never the key alone: a value that changes without an
-//! edit still counts. `State` owns the cache (never a widget). The post
-//! gate never reads it.
+//! edit still counts. `State` owns the cache (never a widget), and with it
+//! each operation's post hold (#6123, `PostHoldCache`). The post gate
+//! never reads either.
 //! Provenance: our own code; no HSMWorks material.
 
 use camcraft_app::operation::GenStamp;
@@ -53,7 +54,7 @@ impl Key {
             .into_iter()
             .filter(|(_, e)| model::is_operation(w, e) && !program_entry::is_entry(w, e))
             .map(|(name, e)| {
-                let st = OperationState::of(w, &e);
+                let st = OperationState::read(state, &e);
                 let op = model::operation_of(w, &e);
                 let setup = op.as_ref().and_then(|o| o.setup.as_deref());
                 OpKey {
@@ -107,6 +108,8 @@ pub(crate) struct ChecksCache {
     /// How many times the rows were computed (the counter test reads it).
     #[cfg_attr(not(test), allow(dead_code))]
     computed: usize,
+    /// #6123: each operation's post hold, once per change (`OperationState::read`).
+    pub(crate) holds: crate::operation_state::PostHoldCache,
 }
 
 impl ChecksCache {

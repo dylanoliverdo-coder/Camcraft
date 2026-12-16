@@ -18,7 +18,8 @@ use camcraft_app::vise_fit::VisePreview;
 
 use crate::state::{CommandKind, ViseDraft};
 
-use super::fields::{num_by, num_plain_by};
+use super::fields::{num_plain_row, num_row};
+use super::layout::{prop_row, prop_row_hint};
 
 const LIP_TIP: &str = "A dovetail jaw: a lip standing above the jaw top at each clamping face. 0 for none. A jaw is a dovetail or a grip jaw, not both.";
 const GRIP_DEPTH_TIP: &str = "A grip jaw: how far below the jaw top the step's ledge sits - the stock rests on the ledge and is gripped over this depth only (typically 3 mm). 0 for no step; set the dovetail lip to 0 to use it.";
@@ -117,7 +118,7 @@ pub(crate) fn body(ui: &mut Ui, u: Unit, d: &mut ViseDraft) {
         d.pick(k);
     }
     let p = &mut d.params;
-    egui::Grid::new("builtin-vise-dims").num_columns(2).show(ui, |ui| {
+    ui.push_id("builtin-vise-dims", |ui| {
         let mut rows: Vec<(&str, Option<&str>, &mut f64)> = vec![
             ("Jaw width", None, &mut p.jaw_width),
             ("Jaw height", None, &mut p.jaw_height),
@@ -142,13 +143,10 @@ pub(crate) fn body(ui: &mut Ui, u: Unit, d: &mut ViseDraft) {
             }
         }
         for (label, tip, v) in rows {
-            let l = ui.label(label);
-            let id = l.id;
-            if let Some(tip) = tip {
-                l.on_hover_text(tip);
+            match tip {
+                Some(tip) => prop_row_hint(ui, label, tip, |ui| num_row(ui, u, v)),
+                None => prop_row(ui, label, |ui| num_row(ui, u, v)),
             }
-            num_by(ui, u, v, id);
-            ui.end_row();
         }
     });
     let centred = matches!(d.params.style, ViseStyle::SelfCentering(_));
@@ -162,26 +160,20 @@ pub(crate) fn body(ui: &mut Ui, u: Unit, d: &mut ViseDraft) {
     }
     fit_lines(ui, u, d);
     let fit_on = fitting(d);
-    egui::Grid::new("builtin-vise-place").num_columns(2).show(ui, |ui| {
-        if !fit_on {
-            let l = ui.label("Jaw opening");
-            num_by(ui, u, &mut d.params.opening, l.id);
-            ui.end_row();
-            let axes = if centred { ["Centre X", "Centre Y", "Floor Z"] } else { ["Fixed jaw X", "Fixed jaw Y", "Floor Z"] };
-            for (k, axis) in axes.iter().enumerate() {
-                let l = ui.label(*axis);
-                num_by(ui, u, &mut d.pos[k], l.id);
-                ui.end_row();
-            }
+    if !fit_on {
+        prop_row(ui, "Jaw opening", |ui| num_row(ui, u, &mut d.params.opening));
+        let axes = if centred { ["Centre X", "Centre Y", "Floor Z"] } else { ["Fixed jaw X", "Fixed jaw Y", "Floor Z"] };
+        for (k, axis) in axes.iter().enumerate() {
+            prop_row(ui, axis, |ui| num_row(ui, u, &mut d.pos[k]));
         }
-        let l = ui.label("Turn about Z (yaw)");
-        let id = l.id;
-        if fit_on {
-            l.on_hover_text("Quarter turn (0, 90, 180 or 270 degrees) while Fit to the stock is on.");
-        }
-        num_plain_by(ui, &mut d.yaw_deg, id);
-        ui.end_row();
-    });
+    }
+    if fit_on {
+        prop_row_hint(ui, "Turn about Z (yaw)", "Quarter turn (0, 90, 180 or 270 degrees) while Fit to the stock is on.", |ui| {
+            num_plain_row(ui, &mut d.yaw_deg)
+        });
+    } else {
+        prop_row(ui, "Turn about Z (yaw)", |ui| num_plain_row(ui, &mut d.yaw_deg));
+    }
     if let Some(err) = &d.error {
         super::error_text::error_text(ui, ui.visuals().error_fg_color, err);
     }

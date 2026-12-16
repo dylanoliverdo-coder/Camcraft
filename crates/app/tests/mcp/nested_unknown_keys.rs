@@ -2,9 +2,13 @@
 //! refused by name and changes nothing (a cutting row of `edit_tool`, a
 //! chain override of a Contour patch, the pattern objects of
 //! `add_hole_pattern`, `set_stock`'s `angles_deg`), and a `post` that is
-//! refused leaves the between-setups choice as it was.
+//! refused leaves the between-setups choice as it was. #3218: an empty
+//! list of a known field (a Drill's `cross`, a Laser Profile's
+//! `cut_sequence` and `contour_leads`) is not written back, but it is a
+//! known key, so `edit_operation` takes it; an unknown key stays refused.
 //!
 //! Gate map: covers app::mcp::nested_keys (unlisted, in_lists, lost),
+//! app::commands::operation::params_patch (nested_keys: kept_empty),
 //! app::mcp::tool_edit, app::mcp::hole_pattern_tools,
 //! app::mcp::stock_tools, app::mcp::tools (post).
 
@@ -160,4 +164,54 @@ fn a_refused_post_leaves_the_between_setups_choice_as_it_was() {
     // The document and both history stacks are as they were.
     assert_eq!(c.ok("get_job", json!({})), job, "a refused post leaves no undo or redo step");
     c.refused("redo", json!({}));
+}
+
+fn op_params(c: &mut Client, kind: &str) -> Value {
+    c.ok("get_job", json!({}))["operations"][0]["params"][kind].clone()
+}
+
+/// The project file does not write an empty list, so `get_job` has no key.
+fn gone(v: &Value) -> bool {
+    v.is_null()
+}
+
+#[test]
+fn a_drill_takes_an_empty_cross_list_and_an_unknown_key_stays_refused() {
+    let mut c = Client::new();
+    c.request("initialize", json!({ "protocolVersion": "2025-06-18" }));
+    c.ok("set_stock", json!({ "box": { "dx": 100.0, "dy": 80.0, "dz": 20.0 } }));
+    c.ok("add_tool", json!({ "catalog": "DR-0600" }));
+    c.ok("add_hole_pattern", json!({ "kind": "Drill", "tool": "DR-0600", "name": "D",
+        "pattern": { "points": [[0.0, 0.0], [10.0, 0.0]] }, "diameter": 6.0, "depth": 5.0 }));
+    c.ok("edit_operation", json!({ "name": "D", "params": { "cross": [] } }));
+    let after = op_params(&mut c, "drill")["cross"].clone();
+    assert!(gone(&after), "no cross holes: {after}");
+
+    let why = c.refused("edit_operation", json!({ "name": "D", "params": { "crosss": [] } }));
+    assert!(why.contains("unknown field crosss"), "{why}");
+    let why = c.refused("edit_operation", json!({ "name": "D", "params": { "label": "" } }));
+    assert!(why.contains("unknown field label"), "{why}");
+}
+
+#[test]
+fn a_laser_profile_takes_an_empty_cut_sequence_and_empty_leads() {
+    let dir = tmp_dir("3218-laser");
+    let mch = dir.join("laser.mch");
+    std::fs::write(&mch, super::laser_profile::LASER).expect("write mch");
+    let stl = dir.join("plate.stl");
+    std::fs::write(&stl, super::laser_profile::holed_plate_stl()).expect("write stl");
+    let mut c = Client::new();
+    c.ok("load_machine", json!({ "path": mch }));
+    c.ok("add_tool", json!({ "catalog": "LZ-KERF-020", "name": "Beam" }));
+    c.ok("import_model", json!({ "path": stl, "name": "plate" }));
+    c.ok("add_operation", json!({ "kind": "Laser Profile", "name": "L", "tool": "Beam", "source": "plate",
+        "params": { "clearance_z": 10.0, "top_z": 3.0, "bottom_z": 0.0, "feed": 1200.0 } }));
+
+    c.ok("edit_operation", json!({ "name": "L", "params": { "cut_sequence": [], "contour_leads": [] } }));
+    let after = op_params(&mut c, "laser_profile");
+    assert!(gone(&after["cut_sequence"]) && gone(&after["contour_leads"]), "{after}");
+
+    let why = c.refused("edit_operation", json!({ "name": "L", "params": { "cut_sequense": [] } }));
+    assert!(why.contains("unknown field cut_sequense"), "{why}");
+    let _ = std::fs::remove_dir_all(dir);
 }

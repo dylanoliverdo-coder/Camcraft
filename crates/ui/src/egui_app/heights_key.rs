@@ -148,7 +148,7 @@ pub(crate) fn paint(
     let mut sizes: Vec<_> = cells.iter().map(|(n, v)| (n.size(), v.size())).collect();
     // #6441: one more line under the rows, in the name column.
     let note = crate::path_stale::shown_stale_path(state).then(|| {
-        let warn = super::colorvision::text_inks(ui, &state.world).warn;
+        let warn = super::colorvision::text_inks(ui, &state.session_prefs).warn;
         (lay(CACHED_NOTE.to_owned(), warn), warn)
     });
     if let Some((n, _)) = &note {

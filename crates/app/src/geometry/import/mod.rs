@@ -142,6 +142,10 @@ pub struct Graded {
     /// facets' own order (#6594); `None` for every other format, and for a
     /// STEP file whose table could not be built (its note says why).
     pub brep_faces: Option<std::sync::Arc<crate::geometry::brep_faces::BrepFaces>>,
+    /// The modeled threads a STEP file holds, scanned once at the import
+    /// (#6374); `None` for every other format. Records only: the facets are
+    /// those of the mesh whether the scan ran or not.
+    pub threads: Option<std::sync::Arc<camcraft_geometry::thread_scan::ThreadScan>>,
 }
 
 impl Graded {
@@ -192,7 +196,7 @@ pub fn load_model_open_in(path: &Path, budget: usize, units: Option<Unit>) -> Re
     if format == Format::Stl {
         let mut mesh = gate(stl::parse_file(path)?)?;
         let notes = mesh_outward::turn_outward(&mut mesh)?.into_iter().collect();
-        return Ok(Graded { mesh, coarse_mm: None, file_tolerance: false, notes, open: None, step_source: None, source_faces: None, brep_faces: None });
+        return Ok(Graded { mesh, coarse_mm: None, file_tolerance: false, notes, open: None, step_source: None, source_faces: None, brep_faces: None, threads: None });
     }
     let data = std::fs::read(path)?;
     parse_model_open_in(&data, format, budget, units)
@@ -221,6 +225,7 @@ pub fn parse_model_open_within(data: &[u8], format: Format, budget: usize) -> Re
 pub fn parse_model_open_in(data: &[u8], format: Format, budget: usize, units: Option<Unit>) -> Result<Graded, ImportError> {
     let mut source_faces = None;
     let mut brep_faces = None;
+    let mut threads = None;
     let (mesh, coarse_mm, notes, open, file_tolerance) = match format {
         // #1456: the machining mesh is watertight and outward, at the chord cap.
         Format::Solidcraft => {
@@ -244,15 +249,17 @@ pub fn parse_model_open_in(data: &[u8], format: Format, budget: usize, units: Op
         // #917: solidcore's machining mesh is watertight and outward; a
         // solid with faces the mesher leaves out keeps its hole named.
         Format::Step => {
-            let (mesh, chord, notes, open, cause, faces) = step::parse_with_cause_in(data, budget, units)?;
+            let (mesh, chord, notes, open, cause, faces, scan) =
+                step::parse_with_cause_in(data, budget, units)?;
             brep_faces = faces;
+            threads = scan;
             (mesh, step::coarse(chord), notes, open, cause)
         }
     };
     let step_source = (format == Format::Step)
         .then(|| std::str::from_utf8(data).ok().map(str::to_owned))
         .flatten();
-    Ok(Graded { mesh: gate(mesh)?, coarse_mm, file_tolerance, notes, open, step_source, source_faces, brep_faces })
+    Ok(Graded { mesh: gate(mesh)?, coarse_mm, file_tolerance, notes, open, step_source, source_faces, brep_faces, threads })
 }
 
 /// Belt-and-gate: each importer checks finiteness at the parse site, and

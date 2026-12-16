@@ -142,7 +142,7 @@ pub(super) fn draw(ui: &mut Ui, state: &mut State) {
                 }
             });
             if let Some(msg) = state.error_for(ErrorScope::Tool).map(str::to_owned) {
-                super::super::error_text::error_text(ui, super::super::colorvision::text_inks(ui, &state.world).error, &msg);
+                super::super::error_text::error_text(ui, super::super::colorvision::text_inks(ui, &state.session_prefs).error, &msg);
             }
             library_actions(ui, &lib, &d, &mut next, &mut asks);
             egui::ScrollArea::vertical().id_salt("tool_library_components").max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {

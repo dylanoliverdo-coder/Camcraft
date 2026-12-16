@@ -240,7 +240,7 @@ fn the_viewport_marks_role_coloured_edges_chain_ends_and_the_machined_side() {
     queue_boundary_pick(&mut state, n, PLAIN);
     state.boundary_view.shown = true;
     boundary_draft::refresh_preview(&mut state);
-    let pal = *palette_of(&state.world);
+    let pal = *palette_of(&state.session_prefs);
     let marks = boundary_viz::boundary_marks(&state, 1.0);
     let edges: Vec<_> = marks.iter().filter(|m| m.kind == MarkKind::Edge(Role::OpenA)).collect();
     assert!(!edges.is_empty(), "the picked edge draws");

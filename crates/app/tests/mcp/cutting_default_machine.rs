@@ -8,7 +8,7 @@
 //! Provenance: our own fixture (the suite's 40 x 40 x 15 box); the
 //! 12,000 rpm limit is the repo's own assets/machines/3axis-vmc.mch.
 //!
-//! Gate map: covers app::cutting (suggest, judged_machine).
+//! Gate map: covers app::cutting (suggest), app::cutting_limits (judged_machine).
 
 use super::{tmp_dir, write_box_stl, Client};
 use serde_json::json;

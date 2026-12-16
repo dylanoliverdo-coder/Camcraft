@@ -39,12 +39,14 @@ fn op_of(fix: &Fix) -> Option<String> {
         | Fix::ChooseOffset(_)
         | Fix::ShowRefusal
         | Fix::ShowFixture(_)
+        | Fix::ShowModel(_)
         | Fix::ShowImportFailure
         | Fix::ShowChecks
         | Fix::SetSeparation(_)
         | Fix::OpenSettings
         | Fix::Dismiss(_)
         | Fix::ToolLibrary(_) => None,
+        Fix::Reselect(n) => Some(n.clone()),
     }
 }
 

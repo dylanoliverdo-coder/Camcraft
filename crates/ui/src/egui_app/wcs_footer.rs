@@ -48,7 +48,7 @@ pub(super) fn pending(state: &State) -> bool {
 /// row wraps in a narrow pane so the flag is never cut at its edge.
 pub(super) fn footer(ui: &mut Ui, state: &mut State) -> bool {
     let waiting = pending(state);
-    let warn = super::colorvision::text_inks(ui, &state.world).warn;
+    let warn = super::colorvision::text_inks(ui, &state.session_prefs).warn;
     let mut close = false;
     // The page body can be laid out wider than the pane (the pane clips
     // it), so the row wraps at the pane's visible edge, not at the body's.
@@ -74,7 +74,7 @@ pub(super) fn bake_yaw_warning(ui: &mut Ui, state: &State, active: Option<&str>)
     if let Some(msg) =
         camcraft_app::posting::bake_yaw_setup_warning(&state.world, active, None, None, None)
     {
-        let warn = super::colorvision::text_inks(ui, &state.world).warn;
+        let warn = super::colorvision::text_inks(ui, &state.session_prefs).warn;
         ui.label(RichText::new(msg).small().color(warn));
     }
 }

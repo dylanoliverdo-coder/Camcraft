@@ -181,6 +181,7 @@ include!("example_catalog/case_3d_rough_finish.rs"); // #2866: 3d/rough-finish
 include!("example_catalog/case_3d_rest.rs"); // #2867: 3d/rest
 include!("example_catalog/case_multiaxis_wrapped.rs"); // #2869: multiaxis/wrapped
 include!("example_catalog/case_multiaxis_guided.rs"); // #6463: multiaxis/guided
+include!("example_catalog/case_multiaxis_wrap_right_inch.rs"); // #7109: multiaxis/wrap-right-inch
 include!("example_catalog/case_edm_sinker.rs"); // #2872: edm/sinker
 
 mod catalog_turning_bushing {

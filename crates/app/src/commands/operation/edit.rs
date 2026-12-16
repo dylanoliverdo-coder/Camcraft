@@ -347,8 +347,8 @@ impl ChangeOperationKind {
         {
             return Err(CommandError::Invalid(why));
         }
-        // #5370: a kind without an area that honors "Do not touch" (a
-        // Slot) keeps the protected items alone.
+        // #5370, #5371: a kind without an area that honors "Do not touch"
+        // (a Slot, a 2D Chamfer) keeps the protected items alone.
         let area = if operation::area_applies(params.kind()) {
             prev.area.clone()
         } else if operation::do_not_touch_applies(params.kind()) {

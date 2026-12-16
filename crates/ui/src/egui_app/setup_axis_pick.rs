@@ -75,6 +75,7 @@ pub(super) fn rows(ui: &mut Ui, state: &mut State, setup: &str) {
             state.pending.push_back(CommandKind::AlignPartFromAxes { setup: setup.to_owned(), axes: axes.clone() });
         }
         if ui.button("Clear axes").on_hover_text("Drop the axis picks.").clicked() {
+            axis_pick::disarm(state);
             state.axis_pick = None;
         }
     });

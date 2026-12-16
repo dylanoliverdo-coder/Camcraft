@@ -230,7 +230,7 @@ fn profile_view(ui: &mut Ui, state: &mut State, u: Unit) {
 /// remove (#5960: kit grid rows). Read-only in Parametric.
 fn points_table(ui: &mut Ui, state: &mut State, u: Unit) {
     let custom = state.tool_profile_ui.custom;
-    let ink = super::colorvision::text_inks(ui, &state.world).error;
+    let ink = super::colorvision::text_inks(ui, &state.session_prefs).error;
     let (insert, remove) = points::show(ui, points::PROFILE, &mut state.tool_profile_ui.points, u, custom, ink);
     if let Some(i) = insert {
         state.insert_profile_point(i);

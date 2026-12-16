@@ -3,9 +3,17 @@
 //! re-opened and resized, every step one undo, every bad input a named
 //! tool error.
 //!
-//! Gate map (M4.4): covers app::mcp::vise_tools.
+//! #6123: the default 3D ops in a vise read "unsafe", never "ok".
+//!
+//! Gate map (M4.4): covers app::mcp::vise_tools, app::operation::post_hold;
+//! #7025 app::mcp::fixture_tools and app::fixture_struck (the housing gaps
+//! of get_fixture_findings).
 
 use camcraft_app::mcp::Server;
+
+// #7025: the spindle housing check that get_fixture_findings did not run.
+#[path = "mcp_vise/housing_scope.rs"]
+mod housing_scope;
 
 use serde_json::{Value, json};
 
@@ -95,6 +103,76 @@ fn a_vise_is_fitted_reopened_and_undone_over_mcp() {
     c.ok("undo", json!({}));
     c.ok("undo", json!({}));
     assert!(fixtures(&mut c).is_empty(), "three undos: the two edits, then the vise");
+}
+
+/// A 40 x 40 x 15 block from Z0 as an ASCII STL (a public test part).
+fn write_block_stl(path: &std::path::Path) {
+    let v = |i: usize| [if i & 1 == 0 { -20.0 } else { 20.0 }, if i & 2 == 0 { -20.0 } else { 20.0 }, if i & 4 == 0 { 0.0 } else { 15.0 }];
+    let mut s = String::from("solid block\n");
+    for q in [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]] {
+        for tri in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+            s.push_str(" facet normal 0 0 0\n  outer loop\n");
+            for p in tri.map(v) {
+                s.push_str(&format!("   vertex {} {} {}\n", p[0], p[1], p[2]));
+            }
+            s.push_str("  endloop\n endfacet\n");
+        }
+    }
+    s.push_str("endsolid block\n");
+    std::fs::write(path, s).expect("write stl");
+}
+
+fn rows(v: &Value) -> Vec<Value> {
+    v.as_array().cloned().unwrap_or_default()
+}
+
+/// #6123: a default 3D Pocket and 3D Finish of a block in a fitted 6 in
+/// vise lay moves that their own checks refuse. No operation then reports
+/// "ok": `generate`, `verify` and `get_job` say "unsafe" and count the
+/// warnings, and verify names it under `held_by`.
+#[test]
+fn an_operation_its_own_checks_refuse_in_a_vise_never_reports_ok() {
+    let dir = std::env::temp_dir().join(format!("camcraft-mcp-unsafe-not-ok-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let stl = dir.join("block.stl");
+    write_block_stl(&stl);
+    let mut c = Client::new();
+    c.ok("import_model", json!({ "path": stl }));
+    c.ok("set_stock", json!({ "box": { "dx": 50.0, "dy": 50.0, "dz": 20.0 } }));
+    c.ok("add_builtin_vise", json!({ "size": "6 in", "fit_to_stock": true }));
+    c.ok("add_tool", json!({ "catalog": "EM-1000-4FL" }));
+    c.ok("add_tool", json!({ "catalog": "BN-0600" }));
+    c.ok("add_operation", json!({ "kind": "3D Pocket", "tool": "EM-1000-4FL", "source": "block", "name": "Rough" }));
+    c.ok("add_operation", json!({ "kind": "3D Finish", "tool": "BN-0600", "source": "block", "name": "Finish" }));
+
+    let generated = rows(&c.ok("generate", json!({}))["generated"]);
+    let verify = c.ok("verify", json!({}));
+    let held: Vec<String> = rows(&verify["held_by"]).iter().filter_map(|n| n.as_str().map(str::to_owned)).collect();
+    // The repro: without a held operation the test would prove nothing.
+    assert!(!held.is_empty(), "the default 3D ops in a vise hold the post: {verify}");
+    assert_eq!(verify["ok"], json!(false), "{verify}");
+
+    let job = c.ok("get_job", json!({}));
+    for (surface, list) in
+        [("generate", generated), ("verify", rows(&verify["operations"])), ("get_job", rows(&job["operations"]))]
+    {
+        assert_eq!(list.len(), 2, "{surface}: two operations: {list:?}");
+        for row in &list {
+            let name = row["name"].as_str().unwrap_or_default();
+            if held.iter().any(|h| h == name) {
+                assert_eq!(row["status"], json!("unsafe"), "{surface}: {name} is held by its own warnings: {row}");
+                assert!(row["blocking"].as_u64().unwrap_or(0) > 0, "{surface}: {name} counts its blocking warnings: {row}");
+            } else {
+                assert_eq!(row["status"], json!("ok"), "{surface}: {name} holds nothing: {row}");
+            }
+        }
+    }
+    // The generate reply counts the warnings.
+    for row in rows(&c.ok("generate", json!({ "name": "Rough" }))["generated"]) {
+        let (all, blocking) = (row["warning_count"].as_u64(), row["blocking"].as_u64());
+        assert!(all.is_some() && blocking.is_some() && all >= blocking, "generate counts the warnings: {row}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

@@ -60,7 +60,7 @@ fn profile_row(ui: &mut Ui, state: &mut State, name: &str) {
     ui.separator();
     ui.label(RichText::new(name).strong());
     if let Some(warning) = crate::off_stock_memo::off_stock_warning(&state.world, u, name) {
-        ui.colored_label(super::colorvision::text_inks(ui, &state.world).warn, warning);
+        ui.colored_label(super::colorvision::text_inks(ui, &state.session_prefs).warn, warning);
     }
     if let Some(recipe) = profile.recipe {
         super::stock_quick_op::recipe_fields(ui, state, name, entity.0, recipe);

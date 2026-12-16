@@ -70,7 +70,9 @@ fn tilted_face_read(
     let op = added["operation"].as_str().expect("op name").to_owned();
     c.ok("set_operation_do_not_touch", json!({ "operation": op, "clearance": dnt, "picks": [{ "model": "tower", "id": tower_top }] }));
     let generated = c.ok("generate", json!({ "name": op }));
-    assert_eq!(generated["generated"][0]["status"], json!("ok"), "{generated}");
+    // #6123: the exact word ("unsafe" while its own warnings hold the post).
+    let ver = c.ok("verify", json!({ "name": op }));
+    crate::common::status_word::assert_word(&generated["generated"][0], &ver);
     let file = dir.join(format!("{op}.camproj"));
     c.ok("save_project", json!({ "path": file }));
     let w = new_world();

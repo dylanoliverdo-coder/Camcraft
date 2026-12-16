@@ -346,3 +346,33 @@ fn is_flat_drill_matches_only_drills_within_180_tolerance() {
         assert!(!non_drill.is_flat_drill(), "non-drill {kind:?} at 180 must not be flat_drill");
     }
 }
+
+/// #7153: a source without a pitch column (the PathPilot table) lands a
+/// thread mill with the pitch not set. The pitch-unknown check holds the
+/// pitch rules and the project load holds the mill; `why_not_sane` still
+/// refuses it by the same word, and every other rule still refuses.
+#[test]
+fn the_pitch_unknown_check_holds_only_the_not_set_pitch() {
+    let (_, base) = catalog().into_iter().find(|(_, t)| t.kind == ToolKind::EndMill).expect("an end mill");
+    let mill = Tool { kind: ToolKind::ThreadMillSingle, tip_angle: 60.0, pitch: 0.0, pitch_min: 0.0, ..base };
+    // The strict law refuses the not-set pitch, by the same word as before.
+    assert_eq!(mill.why_not_sane().as_deref(), Some("a thread mill's pitch 0 mm must be over 0"));
+    // The source-aware check holds the pitch rules: the mill passes.
+    assert_eq!(mill.why_not_sane_with_the_pitch_unknown(), None);
+    // Project load holds it: a held tool loads with a note, and the
+    // operation that uses it asks for the pitch (thread_mill pins that).
+    assert_eq!(mill.why_not_sane_for_project_load(), None);
+    // Every other rule still runs: the form angle refuses first.
+    let no_form = Tool { tip_angle: 0.0, ..mill.clone() };
+    assert_eq!(
+        no_form.why_not_sane_with_the_pitch_unknown().as_deref(),
+        Some("a thread mill's form angle 0 degrees must be over 0 and under 180")
+    );
+    // A mill that states its pitch is checked in full, even under the
+    // check: a finest pitch above the coarsest still refuses.
+    let bad_range = Tool { pitch: 1.5, pitch_min: 2.0, ..mill };
+    assert_eq!(
+        bad_range.why_not_sane_with_the_pitch_unknown().as_deref(),
+        Some("a single-form thread mill's finest pitch 2 mm must be over 0 and at most its 1.5 mm coarsest pitch")
+    );
+}

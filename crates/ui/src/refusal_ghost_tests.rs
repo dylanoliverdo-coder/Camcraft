@@ -75,7 +75,7 @@ fn a_refused_generation_draws_its_ghost_and_caches_nothing() {
     assert!(model::toolpath_of(&state.world, &e).is_none(), "a ghost is never a toolpath");
     // Everything the viewport draws is the ghost's two tones - no
     // toolpath colour anywhere, since there is no toolpath.
-    let pal = crate::egui_app::colorvision::palette_of(&state.world);
+    let pal = crate::egui_app::colorvision::palette_of(&state.session_prefs);
     let tones = [ghost_colour(pal, camcraft_app::cl::MoveKind::Feed), ghost_colour(pal, camcraft_app::cl::MoveKind::Rapid)];
     let lines = toolpath_lines(&state);
     assert!(!lines.is_empty(), "the ghost draws");

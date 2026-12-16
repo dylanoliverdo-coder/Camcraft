@@ -358,8 +358,8 @@ pub fn mcp_verify(tag: &str, half: f64, kind: &str, tool: &str, params: Value) -
     call(&mut s, &mut id, "add_tool", json!({ "catalog": tool }));
     call(&mut s, &mut id, "add_operation", json!({ "kind": kind, "tool": tool, "name": "S1", "params": params }));
     let g = call(&mut s, &mut id, "generate", json!({}));
-    assert_eq!(g["generated"][0]["status"], json!("ok"), "{g}");
     let ver = call(&mut s, &mut id, "verify", json!({}));
+    crate::common::status_word::assert_word(&g["generated"][0], &ver);
     let _ = std::fs::remove_dir_all(&dir);
     ver
 }

@@ -89,7 +89,7 @@ fn base_edit(choice: Held, after: f64) -> (ToolUi, Option<String>) {
         set_held(ui, choice);
         let before = (t.rpm, t.feed);
         t.rpm = after;
-        held_base(ui, before, &mut t, Unit::Millimeters);
+        held_base(ui, before, &mut t, Unit::Millimeters, NO);
         said = ui.data(|d| d.get_temp::<Notice>(notice_id())).map(|n| n.text.to_string());
     });
     full.textures_delta.clear();

@@ -6,13 +6,12 @@
 //! program info, a component table, a work offset, a material and an
 //! active setup, the blank saves byte-for-byte as a fresh session's
 //! document - so a document singleton that the project file saves and the
-//! blank keeps fails here, whether or not this list names it; the user's
-//! theme and colour vision carry over; a live session refuses the tool.
+//! blank keeps fails here, whether or not this list names it; no world
+//! holds the theme or colour vision (#6893); a live session refuses the tool.
 //! Provenance: our own tests over our own tools.
 
 use super::{Client, tmp_dir, write_box_stl};
-use camcraft_app::commands::{History, color_vision_of, color_vision_set, theme_of, theme_set};
-use camcraft_app::schema::{ColorVision, ThemeRef};
+use camcraft_app::commands::History;
 use camcraft_app::units::{self, Unit};
 use camcraft_app::{posting, project, ribbon, setup, world};
 use serde_json::{Value, json};
@@ -106,7 +105,7 @@ fn new_document_has_no_file_to_save_over() {
 }
 
 #[test]
-fn blank_document_resets_each_singleton_and_keeps_the_preferences() {
+fn blank_document_resets_each_singleton() {
     let prev = world::new_world();
     units::set(&prev, Unit::Inches);
     posting::post_set(
@@ -116,10 +115,10 @@ fn blank_document_resets_each_singleton_and_keeps_the_preferences() {
     setup::set_active(&prev, Some("Setup9".into()));
     setup::set_document_work_offset(&prev, Some(3));
     ribbon::pinned_set(&prev, &[2, 5]);
-    theme_set(&prev, &ThemeRef::Named("Light".into()));
-    color_vision_set(&prev, ColorVision::Deutan);
 
-    let blank = world::blank_document(&prev);
+    // #6893: nothing carries over - the theme and colour vision live in
+    // the session (`prefs::SessionPrefs`), never in a world.
+    let blank = world::blank_document();
     assert_eq!(units::of(&blank), Unit::default());
     assert_eq!(
         posting::post_of(&blank),
@@ -128,9 +127,6 @@ fn blank_document_resets_each_singleton_and_keeps_the_preferences() {
     assert_eq!(setup::stored_active(&blank), None);
     assert_eq!(setup::document_work_offset(&blank), None);
     assert!(ribbon::pinned_of(&blank).is_empty());
-    // The preferences are the user's, not the document's (#877).
-    assert_eq!(theme_of(&blank), ThemeRef::Named("Light".into()));
-    assert_eq!(color_vision_of(&blank), ColorVision::Deutan);
 
     // The generic net: the blank saves as a fresh world does.
     let dir = tmp_dir("blank-document-world");

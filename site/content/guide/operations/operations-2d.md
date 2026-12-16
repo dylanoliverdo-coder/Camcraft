@@ -1305,6 +1305,30 @@ nearest the exit point is cut last. A pick together with **Do not touch**
 items, on a sketch-stroke Engrave or on a tilted (3+2) Engrave is refused
 by name, not dropped. Without a pick the path is unchanged.
 
+### Typed text
+
+To engrave a part number or a label, type it on the Engrave page. In
+the **Source** list, choose **New text…**. A form opens under the
+Source row: the text, the cap height, the letter spacing, the stock X
+and Y and the angle. **Pick on stock** fills X and Y from a point on the
+stock top. **Engrave this text** places the text as a profile on the
+stock top and makes it the Source of this operation, in one undo step.
+
+The form refuses the same inputs as the Stock page, and names each one:
+an empty text, a character with no glyph (lower-case letters too), a
+height or spacing out of limits, or no stock. A refused text stays in
+the form for you to correct.
+
+With a typed text as the Source, **Update text** changes that profile
+in one undo step. A new place is a move of the profile; a new text,
+height or spacing makes the profile again under the same name. The
+profile is a normal stock profile: it is listed under **Stock →
+Profiles**, and another operation can use it too. An update changes it
+for each operation that uses it, and they need to be generated again.
+**Close text** closes the form; **Edit text** opens it again. The form
+knows the values of a text made in this session; after a project is
+opened again, choose **New text…** to make a new one.
+
 ## V-Carve
 
 <!-- catalog:examples:start -->
@@ -1475,6 +1499,20 @@ reads the wall just under the picked edge instead, and the cone works from
 the edge's own height. A run with a wall at neither place is refused: "the
 selected open chamfer edge has no model wall at the programmed chamfer
 depth". Leave area-shaping **Boundary** settings off for open chains.
+
+**Do not touch** on the Geometry tab protects model faces or edge chains
+from a 2D Chamfer. Choose **Pick protected**, pick the items and
+**Apply**. **Clearance** adds standoff. The other Boundary settings still
+do not apply. The cone's ride is the picked edge, so it is not moved or
+trimmed around an item. Every cut, plunge and link is checked against the
+whole tool: the cone, the flutes above it, the shank and the holder. The
+cone is read as a cone, not as the cylinder around it. Rapid links rise
+over a protected item on an upright setup. A ride that still comes nearer
+than the clearance is refused by name
+(`2D Chamfer: violates 'Do not touch' <item> at move <n> ...`) and nothing
+posts. Pick open chains to chamfer only the edges that keep clear. A face
+of the chamfered edge itself cannot be protected: the cone cuts it, and
+the refusal names it.
 
 | Tab | Setting | Default |
 |---|---|---|

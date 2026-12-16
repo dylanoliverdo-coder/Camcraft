@@ -8,9 +8,9 @@ use std::borrow::Cow;
 use egui::Ui;
 
 use camcraft_app::links::Approach;
-use camcraft_app::machining2d::{GenError, PocketStrategy, RestParams, RestSource, rest_strategy};
+use camcraft_app::machining2d::{PocketStrategy, RestParams, RestSource, rest_strategy};
 use camcraft_app::operation::rest_op::edit::RestEdit;
-use camcraft_app::operation::{POCKET_ADAPTIVE_RETIRED, REST_PREDRILLED};
+use super::issues_card::tool_library_reasons::DRAFT_REFUSED;
 use camcraft_app::units::Unit;
 
 use super::fields::{combo, num_row};
@@ -91,19 +91,11 @@ pub(super) fn rest_group(
             );
             // A legacy draft carries the global retirement refusal as well as
             // the rest-specific refusal below; Apply reports the former first.
-            if strategy == PocketStrategy::Adaptive {
-                consequence(ui, POCKET_ADAPTIVE_RETIRED);
-            }
-            if let Err(err) = rest_strategy(strategy) {
-                let text = match &err {
-                    GenError::Invalid(s) | GenError::Empty(s) => s.as_str(),
-                    GenError::At { msg, .. } | GenError::Ghosted { msg, .. } => msg.as_str(),
-                    other => &other.to_string(),
-                };
-                consequence(ui, text);
-            }
-            if approach.predrilled {
-                consequence(ui, REST_PREDRILLED);
+            if strategy == PocketStrategy::Adaptive
+                || rest_strategy(strategy).is_err()
+                || approach.predrilled
+            {
+                consequence(ui, DRAFT_REFUSED);
             }
         }
     });

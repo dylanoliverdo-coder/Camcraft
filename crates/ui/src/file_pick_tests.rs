@@ -319,8 +319,8 @@ fn successful_disk_project_replaces_document_and_keeps_preferences() {
     let bytes = std::fs::read(testdata("box.obj")).expect("box");
     state.run(CommandKind::OpenPicked(picked(PickFor::Model, "box.obj", Ok(bytes))));
     assert!(has_model(&state, "box"));
-    theme_set(&state.world, &ThemeRef::Named("light".into()));
-    color_vision_set(&state.world, ColorVision::Deutan);
+    theme_set(&mut state.session_prefs, &ThemeRef::Named("light".into()));
+    color_vision_set(&mut state.session_prefs, ColorVision::Deutan);
     let version = state.doc_version;
     state.run(CommandKind::OpenProjectFile(path.clone()));
     assert!(state.status.starts_with("opened "), "{}", state.status);
@@ -330,8 +330,8 @@ fn successful_disk_project_replaces_document_and_keeps_preferences() {
     assert!(state.history.is_empty());
     assert!(!state.history.is_dirty());
     assert_eq!(state.doc_version, version + 1);
-    assert_eq!(theme_of(&state.world), ThemeRef::Named("light".into()));
-    assert_eq!(color_vision_of(&state.world), ColorVision::Deutan);
+    assert_eq!(theme_of(&state.session_prefs), ThemeRef::Named("light".into()));
+    assert_eq!(color_vision_of(&state.session_prefs), ColorVision::Deutan);
     std::fs::remove_dir_all(dir).expect("remove temp dir");
 }
 

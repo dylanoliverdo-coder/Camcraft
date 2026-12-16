@@ -173,6 +173,7 @@ pub fn plan(root: &Path, diff: &Diff, heavy: bool) -> Result<Quick, String> {
         plan.notes.push(format!("site tests: {f} is an input of site/tests (site_step::INPUTS); a missing tool is a SKIP row"));
         plan.steps.push(crate::site_step::step(crate::site_step::Missing::Skip));
     }
+    crate::boundary::add(&mut plan, diff.changed);
     Ok(Quick::Plan(plan))
 }
 

@@ -264,7 +264,8 @@ pub(super) fn refuse_wall(ax: &Axis, basis: &Basis, r: f64, cs: &[Point3]) -> Re
     for i in 1..cs.len() {
         let ((v0, t0, r0), (v1, t1, r1)) = (cy[i - 1], cy[i]);
         let dth = (t1 - t0 + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
-        s[i] = s[i - 1] + (v1 - v0).hypot(0.5 * (r0 + r1) * dth);
+        let (dv, ds) = (v1 - v0, 0.5 * (r0 + r1) * dth);
+        s[i] = s[i - 1] + (dv * dv + ds * ds).sqrt();
     }
     let rho: Vec<f64> = cy.iter().map(|q| q.2).collect();
     for i in 0..cs.len() {

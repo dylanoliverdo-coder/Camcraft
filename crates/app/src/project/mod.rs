@@ -136,6 +136,8 @@ pub use source_dto::SourceDto;
 mod source_faces_dto;
 // #6594: a STEP model's B-rep face table (no version step).
 mod brep_faces_dto;
+// #6374: the modeled threads of a STEP model (no version step).
+mod modeled_threads_dto;
 // #1339: who vouched for a mesh of unknown fidelity.
 mod vouch_dto;
 pub use vouch_dto::VouchDto;

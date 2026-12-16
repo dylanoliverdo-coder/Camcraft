@@ -249,7 +249,7 @@ pub fn suggest(world: &World, name: &str) -> Result<Suggestion, String> {
         .tool_material
         .ok_or_else(|| format!("tool {} states no tool material (HSS or carbide)", op.tool))?;
     let z = tool.flutes.ok_or_else(|| format!("tool {} states no flute count", op.tool))?;
-    let (machine, default) = judged_machine(world, op.setup.as_deref());
+    let (machine, default) = crate::cutting_limits::judged_machine(world, op.setup.as_deref());
     let mut s = compute(&op.tool, &tool, z, tm, material, adaptive_load(&op.params), machine.as_ref())?;
     if default {
         for n in &mut s.notes {
@@ -260,18 +260,6 @@ pub fn suggest(world: &World, name: &str) -> Result<Suggestion, String> {
         }
     }
     Ok(s)
-}
-
-/// The machine a setup's milling data answers to (#6000): its mounted
-/// machine, or - with none mounted - the limits the default machine file
-/// states, which the post checks that setup's operations against (#2321).
-/// `true` when it is the default machine. A default file that does not
-/// read gives `None` (the post names that file itself).
-fn judged_machine(world: &World, setup: Option<&str>) -> (Option<crate::machine::Machine>, bool) {
-    match crate::machine::of_setup(world, setup).1 {
-        Some(m) => (Some(m), false),
-        None => (crate::posting::default_machine_checked().ok().map(|v| crate::posting::default_limits(&v)), true),
-    }
 }
 
 /// The arithmetic, pure: n = Vc*1000/(pi*D), fz scaled by diameter and
@@ -304,6 +292,8 @@ pub fn compute(
     let thinning = load.map(cutting::thinning_factor).filter(|f| *f < 1.0);
     let fz_prog = fz / thinning.unwrap_or(1.0);
     let mut notes = Vec::new();
+    // #6889: the stated limits read through the one mapping the UI uses.
+    let lim = crate::cutting_limits::Limits::of(machine);
     let mut rpm = cutting::rpm_for(vc, tool.diameter).round();
     if !rpm.is_finite() {
         return Err(format!(
@@ -311,19 +301,17 @@ pub fn compute(
             tool.diameter
         ));
     }
-    if let Some(m) = machine {
-        if let Some(hi) = m.spindle_max
-            && rpm > hi
-        {
-            notes.push(format!("{rpm:.0} rpm held to the machine's {hi:.0}"));
-            rpm = hi.floor();
-        }
-        if let Some(lo) = m.spindle_min
-            && rpm < lo
-        {
-            notes.push(format!("{rpm:.0} rpm raised to the machine's minimum {lo:.0}"));
-            rpm = lo.ceil();
-        }
+    if let Some(hi) = lim.max_rpm
+        && rpm > hi
+    {
+        notes.push(format!("{rpm:.0} rpm held to the machine's {hi:.0}"));
+        rpm = hi.floor();
+    }
+    if let Some(lo) = machine.and_then(|m| m.spindle_min)
+        && rpm < lo
+    {
+        notes.push(format!("{rpm:.0} rpm raised to the machine's minimum {lo:.0}"));
+        rpm = lo.ceil();
     }
     let mut feed = cutting::feed_for(fz_prog, z, rpm).round();
     if !feed.is_finite() {
@@ -332,7 +320,7 @@ pub fn compute(
             tool.diameter
         ));
     }
-    if let Some(ceil) = machine.and_then(|m| m.feed_ceiling([1.0, 1.0, 0.0]))
+    if let Some(ceil) = lim.max_feed
         && feed > ceil
     {
         notes.push(format!("{feed:.0} mm/min held to the machine's {ceil:.0}"));

@@ -24,6 +24,8 @@ extern crate self as camcraft_motion;
 
 pub mod stock_top_frame;
 pub mod approach;
+/// Host-independent trigonometry (#4604, #6919).
+pub(crate) mod det_trig;
 // #4719: fed vertical retract out of a cut level for 2D Pocket.
 pub mod fed_retract;
 pub mod path_picks;

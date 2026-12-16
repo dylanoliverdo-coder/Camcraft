@@ -183,7 +183,7 @@ fn all_dropdown_drawers_follow_theme_tokens() {
     // #5500: a 900-point window, so that the 2D tab is trimmed.
     const NARROW: f32 = 900.0;
     let mut h = Harness::builder().with_size(Vec2::new(NARROW, 720.0)).build_ui_state(frame, ShellUi::seeded());
-    theme_set(&h.state_mut().state.world, &ThemeRef::File(path.to_string_lossy().into_owned()));
+    theme_set(&mut h.state_mut().state.session_prefs, &ThemeRef::File(path.to_string_lossy().into_owned()));
     h.run_steps(2);
     let pal = theme::current();
     assert_eq!(pal, custom_pal, "custom dropdown theme is active");

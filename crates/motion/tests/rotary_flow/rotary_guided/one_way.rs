@@ -10,6 +10,11 @@
 //! options existed, over values quantized to the CL's micron
 //! lattice (`cl::lattice`), so the pins hold on every platform and a
 //! change to the default program trips them, never silently.
+//! #6919 moved the kernel's turn and azimuth reads off the platform
+//! `libm` (`det_trig`): the tapered root's and the parted bar's
+//! digests changed then, by the sign of sub-micron zeros alone (a
+//! retract centre at `y = -5.4e-15` reads `-0.000000` where it read
+//! `0.000000`); every quantized value is otherwise the same.
 //!
 //! Provenance: FNV-1a over a canonical text read, as the Rotary Flow
 //! Lift digest (#5084); our own fixtures.
@@ -66,5 +71,5 @@ fn the_default_links_are_the_program_the_kernel_rode_before_the_options() {
     parted.extend(body(|_, _| 10.0, 24.5, 40.0, 5, 64));
     let c = digest(&plan(&[helix(12.0, 80.0, 0.0, 40.0)], &parted, &params(&tool, Some(2.0))).expect("the parted bar plans"));
 
-    assert_eq!([a, b, c], [0x73db8c652dddecae, 0xca2cf75a7471b567, 0xcca20d81ac3315ba], "the default program moved: [{a:#x}, {b:#x}, {c:#x}]");
+    assert_eq!([a, b, c], [0x73db8c652dddecae, 0x1239f63fc8f7c9d6, 0xb7e29e8801c930be], "the default program moved: [{a:#x}, {b:#x}, {c:#x}]");
 }

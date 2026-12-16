@@ -385,7 +385,7 @@ fn the_new_blank_label_reads_at_the_body_tier_on_its_fill() {
     h.run();
     open_machines(&mut h);
     for (t, name) in [(theme::Tokens::DARK, "dark"), (theme::Tokens::LIGHT, "light")] {
-        theme_set(&h.state_mut().state.world, &ThemeRef::Named(name.to_owned()));
+        theme_set(&mut h.state_mut().state.session_prefs, &ThemeRef::Named(name.to_owned()));
         h.state_mut().state.machines_pane.kind_filter = Some(0);
         h.run_steps(4);
         assert!(theme::current() == t, "the frame is painted in the {name} theme");

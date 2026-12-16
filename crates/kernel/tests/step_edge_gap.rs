@@ -265,3 +265,67 @@ fn a_curved_edge_bowed_past_twice_the_stated_tolerance_is_never_meshed() {
         }
     }
 }
+
+/// #6594 (owner decision O4): the import measures each edge of a solid, and
+/// a measured gap is never under the true gap of the fixture.
+#[test]
+fn each_edge_gap_the_import_measures_is_never_under_the_true_gap() {
+    for (file, gap) in [
+        ("edge_gap/rim_0p009_inside_wall.step", 0.009),
+        ("edge_gap/rim_0p030_far_side.step", 0.030),
+        ("edge_gap/edge_gap_018_stated_010.step", 0.018),
+        ("edge_gap/edge_gap_009_unstated.step", 0.009),
+    ] {
+        let i = import(file).unwrap_or_else(|e| panic!("{file} reads: {e}"));
+        let mut widest = 0.0_f64;
+        for s in &i.solids {
+            assert_eq!(s.edge_gaps.len(), s.record.edges.len(), "{file}: one entry for each edge");
+            for g in s.edge_gaps.iter().flatten() {
+                assert!(g.is_finite() && *g >= 0.0, "{file}: {g}");
+                widest = widest.max(*g);
+            }
+        }
+        assert!(widest >= gap - 1e-6, "{file}: measured {widest} mm, under the true gap of {gap} mm");
+    }
+}
+
+/// #6594: each arm that marks an edge "not measured", on a clean box whose
+/// twelve edges all measure; and the floor is a least value.
+#[test]
+fn an_edge_that_cannot_be_measured_is_marked_not_guessed() {
+    use camcraft_kernel::step_edge_gap::{MEASURED_EDGES_MAX, measured_edge_gaps, measured_edge_gaps_upto};
+    let i = import("box.step").unwrap_or_else(|e| panic!("box reads: {e}"));
+    let record = &i.solids[0].record;
+    let n = record.edges.len();
+    assert_eq!(n, 12);
+    let stop = solidcore::kernel::CancelToken::new();
+    let all = measured_edge_gaps(record, 0.0, &stop);
+    assert!(all.iter().all(|g| g.is_some_and(|g| (0.0..1e-3).contains(&g))), "{all:?}");
+    assert_eq!(i.solids[0].edge_gaps, all, "the import keeps the same reading");
+    assert!(n <= MEASURED_EDGES_MAX);
+    // The edge limit: at it, every edge; one under it, none.
+    assert!(measured_edge_gaps_upto(record, 0.0, &stop, n).iter().all(Option::is_some));
+    assert!(measured_edge_gaps_upto(record, 0.0, &stop, n - 1).iter().all(Option::is_none));
+    // The floor is the least gap of each edge; a floor that is not a length measures nothing.
+    let floored = measured_edge_gaps(record, 0.5, &stop);
+    assert!(floored.iter().all(|g| *g == Some(0.5)), "{floored:?}");
+    for bad in [f64::NAN, f64::INFINITY, -1e-9] {
+        assert!(measured_edge_gaps(record, bad, &stop).iter().all(Option::is_none), "floor {bad}");
+    }
+    // An edge whose tolerance is not a finite positive number is not measured.
+    for bad in [0.0, -0.01, f64::NAN] {
+        let mut r = record.clone();
+        r.edges[3].tolerance = bad;
+        let gaps = measured_edge_gaps(&r, 0.0, &stop);
+        assert_eq!(gaps.len(), n);
+        assert_eq!(gaps[3], None, "tolerance {bad}");
+    }
+    // A set stop measures nothing.
+    let stopped = solidcore::kernel::CancelToken::new();
+    stopped.cancel();
+    assert!(measured_edge_gaps(record, 0.0, &stopped).iter().all(Option::is_none));
+    // A record with no edges gives an empty list.
+    let mut empty = record.clone();
+    empty.edges.clear();
+    assert!(measured_edge_gaps(&empty, 0.0, &stop).is_empty());
+}

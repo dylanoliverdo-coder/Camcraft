@@ -148,7 +148,9 @@ fn a_corrupt_library_is_named_in_the_dialog_not_listed_as_empty() {
     state.fixture_lib_dir = Some(dir.clone());
     state.open_fixture_library_insert(String::new());
     let Some(FixtureLibDialog::Insert(d)) = &state.fixture_lib else { panic!("open") };
-    assert!(d.error.as_deref().is_some_and(|e| e.contains("version 9")), "{:?}", d.error);
+    assert!(d.error.as_deref().is_some_and(|e| e.contains("see Issues") && !e.contains("version 9")), "{:?}", d.error);
+    let kept = state.issues_view.reasons.get("Fixture library").unwrap_or_default();
+    assert!(kept.contains("version 9"), "the reason is a row of the card: {kept}");
     assert!(insert_command(d).is_none(), "nothing to insert");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -226,4 +228,45 @@ fn the_fixture_confirms_keep_the_kit_order_and_keys() {
     press(&mut h, egui::Key::Escape);
     assert!(matches!(&h.state().fixture_lib, Some(FixtureLibDialog::Insert(d)) if d.confirm_delete.is_none()), "Escape: only the question goes");
     assert_eq!(library_names(h.state()), ["Vise"]);
+}
+
+/// #6300 slice D: a fixture library action that works removes the row of an
+/// earlier failure.
+const AREA: &str = "Fixture library";
+
+#[test]
+fn a_good_fixture_save_clears_the_row() {
+    let mut state = state_with_vise("clear6300-save");
+    state.open_fixture_library_save(String::new());
+    state.fail(AREA, "not saved", "old reason");
+    state.save_fixtures_to_library(false);
+    assert!(state.issues_view.reasons.get(AREA).is_none(), "a good save clears the row");
+}
+
+fn saved_vise(tag: &str) -> (State, String) {
+    let mut state = state_with_vise(tag);
+    state.open_fixture_library_save(String::new());
+    state.save_fixtures_to_library(false);
+    let name = library_names(&state).remove(0);
+    (state, name)
+}
+
+#[test]
+fn a_good_fixture_insert_clears_the_row() {
+    let (mut state, name) = saved_vise("clear6300-insert");
+    state.open_fixture_library_insert(String::new());
+    state.fail(AREA, "fixture not inserted", "old reason");
+    state.pending.push_back(CommandKind::InsertFixtureFromLibrary { entry: name, setup: None, pos: [0.0; 3], rpy_deg: [0.0; 3] });
+    state.drain_actions();
+    assert!(state.fixture_lib.is_none(), "the insert worked");
+    assert!(state.issues_view.reasons.get(AREA).is_none(), "a good insert clears the row");
+}
+
+#[test]
+fn a_good_fixture_delete_clears_the_row() {
+    let (mut state, name) = saved_vise("clear6300-delete");
+    state.open_fixture_library_insert(String::new());
+    state.fail(AREA, "not deleted", "old reason");
+    state.delete_library_entry(&name);
+    assert!(state.issues_view.reasons.get(AREA).is_none(), "a good delete clears the row");
 }

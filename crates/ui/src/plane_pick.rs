@@ -41,13 +41,18 @@ pub fn arm(state: &mut State, setup: &str) {
 
 /// Stop collecting; the draft is dropped.
 pub fn disarm(state: &mut State) {
-    state.plane_pick = None;
+    if state.plane_pick.take().is_some_and(|d| d.picking) {
+        state.clear_pick_highlight();
+    }
 }
 
 /// Stop collecting but keep the pick (#664: the page was left).
 pub fn pause(state: &mut State) {
-    if let Some(d) = state.plane_pick.as_mut() {
+    if let Some(d) = state.plane_pick.as_mut()
+        && d.picking
+    {
         d.picking = false;
+        state.clear_pick_highlight();
     }
 }
 

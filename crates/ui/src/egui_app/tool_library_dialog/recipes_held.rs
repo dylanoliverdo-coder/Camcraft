@@ -6,13 +6,19 @@
 //! that is not a finite number of zero or more (or is over a stated
 //! limit), is refused by name and the edit is put back; nothing is
 //! clamped. The state line is the one short line of the editor.
+//! #6889: the limits an edit is judged by are the machine's stated
+//! limits (`camcraft_app::cutting_limits`), read from the same judged
+//! machine the suggestion reads; the formulas are `camcraft_app::tool_cutting`.
 //! Provenance: the handbook relation F = fz x z x n (`recipes_fill`); no
 //! HSMWorks material involved.
 
 use std::sync::Arc;
 
 use egui::{RichText, Ui};
+use flecs_ecs::prelude::World;
 
+use camcraft_app::cutting_limits::Limits;
+use camcraft_app::tool_cutting;
 use camcraft_app::tool_cutting_rows::CuttingRow;
 use camcraft_app::units::{Unit, to_display};
 
@@ -26,14 +32,6 @@ pub(crate) enum Held {
     #[default]
     Feed,
     ChipLoad,
-}
-
-/// Limits of the tool and the material, when known. `None` is no limit.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Limits {
-    pub max_rpm: Option<f64>,
-    pub max_feed: Option<f64>,
-    pub max_chip_load: Option<f64>,
 }
 
 /// What an edit of the rpm or the flute count leaves.
@@ -78,7 +76,7 @@ pub(crate) fn apply(held: Held, before: (f64, f64, Option<u32>), rpm: f64, flute
             (None, _) => Err("Chip load is held but the row has no chip load before the edit".to_owned()),
             (Some(_), None) => Err("Chip load is held but the flute count is not stated".to_owned()),
             (Some(_), _) if rpm <= 0.0 || rpm.is_nan() => Err("Chip load is held but the spindle rpm is not above zero".to_owned()),
-            (Some(fz), Some(z)) => check(fz * f64::from(z) * rpm),
+            (Some(fz), Some(z)) => check(tool_cutting::feed_for(fz, z, rpm)),
         },
     };
     r.unwrap_or_else(Outcome::Refused)
@@ -192,6 +190,15 @@ fn stands(t: &ToolUi, rpm: f64, feed: f64) -> bool {
     (t.rpm == rpm && t.feed == feed) || t.cutting.iter().filter(|r| !r.is_recipe()).any(|r| r.rpm == rpm && r.feed == feed)
 }
 
+/// The limits an edit is judged by (#6889): the stated limits of the
+/// machine the document answers to, read through the app - the same
+/// judged machine the cutting suggestion reads. Read once per drawn
+/// frame, never per row.
+#[must_use]
+pub(crate) fn limits_of(world: &World) -> Limits {
+    Limits::judged(world, None)
+}
+
 #[cfg(test)]
 thread_local! {
     /// Row snapshots built on this thread (the per-frame pin counts them).
@@ -251,12 +258,12 @@ pub(crate) fn kind_switched(ui: &Ui, t: &ToolUi, rpm0: f64) {
 
 /// One row after the user edited its rpm (the feed as it was): keep the
 /// held value, or put the rpm back and say why.
-pub(crate) fn held_edit(ui: &Ui, who: &Arc<ToolKey>, choice: Held, before: (f64, f64, Option<u32>), row: &mut CuttingRow, u: Unit) {
+pub(crate) fn held_edit(ui: &Ui, who: &Arc<ToolKey>, choice: Held, before: (f64, f64, Option<u32>), row: &mut CuttingRow, u: Unit, lim: Limits) {
     let (rpm0, feed0, z) = before;
     if row.rpm == rpm0 || row.feed != feed0 {
         return;
     }
-    match apply(choice, before, row.rpm, z, Limits::default()) {
+    match apply(choice, before, row.rpm, z, lim) {
         Outcome::Done { feed, chip_load } => {
             row.feed = feed;
             notice(ui, who, row.rpm, feed, z, line(choice, feed, chip_load, u));
@@ -271,13 +278,13 @@ pub(crate) fn held_edit(ui: &Ui, who: &Arc<ToolKey>, choice: Held, before: (f64,
 /// The tool's own spindle rpm (the base row under the table) after the user
 /// edited it, with the draft's feed as it was: the same hold as a table row.
 /// A frame with no edit returns first and builds nothing.
-pub(crate) fn held_base(ui: &Ui, before: (f64, f64), t: &mut ToolUi, u: Unit) {
+pub(crate) fn held_base(ui: &Ui, before: (f64, f64), t: &mut ToolUi, u: Unit, lim: Limits) {
     let (rpm0, feed0) = before;
     if t.rpm == rpm0 || t.feed != feed0 {
         return;
     }
     let (choice, who) = (held(ui), owner(ui, t));
-    match apply(choice, (rpm0, feed0, t.flutes), t.rpm, t.flutes, Limits::default()) {
+    match apply(choice, (rpm0, feed0, t.flutes), t.rpm, t.flutes, lim) {
         Outcome::Done { feed, chip_load } => {
             t.feed = feed;
             notice(ui, &who, t.rpm, feed, t.flutes, line(choice, feed, chip_load, u));
@@ -291,22 +298,22 @@ pub(crate) fn held_base(ui: &Ui, before: (f64, f64), t: &mut ToolUi, u: Unit) {
 
 /// A flute count edit of the draft: when it moved from `z0`, every row
 /// keeps the held value. No rows are read while the count stands.
-pub(crate) fn flutes_after(ui: &Ui, t: &mut ToolUi, z0: Option<u32>, u: Unit) {
+pub(crate) fn flutes_after(ui: &Ui, t: &mut ToolUi, z0: Option<u32>, u: Unit, lim: Limits) {
     if t.flutes != z0 {
         let rows0 = held_rows(t);
-        held_flutes(ui, t, &rows0, z0, u);
+        held_flutes(ui, t, &rows0, z0, u, lim);
     }
 }
 
 /// The draft after the flute count moved from `z0`: every row keeps the
 /// held value. One refused row puts the flute count back for all rows.
-pub(crate) fn held_flutes(ui: &Ui, t: &mut ToolUi, rows0: &[(f64, f64)], z0: Option<u32>, u: Unit) {
+pub(crate) fn held_flutes(ui: &Ui, t: &mut ToolUi, rows0: &[(f64, f64)], z0: Option<u32>, u: Unit, lim: Limits) {
     let choice = held(ui);
     let who = owner(ui, t);
     let z = t.flutes;
     let mut out = Vec::with_capacity(rows0.len());
     for &(rpm, feed) in rows0 {
-        match apply(choice, (rpm, feed, z0), rpm, z, Limits::default()) {
+        match apply(choice, (rpm, feed, z0), rpm, z, lim) {
             Outcome::Done { feed, chip_load } => out.push((feed, chip_load)),
             Outcome::Refused(why) => {
                 t.flutes = z0;

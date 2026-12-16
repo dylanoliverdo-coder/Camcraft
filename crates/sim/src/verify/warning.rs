@@ -5,6 +5,22 @@
 
 use super::types::{FallbackCause, FixturePart};
 
+/// Why the envelope law could not judge a path (#7036).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvelopeUnjudgedWhy {
+    /// The verifier was given no model to measure against.
+    NoModel,
+    /// The operation states no finish tolerance.
+    NoTolerance,
+    /// The envelope scan refused: a model too dense for its work budget,
+    /// a lattice too large, or a non-finite input.
+    ScanRefused,
+    /// The move or the cutter has a shape the law cannot measure: an arc,
+    /// a tilted or non-finite move, or a cutter it has no atoms for.
+    Unjudgeable,
+}
+
 /// Serde derives: the operation layer persists warnings with the cached
 /// path (project v3 `OperationDto.cache`), so the enum is also a file
 /// format - variant names are that contract, keep them stable.
@@ -100,6 +116,11 @@ pub enum Warning {
     /// Zero cells and claims mark the bull-nose sweep, which measures no
     /// rest. Reported at the first cutting move; holds the post.
     RestUnjudged { at: usize, cells: usize, claims: usize },
+    /// The envelope law could not judge the path at all (#7036): `why`
+    /// names the missing input or the scan's refusal. No gouge was
+    /// measured, so it never reads as one; reported at the first cutting
+    /// move, which locates nothing. Holds the post.
+    EnvelopeUnjudged { at: usize, why: EnvelopeUnjudgedWhy },
     /// A flat or bull-nose Waterline leaves `mm` (worst) where its cutter
     /// cannot form the model - a corner tighter than the cutter (#1531):
     /// posed to touch the point, the cutter would enter the model. Measured

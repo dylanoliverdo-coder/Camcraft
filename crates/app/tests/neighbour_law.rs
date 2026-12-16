@@ -23,6 +23,10 @@
 //! sim_mark_of), app::stock_sim (marks), sim::stock_sim::mark,
 //! app::posting, app::posting_sim, app::mcp (add_operation, verify).
 
+// #6123: the exact status word of a current operation row.
+#[path = "common/status_word.rs"]
+mod status_word;
+
 mod area_support;
 mod pocket_support;
 
@@ -335,8 +339,8 @@ fn mcp_verify(tag: &str, gap: f64, kind: &str, params: Value) -> Value {
     call(&mut s, &mut id, "add_tool", json!({ "catalog": CUTTER }));
     call(&mut s, &mut id, "add_operation", json!({ "kind": kind, "tool": CUTTER, "source": "part", "name": "N1", "params": params }));
     let g = call(&mut s, &mut id, "generate", json!({}));
-    assert_eq!(g["generated"][0]["status"], json!("ok"), "{g}");
     let ver = call(&mut s, &mut id, "verify", json!({}));
+    status_word::assert_word(&g["generated"][0], &ver);
     let _ = std::fs::remove_dir_all(&dir);
     ver
 }

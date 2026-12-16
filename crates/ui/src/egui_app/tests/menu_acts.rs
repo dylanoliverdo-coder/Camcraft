@@ -108,7 +108,7 @@ fn view_panels_rows_open_panel_setups_and_reset_the_layout() {
 fn a_pick_of_the_theme_in_force_queues_nothing() {
     let mut h = shell_harness();
     h.run();
-    let theme = camcraft_app::commands::theme_of(&h.state().state.world);
+    let theme = camcraft_app::commands::theme_of(&h.state().state.session_prefs);
     let done = h.state().state.history.done_len();
     let before = tops(&h, Role::CheckBox, "Dark");
     h.get_by_role_and_label(Role::Button, "View menu").click();
@@ -116,7 +116,7 @@ fn a_pick_of_the_theme_in_force_queues_nothing() {
     pick_new(&mut h, Role::Button, "Theme", &flyout);
     pick_new(&mut h, Role::CheckBox, "Dark", &before);
     h.run_steps(3);
-    assert_eq!(camcraft_app::commands::theme_of(&h.state().state.world), theme, "the theme stays");
+    assert_eq!(camcraft_app::commands::theme_of(&h.state().state.session_prefs), theme, "the theme stays");
     assert_eq!(h.state().state.history.done_len(), done, "no command ran");
 }
 

@@ -361,7 +361,7 @@ impl<'a> Emitter<'a> {
         // The index turns the centre on its own circle: `hypot(cyl, d)`
         // about the axis once the frame is shifted (#6037).
         let turn = turn_radius(self.basis, cyl);
-        let cap = 2.0 * (1.0 - (ARC_FIT_TOL / turn).min(2.0)).clamp(-1.0, 1.0).acos();
+        let cap = 2.0 * crate::det_trig::acos(1.0 - (ARC_FIT_TOL / turn).min(2.0));
         let n = if cap > 1e-12 {
             (dphi.abs() / cap).ceil() as usize
         } else {

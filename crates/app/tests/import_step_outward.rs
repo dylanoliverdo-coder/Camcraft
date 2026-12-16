@@ -83,7 +83,14 @@ fn a_lone_curved_face_is_left_alone() {
     for (label, data) in [("as written", lone.clone()), ("reversed", reversed(&lone))] {
         let got = parse_model_graded(data.as_bytes(), Format::Step).expect("a lone face imports");
         assert!(!got.mesh.facets.is_empty(), "{label}: the face meshed");
-        assert_eq!(got.notes, ["length unit: mm (stated by the file)"], "{label}: an open face is never turned");
+        assert_eq!(
+            got.notes,
+            [
+                "STEP: the modeled threads were not checked (the file holds a sheet (an open surface), which is not scanned)",
+                "length unit: mm (stated by the file)",
+            ],
+            "{label}: the scan skips the sheet and the importer leaves its winding alone",
+        );
     }
     let a = parse_model_graded(lone.as_bytes(), Format::Step).expect("as written");
     let b = parse_model_graded(reversed(&lone).as_bytes(), Format::Step).expect("reversed");

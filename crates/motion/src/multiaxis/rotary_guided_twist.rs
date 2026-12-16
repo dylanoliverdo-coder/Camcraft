@@ -168,7 +168,7 @@ pub(super) struct Twist {
 
 /// The helix angle (signed, radians) of the twist rate `k` at radius `rho`.
 fn angle(rho: f64, k: f64) -> f64 {
-    (rho * k).atan()
+    crate::det_trig::atan(rho * k)
 }
 
 /// A rate's lead in words: mm of axial advance per turn and its hand.

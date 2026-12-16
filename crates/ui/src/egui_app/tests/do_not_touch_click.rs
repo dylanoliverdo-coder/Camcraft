@@ -152,3 +152,7 @@ mod hole_pick_click;
 // #5370: the Slot's protected rows sit under its Boundary note.
 #[path = "do_not_touch_slot.rs"]
 mod do_not_touch_slot;
+
+// #5371: so do the 2D Chamfer's.
+#[path = "do_not_touch_chamfer.rs"]
+mod do_not_touch_chamfer;

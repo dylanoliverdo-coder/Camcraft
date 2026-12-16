@@ -1,0 +1,40 @@
+// Provenance: original wrapped A-axis engraving on a 3/4 in bar, for the staged microARC 4 kit (#7109), using CamCraft's public commands.
+cam.import("model/wrap-right-inch.obj", "bar");
+cam.call("set_model_link", { model: "bar", path: null });
+// The microARC 4 on the right side of the table (#5666): the chuck at +X.
+cam.call("load_machine", { builtin: "Tormach 770MX + microARC 4 (right side)" });
+cam.call("add_setup", { name: "Wrap" });
+cam.call("set_setup_post", { post: "Tormach PathPilot" });
+// The stock is the real bar: 3/4 in across, 2 in long from the free end face
+// at X0 into the chuck at +X. It runs on past the model by more than one tool
+// diameter, so Rotary Parallel leaves the chuck-side end face alone.
+cam.call("set_stock", { cylinder: { diameter: 19.05, height: 50.8 }, axis: "x", origin: [0.0, 0.0, 0.0] });
+// The bar lies on the A line, so the WCS origin is on the rotary pivot (#5455).
+cam.call("set_setup_wcs_from_pivot", { setup: "Wrap", wcs_from_pivot: [0.0, 0.0, 0.0] });
+cam.call("add_tool", { catalog: "BN-0600", holder: "none" });
+
+// The free end face is at X0 and the bar runs to +X (the chuck at +X).
+// One round-bottom ring groove, 1.5 mm deep, wrapped once round the bar at
+// X12.7 (1/2 in from the free end). Rotary Parallel passes along X and steps
+// round the bar; each pass follows the skin and dips into the groove. Top
+// and Bottom are radii about the axis.
+cam.call("add_operation", {
+  kind: "Rotary Parallel", name: "Ring groove", tool: "BN-0600", source: "bar",
+  params: {
+    tolerance: 0.05, stepover: 3.0,
+    clearance_z: { reference: "fixed", offset: 20.0 },
+    top_z: { reference: "fixed", offset: 9.525 },
+    bottom_z: { reference: "fixed", offset: -9.525 },
+    feed: 800.0, plunge_feed: 200.0, climb: true
+  }
+});
+// The tester's control and post run in inch (G20); every number above is mm.
+cam.call("set_units", { unit: "inch" });
+cam.generate();
+var verdict = cam.verify();
+if (!verdict.ok) {
+  throw new Error("wrap-right-inch catalog verify failed: " + JSON.stringify(verdict));
+}
+cam.save("wrap-right-inch.camproj");
+cam.post({ to: "wrap-right-inch.nc" });
+cam.report();

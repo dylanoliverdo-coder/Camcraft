@@ -1,4 +1,5 @@
-//! The Stock page's single-line text form (#2679), over `InsertText`.
+//! The Stock page's single-line text form (#2679), over `InsertText`;
+//! its fields are the Engrave page's too (#7195).
 //! Provenance: our own UI for the repository's stock profile workflow.
 
 use egui::Ui;
@@ -26,10 +27,32 @@ pub(super) fn text_button(ui: &mut Ui, state: &mut State, disabled_help: Option<
 
 pub(super) fn text_form(ui: &mut Ui, state: &mut State, disabled_help: Option<&str>) {
     let _span = crate::frame_cost::span("ui/stock.text_form");
-    let u = state.units();
-    let Some(draft) = &mut state.sketch_ui.text else {
+    let Some(can_insert) = text_fields(ui, state, disabled_help) else {
         return;
     };
+    ui.horizontal(|ui| {
+        if button_enabled(ui, can_insert, "Insert text").clicked() {
+            let Some(draft) = state.sketch_ui.text.as_mut() else {
+                return;
+            };
+            draft.picking = false;
+            state.pending.push_back(CommandKind::InsertTextProfile {
+                setup: draft.setup.clone(),
+                options: draft.options.clone(),
+            });
+        }
+        if button(ui, "Cancel").clicked() {
+            state.sketch_ui.text = None;
+        }
+    });
+}
+
+/// The form's fields and its Pick on stock (#7195: the Stock page's and
+/// the Engrave page's). `None` without a draft; else whether the draft can
+/// be placed.
+pub(super) fn text_fields(ui: &mut Ui, state: &mut State, disabled_help: Option<&str>) -> Option<bool> {
+    let u = state.units();
+    let draft = state.sketch_ui.text.as_mut()?;
     if disabled_help.is_some() {
         draft.picking = false;
     }
@@ -72,28 +95,13 @@ pub(super) fn text_form(ui: &mut Ui, state: &mut State, disabled_help: Option<&s
             } else {
                 *state.status = "Stopped picking the text position.".into();
             }
-            let Some(draft) = state.sketch_ui.text.as_mut() else {
-                return;
-            };
-            draft.picking = !picking;
+            if let Some(draft) = state.sketch_ui.text.as_mut() {
+                draft.picking = !picking;
+            }
         }
         if state.text_pick_collecting() {
             note(ui, "Click the top face of the stock to set X and Y.");
         }
     }
-    ui.horizontal(|ui| {
-        if button_enabled(ui, can_insert, "Insert text").clicked() {
-            let Some(draft) = state.sketch_ui.text.as_mut() else {
-                return;
-            };
-            draft.picking = false;
-            state.pending.push_back(CommandKind::InsertTextProfile {
-                setup: draft.setup.clone(),
-                options: draft.options.clone(),
-            });
-        }
-        if button(ui, "Cancel").clicked() {
-            state.sketch_ui.text = None;
-        }
-    });
+    Some(can_insert)
 }

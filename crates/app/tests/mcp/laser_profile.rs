@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-const LASER: &str = r#"{"general":{"model":"Laser test","kind":"laser"},"kinematics":{"default":{"parts":[{"name":"X","type":"linear","travel":{"min":-100,"max":360}},{"name":"Y","type":"linear","travel":{"min":-150,"max":150}},{"name":"Z","type":"linear","travel":{"min":-20,"max":60}},{"name":"laser head","type":"head"}]}}}"#;
+pub(super) const LASER: &str = r#"{"general":{"model":"Laser test","kind":"laser"},"kinematics":{"default":{"parts":[{"name":"X","type":"linear","travel":{"min":-100,"max":360}},{"name":"Y","type":"linear","travel":{"min":-150,"max":150}},{"name":"Z","type":"linear","travel":{"min":-20,"max":60}},{"name":"laser head","type":"head"}]}}}"#;
 
 fn tmp_dir() -> PathBuf {
     let path = std::env::temp_dir().join(format!("camcraft-mcp-laser-4081-{}", std::process::id()));
@@ -19,7 +19,7 @@ fn tmp_dir() -> PathBuf {
 }
 
 /// A 40 x 40 x 3 mm plate with a 10 x 10 mm through hole, as ASCII STL.
-fn holed_plate_stl() -> String {
+pub(super) fn holed_plate_stl() -> String {
     let ring = |h: f64, z: f64| [[-h, -h, z], [h, -h, z], [h, h, z], [-h, h, z]];
     let mut tris: Vec<[[f64; 3]; 3]> = Vec::new();
     let mut quad = |a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]| {

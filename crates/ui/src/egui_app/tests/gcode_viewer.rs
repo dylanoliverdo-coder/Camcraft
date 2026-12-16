@@ -365,3 +365,23 @@ fn a_new_viewer_publishes_no_cursor_row_before_it_measures_its_rows() {
     harness.run_steps(2);
     assert!(harness.ctx.data(|d| d.get_temp::<f32>(lead())).is_none(), "closing drops the measurement");
 }
+
+/// #6300 slice D: the viewer header says the word; the not-judged reason is
+/// the "Post warning" row of the Issues card and is on no page.
+#[test]
+fn the_viewer_warning_is_a_word_and_the_reason_is_a_row_of_the_card() {
+    const LINE: &str = "the simulation did not judge 7 lines (6300)";
+    let mut harness = viewer();
+    {
+        let st = &mut harness.state_mut().state;
+        st.warn_post(LINE);
+        if let Some(v) = st.post_view.as_mut() {
+            v.not_judged = Some(LINE.to_owned());
+        }
+    }
+    harness.run_steps(3);
+    assert!(harness.query_by_label("WARNING - see Issues").is_some(), "the header says the word");
+    assert!(harness.query_by_label_contains(LINE).is_none(), "the reason is on no page");
+    let st = &harness.state().state;
+    assert!(st.issues_view.reasons.get("Post warning").is_some_and(|r| r.contains(LINE)), "the reason is in the Issues store");
+}

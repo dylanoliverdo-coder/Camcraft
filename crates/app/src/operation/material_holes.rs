@@ -7,6 +7,56 @@
 
 use super::*;
 
+#[path = "hole_brep.rs"]
+mod hole_brep;
+#[cfg(test)]
+#[path = "hole_brep_tests.rs"]
+mod hole_brep_tests;
+pub use hole_brep::{HoleCentreSource, MATCH_MM as BREP_HOLE_MATCH_MM, refine_hole_centres};
+
+/// #6594 S2: the B-rep faces answer the centres of the holes found on one
+/// model; any other source keeps the mesh fit of each hole.
+fn brep_centres(
+    world: &World,
+    setup: Option<&str>,
+    src: &SrcRef,
+    holes: &mut [crate::drilling::Hole],
+    facets: &[camcraft_geometry::geometry::Triangle],
+) -> Vec<HoleCentreSource> {
+    match src {
+        SrcRef::Entity(name) => hole_brep::brep_hole_centres(world, setup, name, holes, facets),
+        _ => holes.iter().map(|_| HoleCentreSource::MeshFit { why: "the source is not one model".to_owned() }).collect(),
+    }
+}
+
+/// The source of the centre of each hole of `holes` (found on `src`), for a
+/// readout (#6594 S2). A hole whose faces answer, but whose centre or radius
+/// is not theirs (a list kept from before), reads as the mesh fit. It
+/// changes nothing.
+pub fn hole_centre_sources(
+    world: &World,
+    setup: Option<&str>,
+    src: &SrcRef,
+    holes: &[crate::drilling::Hole],
+) -> Result<Vec<HoleCentreSource>, GenError> {
+    let m = material_of(world, setup, src)?;
+    let mut copy = holes.to_vec();
+    let sources = brep_centres(world, setup, src, &mut copy, &m.facets);
+    let same = |a: &crate::drilling::Hole, b: &crate::drilling::Hole| {
+        (a.xy.x - b.xy.x).hypot(a.xy.y - b.xy.y) <= 1e-9 && (a.radius - b.radius).abs() <= 1e-9
+    };
+    Ok(sources
+        .into_iter()
+        .zip(holes.iter().zip(&copy))
+        .map(|(s, (was, brep))| match s {
+            HoleCentreSource::Brep { .. } if !same(was, brep) => HoleCentreSource::MeshFit {
+                why: "the stored centre is the mesh fit; detect the holes again to take the faces' centre".to_owned(),
+            },
+            other => other,
+        })
+        .collect())
+}
+
 /// The hole list of one source, for the panel's Detect holes button:
 /// the SAME world-transformed facets generation machines, so what is
 /// detected is what will be drilled - a local-frame list would drift
@@ -18,7 +68,9 @@ pub fn holes_of(
     src: &SrcRef,
 ) -> Result<Vec<crate::drilling::Hole>, GenError> {
     let m = material_of(world, setup, src)?;
-    Ok(crate::drilling::recognize(&m.facets))
+    let mut holes = crate::drilling::recognize(&m.facets);
+    brep_centres(world, setup, src, &mut holes, &m.facets);
+    Ok(holes)
 }
 
 /// The counterbore rings of one source, read from the same facets as
@@ -106,7 +158,14 @@ pub fn detect_holes_filtered(
         _ => return Err(format!("'{name}' is not a drilling operation")),
     };
     let mat = material_of(world, setup, src).map_err(|e| e.to_string())?;
-    let (mut axial, mut found_cross, rings) = crate::drilling::analyze(&mat.facets);
+    let (mut axial, mut found_cross, mut rings) = crate::drilling::analyze(&mat.facets);
+    // #6594 S2: before the filter, so it reads the B-rep diameter. The
+    // counterbore rings follow their holes, so a Bore still finds each ring.
+    let before = axial.clone();
+    brep_centres(world, setup, src, &mut axial, &mat.facets);
+    if let SrcRef::Entity(name) = src {
+        hole_brep::brep_ring_centres(world, setup, name, &mut rings, &before, &axial, &mat.facets);
+    }
     if !filter.is_empty() {
         let tap_dias = super::document_tap_diameters(world);
         axial.retain(|h| filter.matches(h, &tap_dias));

@@ -23,7 +23,7 @@ fn s_new_document() -> Value {
 }
 
 fn new_document(env: &mut Env, _a: &Map<String, Value>) -> Result<Value, String> {
-    env.world = crate::world::blank_document(&env.world);
+    env.world = crate::world::blank_document();
     env.history = History::default();
     // #6629: the old world and history are gone; no kept answer names their meshes.
     crate::world::forget_closed_document();

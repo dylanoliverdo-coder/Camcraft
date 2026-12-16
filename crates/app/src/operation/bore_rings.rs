@@ -9,11 +9,14 @@ use crate::drilling::{Counterbore, Hole};
 /// none to read, leaves the list and is named instead: boring "the hole"
 /// would miss the ring (the `counterbore fold` refusal). Answers one
 /// sentence per ring taken and one per hole left out, in list order.
+/// Is `c` the ring of the stepped hole `h`: on its axis, over its narrow bore?
+pub(super) fn ring_of(h: &Hole, c: &Counterbore) -> bool {
+    (h.xy.x - c.xy.x).abs() <= 0.05 && (h.xy.y - c.xy.y).abs() <= 0.05 && (h.radius - c.hole_radius).abs() <= 1e-6
+}
+
 pub(super) fn take_rings(holes: &mut Vec<Hole>, rings: &[Counterbore]) -> (Vec<String>, Vec<String>) {
     let (mut taken, mut left) = (Vec::new(), Vec::new());
-    let near = |h: &Hole, c: &Counterbore| {
-        (h.xy.x - c.xy.x).abs() <= 0.05 && (h.xy.y - c.xy.y).abs() <= 0.05 && (h.radius - c.hole_radius).abs() <= 1e-6
-    };
+    let near = ring_of;
     let mut kept = Vec::with_capacity(holes.len());
     for h in holes.drain(..) {
         if !h.stepped {

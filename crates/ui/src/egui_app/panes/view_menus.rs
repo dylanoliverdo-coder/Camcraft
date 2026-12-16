@@ -54,8 +54,8 @@ pub(super) fn panels(rows: &mut Rows, state: &State) -> Vec<Item> {
 /// colour-vision modes. A pick queues the door's own command; a pick of
 /// the theme or mode in force changes nothing.
 pub(super) fn theme(rows: &mut Rows, state: &State) -> Vec<Item> {
-    let current = theme_of(&state.world);
-    let vision = color_vision_of(&state.world);
+    let current = theme_of(&state.session_prefs);
+    let vision = color_vision_of(&state.session_prefs);
     let mut out = Vec::new();
     for (label, cmd) in state.theme_door_options() {
         if matches!(cmd, CommandKind::SelectThemeDialog) {

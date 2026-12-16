@@ -690,6 +690,9 @@ pub struct EntityDto {
     /// the key (no `deny_unknown_fields`). A table that does not read, tile or fit its facets is dropped at load.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "super::brep_faces_dto::lenient")]
     pub brep_faces: Option<super::brep_faces_dto::BrepFacesDto>,
+    /// #6374: the modeled threads a STEP import found (`modeled_threads`). No version step: an old reader drops it and reads the model as threads not checked. A record that does not read or is not valid is dropped at load.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "super::modeled_threads_dto::lenient")]
+    pub modeled_threads: Option<super::modeled_threads_dto::ModeledThreadsDto>,
     /// Absent means Model; only non-model entities carry the tag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<EntityKind>,

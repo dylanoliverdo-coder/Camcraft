@@ -11,7 +11,8 @@
 // effect is a cam verb, so every world write rides the command
 // history and nothing happens the batch report cannot show.
 
-type OpStatus = "ok" | "stale" | "never" | "failed";
+/** "unsafe": a warning blocks the post; "needs_review": review notes hold the post; "incomplete": current with skipped edges and no hold. */
+type OpStatus = "ok" | "unsafe" | "needs_review" | "incomplete" | "stale" | "never" | "failed";
 
 interface OperationInfo {
   name: string;
@@ -19,6 +20,12 @@ interface OperationInfo {
   /** null for the implicit first setup (the document's own law). */
   setup: string | null;
   status: OpStatus;
+  /** Number of edge stretches skipped by the current path, when greater than zero. */
+  skipped?: number;
+  /** How many warnings verify and the post read for this operation. */
+  warning_count: number;
+  /** How many of them block the post. */
+  blocking: number;
   /** Per-operation spindle speed override in rpm, when stated. */
   spindle_rpm?: number;
   /** Generation warnings carried by the cached path, if any. */

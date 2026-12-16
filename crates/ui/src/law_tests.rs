@@ -253,14 +253,15 @@ mod gizmo_tests {
         set_origin(&mut state, [50.0, 0.0, 0.0], 0.0);
         state.toggle_setup_display("Setup1"); // #1494: another setup's triad needs its eye on
         let labels = overlay_labels(&state, 1.0);
-        for want in ["G54", "Setup2/WCS"] {
-            let label = labels
-                .iter()
-                .find(|(_, _, text)| text == want)
-                .unwrap_or_else(|| panic!("{want} labels its own origin: {labels:?}"));
+        // #7015: each triad carries its setup's post's offset name, so two
+        // Fanuc setups both read G54; the entity name no longer shows.
+        let g54: Vec<_> = labels.iter().filter(|(_, _, text)| text == "G54").collect();
+        assert_eq!(g54.len(), 2, "one name for each triad: {labels:?}");
+        assert!(!labels.iter().any(|(_, _, text)| text == "Setup2/WCS"), "{labels:?}");
+        for label in g54 {
             assert!(
                 label.1.iter().copied().fold(0.0f32, f32::max) > 0.85,
-                "offset names read bright against the letters: {want} {:?}",
+                "offset names read bright against the letters: {:?}",
                 label.1
             );
         }
@@ -293,12 +294,11 @@ mod gizmo_tests {
         state.drain_actions();
         set_origin(&mut state, [50.0, 0.0, 0.0], 0.0);
         state.toggle_setup_display("Setup1"); // #1494: another setup's triad needs its eye on
-        assert!(overlay_labels(&state, 1.0).iter().any(|(_, _, text)| text == "G54"));
+        // #7015: both triads read G54 now (each setup's own post names it).
+        let count = |state: &State| overlay_labels(state, 1.0).iter().filter(|(_, _, text)| text == "G54").count();
+        assert_eq!(count(&state), 2);
         State::toggle_visibility(&mut state.hidden_offsets, "G54");
-        let texts: Vec<String> =
-            overlay_labels(&state, 1.0).into_iter().map(|(_, _, text)| text).collect();
-        assert!(!texts.iter().any(|t| t == "G54"), "the pane's eye and the label agree: {texts:?}");
-        assert!(texts.iter().any(|t| t == "Setup2/WCS"), "the other offset keeps its name: {texts:?}");
+        assert_eq!(count(&state), 1, "the pane's eye and the label agree: the hidden triad drops its name");
     }
 
     #[test]
@@ -568,7 +568,7 @@ mod path_tests {
         // colour, in their own list - none rides on the path lines.
         let arrows = crate::path_overlay::toolpath_overlay(&state).arrows.flat();
         assert!(!arrows.is_empty(), "the feeds show their direction");
-        let ink = crate::egui_app::colorvision::palette_of(&state.world).arrow;
+        let ink = crate::egui_app::colorvision::palette_of(&state.session_prefs).arrow;
         assert!(arrows.iter().all(|v| v[3..6] == ink), "every arrow wears the arrow colour");
         // One vertex pair per move minimum: every move's own segment made it.
         assert!(lines.iter().all(|v| v[3] <= 1.0 && v[4] <= 1.0 && v[5] <= 1.0));

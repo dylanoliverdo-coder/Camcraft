@@ -49,7 +49,10 @@ pub(crate) fn class(w: &Warning) -> CheckClass {
         | Warning::FirstTraverseUnderTable { .. } => CheckClass::Fixture,
         // #6030: the station budget stopped before the rapid was probed;
         // not a stock hit, but it holds the post.
-        Warning::NonFinite { .. } | Warning::RestUnjudged { .. } | Warning::RapidNotJudged { .. } => {
+        Warning::NonFinite { .. }
+        | Warning::RestUnjudged { .. }
+        | Warning::EnvelopeUnjudged { .. }
+        | Warning::RapidNotJudged { .. } => {
             CheckClass::Unjudged
         }
         Warning::Scallop { .. }
@@ -109,6 +112,7 @@ pub(crate) fn every_kind() -> Vec<Warning> {
         Warning::RapidNotJudged { at: 0 },
         Warning::RestUnformed { at: 0, mm: 0.4 },
         Warning::RestMaterialLeft { at: 0, area_mm2: 1.5 },
+        Warning::EnvelopeUnjudged { at: 0, why: camcraft_app::verify::EnvelopeUnjudgedWhy::ScanRefused },
     ]
 }
 
@@ -155,6 +159,7 @@ mod tests {
             Warning::RapidNotJudged { .. } => 30,
             Warning::RestUnformed { .. } => 31,
             Warning::RestMaterialLeft { .. } => 33,
+            Warning::EnvelopeUnjudged { .. } => 34,
         }
     }
 

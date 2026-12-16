@@ -24,7 +24,6 @@
 
 use camcraft_app::geometry::feature;
 use camcraft_app::geometry::{Aabb, Point3, transform_point};
-use camcraft_app::geo2d::{Point2, Region};
 use camcraft_app::operation::{FeatureSel, GeoSel};
 use camcraft_app::{model, operation, pick};
 use winit::keyboard::ModifiersState;
@@ -416,8 +415,8 @@ pub(crate) struct Gizmo {
     pub rot: [f64; 4],
     /// Triad axes sit on X/Y/Z at this exact position with no rotation.
     pub world_axes: bool,
-    /// #727: whose origin this is - the work offset's entity name as the
-    /// Setup pane shows it (`G54`, `Setup2/WCS`), or `World` for the
+    /// #727, #7015: whose origin this is - the offset name of the post of
+    /// the setup that owns it (`G54`, `preset 1`), or `World` for the
     /// dimmed neutral axes. Drawn beside the origin so whose-zero is
     /// whose reads at a glance, with no hover.
     pub name: String,
@@ -528,7 +527,7 @@ pub(crate) fn gizmos(state: &State) -> Vec<Gizmo> {
             pos: [loc.pos.x, loc.pos.y, loc.pos.z],
             rot: loc.rot,
             world_axes: false,
-            name: name.clone(),
+            name: crate::gizmo_label::of_wcs(&state.world, &name),
             flip: camcraft_app::setup_wcs_flip::of_entity(&state.world, &entity),
         });
     }
@@ -987,114 +986,8 @@ pub(crate) fn arc_segments(m: &camcraft_app::cl::Move) -> Vec<(Point3, Point3)> 
     m.segments3(DISPLAY_CHORD_TOL)
 }
 
-/// The selected operation's cutting region, in warning orange (our own
-/// display choice): "what gets cut", outlined even before the operation
-/// has ever been generated. The loops come straight from
-/// [`operation::region_of`] and the open runs a Contour pick list adds
-/// from [`operation::chains_of`] - both the generators' own construction,
-/// one source each - so the outline cannot disagree with the path, and an
-/// operation whose source vanished shows nothing rather than a stale
-/// outline.
-pub(crate) fn region_lines(state: &State) -> Vec<[f32; 6]> {
-    let mut out = Vec::new();
-    let color = overlay(Overlay::Region);
-    visit_region_outlines(state, |_| true, |z, points, closed| {
-        let point = |p: Point2| Point3::new(p.x, p.y, z);
-        for pair in points.windows(2) {
-            push_line(&mut out, point(pair[0]), point(pair[1]), color);
-        }
-        if closed {
-            push_line(&mut out, point(points[points.len() - 1]), point(points[0]), color);
-        }
-    });
-    out
-}
-
-fn visit_region_outlines(
-    state: &State,
-    includes_level: impl Fn(f64) -> bool,
-    mut visit: impl FnMut(f64, &[Point2], bool),
-) {
-    for (name, entity) in model::named_entities(&state.world) {
-        if state.hidden_paths.contains(&name)
-            || !model::is_operation(&state.world, &entity)
-            || !model::is_selected(&state.world, &entity)
-        {
-            continue;
-        }
-        let Some(op) = model::operation_of(&state.world, &entity) else {
-            continue;
-        };
-        let Some(z) = operation::region_z(&state.world, op.setup.as_deref(), Some(&op.src), &op.params) else {
-            continue; // the region plane's source is gone - draw nothing
-                      // rather than an outline at a guessed level
-        };
-        if !includes_level(z) {
-            continue;
-        }
-        if let Some(region) = crate::frame_memo::region_of(&state.world, &name, &op) {
-            for shape in region.loops() {
-                let points = shape.points();
-                if points.len() >= 3 {
-                    visit(z, points, true);
-                }
-            }
-        }
-        // Open runs have no closing chord.
-        for run in crate::frame_memo::chains_of(&state.world, &name, &op) {
-            if run.len() >= 2 {
-                visit(z, &run, false);
-            }
-        }
-    }
-}
-
-// The region outline's orange is shared by `region_lines` and the height
-// planes, so the "what gets cut" level reads as one thing: the
-// `LineInks::region` row through `overlay(Overlay::Region)` (#4209).
-
-/// What `region_lines` actually paints, per SELECTED operation whose
-/// source resolves geometry: the operation's committed `region_z` and its
-/// region - `None` for an open-runs-only pick (a Contour chain has outline
-/// but no area to fill). `height_planes` defers a region rectangle to
-/// these levels and the scene collectors fill these areas: the same gate
-/// the outline runs under, no parallel truth, so a rectangle neither
-/// doubles a standing outline nor vanishes because the panel disagrees
-/// with the selection about who is shown - and a translucent fill never
-/// covers where no outline stands.
-pub(crate) fn shown_regions(state: &State) -> Vec<(f64, Option<Region>, Option<u64>)> {
-    let mut out = Vec::new();
-    for (name, entity) in model::named_entities(&state.world) {
-        if state.hidden_paths.contains(&name)
-            || !model::is_operation(&state.world, &entity)
-            || !model::is_selected(&state.world, &entity)
-        {
-            continue;
-        }
-        let Some(op) = model::operation_of(&state.world, &entity) else {
-            continue;
-        };
-        // A per-frame display read: a sketch Z span may come from the frame memo.
-        let ((region, fill_id), z) = operation::display_heights(|| {
-            (
-                crate::frame_memo::region_with_id(&state.world, &name, &op),
-                operation::region_z(&state.world, op.setup.as_deref(), Some(&op.src), &op.params),
-            )
-        });
-        if let Some(z) = z
-            && (region.is_some() || !crate::frame_memo::chains_of(&state.world, &name, &op).is_empty())
-        {
-            out.push((z, region, fill_id));
-        }
-    }
-    out
-}
-
-/// The levels of [`shown_regions`] - one truth, read at the height-plane
-/// gate.
-pub(crate) fn shown_region_levels(state: &State) -> Vec<f64> {
-    shown_regions(state).into_iter().map(|(z, _, _)| z).collect()
-}
+/// #6866: the region outline and fills moved to their plane's home.
+pub(crate) use crate::region_plane::{region_lines, shown_region_levels, shown_regions, visit_region_outlines};
 /// Safety level (our own palette): the clearance plane everything starts
 /// above, and - Contour only - the shorter retract between passes.
 pub(crate) const CLEARANCE_RGB: [f32; 3] = crate::egui_app::theme::LineInks::DARK_GROUND.clearance;
@@ -1455,8 +1348,9 @@ pub(crate) fn height_plane_labels(state: &State, aspect: f64) -> Vec<([f32; 2], 
             operation::display_heights(|| visit_region_outlines(
                 state,
                 |z| planes.iter().any(|plane| plane.skip_rect && plane.z == z),
-                |z, points, _| {
-                    let right = points.iter()
+                |z, plane, points, _| {
+                    // A tilted outline stands in for no flat rectangle.
+                    let right = points.iter().filter(|_| plane.is_none())
                         .filter_map(|p| project_uv(&mvp, [p.x, p.y, z]))
                         .max_by(|a, b| a[0].total_cmp(&b[0]));
                     if let Some(right) = right {

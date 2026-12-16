@@ -164,13 +164,15 @@ pub fn simulate_verdict(world: &World) -> String {
 
 fn sim_line(world: &World) -> String {
     match crate::stock_sim::simulate_document(world) {
-        Ok(sim) if sim.dev.is_clean() => "SIM: clean - within deviation tolerance".to_string(),
+        Ok(sim) if sim.is_clean() => "SIM: clean - within deviation tolerance".to_string(),
         Ok(sim) => format!(
-            "SIM: {} rest cell(s) (max {} mm), {} gouge cell(s) (max {} mm)",
+            "SIM: {} rest cell(s) (max {} mm), {} gouge cell(s) (max {} mm){}",
             sim.dev.rest_cells,
             mm(sim.dev.max_rest),
             sim.dev.gouge_cells,
             mm(sim.dev.max_gouge),
+            // #7052: material where the model has no surface.
+            crate::stock_sim::off_part_readout(&sim.off_part, crate::units::Unit::Millimeters),
         ),
         Err(e) => format!("SIM: not judged - {e}"),
     }

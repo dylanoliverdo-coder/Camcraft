@@ -126,3 +126,7 @@ fn a_cli_ui_script_runs_its_verbs_in_the_window_and_ctrl_z_undoes_them() {
     harness.state_mut().state.ui_link = None;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// #7033: a gated live call waits for the operator in the window.
+#[path = "live_approval.rs"]
+mod live_approval;

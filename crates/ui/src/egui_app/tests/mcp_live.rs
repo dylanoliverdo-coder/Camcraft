@@ -10,6 +10,10 @@ use camcraft_app::mcp::{Inbox, Request};
 use serde_json::{Value, json};
 use std::sync::mpsc::Receiver;
 
+// #7031: the live generate call on the background worker.
+#[path = "mcp_live_generate.rs"]
+mod mcp_live_generate;
+
 fn call(id: u64, name: &str, args: Value) -> String {
     json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": args } })
         .to_string()

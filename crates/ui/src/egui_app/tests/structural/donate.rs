@@ -162,7 +162,7 @@ fn the_donate_pill_label_reads_at_the_body_tier_in_both_themes() {
     h.run_steps(3);
     for light in [false, true] {
         if light {
-            theme_set(&h.state_mut().state.world, &ThemeRef::Named("light".to_owned()));
+            theme_set(&mut h.state_mut().state.session_prefs, &ThemeRef::Named("light".to_owned()));
             h.run_steps(4);
         }
         let want = if light { theme::Tokens::LIGHT } else { theme::Tokens::DARK };

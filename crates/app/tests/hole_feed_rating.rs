@@ -21,6 +21,9 @@ use camcraft_app::tool_cutting_rows::CuttingRow;
 use camcraft_app::tools::{Tool, WorkMaterial, catalog};
 use serde_json::{json, Value};
 
+#[path = "hole_feed_rating/not_judged.rs"]
+mod not_judged;
+
 struct Client {
     server: Server,
     next: i64,

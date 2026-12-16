@@ -40,7 +40,7 @@ fn a_pick_survives_new_open_and_a_restart() {
     let store = d.join(FILE_NAME);
     let mut state = State::new();
     state.load_prefs_from(store.clone());
-    assert_eq!(theme_of(&state.world), ThemeRef::Dark, "no file yet: the default");
+    assert_eq!(theme_of(&state.session_prefs), ThemeRef::Dark, "no file yet: the default");
     run(&mut state, CommandKind::SelectTheme(light()));
     run(&mut state, CommandKind::SelectColorVision(ColorVision::Deutan));
     let (saved, _) = prefs::load(&store);
@@ -48,17 +48,17 @@ fn a_pick_survives_new_open_and_a_restart() {
     assert!(!state.history.is_dirty(), "a preference is not an unsaved change");
 
     run(&mut state, CommandKind::NewDocument);
-    assert_eq!(theme_of(&state.world), light(), "File > New keeps the theme");
+    assert_eq!(theme_of(&state.session_prefs), light(), "File > New keeps the theme");
     let old = d.join("old.camproj");
     std::fs::write(&old, r#"{"version": 41, "theme": {"named": "dark"}, "entities": []}"#).expect("old project");
     run(&mut state, CommandKind::OpenProjectFile(old));
-    assert_eq!(theme_of(&state.world), light(), "an older file's theme key does not win");
-    assert_eq!(color_vision_of(&state.world), ColorVision::Deutan);
+    assert_eq!(theme_of(&state.session_prefs), light(), "an older file's theme key does not win");
+    assert_eq!(color_vision_of(&state.session_prefs), ColorVision::Deutan);
 
     let mut restarted = State::new();
     restarted.load_prefs_from(store);
-    assert_eq!(theme_of(&restarted.world), light(), "the theme survives a restart");
-    assert_eq!(color_vision_of(&restarted.world), ColorVision::Deutan, "so does the colour-vision mode");
+    assert_eq!(theme_of(&restarted.session_prefs), light(), "the theme survives a restart");
+    assert_eq!(color_vision_of(&restarted.session_prefs), ColorVision::Deutan, "so does the colour-vision mode");
 }
 
 #[test]
@@ -67,8 +67,8 @@ fn a_corrupt_preferences_file_starts_dark_and_says_why() {
     std::fs::write(&store, "{ not json").expect("corrupt file");
     let mut state = State::new();
     state.load_prefs_from(store);
-    assert_eq!(theme_of(&state.world), ThemeRef::Dark);
-    assert_eq!(color_vision_of(&state.world), ColorVision::Off);
+    assert_eq!(theme_of(&state.session_prefs), ThemeRef::Dark);
+    assert_eq!(color_vision_of(&state.session_prefs), ColorVision::Off);
     assert!(state.status.contains("preferences ignored"), "{}", state.status);
 }
 
@@ -83,7 +83,7 @@ fn a_failed_preferences_write_is_named_and_the_next_pick_tries_again() {
     let mut state = State::new();
     state.load_prefs_from(blocker.join(FILE_NAME));
     run(&mut state, CommandKind::SelectTheme(light()));
-    assert_eq!(theme_of(&state.world), light(), "the pick stays in force this session");
+    assert_eq!(theme_of(&state.session_prefs), light(), "the pick stays in force this session");
     assert!(state.status.contains("preferences not saved"), "named: {}", state.status);
     let store = dir.join(FILE_NAME);
     state.prefs_store = Some(store.clone());
@@ -120,11 +120,48 @@ fn a_failed_preferences_write_is_a_row_until_a_write_lands() {
     assert!(rows.iter().all(|r| r.fix != Fix::OpenSettings), "the row goes with the landed write");
 }
 
+/// #6893: the theme and colour vision live in the session, not in the
+/// document world. A pick changes the session only: the document saves
+/// byte for byte as before, nothing lands on the history, and the
+/// document version does not move. An older project file that still
+/// carries a theme or a colour-vision key opens cleanly and leaves the
+/// session as it was (the keys are ignored).
+#[test]
+fn a_pick_changes_the_session_and_never_the_document() {
+    let d = temp_dir("session");
+    let mut state = State::new();
+    let (before, after) = (d.join("before.camproj"), d.join("after.camproj"));
+    camcraft_app::project::save(&state.world, &before).expect("save before the pick");
+    let version = state.doc_version;
+    run(&mut state, CommandKind::SelectTheme(light()));
+    run(&mut state, CommandKind::SelectColorVision(ColorVision::Protan));
+    assert_eq!(state.session_prefs.theme, light(), "the pick is the session's");
+    assert_eq!(state.session_prefs.color_vision, ColorVision::Protan);
+    camcraft_app::project::save(&state.world, &after).expect("save after the pick");
+    let read = |p: &PathBuf| std::fs::read_to_string(p).expect("read back");
+    assert_eq!(read(&before), read(&after), "a pick leaves the document as it was");
+    assert!(!state.history.can_undo() && !state.history.is_dirty(), "a pick is not on the history");
+    assert_eq!(state.doc_version, version, "a pick is not a document change");
+
+    for (tag, text) in [
+        ("theme", r#"{"version": 41, "theme": {"named": "dark"}, "entities": []}"#),
+        ("vision", r#"{"version": 41, "colorVision": "tritan", "color_vision": "off", "entities": []}"#),
+        ("both", r#"{"version": 40, "theme": {"file": "C:/gone.json"}, "colorVision": "deutan", "entities": []}"#),
+    ] {
+        let old = d.join(format!("{tag}.camproj"));
+        std::fs::write(&old, text).expect("old project");
+        run(&mut state, CommandKind::OpenProjectFile(old));
+        assert_eq!(state.project_path.as_deref().and_then(|p| p.file_stem()), Some(std::ffi::OsStr::new(tag)), "{tag} opens");
+        assert_eq!(theme_of(&state.session_prefs), light(), "{tag}: the session's theme stays");
+        assert_eq!(color_vision_of(&state.session_prefs), ColorVision::Protan, "{tag}: so does the mode");
+    }
+}
+
 #[test]
 fn a_headless_state_keeps_its_picks_in_memory() {
     let mut state = State::new();
     run(&mut state, CommandKind::SelectTheme(light()));
-    assert_eq!(theme_of(&state.world), light());
+    assert_eq!(theme_of(&state.session_prefs), light());
     assert!(state.prefs_path().is_none(), "no store: the user's file is never written by a test");
 }
 

@@ -170,7 +170,15 @@ pub(crate) fn word_on_row(state: Option<&super::tree_state::RowState>) -> &'stat
 /// refusal: failure texts are told in the Issues card only (owner, 7 Dec).
 pub(crate) fn row_tip(row: &Row, leaf: &Leaf) -> String {
     match &row.state {
-        None => what_it_holds(leaf).unwrap_or_default().to_owned(),
+        None => {
+            let mut tip = what_it_holds(leaf).unwrap_or_default().to_owned();
+            // #7018: the Stock row's size can be cut by a narrow Browser; the tip holds it whole.
+            if matches!(leaf, Leaf::Stock(_)) && !row.suffix.is_empty() {
+                tip.push('\n');
+                tip.push_str(&row.suffix);
+            }
+            tip
+        }
         Some(st) => {
             let mut tip = if st.tone == Tone::Refused { format!("{} - {}", st.word, st.hover) } else { st.hover.clone() };
             if !row.suffix.is_empty() {

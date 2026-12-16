@@ -32,6 +32,8 @@ pub mod carry;
 pub mod held;
 #[path = "stock_sim_breaks.rs"]
 pub mod breaks;
+#[path = "stock_sim_bores.rs"]
+mod bores;
 // #1595: the marks an Engrave or Trace on the part declares.
 #[path = "stock_sim_marks.rs"]
 mod marks;
@@ -73,9 +75,10 @@ pub(crate) use plan::{bull_corner, plan_program, plan_program_until_ungenerated,
 pub fn simulate_document(
     world: &flecs_ecs::prelude::World,
 ) -> Result<ProgramSim, String> {
-    let (dev, display, _) = simulate_program(world, false)?;
+    let (dev, display, _, off) = simulate_program(world, false)?;
     let surface = display.surface(&color_classes(&dev));
-    Ok(ProgramSim { dev, surface })
+    let off_part = off.ok_or("the off-part measure was not taken")?;
+    Ok(ProgramSim { dev, surface, off_part })
 }
 
 /// Check the program against the part, reporting explicitly acknowledged
@@ -83,14 +86,14 @@ pub fn simulate_document(
 pub(crate) fn simulate_for_post(
     world: &flecs_ecs::prelude::World,
 ) -> Result<(Deviation, Option<String>), String> {
-    let (dev, _, inherited) = simulate_program(world, true)?;
+    let (dev, _, inherited, _) = simulate_program(world, true)?;
     Ok((dev, inherited))
 }
 
 pub(crate) fn simulate_program(
     world: &flecs_ecs::prelude::World,
     for_post: bool,
-) -> Result<(Deviation, Dexel, Option<String>), String> {
+) -> Result<(Deviation, Dexel, Option<String>, Option<OffPart>), String> {
     let planned = plan_program(world)?;
     wire::refuse_wire_cuts(world)?;
     waterjet::refuse_waterjet_cuts(world)?;
@@ -125,6 +128,13 @@ pub(crate) fn simulate_program(
     // #2400: declared pocket/slot corner reliefs, bounded by cutter radius and cut floor.
     let reliefs = program_corner_reliefs(world, &planned, walked.spanned, &walked.frame);
     credit_corner_reliefs(&mut dev, &display, &model_facets, &reliefs);
+    // #7091: a column in a through bore's chord band is air, though the
+    // mesh's chord of the bore's wall stands in it - named, not judged.
+    let credited = if dev.gouge_cells > 0 {
+        credit_through_bores(&mut dev, &display, &model_facets, &bores::through_bores(&model_facets))
+    } else {
+        Vec::new()
+    };
     // #320: a gouge on a block a later setup set aside for a new one.
     if let Some(left) = &walked.left {
         carry::fold_left(&mut dev, left);
@@ -134,7 +144,10 @@ pub(crate) fn simulate_program(
     } else {
         None
     };
-    Ok((dev, display, inherited))
+    // #7052: what stands where the model has no surface, judged against
+    // the model's lowest point - the document verdict only.
+    let off = if for_post { None } else { Some(off_part(&display, &model_facets, tol).map_err(|e| e.to_string())?) };
+    Ok((dev, display, bores::join(inherited, bores::credit_note(world, &credited)), off))
 }
 
 /// The kinds the column verdict cannot judge, refused by name before
@@ -251,3 +264,28 @@ fn part_facets_as_modelled(world: &flecs_ecs::prelude::World) -> Vec<Triangle> {
 #[cfg(test)]
 #[path = "stock_sim_tests.rs"]
 mod tests;
+
+/// #7052: the [`OffPart`] measure as one clause for a status line or a
+/// setup sheet: empty when clear, else the material's count, volume,
+/// highest point above the model's lowest point and where it stands.
+#[must_use]
+pub fn off_part_readout(o: &OffPart, unit: crate::units::Unit) -> String {
+    use crate::units::{len, vol};
+    if o.is_clear() {
+        return String::new();
+    }
+    if o.floor.is_none() {
+        return String::from(" OFF-PART not judged: the model has no surface");
+    }
+    let at = o.max_at.map_or_else(String::new, |q| {
+        format!(" at ({}, {}, z {})", len(q.x, unit, 2), len(q.y, unit, 2), len(q.z, unit, 2))
+    });
+    format!(
+        " OFF-PART {} cells where the model has no surface ({} {}, up to {} {} above the model bottom{at})",
+        o.cells,
+        vol(o.volume, unit, 2),
+        unit.vol_suffix(),
+        len(o.max, unit, 2),
+        unit.suffix(),
+    )
+}

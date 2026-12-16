@@ -216,7 +216,11 @@ pub(super) fn run(state: &mut State, draft: &HoleDraft, points: Vec<Point2>) {
     let Some(top) = hole_pattern_op::default_top(&state.world) else {
         return refuse(state, "the active setup has no stock to start the holes on - set the stock first".into());
     };
-    let name = hole_pattern_op::free_name(&state.world, kind.label());
+    // #6882: the one free-name rule; refused by name when no serial is
+    // free, instead of reusing a taken name.
+    let Some(name) = camcraft_app::operation::free_name(&state.world, kind.label()) else {
+        return refuse(state, format!("no free name for {}", kind.label()));
+    };
     let spot = draft.spot.then(|| SpotSpec { tool: draft.spot_tool.clone(), name: format!("{name} spot"), depth: draft.spot_depth });
     let spec = HolePatternSpec {
         kind,

@@ -62,6 +62,8 @@ pub fn moves_named(w: &Warning) -> [Option<usize>; 2] {
         // #3035: the fallback names areas in the notes, not one move;
         // #3884: so do the stand-in entries; #5730: and the stand-in dives.
         Warning::RestUnjudged { .. }
+        // #7036: an unjudged envelope measured nothing to locate.
+        | Warning::EnvelopeUnjudged { .. }
         | Warning::StrategyFallback { .. }
         | Warning::EntryStandIn { .. }
         | Warning::StandInDive { .. } => [None, None],
@@ -126,6 +128,8 @@ mod tests {
         assert_eq!(moves_named(&Warning::HolderHit { at: 11, part: true, short_mm: 0.4 }), [Some(11), None]);
         assert_eq!(first_move(&Warning::Envelope { at: 7, gouge_mm: 0.1, rest_mm: 0.0 }), Some(7));
         assert_eq!(moves_named(&Warning::RestUnjudged { at: 0, cells: 1, claims: 1 }), [None, None]);
+        // #7036: the unjudged envelope measured nothing to locate.
+        assert_eq!(moves_named(&Warning::EnvelopeUnjudged { at: 2, why: crate::verify::EnvelopeUnjudgedWhy::NoModel }), [None, None]);
     }
 
     #[test]

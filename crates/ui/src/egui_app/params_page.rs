@@ -49,6 +49,8 @@ pub(super) struct Cx<'a> {
     /// #1888: the op's picked features - the Deburr page moves its
     /// edge picks into the exclusion list. Empty for every other kind.
     pub picks: &'a [camcraft_app::operation::GeoSel],
+    /// #6893: the session's theme and colour vision (a page's text inks).
+    pub session: camcraft_app::prefs::SessionPrefs,
 }
 
 /// The note explaining what `PocketStrategy::Auto` will generate: when rest
@@ -306,6 +308,7 @@ pub(super) fn params_fields(ui: &mut Ui, state: &mut State, tab: usize) {
         tool_name: &tool_name,
         op_src: &draft_src,
         picks: &picks,
+        session: state.session_prefs.clone(),
     };
     let world = &state.world;
     let params = &mut state.op_ui.params;

@@ -51,6 +51,8 @@ pub enum MillingError {
     BadRampAngle { name: String, deg: f64 },
     /// The engaged edges per insert is 0 or exceeds the flute limit.
     BadEngagedEdges { name: String, count: u32 },
+    /// The cutting edge angle is one that the insert shape cannot give (#6543).
+    LeadAngleUnsupported { name: String, deg: f64, insert: String, why: String },
 }
 
 impl core::fmt::Display for MillingError {
@@ -64,6 +66,9 @@ impl core::fmt::Display for MillingError {
                 f,
                 "the cutter '{name}' has a cutting edge angle of {deg} degrees - it must be over 0 and at most 90"
             ),
+            Self::LeadAngleUnsupported { name, deg, insert, why } => {
+                write!(f, "the cutter '{name}' cannot take a {deg} degree lead angle with the insert '{insert}': {why}")
+            }
             Self::BadDepth { name, apmx } => {
                 write!(f, "the cutter '{name}' has a largest cutting depth of {apmx} mm - it must be over 0")
             }

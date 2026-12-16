@@ -27,6 +27,10 @@ use crate::state::{CommandKind, State};
 pub(crate) const TARGET: &str = "Active setup XY plane \u{b7} Z = 0";
 
 /// The section for the model `name` on the Model page.
+/// State words of the page; the reasons are Issues rows (#6300).
+pub(crate) const NOT_TAKEN: &str = "Not taken - see Issues";
+pub(crate) const CANNOT_APPLY: &str = "Cannot apply - see Issues";
+
 pub(super) fn section(ui: &mut Ui, state: &mut State, name: &str) {
     // A draft of another model retires when the page moves to this one.
     if state.model_align.as_ref().is_some_and(|d| d.model != name) {
@@ -63,8 +67,8 @@ pub(super) fn section(ui: &mut Ui, state: &mut State, name: &str) {
         None => "nothing picked yet".to_owned(),
     };
     layout::note(ui, format!("Picked: {}", pick_words::plain(&picked)));
-    if let Some(why) = &refusal {
-        layout::note(ui, format!("Not taken: {why}"));
+    if refusal.is_some() {
+        layout::note(ui, NOT_TAKEN);
     }
     layout::prop_row(ui, "Face direction", |ui| {
         layout::radio_value(ui, &mut dir, FaceDir::Down, "Down")
@@ -109,16 +113,14 @@ pub(super) fn section(ui: &mut Ui, state: &mut State, name: &str) {
         Some(Err(why)) => Some(why.clone()),
         None => Some("no face is picked".to_owned()),
     };
-    if let Some(why) = &why {
-        layout::note(ui, format!("Cannot apply: {why}"));
+    if why.is_some() {
+        layout::note(ui, CANNOT_APPLY);
     }
     ui.horizontal(|ui| {
-        let tip = why
-            .clone()
-            .unwrap_or_else(|| "Move this model to the previewed pose (one undo step).".to_owned());
+        let tip = if why.is_some() { CANNOT_APPLY } else { "Move this model to the previewed pose (one undo step)." };
         if layout::button_enabled(ui, why.is_none(), "Apply alignment")
-            .on_hover_text(&tip)
-            .on_disabled_hover_text(&tip)
+            .on_hover_text(tip)
+            .on_disabled_hover_text(tip)
             .clicked()
             && let Some(d) = state.model_align.as_ref()
         {

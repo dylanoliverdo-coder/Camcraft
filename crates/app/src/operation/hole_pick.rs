@@ -62,8 +62,10 @@ pub struct PickedHole {
 const WALL_ABS: f64 = 0.05;
 const WALL_REL: f64 = 0.05;
 
-/// Two holes are the same hole when centre and radius agree to this, mm.
-const SAME: f64 = 0.01;
+/// Two holes are the same hole when centre and radius agree to this, mm:
+/// the B-rep refinement's own match limit (#6594 S2), so a refined hole and
+/// its mesh fit are never two holes.
+const SAME: f64 = super::BREP_HOLE_MATCH_MM;
 
 fn wall_tol(radius: f64) -> f64 {
     WALL_ABS + WALL_REL * radius

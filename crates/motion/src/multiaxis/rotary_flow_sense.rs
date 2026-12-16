@@ -80,7 +80,7 @@ impl<'a> SenseCtx<'a> {
     fn uncut(&self, w: Point3) -> Option<Point3> {
         let (ds, dv) = self.adv?;
         let (_, th, _) = cyl_of(self.ax, self.basis, w);
-        let (s, c) = th.sin_cos();
+        let (s, c) = crate::det_trig::sin_cos(th);
         let (e1, e2, d) = (self.basis.e1, self.basis.e2, self.ax.dir);
         Some(Point3::new(
             (e2.x * c - e1.x * s) * ds + d.x * dv,

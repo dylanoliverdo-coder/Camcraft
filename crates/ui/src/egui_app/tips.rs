@@ -9,7 +9,7 @@ use crate::state::State;
 
 // #5232: the Help door is the application bar's Help menu (panes/app_bar.rs).
 
-fn entry(ui: &mut Ui, state: &State, tip: &Tip) {
+fn entry(ui: &mut Ui, state: &mut State, tip: &Tip) {
     let os = if ui.ctx().os().is_mac() {
         "macos"
     } else {
@@ -28,15 +28,18 @@ fn entry(ui: &mut Ui, state: &State, tip: &Tip) {
         }
         match browser_open::take_result(ui.ctx(), id) {
             Some(Err(why)) => {
+                state.fail("Tips", "Guide not opened", why.clone());
                 ui.ctx().data_mut(|d| d.insert_temp(id.with("error"), why));
             }
             Some(Ok(())) => {
+                state.clear_reason("Tips");
                 ui.ctx().data_mut(|d| d.remove::<String>(id.with("error")));
             }
             None => {}
         }
-        if let Some(why) = ui.ctx().data(|d| d.get_temp::<String>(id.with("error"))) {
-            layout::list_row(ui, format!("Guide not opened: {why}"));
+        if ui.ctx().data(|d| d.get_temp::<String>(id.with("error"))).is_some() {
+            // #6300: the word here; the reason is a row of the Issues card.
+            layout::list_row(ui, crate::status_reasons::word_line("Guide not opened"));
         }
     }
 }
@@ -58,7 +61,11 @@ pub(super) fn window(ctx: &egui::Context, state: &mut State) {
                 }
             }
             Err(why) => {
-                layout::list_row(ui, why);
+                // The word here; the reason is a row of the Issues card.
+                if state.issues_view.reasons.get("Tips").is_none_or(|r| r != why) {
+                    state.fail("Tips", "Tips unavailable", why.to_string());
+                }
+                layout::list_row(ui, crate::status_reasons::word_line("Tips unavailable"));
             }
         }
         layout::list_row(

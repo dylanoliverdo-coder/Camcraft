@@ -4,8 +4,8 @@
 //! as a glyph and a word: passed, failed, or did not run. "Did not run" is
 //! never shown as passed: a check passes only when it judged every
 //! operation (each has a current toolpath) and found nothing. The results
-//! read the warnings that each generation stored on its toolpath (the same
-//! laws the post gate runs), the gate's stock-sim clause for a collision
+//! read live warnings (the same laws the post gate runs), the gate's
+//! stock-sim clause for a collision
 //! row that would pass (#6238: a gouge only the sim finds is stored on no
 //! toolpath) and the machine's limit check
 //! (`posting::machine_checks`, the status line's machine vote). The post
@@ -103,17 +103,16 @@ fn paths(state: &State) -> Paths {
         } else {
             p.ops += 1;
         }
-        let word = OperationState::of(w, &e).word;
-        if !matches!(word, Word::UpToDate | Word::Review | Word::PostRefused) {
+        let word = OperationState::read(state, &e).word;
+        if !matches!(word, Word::UpToDate | Word::Review | Word::PostRefused | Word::Incomplete) {
             continue;
         }
         // One exhaustive classification (`check_class`): every warning that
         // stops the post fails a row or leaves its operation unjudged.
-        let (hit, fix, unjudged) = model::with_toolpath(w, &e, |tp| {
-            let any = |c: CheckClass| tp.warnings.iter().any(|x| x.blocks_post() && class(x) == c);
-            (any(CheckClass::Collision), any(CheckClass::Fixture), any(CheckClass::Unjudged))
-        })
-        .unwrap_or((false, false, false));
+        // #6123: the live warnings, as the op word and the post read them.
+        let live = camcraft_app::operation::first_traverse_entity_warnings(w, &e);
+        let any = |c: CheckClass| live.iter().any(|x| x.blocks_post() && class(x) == c);
+        let (hit, fix, unjudged) = (any(CheckClass::Collision), any(CheckClass::Fixture), any(CheckClass::Unjudged));
         if !unjudged && !suppressed {
             p.current += 1;
         }
@@ -245,7 +244,7 @@ fn setups_without_machine(state: &State) -> (usize, usize) {
     (missing, ctxs.len())
 }
 
-/// #6238: whether the collision row passes on the stored warnings alone
+/// #6238: whether the collision row passes on the live warnings alone
 /// (every operation judged, no hit): only then does the stock sim judge it.
 pub(crate) fn collision_passes(state: &State) -> bool {
     let p = paths(state);
@@ -273,7 +272,7 @@ pub(crate) fn label(rows: &[CheckRow]) -> String {
 
 /// Draw the Checks tab's rows.
 pub(crate) fn draw(ui: &mut Ui, state: &State, rows: &[CheckRow], pal: &Tokens) {
-    let inks = colorvision::text_inks(ui, &state.world);
+    let inks = colorvision::text_inks(ui, &state.session_prefs);
     for row in rows {
         let ink = match row.verdict {
             Verdict::Passed => pal.text,

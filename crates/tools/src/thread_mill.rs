@@ -78,7 +78,9 @@ pub fn rows(t: &Tool) -> u32 {
 /// The pitch a thread-milling operation cuts with `t`, or the refusal by
 /// name. `stated` is the operation's own pitch: a multi-form mill cuts
 /// only its one pitch (unstated reads it), a single-form mill needs the
-/// pitch stated and inside its range.
+/// pitch stated and inside its range. #7153: a mill whose pitch is not
+/// set (a controller table without a pitch column landed it so) refuses
+/// by name and asks for the pitch on the tool - never a silent 0.
 pub fn resolve_pitch(t: &Tool, stated: Option<f64>) -> Result<f64, String> {
     if let Some(p) = stated
         && !(p.is_finite() && p > 0.0)
@@ -86,6 +88,9 @@ pub fn resolve_pitch(t: &Tool, stated: Option<f64>) -> Result<f64, String> {
         return Err(format!("the thread pitch must be positive (it states {p} mm)"));
     }
     match t.kind {
+        ToolKind::ThreadMill if t.pitch <= 0.0 => Err(
+            "a multi-form thread mill states no pitch - set the mill's pitch on the tool, or mount a single-form thread mill and state the thread's pitch on the operation".into(),
+        ),
         ToolKind::ThreadMill => match stated {
             None => Ok(t.pitch),
             Some(p) if (p - t.pitch).abs() <= PITCH_AGREE => Ok(t.pitch),
@@ -94,6 +99,9 @@ pub fn resolve_pitch(t: &Tool, stated: Option<f64>) -> Result<f64, String> {
                 t.pitch
             )),
         },
+        ToolKind::ThreadMillSingle if t.pitch <= 0.0 => Err(
+            "a single-form thread mill states no pitch - set the mill's pitch and its finest pitch on the tool".into(),
+        ),
         ToolKind::ThreadMillSingle => match stated {
             None => Err(format!(
                 "a single-form thread mill cuts any pitch from {} to {} mm - state the thread's pitch on the operation",
@@ -291,6 +299,29 @@ mod tests {
         let thin_w = Tool { tip_angle: 55.0, thread_form: ThreadForm::Whitworth55, ..thin };
         assert!(!thin_w.is_sane(), "the Whitworth tooth leaves no core");
         assert!(thin_w.why_not_sane().is_some_and(|m| m.contains("leaves no core")));
+    }
+
+    /// #7153: a mill that a table without a pitch column landed states
+    /// no pitch; the operation asks for the pitch on the tool by name,
+    /// and never cuts a silent 0. A mill that states its pitch reads as
+    /// before.
+    #[test]
+    fn a_mill_with_no_pitch_set_asks_for_the_pitch_by_name() {
+        let multi = thread_mill(8.0, 0.0, 0.0, 12.0);
+        let err = resolve_pitch(&multi, None).unwrap_err();
+        assert!(err.contains("states no pitch") && err.contains("set the mill's pitch on the tool"), "{err}");
+        // A stated pitch on a mill that states none is refused by name too.
+        let err = resolve_pitch(&multi, Some(1.5)).unwrap_err();
+        assert!(err.contains("states no pitch"), "{err}");
+        let single = Tool { pitch: 0.0, pitch_min: 0.0, ..thread_mill(6.0, 1.5, 0.5, 2.0) };
+        assert_eq!(single.kind, ToolKind::ThreadMillSingle);
+        let err = resolve_pitch(&single, None).unwrap_err();
+        assert!(err.contains("states no pitch") && err.contains("finest pitch"), "{err}");
+        let err = resolve_pitch(&single, Some(1.5)).unwrap_err();
+        assert!(err.contains("states no pitch"), "{err}");
+        // A mill that states its pitch reads as before #7153.
+        assert_eq!(resolve_pitch(&thread_mill(8.0, 1.5, 0.0, 12.0), None), Ok(1.5));
+        assert_eq!(resolve_pitch(&thread_mill(6.0, 1.5, 0.5, 2.0), Some(1.0)), Ok(1.0));
     }
 
     /// #987: the angle and the stated form must agree, and a form with no

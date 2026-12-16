@@ -27,7 +27,7 @@ fn escape_closes_the_door_and_changes_nothing() {
     h.key_press(egui::Key::Escape);
     h.run_steps(3);
     assert!(!h.state().state.ribbon_theme_open, "Escape closes the list");
-    assert_eq!(color_vision_of(&h.state().state.world), ColorVision::Off);
+    assert_eq!(color_vision_of(&h.state().state.session_prefs), ColorVision::Off);
 }
 
 #[test]
@@ -39,7 +39,7 @@ fn end_and_enter_pick_the_last_row() {
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
     assert!(!h.state().state.ribbon_theme_open, "a pick closes the list");
-    assert_eq!(color_vision_of(&h.state().state.world), ColorVision::Tritan, "End then Enter picks the last mode");
+    assert_eq!(color_vision_of(&h.state().state.session_prefs), ColorVision::Tritan, "End then Enter picks the last mode");
 }
 
 #[test]
@@ -51,7 +51,7 @@ fn home_and_enter_pick_the_first_row_and_keep_the_current_theme() {
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
     assert!(!h.state().state.ribbon_theme_open, "the current theme's row is a choice too: it closes the list");
-    assert_eq!(theme_of(&h.state().state.world), ThemeRef::Dark);
+    assert_eq!(theme_of(&h.state().state.session_prefs), ThemeRef::Dark);
 }
 
 #[test]
@@ -64,7 +64,7 @@ fn arrow_up_from_the_last_row_picks_the_one_before() {
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
-    assert_eq!(color_vision_of(&h.state().state.world), ColorVision::Deutan, "ArrowUp moves up one row from the last");
+    assert_eq!(color_vision_of(&h.state().state.session_prefs), ColorVision::Deutan, "ArrowUp moves up one row from the last");
 }
 
 #[test]

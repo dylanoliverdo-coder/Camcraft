@@ -85,3 +85,24 @@ fn rotary_guided_lists_creates_edits_picks_generates_and_posts() {
     assert!(program.lines().any(|l| l.starts_with("G93 G1") && l.contains(" A")), "the passes turn A in inverse time");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// #3218 / #3339: Rotary Guided has no `picks` field, but an empty `picks`
+/// object and the legacy start-point clear stay the no-ops that they are on
+/// main; an unknown key inside `picks` is still named.
+#[test]
+fn rotary_guided_takes_an_empty_picks_patch_and_the_legacy_clear() {
+    let dir = tmp_dir("rotary-guided-picks");
+    let stl = dir.join("bar.stl");
+    write_bar_stl(&stl);
+    let mut c = Client::new();
+    c.ok("load_machine", json!({ "builtin": "Tormach 770MX + microARC 4" }));
+    c.ok("import_model", json!({ "path": stl.display().to_string() }));
+    c.ok("fit_stock", json!({ "margin": 0.0 }));
+    c.ok("add_tool", json!({ "catalog": "BN-0600" }));
+    c.ok("add_operation", json!({ "kind": "rotary_guided", "tool": "BN-0600", "name": "G1", "source": "bar" }));
+    c.ok("edit_operation", json!({ "name": "G1", "params": { "picks": {} } }));
+    c.ok("edit_operation", json!({ "name": "G1", "params": { "approach": { "start_point": null } } }));
+    let why = c.refused("edit_operation", json!({ "name": "G1", "params": { "picks": { "zzz": [] } } }));
+    assert!(why.contains("unknown field picks.zzz"), "{why}");
+    let _ = std::fs::remove_dir_all(dir);
+}

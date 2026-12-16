@@ -266,7 +266,7 @@ pub fn toolpath_overlay(state: &State) -> PathOverlay {
     let mut out = PathOverlay::default();
     let arm = cache.arm(&state.world);
     // M13.4: the move kinds wear the viewer's colour-vision palette.
-    let pal = crate::egui_app::colorvision::palette_of(&state.world);
+    let pal = crate::egui_app::colorvision::palette_of(&state.session_prefs);
     let ground = crate::egui_app::theme::current().viewport;
     // #4266: the paths are work-side steel - they ride the playhead's
     // work turn with the part, in ONE display frame, and the turned

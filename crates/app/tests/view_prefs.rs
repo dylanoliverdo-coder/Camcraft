@@ -108,18 +108,17 @@ fn a_pick_is_checked_by_name() {
 
 #[test]
 fn the_project_file_never_carries_the_colour_vision_mode() {
-    let w = world();
-    color_vision_set(&w, ColorVision::Tritan);
-    let path = dir("cvd").join("doc.camproj");
+    // #6893: the mode is the session's (`SessionPrefs`); no world holds it.
+    let mut session = camcraft_app::prefs::SessionPrefs::default();
+    color_vision_set(&mut session, ColorVision::Tritan);
+    let (w, path) = (world(), dir("cvd").join("doc.camproj"));
     camcraft_app::project::save(&w, &path).expect("save");
     let text = std::fs::read_to_string(&path).expect("read back");
     assert!(!text.to_lowercase().contains("vision"), "the project file never carries it");
-    let elsewhere = world();
-    camcraft_app::project::load(&elsewhere, &path).expect("open elsewhere");
-    assert_eq!(color_vision_of(&elsewhere), ColorVision::Off, "a colleague's screen is not remapped");
+    camcraft_app::project::load(&world(), &path).expect("open elsewhere");
     camcraft_app::project::load(&w, &path).expect("re-open here");
-    assert_eq!(color_vision_of(&w), ColorVision::Tritan, "the viewer's mode outlives the document");
-    assert_eq!(theme_of(&w), ThemeRef::Dark);
+    assert_eq!(color_vision_of(&session), ColorVision::Tritan, "the viewer's mode outlives the document");
+    assert_eq!(theme_of(&session), ThemeRef::Dark);
 }
 
 /// #889: the "Import tool holders" choice is the person's, kept here -

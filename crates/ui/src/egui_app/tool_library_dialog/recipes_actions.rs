@@ -110,7 +110,9 @@ fn suggest_button(ui: &mut Ui, state: &mut State, stock: Option<WorkMaterial>) {
     let Some(m) = pick else {
         return;
     };
-    let machine = camcraft_app::machine::of_setup(&state.world, None).1;
+    // #6889: the same judged machine the MCP suggestion reads - the
+    // mounted machine, or the default machine file with none mounted.
+    let (machine, _default) = camcraft_app::cutting_limits::judged_machine(&state.world, None);
     *state.status = match suggest(&mut state.tool_ui, m, machine.as_ref()) {
         Ok(()) => format!("{} row suggested (rpm and feed set) - Apply writes it to the tool", m.label()),
         Err(why) => format!("No suggestion: {why}"),

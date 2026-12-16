@@ -114,7 +114,7 @@ pub(crate) fn toggle_deviate(state: &mut State) {
     match camcraft_app::stock_sim::simulate_document(&state.world) {
         Ok(sim) => {
             let u = state.units(); state.clear_reason("Deviate");
-            *state.status = deviate_readout(&sim.dev, u);
+            *state.status = crate::program_readout::program_readout(&sim, u); // #7052: the off-part clause too
             // The machine's vote joins the verdict when a machine is
             // mounted (stage C) - the clause law lives in `machine_vote`.
             if let Some(vote) = machine_vote(&state.world) {
@@ -408,35 +408,20 @@ pub(crate) fn add_operation(state: &mut State, kind: usize) {
         return;
     };
     let mut params = quick_params(kind);
-    // #535 / #2011: a quick-add wire contour picks the first condition compatible
-    // with its mounted wire tool (falling back to the first stated condition so the
-    // command refuses with a helpful message if none match).
-    let active_setup = camcraft_app::setup::active(&state.world);
-    if let camcraft_app::operation::OpParams::WireContour(w) = &mut params {
-        let conds = camcraft_app::operation::wire_op::conditions_of(&state.world, active_setup.as_deref());
-        w.condition = conds
-            .iter()
-            .find(|id| {
-                let mut probe = w.clone();
-                probe.condition.clone_from(id);
-                camcraft_app::operation::wire_op::condition_of(&state.world, active_setup.as_deref(), &tool, &probe).is_ok()
-            })
-            .cloned()
-            .or_else(|| conds.into_iter().next())
-            .unwrap_or_default();
-    }
-    // M11.3: the seed helix radius follows the op's tool (0.4 x radius).
+    // #6882: the one seed chain and the one wire condition seed, through
+    // the app's doors - MCP `add_operation` applies the same two, so both
+    // doors give the same operation for the same request. (#535 / #2011:
+    // a quick-add wire contour picks the first condition compatible with
+    // its mounted wire tool, falling back to the first stated condition so
+    // the command refuses with a helpful message if none match; M11.3,
+    // #3475, #1531 and #890: each seed acts only on the kinds it speaks
+    // to.)
     if let Some(t) = camcraft_app::model::find_by_name(&state.world, &tool)
         .and_then(|e| camcraft_app::model::tool_of(&state.world, &e))
     {
-        camcraft_app::operation::seed_helix_for_tool(&mut params, t.diameter);
-        // #3475: a new Slot is at least as wide as its tool.
-        camcraft_app::operation::seed_slot_for_tool(&mut params, t.diameter);
-        // #1531: a flat end mill or bull-nose 3D Finish starts on Waterline.
-        camcraft_app::operation::finish3d_tool::seed_finish3d_for_tool(&mut params, t.kind);
-        // #890: and its feed, from the tool's row for the document material.
-        camcraft_app::cutting_rows::seed_feed_for_tool(&state.world, &mut params, &t);
+        camcraft_app::operation::seed_for_tool(&state.world, &mut params, &t);
     }
+    camcraft_app::operation::seed_condition(&state.world, &tool, &mut params);
     state.pending.push_back(CommandKind::CreateOperation {
         name: name.clone(),
         tool,

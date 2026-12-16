@@ -74,3 +74,43 @@ fn add_edit_undo_and_post_program_entries_and_after_action() {
     let bad_edit = c.refused("edit_program_entry", json!({ "name": key }));
     assert!(bad_edit.contains("action"), "{bad_edit}");
 }
+
+/// #6879: a grouped edit whose second command is refused leaves the entry and
+/// both stacks as they were. The redo entry of an earlier undo still
+/// re-applies that edit, not the half group.
+#[test]
+fn a_refused_grouped_edit_leaves_the_entry_and_both_stacks_as_they_were() {
+    let mut c = Client::new();
+    c.ok("set_stock", json!({ "box": { "dx": 60.0, "dy": 40.0, "dz": 20.0 } }));
+    c.ok("add_tool", json!({ "name": "T1", "catalog": "EM-0600-4FL" }));
+    c.ok("add_operation", json!({ "kind": "face", "tool": "T1", "name": "Op1" }));
+    let e1 = c.ok("add_program_entry", json!({ "action": "program-stop", "after": "Op1" }));
+    let key = e1["entry"].as_str().unwrap().to_owned();
+
+    // Suppress the entry, then change its action; one undo puts the redo
+    // stack back with the action edit on it.
+    c.ok("edit_program_entry", json!({ "name": key, "suppressed": true }));
+    c.ok("edit_program_entry", json!({ "name": key, "action": "go-home" }));
+    c.ok("undo", json!({}));
+    let job = c.ok("get_job", json!({}));
+    assert_eq!(job["can_redo"], json!(true));
+    assert_eq!(job["program_entries"][0]["action"], json!("program-stop"));
+
+    // The grouped edit changes the action and asks for suppressed, which the
+    // entry already reads: the second command is refused.
+    let why = c.refused(
+        "edit_program_entry",
+        json!({ "name": key, "action": "optional-stop", "suppressed": true }),
+    );
+    assert!(why.contains("already reads that way"), "{why}");
+    let job = c.ok("get_job", json!({}));
+    let entry = &job["program_entries"][0];
+    assert_eq!(entry["action"], json!("program-stop"), "the action change was rolled back");
+    assert_eq!(entry["suppressed"], json!(true));
+    assert_eq!(job["can_redo"], json!(true), "the redo stack survived the refusal");
+
+    // Redo re-applies the earlier action edit, not the refused group.
+    c.ok("redo", json!({}));
+    let job = c.ok("get_job", json!({}));
+    assert_eq!(job["program_entries"][0]["action"], json!("go-home"));
+}

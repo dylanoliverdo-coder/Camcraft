@@ -20,6 +20,9 @@
 //! set_operation_area, verify).
 
 mod area_support;
+// #6123: the exact status word of a current operation row.
+#[path = "common/status_word.rs"]
+mod status_word;
 mod pocket_support;
 
 use area_support::*;

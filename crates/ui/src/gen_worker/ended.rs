@@ -17,7 +17,6 @@
 //! Provenance: our own code; no HSMWorks material.
 
 use std::collections::VecDeque;
-use std::sync::atomic::Ordering;
 
 use camcraft_app::clock::Instant;
 
@@ -194,7 +193,7 @@ impl GenJobs {
         let r = self.running.take()?;
         self.rx = None;
         self.done += 1;
-        r.cancel.store(true, Ordering::Relaxed);
+        r.job.cancel();
         self.ended.push(&r.name, JobEnd::Cancelled);
         Some(r.name)
     }
@@ -203,6 +202,8 @@ impl GenJobs {
     /// dropped (`abandon`), and every end of the old document goes.
     pub(crate) fn replace_document(&mut self) {
         let _ = self.abandon();
+        // #7031: a waiting live generate call ends too.
+        self.live.document_replaced();
         self.ended = Ended::default();
     }
 
@@ -299,7 +300,7 @@ mod tests {
     #[test]
     fn a_landed_job_is_a_log_item_only_when_its_state_stands_clean() {
         assert_eq!(job_end(None), Some(JobEnd::Generated));
-        let state = |word| OperationState { word, blocked: None, misfit: false, failure: None, moves: 1, warnings: 0, refusing: 0, notes: 0, skipped: 0 };
+        let state = |word| OperationState { word, blocked: None, misfit: false, failure: None, moves: 1, warnings: 0, refusing: 0, review: 0, notes: 0, skipped: 0 };
         for word in [Word::UpToDate, Word::Review, Word::Incomplete] {
             assert_eq!(job_end(Some(&state(word))), Some(JobEnd::Generated), "{word:?}");
         }

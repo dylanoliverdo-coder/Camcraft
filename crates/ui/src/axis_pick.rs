@@ -117,8 +117,10 @@ pub fn arm(state: &mut State, setup: &str, axis: InPlaneAxis) {
 
 /// Stop collecting; the picks stay for Apply.
 pub fn disarm(state: &mut State) {
-    if let Some(d) = state.axis_pick.as_mut() {
-        d.picking = None;
+    if let Some(d) = state.axis_pick.as_mut()
+        && d.picking.take().is_some()
+    {
+        state.clear_pick_highlight();
     }
 }
 
@@ -134,8 +136,10 @@ pub fn disarm_hidden(state: &mut State) {
     // #557's stray-click hint holds while the rows are on screen; the
     // plane row and the axes rows draw together, so either mark counts.
     state.axis_rows_shown = !shown.is_empty();
-    if let Some(d) = state.axis_pick.as_mut().filter(|d| !shown.contains(&d.setup)) {
-        d.picking = None;
+    if let Some(d) = state.axis_pick.as_mut().filter(|d| !shown.contains(&d.setup))
+        && d.picking.take().is_some()
+    {
+        state.clear_pick_highlight();
     }
     if state.plane_pick.as_ref().is_some_and(|d| !shown.contains(&d.setup)) {
         crate::plane_pick::pause(state);

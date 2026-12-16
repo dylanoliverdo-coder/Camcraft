@@ -63,7 +63,7 @@ fn the_key_lists_only_the_move_kinds_of_the_shown_paths() {
 fn each_row_has_the_colour_of_its_move_kind() {
     let mut state = state_with_kinds(&[MoveKind::Feed, MoveKind::Plunge, MoveKind::Rapid]);
     select(&mut state, Some("Face1"));
-    let pal = crate::egui_app::colorvision::palette_of(&state.world);
+    let pal = crate::egui_app::colorvision::palette_of(&state.session_prefs);
     let rows = rows(&state);
     assert_eq!(rows.len(), 3);
     for r in &rows {

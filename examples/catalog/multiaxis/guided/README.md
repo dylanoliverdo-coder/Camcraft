@@ -33,7 +33,7 @@ say that the two guides steer 37 passes from X−16 to X16, spaced unevenly
 (4.8 to 10.4 degrees apart) to hold the stepover on the flat flanks, with
 the largest ball-centre radius at 9.010 mm. Every pass cuts climb in the
 same direction along X and lifts to the retract radius to return. The notes
-also say that the twist changes hand at X0 (the note prints -0.000), where
+also say that the twist changes hand at X0 (the note prints 0.000), where
 the A axis reverses within each pass.
 
 Inspect the toolpath and the A words in `guided.nc`. The post writes each

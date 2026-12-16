@@ -25,25 +25,25 @@ pub struct Planned {
 }
 
 /// Plan the operation that machines `p` with `tool`: the kind's shared
-/// seed, its helix sized to the tool, then the feature's area and depths.
+/// seed, the tool's one seed chain (#6882), then the feature's area and
+/// depths.
 ///
 /// # Errors
-/// A feature with no usable depth or width (`operation_for`).
+/// A feature with no usable depth or width (`operation_for`), or no
+/// free name for the kind's label (#6882).
 pub fn plan_operation(world: &World, p: &Pocket, tool: &str, name: Option<&str>) -> Result<Planned, String> {
     let kind = op_kind_of(p) as usize;
     let mut base = operation::seed_params(kind);
     if let Some(t) = model::find_by_name(world, tool).and_then(|e| model::tool_of(world, &e)) {
-        operation::seed_helix_for_tool(&mut base, t.diameter);
-        crate::cutting_rows::seed_feed_for_tool(world, &mut base, &t);
+        operation::seed_for_tool(world, &mut base, &t);
     }
     let (src, params) = operation_for(p, &base)?;
     let label = KindInfo::ALL.get(kind).map_or("Operation", |k| k.label);
     let name = match name {
         Some(n) => n.to_owned(),
-        None => (1..)
-            .map(|n| format!("{label}{n}"))
-            .find(|c| model::name_is_free(world, c))
-            .unwrap_or_else(|| label.to_owned()),
+        // #6882: the one free-name rule, refused by name when no serial
+        // is free.
+        None => operation::free_name(world, label).ok_or_else(|| format!("no free name for {label}"))?,
     };
     Ok(Planned { name, label, src, params })
 }

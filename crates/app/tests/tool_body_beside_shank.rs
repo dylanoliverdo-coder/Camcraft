@@ -11,6 +11,10 @@
 //! Provenance: hand-built cavity, wall, and fixture test fixtures matching
 //! issue #2199's T31 geometry and issue #2180's cone geometry.
 
+// #6123: the exact status word of a current operation row.
+#[path = "common/status_word.rs"]
+mod status_word;
+
 mod area_support;
 
 use area_support::*;
@@ -213,8 +217,8 @@ fn contour_wall_via_mcp(
     c.ok("set_tool_holder", json!({ "tool": T31, "points": holder_json }));
     c.ok("add_operation", json!({ "kind": "contour", "tool": T31, "name": "C1", "source": "part", "params": params }));
     let generated = c.ok("generate", json!({}));
-    assert_eq!(generated["generated"][0]["status"], json!("ok"), "{generated}");
     let ver = c.ok("verify", json!({}));
+    status_word::assert_word(&generated["generated"][0], &ver);
     let out = dir.join("out.nc");
     let (post_err, post_body) = c.call("post", json!({ "post": "Fanuc", "output": out.display().to_string() }));
     let post = if post_err {

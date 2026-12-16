@@ -262,15 +262,11 @@ pub(super) fn raster_groups(ui: &mut Ui, u: Unit, picks: &mut PathPicks) {
 
 /// #3325: the start and exit groups that seat a closed loop in model X/Y.
 pub(super) fn closed_loop_groups(ui: &mut Ui, u: Unit, params: &mut OpParams) {
-    let chamfer = matches!(params, OpParams::Chamfer2D { .. });
     let (OpParams::Trace { picks, .. } | OpParams::Engrave { picks, .. } | OpParams::Chamfer2D { picks, .. }) = params else {
         return;
     };
     let start = ["Start point stated", "Start X", "Start Y", "Clear start"];
     let exit = ["Exit point stated", "Exit X", "Exit Y", "Clear exit"];
-    if chamfer {
-        note(ui, "Chamfer points need closed model boundaries, zero tip offset and no tilt.");
-    }
     typed_group(ui, u, START_GROUP, start, "the loop nearest this point is cut first, from where the point meets its line; a point far from every loop is refused by name", None, &mut picks.start);
     typed_group(ui, u, EXIT_GROUP, exit, "the loop nearest this point is cut last, and its pass starts and stops where the point meets its line; a start and an exit at two places of one loop are refused by name", None, &mut picks.exit);
 }

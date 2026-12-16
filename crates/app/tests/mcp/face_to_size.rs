@@ -11,6 +11,8 @@
 
 #[path = "face_to_size/refusals.rs"]
 mod refusals;
+#[path = "face_to_size/indexable_mill.rs"]
+mod indexable_mill;
 
 use camcraft_app::mcp::Server;
 

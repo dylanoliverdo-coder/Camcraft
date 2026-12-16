@@ -115,6 +115,8 @@ impl State {
                     self.doc_version += 1;
                     *self.status = String::from("post settings applied");
                 }
+                // Valid settings (also an empty edit): the area worked.
+                self.clear_reason("Post settings");
                 if self.feedback.as_ref().is_some_and(|(s, _)| *s == ErrorScope::Setup) {
                     self.feedback = None;
                 }
@@ -123,16 +125,16 @@ impl State {
                     self.post_program_folder_named(dir, &program);
                     if self.status.starts_with("Post refused") {
                         if let Some(d) = self.post_dialog.as_mut() {
-                            d.error = Some(self.status.clone());
+                            d.error = Some(crate::status_reasons::word_line("Post refused"));
                         }
                     } else {
                         self.post_dialog = None;
                     }
                 } else if let Some(path) = post_path {
                     self.post_program_path(path);
-                    if let Some(refusal) = &self.post_refusal {
+                    if self.post_refusal.is_some() {
                         if let Some(d) = self.post_dialog.as_mut() {
-                            d.error = Some(refusal.reason.clone());
+                            d.error = Some(crate::status_reasons::word_line("Post refused"));
                         }
                     } else {
                         self.post_dialog = None;
@@ -142,11 +144,10 @@ impl State {
                 }
             }
             Err(err) => {
-                let msg = format!("post settings not applied: {err}");
                 if let Some(d) = self.post_dialog.as_mut() {
-                    d.error = Some(msg.clone());
+                    d.error = Some(crate::status_reasons::word_line("post settings not applied"));
                 }
-                self.refuse(ErrorScope::Setup, msg);
+                self.fail("Post settings", "post settings not applied", err.to_string());
             }
         }
     }
@@ -309,3 +310,7 @@ impl State {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "state_setup_post_options_tests.rs"]
+mod reasons_tests;

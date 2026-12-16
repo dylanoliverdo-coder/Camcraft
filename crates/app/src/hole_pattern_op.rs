@@ -111,12 +111,6 @@ pub fn default_top(world: &World) -> Option<f64> {
     model::stock_world_aabb_for(world, setup.as_deref()).map(|b| b.max.z).filter(|z| z.is_finite())
 }
 
-/// The first free name `label1`, `label2`, ...
-#[must_use]
-pub fn free_name(world: &World, label: &str) -> String {
-    (1..).map(|n| format!("{label}{n}")).find(|c| model::name_is_free(world, c)).unwrap_or_else(|| label.to_owned())
-}
-
 /// Whole-field replace through the project format: the app's apply, for a
 /// field map whose values are whole fields (the stock heights, `cycle`,
 /// `holes`).
@@ -162,15 +156,13 @@ fn stock_heights(params: &OpParams) -> Map<String, Value> {
         .collect()
 }
 
-/// The operation's create command: the kind's seed, the tool's helix,
-/// slot and feed seeds (as `add_operation` does), the heights on the
-/// stock, then the patch and the holes.
+/// The operation's create command: the kind's seed, the tool's one seed
+/// chain (#6882, as `add_operation` does), the heights on the stock,
+/// then the patch and the holes.
 fn build(world: &World, kind: usize, tool: &str, name: &str, patch: Map<String, Value>, holes: Value, apply: ApplyFields<'_>) -> Result<CreateOperation, String> {
     let mut params = operation::seed_params(kind);
     if let Some(t) = model::find_by_name(world, tool).and_then(|e| model::tool_of(world, &e)) {
-        operation::seed_helix_for_tool(&mut params, t.diameter);
-        operation::seed_slot_for_tool(&mut params, t.diameter);
-        crate::cutting_rows::seed_feed_for_tool(world, &mut params, &t);
+        operation::seed_for_tool(world, &mut params, &t);
     }
     let named_entry = patch.contains_key("entry");
     let mut full = stock_heights(&params);

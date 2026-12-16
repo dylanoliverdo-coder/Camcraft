@@ -10,7 +10,8 @@
 //! already past the kernel's own facet cap (`MAX_MACHINING_TRIANGLES`) is
 //! refused by name at the chord the cap allows, and is never coarsened
 //! (#6906).
-//! Every kernel refusal keeps its reason.
+//! Every kernel refusal keeps its reason. The final meshes are scanned once
+//! for modeled threads ([`threads`], #6374).
 //! Provenance: our own glue over camcraft-kernel's public API (solidcore-step
 //! reads ISO 10303-21/-42 from the public standards, Apache-2.0); no
 //! HSMWorks material consulted.
@@ -23,6 +24,7 @@ mod faces;
 mod locate;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod refusal;
+#[cfg(not(target_arch = "wasm32"))] mod threads;
 
 /// Why a STEP file gave no mesh.
 #[derive(Debug, thiserror::Error)]
@@ -65,6 +67,8 @@ pub struct StepMesh {
     /// mesh then has walls missing there: a caller lands it incomplete or
     /// refuses it, never as a whole model.
     pub open: Option<String>,
+    /// The modeled threads, scanned once on the final meshes (#6374); `None` until scanned.
+    pub threads: Option<crate::thread_scan::ThreadScan>,
     /// Whether the chord was made coarser because the model's edges lie off
     /// their surfaces (#2976); its note is then the first of `notes`.
     pub loosened: bool,
@@ -215,7 +219,8 @@ fn read(data: &[u8], budget: usize, chord_cap: f64, keep_open: bool, assume_mm: 
         }
         if total <= budget {
             let gap_note = loosened.then(|| import.edge_gap.loose_note(chord));
-            let mesh = finish(import, &meshes, chord, &holes, gap_note, loosened && !budget_coarsened)?;
+            let mesh = finish(&import, &meshes, chord, &holes, gap_note, loosened && !budget_coarsened)
+                .map(|read| threads::attach(read, &import, &meshes, &stop))?;
             if mesh.open.is_none() {
                 loaded.retain();
             }
@@ -295,6 +300,7 @@ fn finish(
         deviation_mm,
         notes,
         open,
+        threads: None,
         loosened,
         file_tolerance,
         length_units_mm: import.length_units_mm.clone(),

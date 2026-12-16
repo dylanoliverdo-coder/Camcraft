@@ -14,6 +14,10 @@
 //! refusal), assets/posts fanuc.cps and tormach.cps.
 //! Lane shape (M4.4): all tests here run in seconds.
 
+// #7054: the option refusals come before the long checks.
+#[path = "between_setups/early.rs"]
+mod early;
+
 use flecs_ecs::prelude::World;
 
 use camcraft_app::commands::{

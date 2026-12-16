@@ -430,3 +430,43 @@ fn wcs_rotation_and_script_options_persist_together_and_independently() {
         assert_eq!(setup_post_options::script_document(&loaded), setup_post_options::script_document(&world), "rotation={rotation}, script={script}");
     }
 }
+
+/// #7053: choosing One file per setup on the active setup is the export
+/// selection for this batch. The other setup keeps the document's pause.
+/// A real program-wide disagreement (end units) is still named. Pause
+/// against Continue is still a conflict, because that choice is not a split.
+#[test]
+fn one_file_per_setup_on_the_active_setup_is_not_a_between_setups_conflict() {
+    let (world, mut h) = doc(2);
+    assert_eq!(camcraft_app::setup::active(&world).as_deref(), Some("Setup2"));
+    let cur = setup_post_options::of(&world, Some("Setup2"));
+    let next = PostOptions { between_setups: BetweenSetups::FilePerSetup, ..cur };
+    h.execute(&world, SetSetupPostOptions::new(&world, "Setup2", Some(next)).expect("active only"));
+    assert!(setup_post_options::own(&world, Some("Setup1")).is_none(), "Setup1 is not rewritten");
+    assert_eq!(setup_post_options::of(&world, Some("Setup1")).between_setups, BetweenSetups::Pause);
+    let problems = setup_post_options::program_problems(&world);
+    assert!(
+        problems.iter().all(|p| !p.contains("between setups")),
+        "one file per setup covers the export: {problems:?}"
+    );
+    assert_eq!(
+        setup_post_options::file_per_setup_scope("Setup2", "Fanuc", &setup_post_options::export_setups(&world)).as_deref(),
+        Some("Files: Setup1, Setup2 (Fanuc). Other post options stay on Setup2")
+    );
+    let inch = PostOptions {
+        end_units: camcraft_app::schema::EndUnits::Inch,
+        ..PostOptions::default()
+    };
+    h.execute(&world, SetSetupPostOptions::new(&world, "Setup1", Some(inch)).expect("Setup1 inch"));
+    let problems = setup_post_options::program_problems(&world);
+    assert!(problems.iter().any(|p| p.contains("(end units)")), "{problems:?}");
+    assert!(problems.iter().all(|p| !p.contains("between setups")), "{problems:?}");
+    let cont = PostOptions { between_setups: BetweenSetups::Continue, ..PostOptions::default() };
+    h.execute(&world, SetSetupPostOptions::new(&world, "Setup2", Some(cont)).expect("continue"));
+    h.execute(&world, SetSetupPostOptions::new(&world, "Setup1", None).expect("follow"));
+    let problems = setup_post_options::program_problems(&world);
+    assert!(
+        problems.iter().any(|p| p.contains("between setups") && p.contains("Setup1") && p.contains("'Setup2'")),
+        "{problems:?}"
+    );
+}

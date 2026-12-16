@@ -1,7 +1,7 @@
 //! The MCP `model_brep` tool (#6594): a read-only readout of the B-rep face
 //! table that a STEP model holds beside its facets (`crate::brep_faces`):
 //! the bodies, the faces by surface kind, the edges by curve kind, the
-//! edge tolerances the file states, whether the table tiles the facets, and
+//! edge tolerances the file states, the edge gaps the import measured, whether the table tiles the facets, and
 //! the vertex check against each face's surface. It changes nothing; a model
 //! without a table says why it has none.
 //!
@@ -20,7 +20,7 @@ use crate::script::Env;
 
 pub(super) const TOOL: Tool = Tool {
     name: "model_brep",
-    description: "Read-only readout of the B-rep face table of a STEP model: its bodies, its faces by surface kind (plane, cylinder, cone, spline, other), its edges by curve kind (line, circle, other, unread), the seams, the chord the mesh was made at, the edge tolerances that the file states (smallest, largest, and a count by band), whether the table tiles the model's facets, and whether every vertex of the facets lies on its face within the chord and 0.001 mm (the vertex check). A model with no table (an STL, an OBJ, a Solidcraft design, a project opened from disk, a STEP file whose table could not be built, or facets landed since) answers has_table false with the reason. Changes nothing, not an undo step. Refused by name: an unknown model, a name that is not a model.",
+    description: "Read-only readout of the B-rep face table of a STEP model: its bodies, its faces by surface kind (plane, cylinder, cone, spline, other), its edges by curve kind (line, circle, other, unread), the seams, the chord the mesh was made at, the edge tolerances that the file states (smallest, largest, and a count by band), the edge gaps that the import measured (the edges measured and not measured, and the largest gap, over all edges and for each curve kind), whether the table tiles the model's facets, and whether every vertex of the facets lies on its face within the chord and 0.001 mm (the vertex check). A model with no table (an STL, an OBJ, a Solidcraft design, a project opened from disk, a STEP file whose table could not be built, or facets landed since) answers has_table false with the reason. Changes nothing, not an undo step. Refused by name: an unknown model, a name that is not a model.",
     schema: s_model_brep,
     run: model_brep,
 };
@@ -64,6 +64,7 @@ fn model_brep(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> {
         "edges_by_curve": edges_by_curve(&table),
         "seams": table.edges.iter().filter(|e| e.seam).count(),
         "edge_tolerance_mm": tolerances(&table),
+        "edge_gap_mm": gaps(&table),
         "vertex_check": vertex_check,
     }))
 }
@@ -144,5 +145,28 @@ fn tolerances(table: &BrepFaces) -> Value {
         "all": all.map(range),
         "by_curve": by_curve.into_iter().map(|(k, r)| (k, range(r))).collect::<BTreeMap<_, _>>(),
         "bands": rows,
+    })
+}
+
+/// The edges with a measured gap and without one, and the largest measured
+/// gap, over all edges and for each curve kind (#6594).
+fn gaps(table: &BrepFaces) -> Value {
+    let mut by_curve: BTreeMap<&str, (usize, usize, Option<f64>)> = BTreeMap::new();
+    let mut all = (0_usize, 0_usize, None::<f64>);
+    for e in &table.edges {
+        for row in [&mut all, by_curve.entry(curve_kind(&e.curve)).or_insert((0, 0, None))] {
+            match e.gap_mm {
+                Some(g) => {
+                    row.0 += 1;
+                    row.2 = Some(row.2.map_or(g, |m| m.max(g)));
+                }
+                None => row.1 += 1,
+            }
+        }
+    }
+    let row = |r: (usize, usize, Option<f64>)| json!({ "measured": r.0, "not_measured": r.1, "max": r.2 });
+    json!({
+        "all": row(all),
+        "by_curve": by_curve.into_iter().map(|(k, r)| (k, row(r))).collect::<BTreeMap<_, _>>(),
     })
 }

@@ -91,7 +91,7 @@ fn setups_view(env: &Env) -> Vec<Value> {
 fn op_full(env: &Env, key: &str, e: &flecs_ecs::prelude::Entity, status: operation::OpStatus) -> Value {
     let w = &env.world;
     let op = model::operation_of(w, e);
-    let warnings = operation::first_traverse_entity_warnings(w, e).len();
+    let hold = operation::post_hold(w, e);
     let needs_review = model::operation_meta_of(w, e).needs_review;
     let mut v = json!({
         "name": model::operation_label(w, key, e),
@@ -103,8 +103,8 @@ fn op_full(env: &Env, key: &str, e: &flecs_ecs::prelude::Entity, status: operati
         "coolant": op.as_ref().and_then(|o| serde_json::to_value(o.coolant).ok()),
         "spindle_rpm": op.as_ref().and_then(|o| o.spindle_rpm),
         "after": op.as_ref().map(|o| o.after),
-        "status": api::st_str(status),
-        "warnings": warnings,
+        "status": operation::status_word(status, &hold),
+        "warnings": hold.warnings, "blocking": hold.blocking,
         "needs_review": needs_review,
         "params": op.as_ref().map(|o| project::params_to_json(&o.params)),
         // #1862: an operation on a DXF profile says what it is checked against.
@@ -113,6 +113,12 @@ fn op_full(env: &Env, key: &str, e: &flecs_ecs::prelude::Entity, status: operati
     // #4480: why a failed operation failed; the key is absent otherwise.
     if let Some(f) = api::failure_view(w, e, status) {
         v["failure"] = f;
+    }
+    // #7051: the cached path's notes (refused entries, uncut flanks), as
+    // `generate` answers them; the key is absent when there is none.
+    let notes = model::with_toolpath(w, e, |t| (!t.path.notes.is_empty()).then(|| t.path.notes.clone()));
+    if let Some(notes) = notes.flatten() {
+        v["notes"] = json!(notes);
     }
     api::mark_incomplete(w, e, status, &mut v);
     v

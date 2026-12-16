@@ -65,7 +65,7 @@ impl State {
             }
         }
         if let Some(r) = &jobs.running {
-            let reading = r.progress.reading();
+            let reading = r.job.progress().reading();
             let p = crate::gen_worker::GenProgress {
                 percent: reading.percent.map(|p| p.min(99)),
                 steps: reading.steps.saturating_sub(reading.job),

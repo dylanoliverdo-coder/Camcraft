@@ -20,7 +20,8 @@ use camcraft_app::units::Unit;
 
 use crate::state::{CommandKind, FixtureLibDialog, InsertFixtureDraft, State};
 
-use super::fields::{num_by, num_plain_by};
+use super::fields::{num_plain_row, num_row};
+use super::layout::prop_row;
 use super::fixture_profile_dialog::ProfileDialogAct;
 use solidcraft_ui_kit::Action;
 
@@ -151,18 +152,12 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut State) {
                     }
                 });
                 ui.label(format!("Datum at (into {})", setup_label(&d.setup)));
-                egui::Grid::new("fixture-lib-datum").num_columns(2).show(ui, |ui| {
-                    for (k, axis) in ["X", "Y", "Z"].iter().enumerate() {
-                        let l = ui.label(*axis);
-                        num_by(ui, u, &mut d.pos[k], l.id);
-                        ui.end_row();
-                    }
-                    for (k, axis) in ["Tilt about X (roll)", "Tilt about Y (pitch)", "Turn about Z (yaw)"].iter().enumerate() {
-                        let l = ui.label(*axis);
-                        num_plain_by(ui, &mut d.rpy_deg[k], l.id);
-                        ui.end_row();
-                    }
-                });
+                for (k, axis) in ["X", "Y", "Z"].iter().enumerate() {
+                    prop_row(ui, axis, |ui| num_row(ui, u, &mut d.pos[k]));
+                }
+                for (k, axis) in ["Tilt about X (roll)", "Tilt about Y (pitch)", "Turn about Z (yaw)"].iter().enumerate() {
+                    prop_row(ui, axis, |ui| num_plain_row(ui, &mut d.rpy_deg[k]));
+                }
                 if let Some(err) = &d.error {
                     super::error_text::error_text(ui, ui.visuals().error_fg_color, err);
                 }

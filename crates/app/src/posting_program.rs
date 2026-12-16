@@ -126,3 +126,33 @@ pub fn document_program_id_for_setups(
     id.notes.extend(super::wcs_rotation_bake::bake_yaw_header_notes(world, setups));
     Ok(id)
 }
+
+/// The registry name of the Klartext post, whose `BEGIN PGM` name is not the comment (#7014).
+pub const KLARTEXT_POST: &str = "Heidenhain Klartext";
+/// The name the Klartext post writes when no number is stated.
+pub const KLARTEXT_UNNUMBERED_NAME: &str = "CAMCRAFT";
+
+/// The name the Klartext post writes after `BEGIN PGM` and `END PGM` (#7014),
+/// as `assets/posts/heidenhain-klartext.cps` builds it: the stated number, or
+/// `CAMCRAFT` when none is stated. The comment is never the name there; a test
+/// pins this function against the posted blocks.
+#[must_use]
+pub fn klartext_program_name(id: &ProgramId) -> String {
+    if id.numbered { id.number.to_string() } else { KLARTEXT_UNNUMBERED_NAME.to_owned() }
+}
+
+/// The program name that `post` writes for program `index` of the document:
+/// `Ok(Some(name))` for the Klartext post, `Ok(None)` for a post whose name
+/// this seam does not state (the comment is its name, or it has none), and the
+/// refusal by name of [`check`] or [`program_id`] when the identity is not valid.
+pub fn posted_program_name(
+    post: &crate::schema::PostRef,
+    info: &ProgramInfo,
+    index: usize,
+) -> Result<Option<String>, String> {
+    if super::post_name(post) != Some(KLARTEXT_POST) {
+        return Ok(None);
+    }
+    check(info)?;
+    Ok(Some(klartext_program_name(&program_id(info, index)?)))
+}

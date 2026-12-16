@@ -12,6 +12,10 @@
 //! bytes (`ModelSource`, the record `get_job` shows). A chat that hands a
 //! part over from SolidCraft reads the link from the import itself.
 //!
+//! #6374: an import of a STEP file also carries `modeled_threads`, the
+//! count of the modeled threads that its scan found (and
+//! `threads_not_checked` when the scan did not run to its end).
+//!
 //! Provenance: our own read-only MCP view over `geometry::revision` (this
 //! repo's M3.1 design); no vendor material consulted.
 
@@ -61,6 +65,15 @@ pub(super) fn add(env: &Env, before: &Before, out: &mut Value) {
     };
     if let Some(s) = crate::model_source::of(w, &e) {
         out["source"] = json!({ "path": s.path, "sha256": s.sha256 });
+    }
+    // #6374: the modeled threads that the import of a STEP file found: a
+    // count, and the reason when the scan did not run to its end (a count of
+    // zero then does not mean "no threads"). Nothing was replaced.
+    if let crate::modeled_threads::Read::Record { record, .. } = crate::modeled_threads::read(w, &e) {
+        out["modeled_threads"] = json!(record.threads.len());
+        if let Some(why) = record.not_checked() {
+            out["threads_not_checked"] = json!(why);
+        }
     }
     let Some((old, rev)) = before.0.get(&name) else {
         return;

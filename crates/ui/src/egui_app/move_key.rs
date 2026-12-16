@@ -51,7 +51,7 @@ pub(crate) fn rows(state: &State) -> Vec<Row> {
     if !crate::interact::height_planes(state).is_empty() {
         return Vec::new();
     }
-    let pal = super::colorvision::palette_of(&state.world);
+    let pal = super::colorvision::palette_of(&state.session_prefs);
     crate::path_overlay::shown_move_kinds(state)
         .into_iter()
         .map(|kind| Row { kind, rgb: crate::path_lines::move_colour(pal, kind, false, 1.0), name: kind_name(kind) })

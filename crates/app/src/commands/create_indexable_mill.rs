@@ -5,7 +5,7 @@
 
 use flecs_ecs::prelude::World;
 
-use camcraft_tools::milling_cutter::{MillingBody, SeatAssignment, effective_seats};
+use camcraft_tools::milling_cutter::{MillingBody, SeatAssignment, check_lead_angle, effective_seats};
 use camcraft_tools::tool_assembly::Mount;
 
 use crate::commands::{AddTool, Command, CommandError};
@@ -45,6 +45,24 @@ impl CreateIndexableMill {
         seat_count: u32,
         overrides: &[(String, Option<&LibraryComponent>)],
     ) -> Result<Self, CommandError> {
+        Self::new_with_lead(world, tool_name, body, group_insert, seat_count, overrides, None)
+    }
+
+    /// As [`Self::new`], with a lead angle (`KAPR`, degrees) that replaces
+    /// the body's own (#6543). A lead angle that is not finite, not in
+    /// (0, 90], or that an effective insert cannot give (a round insert, or
+    /// a corner that makes the end edge rub) is refused by name here, never
+    /// bent to a near value. The angle is stored on the document's body row.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_lead(
+        world: &World,
+        tool_name: &str,
+        body: &LibraryComponent,
+        group_insert: Option<&LibraryComponent>,
+        seat_count: u32,
+        overrides: &[(String, Option<&LibraryComponent>)],
+        lead_angle_deg: Option<f64>,
+    ) -> Result<Self, CommandError> {
         let tool_name = tool_name.trim();
         if tool_name.is_empty() {
             return Err(CommandError::Invalid(
@@ -58,6 +76,9 @@ impl CreateIndexableMill {
             )));
         };
         spec.seat_count = Some(seat_count);
+        if let Some(k) = lead_angle_deg {
+            spec.kapr_deg = k;
+        }
 
         // Resolve every seat's effective insert (group + per-seat overrides):
         // incomplete or incompatible seats are refused by name, and an unused
@@ -90,6 +111,14 @@ impl CreateIndexableMill {
                 Ok((label.clone(), entry))
             })
             .collect::<Result<Vec<_>, CommandError>>()?;
+        if lead_angle_deg.is_some() {
+            for (_, ins) in &seat_entries {
+                if let Some(spec_ins) = ins.component.insert() {
+                    check_lead_angle(body.component.name(), spec.kapr_deg, spec_ins)
+                        .map_err(|e| CommandError::Invalid(e.to_string()))?;
+                }
+            }
+        }
         let Some((_, primary_insert)) = seat_entries.first() else {
             return Err(CommandError::Invalid(
                 "pick a compatible insert for the cutter body".into(),
@@ -222,19 +251,26 @@ fn body_row_with_seats(
     seat_count: u32,
     existing: &[DocumentComponent],
 ) -> Result<DocumentComponent, CommandError> {
-    if body.milling.and_then(|m| m.seat_count) == Some(seat_count) {
+    let own = body.milling;
+    let same_lead = own.is_some_and(|m| m.kapr_deg.to_bits() == spec.kapr_deg.to_bits());
+    if own.and_then(|m| m.seat_count) == Some(seat_count) && same_lead {
         return Ok(linked_row(body));
     }
     // Custom seat count gets its own user component id so we never mutate
     // a shared library body row with a different seat count.
     let base_slug = body.component.id().trim_start_matches("builtin:");
-    let mut id = format!("user:{base_slug}-{seat_count}z");
+    let lead = if same_lead { String::new() } else { format!("-k{}", spec.kapr_deg) };
+    let mut id = format!("user:{base_slug}-{seat_count}z{lead}");
     let mut n = 2u32;
     while existing.iter().any(|r| r.component.id() == id) {
-        id = format!("user:{base_slug}-{seat_count}z-{n}");
+        id = format!("user:{base_slug}-{seat_count}z{lead}-{n}");
         n += 1;
     }
-    let name = format!("{} ({seat_count} seats)", body.component.name());
+    let name = if same_lead {
+        format!("{} ({seat_count} seats)", body.component.name())
+    } else {
+        format!("{} ({seat_count} seats, {} deg lead)", body.component.name(), spec.kapr_deg)
+    };
     let comp =
         camcraft_tools::component::ToolComponent::new(&id, &name, body.component.kind().clone())
             .map_err(|e| {

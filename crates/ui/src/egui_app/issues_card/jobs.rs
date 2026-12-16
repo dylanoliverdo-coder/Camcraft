@@ -110,7 +110,7 @@ pub(crate) fn collect(state: &State) -> Vec<JobRow> {
     for (name, e) in program_entry::sequence(w) {
         if model::is_operation(w, &e)
             && !program_entry::is_entry(w, &e)
-            && let Some(s) = standing_of(OperationState::of(w, &e))
+            && let Some(s) = standing_of(OperationState::read(state, &e))
         {
             out.push(JobRow { name: name.clone(), kind: JobKind::Standing(s) });
             standing.push(name);
@@ -220,7 +220,7 @@ pub(crate) fn draw(ui: &mut Ui, state: &State, pal: &Tokens) -> Option<JobAsk> {
         ui.label(RichText::new("No generation runs or waits.").color(pal.text_dim));
         return None;
     }
-    let inks = colorvision::text_inks(ui, &state.world);
+    let inks = colorvision::text_inks(ui, &state.session_prefs);
     let mut ask = None;
     for row in &rows {
         ui.horizontal(|ui| {

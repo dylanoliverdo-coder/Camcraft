@@ -17,6 +17,8 @@ pub mod g76;
 pub mod legacy_program;
 pub mod rotary_bar;
 pub mod solid_part;
+// #6123: the exact status word of a current operation row.
+pub mod status_word;
 pub mod twisted_bar;
 
 use std::path::PathBuf;

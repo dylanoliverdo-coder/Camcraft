@@ -121,3 +121,66 @@ fn suppressed_operations_with_and_without_cache_do_not_enter_the_readback_plan()
         assert_eq!(reopened.ok("get_readback", json!({})), baseline, "cached={cached}");
     }
 }
+
+fn message_of(rb: &Value, rule: &str) -> Option<String> {
+    rb["findings"].as_array()?.iter().find(|f| f["rule"] == json!(rule)).and_then(|f| f["message"].as_str()).map(str::to_owned)
+}
+
+// #7029: a skipped rule says why. The job below has stock, so the stock row must not say "no stock".
+#[test]
+fn a_skipped_stock_check_says_the_stock_is_defined_but_not_given() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut c = client_with_face(dir.path(), KLARTEXT, Some(PICOMAX));
+    let out = dir.path().join("job.h");
+    let posted = c.ok("post", json!({ "output": out.display().to_string() }));
+    let rb = &posted["readback"];
+    assert_eq!(rb["verdict"], json!("partial"), "{rb}");
+    assert_eq!(
+        message_of(rb, "rapid-in-stock").as_deref(),
+        Some("stock check skipped: the setup defines stock, but the read-back is not given it; the stock is not the cause"),
+        "{rb}"
+    );
+    // The Picomax file states a travel on X, Y and Z.
+    assert_eq!(
+        message_of(rb, "travel-limits").as_deref(),
+        Some("travel check skipped: the machine states travel, but the read-back is not given it; the machine is not the cause"),
+        "{rb}"
+    );
+    assert_eq!(c.ok("get_readback", json!({})), *rb);
+}
+
+// #7029: a machine that states no travel says that, not the words of the rule. The Picomax file
+// without its three `travel` objects is the same machine with no limits.
+#[test]
+fn a_skipped_travel_check_says_the_machine_has_no_limits() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/machines/fehlmann-picomax55.mch");
+    let text = std::fs::read_to_string(file).expect("the Picomax file");
+    let mut bare = String::new();
+    for line in text.lines() {
+        match line.find("\"travel\": {") {
+            Some(at) => {
+                let end = line[at..].find('}').expect("a closed travel object") + at + 1;
+                bare.push_str(&line[..at]);
+                bare.push_str(line[end..].trim_start_matches(','));
+            }
+            None => bare.push_str(line),
+        }
+        bare.push('\n');
+    }
+    assert!(!bare.contains("\"travel\""), "all travel objects are gone");
+    let path = dir.path().join("picomax-no-travel.mch");
+    std::fs::write(&path, bare).expect("write the file");
+    let mut c = client_with_face(dir.path(), KLARTEXT, None);
+    c.ok("load_machine", json!({ "path": path.display().to_string() }));
+    c.ok("edit_tool", json!({ "name": "EM-0400-2FL", "patch": { "rpm": 6000.0 } }));
+    c.ok("generate", json!({}));
+    let out = dir.path().join("job.h");
+    let posted = c.ok("post", json!({ "output": out.display().to_string() }));
+    let rb = &posted["readback"];
+    assert_eq!(
+        message_of(rb, "travel-limits").as_deref(),
+        Some("travel check skipped: the machine has no limits (no axis states a travel)"),
+        "{rb}"
+    );
+}

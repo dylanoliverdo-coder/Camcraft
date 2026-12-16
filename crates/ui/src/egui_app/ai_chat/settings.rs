@@ -59,6 +59,14 @@ pub(crate) struct Settings {
     /// The key entry was drawn this frame (#5958): a hidden AI pane drops
     /// the typed key (`sweep_editor`).
     pub editor_drawn: bool,
+    /// The reason of the last failed run (#6300): the panel moves it to the
+    /// Issues card; the status shows a word.
+    pub(crate) failure: Option<String>,
+    /// The last run worked: the panel removes the Issues row.
+    pub(crate) worked: bool,
+    /// The reason text of the last failed run: while the status is that text,
+    /// the key editor shows the word in its place.
+    pub(crate) failed_text: Option<String>,
 }
 
 impl Default for Settings {
@@ -78,12 +86,36 @@ impl Default for Settings {
             no_key: false,
             rechecking: false,
             editor_drawn: false,
+            failure: None,
+            worked: false,
+            failed_text: None,
         }
     }
 }
 
 impl Settings {
+    /// Show the result of a run: a failure is a word here and a reason for
+    /// the Issues card (#6300).
+    fn show_result(&mut self, result: Result<String, String>) {
+        match result {
+            Ok(text) => {
+                self.status = text;
+                self.worked = true;
+            }
+            Err(why) => {
+                self.status.clone_from(&why);
+                self.failed_text = Some(why.clone());
+                self.failure = Some(why);
+            }
+        }
+    }
+
     /// Never retain a password draft when the editor closes.
+    /// The status is the reason of a failed run.
+    pub(crate) fn status_failed(&self) -> bool {
+        self.failed_text.as_deref() == Some(self.status.as_str())
+    }
+
     pub fn close_editor(&mut self) {
         self.draft.clear();
         self.editing = false;
@@ -170,7 +202,7 @@ impl Settings {
                     self.needs_check = true;
                     self.check_after = Some(now + LOCAL_RECHECK);
                     self.rechecking = true;
-                    self.status = result.unwrap_or_else(|message| message);
+                    self.show_result(result);
                     self.shows_test_result = self.tested_model.is_some();
                     self.tested_model = None;
                     self.pending = None;
@@ -184,7 +216,7 @@ impl Settings {
                         .as_ref()
                         .is_none_or(|model| Some(model) == current_model)
                     {
-                        self.status = result.unwrap_or_else(|message| message);
+                        self.show_result(result);
                         self.shows_test_result = self.tested_model.is_some();
                     } else {
                         self.status = MODEL_CHANGED.into();

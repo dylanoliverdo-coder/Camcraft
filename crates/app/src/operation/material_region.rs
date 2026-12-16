@@ -167,14 +167,12 @@ fn region_turn_core(
         }
         _ => whole_model_pocket(world, setup, &op.src, &op.params, frame),
     };
-    let height = op.params.region_height();
-    let src = Some(&op.src);
     if let Some(r) = pocket {
         let (r, turn) = controlled(r.ok())?;
         return match frame {
             None => Some((r, turn, None)),
             Some(f) => {
-                let zl = resolve_height(world, setup, src, height)? - f.origin.z;
+                let zl = region_shadow_plane(world, op, f)?;
                 f.world_region(&r, zl).ok().map(|w| (w, turn, Some((r, zl))))
             }
         };
@@ -202,7 +200,7 @@ fn region_turn_core(
                 Some(f),
             )
             .ok()?;
-            let zl = resolve_height(world, setup, src, height)? - f.origin.z;
+            let zl = region_shadow_plane(world, op, f)?;
             // The area controls run in the frame too (M11.5 owed): the
             // context was built through the same door, so the law
             // applies to the local region and the result rides the
@@ -211,6 +209,17 @@ fn region_turn_core(
             f.world_region(&local, zl).ok().map(|r| (r, turn, Some((local, zl))))
         }
     }
+}
+
+/// The local plane (`z` in `frame`) whose world-XY shadow [`region_of`]
+/// and [`machined_footprint`] return under a 3+2 index: the region
+/// height resolved in the setup, less the frame origin's Z. One source
+/// for the shadow and for the viewport (#6866), which lifts the shadow
+/// back onto the tilted plane through it. `None` when the height does
+/// not resolve (then [`region_of`] is `None` too).
+#[must_use]
+pub fn region_shadow_plane(world: &World, op: &Operation, frame: &crate::cl::TiltedFrame) -> Option<f64> {
+    resolve_height(world, op.setup.as_deref(), Some(&op.src), op.params.region_height()).map(|z| z - frame.origin.z)
 }
 
 /// The centerline runs `generate` would add to `region_of`'s outline for

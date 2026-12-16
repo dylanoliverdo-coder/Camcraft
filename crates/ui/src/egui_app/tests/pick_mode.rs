@@ -332,7 +332,7 @@ fn render_pick_routing_evidence_5866() {
     let mods = Modifiers::COMMAND;
     for theme in ["dark", "light"] {
         let mut h = Harness::builder().with_size(Vec2::new(1366.0, 768.0)).build_ui_state(frame, ShellUi::seeded());
-        theme_set(&h.state_mut().state.world, &ThemeRef::Named(theme.to_owned()));
+        theme_set(&mut h.state_mut().state.session_prefs, &ThemeRef::Named(theme.to_owned()));
         h.run_steps(3);
         crate::actions::target(&mut h.state_mut().state, UiTarget::Operation("Contour1".into()));
         h.run();

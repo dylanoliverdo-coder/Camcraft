@@ -155,7 +155,7 @@ pub(crate) fn draw(ui: &mut Ui, state: &mut State, row: &DocumentComponent) -> b
         apply = ui.button(APPLY).on_hover_text("land the outline; each tool built from the holder follows (one undo step)").clicked();
         cancel = ui.button(CANCEL).on_hover_text("drop the outline changes").clicked();
     });
-    let ink = super::super::super::colorvision::text_inks(ui, &state.world).error;
+    let ink = super::super::super::colorvision::text_inks(ui, &state.session_prefs).error;
     let shown = pts.clone();
     let mut checked = check(row, &pts);
     for why in grid::refused(ui.ctx(), &id).iter().chain(checked.as_ref().err()) {

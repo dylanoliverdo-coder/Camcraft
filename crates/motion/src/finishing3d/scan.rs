@@ -1,6 +1,7 @@
 //! Split from `finishing3d.rs` by M5.0.1; structure only.
 
 use crate::cl::{lattice, MoveKind, PathBuilder};
+use crate::det_trig::{det_asin, det_sin_cos};
 use crate::geo2d::{Loop, Point2, Region};
 use crate::geometry::{Point3, Triangle};
 use crate::machining2d::{GenError, Seg};
@@ -65,42 +66,6 @@ fn push_support_dir(
         }
         None => false,
     }
-}
-
-/// Pure IEEE-754 `asin(x)` on `|x| <= 1` without platform `libm`, so
-/// shallow-edge sample positions are bit-identical across hosts (#4604).
-fn det_asin(x: f64) -> f64 {
-    let x = x.clamp(-1.0, 1.0);
-    let c = (1.0 - x * x).max(0.0).sqrt();
-    let mut u = x / (1.0 + c);
-    for _ in 0..4 {
-        u /= 1.0 + (1.0 + u * u).sqrt();
-    }
-    let u2 = u * u;
-    let at = u
-        * (1.0
-            - u2 * (1.0 / 3.0
-                - u2 * (1.0 / 5.0 - u2 * (1.0 / 7.0 - u2 * (1.0 / 9.0 - u2 / 11.0)))));
-    32.0 * at
-}
-
-/// Pure IEEE-754 `(sin(theta), cos(theta))` on `|theta| <= pi/2` without
-/// platform `libm` (#4604).
-fn det_sin_cos(theta: f64) -> (f64, f64) {
-    let y = theta / 16.0;
-    let y2 = y * y;
-    let mut s = y
-        * (1.0
-            - y2 * (1.0 / 6.0
-                - y2 * (1.0 / 120.0
-                    - y2 * (1.0 / 5040.0 - y2 * (1.0 / 362880.0 - y2 / 39916800.0)))));
-    let mut c = 1.0
-        - y2 * (0.5
-            - y2 * (1.0 / 24.0 - y2 * (1.0 / 720.0 - y2 * (1.0 / 40320.0 - y2 / 3628800.0))));
-    for _ in 0..4 {
-        (s, c) = (2.0 * s * c, c * c - s * s);
-    }
-    (s, c)
 }
 
 /// Sample extra tangency points along shallow Z-sloped edges where the XY

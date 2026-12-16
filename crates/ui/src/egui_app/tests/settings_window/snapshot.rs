@@ -30,8 +30,8 @@ pub(super) struct Values {
 pub(super) fn values(h: &H) -> Values {
     let st = &h.state().state;
     Values {
-        theme: theme_of(&st.world),
-        vision: color_vision_of(&st.world),
+        theme: theme_of(&st.session_prefs),
+        vision: color_vision_of(&st.session_prefs),
         ui_scale: st.ui_scale,
         line_width: st.line_width,
         antialias: st.antialias,

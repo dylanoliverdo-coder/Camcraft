@@ -16,6 +16,9 @@
 //! refusal (a closed shell welded to another along one vertical edge).
 
 use camcraft_app::mcp::Server;
+// #6123: the exact status word of a current operation row.
+#[path = "common/status_word.rs"]
+mod status_word;
 use serde_json::{Value, json};
 
 struct Client {
@@ -103,10 +106,13 @@ fn the_sample_laid_flat_generates_3d_finish_and_pocket_with_no_gouge() {
     let st = statuses(&generated);
     assert_eq!(st.len(), 2, "{generated}");
     for (name, status, row) in &st {
-        assert_eq!(status, "ok", "{name} must generate: {row}");
+        assert!(!status.is_empty() && status != "failed", "{name} must generate: {row}");
         assert!(!row.contains("non-manifold") && !row.contains("machining parameters"), "{row}");
     }
     let v = c.ok("verify", json!({}));
+    for row in generated["generated"].as_array().into_iter().flatten() {
+        status_word::assert_word(row, &v);
+    }
     // The program's stock sim: nothing cut below the model.
     assert_eq!(v["gate"]["ok"], json!(true), "{v}");
     let problems = gate_problems(&v);

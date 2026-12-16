@@ -303,7 +303,7 @@ fn collect_parts(state: &State) -> (Vec<GpuPart>, Vec<ModelSrc>, Sources) {
         parts.push(GpuPart { source: None, verts, selected: false, stock: true, fill: false, classes });
     }
     let fills = crate::frame_cost::span("scene/parts.region_fills");
-    for (z, region, fill_id) in crate::interact::shown_regions(state) {
+    for (z, region, fill_id, plane) in crate::interact::shown_regions(state) {
         let Some(region) = region else { continue };
         let Ok(tris) = crate::frame_cost::time("scene/parts.region_fills.triangulate", || region.triangles()) else { continue };
         if tris.is_empty() {
@@ -314,7 +314,7 @@ fn collect_parts(state: &State) -> (Vec<GpuPart>, Vec<ModelSrc>, Sources) {
         // frame computes nothing again). An unkept region (its stamp
         // cannot resolve) is rebuilt every frame like the region itself.
         let id = fill_id.map(|i| (i, tris.len()));
-        let verts = turned_flat(state, &tris, z, id, work_view.as_ref());
+        let verts = crate::region_plane::turned_flat(state, &tris, z, plane.as_ref(), id, work_view.as_ref());
         parts.push(GpuPart { source: None, verts, selected: false, stock: false, fill: true, classes: Vec::new() });
     }
     drop(fills);
@@ -322,9 +322,9 @@ fn collect_parts(state: &State) -> (Vec<GpuPart>, Vec<ModelSrc>, Sources) {
     // UX), filled like the committed region while the group is open.
     let _preview = crate::frame_cost::span("scene/parts.boundary_preview");
     // #2246: the triangles were made with the preview; a frame reads them.
-    if let Some((z, tris)) = crate::boundary_viz::preview_fill(state) {
+    if let Some((z, tris, plane)) = crate::boundary_viz::preview_fill(state) {
         let id = (tris.as_ptr() as u64, tris.len());
-        let verts = turned_flat(state, tris, z, Some(id), work_view.as_ref());
+        let verts = crate::region_plane::turned_flat(state, tris, z, plane.as_ref(), Some(id), work_view.as_ref());
         parts.push(GpuPart { source: None, verts, selected: false, stock: false, fill: true, classes: Vec::new() });
     }
     (parts, bodies, sources)
@@ -458,35 +458,6 @@ fn turned_points(
                 pts.last().map(|p| [ftoz(p.x), ftoz(p.y), ftoz(p.z)]).unwrap_or_default(),
             );
             state.frame_cache.turned_verts.turned(ptr, len, v.bits, probe, build).as_ref().clone()
-        }
-        _ => build(),
-    }
-}
-
-/// A triangulated plane (a region or boundary fill at plane height `z`)
-/// turned with the work. `id` is the plane's kept identity (frame_memo's
-/// fill id, or the preview slice's allocation); a cached answer is built
-/// once and read on every other frame.
-fn turned_flat(
-    state: &State,
-    tris: &[[camcraft_app::geo2d::Point2; 3]],
-    z: f64,
-    id: Option<(u64, usize)>,
-    view: Option<&crate::work_turn::TurnView>,
-) -> Vec<[f32; 3]> {
-    let build = || {
-        let mut verts: Vec<[f32; 3]> =
-            tris.iter().flat_map(|t| t.iter().map(|p| [ftoz(p.x), ftoz(p.y), ftoz(z)])).collect();
-        crate::work_turn::turn_verts(&mut verts, view);
-        verts
-    };
-    match (view, id) {
-        (Some(v), Some((src, len))) => {
-            let probe = crate::frame_cache::probe3(
-                tris.first().map(|t| [ftoz(t[0].x), ftoz(t[0].y), ftoz(z)]).unwrap_or_default(),
-                tris.last().map(|t| [ftoz(t[2].x), ftoz(t[2].y), ftoz(z)]).unwrap_or_default(),
-            );
-            state.frame_cache.turned_verts.turned(src, len, v.bits, probe, build).as_ref().clone()
         }
         _ => build(),
     }

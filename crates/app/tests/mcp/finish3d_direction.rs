@@ -8,6 +8,12 @@ fn finish3d(client: &mut Client) -> Value {
     client.ok("get_job", json!({}))["operations"][0].clone()
 }
 
+/// #6123: the exact word of the current Finish row, judged against verify.
+fn assert_current(client: &mut Client, row: &Value) {
+    let ver = client.ok("verify", json!({ "name": "Finish" }));
+    crate::common::status_word::assert_word(row, &ver);
+}
+
 #[test]
 fn parallel_direction_uses_mcp_history_and_survives_project_round_trip() {
     let dir = tmp_dir("finish3d-direction");
@@ -28,7 +34,8 @@ fn parallel_direction_uses_mcp_history_and_survives_project_round_trip() {
         }),
     );
     client.ok("generate", json!({ "name": "Finish" }));
-    assert_eq!(finish3d(&mut client)["status"], "ok");
+    let row = finish3d(&mut client);
+    assert_current(&mut client, &row);
 
     let legacy = dir.join("before-angle.camproj");
     client.ok("save_project", json!({ "path": legacy }));
@@ -81,10 +88,8 @@ fn parallel_direction_uses_mcp_history_and_survives_project_round_trip() {
     client.ok("undo", json!({}));
     let undone = finish3d(&mut client);
     assert_eq!(undone["params"]["finish3d"]["direction_angle"], 0.0);
-    assert_eq!(
-        undone["status"], "ok",
-        "one undo restores the previous path"
-    );
+    // One undo restores the previous, current path.
+    assert_current(&mut client, &undone);
     client.ok("redo", json!({}));
     let redone = finish3d(&mut client);
     assert_eq!(redone["params"]["finish3d"]["direction_angle"], 45.0);
@@ -103,7 +108,7 @@ fn parallel_direction_uses_mcp_history_and_survives_project_round_trip() {
 
     client.ok("generate", json!({ "name": "Finish" }));
     let report = client.ok("verify", json!({ "name": "Finish" }));
-    assert_eq!(report["operations"][0]["status"], "ok", "{report}");
+    crate::common::status_word::assert_word(&report["operations"][0], &report);
     assert!(
         report["findings"]
             .as_array()
@@ -118,15 +123,13 @@ fn parallel_direction_uses_mcp_history_and_survives_project_round_trip() {
     client.ok("open_project", json!({ "path": angled }));
     let restored = finish3d(&mut client);
     assert_eq!(restored["params"]["finish3d"]["direction_angle"], 45.0);
-    assert_eq!(restored["status"], "ok");
+    assert_current(&mut client, &restored);
 
     client.ok("open_project", json!({ "path": legacy }));
     let restored = finish3d(&mut client);
     assert_eq!(restored["params"]["finish3d"]["direction_angle"], 0.0);
-    assert_eq!(
-        restored["status"], "ok",
-        "the old zero-angle cache stays valid"
-    );
+    // The old zero-angle cache stays valid.
+    assert_current(&mut client, &restored);
 
     let added = client.ok(
         "add_operation",

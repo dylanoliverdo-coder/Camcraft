@@ -134,10 +134,10 @@ fn a_missing_machine_shows_not_set_with_a_warning() {
 fn the_setup_hint_shows_while_the_program_has_no_operation() {
     let h = blank();
     assert!(browser_tree::setup_hint_shown(&h.state().state));
-    assert!(h.query_by_label_contains(browser_tree::SETUP_HINT).is_some(), "the hint is drawn");
+    assert!(h.query_all_by_label(crate::egui_app::first_steps::HEADING).count() >= 1, "the hint is drawn");
     let s = seeded();
     assert!(!browser_tree::setup_hint_shown(&s.state().state));
-    assert!(s.query_by_label_contains(browser_tree::SETUP_HINT).is_none());
+    assert!(s.query_all_by_label(crate::egui_app::first_steps::HEADING).count() < h.query_all_by_label(crate::egui_app::first_steps::HEADING).count(), "the Browser footer is gone with an operation");
 }
 
 /// #5952, the interim of the kit's missing state slot: a refused row wears

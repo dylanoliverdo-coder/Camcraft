@@ -399,3 +399,54 @@ fn post_dialog_shows_the_shipped_post_path() {
     );
 }
 
+/// #7053: with Back (Setup2) active, One file per setup is the export
+/// selection. The scope names both files and says the other options stay
+/// on the active setup.
+#[test]
+fn one_file_per_setup_names_both_setups_in_the_dialog_scope() {
+    use camcraft_app::commands::{AddTool, CreateOperation, SetSetupPostOptions, SetStock};
+    use camcraft_app::operation::{Height, OpParams, SrcRef};
+    use camcraft_app::schema::{BetweenSetups, PostOptions};
+    use camcraft_app::stock::StockShape;
+    let mut state = State::new();
+    state.history.execute(&state.world, SetStock::new(
+        &state.world, StockShape::Box { dx: 60.0, dy: 60.0, dz: 20.0 }, Default::default(),
+    ).expect("stock"));
+    let tool = camcraft_app::tools::catalog().into_iter()
+        .find(|(name, _)| *name == "EM-0400-2FL").expect("catalog tool").1;
+    state.history.execute(&state.world, AddTool::new(&state.world, "Mill", tool).expect("tool"));
+    let params = OpParams::Face {
+        floor_stock: 0.0, holes: Default::default(), blend_turns: false, blend_radius: None, tilt: None,
+        stepover: 3.0, clearance_z: Height::fixed(25.0), cut_z: Height::fixed(19.5), top_z: None,
+        stepdown: None, feed: 1200.0, plunge_feed: 300.0, climb: true, picks: Default::default(),
+    };
+    for (setup, op) in [("Setup1", "Face1"), ("Setup2", "Face2")] {
+        state.pending.push_back(CommandKind::CreateSetup { name: Some(setup.into()), datum_from: None });
+        state.drain_actions();
+        if setup == "Setup2" {
+            state.history.execute(&state.world, SetStock::new(
+                &state.world, StockShape::Box { dx: 60.0, dy: 60.0, dz: 20.0 }, Default::default(),
+            ).expect("stock"));
+        }
+        state.history.execute(&state.world, CreateOperation::new(
+            &state.world, op, "Mill", SrcRef::Stock, params.clone(),
+        ).expect("face"));
+    }
+    let cur = setup_post_options::of(&state.world, Some("Setup2"));
+    let next = PostOptions { between_setups: BetweenSetups::FilePerSetup, ..cur };
+    state.history.execute(
+        &state.world,
+        SetSetupPostOptions::new(&state.world, "Setup2", Some(next)).expect("active only"),
+    );
+    assert!(setup_post_options::own(&state.world, Some("Setup1")).is_none(), "Setup1 is not rewritten");
+    state.pending.push_back(CommandKind::PostProgramDialog);
+    state.drain_actions();
+    let mut h = Harness::builder().with_size(Vec2::new(1100.0, 900.0)).build_ui_state(frame, state);
+    h.run();
+    assert!(
+        h.query_by_label_contains("Files: Setup1, Setup2").is_some(),
+        "the scope names both files"
+    );
+    assert!(h.query_by_label_contains("Other post options stay on Setup2").is_some());
+}
+

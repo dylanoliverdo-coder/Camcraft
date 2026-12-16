@@ -79,11 +79,11 @@ pub fn browser(ui: &mut Ui, state: &mut State, pal: &Tokens, icons: Option<&Icon
     let pane = ui.min_rect();
     super::model_group_menu::tree_picker(ui, state, pal, &drawn, &leaves);
     if super::browser_tree::setup_hint_shown(state) {
-        ui.add_space(8.0);
+        ui.add_space(4.0);
         // Wrap inside the card width, not the scroll area's virtual width.
         ui.scope(|ui| {
             ui.set_max_width(pane.width());
-            ui.add(egui::Label::new(egui::RichText::new(super::browser_tree::SETUP_HINT).color(pal.text_dim)).wrap());
+            super::first_steps::guide(ui);
         });
     }
 }

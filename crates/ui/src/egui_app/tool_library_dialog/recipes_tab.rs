@@ -20,6 +20,7 @@
 
 use egui::{RichText, Ui};
 
+use camcraft_app::cutting_limits::Limits;
 use camcraft_app::tool_cutting_rows::{CuttingRow, material_label};
 use camcraft_app::tools::{ToolKind, ToolMaterial, WorkMaterial};
 use camcraft_app::units::Unit;
@@ -44,20 +45,23 @@ pub(crate) const STAR: &str = "★";
 const FLUTES: [u32; 7] = [1, 2, 3, 4, 5, 6, 8];
 
 pub(super) fn draw(ui: &mut Ui, state: &mut State) {
-    rows(ui, state);
+    // #6889: the stated machine limits the held edits are judged by,
+    // read once per frame from the machine the document answers to.
+    let lim = held::limits_of(&state.world);
+    rows(ui, state, lim);
     ui.separator();
     // #6137: the base row's rpm keeps the held value too, as a table row does.
     let (before, u) = ((state.tool_ui.rpm, state.tool_ui.feed), state.units());
     super::super::tool_settings_grid::cutting_base(ui, state);
     // The choice is drawn for a rotating tool only: a lathe tool's rpm is never held.
     if rotating(state.tool_ui.tool_kind()) {
-        held::held_base(ui, before, &mut state.tool_ui, u);
+        held::held_base(ui, before, &mut state.tool_ui, u, lim);
     }
 }
 
 /// The per-material rows, with the derived line and the buttons for a
 /// rotating tool.
-fn rows(ui: &mut Ui, state: &mut State) {
+fn rows(ui: &mut Ui, state: &mut State, lim: Limits) {
     let kind = state.tool_ui.tool_kind();
     if kind == ToolKind::Wire {
         note(ui, "An EDM wire has no cutting rows: its cut is the machine's EDM condition.");
@@ -103,7 +107,7 @@ fn rows(ui: &mut Ui, state: &mut State) {
         let line = lines.get(n).map_or("", String::as_str);
         super::recipes_speeds::cells(ui, row, diameter, flutes, u, line);
         if let Some(&(rpm, feed)) = before.get(n) {
-            held_edit(ui, &who, choice, (rpm, feed, flutes), row, u);
+            held_edit(ui, &who, choice, (rpm, feed, flutes), row, u, lim);
         }
     };
     // #4456: the Unknown row stays out of the table while the stock
@@ -112,7 +116,7 @@ fn rows(ui: &mut Ui, state: &mut State) {
     cutting_rows_with(ui, &mut state.tool_ui, u, false, Some(&extra));
     super::recipes_actions::buttons(ui, state, stock);
     note(ui, &units_note(u));
-    edge_rows(ui, &mut state.tool_ui, u);
+    edge_rows(ui, &mut state.tool_ui, u, lim);
 }
 
 /// The tab's first line: what a recipe is, and which row operations take.
@@ -183,9 +187,9 @@ fn note(ui: &mut Ui, text: &str) {
 
 /// The tool's edge material and flute count: the inputs of the feed per
 /// tooth and of "Suggest". Draft fields; Apply lands them.
-fn edge_rows(ui: &mut Ui, t: &mut ToolUi, u: Unit) {
+fn edge_rows(ui: &mut Ui, t: &mut ToolUi, u: Unit, lim: Limits) {
     tool_material_row(ui, t);
-    flutes_row(ui, t, u);
+    flutes_row(ui, t, u, lim);
 }
 
 /// The edge material combo. #4336: the Tool tab's CUTTER group draws it too.
@@ -200,7 +204,7 @@ pub(super) fn tool_material_row(ui: &mut Ui, t: &mut ToolUi) {
 
 /// The flute count combo. #4336: the Tool tab's CUTTER group draws it too.
 /// #6137: a new count keeps the held value on every row, on both tabs.
-pub(super) fn flutes_row(ui: &mut Ui, t: &mut ToolUi, u: Unit) {
+pub(super) fn flutes_row(ui: &mut Ui, t: &mut ToolUi, u: Unit, lim: Limits) {
     let odd = t.flutes.filter(|z| !FLUTES.contains(z));
     let names: Vec<String> = std::iter::once("Not stated".to_owned())
         .chain(FLUTES.iter().chain(odd.iter()).map(u32::to_string))
@@ -214,5 +218,5 @@ pub(super) fn flutes_row(ui: &mut Ui, t: &mut ToolUi, u: Unit) {
     prop_row(ui, "Flutes", |ui| combo(ui, "tool_recipes_flutes", &mut z, &refs));
     let z0 = t.flutes;
     t.flutes = names.get(z).and_then(|n| n.parse::<u32>().ok());
-    flutes_after(ui, t, z0, u);
+    flutes_after(ui, t, z0, u, lim);
 }

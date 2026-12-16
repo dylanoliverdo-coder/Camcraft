@@ -16,7 +16,7 @@ fn render_issues_evidence_5953() {
     let _ = std::fs::create_dir_all(&out);
     for theme in ["dark", "light"] {
         let mut h = Harness::builder().with_size(Vec2::new(1366.0, 768.0)).build_ui_state(frame, ShellUi::seeded());
-        theme_set(&h.state_mut().state.world, &ThemeRef::Named(theme.to_owned()));
+        theme_set(&mut h.state_mut().state.session_prefs, &ThemeRef::Named(theme.to_owned()));
         h.run_steps(4);
         h.render().expect("render").save(out.join(format!("{theme}_pill.png"))).expect("save image");
         // A refused generation opens the card at its row.

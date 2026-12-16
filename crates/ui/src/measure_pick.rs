@@ -83,6 +83,7 @@ pub fn disarm(state: &mut State) {
     {
         state.geo_pick = before;
     }
+    state.clear_pick_highlight();
     *state.status = OFF.to_owned();
 }
 

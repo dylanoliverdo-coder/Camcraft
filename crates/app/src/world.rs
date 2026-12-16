@@ -27,24 +27,13 @@ pub fn new_world() -> World {
 /// singleton (units, machine, post, post options, program info, active
 /// setup, work offset, component table, material, ribbon pins, and any
 /// added later) is at its default by construction, never by a list kept
-/// by hand. Only the user's preferences carry over from `prev`
-/// ([`carry_preferences`]). The UI's New and MCP's `new_document` call
-/// this one function; the caller drops `prev` and its history.
+/// by hand. Nothing carries over: the user's theme and colour vision live
+/// in the session (`app::prefs::SessionPrefs`, #6893), not in a world.
+/// The UI's New and MCP's `new_document` call this one function; the
+/// caller drops the old world and its history.
 #[must_use]
-pub fn blank_document(prev: &World) -> World {
-    let blank = new_world();
-    carry_preferences(prev, &blank);
-    blank
-}
-
-/// Copy the window's preferences - the theme and the colour-vision remap
-/// (#877) - from the document being replaced into its replacement (a
-/// blank or an opened project). They belong to the user, not the
-/// document, so the project file neither saves nor loads them.
-pub fn carry_preferences(from: &World, to: &World) {
-    use crate::commands::{color_vision_of, color_vision_set, theme_of, theme_set};
-    theme_set(to, &theme_of(from));
-    color_vision_set(to, color_vision_of(from));
+pub fn blank_document() -> World {
+    new_world()
 }
 
 /// Drop every kept answer that names a released mesh: the model bounds

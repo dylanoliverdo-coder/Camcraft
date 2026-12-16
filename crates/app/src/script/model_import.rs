@@ -68,7 +68,8 @@ pub(super) fn land(
             .with_step_source(import.step_source)
             .with_source(import.source)
             .with_source_faces(import.source_faces)
-            .with_brep_faces(import.brep_faces);
+            .with_brep_faces(import.brep_faces)
+            .with_threads(import.threads);
         let picks = command.follow_report().to_json();
         env.history.execute(&env.world, command);
         picks

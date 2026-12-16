@@ -3,6 +3,8 @@
 //! chip load keeps fz and moves the feed; the choice never changes by
 //! itself. The pure examples (120, 60 mm/min, 0.015 mm/tooth) are pinned
 //! in `recipes_held`.
+//! #6889: an edit over the machine's stated spindle maximum is refused
+//! by name and put back - the stated limits, not `Limits::default()`.
 //! Gate map: covers ui::egui_app::tool_library_dialog.
 //! Provenance: our own structural tests over the AccessKit tree; no
 //! HSMWorks material involved.
@@ -119,6 +121,32 @@ fn a_base_row_rpm_edit_that_cannot_keep_the_held_value_is_put_back() {
     drag_base_rpm(&mut h);
     assert_eq!((draft(&mut h).rpm, draft(&mut h).feed), (8000.0, 1200.0), "a refused edit is put back, nothing is swapped");
     assert!(has_text(&h, "Refused"), "the page says the edit was refused");
+}
+
+/// #6889: the hold judges the machine's stated limits, not empty ones.
+/// The seeded document has no machine, so the default machine file
+/// states the maximum; a drag over it is refused by name and put back.
+#[test]
+fn a_base_rpm_over_the_stated_machine_maximum_is_refused_and_put_back() {
+    let mut h = shell_harness();
+    open(&mut h);
+    let (machine, _default) = camcraft_app::cutting_limits::judged_machine(&h.state().state.world, None);
+    let hi = camcraft_app::cutting_limits::Limits::of(machine.as_ref())
+        .max_rpm
+        .expect("the default machine file states a spindle maximum");
+    let under = hi - 1.0;
+    {
+        let d = draft(&mut h);
+        d.rpm = under;
+        d.feed = 1200.0;
+        d.flutes = Some(3);
+    }
+    h.run_steps(2);
+    click_window_button(&mut h, "Hold chip load");
+    // The drag moves the field 4 px at 0.1 rpm per point: over the limit.
+    drag_base_rpm(&mut h);
+    assert_eq!(draft(&mut h).rpm, under, "the rpm over the stated maximum is put back");
+    assert!(has_text(&h, "Refused") && has_text(&h, "over the limit"), "the refusal names the stated limit");
 }
 
 /// The hold is drawn for a rotating tool only; a lathe tool's base rpm edit is never held.

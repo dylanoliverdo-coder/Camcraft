@@ -196,22 +196,22 @@ fn appearance_picks_show_at_once_are_kept_on_apply_and_reset() {
     h.run();
     h.get_by_label(ColorVision::Protan.label()).click();
     h.run_steps(3);
-    assert_eq!(color_vision_of(&h.state().state.world), ColorVision::Protan, "shown at once");
+    assert_eq!(color_vision_of(&h.state().state.session_prefs), ColorVision::Protan, "shown at once");
     assert_ne!(prefs::load(&dir.join(prefs::FILE_NAME)).0.color_vision, ColorVision::Protan, "held until Apply");
     h.get_by_role_and_label(Role::ComboBox, settings::THEME).click();
     h.run();
     h.get_by_label("Light").click();
     h.run_steps(3);
     let light = ThemeRef::Named("light".into());
-    assert_eq!(theme_of(&h.state().state.world), light);
+    assert_eq!(theme_of(&h.state().state.session_prefs), light);
     press(&mut h, settings::APPLY);
     assert_eq!(prefs::load(&dir.join(prefs::FILE_NAME)).0.theme, light, "kept on Apply");
     assert!(h.state().state.settings.open, "Apply keeps the window open");
     press(&mut h, settings::RESET);
     press(&mut h, settings::OK);
     assert!(!window_open(&h), "OK closes the window");
-    assert_eq!(theme_of(&h.state().state.world), ThemeRef::Dark);
-    assert_eq!(color_vision_of(&h.state().state.world), ColorVision::Off);
+    assert_eq!(theme_of(&h.state().state.session_prefs), ThemeRef::Dark);
+    assert_eq!(color_vision_of(&h.state().state.session_prefs), ColorVision::Off);
     let saved = prefs::load(&dir.join(prefs::FILE_NAME)).0;
     assert_eq!((saved.theme, saved.color_vision), (ThemeRef::Dark, ColorVision::Off));
 }
@@ -308,7 +308,7 @@ fn old_prefs_and_view_files_load_with_the_same_values() {
     h.state_mut().state.load_view_from(&dir.join(view::FILE_NAME));
     h.run();
     let st = &h.state().state;
-    assert_eq!(color_vision_of(&st.world), ColorVision::Protan);
+    assert_eq!(color_vision_of(&st.session_prefs), ColorVision::Protan);
     assert!(!st.check_for_updates);
     assert_eq!((st.line_width, st.antialias), (LineWidth::Bold, Antialias::Off));
     h.get_by_role_and_label(Role::Button, SETTINGS).click();
@@ -388,3 +388,5 @@ mod search;
 mod failures;
 #[path = "settings_window/kit_pages.rs"]
 mod kit_pages;
+#[path = "settings_window/toolbar_page.rs"]
+mod toolbar_page;

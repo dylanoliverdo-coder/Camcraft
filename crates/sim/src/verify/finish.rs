@@ -9,6 +9,7 @@ use super::midpose;
 use super::probe::{Cutter, Frame};
 use super::solid_index::SolidIndex;
 use super::types::{Mode, VerifyContext, Warning};
+use super::warning::EnvelopeUnjudgedWhy;
 use super::upright::is_upright;
 
 use crate::cl::{MoveKind, Toolpath};
@@ -36,8 +37,9 @@ use crate::cl::{MoveKind, Toolpath};
 /// op's jurisdiction (rest machining, M2.3), law documented in
 /// finishing3d.rs. An Envelope context that cannot measure - no
 /// model, no tolerance, an unscanable lattice - has proven
-/// nothing, and proves-not reports as a gouge at the first cut,
-/// never as silence (the law (b) slice-proof precedent).
+/// nothing, and says so by name at the first cut (#7036:
+/// `EnvelopeUnjudged`, which holds the post), never as silence and
+/// never as a gouge it did not measure.
 pub(super) fn finish_envelope(
     path: &Toolpath,
     cx: &VerifyContext,
@@ -85,8 +87,9 @@ pub(super) fn finish_envelope(
                         warns.push(Warning::RestUnjudged { at: first_cut, cells: 0, claims: 0 });
                     }
                 },
-                // Law (f) holds the post when the geometry cannot be judged.
-                Err(at) => warns.push(Warning::Gouge { at }),
+                // Law (f) holds the post when the geometry cannot be judged;
+                // #7036: it says so by name, never as a gouge it did not measure.
+                Err((at, why)) => warns.push(Warning::EnvelopeUnjudged { at, why }),
             }
             return;
         }
@@ -156,9 +159,14 @@ pub(super) fn finish_envelope(
                         None
                     }
                 }
-                Err(_) => Some(Warning::Gouge { at: first_cut }),
+                // #7036: a refused scan measured nothing - said by name,
+                // never as a gouge it did not see; it still holds the post.
+                Err(_) => Some(Warning::EnvelopeUnjudged { at: first_cut, why: EnvelopeUnjudgedWhy::ScanRefused }),
             },
-            None => Some(Warning::Gouge { at: first_cut }),
+            None => Some(Warning::EnvelopeUnjudged {
+                at: first_cut,
+                why: if cx.model.is_none() { EnvelopeUnjudgedWhy::NoModel } else { EnvelopeUnjudgedWhy::NoTolerance },
+            }),
         };
         warns.extend(verdict);
         // (f2) The posed-contact law: a LEANING cut claims its ball
@@ -180,29 +188,30 @@ pub(super) fn finish_envelope(
 }
 
 /// First gouging move of an upright, straight flat or bull-nose cut. An error
-/// locates a cut we cannot judge. The cutting atoms intersect the model
+/// locates a cut we cannot judge, and says why (#7036). The cutting atoms intersect the model
 /// solid; they carry no evidence about remaining stock.
 fn bullnose_gouge(
     path: &Toolpath,
     cx: &VerifyContext,
     cutter: Cutter,
     first_cut: usize,
-) -> Result<Option<usize>, usize> {
-    let (facets, tol) = cx
-        .model
-        .zip(cx.finish_tol)
-        .filter(|(facets, tol)| !facets.is_empty() && tol.is_finite() && *tol > 0.0)
-        .ok_or(first_cut)?;
+) -> Result<Option<usize>, (usize, EnvelopeUnjudgedWhy)> {
+    let unjudged = |why| (first_cut, why);
+    let facets = cx.model.filter(|f| !f.is_empty()).ok_or(unjudged(EnvelopeUnjudgedWhy::NoModel))?;
+    let tol = cx.finish_tol.ok_or(unjudged(EnvelopeUnjudgedWhy::NoTolerance))?;
+    if !tol.is_finite() || tol <= 0.0 {
+        return Err(unjudged(EnvelopeUnjudgedWhy::ScanRefused));
+    }
     let judged = Cutter::judged(cx.tool, Some(cutter));
     if judged.corner_r != cutter.corner_r {
-        return Err(first_cut);
+        return Err(unjudged(EnvelopeUnjudgedWhy::Unjudgeable));
     }
     let mut atoms = judged.atoms();
     atoms.retain(|a| a.z0 < judged.flute_len);
     if atoms.is_empty() {
-        return Err(first_cut);
+        return Err(unjudged(EnvelopeUnjudgedWhy::Unjudgeable));
     }
-    let mut model = SolidIndex::build(facets).ok_or(first_cut)?;
+    let mut model = SolidIndex::build(facets).ok_or(unjudged(EnvelopeUnjudgedWhy::ScanRefused))?;
     let allow = cx.tightened(tol);
     for (at, (m, (from, to))) in path.moves.iter().zip(midpose::poses(path)).enumerate() {
         if m.kind == MoveKind::Rapid {
@@ -211,7 +220,7 @@ fn bullnose_gouge(
         if m.arc.is_some() || !m.from.is_finite() || !m.to.is_finite()
             || !from.as_ref().is_none_or(is_upright) || !to.as_ref().is_none_or(is_upright)
         {
-            return Err(at);
+            return Err((at, EnvelopeUnjudgedWhy::Unjudgeable));
         }
         let frame = Frame::new(m.from, None);
         if model.hits(&frame, frame.local(m.to), &atoms, allow, 0.0, &[], &[], false, &[]) {

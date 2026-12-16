@@ -39,8 +39,8 @@ fn depth_of(tool: &Tool, pitch: f64, external: bool) -> f64 {
 /// name, or `None`. Asked when an operation is created, edited or
 /// re-tooled, and again at generate. `None` for another kind of
 /// operation, for a tool that is no thread mill (the tool law's
-/// family door names that one), and for a single-form mill whose pitch
-/// is not stated yet (the generator names that one).
+/// family door names that one), and for a mill whose pitch is not
+/// stated or not set yet (#7153: the generator names those one).
 #[must_use]
 pub fn door(tool: &Tool, params: &OpParams) -> Option<String> {
     let OpParams::Thread { pitch, infeed, holes, external, bottom_z, passes, top_z, .. } = params else {

@@ -12,8 +12,7 @@ setCodePage = "utf-8";
 capabilities = 1;
 serves = ["mill"];
 programUnits = "mm";
-coolantModes = true;
-failOnWarning = true;
+coolantModes = true; failOnWarning = true;
 workOffsetIndex = true; floatingTapping = true; // #4227: cycle 206 needs the explicit floating-holder choice
 workOffsetMax = 6; manualToolChange = ["manual-retract-top"]; traverseAtAxisTop = true; // #4085: it writes the stop and checks for this change; #5769: onSection traverses X/Y at the M140 MB MAX top after the operator's check, then descends
 
@@ -24,6 +23,7 @@ var inSection = false;
 var moved = false;
 var installedTool = null;
 var setupSignature = null;
+var ONE_SETUP = "one program requires one setup, blank and preset", SPLIT = "choose One file per setup under Between setups, so that each setup posts as its own program"; // #7048
 var lastPoint = null;
 
 function refuse(reason) {
@@ -209,6 +209,7 @@ function onParameter(name, value) {
     case "SetupName": case "OperationName":
       section[name] = value;
       return;
+    case "SetupChange": refuse(ONE_SETUP + "; setup " + cleanText(value) + " follows, and this program cannot hold its re-clamp stop - " + SPLIT); // #7048: never drop the stop
     case "ToolKind": case "ToolDiameter": case "ToolCornerRadius":
       if (section[name] !== undefined && section[name] !== value) {
         refuse("conflicting " + name + " declarations in one section");
@@ -321,7 +322,7 @@ function writeSetup() {
   var signature = JSON.stringify([section.SetupName, section.WorkOffset, lo, hi,
     section.OriginX, section.OriginY, section.OriginZ, section.PartTurn, section.PartShift]);
   if (setupSignature !== null) {
-    if (signature !== setupSignature) refuse("one program requires one setup, blank and preset");
+    if (signature !== setupSignature) refuse(JSON.parse(setupSignature)[0] === JSON.parse(signature)[0] ? ONE_SETUP : ONE_SETUP + "; setup " + cleanText(section.SetupName) + " follows - " + SPLIT);
     return;
   }
   setupSignature = signature;
@@ -416,7 +417,6 @@ function onSection() {
   moved = false;
   inSection = true;
 }
-
 function motion() {
   if (!inSection) refuse("motion outside an operation section");
   var p = properties;

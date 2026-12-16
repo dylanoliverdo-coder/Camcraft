@@ -135,7 +135,9 @@ not in the document.
 A recipe is refused by its name when its tool is no longer in the
 document, or when its material is not the material in force; every check
 of a new operation applies as well. Over MCP, `save_cut_recipe`,
-`list_cut_recipes` and `apply_cut_recipe` do the same.
+`list_cut_recipes` and `apply_cut_recipe` do the same. In the open window,
+an agent's `save_cut_recipe`, `rename_cut_recipe` or `delete_cut_recipe`
+waits for you to allow the file write.
 
 This recipe is not the same thing as the cut data of a waterjet or laser
 tool (per material and thickness) on the

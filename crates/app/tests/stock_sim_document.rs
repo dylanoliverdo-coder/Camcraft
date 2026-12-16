@@ -45,6 +45,10 @@ mod nc_holder_body;
 #[path = "stock_sim_document/nc_body_law.rs"]
 mod nc_body_law;
 
+// #7052: material where the model has no surface (an uncut outer ring).
+#[path = "stock_sim_document/off_part.rs"]
+mod off_part;
+
 fn catalog_tool(name: &str) -> camcraft_app::tools::Tool {
     catalog()
         .into_iter()

@@ -13,7 +13,7 @@ use super::worker::{ConfirmRequest, ToolCardStatus};
 /// Render the AI Chat panel inside its dock leaf.
 pub(crate) fn draw(ui: &mut Ui, state: &mut State) {
     let pal = theme::current();
-    let inks = colorvision::text_inks(ui, &state.world);
+    let inks = colorvision::text_inks(ui, &state.session_prefs);
     let mut actions = PanelActions::default();
 
     egui::Frame::NONE
@@ -116,6 +116,12 @@ fn draw_header(ui: &mut Ui, state: &mut State, pal: &theme::Tokens) {
         &model,
         state.ai_chat.offline_only,
     );
+    // #6300: a failed provider run is a word in the panel and a row of the Issues card.
+    if let Some(why) = state.ai_chat.settings.failure.take() {
+        state.fail("AI provider", "Provider check failed", why);
+    } else if std::mem::take(&mut state.ai_chat.settings.worked) {
+        state.clear_reason("AI provider");
+    }
 
     ui.label("Viewport screenshot capture is unavailable.");
 }

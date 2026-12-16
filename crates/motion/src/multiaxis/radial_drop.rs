@@ -150,10 +150,12 @@ impl RadialDrop {
         Ok(self)
     }
 
-    /// The unit radial at angle `a` (radians) about the axis.
+    /// The unit radial at angle `a` (radians) about the axis, turned by
+    /// `det_trig` (#6919): the same bits on every host.
     #[must_use]
     pub fn radial(&self, a: f64) -> Point3 {
-        add(scale(self.frame.e1, a.cos()), scale(self.frame.e2, a.sin()))
+        let (s, c) = crate::det_trig::sin_cos(a);
+        add(scale(self.frame.e1, c), scale(self.frame.e2, s))
     }
 
     /// The ball-centre radius at axial station `s` (measured along the

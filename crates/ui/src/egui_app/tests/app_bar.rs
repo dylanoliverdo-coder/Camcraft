@@ -342,7 +342,7 @@ fn the_document_tab_fill_shows_in_both_themes() {
     }
     let mut h = shell_harness();
     h.run_steps(2);
-    theme_set(&h.state_mut().state.world, &ThemeRef::Named("light".to_owned()));
+    theme_set(&mut h.state_mut().state.session_prefs, &ThemeRef::Named("light".to_owned()));
     h.run_steps(4);
     let skin = theme::app_bar(&theme::current());
     let want = panes::tab_fill(&skin);

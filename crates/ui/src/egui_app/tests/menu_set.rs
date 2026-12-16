@@ -95,7 +95,7 @@ fn view_menu_has_panels_and_theme_submenus() {
     h.get_by_role_and_label(Role::CheckBox, "Light").click();
     h.run_steps(3);
     assert_eq!(
-        camcraft_app::commands::theme_of(&h.state().state.world),
+        camcraft_app::commands::theme_of(&h.state().state.session_prefs),
         camcraft_app::schema::ThemeRef::Named("light".to_owned()),
         "View > Theme > Light selects the light theme"
     );

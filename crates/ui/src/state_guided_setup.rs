@@ -8,7 +8,7 @@ use camcraft_app::schema::{Location, PostRef};
 use camcraft_app::stock::StockShape;
 use camcraft_app::{model, setup, setup_mount};
 
-use super::{ErrorScope, SetupPage, State, StockUi, UiTarget};
+use super::{SetupPage, State, StockUi, UiTarget};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Step {
@@ -313,15 +313,19 @@ impl State {
             Ok(name) => {
                 self.doc_version += 1;
                 *self.status = format!("setup {name} created and active");
+                self.clear_reason("Guided setup");
                 crate::actions::target(self, UiTarget::SetupNode(name, SetupPage::Settings));
             }
             Err(error) => {
-                let message = format!("Setup not created: {error}");
-                self.refuse(ErrorScope::Setup, message.clone());
-                guide.finish_error = Some(message);
+                self.fail("Guided setup", "Setup not created", error.to_string());
+                guide.finish_error = Some(crate::status_reasons::word_line("Setup not created"));
                 guide.checked = None;
                 self.setups_ui.guide = Some(guide);
             }
         }
     }
 }
+
+#[cfg(test)]
+#[path = "state_guided_setup_tests.rs"]
+mod reasons_tests;

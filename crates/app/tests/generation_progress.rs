@@ -8,7 +8,7 @@
 //!
 //! Gate map (#4444): covers app::commands (operation generate),
 //! app::operation (run_job), motion::progress, motion::cancel,
-//! motion::machining3d (ladder).
+//! motion::machining3d (ladder), motion::machining2d (contour, #6956).
 
 mod pocket_support;
 
@@ -154,4 +154,68 @@ fn a_cancel_during_a_batch_round_stops_the_running_job_and_lands_nothing() {
         .and_then(|e| camcraft_app::model::toolpath_of(&world, &e))
         .expect("the old path");
     assert_eq!(kept, before, "the old path stays");
+}
+
+/// #6956: the same block, cut round its outline by a 2D Contour "C1" in
+/// three 2 mm levels (z 20 to 14).
+fn contour_job() -> World {
+    let world = job();
+    let mut h = History::default();
+    let params = OpParams::Contour {
+        floor_stock: 0.0,
+        stock_to_leave: 0.0,
+        clearance_z: Height::fixed(30.0),
+        retract_z: Height::fixed(25.0),
+        top_z: Height::fixed(20.0),
+        bottom_z: Height::fixed(14.0),
+        stepdown: 2.0,
+        feed: 1000.0,
+        plunge_feed: 300.0,
+        climb: true,
+        side: camcraft_app::machining2d::Side::Auto,
+        lead: camcraft_app::machining2d::Lead::None,
+        tolerance: 0.01,
+        tab_count: 0,
+        tab_width: 5.0,
+        tab_height: 1.0,
+        entry: Entry3D::Plunge,
+        helix_radius: 1.0,
+        blend_turns: false,
+        blend_radius: None,
+        tilt: None,
+        links: Links::PLANAR,
+        chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
+        picks: Default::default(),
+    };
+    h.execute(&world, CreateOperation::new(&world, "C1", TOOL, SrcRef::Entity("part".into()), params).expect("create"));
+    world
+}
+
+#[test]
+fn a_watched_2d_contour_announces_its_levels_and_cuts_the_same_path() {
+    let world = contour_job();
+    let plain = GenerateOperation::new(&world, "C1").expect("generates");
+    let progress = Arc::new(GenerationProgress::new());
+    let watched = StagedGeneration::new(&world, "C1")
+        .expect("stages")
+        .finish_watched(Arc::new(AtomicBool::new(false)), Arc::clone(&progress))
+        .expect("generates");
+    let r = progress.reading();
+    assert!(r.complete, "a result marks the counter complete");
+    assert_eq!(r.percent, Some(100));
+    // The generator announced one step per ring of each of its three
+    // levels, on top of the job's own two: so the overlay and the
+    // Browser row show a percentage while it works (O3 of #4444).
+    assert!(r.total.saturating_sub(r.job) >= 3, "the 2D contour announced its levels: {r:?}");
+    assert_eq!(r.steps, r.total, "each announced step was counted: {r:?}");
+    let mut h = History::default();
+    h.execute(&world, plain);
+    let e = camcraft_app::model::find_by_name(&world, "C1").expect("op");
+    let first = camcraft_app::model::toolpath_of(&world, &e).expect("path");
+    h.undo(&world);
+    h.execute(&world, watched);
+    let second = camcraft_app::model::toolpath_of(&world, &e).expect("path");
+    assert_eq!(first, second, "a progress report never changes the 2D output");
 }

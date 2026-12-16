@@ -95,10 +95,12 @@ fn arc_lead_emits_one_arc_move() {
     // baseline are the leads themselves, one move each.
     let r = rect(0.0, 0.0, 40.0, 20.0);
     let plain = contour(&r, &contour_params(Lead::None)).unwrap();
+    // #7026: the seam sits inside one corner round, which posts as two
+    // arcs on its circle (one each side of the seam), never as a chord.
     assert_eq!(
         plain.arc_count(),
-        4,
-        "four r = 3 corner rounds, one level (-2; #2004: no air level at Top Z 0) - recovered, not invented"
+        5,
+        "four r = 3 corner rounds, one level (-2; #2004: no air level at Top Z 0), the seam's round in two - recovered, not invented"
     );
     let led = contour(&r, &contour_params(Lead::Arc { radius: 3.0 })).unwrap();
     assert!(led.arc_count() >= 2, "each pass lands and leaves on an arc");
@@ -119,14 +121,15 @@ fn arc_lead_emits_one_arc_move() {
 
 #[test]
 fn tangential_leads_post_as_half_sweeps() {
-    // Same baseline as the arc lead test: 4 recovered corner arcs for
-    // the one level (#2004: no air level at Top Z 0). A tangential lead adds exactly one posted arc
+    // Same baseline as the arc lead test: 5 recovered corner arcs for
+    // the one level (#2004: no air level at Top Z 0; #7026: the seam's
+    // round in two). A tangential lead adds exactly one posted arc
     // move per entry and exit - and each of those is a half circle,
     // endpoints antipodal about the center (which no corner round
     // ever is), so the sweep law is counted, not assumed.
     let r = rect(0.0, 0.0, 40.0, 20.0);
     let led = contour(&r, &contour_params(Lead::Tangential { radius: 3.0 })).unwrap();
-    assert_eq!(led.arc_count(), 4 + 2, "two lead joins, one level");
+    assert_eq!(led.arc_count(), 5 + 2, "two lead joins, one level");
     let halves = led.moves.iter().filter(|m| {
         m.arc.is_some_and(|c| {
             (m.from.x + m.to.x - 2.0 * c.center.x).abs() < 1e-6

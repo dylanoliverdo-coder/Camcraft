@@ -189,8 +189,10 @@ pub(super) fn trochoidal_inside(
     if !clean.chains.is_empty() && let Some(&z0) = zs.first() {
         cleanup_peck_count(above, z0, p.stepdown).map_err(renamed)?;
     }
+    crate::progress::expect(zs.len().saturating_mul(planned.layouts.len())); // #6956: one step per layout of each level
     for (zi, &z) in zs.iter().enumerate() {
         for (li, lay) in planned.layouts.iter().enumerate() {
+            crate::cancel::check()?; // #6956: a cancelled job stops at the next layout
             if zi > 0 || li > 0 {
                 let at = bld.at();
                 if (at.z - hop).abs() > 1e-6 {

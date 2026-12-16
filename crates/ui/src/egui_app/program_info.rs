@@ -28,10 +28,18 @@ pub(super) fn program_rows(ui: &mut Ui, state: &mut State) {
             state.pending.push_back(CommandKind::SetProgramNumber(text));
         }
     });
+    if let Ok(Some(name)) = posting::posted_program_name(&posting::post_of(&state.world), &info, 1) {
+        ui.horizontal(|ui| {
+            let lab = ui.label("Program name on control");
+            ui.label(egui::RichText::new(name).monospace())
+                .on_hover_text("what the post writes after BEGIN PGM and END PGM: the program number, or CAMCRAFT when blank. Not the file name and not the comment. With one file per operation: the first program; later ones count up")
+                .labelled_by(lab.id);
+        });
+    }
     ui.horizontal(|ui| {
         let lab = ui.label("Program comment");
-        let hover = "the program's comment - its name on Heidenhain and SINUMERIK; the machine's name when blank. \
-                     At most 40 characters, no ( ) % ; *";
+        let hover = "the program's comment - the program name on Heidenhain ISO and SINUMERIK, but not on Heidenhain Klartext; \
+                     the machine's name when blank. At most 40 characters, no ( ) % ; *";
         if let Some(text) = field(ui, lab.id, "program_comment", &shown_comment, 180.0, "machine name", hover) {
             state.pending.push_back(CommandKind::SetProgramComment(text));
         }

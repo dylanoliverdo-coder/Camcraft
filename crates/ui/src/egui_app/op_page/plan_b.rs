@@ -44,7 +44,7 @@ pub(super) fn page(ui: &mut Ui, state: &mut State, target: &str, label: &str, li
     // B. Status band, only for an operation that exists.
     let key = banner_key(ui, "op_status");
     let entity = model::find_by_name(&state.world, target);
-    let os = entity.as_ref().filter(|_| exists).map(|e| OperationState::of(&state.world, e));
+    let os = entity.as_ref().filter(|_| exists).map(|e| OperationState::read(state, e));
     let mut details = Vec::new();
     let mut details_open = false;
     match &os {
@@ -73,7 +73,7 @@ pub(super) fn page(ui: &mut Ui, state: &mut State, target: &str, label: &str, li
     }
 
     // C. Notes that never fold.
-    let inks = text_inks(ui, &state.world);
+    let inks = text_inks(ui, &state.session_prefs);
     let unresolved = crate::frame_cost::time("ui/properties.op.unresolved", || {
         unresolved_note(&state.world, live_setup, Some(&state.op_ui.src()), &state.op_ui.params)
     });
@@ -189,6 +189,7 @@ fn section_body(
         }
         SEC_GEO => {
             prop_grid(ui, "op_header_link", |ui| header::link_rows(ui, state, target, live, exists));
+            super::super::engrave_text::text_group(ui, state, target, live);
             crate::frame_cost::time("ui/properties.op.picks", || super::super::geo_page::pick_block(ui, state, target, live_setup, pal));
             if let Some(note) = live.and_then(|op| crate::height_memo::pocket_fit::advice(&state.world, target, op)) {
                 super::super::layout::consequence_wide(ui, &note);

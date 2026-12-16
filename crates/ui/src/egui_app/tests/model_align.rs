@@ -18,6 +18,7 @@ use crate::model_align_pick;
 use super::*;
 
 mod collectors;
+mod reasons_6300;
 
 type H = Harness<'static, ShellUi>;
 
@@ -171,7 +172,7 @@ fn the_action_is_on_the_model_page_and_enters_face_mode() {
     assert_eq!(st.history.done_len(), depth, "arming is not a command");
     // No face yet: Apply is off, with the plain reason on the page.
     assert!(disabled(&h, "Apply alignment"), "Apply is off with no face");
-    assert!(h.query_by_label_contains("Cannot apply: no face is picked").is_some(), "the reason is on the page");
+    assert!(h.query_by_label_contains("Cannot apply - see Issues").is_some(), "the state word is on the page");
     assert_eq!(
         h.get_by_label("Down").accesskit_node().toggled(),
         Some(egui::accesskit::Toggled::True),
@@ -290,7 +291,7 @@ fn a_wrong_pick_is_refused_and_the_last_valid_face_stays() {
     assert_eq!(d.picks, vec![good], "the last valid face stays");
     assert!(d.refusal.as_deref().is_some_and(|w| w.contains("is an edge")), "{:?}", d.refusal);
     assert!(st.status.contains("is an edge"), "{}", st.status);
-    assert!(h.query_by_label_contains("Not taken:").is_some(), "the refusal is on the page");
+    assert!(h.query_by_label_contains("Not taken - see Issues").is_some(), "the state word is on the page");
     assert!(!disabled(&h, "Apply alignment"), "the kept face can still be applied");
 }
 

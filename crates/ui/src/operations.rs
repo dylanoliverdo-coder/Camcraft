@@ -265,21 +265,21 @@ pub(crate) fn unresolved_note(
 /// is a single plane, so a deeper reference would cut through the whole
 /// stock in the default op - the same safe z retype produced before).
 ///
-/// One law behind every door (M9.1): the ribbon's Create cells come here
-/// and the browser's retype menu goes straight to
-/// `camcraft_app::operation::retype_params`, which this is a pointer to -
-/// the type combo that used to be a third door retired with the creation
-/// form, so no surface can disagree about what a retype keeps.
+/// Test-only pointer (#6882) to the retype law (M9.1), `retype_params`:
+/// the quick-add reaches it through `seed_params` and the retype menu
+/// through `ChangeOperationKind`, so no surface can disagree about what a
+/// retype keeps; the test fixtures go through this pointer to that law.
+#[cfg(test)]
 pub(crate) fn retype(cur: &OpParams, kind: usize) -> OpParams {
     camcraft_app::operation::retype_params(cur, kind)
 }
 
 /// Parameter set a ribbon quick-add starts an operation of `kind` with:
-/// the draft defaults, retyped - the same heights the creation form
-/// would have prefilled. No world argument: the seeds are references,
+/// the app's shared seed (#511), so a click and MCP `add_operation` start
+/// from one draft (#6882). No world argument: the seeds are references,
 /// and generation resolves them against whatever the document holds.
 pub(crate) fn quick_params(kind: usize) -> OpParams {
-    retype(&crate::state::OpUi::default().params, kind)
+    camcraft_app::operation::seed_params(kind)
 }
 
 /// One line per warning kind, not one per colliding move. verify records

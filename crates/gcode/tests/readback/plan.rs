@@ -63,7 +63,8 @@ fn plan_of_the_pocket_golden_pins_pass_depths_and_envelope() {
 fn plan_of_the_contour_golden_pins_arcs_and_depths() {
     let p = plan(CONTOUR, &facts("Contour1", 2, 5.0, 5.0), &PlanFrame::IDENTITY);
     assert_eq!(p.pass_depths, vec![-2.0, -4.0]);
-    assert_eq!(p.moves.iter().filter(|m| m.arc.is_some()).count(), 16);
+    // #7026: 18, the seam chord of each level is an arc on its corner circle.
+    assert_eq!(p.moves.iter().filter(|m| m.arc.is_some()).count(), 18);
     assert_eq!((p.envelope.min[2], p.envelope.max[2]), (-4.0, 5.0));
     // The end points run X -3..43.514 and Y -6.306..23; an arc may pass them, so one-sided.
     assert!(p.envelope.min[0] <= -3.0 + 1e-6);

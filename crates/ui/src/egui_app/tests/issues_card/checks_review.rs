@@ -25,6 +25,7 @@ use super::super::structural::painted;
 use super::*;
 use crate::egui_app::issues_card::check_class::{CheckClass, class, every_kind};
 use crate::egui_app::issues_card::checks::{self, Verdict};
+use crate::operation_state::{OperationState, Word};
 use crate::unsaved::UnsavedChoice;
 
 /// Put `warnings` on Contour1's current path, as a generation would.
@@ -41,7 +42,13 @@ fn no_warning_that_stops_the_post_lets_its_check_pass() {
     generate_shallow(&mut h);
     let rows = checks::collect(&h.state().state);
     assert_eq!(rows[0].verdict, Verdict::Passed, "the clean path passes collision first: {rows:?}");
-    for warn in every_kind().into_iter().filter(|w| w.blocks_post()) {
+    // #6123: the checks read the live warnings, as the post does. The live
+    // first-traverse recheck owns the first-traverse kinds (a cached one is
+    // dropped and judged again), so they are pinned by the live case below.
+    let live_owned = |w: &camcraft_app::verify::Warning| {
+        matches!(w, camcraft_app::verify::Warning::FirstTraverseLow { .. } | camcraft_app::verify::Warning::FirstTraverseUnderTable { .. })
+    };
+    for warn in every_kind().into_iter().filter(|w| w.blocks_post() && !live_owned(w)) {
         set_warnings(&mut h, vec![warn]);
         let rows = checks::collect(&h.state().state);
         let (collision, fixture) = (&rows[0], &rows[2]);
@@ -57,17 +64,7 @@ fn no_warning_that_stops_the_post_lets_its_check_pass() {
     }
 }
 
-/// The review's case: a first traverse low into the stock (not a fixture)
-/// on an otherwise clean current path.
-#[test]
-fn a_low_first_traverse_into_the_stock_fails_collision() {
-    let mut h = seeded();
-    generate_shallow(&mut h);
-    let low = camcraft_app::verify::Warning::FirstTraverseLow { at: 0, height_mm: 8.0, top_mm: 10.0, fixture: false, tilted: false };
-    set_warnings(&mut h, vec![low]);
-    let collision = checks::collect(&h.state().state).remove(0);
-    assert_eq!(collision.verdict, Verdict::Failed, "{collision:?}");
-}
+mod live_checks;
 
 const TOOL: &str = "EM-0400-2FL";
 

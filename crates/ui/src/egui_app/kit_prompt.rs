@@ -43,15 +43,19 @@ pub(crate) enum Prompt {
     FixtureLibrary,
     /// The tool library's "Delete from My library" confirm (#6294).
     ToolLibraryDelete,
+    /// A live call that waits for the operator's approval (#7033).
+    LiveApproval,
 }
 
-const ORDER: [Prompt; 7] = [
+// The order of `shell_layout`'s draw calls: a change there changes this.
+const ORDER: [Prompt; 8] = [
     Prompt::ToolLibraryDelete,
     Prompt::FixtureLibrary,
     Prompt::StepUnits,
     Prompt::DxfUnits,
     Prompt::Overwrite,
     Prompt::MachineMode,
+    Prompt::LiveApproval,
     Prompt::Unsaved,
 ];
 
@@ -62,6 +66,7 @@ fn active(state: &State, p: Prompt) -> bool {
         Prompt::Overwrite => state.save_guard.held.is_some(),
         Prompt::MachineMode => state.mode_prompt.is_some(),
         Prompt::Unsaved => state.unsaved_prompt.is_some(),
+        Prompt::LiveApproval => state.live_approval.pending().is_some(),
         Prompt::ToolLibraryDelete => state.tool_library.as_ref().is_some_and(|v| v.components.delete_ask.is_some()),
         Prompt::FixtureLibrary => matches!(
             state.fixture_lib.as_ref(),
@@ -76,6 +81,12 @@ fn active(state: &State, p: Prompt) -> bool {
 /// True when `me` is the topmost active prompt: only that one takes keys.
 pub(crate) fn takes_keys(state: &State, me: Prompt) -> bool {
     ORDER.iter().rev().find(|p| active(state, **p)).is_none_or(|top| *top == me)
+}
+
+/// True when a prompt that the shell draws over `me` is open: `me` would be
+/// buried and could not take its answer (#7033).
+pub(crate) fn covered(state: &State, me: Prompt) -> bool {
+    ORDER.iter().skip_while(|p| **p != me).skip(1).any(|p| active(state, *p))
 }
 
 /// Draw a modal prompt. Returns the answer of this frame: `Ok`, `Apply`
@@ -140,6 +151,10 @@ pub(crate) fn named(verb: &str, names: &[String]) -> String {
         _ => format!("{verb} {} entries", names.len()),
     }
 }
+
+// #7033: the approval request of a live call.
+#[path = "live_approval_prompt.rs"]
+pub(crate) mod live_approval;
 
 #[cfg(test)]
 #[path = "kit_prompt_pin.rs"]

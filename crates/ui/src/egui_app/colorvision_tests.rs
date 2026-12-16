@@ -83,7 +83,7 @@ fn off_is_the_house_look_exactly() {
     for t in [Tokens::DARK, Tokens::LIGHT] {
         assert_eq!(colorvision::seen_tokens(&t, ColorVision::Off), t);
     }
-    assert_eq!(color_vision_of(&State::new().world), ColorVision::Off);
+    assert_eq!(color_vision_of(&State::new().session_prefs), ColorVision::Off);
 }
 
 /// The pick is queued and gated, then worn; since #877 it is the
@@ -97,16 +97,16 @@ fn switching_is_a_preference_outside_undo() {
         state.drain_actions();
     };
     run(&mut state, CommandKind::SelectColorVision(ColorVision::Protan));
-    assert_eq!(color_vision_of(&state.world), ColorVision::Protan);
+    assert_eq!(color_vision_of(&state.session_prefs), ColorVision::Protan);
     assert!(state.status.contains("Protanopia"), "{}", state.status);
     run(&mut state, CommandKind::SelectColorVision(ColorVision::Tritan));
-    assert_eq!(color_vision_of(&state.world), ColorVision::Tritan);
+    assert_eq!(color_vision_of(&state.session_prefs), ColorVision::Tritan);
     run(&mut state, CommandKind::Undo);
-    assert_eq!(color_vision_of(&state.world), ColorVision::Tritan, "undo leaves the mode");
+    assert_eq!(color_vision_of(&state.session_prefs), ColorVision::Tritan, "undo leaves the mode");
     run(&mut state, CommandKind::SelectColorVision(ColorVision::Tritan));
-    assert_eq!(color_vision_of(&state.world), ColorVision::Tritan, "a re-pick changes nothing");
+    assert_eq!(color_vision_of(&state.session_prefs), ColorVision::Tritan, "a re-pick changes nothing");
     run(&mut state, CommandKind::SelectColorVision(ColorVision::Off));
-    assert_eq!(color_vision_of(&state.world), ColorVision::Off);
+    assert_eq!(color_vision_of(&state.session_prefs), ColorVision::Off);
 }
 
 fn rgb(c: egui::Color32) -> [f64; 3] {
@@ -185,21 +185,21 @@ fn every_theme_clears_the_colour_vision_gate() {
         assert_eq!(colorvision::gate(ColorVision::Off, &k.tokens), None, "{} reads in Off", k.id);
         for mode in REMAPS {
             let mut state = State::new();
-            camcraft_app::commands::color_vision_set(&state.world, mode);
+            camcraft_app::commands::color_vision_set(&mut state.session_prefs, mode);
             super::theme::set_current(&Tokens::DARK);
             pick(&mut state, ThemeRef::Named(k.id.clone()));
             state.sync_theme(&ctx);
             if colorvision::gate(mode, &k.tokens).is_none() {
-                assert_eq!(theme_of(&state.world), ThemeRef::Named(k.id.clone()), "{} picked under {mode:?}", k.id);
+                assert_eq!(theme_of(&state.session_prefs), ThemeRef::Named(k.id.clone()), "{} picked under {mode:?}", k.id);
                 assert_eq!(super::theme::current(), k.tokens, "{} worn under {mode:?}", k.id);
             } else {
                 // Refused at the pick: nothing is set, the look stays,
                 // and the refusal is on the Issues card, by name.
-                assert_eq!(theme_of(&state.world), ThemeRef::Dark, "{} not set under {mode:?}", k.id);
+                assert_eq!(theme_of(&state.session_prefs), ThemeRef::Dark, "{} not set under {mode:?}", k.id);
                 assert_eq!(super::theme::current(), Tokens::DARK, "{} not worn under {mode:?}", k.id);
                 let Some((_, why)) = &state.feedback else { panic!("{} under {mode:?}: no refusal", k.id) };
                 assert!(why.starts_with("theme not selected: "), "{}: {why}", k.id);
-                assert_eq!(color_vision_of(&state.world), mode, "the remap stays");
+                assert_eq!(color_vision_of(&state.session_prefs), mode, "the remap stays");
             }
         }
     }
@@ -227,10 +227,10 @@ fn a_kit_theme_is_picked_stored_and_restored() {
     state.load_prefs_from(path.clone());
     pick(&mut state, ThemeRef::Named(k.id.clone()));
     assert_eq!(state.feedback, None, "{}", state.status);
-    assert_eq!(theme_of(&state.world), ThemeRef::Named("nord".into()));
+    assert_eq!(theme_of(&state.session_prefs), ThemeRef::Named("nord".into()));
     let mut again = State::new();
     again.load_prefs_from(path.clone());
-    assert_eq!(theme_of(&again.world), ThemeRef::Named("nord".into()), "restored: {}", again.status);
+    assert_eq!(theme_of(&again.session_prefs), ThemeRef::Named("nord".into()), "restored: {}", again.status);
     // Under Deutan nord's refusal text reads 4.3:1 on its panel header:
     // the pick of nord from Dark is refused and the file keeps Dark.
     let mut third = State::new();
@@ -238,9 +238,9 @@ fn a_kit_theme_is_picked_stored_and_restored() {
     pick(&mut third, ThemeRef::Dark);
     third.pending.push_back(CommandKind::SelectColorVision(ColorVision::Deutan));
     third.drain_actions();
-    assert_eq!(color_vision_of(&third.world), ColorVision::Deutan);
+    assert_eq!(color_vision_of(&third.session_prefs), ColorVision::Deutan);
     pick(&mut third, ThemeRef::Named("nord".into()));
-    assert_eq!(theme_of(&third.world), ThemeRef::Dark, "refused: nothing set");
+    assert_eq!(theme_of(&third.session_prefs), ThemeRef::Dark, "refused: nothing set");
     let (stored, _) = camcraft_app::prefs::load(&path);
     assert_eq!(stored.theme, ThemeRef::Dark, "refused: nothing stored");
     assert_eq!(stored.color_vision, ColorVision::Deutan, "the remap is kept");

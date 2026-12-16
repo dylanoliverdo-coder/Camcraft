@@ -150,11 +150,11 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
                 // #5502: one compact row per height, its result under it.
                 let ctx = op_ctx.as_deref();
                 orientation_editor(ui, u, tilt);
-                super::heights_row::height_row(ui, "Clearance", None, world, ctx, clearance_z, "contour.clearance");
-                super::heights_row::height_row(ui, "Retract", Some("between passes"), world, ctx, retract_z, "contour.retract");
+                super::heights_row::height_row(ui, "Clearance", None, (world, &cx.session), ctx, clearance_z, "contour.clearance");
+                super::heights_row::height_row(ui, "Retract", Some("between passes"), (world, &cx.session), ctx, retract_z, "contour.retract");
                 retract_note(ui, world, ctx, retract_z, clearance_z);
-                super::heights_row::height_row(ui, "Top", None, world, ctx, top_z, "contour.top");
-                super::heights_row::height_row(ui, "Bottom", None, world, ctx, bottom_z, "contour.bottom");
+                super::heights_row::height_row(ui, "Top", None, (world, &cx.session), ctx, top_z, "contour.top");
+                super::heights_row::height_row(ui, "Bottom", None, (world, &cx.session), ctx, bottom_z, "contour.bottom");
                 group(ui, LEVELS, None, |ui| prop_row(ui, "Stepdown", |ui| num(ui, u, stepdown)));
             }
             if tab == SEC_PASSES {

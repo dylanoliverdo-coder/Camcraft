@@ -16,6 +16,8 @@ mod catalog_asset_tests;
 pub mod cutting;
 #[cfg(test)]
 mod cutting_fz_tests;
+// #6889: Vc and fz from rpm and feed, the inverses of the formulas.
+pub mod cutting_inverse;
 // #3068: the router chip-load curve by cutter diameter.
 pub mod cutting_router;
 // #541: the sinker EDM electrode as a tool record.

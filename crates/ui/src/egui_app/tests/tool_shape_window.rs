@@ -135,3 +135,27 @@ fn close_tool_shape_editor_keeps_the_tool() {
         "reopening starts a fresh shape draft"
     );
 }
+
+/// #6300 slice D: a refusal in the tool shape window is a word above the
+/// shape; the reason is a row of the Issues card and is on no page.
+#[test]
+fn a_refusal_in_the_tool_shape_window_is_a_word_and_a_row_of_the_card() {
+    use crate::egui_app::issues_card::rows::{self, Fix};
+    use crate::state::ErrorScope;
+    const WHY: &str = "tool not updated: boom-6300";
+    let mut h = shell_harness();
+    begin_new_tool_from_the_library_door(&mut h);
+    h.get_by_label("Add tool").click_accesskit();
+    h.run_steps(3);
+    h.get_by_label("Edit tool shape").click_accesskit();
+    h.run_steps(3);
+    assert!(h.state().state.tool_shape_editor.is_some(), "the shape window is open");
+    h.state_mut().state.refuse(ErrorScope::Tool, WHY.into());
+    // The status line of a Tool refusal is the area of an other slice.
+    *h.state_mut().state.status = String::new();
+    h.run_steps(2);
+    assert!(h.query_all_by_label("Refused - see Issues").count() >= 1, "the window says the word");
+    assert!(h.query_by_label_contains("boom-6300").is_none(), "the reason is on no page");
+    let row = rows::collect(&h.state().state).into_iter().find(|r| r.fix == Fix::ToolLibrary("refusal".into()));
+    assert!(row.is_some_and(|r| r.cause.contains("boom-6300")), "the reason is a row of the card");
+}

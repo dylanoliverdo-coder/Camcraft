@@ -118,15 +118,17 @@ fn merged(base: &OpParams, patch: &Value) -> Result<OpParams, String> {
             back.insert("picks".into(), Value::Object(bp));
         }
     }
-    if let Some(path) = lost(patch, &back, "") {
-        return Err(format!("bad params patch: unknown field {path} - a {key} operation has no field \"{path}\"; see list_operation_types"));
-    }
     // #4783: `lost` does not see into a list; a key there is probed.
     let reads = |probe: &Map<String, Value>| {
         let mut fields = Value::Object(fields_of(base));
         merge(&mut fields, &Value::Object(probe.clone()));
         project::params_from_json(&json!({ key.as_str(): fields })).is_ok()
     };
+    // #3218: an empty list or text of another known field is not written back either.
+    nested_keys::kept_empty(patch, &mut back, &reads);
+    if let Some(path) = lost(patch, &back, "") {
+        return Err(format!("bad params patch: unknown field {path} - a {key} operation has no field \"{path}\"; see list_operation_types"));
+    }
     if let Some(path) = nested_keys::in_lists(patch, &back, &reads) {
         return Err(format!("bad params patch: unknown field {path} - a {key} operation has no field \"{path}\"; see list_operation_types"));
     }

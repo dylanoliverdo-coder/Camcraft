@@ -91,9 +91,17 @@ pub(super) fn link_rows(ui: &mut Ui, state: &mut State, target: &str, live: Opti
     } else {
         0
     };
+    // #7195: Engrave's list ends with "New text…", which opens the text
+    // form under this row and leaves the Source as it is.
+    let text_entry = super::super::engrave_text::offers_text(&state.op_ui.params).then(|| {
+        src_items.push(super::super::engrave_text::NEW_TEXT.to_owned());
+        src_items.len() - 1
+    });
     let before = s_idx;
     named_by(ui, source_label.id, |ui| combo_owned(ui, "op_src", &mut s_idx, &src_items));
-    if s_idx != before {
+    if s_idx != before && Some(s_idx) == text_entry {
+        state.start_engrave_text(target, op_setup.clone());
+    } else if s_idx != before {
         match s_idx.checked_sub(1).and_then(|i| models.get(i)) {
             None => {
                 state.op_ui.src_kind = 0;

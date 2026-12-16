@@ -205,6 +205,7 @@ pub fn collect(world: &World) -> ProjectFile {
                     .map(|s| super::SourceDto::of(&s)),
                 source_faces: kind.is_none().then(|| super::source_faces_dto::collect(world, &entity)).flatten(),
                 brep_faces: kind.is_none().then(|| super::brep_faces_dto::collect(world, &entity)).flatten(),
+                modeled_threads: kind.is_none().then(|| super::modeled_threads_dto::collect(world, &entity)).flatten(),
                 kind,
                 raw_stock_only: mark.is_some(),
                 raw_stock_print: mark.as_ref().map(crate::stock_print::to_text),

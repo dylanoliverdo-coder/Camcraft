@@ -93,9 +93,14 @@ pub(super) fn build(
             let edges = edges.iter().map(|e| moved(edge_off, *e)).collect::<Result<Vec<u32>, String>>()?;
             table.faces.push(BrepFace { surface: surface(fk), forward: *forward, edges, body });
         }
-        for e in &view.edges {
+        // #6594: the import measured the edges of each solid; a sheet's stay `None`.
+        // A list that is not one entry for each edge is not used at all.
+        let gaps = import.solids.get(k).map_or(&[][..], |s| &s.edge_gaps[..]);
+        let gaps = if gaps.len() == view.edges.len() { gaps } else { &[] };
+        for (i, e) in view.edges.iter().enumerate() {
             let faces = e.faces.iter().map(|f| moved(face_off, *f)).collect::<Result<Vec<u32>, String>>()?;
-            table.edges.push(BrepEdge { curve: curve(&e.kind), faces, seam: e.seam, tolerance: e.tolerance, ends: e.ends });
+            let gap_mm = gaps.get(i).copied().flatten();
+            table.edges.push(BrepEdge { curve: curve(&e.kind), faces, seam: e.seam, tolerance: e.tolerance, gap_mm, ends: e.ends });
         }
         table.bodies.push(BodySpan {
             kind,

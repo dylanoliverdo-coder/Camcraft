@@ -81,7 +81,7 @@ pub(crate) fn collect(state: &State, out: &mut Vec<IssueRow>) {
 pub(crate) fn post_row(ui: &mut egui::Ui, state: &State) {
     ui.label(camcraft_app::posting::post_label(&state.world));
     if gap(state).is_some() {
-        let warn = crate::egui_app::colorvision::text_inks(ui, &state.world).warn;
+        let warn = crate::egui_app::colorvision::text_inks(ui, &state.session_prefs).warn;
         ui.label(egui::RichText::new(NEEDS_SEPARATION).color(warn));
     }
 }

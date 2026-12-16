@@ -324,10 +324,20 @@ impl State {
         let command = input.command(self);
         let name = input.draft.name.trim();
         if self.land_added_tool(name, command) {
+            self.clear_reason("Guided tool");
             crate::actions::target(self, UiTarget::Tool(name.to_owned()));
         } else {
-            guide.finish_error = Some(self.status.clone());
+            // #6300: the window and the status line say the word; the
+            // reason is the row "Guided tool" of the Issues card.
+            let why = self.error_for(ErrorScope::Tool).map_or_else(|| self.status.to_string(), str::to_owned);
+            self.feedback = None;
+            self.fail("Guided tool", "tool not added", why);
+            guide.finish_error = Some(crate::status_reasons::word_line("tool not added"));
             self.guided_tool = Some(guide);
         }
     }
 }
+
+#[cfg(test)]
+#[path = "state_guided_tool_tests.rs"]
+mod reasons_tests;

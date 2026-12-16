@@ -14,6 +14,10 @@ use std::path::Path;
 #[path = "slot.rs"]
 mod slot;
 
+// #5371: a 2D Chamfer's cone ride is judged the same way.
+#[path = "chamfer.rs"]
+mod chamfer;
+
 fn top_face_id(c: &mut Client, model: &str) -> String {
     let feats = c.ok("list_features", json!({ "model": model, "kinds": ["faces"] }));
     feats["faces"]
@@ -198,17 +202,18 @@ fn tilted_trace_clears_a_protected_face_and_generates() {
         }
     }))["operation"].as_str().expect("tilted clear Trace").to_owned();
     let gen_plain = c.ok("generate", json!({ "name": name }));
-    assert_eq!(gen_plain["generated"][0]["status"], json!("ok"), "{gen_plain}");
+    let plain_ver = c.ok("verify", json!({ "name": name }));
+    crate::common::status_word::assert_word(&gen_plain["generated"][0], &plain_ver);
     let original = saved_path(&mut c, &dir, &name);
 
     c.ok("set_operation_do_not_touch", json!({
         "operation": name, "clearance": 1.0, "picks": [{ "model": "tower", "id": guard_face }]
     }));
     let gen_protected = c.ok("generate", json!({ "name": name }));
-    assert_eq!(gen_protected["generated"][0]["status"], json!("ok"), "{gen_protected}");
     let clear = saved_path(&mut c, &dir, &name);
     assert_eq!(clear.moves, original.moves, "clear tilted Trace must keep its path");
     let ver = c.ok("verify", json!({ "name": name }));
+    crate::common::status_word::assert_word(&gen_protected["generated"][0], &ver);
     assert!(
         !ver["findings"].as_array().is_some_and(|fs| fs.iter().any(|f| f["kind"] == json!("avoid_hit"))),
         "clear tilted Trace must have zero avoid_hit findings: {ver}"

@@ -8,16 +8,21 @@
 //! Cancel sets the flag, so the worker stops at its next cancel point and
 //! refuses with no path; its late result has no listener and lands
 //! nothing. The overlay and the operation page read the counter.
+//! #6891: the worker, the flag, the counter and the landing are the app's
+//! one job service (`camcraft_app::jobs`), the same as MCP's; this module
+//! keeps the queue and what the UI shows.
 //! Provenance: our own code over std's mpsc and threads, the import
 //! worker's pattern in `state.rs`; no HSMWorks material.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::{Arc, Mutex};
+#[cfg(test)]
+use std::sync::Arc;
 
 use camcraft_app::clock::Instant;
-use camcraft_app::commands::{CommandError, GenerateOperation, GenerationProgress, StagedGeneration};
+use camcraft_app::commands::{GenerateOperation, StagedGeneration};
+use camcraft_app::jobs::{self, GenRun, Started};
 use camcraft_app::model;
 #[cfg(test)]
 use camcraft_app::operation::GenStamp;
@@ -36,7 +41,7 @@ use ended::{Ended, JobEnd};
 /// operation's page carries (#5887: the page does not repeat a stored one).
 pub(crate) const GENERATE_FAILED: &str = "generate failed:";
 
-type Outcome = Result<GenerateOperation, CommandError>;
+type Outcome = jobs::Outcome;
 
 /// Which inputs a finished run read, for the failure record (#4480).
 /// #4444 S2: the app's own type, so a staged run carries its target too.
@@ -63,6 +68,7 @@ pub struct GenJobs {
     pub(crate) counts: crate::gen_batch::GenerationCounts,
     /// Stale or whole-program regeneration on the worker (`crate::gen_batch`).
     pub(crate) batch: Option<crate::gen_batch::BatchRun>,
+    pub(crate) live: crate::mcp_generate::LiveSlot, // #7031: a live `generate` call on this worker
 }
 
 /// The job on the worker. The name search scans every named entity, so it
@@ -76,25 +82,15 @@ struct Running {
     entity: Option<Entity>,
     /// The search ran.
     searched: bool,
-    /// The inputs that the run read (taken at stage time).
-    read: Read,
-    /// #4444: set by Cancel; the worker reads it at each cancel point.
-    cancel: Arc<AtomicBool>,
-    /// #4444: the worker counts into it; a frame reads it.
-    progress: Arc<GenerationProgress>,
+    /// #6891: the app's job handle: the inputs that the run read (taken
+    /// at stage time), the cancel flag that Cancel sets (#4444) and the
+    /// counter that the worker counts into and a frame reads.
+    job: GenRun,
 }
 
 impl Running {
-    fn new(name: String) -> Self {
-        Self {
-            name,
-            started: Instant::now(),
-            entity: None,
-            searched: false,
-            read: Read::Now,
-            cancel: Arc::new(AtomicBool::new(false)),
-            progress: Arc::new(GenerationProgress::new()),
-        }
+    fn new(job: GenRun) -> Self {
+        Self { name: job.name().to_owned(), started: Instant::now(), entity: None, searched: false, job }
     }
 }
 
@@ -161,7 +157,7 @@ impl GenJobs {
         self.queue.clear();
         self.done = 0;
         self.running.take().map(|r| {
-            r.cancel.store(true, Ordering::Relaxed);
+            r.job.cancel();
             self.ended.push(&r.name, JobEnd::Cancelled);
             r.name
         })
@@ -169,8 +165,8 @@ impl GenJobs {
 
     /// For tests: the running job's cancel flag and progress counter.
     #[cfg(test)]
-    pub(crate) fn running_handles(&self) -> Option<(Arc<AtomicBool>, Arc<GenerationProgress>)> {
-        self.running.as_ref().map(|r| (Arc::clone(&r.cancel), Arc::clone(&r.progress)))
+    pub(crate) fn running_handles(&self) -> Option<(Arc<std::sync::atomic::AtomicBool>, Arc<camcraft_app::commands::GenerationProgress>)> {
+        self.running.as_ref().map(|r| (r.job.cancel_flag(), Arc::clone(r.job.progress())))
     }
 
     /// For tests: an operation that waits in the queue.
@@ -184,7 +180,7 @@ impl GenJobs {
     #[cfg(test)]
     pub(crate) fn run_with(&mut self, name: &str, rx: Receiver<Outcome>) {
         self.rx = Some(rx);
-        self.running = Some(Running::new(name.to_owned()));
+        self.running = Some(Running::new(GenRun::new(name, Read::Now)));
     }
 
     /// For tests: as [`run_with`](Self::run_with), for a run that staged
@@ -193,7 +189,7 @@ impl GenJobs {
     pub(crate) fn run_with_read(&mut self, name: &str, rx: Receiver<Outcome>, read: Option<GenStamp>) {
         self.run_with(name, rx);
         if let Some(r) = self.running.as_mut() {
-            r.read = Read::At(read);
+            r.job = GenRun::new(name, Read::At(read));
         }
     }
 }
@@ -221,7 +217,7 @@ impl State {
             .entity
             .and_then(|e| model::live_operation_label(&self.world, &running.name, &e))
             .unwrap_or_else(|| running.name.clone());
-        let reading = running.progress.reading();
+        let reading = running.job.progress().reading();
         Some(GenProgress {
             name: running.name.clone(),
             label,
@@ -286,7 +282,7 @@ impl State {
         } else {
             self.gen_jobs.ended.forget(&name);
             let result = GenerateOperation::new(&self.world, &name);
-            self.land_generation(&name, result, false, Read::Now);
+            self.land_generation(&GenRun::new(name, Read::Now), result, false);
         }
     }
 
@@ -313,12 +309,17 @@ impl State {
         };
         if let Some(outcome) = outcome {
             self.gen_jobs.rx = None;
-            let (name, read) = self.gen_jobs.running.take().map_or((String::new(), Read::Now), |r| (r.name, r.read));
+            let run = self.gen_jobs.running.take().map_or_else(|| GenRun::new("", Read::Now), |r| r.job);
             self.gen_jobs.done += 1;
             match outcome {
-                Some(result) => self.land_generation(&name, result, true, read),
+                Some(result) => self.land_generation(&run, result, true),
+                // No result (the job service turns a panic into a refusal,
+                // so only a lost sender comes here): no verdict on the
+                // inputs, so nothing is recorded; it is shown and logged.
                 None => {
-                    self.gen_jobs.ended.fail(&name, "the worker stopped without a result");
+                    let name = run.name();
+                    self.gen_jobs.ended.fail(name, "the worker stopped without a result");
+                    self.gen_jobs.live.note(name, crate::mcp_generate::Landed::Failed("the worker stopped without a result".into()));
                     self.refuse(ErrorScope::Operation, format!("generation of {name} failed: the worker stopped without a result"));
                 }
             }
@@ -340,6 +341,7 @@ impl State {
         if !self.gen_jobs.busy() {
             self.gen_jobs.done = 0;
         }
+        crate::mcp_generate::advance(self);
     }
 
     fn start_next_generation(&mut self) {
@@ -354,40 +356,26 @@ impl State {
                 Ok(s) => s,
                 Err(e) => {
                     self.gen_jobs.done += 1;
-                    self.land_generation(&name, Err(e), true, Read::Now);
+                    self.land_generation(&GenRun::new(name, Read::Now), Err(e), true);
                     continue;
                 }
             };
-            let read = staged.read();
             let (tx, rx) = mpsc::channel();
-            let running = Running::new(name.clone());
-            let cancel = Arc::clone(&running.cancel);
-            let progress = Arc::clone(&running.progress);
-            // The slot lets a failed spawn (no threads, as in the browser)
-            // take the job back and run it here.
-            let slot = Arc::new(Mutex::new(Some(staged)));
-            let worker_slot = Arc::clone(&slot);
-            let spawned = std::thread::Builder::new().name("generate".into()).spawn(move || {
-                let job = worker_slot.lock().ok().and_then(|mut s| s.take());
-                if let Some(job) = job {
-                    // #4444: a cancelled job refuses at its next cancel
-                    // point; a send with no listener is dropped, by design.
-                    let _ = tx.send(job.finish_watched(cancel, progress));
+            // #4444: a cancelled job refuses at its next cancel point; a
+            // send with no listener is dropped, by design.
+            let deliver = move |outcome: Outcome| {
+                let _ = tx.send(outcome);
+            };
+            match jobs::start(staged, None, deliver) {
+                Started::Worker(job) => {
+                    self.gen_jobs.rx = Some(rx);
+                    self.gen_jobs.running = Some(Running::new(job));
+                    self.find_gen_entity();
                 }
-            });
-            if spawned.is_ok() {
-                self.gen_jobs.rx = Some(rx);
-                self.gen_jobs.running = Some(Running { read, ..running });
-                self.find_gen_entity();
-            } else {
-                let job = slot.lock().ok().and_then(|mut s| s.take());
-                self.gen_jobs.done += 1;
-                match job {
-                    Some(job) => self.land_generation(&name, job.finish(), false, Read::Now),
-                    None => {
-                        self.gen_jobs.ended.fail(&name, "the worker could not start");
-                        self.refuse(ErrorScope::Operation, format!("generation of {name} failed: the worker could not start"));
-                    }
+                // No thread (as in the browser): the job ran here.
+                Started::Here(job, outcome) => {
+                    self.gen_jobs.done += 1;
+                    self.land_generation(&job, *outcome, false);
                 }
             }
         }

@@ -224,5 +224,7 @@ pub(crate) fn build_record(
         vertex_gap: body.gap,
         notes,
         turned_outward,
+        // Measured by the STEP import only (#6594): empty is not measured.
+        edge_gaps: Vec::new(),
     })
 }

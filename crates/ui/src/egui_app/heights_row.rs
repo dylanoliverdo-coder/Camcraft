@@ -99,7 +99,7 @@ pub(super) fn height_row(
     ui: &mut Ui,
     label: &str,
     hover: Option<&str>,
-    world: &World,
+    (world, session): (&World, &camcraft_app::prefs::SessionPrefs),
     setup: Option<&str>,
     h: &mut Height,
     tag: &str,
@@ -123,7 +123,7 @@ pub(super) fn height_row(
             set_reference(h, idx, height_tag_is_bottom(tag));
         }
         let r = result(world, setup, src.as_ref(), tilt, h);
-        let inks = super::colorvision::text_inks(ui, world);
+        let inks = super::colorvision::text_inks(ui, session);
         let ink = match r.reading {
             Reading::Unresolved => inks.warn,
             Reading::World => ui.visuals().weak_text_color(),

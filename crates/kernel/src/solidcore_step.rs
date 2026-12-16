@@ -68,6 +68,10 @@ pub struct StepSolid {
     /// and the machining mesh says the turn
     /// ([`crate::machining_mesh::MeshReport::turned_outward`]).
     pub turned_outward: bool,
+    /// The measured gap (mm) of each edge of [`Self::record`], in record
+    /// order ([`crate::step_edge_gap::measured_edge_gaps`]). `None` or a
+    /// missing entry is not measured; empty for a solid not read from STEP.
+    pub edge_gaps: Vec<Option<f64>>,
 }
 
 /// A solid item of the file that did not become a [`StepSolid`], and why.
@@ -359,7 +363,9 @@ fn read_guarded(
             .reduce(f64::min);
         let vertex_limit = VertexGapLimit::for_item(own, cap.stated_mm);
         match build_record(k, RecordSource::Step(item), s.name, s.brep, s.notes, vertex_limit) {
-            Ok(solid) => {
+            Ok(mut solid) => {
+                // #6594: the gap of each edge, for an exact ride's budget.
+                solid.edge_gaps = crate::step_edge_gap::measured_edge_gaps(&solid.record, measured, stop);
                 tracing::debug!(stage = "build", ms = t_solid.elapsed().as_millis() as u64, "solid #{item} '{}' built, faces={}", solid.name, solid.record.faces.len());
                 out.solids.push(solid)
             }

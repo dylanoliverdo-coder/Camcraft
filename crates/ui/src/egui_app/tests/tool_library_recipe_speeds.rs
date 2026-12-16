@@ -11,6 +11,8 @@
 mod held_entries;
 mod held_flutes;
 mod held_value;
+// #6889: the window's Suggest and the MCP suggest answer with one number set.
+mod mcp_parity;
 mod tab_scroll;
 
 use super::tool_library_editor::{H, click_window_button, draft, library_window, open_in_window, tool};

@@ -72,11 +72,8 @@ pub(crate) fn row_state(word: crate::operation_state::Word, kind: &str) -> RowSt
     RowState { word: row_tag(word), tone: row_tone(word), hover: kind.to_owned() }
 }
 
-/// The setup hint at the foot of the Browser (revD, #5498): shown while the
-/// program has no operation yet.
-pub(crate) const SETUP_HINT: &str = "Setup first: machine, stock and work zero, then the operations in program order.";
-
-/// True while the hint stands: no operation in the program.
+/// True while the first-steps guide stands at the foot of the Browser
+/// (revD, #5498; text in `first_steps`, #7017): no operation in the program.
 pub(crate) fn setup_hint_shown(state: &State) -> bool {
     camcraft_app::program_entry::sequence(&state.world).is_empty()
 }

@@ -1,7 +1,7 @@
 //! Wording of a [`super::warning::Warning`]. Provenance: our own names for the verify laws.
 
 use super::types::{FallbackCause, FixturePart};
-use super::warning::Warning;
+use super::warning::{EnvelopeUnjudgedWhy, Warning};
 
 impl core::fmt::Display for Warning {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -95,6 +95,16 @@ impl core::fmt::Display for Warning {
             } => write!(
                 f,
                 "finish envelope near move {at}: {gouge_mm:.4} mm gouge, {rest_mm:.4} mm rest"
+            ),
+            Warning::EnvelopeUnjudged { at, why } => write!(
+                f,
+                "finish envelope NOT JUDGED from move {at}: {} - gouge and rest are unknown",
+                match why {
+                    EnvelopeUnjudgedWhy::NoModel => "no model to measure against",
+                    EnvelopeUnjudgedWhy::NoTolerance => "the operation states no finish tolerance",
+                    EnvelopeUnjudgedWhy::ScanRefused => "the envelope scan refused (a model too dense for its budget, or a non-finite input)",
+                    EnvelopeUnjudgedWhy::Unjudgeable => "a move or cutter shape that the law cannot measure (an arc, a tilted move)",
+                }
             ),
             Warning::RestUnjudged { at, cells: 0, claims: 0 } => write!(f, "flat or bull-nose rest unmeasured from move {at}"),
             Warning::RestUnjudged { at, cells, claims } => write!(

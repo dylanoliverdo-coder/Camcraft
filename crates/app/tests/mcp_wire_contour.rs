@@ -21,6 +21,9 @@ mod arc_lead;
 // #3332 / #6876: the exit pick over MCP, and its recorded refusal.
 #[path = "mcp_wire_contour/exit_pick.rs"]
 mod exit_pick;
+// #3218: an empty `skims` list over edit_operation.
+#[path = "mcp_wire_contour/empty_skims.rs"]
+mod empty_skims;
 
 use camcraft_app::geometry::{Mesh, Point3, Triangle};
 use camcraft_app::mcp::Server;

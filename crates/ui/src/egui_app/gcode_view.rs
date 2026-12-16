@@ -43,7 +43,7 @@ pub(crate) fn gcode_window(ctx: &egui::Context, state: &mut State) {
         .unwrap_or("program")
         .to_owned();
     let mut open = view.open;
-    let warn_ink = super::colorvision::palette_of(&state.world)
+    let warn_ink = super::colorvision::palette_of(&state.session_prefs)
         .text_on(super::theme::current().ink)
         .warn;
     // Disjoint field borrows: the closure writes `line` and reads
@@ -77,13 +77,10 @@ pub(crate) fn gcode_window(ctx: &egui::Context, state: &mut State) {
                 ui.checkbox(trace, "trace");
                 // The header's not-judged line: same row as the
                 // checkbox, so a judged program's viewer geometry is
-                // untouched. Hover shows the whole reason.
-                if let Some(line) = not_judged.as_deref() {
-                    ui.add(
-                        Label::new(egui::RichText::new(format!("WARNING: {line}")).color(warn_ink))
-                            .truncate(),
-                    )
-                    .on_hover_text(line);
+                // untouched. The word only (#6300): the reason is the
+                // "Post warning" row of the Issues card.
+                if not_judged.is_some() {
+                    ui.add(Label::new(egui::RichText::new("WARNING - see Issues").color(warn_ink)).truncate());
                 }
             });
             let trace_on = *trace;

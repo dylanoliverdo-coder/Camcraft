@@ -17,7 +17,12 @@ pub(crate) fn draw(ui: &mut Ui, settings: &mut Settings, preset: &str, model: &s
     if let Some(wake) = settings.next_wake(camcraft_app::clock::Instant::now()) {
         ui.ctx().request_repaint_after(wake);
     }
-    ui.label(&settings.status);
+    if settings.status_failed() {
+        // #6300: the word here; the reason is a row of the Issues card.
+        ui.label(crate::status_reasons::word_line("Provider check failed"));
+    } else {
+        ui.label(&settings.status);
+    }
     let name = by_id(preset).and_then(|p| p.key);
     ui.horizontal_wrapped(|ui| {
         if name.is_some() && ui.button("Set API key...").clicked() {
@@ -110,7 +115,11 @@ fn draw_editor(ui: &mut Ui, settings: &mut Settings, name: KeyName) {
             let label = ui.label("API key");
             ui.add(egui::TextEdit::singleline(&mut settings.draft).password(true))
                 .labelled_by(label.id);
-            ui.label(&settings.status);
+            if settings.status_failed() {
+                ui.label(crate::status_reasons::word_line("Provider check failed"));
+            } else {
+                ui.label(&settings.status);
+            }
             provider_help(ui, name);
             keychain_help(ui);
         })

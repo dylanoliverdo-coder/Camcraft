@@ -168,7 +168,9 @@ pub fn arm(state: &mut State, fixture: &str, part: Option<&str>) {
 
 /// Stop collecting; the draft is dropped.
 pub fn disarm(state: &mut State) {
-    state.locate_pick = None;
+    if state.locate_pick.take().is_some() {
+        state.clear_pick_highlight();
+    }
 }
 
 /// After the dock: a draft whose form was not drawn this frame (its page

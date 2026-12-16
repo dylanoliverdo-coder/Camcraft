@@ -9,7 +9,7 @@ use super::{arg_opt, arg_str, inventory, only_keys, Env};
 // #6127: the verb lives in its own module; callers keep `api::v_generate`, and
 // the MCP background lane shares its refusal text.
 pub(crate) use super::generate::{outcome_text, v_generate};
-pub(crate) use super::op_view::{failure_view, mark_incomplete, op_view, ops_view, st_str};
+pub(crate) use super::op_view::{failure_view, mark_incomplete, op_view, ops_view};
 
 use crate::commands::{History, ImportMode, ImportModel, ImportTools};
 use crate::model;
@@ -288,18 +288,13 @@ pub fn refusal_text(name: &str, e: &crate::commands::CommandError) -> String {
 
 /// Does this operation hold the post with its own warnings? The rule
 /// `posting::stream_records` applies when it writes the program: a
-/// suppressed op is not in the program, and every cached warning that
-/// `blocks_post()` becomes a `WARN` record, any one of which refuses the
+/// suppressed op is not in the program, and every live warning (cached and
+/// first-traverse rechecked) that `blocks_post()` refuses the
 /// post (a scallop or probe-search note never does). #722: `ok` read only
 /// generation status, so it said `true` for a program the post refused.
+/// #6123: the same predicate as every operation row's status word.
 fn holds_post(env: &Env, entity: &Entity) -> bool {
-    let suppressed = crate::active_program::is_suppressed(&env.world, entity);
-    let needs_review = !model::operation_meta_of(&env.world, entity).needs_review.is_empty();
-    !suppressed
-        && (needs_review
-            || crate::operation::first_traverse_entity_warnings(&env.world, entity)
-                .iter()
-                .any(crate::verify::Warning::blocks_post))
+    crate::operation::post_hold(&env.world, entity).holds()
 }
 
 /// `cam.verify(...names)` - what the post would say, without writing:

@@ -210,7 +210,7 @@ fn op_gouges(ver: &Value) -> usize {
 #[test]
 fn over_mcp_the_whole_model_circle_is_judged_the_same() {
     let (reply, bad) = mcp_job("wall", 12.0);
-    assert_eq!(reply["generated"][0]["status"], json!("ok"), "generated (status is freshness): {reply}");
+    assert_eq!(reply["generated"][0]["status"], json!("unsafe"), "generated (status is freshness): {reply}");
     assert!(op_gouges(&bad) > 0, "the operation's own gouge blocks the post: {bad}");
     assert_eq!(bad["ok"], json!(false), "a gouging circle never verifies ok");
     assert_eq!(bad["held_by"], json!(["C1"]), "the circle holds the post");

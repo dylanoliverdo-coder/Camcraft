@@ -10,6 +10,7 @@ mod artifacts_tests;
 #[cfg(test)]
 mod asset_tests;
 mod assets;
+mod boundary;
 mod braces;
 mod budget;
 mod build_stop;
@@ -203,6 +204,7 @@ usage:
                                                     print the table for the release PR body, name the
                                                     slow steps when the cut passes the threshold (#5347)
   cargo xtask process-bump                         PROCESS_VERSION + 1, the one writer of that file (#1153)
+  cargo xtask boundary [--list] [--lower]          the front-end bypass counts against xtask/boundary-baseline.txt: fail on a rise (#6886)
   cargo xtask package [--version X.Y.Z] [--out dist] [--bin-dir target/release] [--dry-run]
                                                    stage the Windows portable tree and write camcraft-<ver>-win-x64.zip
                                                    (no bump/commit/build; version defaults to post.exe --version;
@@ -235,15 +237,8 @@ fn root() -> PathBuf {
 fn run(args: &[String]) -> Result<i32, String> {
     match args.first().map(String::as_str) {
         Some("gate") => gate(&root(), &parse_gate(&args[1..])?),
-        Some("decisions") => {
-            let version = match args.get(1..) {
-                Some([flag, v]) if flag == "--version" => v.clone(),
-                Some([v]) if !v.starts_with('-') => v.clone(),
-                _ => return Err(format!("decisions needs --version X.Y.Z\n{USAGE}")),
-            };
-            println!("{}", decisions::collect(&root(), &version)?);
-            Ok(0)
-        }
+        Some("decisions") => decisions::run(&root(), &args[1..]),
+        Some("boundary") => boundary::run(&root(), &args[1..]),
         Some("contributors") => contributors::run(&root(), &args[1..]),
         Some("icons") => icons::run(&root(), &args[1..]),
         Some("logo") => logo::run(&root(), &args[1..]),
@@ -336,7 +331,7 @@ fn gate(root: &Path, g: &GateArgs) -> Result<i32, String> {
                 quick::Quick::Batch(f) => {
                     println!("shared crate / workspace touched ({f}): quick falls back to batch");
                     run.lanes = true;
-                    plan::batch(root)
+                    boundary::with(plan::batch(root))
                 }
             }
         }

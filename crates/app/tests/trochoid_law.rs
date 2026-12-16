@@ -17,6 +17,10 @@
 //! TrochoidalSlot arm), app::posting, app::posting_sim (uncovered),
 //! app::mcp (add_operation, verify).
 
+// #6123: the exact status word of a current operation row.
+#[path = "common/status_word.rs"]
+mod status_word;
+
 mod pocket_support;
 
 use flecs_ecs::prelude::World;
@@ -272,8 +276,8 @@ fn mcp_verify(tag: &str, a: f64, b: f64, bottom: f64) -> Value {
         "top_z": 8.0, "bottom_z": bottom, "stepdown": 4.0 });
     call(&mut s, &mut id, "add_operation", json!({ "kind": "Trochoidal slot", "tool": TOOL, "source": "part", "name": "T1", "params": params }));
     let g = call(&mut s, &mut id, "generate", json!({}));
-    assert_eq!(g["generated"][0]["status"], json!("ok"), "{g}");
     let ver = call(&mut s, &mut id, "verify", json!({}));
+    status_word::assert_word(&g["generated"][0], &ver);
     let _ = std::fs::remove_dir_all(&dir);
     ver
 }

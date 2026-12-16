@@ -205,7 +205,6 @@ pub fn face_picked(
         (Some(t), Some(s)) => cut_levels_under(t, p.stock_top, p.cut_z, s)?,
         _ => vec![p.cut_z],
     };
-
     // Rows are the same at every level, so the reversal plan is too:
     // decided once, its refusals stated once.
     let (mut turns, blend_notes) = plan_reversals(&ys, r, p.blend_turns, p.blend_radius);
@@ -239,7 +238,6 @@ pub fn face_picked(
         unfaced = face_holes::uncut(region, &rows, &pieces, r)?;
     }
     let entry = pieces.iter().flatten().next().map(|&(x, _)| x).or(rows.first().map(|row| row.1)).unwrap_or(x_in);
-
     // The approach (#690): every mill op opens with a rapid to its start
     // on the clearance plane, so the post's first motion after the tool
     // call is a G00 there - never a feed from wherever the tool change
@@ -258,7 +256,9 @@ pub fn face_picked(
     }
     let mut lifted = false;
     let mut tally = face_keep::Tally::default();
+    crate::progress::expect(zs.len()); // #6956: one progress step per level
     for &z in &zs {
+        crate::cancel::check()?; // #6956: a cancelled job stops at the next level
         // #3343: the rows of this level, cut short at the protected keep-out.
         let Some(lv) = face_keep::level(keep, z, &rows, &pieces, (entry, ys[0]), &mut tally)? else {
             continue;

@@ -95,6 +95,82 @@ pub fn deviate(dex: &Dexel, facets: &[Triangle], tol: f64) -> Result<Deviation, 
     Ok(d)
 }
 
+// ---- #7052: material where the model has no surface --------------------
+
+/// Material that stands where no model facet lies above the column:
+/// outside the part's plan footprint, or in an opening through it. The
+/// per-column verdict has no part surface there, so [`Deviation`] keeps
+/// NaN (unjudged). This measure judges those columns against the model's
+/// lowest point: a column top above it is stock the program did not
+/// remove (an uncut outer profile, the corners of the blank). Material
+/// below the lowest point (a bottom allowance, a grip for a later setup)
+/// is not counted: the grid stores column tops only.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OffPart {
+    /// The model's lowest point, the reference. `None`: no finite facet,
+    /// so nothing could be judged.
+    pub floor: Option<f64>,
+    pub cells: usize,
+    pub volume: f64,
+    /// The highest column top above `floor`, and where it stands.
+    pub max: f64,
+    pub max_at: Option<Point3>,
+    /// The XY extent of the counted columns, cell edges: `[x0, y0, x1, y1]`.
+    pub bounds: Option<[f64; 4]>,
+}
+
+impl OffPart {
+    /// Nothing stands above the model's lowest point where the model has
+    /// no surface - and that was judged (a floor exists).
+    #[must_use]
+    pub fn is_clear(&self) -> bool {
+        self.floor.is_some() && self.cells == 0
+    }
+}
+
+/// Measure [`OffPart`] on the grid's own lattice, with the verdict's `tol`.
+pub fn off_part(dex: &Dexel, facets: &[Triangle], tol: f64) -> Result<OffPart, StockError> {
+    if !tol.is_finite() {
+        return Err(StockError::Invalid(format!("tolerance {tol} is not finite")));
+    }
+    let tol = tol.max(0.0);
+    let floor = facets
+        .iter()
+        .flat_map(|t| [t.a, t.b, t.c])
+        .filter(|p| p.is_finite())
+        .map(|p| p.z)
+        .fold(None, |m: Option<f64>, z| Some(m.map_or(z, |m| m.min(z))));
+    let mut o = OffPart { floor, cells: 0, volume: 0.0, max: 0.0, max_at: None, bounds: None };
+    let Some(floor) = floor else {
+        return Ok(o);
+    };
+    let part = part_surface(facets, dex.x0, dex.y0, dex.cell, dex.nx, dex.ny);
+    let (a2, half) = (dex.cell * dex.cell, dex.cell * 0.5);
+    for iy in 0..dex.ny {
+        for ix in 0..dex.nx {
+            let k = ix + iy * dex.nx;
+            let sim = dex.top_at(k);
+            if !sim.is_finite() || part.get(k).is_some_and(|p| p.is_finite()) {
+                continue; // air, or a column the per-column verdict judges
+            }
+            let h = sim - floor;
+            if h <= tol {
+                continue;
+            }
+            let c = dex.center(ix, iy);
+            o.cells += 1;
+            o.volume += h * a2;
+            if h > o.max {
+                o.max = h;
+                o.max_at = Some(Point3::new(c.x, c.y, sim));
+            }
+            let b = o.bounds.unwrap_or([c.x - half, c.y - half, c.x + half, c.y + half]);
+            o.bounds = Some([b[0].min(c.x - half), b[1].min(c.y - half), b[2].max(c.x + half), b[3].max(c.y + half)]);
+        }
+    }
+    Ok(o)
+}
+
 // ---- M2.3 stage B: the grid as a viewer can show it --------------------
 
 /// Per-column color classes of the deviation field: 0.0 clean (within
@@ -231,4 +307,15 @@ pub const DEV_TOL: f64 = 0.01;
 pub struct ProgramSim {
     pub dev: Deviation,
     pub surface: SimSurface,
+    /// #7052: the material the per-column verdict cannot see.
+    pub off_part: OffPart,
+}
+
+impl ProgramSim {
+    /// The whole verdict: the model's surface is met (`dev`) AND no
+    /// material stands where the model has none (`off_part`).
+    #[must_use]
+    pub fn is_clean(&self) -> bool {
+        self.dev.is_clean() && self.off_part.is_clear()
+    }
 }

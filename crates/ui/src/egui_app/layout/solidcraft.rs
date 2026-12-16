@@ -36,6 +36,12 @@ pub(crate) fn kit_primary(ui: &mut Ui, enabled: bool, label: &str) -> Response {
     ui.add_enabled_ui(enabled, |ui| solidcraft_ui_kit::button(ui, label, Button::Primary)).inner
 }
 
+/// The kit's outlined danger button (a destructive verb), greyed out
+/// while `enabled` is false.
+pub(crate) fn kit_danger(ui: &mut Ui, enabled: bool, label: &str) -> Response {
+    ui.add_enabled_ui(enabled, |ui| solidcraft_ui_kit::button(ui, label, Button::DangerOutlined)).inner
+}
+
 /// The kit's dropdown at `width` over `names`.
 pub(crate) fn kit_dropdown(ui: &mut Ui, id: &str, selected: &mut usize, names: &[&str], width: f32) -> Response {
     // The kit draws its arrow from the host's icon set.

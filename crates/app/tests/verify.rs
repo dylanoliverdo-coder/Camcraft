@@ -809,8 +809,8 @@ fn envelope_gouge_names_the_nearest_move() {
 #[test]
 fn an_envelope_that_cannot_measure_proves_nothing() {
     // No mesh or no budget: the scan cannot run, so nothing is proven -
-    // and proves-not reports as a gouge at the first cut, never as
-    // silence (the law (b) slice-proof precedent).
+    // said by name at the first cut (#7036), never as silence and never
+    // as a gouge it did not measure; it still holds the post.
     let t = Toolpath::new(vec![
         Move::new(MoveKind::Rapid, p(20.0, 0.0, 15.0), p(25.0, 0.0, 15.0), None),
         Move::new(MoveKind::Feed, p(25.0, 0.0, 15.0), p(30.0, 0.0, 15.0), Some(500.0)),
@@ -820,12 +820,12 @@ fn an_envelope_that_cannot_measure_proves_nothing() {
     let f: Vec<Triangle> = camcraft_app::geometry::cube(p(-10.0, -10.0, 0.0), p(10.0, 10.0, 10.0)).facets.to_vec();
     assert_eq!(
         verify(&t, &env_ctx(&r, None, &tool, Some(0.1))),
-        vec![Warning::Gouge { at: 1 }],
+        vec![Warning::EnvelopeUnjudged { at: 1, why: camcraft_app::verify::EnvelopeUnjudgedWhy::NoModel }],
         "no mesh to measure"
     );
     assert_eq!(
         verify(&t, &env_ctx(&r, Some(&f), &tool, None)),
-        vec![Warning::Gouge { at: 1 }],
+        vec![Warning::EnvelopeUnjudged { at: 1, why: camcraft_app::verify::EnvelopeUnjudgedWhy::NoTolerance }],
         "no budget to measure against"
     );
 }

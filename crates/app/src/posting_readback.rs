@@ -248,7 +248,11 @@ fn readback_of(world: &World, posted: &Posted) -> ReadbackView {
         limits: Limits::DEFAULT,
     };
     match check(&input, &|| false) {
-        Ok(report) => ReadbackView::from_report(&report),
+        Ok(report) => {
+            let mut view = ReadbackView::from_report(&report);
+            skips::explain(&mut view, skips::job_data(world));
+            view
+        }
         Err(c) => ReadbackView::not_checked(format!("the read-back was cancelled after {} of {} steps", c.done, c.total)),
     }
 }
@@ -271,6 +275,8 @@ pub fn readback_of_files(world: &World, files: &[posting::PostedMount]) -> Readb
         many => ReadbackView::not_checked(format!("the program is written as {} files; read-back reads one file", many.len())),
     }
 }
+
+mod skips;
 
 #[cfg(test)]
 mod regression;

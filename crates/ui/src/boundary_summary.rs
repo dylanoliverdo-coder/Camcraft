@@ -84,12 +84,11 @@ pub fn side_word(d: Point2) -> Option<&'static str> {
 /// draft's preview area - the arrows' own law, so words and arrows agree.
 #[must_use]
 pub fn open_side_word(state: &State) -> Option<&'static str> {
-    let region = state.boundary_view.preview.as_ref()?.region.as_ref()?;
     let chain = boundary_draft::entries(state).into_iter().find_map(|e| match (e.role.is_open(), e.shape) {
         (true, Some(PickShape::Open { chain, .. })) => Some(chain),
         _ => None,
     })?;
-    let arrows = crate::boundary_viz::side_arrows(&chain, region);
+    let arrows = crate::boundary_viz::open_arrows(state, &chain);
     let (sx, sy) = arrows.iter().fold((0.0, 0.0), |(x, y), (_, d)| (x + d.x, y + d.y));
     side_word(Point2::new(sx, sy))
 }

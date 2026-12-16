@@ -65,16 +65,14 @@ fn a_guide_launcher_refusal_is_named_and_a_success_clears_it() {
     let before = h.state().state.doc_version;
     crate::egui_app::browser_open::record_result(&h.ctx, id, Err("test launcher failure".into()));
     h.run_steps(2);
-    assert!(
-        h.query_by_label("Guide not opened: test launcher failure")
-            .is_some()
-    );
+    assert!(h.query_by_label("Guide not opened - see Issues").is_some(), "the window says the word");
+    assert!(h.query_by_label_contains("test launcher failure").is_none(), "the reason is on no page");
+    let kept = h.state().state.issues_view.reasons.get("Tips").unwrap_or_default().to_owned();
+    assert!(kept.contains("test launcher failure"), "the reason is a row of the card: {kept}");
     crate::egui_app::browser_open::record_result(&h.ctx, id, Ok(()));
     h.run_steps(2);
-    assert!(
-        h.query_by_label("Guide not opened: test launcher failure")
-            .is_none()
-    );
+    assert!(h.query_by_label("Guide not opened - see Issues").is_none());
+    assert!(h.state().state.issues_view.reasons.get("Tips").is_none(), "a good launch removes the row");
     assert_eq!(h.state().state.doc_version, before);
 }
 
@@ -245,4 +243,24 @@ fn help_tips_window_matches_the_screens_os() {
             "{os:?} must not render the other platform's undo shortcut"
         );
     }
+}
+
+/// #6300 slice D: a guide that did not open is a word in the window and a
+/// row of the Issues card; the reason is on no page.
+#[test]
+fn a_guide_that_did_not_open_is_a_word_and_a_row_of_the_card() {
+    const WHY: &str = "no browser found (6300)";
+    let mut h = shell_harness();
+    h.state_mut().state.tips_open = true;
+    h.run_steps(3);
+    let tips = camcraft_app::mcp::tips::all().unwrap();
+    let tip = tips.iter().find(|t| t.guide_link.is_some()).expect("a tip with a guide");
+    let id = egui::Id::unique(("tip-guide", &tip.id));
+    h.ctx.data_mut(|d| d.insert_temp(id, Some(Err::<(), String>(WHY.into()))));
+    h.run_steps(3);
+    assert!(h.query_all_by_label("Guide not opened - see Issues").count() >= 1, "the window says the word");
+    assert!(h.query_by_label_contains(WHY).is_none(), "the reason is on no page");
+    let st = &h.state().state;
+    assert!(st.issues_view.reasons.get("Tips").is_some_and(|r| r.contains(WHY)), "the reason is in the Issues store");
+    assert!(!st.status.contains(WHY), "{}", *st.status);
 }

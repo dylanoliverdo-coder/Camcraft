@@ -33,8 +33,8 @@ fn mcp_verify(tag: &str, kind: &str, source: &str, area: Option<Value>) -> Value
         call(&mut s, &mut id, "set_operation_area", json!({ "operation": "P1", "area": area }));
     }
     let g = call(&mut s, &mut id, "generate", json!({}));
-    assert_eq!(g["generated"][0]["status"], json!("ok"), "{g}");
     let ver = call(&mut s, &mut id, "verify", json!({}));
+    crate::status_word::assert_word(&g["generated"][0], &ver);
     let _ = std::fs::remove_dir_all(&dir);
     ver
 }

@@ -14,9 +14,34 @@ use super::{corrupt, OperationDto, PathDto, ProjectError};
 /// Above this move count, `cache` is gzip-compressed into `cache_gz`.
 pub const COMPRESS_THRESHOLD_MOVES: usize = 5_000;
 
-/// Decompression cap for a single `cache_gz` payload (64 MiB) to guard against
-/// corrupt or crafted gzip bombs.
-const MAX_DECOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
+/// The size limits of one cache's JSON, in bytes (#7085). `open` reads a
+/// `cache_gz` payload of `gz` compressed bytes only if its JSON is at most
+/// `floor`, or at most `expansion` times `gz` and at most `ceiling`. The
+/// limits guard against a crafted or corrupt gzip stream that expands
+/// without bound. Save uses the same limits, so every file that saves opens.
+#[derive(Clone, Copy, Debug)]
+struct Limits {
+    floor: usize,
+    expansion: usize,
+    ceiling: usize,
+}
+
+/// The limits that save and open use.
+/// - `floor`, 64 MiB: every payload up to it opens, as before #7085.
+/// - `expansion`, 64: a toolpath's JSON compresses about 5 to 15 times; a
+///   gzip bomb expands by hundreds of times.
+/// - `ceiling`, 1 GiB: about 9 million moves of a 3D Finish (about 116
+///   bytes each). One measured 3D Finish of 645 000 moves took 27 minutes
+///   and more than 48 GB of memory to generate, so a sensible path stays
+///   far below it. Save refuses a larger cache by name.
+const LIMITS: Limits = Limits { floor: 64 << 20, expansion: 64, ceiling: 1 << 30 };
+
+impl Limits {
+    /// The largest JSON that `open` reads from `gz_len` compressed bytes.
+    fn open_limit(self, gz_len: usize) -> usize {
+        self.floor.max(gz_len.saturating_mul(self.expansion).min(self.ceiling))
+    }
+}
 
 /// Compress large `OperationDto::cache` payloads in `file` into `cache_gz`.
 pub(super) fn compress_file(file: &mut super::ProjectFile) -> Result<(), ProjectError> {
@@ -24,7 +49,7 @@ pub(super) fn compress_file(file: &mut super::ProjectFile) -> Result<(), Project
         if let Some(op) = dto.operation.as_mut()
             && let Some(cache) = op.cache.take()
         {
-            let (inline, gz) = encode_cache(cache)?;
+            let (inline, gz) = encode_cache(cache, &dto.name, LIMITS)?;
             op.cache = inline;
             op.cache_gz = gz;
         }
@@ -33,14 +58,28 @@ pub(super) fn compress_file(file: &mut super::ProjectFile) -> Result<(), Project
 }
 
 /// Encode `dto` inline when small, or gzipped base64 in `cache_gz` when large.
-pub(super) fn encode_cache(dto: PathDto) -> Result<(Option<PathDto>, Option<String>), ProjectError> {
+/// A cache that `open` would refuse from `cache_gz` (it expands past the
+/// expansion cap) stays inline. A cache past the ceiling is refused.
+fn encode_cache(dto: PathDto, name: &str, limits: Limits) -> Result<(Option<PathDto>, Option<String>), ProjectError> {
     if dto.moves.len() <= COMPRESS_THRESHOLD_MOVES {
         return Ok((Some(dto), None));
     }
     let raw = serde_json::to_vec(&dto).map_err(|e| corrupt(e.to_string()))?;
+    if raw.len() > limits.ceiling {
+        return Err(corrupt(format!(
+            "'{name}': the project is not saved. Its toolpath is {} MiB of path data, more than \
+             the {} MiB that a project file holds for one operation. Split the operation, or \
+             use a larger tolerance or stepover",
+            raw.len() >> 20,
+            limits.ceiling >> 20
+        )));
+    }
     let mut enc = GzEncoder::new(Vec::new(), Compression::default());
     enc.write_all(&raw).map_err(|e| corrupt(e.to_string()))?;
     let gz = enc.finish().map_err(|e| corrupt(e.to_string()))?;
+    if raw.len() > limits.open_limit(gz.len()) {
+        return Ok((Some(dto), None));
+    }
     Ok((None, Some(encode_b64(&gz))))
 }
 
@@ -49,23 +88,29 @@ pub(super) fn decode_cache(op: &OperationDto, name: &str) -> Result<Option<PathD
     match (&op.cache, &op.cache_gz) {
         (Some(_), Some(_)) => Err(corrupt(format!("'{name}' has both cache and cache_gz"))),
         (Some(c), None) => Ok(Some(c.clone())),
-        (None, Some(b64)) => {
-            let gz = decode_b64(b64).map_err(|e| corrupt(format!("'{name}' bad cache_gz base64: {e}")))?;
-            let mut dec = GzDecoder::new(&gz[..]);
-            let mut raw = Vec::new();
-            dec.by_ref()
-                .take((MAX_DECOMPRESSED_BYTES + 1) as u64)
-                .read_to_end(&mut raw)
-                .map_err(|e| corrupt(format!("'{name}' bad cache_gz gzip: {e}")))?;
-            if raw.len() > MAX_DECOMPRESSED_BYTES {
-                return Err(corrupt(format!("'{name}' cache_gz exceeds decompressed size limit")));
-            }
-            let dto: PathDto = serde_json::from_slice(&raw)
-                .map_err(|e| corrupt(format!("'{name}' bad cache_gz json: {e}")))?;
-            Ok(Some(dto))
-        }
+        (None, Some(b64)) => decode_gz(b64, name, LIMITS).map(Some),
         (None, None) => Ok(None),
     }
+}
+
+/// Decode one `cache_gz` payload, refused past `limits` (#7085).
+fn decode_gz(b64: &str, name: &str, limits: Limits) -> Result<PathDto, ProjectError> {
+    let gz = decode_b64(b64).map_err(|e| corrupt(format!("'{name}' bad cache_gz base64: {e}")))?;
+    let limit = limits.open_limit(gz.len());
+    let mut dec = GzDecoder::new(&gz[..]);
+    let mut raw = Vec::new();
+    dec.by_ref()
+        .take((limit as u64).saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(|e| corrupt(format!("'{name}' bad cache_gz gzip: {e}")))?;
+    if raw.len() > limit {
+        return Err(corrupt(format!(
+            "'{name}' cache_gz exceeds decompressed size limit ({limit} bytes for {} compressed \
+             bytes)",
+            gz.len()
+        )));
+    }
+    serde_json::from_slice(&raw).map_err(|e| corrupt(format!("'{name}' bad cache_gz json: {e}")))
 }
 
 fn encode_b64(bytes: &[u8]) -> String {
@@ -124,3 +169,7 @@ fn decode_b64(s: &str) -> Result<Vec<u8>, &'static str> {
     }
     Ok(out)
 }
+
+#[cfg(test)]
+#[path = "cache_codec_tests.rs"]
+mod tests;

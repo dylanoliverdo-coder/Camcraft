@@ -22,6 +22,7 @@
 //! app::posting, app::posting_sim (uncovered), app::mcp (add_operation,
 //! verify).
 
+mod common;
 mod pocket_support;
 
 use flecs_ecs::prelude::World;
@@ -354,11 +355,10 @@ fn mcp_verify(tag: &str, kind: &str, bottom: f64) -> Value {
     call(&mut s, &mut id, "import_model", json!({ "name": "part", "path": stl.display().to_string() }));
     call(&mut s, &mut id, "set_stock", json!({ "box": { "dx": 40.0, "dy": 40.0, "dz": 8.0 } }));
     call(&mut s, &mut id, "add_tool", json!({ "catalog": TOOL }));
-    let params = json!({ "top_z": TOP, "bottom_z": bottom, "stepdown": 10.0 });
-    call(&mut s, &mut id, "add_operation", json!({ "kind": kind, "tool": TOOL, "source": "part", "name": "E1", "params": params }));
+    call(&mut s, &mut id, "add_operation", json!({ "kind": kind, "tool": TOOL, "source": "part", "name": "E1", "params": { "top_z": TOP, "bottom_z": bottom, "stepdown": 10.0 } }));
     let g = call(&mut s, &mut id, "generate", json!({}));
-    assert_eq!(g["generated"][0]["status"], json!("ok"), "{g}");
     let ver = call(&mut s, &mut id, "verify", json!({}));
+    common::status_word::assert_word(&g["generated"][0], &ver);
     let _ = std::fs::remove_dir_all(&dir);
     ver
 }

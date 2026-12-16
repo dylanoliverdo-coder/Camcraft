@@ -3,7 +3,8 @@
 //! [`lost`] checks the keys of a free patch against its typed round-trip.
 //! [`unlisted`] checks each nested object whose keys the tool's schema
 //! lists. [`in_lists`] checks the objects in the lists of a free patch
-//! that serde reads.
+//! that serde reads. [`kept_empty`] puts back an empty value of a known
+//! key that the project file does not write (#3218).
 //!
 //! Provenance: our own argument checks; serde ignores an unknown field of
 //! a struct unless the type denies it (serde.rs, "Container attributes").
@@ -117,6 +118,49 @@ fn takes_any(patch: &Map<String, Value>, path: &[Seg], reads: &dyn Fn(&Map<Strin
         }
         tried.as_object().is_some_and(reads)
     })
+}
+
+/// #3218: the project file does not write an empty list or text
+/// (`skip_serializing_if = "Vec::is_empty"`, `"String::is_empty"`), so an
+/// empty value of a free patch (`[]`, `""`, `{}`) does not come back. Each
+/// such key, at any object depth outside a list, is put back into `back`
+/// when the typed reader knows it: one probe of [`takes_any`] is refused
+/// there. An unknown key takes each probe, stays missing, and [`lost`]
+/// names it. The `picks` object keeps its own rule (#3339) in `merged`.
+pub(super) fn kept_empty(patch: &Map<String, Value>, back: &mut Map<String, Value>, reads: &dyn Fn(&Map<String, Value>) -> bool) {
+    kept_empty_at(patch, patch, back, &mut Vec::new(), reads);
+}
+
+fn kept_empty_at(
+    root: &Map<String, Value>,
+    at: &Map<String, Value>,
+    back: &mut Map<String, Value>,
+    path: &mut Vec<Seg>,
+    reads: &dyn Fn(&Map<String, Value>) -> bool,
+) {
+    for (k, v) in at {
+        path.push(Seg::Key(k.clone()));
+        let empty = matches!(v, Value::Array(a) if a.is_empty())
+            || matches!(v, Value::String(s) if s.is_empty())
+            || matches!(v, Value::Object(o) if o.is_empty());
+        match (v, back.get_mut(k)) {
+            (_, None) if empty => {
+                if !takes_any(root, path, reads) {
+                    back.insert(k.clone(), v.clone());
+                }
+            }
+            (Value::Object(o), Some(Value::Object(b))) => kept_empty_at(root, o, b, path, reads),
+            (Value::Object(o), None) => {
+                let mut b = Map::new();
+                kept_empty_at(root, o, &mut b, path, reads);
+                if !b.is_empty() {
+                    back.insert(k.clone(), Value::Object(b));
+                }
+            }
+            _ => {}
+        }
+        path.pop();
+    }
 }
 
 struct Walk<'a> {

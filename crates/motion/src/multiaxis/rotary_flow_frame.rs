@@ -29,9 +29,10 @@ use super::rotary_flow_unwrap::Basis;
 
 /// The world point of a cylindrical station about the axis: the
 /// radial component `rho` along `u(th)`, the frame's lateral shift
-/// along `n(th)`, the station `v` along the axis.
+/// along `n(th)`, the station `v` along the axis. The turn is read by
+/// `det_trig` (#6919), so a station has the same bits on every host.
 pub(super) fn station(ax: &Axis, b: &Basis, th: f64, v: f64, rho: f64) -> Point3 {
-    let (s, c) = th.sin_cos();
+    let (s, c) = crate::det_trig::sin_cos(th);
     let rad = Point3::new(
         b.e1.x * c + b.e2.x * s,
         b.e1.y * c + b.e2.y * s,
@@ -57,12 +58,13 @@ pub(super) fn station(ax: &Axis, b: &Basis, th: f64, v: f64, rho: f64) -> Point3
 /// the axis - the inverse of [`station`] for a centre at a radial
 /// component `rho >= 0`. The radius is `None` on the axis line itself
 /// (unshifted), or where the point stands nearer the axis than the
-/// shift reaches (shifted: no station of this frame holds it).
+/// shift reaches (shifted: no station of this frame holds it). The
+/// azimuth is read by `det_trig` (#6919).
 pub(super) fn cyl_of(ax: &Axis, b: &Basis, q: Point3) -> (f64, f64, Option<f64>) {
     let d = q - ax.origin;
     let v = d.dot(ax.dir);
     let w = d - Point3::new(ax.dir.x * v, ax.dir.y * v, ax.dir.z * v);
-    let az = w.dot(b.e2).atan2(w.dot(b.e1));
+    let az = crate::det_trig::atan2(w.dot(b.e2), w.dot(b.e1));
     if b.shift == 0.0 {
         let rho = w.dot(w).sqrt();
         return (v, az, (rho > 1e-12).then_some(rho));
@@ -74,7 +76,7 @@ pub(super) fn cyl_of(ax: &Axis, b: &Basis, q: Point3) -> (f64, f64, Option<f64>)
         return (v, az, None);
     }
     let rho = rho2.sqrt();
-    (v, az - b.shift.atan2(rho), Some(rho))
+    (v, az - crate::det_trig::atan2(b.shift, rho), Some(rho))
 }
 
 /// The tool axis a ball centre `w` stands under: the station radial
@@ -88,7 +90,7 @@ pub(super) fn station_radial(ax: &Axis, b: &Basis, w: Point3) -> Option<[f64; 3]
     }
     let (_, th, rho) = cyl_of(ax, b, w);
     rho?;
-    let (s, c) = th.sin_cos();
+    let (s, c) = crate::det_trig::sin_cos(th);
     normalize_axis([
         b.e1.x * c + b.e2.x * s,
         b.e1.y * c + b.e2.y * s,

@@ -9,6 +9,11 @@
 //! (op_view, mark_incomplete), app::project (PathDto skipped),
 //! app::operation (skipped_of).
 
+#[path = "mcp_deburr_incomplete/dnt_status.rs"]
+mod dnt_status;
+#[path = "mcp_deburr_incomplete/refusal_precedence.rs"]
+mod refusal_precedence;
+
 use camcraft_app::geometry::{cube, Point3};
 use camcraft_app::mcp::Server;
 use camcraft_app::{model, operation, project, world};

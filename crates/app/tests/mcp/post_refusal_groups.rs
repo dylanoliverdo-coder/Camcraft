@@ -57,7 +57,9 @@ fn deep_contour(dir: &Path) -> Client {
     c.ok("add_tool", json!({ "catalog": "EM-0400-2FL" }));
     c.ok("add_operation", json!({ "kind": "contour", "tool": "EM-0400-2FL", "name": "C1", "source": "part" }));
     let generated = c.ok("generate", json!({}));
-    assert_eq!(generated["generated"][0]["status"], json!("ok"), "{generated}");
+    let row = &generated["generated"][0];
+    assert_eq!(row["status"], json!("unsafe"), "{generated}");
+    assert!(row["blocking"].as_u64().is_some_and(|count| count > 0), "{generated}");
     c
 }
 

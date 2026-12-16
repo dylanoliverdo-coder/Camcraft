@@ -1065,8 +1065,8 @@ pub enum EndUnits {
 
 /// The document's program identity (#258), a flecs singleton beside
 /// `PostOptions`: the program number a numbering dialect writes as its
-/// O-word and the program comment (the program's name on a control
-/// that addresses programs by name). Moved only by `SetProgramInfo`
+/// O-word and the program comment (a header comment; the program's
+/// name on the Heidenhain ISO and SINUMERIK posts, not on Klartext). Moved only by `SetProgramInfo`
 /// (undoable, validated at creation) or a document load. `None` is "not
 /// stated": every post then writes exactly what it wrote before #258
 /// (O0001 and the machine's name), so the default changes no program.
@@ -1086,15 +1086,15 @@ pub struct DocumentWorkOffset(pub Option<usize>);
 mod post_enums;
 pub use post_enums::ThreadingOutput;
 
-/// Which theme the user wears (M6.1 C), a flecs singleton. Since #877 a
-/// user preference, not a document setting: `app::prefs` keeps it per
-/// user, and no project file carries it. `Dark` is the shipped default;
-/// `Named` addresses a built-in theme BY NAME (names survive growth,
+/// Which theme the user wears (M6.1 C). Since #877 a user preference,
+/// not a document setting: `app::prefs` keeps it per user, no project
+/// file carries it, and since #6893 no world holds it (the session's
+/// `app::prefs::SessionPrefs` does). `Dark` is the default; `Named` addresses a built-in theme BY NAME (names survive growth,
 /// indices don't); `File` names the user's `.json` theme by path. A pick
 /// is validated before it is set (`commands::check_theme`, plus the ui
 /// seam's JSON parse); a stored `File` reads as written and refuses by
 /// name at apply time, never silently swapping back to the default.
-#[derive(Component, Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub enum ThemeRef {
     #[default]
     Dark,
@@ -1102,15 +1102,16 @@ pub enum ThemeRef {
     File(String),
 }
 
-/// The colour-vision remap the viewer wears (M13.4), a flecs singleton
-/// kept per user with the theme (`app::prefs`, #877). `Off` is the
+/// The colour-vision remap the viewer wears (M13.4), kept per user with
+/// the theme (`app::prefs`, #877) and, since #6893, per session in
+/// `app::prefs::SessionPrefs` - not a component. `Off` is the
 /// default and changes nothing on screen. Like `ThemeRef` it is a VIEW
 /// preference, not a document setting: a deficiency belongs
 /// to the person at the screen, not to the part - a protan's document
 /// opened by a colleague must not wear the protan palette - so the
 /// project file never carries it and opening a document leaves it as
-/// it was (the world outlives the documents it shows).
-#[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// it was (the session outlives the documents it shows).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ColorVision {
     #[default]
     Off,
@@ -1197,11 +1198,9 @@ pub fn register_schema(world: &World) {
     world.component::<PostRef>();
     world.component::<crate::post_source::PostSource>();
     world.component::<PostOptions>();
-    world.component::<ThemeRef>();
     world.component::<PostScriptOptions>();
     world.component::<ProgramInfo>();
     world.component::<DocumentWorkOffset>();
-    world.component::<ColorVision>();
     world.component::<WorkMaterialDef>();
     world.component::<RibbonPins>();
     world.component::<SetupDef>();

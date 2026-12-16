@@ -19,7 +19,7 @@ fn render_fold_evidence_5888() {
         for width in [1366.0_f32, 1024.0] {
             for (scene, tabs) in [("open", vec![]), ("browser_folded", vec![Tab::Browser]), ("both_folded", vec![Tab::Browser, Tab::Properties])] {
                 let mut h = Harness::builder().with_size(Vec2::new(width, 768.0)).build_ui_state(frame, ShellUi::seeded());
-                theme_set(&h.state_mut().state.world, &ThemeRef::Named(theme.to_owned()));
+                theme_set(&mut h.state_mut().state.session_prefs, &ThemeRef::Named(theme.to_owned()));
                 h.run_steps(3);
                 crate::actions::target(&mut h.state_mut().state, UiTarget::Operation("Contour1".into()));
                 h.run_steps(2);

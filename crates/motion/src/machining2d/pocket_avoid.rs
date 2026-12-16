@@ -7,7 +7,6 @@ use camcraft_sim::verify::{AVOID_PAD, AvoidSpec};
 use crate::cl::{PathBuilder, Toolpath};
 use crate::geo2d::{Point2, Region};
 use crate::geometry::Point3;
-
 use super::GenError;
 use super::arc_proof::ProofTally;
 use super::arcs::{ARC_FIT_TOL, Seg, fit_arcs};
@@ -185,8 +184,9 @@ pub(super) fn pocket_avoid_over(
     let mut noted_relief_misses: Vec<Point2> = Vec::new();
     let mut tally = FilletTally::default();
     let mut proof = ProofTally::default();
-
+    crate::progress::expect(zs.len()); // #6956: one progress step per level
     for &z in &zs {
+        crate::cancel::check()?; // #6956: a cancelled job stops at the next level
         let ko = avoid.keepout_region(z, z, AVOID_PAD).map_err(GenError::Invalid)?;
         // Check overhead protected obstacles across the full descent/final-lift envelope up to clearance_z.
         let top_above = p.clearance_z.max(z);

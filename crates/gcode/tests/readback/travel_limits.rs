@@ -43,7 +43,8 @@ fn an_axis_that_no_move_writes_is_not_checked() {
 fn a_program_written_exactly_at_the_limit_passes() {
     let r = fanuc_pocket().with_travel(x_stroke(4.0, 26.0)).run();
     assert_eq!(status(&r, RuleId::TravelLimits), Status::Pass, "{:#?}", r.findings);
-    let top = 1.7131 * 25.4;
+    // The largest X word of the inch contour: its lead start (#7026).
+    let top = 1.7193 * 25.4;
     let inch = fanuc_contour_inch();
     let r = inch.with_travel(x_stroke(-100.0, top)).run();
     assert_eq!(status(&r, RuleId::TravelLimits), Status::Pass, "{:#?}", r.findings);
@@ -62,7 +63,8 @@ fn half_an_output_step_past_the_limit_passes_and_more_fails_in_mm() {
 
 #[test]
 fn half_an_output_step_past_the_limit_passes_and_more_fails_in_inch() {
-    let top = 1.7131 * 25.4;
+    // The largest X word of the inch contour: its lead start (#7026).
+    let top = 1.7193 * 25.4;
     let case = fanuc_contour_inch();
     let inside = case.with_travel(x_stroke(-100.0, top - HALF_STEP_MM_INCH * 0.8)).run();
     assert_eq!(status(&inside, RuleId::TravelLimits), Status::Pass, "{:#?}", inside.findings);

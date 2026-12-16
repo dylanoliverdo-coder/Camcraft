@@ -170,9 +170,13 @@ fn a_tool_refusal_stands_in_the_shape_window_above_the_shape() {
         .find(|n| n.accesskit_node().label().as_deref() == Some(title.as_str()))
         .expect("the shape window")
         .rect();
-    // The status line repeats the text; the window's own line is the one inside it.
+    // #6300: the window's own line is the word; the reason is a row of the card.
+    assert!(
+        h.query_all_by_label_contains("Pinned tool refusal.").map(|n| n.rect()).all(|r| !win.contains_rect(r)),
+        "the reason is not inside the window"
+    );
     let msg = h
-        .query_all_by_label_contains("Pinned tool refusal.")
+        .query_all_by_label("Refused - see Issues")
         .map(|n| n.rect())
         .find(|r| win.contains_rect(*r))
         .unwrap_or_else(|| panic!("the refusal is not on screen inside the window {win:?}"));

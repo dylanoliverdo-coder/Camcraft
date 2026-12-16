@@ -112,13 +112,8 @@ fn footer(ui: &mut Ui, state: &mut State, summary: bool) {
     if !exists && !block.is_empty() {
         ui.label(&block);
     }
-    if let Some(msg) = state.error_for(ErrorScope::Tool).map(str::to_owned) {
-        super::error_text::error_text(
-            ui,
-            super::colorvision::text_inks(ui, &state.world).error,
-            &msg,
-        );
-    }
+    // #6300: the word; the reason is a row of the Issues card.
+    super::issues_card::tool_library_reasons::refusal_word(ui, state);
     ui.horizontal(|ui| {
         if exists && !summary {
             let recipe_refusal = (state.tool_ui.tool_kind() == camcraft_app::tools::ToolKind::Waterjet)

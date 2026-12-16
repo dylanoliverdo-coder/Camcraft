@@ -178,10 +178,18 @@ fn the_default_bottom_radius_echoes_its_valid_zero() {
     if let OpParams::RotaryParallel { bottom_r, .. } = &mut state.op_ui.params {
         *bottom_r = None;
     }
+    // The kit tab strip paints in the kit's faces: install them once, as the app's theme does.
+    let mut fonts = false;
     let mut h = Harness::builder()
         .with_size(Vec2::new(620.0, 1400.0))
         .build_ui_state(
-            |ui, st: &mut State| super::pages::properties(ui, st, &super::theme::current()),
+            move |ui, st: &mut State| {
+                if !fonts {
+                    solidcraft_look::fonts::install(ui.ctx());
+                    fonts = true;
+                }
+                super::pages::properties(ui, st, &super::theme::current());
+            },
             state,
         );
     h.run();

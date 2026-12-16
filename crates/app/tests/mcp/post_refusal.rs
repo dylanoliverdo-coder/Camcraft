@@ -75,6 +75,37 @@ fn the_per_operation_refusal_says_only_that_nothing_was_written() {
     assert!(!why.contains("earlier") && !why.contains("unchanged"), "{why}");
     assert_eq!(std::fs::read_to_string(&kept).expect("read"), OLD, "the file in the folder stays");
 }
+/// #6879: a post refused under a change takes the change back through the
+/// history. The refused post leaves the redo stack as it was, and its entry
+/// still re-applies.
+#[test]
+fn a_refused_post_under_a_change_leaves_the_redo_stack_as_it_was() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let target = dir.path().join("job.nc");
+    let mut c = Client::new();
+    // One committed command, then an undo: the redo stack holds its entry.
+    c.ok("set_stock", json!({ "box": { "dx": 60.0, "dy": 40.0, "dz": 20.0 } }));
+    c.ok("undo", json!({}));
+    assert_eq!(c.ok("get_job", json!({}))["can_redo"], json!(true));
+
+    // The document has no operation, so the post is refused. The choice
+    // differs from the document default, so the post runs under the
+    // undoable change command.
+    let why = c.refused(
+        "post",
+        json!({ "output": target.display().to_string(), "post": "Fanuc", "between_setups": "continue" }),
+    );
+    assert!(why.contains("no operations to post"), "{why}");
+    assert!(!target.exists(), "the refusal writes no file");
+
+    // The change command left no undo step, and the redo entry survived.
+    let job = c.ok("get_job", json!({}));
+    assert_eq!(job["can_redo"], json!(true), "the redo stack survived the refusal");
+    assert_eq!(job["can_undo"], json!(false), "the change command left no undo step");
+    c.ok("redo", json!({}));
+    assert_eq!(c.ok("get_job", json!({}))["can_undo"], json!(true), "the redo entry still re-applies");
+}
+
 // #6126: a long warning list of a blocked post, grouped.
 #[path = "post_refusal_groups.rs"]
 mod groups;

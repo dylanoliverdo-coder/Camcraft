@@ -123,10 +123,9 @@ pub(super) fn add_operation(env: &mut Env, a: &Map<String, Value>) -> Result<Val
     let label = KindInfo::ALL.get(kind).map_or("Operation", |k| k.label);
     let name = match opt_str(a, "name")? {
         Some(n) => n.to_owned(),
-        None => (1..)
-            .map(|n| format!("{label}{n}"))
-            .find(|c| model::name_is_free(&env.world, c))
-            .unwrap_or_else(|| label.to_owned()),
+        // #6882: the one free-name rule, as the UI quick-add's; a fully
+        // taken range refuses instead of reusing a taken name.
+        None => operation::free_name(&env.world, label).ok_or_else(|| format!("no free name for {label}"))?,
     };
     let src = match opt_str(a, "source")? {
         None => SrcRef::Stock,
@@ -134,16 +133,14 @@ pub(super) fn add_operation(env: &mut Env, a: &Map<String, Value>) -> Result<Val
         Some(s) => SrcRef::Entity(s.to_owned()),
     };
     let mut params = seed(kind);
-    // The seed helix follows the tool, as the app's quick-add does.
+    // #6882: the one seed chain, as the UI quick-add applies it; an
+    // explicit params patch below still wins. The two front ends state
+    // their tool default here too: an agent names its tool, the ribbon
+    // picks the newest that fits the kind.
     if let Some(t) = model::find_by_name(&env.world, tool).and_then(|e| model::tool_of(&env.world, &e)) {
-        operation::seed_helix_for_tool(&mut params, t.diameter);
-        operation::seed_slot_for_tool(&mut params, t.diameter);
-        // #1531: a flat end mill or bull-nose 3D Finish starts on Waterline.
-        operation::finish3d_tool::seed_finish3d_for_tool(&mut params, t.kind);
-        // #890: the feed from the tool's row for the document material;
-        // an explicit params patch below still wins.
-        crate::cutting_rows::seed_feed_for_tool(&env.world, &mut params, &t);
+        operation::seed_for_tool(&env.world, &mut params, &t);
     }
+    operation::seed_condition(&env.world, tool, &mut params);
     // #6883: the patch is read and checked by the command's own door.
     let cmd = CreateOperation::with_params_patch(&env.world, &name, tool, src, params, a.get("params")).map_err(cmd_err)?;
     let after = opt_str(a, "after")?.map(super::program_entry_tools::parse_after).transpose()?;
@@ -176,14 +173,14 @@ pub(super) fn edit_operation(env: &mut Env, a: &Map<String, Value>) -> Result<Va
     super::program_entry_tools::apply_edit(env, pcmd, &key, after)?;
     let updated = model::operation_of(&env.world, &e);
     let params = updated.as_ref().map(|o| project::params_to_json(&o.params));
-    let status = crate::operation::status_of(&env.world, &e);
     let mut out = json!({
         "operation": key,
-        "status": crate::script::api::st_str(status),
         "spindle_rpm": updated.as_ref().and_then(|o| o.spindle_rpm),
         "params": params,
         "after": updated.as_ref().map(|o| o.after),
     });
+    // #6123: the same word as get_job (a refusal, `incomplete` with its count).
+    super::do_not_touch::put_status(&env.world, &e, crate::operation::status_of(&env.world, &e), &mut out);
     clearance_warning(env, &key, &mut out);
     Ok(out)
 }

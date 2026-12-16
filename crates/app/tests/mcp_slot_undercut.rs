@@ -16,6 +16,9 @@
 //! edit_operation, verify findings).
 
 mod undercut_support;
+// #6123: the exact status word of a current operation row.
+#[path = "common/status_word.rs"]
+mod status_word;
 
 use serde_json::{json, Value};
 use std::path::Path;
@@ -180,11 +183,9 @@ fn a_t_slot_collar_must_fit_the_neck_slot_below_the_roof() {
     ];
     c.ok("set_tool_cutter_profile", json!({ "tool": "TS-20", "points": above_roof }));
     let generated = c.ok("generate", json!({ "name": "Undercut" }));
-    let statuses: Vec<&Value> = generated["generated"]
-        .as_array()
-        .map(|items| items.iter().map(|item| &item["status"]).collect())
-        .unwrap_or_default();
-    assert_eq!(statuses, vec![&json!("ok")], "{generated}");
+    assert_eq!(generated["generated"].as_array().map(Vec::len), Some(1), "{generated}");
+    let ver = c.ok("verify", json!({ "name": "Undercut" }));
+    status_word::assert_word(&generated["generated"][0], &ver);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

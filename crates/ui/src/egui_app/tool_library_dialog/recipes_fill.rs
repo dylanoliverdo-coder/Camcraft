@@ -10,6 +10,7 @@
 
 use camcraft_app::cutting;
 use camcraft_app::machine::Machine;
+use camcraft_app::tool_cutting_inverse;
 use camcraft_app::tool_cutting_rows::CuttingRow;
 use camcraft_app::tools::{ToolKind, WorkMaterial};
 
@@ -32,8 +33,7 @@ pub(crate) fn rotating(kind: ToolKind) -> bool {
 /// diameter or the spindle speed is not above zero.
 #[must_use]
 pub(crate) fn surface_speed(d: f64, rpm: f64) -> Option<f64> {
-    (d > 0.0 && rpm > 0.0 && d.is_finite() && rpm.is_finite())
-        .then(|| std::f64::consts::PI * d * rpm / 1000.0)
+    (d > 0.0 && rpm > 0.0 && d.is_finite() && rpm.is_finite()).then(|| tool_cutting_inverse::surface_speed(d, rpm))
 }
 
 /// Feed per tooth, mm: fz = F / (n x z). `None` when the spindle speed
@@ -41,7 +41,7 @@ pub(crate) fn surface_speed(d: f64, rpm: f64) -> Option<f64> {
 #[must_use]
 pub(crate) fn feed_per_tooth(feed: f64, rpm: f64, flutes: Option<u32>) -> Option<f64> {
     let z = flutes.filter(|z| *z > 0)?;
-    (rpm > 0.0 && rpm.is_finite() && feed.is_finite()).then(|| feed / (rpm * f64::from(z)))
+    (rpm > 0.0 && rpm.is_finite() && feed.is_finite()).then(|| tool_cutting_inverse::feed_per_tooth(feed, rpm, z))
 }
 
 /// Whether `rows` has a plain row that names material `m`.

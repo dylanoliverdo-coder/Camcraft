@@ -38,7 +38,7 @@ fn guided_modal_title_uses_the_theme_text_ink_without_taking_step_focus() {
         (ThemeRef::Dark, theme::Tokens::DARK.text),
         (ThemeRef::Named("light".into()), theme::Tokens::LIGHT.text),
     ] {
-        theme_set(&h.state().state.world, &theme_ref);
+        theme_set(&mut h.state_mut().state.session_prefs, &theme_ref);
         h.run_steps(3);
         assert!(
             h.output()
@@ -48,7 +48,7 @@ fn guided_modal_title_uses_the_theme_text_ink_without_taking_step_focus() {
         );
         assert!(h.get_by_label(focused_step).is_focused());
     }
-    theme_set(&h.state().state.world, &ThemeRef::Dark);
+    theme_set(&mut h.state_mut().state.session_prefs, &ThemeRef::Dark);
     h.run();
 }
 

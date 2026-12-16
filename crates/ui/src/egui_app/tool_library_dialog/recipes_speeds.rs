@@ -11,6 +11,7 @@
 
 use egui::{RichText, Ui};
 
+use camcraft_app::tool_cutting;
 use camcraft_app::tool_cutting_rows::{CuttingRow, material_label};
 use camcraft_app::units::Unit;
 
@@ -54,7 +55,7 @@ pub(crate) fn rpm_for(vc: f64, d: f64) -> Result<f64, &'static str> {
     if !(vc >= 0.0 && vc.is_finite()) {
         return Err("A surface speed is zero or more.");
     }
-    Ok(vc * 1000.0 / (std::f64::consts::PI * d))
+    Ok(tool_cutting::rpm_for(vc, d))
 }
 
 /// The feed (mm/min) for chip load `fz` (mm) at `rpm` on `flutes`:
@@ -71,7 +72,7 @@ pub(crate) fn feed_for(fz: f64, rpm: f64, flutes: Option<u32>) -> Result<f64, &'
     if !(fz >= 0.0 && fz.is_finite()) {
         return Err("A chip load is zero or more.");
     }
-    Ok(fz * f64::from(z) * rpm)
+    Ok(tool_cutting::feed_for(fz, z, rpm))
 }
 
 /// #4456: the cells of the line under one table row: a short label under

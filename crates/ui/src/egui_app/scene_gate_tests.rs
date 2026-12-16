@@ -112,7 +112,7 @@ fn each_changed_input_uploads_once() {
     step(&mut state, "show all off", &|st: &mut State| st.show_all_paths = false, Some(true));
     step(&mut state, "show all on", &|st: &mut State| st.show_all_paths = true, Some(true));
     step(&mut state, "palette", &|st: &mut State| {
-        color_vision_set(&st.world, ColorVision::Tritan);
+        color_vision_set(&mut st.session_prefs, ColorVision::Tritan);
     }, Some(true));
     // The theme's ground is a key of the path lines: they are built
     // again, and the gate checks them by their content.

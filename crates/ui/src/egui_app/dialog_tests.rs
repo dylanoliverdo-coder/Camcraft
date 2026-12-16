@@ -338,7 +338,7 @@ fn a_setting_the_kind_ignores_is_said_not_swallowed() {
     let drill = camcraft_app::operation::KindInfo::ALL.iter().position(|k| k.label == "Drill").expect("drill kind");
     harness.state_mut().op_ui.params = crate::operations::retype(&cur, drill);
     harness.run();
-    assert!(harness.query_by_label_contains("Boundary settings do not apply to it: Drill rides its hole list").is_some());
+    assert!(crate::egui_app::issues_card::rows::collect(harness.state()).iter().any(|r| r.cause.contains("boundary settings do not apply to it: Drill rides its hole list")) && harness.query_by_label(crate::egui_app::boundary::NOT_USED).is_some());
 }
 
 #[test]

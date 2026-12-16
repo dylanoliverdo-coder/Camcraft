@@ -9,7 +9,8 @@ use camcraft_app::units::Unit;
 
 use crate::state::{CommandKind, FixtureProfileDraft, ProfileKindChoice};
 
-use super::fields::{num_by, num_plain_by};
+use super::fields::{num_by, num_plain_row, num_row};
+use super::layout::prop_row;
 
 /// Outcome returned by [`body`] to the library window.
 pub(super) enum ProfileDialogAct {
@@ -109,16 +110,10 @@ pub(super) fn body(
         }
     });
     ui.add_space(4.0);
-    egui::Grid::new("profile-dlg-place").num_columns(2).show(ui, |ui| {
-        for (k, axis) in ["Origin X", "Origin Y", "Origin Z"].iter().enumerate() {
-            let l = ui.label(*axis);
-            num_by(ui, u, &mut d.pos[k], l.id);
-            ui.end_row();
-        }
-        let l = ui.label("Turn about Z (yaw)");
-        num_plain_by(ui, &mut d.yaw_deg, l.id);
-        ui.end_row();
-    });
+    for (k, axis) in ["Origin X", "Origin Y", "Origin Z"].iter().enumerate() {
+        prop_row(ui, axis, |ui| num_row(ui, u, &mut d.pos[k]));
+    }
+    prop_row(ui, "Turn about Z (yaw)", |ui| num_plain_row(ui, &mut d.yaw_deg));
     if let Some(err) = &d.error {
         super::error_text::error_text(ui, ui.visuals().error_fg_color, err);
     }

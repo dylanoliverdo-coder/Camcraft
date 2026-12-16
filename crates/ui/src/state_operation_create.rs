@@ -3,20 +3,18 @@
 
 use camcraft_app::commands::ApplyCutRecipe;
 use camcraft_app::cut_recipe::CutRecipe;
-use camcraft_app::model;
 use camcraft_app::operation::SrcRef;
 
 use super::{ErrorScope, State};
 
 impl State {
-    /// The first free `<label><n>` name, by the same door as each fresh
-    /// name (`model::name_is_free`: entities, model groups and shared
-    /// geometry). `None` only when no serial is free: the caller refuses
-    /// and never reuses a taken name.
+    /// The first free `<label><n>` name, through the app's one free-name
+    /// rule (`camcraft_app::operation::free_name`, #6882): the same door
+    /// as each fresh name (`model::name_is_free`: entities, model groups
+    /// and shared geometry), serials `1..=u32::MAX`. `None` only when no
+    /// serial is free: the caller refuses and never reuses a taken name.
     pub(crate) fn next_operation_name(&self, label: &str) -> Option<String> {
-        (1..=u32::MAX)
-            .map(|serial| format!("{label}{serial}"))
-            .find(|candidate| model::name_is_free(&self.world, candidate))
+        camcraft_app::operation::free_name(&self.world, label)
     }
 
     pub(super) fn apply_cut_recipe(&mut self, recipe: &CutRecipe, src: SrcRef) {

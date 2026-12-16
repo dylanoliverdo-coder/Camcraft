@@ -113,6 +113,8 @@ pub struct UpdateModel {
     /// #3915: picks that follow their faces by SolidCraft name, decided in
     /// `with_source_faces` and traded in this same undo step.
     follow: super::update_model_follow::Follow,
+    /// #6374: the modeled threads of each mesh, traded with the facets (`with_threads`).
+    pub(crate) threads: crate::modeled_threads::Swap,
 }
 
 impl UpdateModel {
@@ -187,6 +189,7 @@ impl UpdateModel {
                 .map(|d| Box::new((d, crate::plate::mount::Unmounts::of(world, name)))),
             marks: super::stock_source_only::MarkDrops::of(world, name),
             follow: super::update_model_follow::Follow::snapshot(world, name),
+            threads: crate::modeled_threads::Swap::of(world, &entity),
         })
     }
 
@@ -222,12 +225,12 @@ impl UpdateModel {
         self
     }
 
-    /// Keep the fidelity the model already carries (#864): for an update
-    /// that reshapes the same facets (a repair), which makes them no
-    /// truer to the surface they were imported from. The SolidCraft face
-    /// names are not kept (#3915): their ranges described the old facets.
+    /// Keep the fidelity the model already carries (#864): for an update that reshapes the same facets
+    /// (a repair), which makes them no truer to their surface. The SolidCraft face names are not kept
+    /// (#3915); the modeled threads stay, their facet ranges void (#6374).
     #[must_use]
     pub fn keeping_fidelity(mut self) -> Self {
+        self.threads = self.threads.keeping();
         self.coarse_mm = self.prev_coarse_mm;
         self.file_tolerance = self.prev_file_tolerance;
         self.coarse_cause = self.prev_coarse_cause;
@@ -338,6 +341,7 @@ impl Command for UpdateModel {
         crate::model_source::set(world, &entity, self.source.as_ref());
         crate::source_faces::set(world, &entity, self.source_faces.as_ref());
         crate::brep_faces::set(world, &entity, self.brep_faces.as_ref());
+        self.threads.apply(world, &entity);
         // Propagation (M3.1 B): the derived stock's copy is local-frame
         // facets - the very mesh above (SetStock's copy law) - and the
         // stock's own placement is never touched: re-importing a model
@@ -380,6 +384,7 @@ impl Command for UpdateModel {
             crate::model_source::set(world, &entity, self.prev_source.as_ref());
             crate::source_faces::set(world, &entity, self.prev_source_faces.as_ref());
             crate::brep_faces::set(world, &entity, self.prev_brep_faces.as_ref());
+            self.threads.invert(world, &entity);
             if let Some(p) = &self.plate {
                 entity.entity_view(world).set(p.0.clone());
                 p.1.write(world, false);

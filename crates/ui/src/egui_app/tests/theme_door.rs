@@ -51,7 +51,7 @@ fn the_theme_door_switches_the_theme_and_undo_leaves_it() {
     let _g = snapshot_guard();
     let mut harness = shell_harness();
     harness.run();
-    assert_eq!(theme_of(&harness.state().state.world), ThemeRef::Dark);
+    assert_eq!(theme_of(&harness.state().state.session_prefs), ThemeRef::Dark);
     harness.get_by_role_and_label(egui::accesskit::Role::Button, "Theme").click();
     harness.run_steps(2);
     assert!(harness.state().state.ribbon_theme_open, "pressing the door opens its list");
@@ -62,16 +62,16 @@ fn the_theme_door_switches_the_theme_and_undo_leaves_it() {
     harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Light").click();
     harness.run_steps(2);
     assert!(!harness.state().state.ribbon_theme_open, "a choice closes the list");
-    assert_eq!(theme_of(&harness.state().state.world), ThemeRef::Named("light".into()));
+    assert_eq!(theme_of(&harness.state().state.session_prefs), ThemeRef::Named("light".into()));
     // #877: the theme is the user's preference, not a document edit, so
     // Ctrl+Z does not take it back.
     harness.state_mut().state.pending.push_back(CommandKind::Undo);
     harness.run_steps(3);
-    assert_eq!(theme_of(&harness.state().state.world), ThemeRef::Named("light".into()), "undo leaves the theme");
+    assert_eq!(theme_of(&harness.state().state.session_prefs), ThemeRef::Named("light".into()), "undo leaves the theme");
     // Leave the house look for whatever frame follows.
     harness.state_mut().state.pending.push_back(CommandKind::SelectTheme(ThemeRef::Dark));
     harness.run_steps(3);
-    assert_eq!(theme_of(&harness.state().state.world), ThemeRef::Dark);
+    assert_eq!(theme_of(&harness.state().state.session_prefs), ThemeRef::Dark);
 }
 
 #[test]
@@ -82,10 +82,10 @@ fn the_theme_door_carries_the_colour_vision_modes() {
     assert!(super::menu_acts::run_until(&mut harness, |h| h.query_by_role_and_label(egui::accesskit::Role::CheckBox, "Deuteranopia").is_some()));
     harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Deuteranopia").click();
     harness.run_steps(2);
-    assert_eq!(color_vision_of(&harness.state().state.world), ColorVision::Deutan);
+    assert_eq!(color_vision_of(&harness.state().state.session_prefs), ColorVision::Deutan);
     harness.state_mut().state.pending.push_back(CommandKind::Undo);
     harness.run_steps(3);
-    assert_eq!(color_vision_of(&harness.state().state.world), ColorVision::Deutan, "undo leaves the mode (#877)");
+    assert_eq!(color_vision_of(&harness.state().state.session_prefs), ColorVision::Deutan, "undo leaves the mode (#877)");
 }
 
 /// #5964: the door's list stays short - the kit's themes are in the

@@ -87,7 +87,7 @@ impl PostRefusal {
 /// end the notice, never the refusal.
 pub(crate) fn details(ctx: &egui::Context, state: &mut State) {
     let doc_version = state.doc_version;
-    let error_ink = super::colorvision::palette_of(&state.world).text_on(super::theme::current().ink).error;
+    let error_ink = super::colorvision::palette_of(&state.session_prefs).text_on(super::theme::current().ink).error;
     let Some(refusal) = state.post_refusal.as_mut().filter(|r| r.details_open) else {
         return;
     };

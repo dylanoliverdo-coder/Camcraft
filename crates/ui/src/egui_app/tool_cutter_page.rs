@@ -88,7 +88,7 @@ fn cutter_controls(ui: &mut Ui, state: &mut State, u: Unit) {
 /// The points table and the flat side view, with the live refusal.
 fn cutter_view(ui: &mut Ui, state: &mut State, u: Unit) {
     let custom = state.tool_cutter_ui.custom;
-    let ink = super::colorvision::text_inks(ui, &state.world).error;
+    let ink = super::colorvision::text_inks(ui, &state.session_prefs).error;
     let (insert, remove) = points::show(ui, points::CUTTER, &mut state.tool_cutter_ui.points, u, custom, ink);
     if let Some(i) = insert {
         state.insert_cutter_point(i);
