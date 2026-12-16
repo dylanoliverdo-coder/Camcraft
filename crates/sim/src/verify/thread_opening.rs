@@ -229,7 +229,7 @@ mod tests {
     fn bore() -> ThreadBore {
         ThreadBore {
             xy: Point2::new(0.0, 0.0), minor: 5.0, major: 5.5, top: 20.0,
-            exit: None, opening_floor: Some(10.0),
+            exit: None, opening_floor: Some(10.0), insert: None,
         }
     }
 
@@ -291,7 +291,7 @@ mod tests {
     const RING: f64 = 5.25;
 
     fn mouth_bore() -> ThreadBore {
-        ThreadBore { xy: Point2::new(0.0, 0.0), minor: RIM, major: RIM + 0.5413, top: 20.0, exit: None, opening_floor: Some(10.0) }
+        ThreadBore { xy: Point2::new(0.0, 0.0), minor: RIM, major: RIM + 0.5413, top: 20.0, exit: None, opening_floor: Some(10.0), insert: None }
     }
 
     /// A 30 x 30 plate, Z 0..20, with a blind bore of radius [`RIM`] down to

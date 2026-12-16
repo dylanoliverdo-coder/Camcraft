@@ -195,6 +195,7 @@ fn thread(h: Hole) -> OpParams {
         top_z: Height::fixed(TOP), bottom_z: None, infeed: 0.1, feed: 300.0, plunge_feed: 150.0,
         climb: true, holes: vec![h], pitch: None, hand: camcraft_app::cl::ThreadHand::Right,
         external: false, passes: camcraft_app::machining2d::ThreadPasses::default(),
+        insert: None,
         picks: Default::default(),
     }
 }

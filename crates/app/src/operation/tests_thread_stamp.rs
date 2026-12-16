@@ -30,6 +30,7 @@ fn thread(passes: ThreadPasses) -> OpParams {
         hand: crate::cl::ThreadHand::Right,
         external: false,
         passes,
+        insert: None,
         picks: Default::default(),
     }
 }

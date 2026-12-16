@@ -3896,7 +3896,11 @@ fn run_job_arms(job: GenJob) -> Result<(Toolpath, Vec<Warning>), GenError> {
             } else {
                 let region = region_for_job(&mut picked_region, &mut section_z, &src, &params, m_gen, frame.as_ref())?;
                 thread_round = super::thread_op::walls_round(&m_gen.facets, &plan);
-                if thread_round { super::thread_rims::major_rims(region, holes, plan.depth())? } else { region }
+                let insert = match &params {
+                    OpParams::Thread { insert, .. } => insert.map(|i| i.nominal_radius()),
+                    _ => None,
+                };
+                if thread_round { super::thread_rims::major_rims(region, holes, plan.depth(), insert)? } else { region }
             };
             let path = machining2d::thread_mill(&plan)?;
             // #1557: one pitch past an internal through hole unless stated.

@@ -81,7 +81,7 @@ fn list_operation_types_names_the_optional_fields_and_enum_words() {
     }
 
     // The flattened kinds: the thread's pass keys and its own optional ones.
-    for name in ["pass_schedule", "spring_passes", "pitch", "break_through"] {
+    for name in ["pass_schedule", "spring_passes", "pitch", "break_through", "insert"] {
         field(&kinds, "thread", name);
     }
     assert!(values(field(&kinds, "thread", "pass_schedule")).contains(&"constant_area"));

@@ -43,7 +43,7 @@ fn depth_of(tool: &Tool, pitch: f64, external: bool) -> f64 {
 /// stated or not set yet (#7153: the generator names those one).
 #[must_use]
 pub fn door(tool: &Tool, params: &OpParams) -> Option<String> {
-    let OpParams::Thread { pitch, infeed, holes, external, bottom_z, passes, top_z, .. } = params else {
+    let OpParams::Thread { pitch, infeed, holes, external, bottom_z, passes, top_z, insert, .. } = params else {
         return None;
     };
     if !form::is_thread_mill(tool.kind) {
@@ -98,6 +98,11 @@ pub fn door(tool: &Tool, params: &OpParams) -> Option<String> {
     }
     // #988: the pass control against this thread's depth.
     if let Some(why) = passes.refusal(Some(h), *infeed) {
+        return Some(why);
+    }
+    // A declared wire thread insert is a grant: bounded before any
+    // verdict reads it (`ThreadInsert::refusal`).
+    if let Some(why) = insert.and_then(|i| i.refusal(pitch, tool.thread_form, *external, holes)) {
         return Some(why);
     }
     no_air(Some(h)).or_else(|| super::thread_r_plane::door(*top_z, holes, *external)).or_else(|| {
@@ -266,6 +271,40 @@ pub(super) fn root_cutter(cutter: Cutter, tool: &Tool, params: &OpParams) -> Cut
     }
 }
 
+/// The wire-insert bores the program sim credits for an internal Thread
+/// `params` that declares an insert the door passes
+/// ([`super::ThreadInsert::refusal`]), on an upright op: per hole, the
+/// insert's nominal radius the model draws, the major circle the thread
+/// is cut to (the solid law's own `thread_rims::thread_bores` reading),
+/// the entry, and the deepest the cutter goes - a blind hole's floor, or
+/// a through hole's exit less its run-out (#1557: the stated
+/// break-through, else one pitch). Empty for every other op.
+#[must_use]
+pub fn insert_bores(tool: &Tool, params: &OpParams) -> Vec<camcraft_sim::stock_sim::InsertBore> {
+    let OpParams::Thread { holes, pitch, external: false, insert: Some(insert), passes, break_through, .. } = params else {
+        return Vec::new();
+    };
+    if params.tilt().is_some() || !form::is_thread_mill(tool.kind) {
+        return Vec::new();
+    }
+    let Ok(p) = form::resolve_pitch(tool, *pitch) else { return Vec::new() };
+    if insert.refusal(p, tool.thread_form, false, holes).is_some() {
+        return Vec::new();
+    }
+    let depth = depth_of(tool, p, false) - passes.allowance;
+    holes
+        .iter()
+        .map(|h| camcraft_sim::stock_sim::InsertBore {
+            x: h.xy.x,
+            y: h.xy.y,
+            nominal: insert.nominal_radius(),
+            major: h.radius + depth,
+            top: h.entry_z,
+            floor: if h.through { h.floor_z - break_through.unwrap_or(p) } else { h.floor_z },
+        })
+        .collect()
+}
+
 /// The radius the program simulation sweeps for `tool` under `params`:
 /// the tool's own certain removal (`tool_law::cutting_radius`), except
 /// an external Thread operation (#985), whose tooth roots stand the
@@ -325,6 +364,7 @@ mod tests {
             hand: ThreadHand::Right,
             external: false,
             passes: crate::machining2d::ThreadPasses::default(),
+            insert: None,
             picks: Default::default(),
         }
     }
