@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/app", "crates/cl", "crates/gcode", "crates/motion", "crates/post", "crates/sim",
   "crates/simview", "crates/tools", "crates/ui", "crates/ui-kit", "crates/geometry", "crates/kernel", "crates/gpu",
-  "crates/pathkernel", "crates/i18n", "xtask"]
+  "crates/pathkernel", "crates/i18n", "crates/nc-editor", "xtask"]
 
 [workspace.package]
 version = "0.32.0"

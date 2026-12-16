@@ -1052,6 +1052,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "camcraft-nc-editor"
+version = "0.32.0"
+dependencies = [
+ "base64 0.22.1",
+ "camcraft-gcode",
+ "camcraft-ui-kit",
+ "eframe",
+ "egui",
+ "reqwest",
+ "serde_json",
+ "sha2",
+ "winit",
+]
+
+[[package]]
 name = "camcraft-pathkernel"
 version = "0.32.0"
 dependencies = [
@@ -2107,6 +2122,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "07bbe89c50d7a535e539b8c17bc0b49bdb77747034daa8087407d655f3f7cc1d"
 dependencies = [
  "futures-core",
+ "futures-sink",
 ]
 
 [[package]]
@@ -2159,6 +2175,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "futures-sink"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1944426bf7d03f1d14f708785e4b33efd750b36d48a157b836b3efc15ede8e1d"
+
+[[package]]
 name = "futures-task"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2173,6 +2195,7 @@ dependencies = [
  "futures-core",
  "futures-io",
  "futures-macro",
+ "futures-sink",
  "futures-task",
  "memchr 2.8.3",
  "pin-project-lite",
@@ -4484,7 +4507,9 @@ checksum = "eddd3ca559203180a307f12d114c268abf583f59b03cb906fd0b3ff8646c1147"
 dependencies = [
  "base64 0.22.1",
  "bytes",
+ "futures-channel",
  "futures-core",
+ "futures-util",
  "http",
  "http-body",
  "http-body-util",

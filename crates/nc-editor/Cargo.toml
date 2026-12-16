@@ -1,0 +1,24 @@
+[package]
+name = "camcraft-nc-editor"
+description = "A posted-program (NC) editor window: opens the file a CAM system hands it, colours and checks the G-code with camcraft-gcode, keeps local drafts and writes back only over the bytes it opened. Clean-room implementation, public sources only."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+camcraft-gcode = { workspace = true }
+camcraft-ui-kit = { workspace = true }
+egui = { workspace = true }
+serde_json = { workspace = true }
+# The Hub connection: the workspace client (rustls, no proxy discovery), blocking on the editor's worker thread.
+reqwest = { workspace = true, features = ["blocking", "json"] }
+sha2 = "0.11"
+base64 = "0.22"
+# The window: eframe's native runner, as the ui-kit gallery runs it. winit is named only
+# for its default features (eframe turns them off).
+eframe = { workspace = true }
+winit = { workspace = true }
+
+[[bin]]
+name = "nc-editor"
+path = "src/main.rs"
