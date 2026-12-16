@@ -122,7 +122,7 @@ pub fn answer_ok(sent: &Value, doc: &Value) -> Result<(), String> {
         return Err("Shop Hub answered in a form this editor does not read. Update the editor or the Hub.".to_owned());
     }
     let echoed = doc.get("nc").map(|n| s(n, "sha256")).unwrap_or("");
-    if !matches!(s(doc, "verdict"), "no_sheet") && echoed != s(sent, "sha256") {
+    if echoed != s(sent, "sha256") {
         return Err("Shop Hub answered for other bytes than this post. Check the post again.".to_owned());
     }
     Ok(())
@@ -304,6 +304,8 @@ mod tests {
         assert!(answer_ok(&sent, &mine).is_ok());
         let other = json!({"schema": "nc-setup-sheet/1", "verdict": "pass", "nc": {"sha256": "00"}});
         assert!(answer_ok(&sent, &other).is_err());
+        let none = json!({"schema": "nc-setup-sheet/1", "verdict": "no_sheet", "nc": {"sha256": "00"}});
+        assert!(answer_ok(&sent, &none).is_err(), "no_sheet echoes the bytes too");
         assert!(answer_ok(&sent, &json!({"verdict": "pass"})).is_err(), "no schema");
     }
 

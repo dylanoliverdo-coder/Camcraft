@@ -25,6 +25,7 @@ enum Got {
 /// The timer's key, exactly as the sheet answer names it.
 #[derive(Clone, Default)]
 struct TimerRef {
+    said: String,
     part: String,
     revision: String,
     group: String,
@@ -141,6 +142,7 @@ impl HubPane {
                         self.note.clear();
                         self.machine.clear();
                         self.timer_ref = doc.get("timer").filter(|t| t.is_object()).map(|t| TimerRef {
+                            said: s(t, "said").to_owned(),
                             part: s(t, "part").to_owned(),
                             revision: s(t, "revision").to_owned(),
                             group: s(t, "group").to_owned(),
@@ -234,6 +236,9 @@ impl HubPane {
         let Some(t) = self.timer.clone() else { return };
         let Some(r) = self.timer_ref.clone() else { return };
         ui.strong("Setup timer");
+        if !r.said.is_empty() {
+            ui.label(r.said.as_str());
+        }
         if let Some(b) = t.get("baseline").filter(|b| b.is_object()) {
             let num = |k: &str| b.get(k).and_then(Value::as_f64);
             if let (Some(m), Some(n)) = (num("median_h"), num("jobs")) {
@@ -328,7 +333,7 @@ fn sheet_ui(ui: &mut egui::Ui, doc: &Value, origin: &str) {
 }
 
 /// One gate row as a line: a string as it is; an object's plain values as
-/// `key: value` (empty strings and nested values left out).
+/// `key: value` (lists joined; empty strings and nested objects left out).
 fn row_words(row: &Value) -> String {
     match row {
         Value::String(t) => t.clone(),
@@ -338,6 +343,10 @@ fn row_words(row: &Value) -> String {
                 Value::String(t) if !t.is_empty() => Some(format!("{k}: {t}")),
                 Value::Number(n) => Some(format!("{k}: {n}")),
                 Value::Bool(b) => Some(format!("{k}: {b}")),
+                Value::Array(a) if !a.is_empty() => Some(format!(
+                    "{k}: {}",
+                    a.iter().map(|x| x.as_str().map_or_else(|| x.to_string(), str::to_owned)).collect::<Vec<_>>().join(" ")
+                )),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -359,5 +368,6 @@ mod tests {
             assert!(line.contains(part), "{line}");
         }
         assert!(!line.contains("holder"), "an empty value is left out: {line}");
+        assert_eq!(row_words(&json!({"tools": ["T3", "T7"]})), "tools: T3 T7");
     }
 }

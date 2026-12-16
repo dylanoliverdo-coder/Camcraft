@@ -29,6 +29,8 @@ pub enum EditError {
     /// Not a posted program by its full path: a relative path, another
     /// extension, a link, an empty file or one over [`LIMIT`].
     NotAPost,
+    /// Text that is empty or over [`LIMIT`] is never saved or written.
+    EmptyOrTooLong,
 }
 
 /// The largest posted program the editor opens (16 MiB).
@@ -45,6 +47,7 @@ impl std::fmt::Display for EditError {
             EditError::ChangedOnDisk => {
                 write!(f, "the file changed on disk since it was opened; reopen the current post")
             }
+            EditError::EmptyOrTooLong => write!(f, "the program is empty or over 16 MiB; nothing was written"),
             EditError::NotAPost => {
                 write!(f, "choose a posted NC file (.nc .tap .mpf .eia .min .cnc) up to 16 MiB by its full path")
             }
@@ -186,7 +189,7 @@ fn writable(bytes: &[u8]) -> Result<(), EditError> {
         return Err(EditError::NotText { line });
     }
     if bytes.is_empty() || bytes.len() as u64 > LIMIT {
-        return Err(EditError::NotAPost);
+        return Err(EditError::EmptyOrTooLong);
     }
     Ok(())
 }
@@ -392,8 +395,8 @@ mod tests {
         fs::write(&f, SQUARE).unwrap();
         let mut p = Posted::open(&f).unwrap();
         p.text.clear();
-        assert_eq!(p.write_back().unwrap_err(), EditError::NotAPost);
-        assert_eq!(p.save_draft(&d.join("drafts")).unwrap_err(), EditError::NotAPost);
+        assert_eq!(p.write_back().unwrap_err(), EditError::EmptyOrTooLong);
+        assert_eq!(p.save_draft(&d.join("drafts")).unwrap_err(), EditError::EmptyOrTooLong);
         assert_eq!(fs::read_to_string(&f).unwrap(), SQUARE);
         let left: Vec<_> = fs::read_dir(&d).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
         assert_eq!(left.len(), 1, "no temporary file is left: {left:?}");

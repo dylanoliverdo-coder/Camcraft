@@ -104,12 +104,15 @@ impl Editor {
         }
     }
 
-    fn save_draft(&mut self) {
-        let Some(p) = &self.posted else { return };
-        self.note = match p.save_draft(&self.drafts) {
-            Ok(path) => format!("Draft kept: {}", path.display()),
-            Err(e) => format!("Draft not kept: {e}"),
+    /// Keep the text as a draft; false (with the reason shown) when it was not kept.
+    fn save_draft(&mut self) -> bool {
+        let Some(p) = &self.posted else { return false };
+        let (kept, note) = match p.save_draft(&self.drafts) {
+            Ok(path) => (true, format!("Draft kept: {}", path.display())),
+            Err(e) => (false, format!("Draft not kept: {e}")),
         };
+        self.note = note;
+        kept
     }
 
     fn write_back(&mut self) {
@@ -148,8 +151,9 @@ impl eframe::App for Editor {
             ui.ctx().request_repaint_after(SUMMARY_PAUSE.saturating_sub(t.elapsed()));
         }
         // Closing with unsaved edits keeps them as a draft first.
-        if ui.ctx().input(|i| i.viewport().close_requested()) && modified {
-            self.save_draft();
+        if ui.ctx().input(|i| i.viewport().close_requested()) && modified && !self.save_draft() {
+            // The edits could not be kept: the window stays open with the reason shown.
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         let mut save_clicked = false;
         let mut write_clicked = false;
@@ -197,7 +201,7 @@ impl eframe::App for Editor {
                 // The Hub checks the post as the CAM system wrote it, and only while
                 // the file on disk is still those bytes.
                 hub.ui(ui, || {
-                    let now = std::fs::read(&posted.path).map_err(|e| e.to_string())?;
+                    let now = camcraft_nc_editor::read_post(&posted.path).map_err(|e| e.to_string())?;
                     if now != posted.original {
                         return Err("The posted file changed on disk. Reopen the new post.".to_owned());
                     }
