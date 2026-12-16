@@ -53,9 +53,15 @@ pub(super) struct Clip {
     pub(super) grid: Dexel,
 }
 
+/// The cut indices of the off-lattice readers and each cut's reach.
+type RayReach = (Vec<usize>, Vec<[f64; 4]>);
+
+/// A reader's Z window and the cuts' reaches along Z.
+type ZWindow<'a> = ((f64, f64), &'a [[f64; 2]]);
+
 #[derive(Clone, Debug, Default)]
 struct Projection {
-    rays: OnceLock<Arc<(Vec<usize>, Vec<[f64; 4]>)>>,
+    rays: OnceLock<Arc<RayReach>>,
     bounds: OnceLock<Arc<[(Point3, Point3)]>>,
     // The readers' look-ahead: which cuts can touch a column or a box,
     // found once per history instead of testing every cut per query.
@@ -107,7 +113,7 @@ impl Axis {
                 }
             }
         }
-        if !(lo <= hi) {
+        if !matches!(lo.partial_cmp(&hi), Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)) {
             (lo, hi) = (0.0, 0.0);
         }
         let n = spans.len().clamp(1, Self::MAX_CELLS);
@@ -336,7 +342,7 @@ impl History {
         x: f64,
         y: f64,
         among: Option<(&[usize], &[[f64; 4]])>,
-        window: Option<((f64, f64), &[[f64; 2]])>,
+        window: Option<ZWindow<'_>>,
     ) -> Result<Vec<Span>, String> {
         let Some((mut lo, mut hi)) = box_span(self.frame, self.lo, self.hi, x, y) else {
             return Ok(Vec::new());
@@ -344,7 +350,7 @@ impl History {
         if let Some(((w0, w1), _)) = window {
             lo = lo.max(w0);
             hi = hi.min(w1);
-            if !(lo < hi) {
+            if lo.partial_cmp(&hi) != Some(std::cmp::Ordering::Less) {
                 return Ok(Vec::new());
             }
         }
