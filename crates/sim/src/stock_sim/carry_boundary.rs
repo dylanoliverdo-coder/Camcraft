@@ -149,6 +149,18 @@ impl Body {
         })
     }
 
+    /// [`Self::continuous_spans_at`] inside the Z window `w` only (a
+    /// reader that asks only about that height, as a fixture's proof).
+    ///
+    /// # Errors
+    /// Continuous history ray errors or exhausted budgets.
+    pub fn continuous_spans_within(&self, x: f64, y: f64, w: (f64, f64)) -> Result<Vec<(f64, f64)>, String> {
+        if let Some(h) = &self.dex.history {
+            return h.local_spans_within(x, y, w);
+        }
+        Ok(super::carry_history::clipped(self.continuous_spans_at(x, y)?, w))
+    }
+
     /// Material Z intervals that persist over the horizontal `xy_tol`
     /// stencil centred at `(x, y)`.
     ///
@@ -216,7 +228,9 @@ impl Body {
         let mut spans = vec![(lo.z, hi.z)];
         let (mut max_reach, mut active_z) = span_z_overlap(&spans, z_keep);
         let offsets = stencil(xy_tol);
-        for (cut, &(clo, chi)) in h.cuts.iter().zip(h.region_bounds()).rev() {
+        let bounds = h.region_bounds();
+        for i in h.region_candidates(x.0 - xy_tol, x.1 + xy_tol, y.0 - xy_tol, y.1 + xy_tol).into_iter().rev() {
+            let (cut, &(clo, chi)) = (&h.cuts[i], &bounds[i]);
             if chi.x < x.0 - xy_tol || clo.x > x.1 + xy_tol || chi.y < y.0 - xy_tol || clo.y > y.1 + xy_tol || chi.z <= active_z.0 || clo.z >= active_z.1 {
                 continue;
             }

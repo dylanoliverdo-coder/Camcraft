@@ -57,6 +57,109 @@ pub(super) struct Clip {
 struct Projection {
     rays: OnceLock<Arc<(Vec<usize>, Vec<[f64; 4]>)>>,
     bounds: OnceLock<Arc<[(Point3, Point3)]>>,
+    // The readers' look-ahead: which cuts can touch a column or a box,
+    // found once per history instead of testing every cut per query.
+    ray_index: OnceLock<Arc<CutIndex>>,
+    bound_index: OnceLock<Arc<CutIndex>>,
+    // Each cut's reach along the reader's Z ([`Cut::z_reach`]).
+    z_reach: OnceLock<Arc<[[f64; 2]]>>,
+}
+
+/// The off-lattice readers' broad phase (#1580's verifier rays and
+/// region classification): each cut's plan box `[x0, x1, y0, y1]` is
+/// listed in the cells of a uniform grid along X that it spans, and
+/// again along Y. A box open on a side (a cut's reach is open along its
+/// own tool axis, which a side-on turn lays in the plan) spans that
+/// whole axis. A query takes the cuts listed for its own cells on the
+/// axis that lists fewer, so a cut far from the column is never tested -
+/// the same look-ahead the lattice build's tiles give it. Exact, never a
+/// filter of its own: a cut whose box meets the query box shares a cell
+/// with it on BOTH axes (the cell of any common point, through a
+/// monotone clamp), the caller still applies its own box test to each
+/// candidate, and candidates come back in cut order, so every reading is
+/// the full scan's, cut for cut.
+#[derive(Debug)]
+pub(super) struct CutIndex {
+    axes: [Axis; 2],
+    /// Cuts whose box cannot be read (NaN or inverted): candidates everywhere.
+    open: Vec<usize>,
+    total: usize,
+}
+
+#[derive(Debug, Default)]
+struct Axis {
+    origin: f64,
+    pitch: f64,
+    cells: Vec<Vec<usize>>,
+}
+
+impl Axis {
+    /// Cells at most on one axis.
+    const MAX_CELLS: usize = 4096;
+
+    fn new(spans: &[Option<(f64, f64)>]) -> Self {
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for &(a, b) in spans.iter().flatten() {
+            for v in [a, b] {
+                if v.is_finite() {
+                    lo = lo.min(v);
+                    hi = hi.max(v);
+                }
+            }
+        }
+        if !(lo <= hi) {
+            (lo, hi) = (0.0, 0.0);
+        }
+        let n = spans.len().clamp(1, Self::MAX_CELLS);
+        let pitch = ((hi - lo) / n as f64).max(1e-9);
+        let mut axis = Self { origin: lo, pitch, cells: vec![Vec::new(); n] };
+        for (i, span) in spans.iter().enumerate() {
+            if let Some((a, b)) = *span {
+                let (c0, c1) = (axis.at(a), axis.at(b));
+                for cell in &mut axis.cells[c0..=c1] {
+                    cell.push(i);
+                }
+            }
+        }
+        axis
+    }
+
+    fn at(&self, v: f64) -> usize {
+        ((v - self.origin) / self.pitch).floor().clamp(0.0, (self.cells.len() - 1) as f64) as usize
+    }
+
+    fn listed(&self, a: f64, b: f64) -> usize {
+        self.cells[self.at(a)..=self.at(b)].iter().map(Vec::len).sum()
+    }
+}
+
+impl CutIndex {
+    pub(super) fn new(boxes: &[[f64; 4]]) -> Self {
+        let readable = |b: &[f64; 4]| !b.iter().any(|v| v.is_nan()) && b[0] <= b[1] && b[2] <= b[3];
+        let open = (0..boxes.len()).filter(|&i| !readable(&boxes[i])).collect();
+        let along = |i: usize| -> Vec<Option<(f64, f64)>> {
+            boxes.iter().map(|b| readable(b).then_some((b[2 * i], b[2 * i + 1]))).collect()
+        };
+        Self { axes: [Axis::new(&along(0)), Axis::new(&along(1))], open, total: boxes.len() }
+    }
+
+    /// Every cut whose box may meet `[x0, x1] x [y0, y1]`, in cut order,
+    /// each once. An unreadable query box returns every cut.
+    pub(super) fn among(&self, x0: f64, x1: f64, y0: f64, y1: f64) -> Vec<usize> {
+        if [x0, x1, y0, y1].iter().any(|v| v.is_nan()) || x0 > x1 || y0 > y1 {
+            return (0..self.total).collect();
+        }
+        let q = [(x0, x1), (y0, y1)];
+        let pick = usize::from(self.axes[1].listed(y0, y1) < self.axes[0].listed(x0, x1));
+        let axis = &self.axes[pick];
+        let mut out = self.open.clone();
+        for cell in &axis.cells[axis.at(q[pick].0)..=axis.at(q[pick].1)] {
+            out.extend_from_slice(cell);
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -179,27 +282,72 @@ impl History {
         })
     }
 
+    /// The cuts whose current bounds may meet the plan box, in cut order
+    /// ([`CutIndex::among`] over [`Self::region_bounds`]).
+    pub(super) fn region_candidates(&self, x0: f64, x1: f64, y0: f64, y1: f64) -> Vec<usize> {
+        self.projection
+            .bound_index
+            .get_or_init(|| {
+                let boxes: Vec<[f64; 4]> = self.region_bounds().iter().map(|(lo, hi)| [lo.x, hi.x, lo.y, hi.y]).collect();
+                Arc::new(CutIndex::new(&boxes))
+            })
+            .among(x0, x1, y0, y1)
+    }
+
     /// Reuse the exact side lattice's inclusive reach and ordered
     /// subtraction, also for the verifier's off-lattice stencil rays.
+    /// Only the cuts the reach index lists for the column are read.
     pub(super) fn local_spans(&self, x: f64, y: f64) -> Result<Vec<Span>, String> {
         if self.cuts.is_empty() { return self.spans(x, y); }
-        let (ids, reach) = self.projection.rays.get_or_init(|| {
+        let (_, reach) = self.projection.rays.get_or_init(|| {
             Arc::new(((0..self.cuts.len()).collect(), self.cuts.iter().map(Cut::reach).collect()))
         }).as_ref();
-        self.spans_among(x, y, Some((ids, reach)))
+        let ids = self.projection.ray_index.get_or_init(|| Arc::new(CutIndex::new(reach))).among(x, x, y, y);
+        self.spans_among(x, y, Some((&ids, reach)), None)
+    }
+
+    /// [`Self::local_spans`] inside the reader's Z window `w` only: the
+    /// column's material clipped to `w`, read from that window alone
+    /// (a reader that asks only about a fixture's height). A cut whose
+    /// reach along Z misses the window is not read: it removes nothing
+    /// from it. The spans are the window's own bisection, so an edge may
+    /// sit up to the ray step from the whole column's.
+    pub(super) fn local_spans_within(&self, x: f64, y: f64, w: (f64, f64)) -> Result<Vec<Span>, String> {
+        if self.cuts.is_empty() {
+            return Ok(clipped(self.spans(x, y)?, w));
+        }
+        let (_, reach) = self.projection.rays.get_or_init(|| {
+            Arc::new(((0..self.cuts.len()).collect(), self.cuts.iter().map(Cut::reach).collect()))
+        }).as_ref();
+        let ids = self.projection.ray_index.get_or_init(|| Arc::new(CutIndex::new(reach))).among(x, x, y, y);
+        let z = self.projection.z_reach.get_or_init(|| self.cuts.iter().map(Cut::z_reach).collect());
+        self.spans_among(x, y, Some((&ids, reach)), Some((w, z)))
     }
 
     pub(super) fn spans(&self, x: f64, y: f64) -> Result<Vec<Span>, String> {
-        self.spans_among(x, y, None)
+        self.spans_among(x, y, None, None)
     }
 
     /// `spans` over `among` only: cut indices in their order, with every
     /// cut's reach ([`Cut::reach`]). A cut whose reach misses the column
     /// is skipped: it removes nothing from it.
-    pub(super) fn spans_among(&self, x: f64, y: f64, among: Option<(&[usize], &[[f64; 4]])>) -> Result<Vec<Span>, String> {
+    pub(super) fn spans_among(
+        &self,
+        x: f64,
+        y: f64,
+        among: Option<(&[usize], &[[f64; 4]])>,
+        window: Option<((f64, f64), &[[f64; 2]])>,
+    ) -> Result<Vec<Span>, String> {
         let Some((mut lo, mut hi)) = box_span(self.frame, self.lo, self.hi, x, y) else {
             return Ok(Vec::new());
         };
+        if let Some(((w0, w1), _)) = window {
+            lo = lo.max(w0);
+            hi = hi.min(w1);
+            if !(lo < hi) {
+                return Ok(Vec::new());
+            }
+        }
         if !(lo.is_finite() && hi.is_finite()) {
             return Err("exact side-on carry cannot read an unbounded stock ray".into());
         }
@@ -248,6 +396,11 @@ impl History {
                 for &i in ids {
                     let b = reach[i];
                     if x < b[0] || x > b[1] || y < b[2] || y > b[3] {
+                        continue;
+                    }
+                    if let Some(((w0, w1), z)) = window
+                        && (z[i][1] < w0 || z[i][0] > w1)
+                    {
                         continue;
                     }
                     if spans.is_empty() {
@@ -307,23 +460,7 @@ impl Cut {
     /// the cut's signed permutation. Unbounded where it cannot be read.
     pub(super) fn reach(&self) -> [f64; 4] {
         const OPEN: [f64; 4] = [f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY];
-        let m = &self.profile.motion;
-        let (a, b) = (m.from, m.to);
-        let mut lo = [a.x.min(b.x), a.y.min(b.y), a.z.min(b.z)];
-        let mut hi = [a.x.max(b.x), a.y.max(b.y), a.z.max(b.z)];
-        if let Some(arc) = m.arc {
-            let (cu, cv) = arc.plane.center_uv(arc.center);
-            let ((au, av, aw), (bu, bv, bw)) = (arc.plane.uvw(a), arc.plane.uvw(b));
-            let rad = (au - cu).hypot(av - cv).max((bu - cu).hypot(bv - cv));
-            let (p, q) = (arc.plane.point(cu - rad, cv - rad, aw.min(bw)), arc.plane.point(cu + rad, cv + rad, aw.max(bw)));
-            for (i, (l, h)) in [(p.x, q.x), (p.y, q.y), (p.z, q.z)].into_iter().enumerate() {
-                lo[i] = lo[i].min(l);
-                hi[i] = hi[i].max(h);
-            }
-        }
-        let r = self.profile.radius.max(0.0) + REACH_PAD;
-        let lo = [lo[0] - r, lo[1] - r, lo[2] - r];
-        let hi = [hi[0] + r, hi[1] + r, f64::INFINITY];
+        let (lo, hi) = self.local_reach(REACH_PAD);
         let mut out = OPEN;
         for i in 0..2 {
             let row = self.frame.q[i];
@@ -340,6 +477,63 @@ impl Cut {
             return OPEN;
         }
         out
+    }
+
+    /// The reach in the cut's own frame: its motion's box (an arc's
+    /// whole circle box), widened by the tool's radius plus `pad` and
+    /// lowered by it, open up its own tool axis.
+    fn local_reach(&self, pad: f64) -> ([f64; 3], [f64; 3]) {
+        let m = &self.profile.motion;
+        let (a, b) = (m.from, m.to);
+        let mut lo = [a.x.min(b.x), a.y.min(b.y), a.z.min(b.z)];
+        let mut hi = [a.x.max(b.x), a.y.max(b.y), a.z.max(b.z)];
+        if let Some(arc) = m.arc {
+            let (cu, cv) = arc.plane.center_uv(arc.center);
+            let ((au, av, aw), (bu, bv, bw)) = (arc.plane.uvw(a), arc.plane.uvw(b));
+            let rad = (au - cu).hypot(av - cv).max((bu - cu).hypot(bv - cv));
+            let (p, q) = (arc.plane.point(cu - rad, cv - rad, aw.min(bw)), arc.plane.point(cu + rad, cv + rad, aw.max(bw)));
+            for (i, (l, h)) in [(p.x, q.x), (p.y, q.y), (p.z, q.z)].into_iter().enumerate() {
+                lo[i] = lo[i].min(l);
+                hi[i] = hi[i].max(h);
+            }
+        }
+        let r = self.profile.radius.max(0.0) + pad;
+        ([lo[0] - r, lo[1] - r, lo[2] - r], [hi[0] + r, hi[1] + r, f64::INFINITY])
+    }
+
+    /// The reach along the reader's Z: the local reach through the
+    /// cut's signed permutation. Unbounded where it cannot be read.
+    pub(super) fn z_reach(&self) -> [f64; 2] {
+        const OPEN: [f64; 2] = [f64::NEG_INFINITY, f64::INFINITY];
+        let (lo, hi) = self.local_reach(REACH_PAD);
+        let row = self.frame.q[2];
+        let mut axes = (0..3).filter(|&j| row[j] != 0.0);
+        let (Some(j), None) = (axes.next(), axes.next()) else {
+            return OPEN;
+        };
+        let (l, h) = if row[j] > 0.0 { (row[j] * lo[j], row[j] * hi[j]) } else { (row[j] * hi[j], row[j] * lo[j]) };
+        let out = [l + self.frame.t.z, h + self.frame.t.z];
+        if out.iter().any(|v| v.is_nan()) { OPEN } else { out }
+    }
+
+    /// The bisection's look-ahead (a controller reading blocks ahead):
+    /// the ray `(x, y)` in this cut's frame, with the reach box padded
+    /// by the shape's distance residual and one ray step. A ray piece
+    /// that misses the box is outside every pose of the tool, so the
+    /// bisection could only keep it, in pieces `joined` makes whole
+    /// again: it is kept whole without a distance read. `None` when
+    /// the box cannot be read (the bisection reads every piece).
+    fn ahead(&self, x: f64, y: f64) -> Option<Ahead> {
+        let residual = match &self.shape {
+            Shape::Sweep(s) => s.residual(),
+            Shape::Cone(_) => 0.0,
+        };
+        let (lo, hi) = self.local_reach(REACH_PAD + RAY_EPS + residual.max(0.0));
+        let o = self.frame.back(Point3::new(x, y, 0.0));
+        let e = self.frame.back(Point3::new(x, y, 1.0));
+        let (o, d) = ([o.x, o.y, o.z], [e.x - o.x, e.y - o.y, e.z - o.z]);
+        let readable = lo.iter().chain(&o).chain(&d).all(|v| v.is_finite()) && hi[..2].iter().all(|v| v.is_finite());
+        readable.then_some(Ahead { o, d, lo, hi })
     }
 
     fn distance(&self, p: Point3) -> (f64, f64) {
@@ -376,8 +570,13 @@ impl Cut {
             }
             return Ok(());
         }
+        let ahead = if no_ahead() { None } else { self.ahead(x, y) };
         let mut pending = vec![span];
         while let Some((lo, hi)) = pending.pop() {
+            if ahead.as_ref().is_some_and(|a| a.misses(lo, hi)) {
+                out.push((lo, hi));
+                continue;
+            }
             if *budget == 0 {
                 return Err(RAY_SPENT.into());
             }
@@ -441,6 +640,65 @@ fn intersect_with_span(spans: &[Span], bound: Span) -> Vec<Span> {
         .filter_map(|&(a, b)| {
             let (lo, hi) = (a.max(bound.0), b.min(bound.1));
             (lo < hi).then_some((lo, hi))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Tests read the bisection without its look-ahead, to compare.
+    pub(super) static NO_AHEAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn no_ahead() -> bool {
+    NO_AHEAD.with(std::cell::Cell::get)
+}
+
+#[cfg(not(test))]
+const fn no_ahead() -> bool {
+    false
+}
+
+/// One ray in a cut's own frame, `o + t d`, and the cut's padded reach.
+struct Ahead {
+    o: [f64; 3],
+    d: [f64; 3],
+    lo: [f64; 3],
+    hi: [f64; 3],
+}
+
+impl Ahead {
+    /// Whether the ray piece `lo..=hi` stays out of the reach box (slab test).
+    fn misses(&self, lo: f64, hi: f64) -> bool {
+        let (mut t0, mut t1) = (lo, hi);
+        for j in 0..3 {
+            if self.d[j] == 0.0 {
+                if self.o[j] < self.lo[j] || self.o[j] > self.hi[j] {
+                    return true;
+                }
+                continue;
+            }
+            let (a, b) = ((self.lo[j] - self.o[j]) / self.d[j], (self.hi[j] - self.o[j]) / self.d[j]);
+            let (a, b) = if a <= b { (a, b) } else { (b, a) };
+            t0 = t0.max(a);
+            t1 = t1.min(b);
+            if t0 > t1 {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// `spans` inside the window `w`.
+#[must_use]
+pub fn clipped(spans: Vec<Span>, w: (f64, f64)) -> Vec<Span> {
+    spans
+        .into_iter()
+        .filter_map(|(lo, hi)| {
+            let s = (lo.max(w.0), hi.min(w.1));
+            (s.0 < s.1).then_some(s)
         })
         .collect()
 }

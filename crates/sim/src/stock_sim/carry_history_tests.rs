@@ -154,3 +154,145 @@ fn indexed_rays_follow_the_cut_frame_and_new_passes() {
         verify(&h);
     }
 }
+
+#[test]
+fn the_cut_index_lists_every_box_a_query_meets_in_cut_order() {
+    // A seeded walk: helix-like small boxes, a few wide ones, unreadable ones.
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let mut boxes = Vec::new();
+    for i in 0..3000 {
+        let (x, y) = (next() * 100.0 - 50.0, next() * 60.0 - 30.0);
+        let w = if i % 97 == 0 { 80.0 } else { next() * 2.0 };
+        boxes.push(if i % 401 == 0 { [f64::NEG_INFINITY, f64::INFINITY, y, y + w] } else { [x, x + w, y, y + w * 0.5] });
+    }
+    let index = CutIndex::new(&boxes);
+    for k in 0..2000 {
+        let (x, y) = (next() * 120.0 - 60.0, next() * 80.0 - 40.0);
+        let (w, h) = if k % 2 == 0 { (0.0, 0.0) } else { (next() * 5.0, next() * 5.0) };
+        let got = index.among(x, x + w, y, y + h);
+        assert!(got.windows(2).all(|p| p[0] < p[1]), "in cut order, each once");
+        for (i, b) in boxes.iter().enumerate() {
+            let meets = !(b[1] < x || b[0] > x + w || b[3] < y || b[2] > y + h);
+            assert!(!meets || got.contains(&i), "box {i} {b:?} meets the query ({x}, {y}, {w}, {h}) but was not listed");
+        }
+    }
+    assert_eq!(index.among(f64::NAN, 0.0, 0.0, 0.0).len(), boxes.len());
+    assert_eq!(CutIndex::new(&[]).among(0.0, 1.0, 0.0, 1.0), Vec::<usize>::new());
+}
+
+#[test]
+fn indexed_rays_read_the_full_scan_over_many_small_passes() {
+    // A thread-mill-like history: hundreds of short moves round a small
+    // circle, then a wide face pass; every column reads as the full scan.
+    let mut h = History::block(-10., -10., 10., 10., 2., 0.05);
+    h.lo.z = -6.;
+    let mut moves = Vec::new();
+    for k in 0..400 {
+        let (a, b) = (k as f64 * 0.1, (k + 1) as f64 * 0.1);
+        let z = |t: f64| -5.0 + t * 0.02;
+        moves.push(Move::new(MoveKind::Feed, Point3::new(3.0 + 1.5 * a.cos(), 2.0 + 1.5 * a.sin(), z(a)),
+                             Point3::new(3.0 + 1.5 * b.cos(), 2.0 + 1.5 * b.sin(), z(b)), Some(50.)));
+    }
+    h.add_ops(&[SimOp { moves: &moves, radius: 0.6, ball: false, cone: None, corner: None }]).unwrap();
+    let face = Move::new(MoveKind::Feed, Point3::new(-9., -8., 1.5), Point3::new(9., -8., 1.5), Some(200.));
+    h.add_ops(&[SimOp { moves: &[face], radius: 5., ball: false, cone: None, corner: None }]).unwrap();
+    for i in 0..41 {
+        for j in 0..41 {
+            let (x, y) = (-10. + i as f64 * 0.5, -10. + j as f64 * 0.5);
+            assert_eq!(h.local_spans(x, y), h.spans(x, y), "column ({x}, {y})");
+        }
+    }
+    for (x, y) in [(3.0, 2.0), (4.5, 2.0), (3.0, 3.5), (1.9, 1.1)] {
+        assert_eq!(h.local_spans(x, y), h.spans(x, y), "column ({x}, {y})");
+    }
+}
+
+#[test]
+fn the_bisection_look_ahead_reads_every_side_on_ray_as_the_plain_bisection() {
+    // Ball, drill-point, flat and many short helix moves, carried
+    // side-on: every ray (and its exact spans) is the same with the
+    // look-ahead as without it, and the look-ahead skips most pieces.
+    let mut h = History::block(-10., -10., 10., 10., 2., 0.05);
+    h.lo.z = -8.;
+    let mut helix = Vec::new();
+    for k in 0..300 {
+        let (a, b) = (k as f64 * 0.13, (k + 1) as f64 * 0.13);
+        let z = |t: f64| -6.0 + t * 0.02;
+        helix.push(Move::new(MoveKind::Feed, Point3::new(3.0 + 1.1 * a.cos(), 2.0 + 1.1 * a.sin(), z(a)),
+                             Point3::new(3.0 + 1.1 * b.cos(), 2.0 + 1.1 * b.sin(), z(b)), Some(50.)));
+    }
+    let drill = [Move::new(MoveKind::Feed, Point3::new(-4., 3., 2.5), Point3::new(-4., 3., -5.), Some(80.))];
+    let ball = [Move::new(MoveKind::Feed, Point3::new(-8., -6., -1.), Point3::new(6., -5., -2.5), Some(200.))];
+    let slant = [Move::new(MoveKind::Feed, Point3::new(-7., 7., 1.0), Point3::new(7., 6., -3.0), Some(200.))];
+    h.add_ops(&[SimOp { moves: &helix, radius: 0.6, ball: false, cone: None, corner: None }]).unwrap();
+    h.add_ops(&[SimOp { moves: &drill, radius: 1.2, ball: false, cone: Some(0.6), corner: None }]).unwrap();
+    h.add_ops(&[SimOp { moves: &ball, radius: 2.0, ball: true, cone: None, corner: None }]).unwrap();
+    h.add_ops(&[SimOp { moves: &slant, radius: 1.5, ball: false, cone: None, corner: Some(0.5) }]).unwrap();
+    for h in [h.clone(), h.turned(side_frame())] {
+        let (lo, hi) = h.bounds();
+        let mut changed = 0;
+        for i in 0..=48 {
+            for j in 0..=48 {
+                let x = lo.x + (hi.x - lo.x) * (i as f64 + 0.37) / 49.0;
+                let y = lo.y + (hi.y - lo.y) * (j as f64 + 0.61) / 49.0;
+                super::NO_AHEAD.with(|f| f.set(true));
+                let plain = h.spans(x, y);
+                super::NO_AHEAD.with(|f| f.set(false));
+                let ahead = h.spans(x, y);
+                assert_eq!(ahead, plain, "ray ({x}, {y})");
+                changed += usize::from(plain.as_ref().is_ok_and(|s| *s != vec![(lo.z, hi.z)]));
+            }
+        }
+        assert!(changed > 50, "the cuts reach the rays read ({changed})");
+    }
+}
+
+#[test]
+fn a_window_read_is_the_whole_column_inside_the_window() {
+    // A fixture's proof reads only its own height: on a side-on history
+    // of drill, ball, flat and helix cuts, the window's material is the
+    // whole column's clipped to it, edge for edge within the ray step.
+    let mut h = History::block(-10., -10., 10., 10., 2., 0.05);
+    h.lo.z = -8.;
+    let mut helix = Vec::new();
+    for k in 0..300 {
+        let (a, b) = (k as f64 * 0.13, (k + 1) as f64 * 0.13);
+        let z = |t: f64| -6.0 + t * 0.02;
+        helix.push(Move::new(MoveKind::Feed, Point3::new(3.0 + 1.1 * a.cos(), 2.0 + 1.1 * a.sin(), z(a)),
+                             Point3::new(3.0 + 1.1 * b.cos(), 2.0 + 1.1 * b.sin(), z(b)), Some(50.)));
+    }
+    let drill = [Move::new(MoveKind::Feed, Point3::new(-4., 3., 2.5), Point3::new(-4., 3., -5.), Some(80.))];
+    let ball = [Move::new(MoveKind::Feed, Point3::new(-8., -6., -1.), Point3::new(6., -5., -2.5), Some(200.))];
+    let slant = [Move::new(MoveKind::Feed, Point3::new(-7., 7., 1.0), Point3::new(7., 6., -3.0), Some(200.))];
+    h.add_ops(&[SimOp { moves: &helix, radius: 0.6, ball: false, cone: None, corner: None }]).unwrap();
+    h.add_ops(&[SimOp { moves: &drill, radius: 1.2, ball: false, cone: Some(0.6), corner: None }]).unwrap();
+    h.add_ops(&[SimOp { moves: &ball, radius: 2.0, ball: true, cone: None, corner: None }]).unwrap();
+    h.add_ops(&[SimOp { moves: &slant, radius: 1.5, ball: false, cone: None, corner: Some(0.5) }]).unwrap();
+    for h in [h.clone(), h.turned(side_frame())] {
+        let (lo, hi) = h.bounds();
+        let mut cut_in_window = 0;
+        for w in [(lo.z - 1.0, lo.z + 2.5), (lo.z + 3.0, lo.z + 4.2), (hi.z - 3.0, hi.z + 1.0)] {
+            for i in 0..=36 {
+                for j in 0..=36 {
+                    let x = lo.x + (hi.x - lo.x) * (i as f64 + 0.37) / 37.0;
+                    let y = lo.y + (hi.y - lo.y) * (j as f64 + 0.61) / 37.0;
+                    let whole = clipped(h.local_spans(x, y).expect("whole"), w);
+                    let window = h.local_spans_within(x, y, w).expect("window");
+                    assert_eq!(window.len(), whole.len(), "ray ({x}, {y}) window {w:?}: {window:?} vs {whole:?}");
+                    for (a, b) in window.iter().zip(&whole) {
+                        assert!((a.0 - b.0).abs() <= 2.0 * RAY_EPS && (a.1 - b.1).abs() <= 2.0 * RAY_EPS,
+                                "ray ({x}, {y}) window {w:?}: {window:?} vs {whole:?}");
+                    }
+                    cut_in_window += usize::from(whole != vec![(lo.z.max(w.0), hi.z.min(w.1))]);
+                }
+            }
+        }
+        assert!(cut_in_window > 50, "the cuts reach the windows read ({cut_in_window})");
+    }
+}
