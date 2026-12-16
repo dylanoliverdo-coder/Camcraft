@@ -10,6 +10,7 @@
 
 pub mod contrast;
 pub mod fold;
+pub mod gcode_highlight;
 pub mod gallery;
 pub mod theme;
 pub mod theme_files;

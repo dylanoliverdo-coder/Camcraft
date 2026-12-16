@@ -38,7 +38,7 @@ pub(crate) mod gpu_select;
 pub use camcraft_ui_kit::contrast;
 mod boundary;
 mod pick_button;
-mod gcode_highlight;
+pub(crate) use camcraft_ui_kit::gcode_highlight;
 mod gcode_view;
 mod debug_info;
 // #1696: the Report door - the window that fills GitHub's new-issue form

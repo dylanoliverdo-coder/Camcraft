@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 /// What a span of a G-code line is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
+pub enum Kind {
     Plain,
     Comment,
     BlockNo,
@@ -29,7 +29,7 @@ pub(crate) enum Kind {
 /// Split one line into contiguous `(byte range, kind)` spans covering
 /// it exactly. Never panics: unknown characters are `Plain`, an
 /// unterminated `(` comment runs to the end of the line.
-pub(crate) fn tokenize(line: &str) -> Vec<(Range<usize>, Kind)> {
+pub fn tokenize(line: &str) -> Vec<(Range<usize>, Kind)> {
     let mut out: Vec<(Range<usize>, Kind)> = Vec::new();
     let mut push = |r: Range<usize>, k: Kind| {
         if r.is_empty() {
@@ -109,7 +109,7 @@ pub(crate) fn tokenize(line: &str) -> Vec<(Range<usize>, Kind)> {
 }
 
 /// The span colours for the current theme, as `(dark?, kind)` -> ink.
-pub(crate) fn ink(dark: bool, kind: Kind) -> Option<Color32> {
+pub fn ink(dark: bool, kind: Kind) -> Option<Color32> {
     let (d, l) = match kind {
         Kind::Plain => return None,
         Kind::Comment => ((0x6A, 0x99, 0x55), (0x2E, 0x7D, 0x32)),
@@ -127,9 +127,9 @@ pub(crate) fn ink(dark: bool, kind: Kind) -> Option<Color32> {
 }
 
 /// Cached tokenization of a whole program: one span list per line.
-pub(crate) type Spans = Arc<Vec<Vec<(Range<usize>, Kind)>>>;
+pub type Spans = Arc<Vec<Vec<(Range<usize>, Kind)>>>;
 
-pub(crate) fn program_key(program: &str) -> u64 {
+pub fn program_key(program: &str) -> u64 {
     // Length plus a bounded sample of both ends: O(1) per frame. A
     // collision can only mis-colour a listing, never change its text.
     let mut h = DefaultHasher::new();
@@ -142,7 +142,7 @@ pub(crate) fn program_key(program: &str) -> u64 {
 
 /// Tokenize the program once per program (not per frame), cached in
 /// the egui context's temp memory.
-pub(crate) fn spans_for(ctx: &egui::Context, program: &str) -> Spans {
+pub fn spans_for(ctx: &egui::Context, program: &str) -> Spans {
     let id = egui::Id::unique("gcode-highlight-cache");
     let key = program_key(program);
     if let Some((k, s)) = ctx.data(|d| d.get_temp::<(u64, Spans)>(id))
@@ -158,13 +158,13 @@ pub(crate) fn spans_for(ctx: &egui::Context, program: &str) -> Spans {
 /// The gutter text of a listing row: the right-aligned line number and
 /// two spaces. Its own non-selectable label (#1089), so selecting and
 /// copying the program takes the G-code only, never the numbers.
-pub(crate) fn gutter_text(number: usize) -> String {
+pub fn gutter_text(number: usize) -> String {
     format!("{number:>4}  ")
 }
 
 /// The listing row's code: the coloured line, byte-for-byte as posted.
 /// `dim` rests everything weak (trace pane outside its block).
-pub(crate) fn row_job(
+pub fn row_job(
     ui: &Ui,
     line: &str,
     spans: &[(Range<usize>, Kind)],
@@ -196,6 +196,42 @@ pub(crate) fn row_job(
         && !rest.is_empty()
     {
         job.append(rest, 0.0, fmt(base));
+    }
+    job
+}
+
+/// A whole program as one coloured job, for an editable text box's
+/// layouter: every line keeps its own bytes and line ends, so the job's
+/// text is byte-for-byte the text being edited (the editor's cursor and
+/// selection index into the same string).
+pub fn text_job(ui: &Ui, text: &str, wrap_width: f32) -> LayoutJob {
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    job_for(text, font, ui.visuals().dark_mode, ui.visuals().text_color(), wrap_width)
+}
+
+/// [`text_job`] without a `Ui`: the font, theme and base ink given.
+pub fn job_for(text: &str, font: egui::FontId, dark: bool, base: Color32, wrap_width: f32) -> LayoutJob {
+    let fmt = |c: Color32| TextFormat::simple(font.clone(), c);
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = wrap_width;
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        let mut at = 0;
+        for (r, k) in tokenize(body) {
+            let Some(part) = body.get(r.clone()) else {
+                continue;
+            };
+            if r.start != at {
+                continue;
+            }
+            at = r.end;
+            job.append(part, 0.0, fmt(ink(dark, k).unwrap_or(base)));
+        }
+        if let Some(rest) = line.get(at..)
+            && !rest.is_empty()
+        {
+            job.append(rest, 0.0, fmt(base));
+        }
     }
     job
 }
@@ -254,5 +290,20 @@ mod tests {
         assert!(ink(true, Kind::Plain).is_none());
         assert_ne!(ink(true, Kind::GWord), ink(false, Kind::GWord));
         assert_ne!(ink(true, Kind::GWord), ink(true, Kind::MWord));
+    }
+
+    #[test]
+    fn the_whole_text_job_keeps_every_byte_and_line_end() {
+        for text in ["", "G0 X1\n", "%\r\nO1000 (PART)\r\nG1 X1.5 F20.\r\nM30", "(only a comment)", "\n\n"] {
+            let job = job_for(text, egui::FontId::monospace(12.0), true, Color32::WHITE, f32::INFINITY);
+            assert_eq!(job.text, text);
+        }
+    }
+
+    #[test]
+    fn the_whole_text_job_colours_words_like_the_listing() {
+        let job = job_for("G1 X1 (c)\n", egui::FontId::monospace(12.0), true, Color32::WHITE, f32::INFINITY);
+        let g = ink(true, Kind::GWord).expect("a G word has its own ink");
+        assert!(job.sections.iter().any(|s| s.format.color == g), "the G word wears its ink");
     }
 }
