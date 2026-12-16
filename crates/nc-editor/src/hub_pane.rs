@@ -324,8 +324,16 @@ impl HubPane {
                     Door::Check => Ok(b),
                     Door::Cart => cart_request(&b, &self.job),
                     Door::Setup => {
-                        // A retry of an unanswered post of the same bytes keeps its id.
-                        let sha = s(&b, "sha256").to_owned();
+                        // A retry of an unanswered post keeps its id only for the same
+                        // bytes and the same checklist; any change is a new post.
+                        let sha = format!(
+                            "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+                            s(&b, "sha256"),
+                            self.job.trim(),
+                            self.operation.trim(),
+                            self.machine,
+                            self.intent.trim()
+                        );
                         let id = match &self.pending {
                             Some((h, id)) if *h == sha => id.clone(),
                             _ => post_id(sha.as_bytes()),
@@ -508,11 +516,14 @@ fn sheet_ui(ui: &mut egui::Ui, doc: &Value, origin: &str) {
         ui.separator();
     }
     let verdict = s(doc, "verdict");
-    ui.strong(match verdict {
-        "pass" => "Setup sheet: pass",
-        "hold" => "Setup sheet: hold",
-        "no_sheet" => "No setup sheet",
-        other => other,
+    ui.strong(match (setup.is_some(), verdict) {
+        // On a setup post the gates are warnings: never a hold heading.
+        (true, "no_sheet") => "No setup sheet",
+        (true, _) => "Sheet gates (warnings only on a setup post)",
+        (false, "pass") => "Setup sheet: pass",
+        (false, "hold") => "Setup sheet: hold",
+        (false, "no_sheet") => "No setup sheet",
+        (false, other) => other,
     });
     ui.label(s(doc, "said"));
     if let Some(sheet) = doc.get("sheet") {
@@ -528,7 +539,12 @@ fn sheet_ui(ui: &mut egui::Ui, doc: &Value, origin: &str) {
     }
     egui::ScrollArea::vertical().id_salt("gates").max_height(260.0).show(ui, |ui| {
         for g in doc.get("gates").and_then(Value::as_array).into_iter().flatten() {
-            ui.label(format!("{} — {}", s(g, "name"), s(g, "state")));
+            let state = match (setup.is_some(), s(g, "state")) {
+                (true, "pass") => "pass".to_owned(),
+                (true, other) => format!("warning ({other})"),
+                (false, other) => other.to_owned(),
+            };
+            ui.label(format!("{} — {state}", s(g, "name")));
             if !s(g, "said").is_empty() {
                 ui.label(egui::RichText::new(s(g, "said")).weak());
             }

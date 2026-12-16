@@ -69,6 +69,18 @@ struct Editor {
     close_refused: bool,
 }
 
+/// The group a posted name ends with, e.g. `OP1` in `14-001-OP1.NC`: the last
+/// `-` or `_` part of the file stem, when it has a letter and a digit.
+fn group_tail(path: &std::path::Path) -> Option<String> {
+    let stem = path.file_stem()?.to_str()?;
+    let tail = stem.rsplit(['-', '_']).next()?.trim();
+    let ok = tail.len() <= 40
+        && tail.chars().any(|c| c.is_ascii_alphabetic())
+        && tail.chars().any(|c| c.is_ascii_digit())
+        && tail.chars().all(|c| c.is_ascii_alphanumeric());
+    (ok && tail != stem).then(|| tail.to_owned())
+}
+
 /// The summary is read again once typing pauses this long.
 const SUMMARY_PAUSE: std::time::Duration = std::time::Duration::from_millis(400);
 
@@ -80,6 +92,7 @@ impl Editor {
         let hub = url.and_then(|u| match hub_pane::HubPane::start(u, ca, ctx.clone()) {
             Ok(mut h) => {
                 h.job = a.job.clone().unwrap_or_default();
+                h.operation = a.group.clone().or_else(|| a.path.as_deref().and_then(group_tail)).unwrap_or_default();
                 Some(h)
             }
             Err(e) => {
@@ -242,6 +255,8 @@ impl eframe::App for Editor {
                         .show(ui);
                     if out.response.changed() {
                         self.stale = Some(std::time::Instant::now());
+                        // New edits: the next close tries to keep them again.
+                        self.close_refused = false;
                     }
                     if let Some(line) = jump {
                         let at = line_start(&posted.text, line);
@@ -292,6 +307,15 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_group_comes_from_the_name_tail() {
+        use std::path::Path;
+        assert_eq!(group_tail(Path::new("C:/p/14-001-OP1.NC")).as_deref(), Some("OP1"));
+        assert_eq!(group_tail(Path::new("C:/p/part_OP20.nc")).as_deref(), Some("OP20"));
+        assert_eq!(group_tail(Path::new("C:/p/O1234.nc")), None, "no tail");
+        assert_eq!(group_tail(Path::new("C:/p/a-b.nc")), None, "no digit");
+    }
 
     #[test]
     fn mastercam_passes_the_path_alone_or_with_context() {
