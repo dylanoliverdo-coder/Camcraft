@@ -3,18 +3,17 @@
 //! back only over the very bytes it opened.
 //!
 //! The rules (our own, from a programmer's walk of a posted file):
-//! - A posted program is ASCII text. Line ends are kept as they came (LF, CRLF, CR
-//!   or mixed): the editor never rewrites a line the programmer did not touch.
+//! - A posted program is ASCII text. Its bytes are kept as they came, line ends
+//!   included (LF, CRLF, or mixed): the editor never rewrites a line the
+//!   programmer did not touch. Lines are counted at LF, as the parser counts them.
 //! - Saving keeps a draft beside the posted file's identity, never over the post.
 //! - Writing back to the posted file happens only when the file on disk is still
 //!   the one opened; a newer post is never overwritten.
 
 pub mod hub;
 
-use std::collections::hash_map::DefaultHasher;
 use std::fs;
-use std::hash::{Hash, Hasher};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -88,13 +87,10 @@ impl Posted {
             return Err(EditError::NotAPost);
         }
         let meta = fs::symlink_metadata(path).map_err(io)?;
-        if !meta.file_type().is_file() || meta.len() == 0 || meta.len() > LIMIT {
+        if !meta.file_type().is_file() || meta.len() == 0 || meta.len() > LIMIT || !is_own_path(path) {
             return Err(EditError::NotAPost);
         }
-        let original = fs::read(path).map_err(io)?;
-        if original.is_empty() || original.len() as u64 > LIMIT {
-            return Err(EditError::NotAPost);
-        }
+        let original = read_post(path)?;
         Posted::from_bytes(path, original)
     }
 
@@ -116,33 +112,38 @@ impl Posted {
     /// A short, stable name for the opened bytes (a folder name for its drafts, not
     /// a security check).
     pub fn key(&self) -> String {
-        let mut h = DefaultHasher::new();
-        self.original.hash(&mut h);
+        use sha2::{Digest, Sha256};
+        let h = Sha256::digest(&self.original);
         let name = self.path.file_name().and_then(|n| n.to_str()).unwrap_or("program");
         let safe: String = name
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' })
             .collect();
-        format!("{safe}-{:016x}", h.finish())
+        let short: String = h.iter().take(8).map(|b| format!("{b:02x}")).collect();
+        format!("{safe}-{short}")
     }
 
     /// Save the current text as a new draft under `drafts/<key>/`, never over the
     /// post. Returns the draft's path. A draft refuses non-text the same way.
     pub fn save_draft(&self, drafts: &Path) -> Result<PathBuf, EditError> {
-        if let Some(line) = first_non_text(self.text.as_bytes()) {
-            return Err(EditError::NotText { line });
+        writable(self.text.as_bytes())?;
+        // The same text as the newest draft keeps that draft.
+        if let Some(last) = self.drafts(drafts).pop()
+            && fs::read(&last).is_ok_and(|b| b == self.text.as_bytes())
+        {
+            return Ok(last);
         }
         let dir = drafts.join(self.key());
         fs::create_dir_all(&dir).map_err(io)?;
         let ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
         let ext = self.path.extension().and_then(|e| e.to_str()).unwrap_or("nc");
-        let mut target = dir.join(format!("{ms}.{ext}"));
-        let mut n = 1;
+        let mut n = 0;
+        let mut target = dir.join(format!("{ms:015}-{n:03}.{ext}"));
         while target.exists() {
-            target = dir.join(format!("{ms}-{n}.{ext}"));
             n += 1;
+            target = dir.join(format!("{ms:015}-{n:03}.{ext}"));
         }
-        write_atomic(&target, self.text.as_bytes())?;
+        write_atomic(&target, self.text.as_bytes(), None)?;
         Ok(target)
     }
 
@@ -159,30 +160,68 @@ impl Posted {
     /// still byte-for-byte the one opened. After success the written text is the
     /// new "opened" state.
     pub fn write_back(&mut self) -> Result<(), EditError> {
-        if let Some(line) = first_non_text(self.text.as_bytes()) {
-            return Err(EditError::NotText { line });
-        }
-        let now = fs::read(&self.path).map_err(io)?;
-        if now != self.original {
+        writable(self.text.as_bytes())?;
+        if read_post(&self.path)? != self.original {
             return Err(EditError::ChangedOnDisk);
         }
-        write_atomic(&self.path, self.text.as_bytes())?;
+        write_atomic(&self.path, self.text.as_bytes(), Some(&self.original))?;
         self.original = self.text.as_bytes().to_vec();
         Ok(())
     }
 }
 
-fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), EditError> {
-    let tmp = target.with_extension("nc-editor-tmp");
-    {
-        let mut f = fs::File::create(&tmp).map_err(io)?;
+/// Read a post, never more than [`LIMIT`] bytes; empty or over-limit is not a post.
+pub fn read_post(path: &Path) -> Result<Vec<u8>, EditError> {
+    let mut data = Vec::new();
+    fs::File::open(path).map_err(io)?.take(LIMIT + 1).read_to_end(&mut data).map_err(io)?;
+    if data.is_empty() || data.len() as u64 > LIMIT {
+        return Err(EditError::NotAPost);
+    }
+    Ok(data)
+}
+
+/// Text the editor may write: plain NC text, not empty, at most [`LIMIT`].
+fn writable(bytes: &[u8]) -> Result<(), EditError> {
+    if let Some(line) = first_non_text(bytes) {
+        return Err(EditError::NotText { line });
+    }
+    if bytes.is_empty() || bytes.len() as u64 > LIMIT {
+        return Err(EditError::NotAPost);
+    }
+    Ok(())
+}
+
+/// The path is the file's own: no linked folder, `..` or other spelling between
+/// it and the file (the resolved path is the same path, case aside on Windows).
+fn is_own_path(path: &Path) -> bool {
+    let Ok(real) = fs::canonicalize(path) else { return false };
+    let real = real.to_string_lossy().into_owned();
+    let real = real.strip_prefix(r"\\?\").unwrap_or(&real);
+    let given = path.to_string_lossy();
+    if cfg!(windows) { real.eq_ignore_ascii_case(&given) } else { real == given }
+}
+
+/// Write through a fresh temporary file, then rename it over the target. With
+/// `expect`, the target must still hold those bytes just before the rename.
+fn write_atomic(target: &Path, bytes: &[u8], expect: Option<&[u8]>) -> Result<(), EditError> {
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let tmp = target.with_extension(format!("nc-editor-{}-{nanos}.tmp", std::process::id()));
+    let done = (|| {
+        let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp).map_err(io)?;
         f.write_all(bytes).map_err(io)?;
         f.sync_all().map_err(io)?;
-    }
-    fs::rename(&tmp, target).map_err(|e| {
+        drop(f);
+        if let Some(expect) = expect
+            && read_post(target)? != expect
+        {
+            return Err(EditError::ChangedOnDisk);
+        }
+        fs::rename(&tmp, target).map_err(io)
+    })();
+    if done.is_err() {
         let _ = fs::remove_file(&tmp);
-        io(e)
-    })
+    }
+    done
 }
 
 /// What the parser reads in the text: shown under the editor, refreshed as the
@@ -281,6 +320,8 @@ mod tests {
         let saved = p.save_draft(&drafts).unwrap();
         assert_eq!(fs::read_to_string(&saved).unwrap(), p.text);
         assert_eq!(fs::read_to_string(&f).unwrap(), SQUARE, "the post is unchanged");
+        assert_eq!(p.save_draft(&drafts).unwrap(), saved, "the same text keeps its draft");
+        p.text.push_str("(SECOND)\r\n");
         let again = p.save_draft(&drafts).unwrap();
         assert_ne!(saved, again);
         assert_eq!(p.drafts(&drafts), {
@@ -338,6 +379,20 @@ mod tests {
         let upper = d.join("PART.NC");
         fs::write(&upper, "G21\nM30\n").unwrap();
         assert!(Posted::open(&upper).is_ok(), "the extension is read without case");
+    }
+
+    #[test]
+    fn empty_text_is_never_written() {
+        let d = scratch("empty-write");
+        let f = d.join("square.nc");
+        fs::write(&f, SQUARE).unwrap();
+        let mut p = Posted::open(&f).unwrap();
+        p.text.clear();
+        assert_eq!(p.write_back().unwrap_err(), EditError::NotAPost);
+        assert_eq!(p.save_draft(&d.join("drafts")).unwrap_err(), EditError::NotAPost);
+        assert_eq!(fs::read_to_string(&f).unwrap(), SQUARE);
+        let left: Vec<_> = fs::read_dir(&d).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
+        assert_eq!(left.len(), 1, "no temporary file is left: {left:?}");
     }
 
     #[test]

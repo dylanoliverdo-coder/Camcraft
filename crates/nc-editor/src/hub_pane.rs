@@ -5,7 +5,7 @@
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use camcraft_nc_editor::hub::{Hub, HubError, s};
+use camcraft_nc_editor::hub::{Hub, HubError, answer_ok, s};
 use serde_json::Value;
 
 enum Ask {
@@ -18,7 +18,7 @@ enum Ask {
 
 enum Got {
     Claimed(Result<Value, HubError>),
-    Sheet(Result<Value, HubError>),
+    Sheet(Value, Result<Value, HubError>),
     Timer(Result<Value, HubError>),
 }
 
@@ -58,7 +58,10 @@ impl HubPane {
                 for ask in worker_rx {
                     let got = match ask {
                         Ask::Claim(c) => Got::Claimed(hub.claim(&c)),
-                        Ask::Sheet(body) => Got::Sheet(hub.setup_sheet(&body)),
+                        Ask::Sheet(body) => {
+                            let r = hub.setup_sheet(&body);
+                            Got::Sheet(body, r)
+                        }
                         Ask::Timer { part, revision, group } => Got::Timer(hub.timer(&part, &revision, &group)),
                         Ask::Start { part, revision, group, machine, program } => {
                             Got::Timer(hub.start(&part, &revision, &group, &machine, &program))
@@ -91,13 +94,20 @@ impl HubPane {
 
     fn ask(&mut self, a: Ask) {
         self.busy = self.tx.send(a).is_ok();
+        if !self.busy {
+            self.note = "The Shop Hub connection stopped. Close and reopen the editor.".to_owned();
+        }
     }
 
     fn take(&mut self, r: Result<Value, HubError>) -> Option<Value> {
         match r {
             Ok(v) => Some(v),
             Err(HubError::SignIn) => {
+                // The session ended: what it showed is no longer the person's to act on.
                 self.signed_in = false;
+                self.sheet = None;
+                self.timer = None;
+                self.timer_ref = None;
                 self.note = HubError::SignIn.to_string();
                 None
             }
@@ -113,15 +123,23 @@ impl HubPane {
             self.busy = false;
             match got {
                 Got::Claimed(r) => {
+                    self.typed_code.clear();
                     if self.take(r).is_some() {
                         self.signed_in = true;
-                        self.typed_code.clear();
                         self.note = "Signed in.".to_owned();
                     }
                 }
-                Got::Sheet(r) => {
+                Got::Sheet(sent, r) => {
                     if let Some(doc) = self.take(r) {
+                        if let Err(e) = answer_ok(&sent, &doc) {
+                            self.note = e;
+                            self.sheet = None;
+                            self.timer = None;
+                            self.timer_ref = None;
+                            continue;
+                        }
                         self.note.clear();
+                        self.machine.clear();
                         self.timer_ref = doc.get("timer").filter(|t| t.is_object()).map(|t| TimerRef {
                             part: s(t, "part").to_owned(),
                             revision: s(t, "revision").to_owned(),
@@ -216,10 +234,18 @@ impl HubPane {
         let Some(t) = self.timer.clone() else { return };
         let Some(r) = self.timer_ref.clone() else { return };
         ui.strong("Setup timer");
-        if let Some(b) = t.get("baseline")
-            && !s(b, "said").is_empty()
-        {
-            ui.label(egui::RichText::new(s(b, "said")).weak());
+        if let Some(b) = t.get("baseline").filter(|b| b.is_object()) {
+            let num = |k: &str| b.get(k).and_then(Value::as_f64);
+            if let (Some(m), Some(n)) = (num("median_h"), num("jobs")) {
+                let to = s(b, "runs_to");
+                let to = if to.is_empty() { String::new() } else { format!(", to the {to}") };
+                ui.label(egui::RichText::new(format!("Fulcrum setup median {m} h a job ({n} jobs{to})")).weak());
+            }
+            for k in ["source", "programming_inside"] {
+                if !s(b, k).is_empty() {
+                    ui.label(egui::RichText::new(s(b, k)).weak().small());
+                }
+            }
         }
         let running = self.running();
         if running.is_none() {
@@ -248,7 +274,12 @@ impl HubPane {
             }
         } else if let Some(run) = &running {
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.why).desired_width(160.0).hint_text("why end by hand"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.why)
+                        .char_limit(200)
+                        .desired_width(160.0)
+                        .hint_text("why end by hand"),
+                );
                 if ui.add_enabled(!self.busy && !self.why.trim().is_empty(), egui::Button::new("End by hand")).clicked()
                 {
                     let why = std::mem::take(&mut self.why);
@@ -276,10 +307,9 @@ fn sheet_ui(ui: &mut egui::Ui, doc: &Value, origin: &str) {
         ui.horizontal(|ui| {
             for (key, label) in [("url", "Open setup sheet"), ("print", "Print sheet")] {
                 let url = s(sheet, key);
-                if url.starts_with('/') {
+                // Only the Hub's own sheet pages, on the Hub this editor signed in to.
+                if url.starts_with("/app/") || url.starts_with("/api/part/setup-sheet-export") {
                     ui.hyperlink_to(label, format!("{origin}{url}"));
-                } else if url.starts_with("https://") || url.starts_with("http://") {
-                    ui.hyperlink_to(label, url);
                 }
             }
         });
@@ -290,6 +320,44 @@ fn sheet_ui(ui: &mut egui::Ui, doc: &Value, origin: &str) {
             if !s(g, "said").is_empty() {
                 ui.label(egui::RichText::new(s(g, "said")).weak());
             }
+            for row in g.get("rows").and_then(Value::as_array).into_iter().flatten() {
+                ui.label(egui::RichText::new(format!("  · {}", row_words(row))).small());
+            }
         }
     });
+}
+
+/// One gate row as a line: a string as it is; an object's plain values as
+/// `key: value` (empty strings and nested values left out).
+fn row_words(row: &Value) -> String {
+    match row {
+        Value::String(t) => t.clone(),
+        Value::Object(m) => m
+            .iter()
+            .filter_map(|(k, v)| match v {
+                Value::String(t) if !t.is_empty() => Some(format!("{k}: {t}")),
+                Value::Number(n) => Some(format!("{k}: {n}")),
+                Value::Bool(b) => Some(format!("{k}: {b}")),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+        other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_gate_row_reads_as_one_line() {
+        assert_eq!(row_words(&json!("T3 has no holder")), "T3 has no holder");
+        let line = row_words(&json!({"tool": "T3", "holder": "", "stick_out_in": 1.8, "ok": false}));
+        for part in ["tool: T3", "stick_out_in: 1.8", "ok: false"] {
+            assert!(line.contains(part), "{line}");
+        }
+        assert!(!line.contains("holder"), "an empty value is left out: {line}");
+    }
 }

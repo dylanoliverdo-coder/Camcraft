@@ -42,10 +42,24 @@ impl std::fmt::Display for HubError {
     }
 }
 
-/// Only a bare http(s) origin: scheme, host and port, no user, path or query.
+/// The setup sheet exchange's own limit (contract section 7).
+pub const SHEET_SECONDS: u64 = 30;
+/// Every other call's limit.
+pub const CALL_SECONDS: u64 = 20;
+
+/// Only a bare origin: scheme, host and port, no user, path or query. Plain
+/// http only to this PC (the lab's loopback Hub); any other host is https, since
+/// the bearer and the posted program travel in every call.
 pub fn origin(url: &str) -> Option<String> {
-    let url = url.trim().trim_end_matches('/');
-    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+    let url = url.trim_start_matches('\u{feff}').trim().trim_end_matches('/');
+    let (rest, plain) = match url.strip_prefix("https://") {
+        Some(r) => (r, false),
+        None => (url.strip_prefix("http://")?, true),
+    };
+    let host = rest.split(':').next().unwrap_or("");
+    if plain && !matches!(host, "127.0.0.1" | "localhost") {
+        return None;
+    }
     let ok = !rest.is_empty()
         && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':')
         && rest.split(':').count() <= 2
@@ -59,19 +73,59 @@ pub fn code(typed: &str) -> Option<String> {
     (d.len() == 6 && d.bytes().all(|b| b.is_ascii_digit())).then_some(d)
 }
 
+/// A context value as the Python editor takes it: trimmed, 1-200 characters, no
+/// control characters; `mcam` is a full path to a `.mcam` with no `..` or wildcards.
+pub fn context_ok(key: &str, v: &str) -> bool {
+    let shape = !v.is_empty() && v == v.trim() && v.chars().count() <= 200 && !v.chars().any(char::is_control);
+    if key != "mcam" {
+        return shape;
+    }
+    let p = std::path::Path::new(v);
+    shape
+        && p.is_absolute()
+        && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("mcam"))
+        && !p.components().any(|c| matches!(c, std::path::Component::ParentDir))
+        && !v.chars().any(|c| "*?\"<>|".contains(c))
+}
+
 /// The setup-sheet request body for a posted program, as the contract names it.
-pub fn sheet_request(name: &str, bytes: &[u8], job: Option<&str>, mcam: Option<&str>, group: Option<&str>) -> Value {
+/// A context value of the wrong shape is refused, not sent.
+pub fn sheet_request(
+    name: &str,
+    bytes: &[u8],
+    job: Option<&str>,
+    mcam: Option<&str>,
+    group: Option<&str>,
+) -> Result<Value, String> {
+    if name.is_empty() || name.len() > 200 || name.chars().any(|c| c.is_control() || "\\/:".contains(c)) {
+        return Err("Check the posted file's name.".to_owned());
+    }
     let mut body = json!({
         "name": name,
         "nc": base64::engine::general_purpose::STANDARD.encode(bytes),
         "sha256": hex(&Sha256::digest(bytes)),
     });
     for (k, v) in [("job", job), ("mcam", mcam), ("group", group)] {
-        if let Some(v) = v.filter(|v| !v.trim().is_empty()) {
-            body[k] = json!(v);
+        let Some(v) = v.filter(|v| !v.trim().is_empty()) else { continue };
+        if !context_ok(k, v) {
+            return Err("Invalid post context. Reopen this job in Mastercam.".to_owned());
         }
+        body[k] = json!(v);
     }
-    body
+    Ok(body)
+}
+
+/// The setup-sheet answer is for the bytes sent: its schema, and its `nc.sha256`
+/// equal to the request's.
+pub fn answer_ok(sent: &Value, doc: &Value) -> Result<(), String> {
+    if s(doc, "schema") != "nc-setup-sheet/1" {
+        return Err("Shop Hub answered in a form this editor does not read. Update the editor or the Hub.".to_owned());
+    }
+    let echoed = doc.get("nc").map(|n| s(n, "sha256")).unwrap_or("");
+    if !matches!(s(doc, "verdict"), "no_sheet") && echoed != s(sent, "sha256") {
+        return Err("Shop Hub answered for other bytes than this post. Check the post again.".to_owned());
+    }
+    Ok(())
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -100,7 +154,7 @@ impl Hub {
     /// the Hub's certificate is not a public one.
     pub fn new(origin: String, ca_pem: Option<&[u8]>) -> Result<Hub, HubError> {
         let mut b = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(120))
+            .timeout(Duration::from_secs(CALL_SECONDS))
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy();
         if let Some(pem) = ca_pem {
@@ -118,7 +172,7 @@ impl Hub {
     /// Claim a six-digit code for the person's session token.
     pub fn claim(&mut self, typed: &str) -> Result<Value, HubError> {
         let Some(c) = code(typed) else {
-            return Err(HubError::Refused(0, "the code is six digits".to_owned()));
+            return Err(HubError::Unreachable("type the six digits Shop Hub shows".to_owned()));
         };
         let doc = self.send(self.client.post(format!("{}{CLAIM}", self.origin)).json(&json!({"code": c})), false)?;
         let token = doc.get("token").and_then(Value::as_str).filter(|t| !t.is_empty());
@@ -131,7 +185,8 @@ impl Hub {
 
     /// The setup sheet and gates of a posted program.
     pub fn setup_sheet(&mut self, body: &Value) -> Result<Value, HubError> {
-        self.send(self.client.post(format!("{}{SETUP_SHEET}", self.origin)).json(body), true)
+        let req = self.client.post(format!("{}{SETUP_SHEET}", self.origin)).json(body);
+        self.send(req.timeout(Duration::from_secs(SHEET_SECONDS)), true)
     }
 
     /// The timer block of a part's sheet.
@@ -171,7 +226,7 @@ impl Hub {
         if !(200..300).contains(&status) {
             let said = doc
                 .as_ref()
-                .and_then(|d| d.get("said").or_else(|| d.get("error")).or_else(|| d.get("detail")))
+                .and_then(|d| ["said", "reason", "why", "error", "detail"].iter().find_map(|k| d.get(*k)))
                 .and_then(Value::as_str)
                 .map(str::to_owned)
                 .unwrap_or_else(|| text.chars().take(200).collect());
@@ -194,7 +249,17 @@ mod tests {
     fn only_a_bare_origin_is_taken() {
         assert_eq!(origin("http://127.0.0.1:8095/").as_deref(), Some("http://127.0.0.1:8095"));
         assert_eq!(origin("https://hub.example").as_deref(), Some("https://hub.example"));
-        for bad in ["ftp://x", "http://u:p@x", "http://x/path", "http://x:", "http://x:123456", "http://x?y", ""] {
+        assert_eq!(origin("\u{feff}http://localhost:8095\r\n").as_deref(), Some("http://localhost:8095"));
+        for bad in [
+            "ftp://x",
+            "https://u:p@x",
+            "https://x/path",
+            "https://x:",
+            "https://x:123456",
+            "https://x?y",
+            "http://hub.lan:8095",
+            "",
+        ] {
             assert_eq!(origin(bad), None, "{bad}");
         }
     }
@@ -209,12 +274,37 @@ mod tests {
 
     #[test]
     fn the_sheet_request_carries_the_bytes_and_their_hash() {
-        let b = sheet_request("O1001.nc", b"G21\nM30\n", Some("J-TEST-1"), None, Some(" "));
+        let b = sheet_request("O1001.nc", b"G21\nM30\n", Some("J-TEST-1"), None, Some(" ")).unwrap();
         assert_eq!(s(&b, "name"), "O1001.nc");
         assert_eq!(s(&b, "nc"), "RzIxCk0zMAo=");
         assert_eq!(s(&b, "sha256").len(), 64);
         assert_eq!(s(&b, "job"), "J-TEST-1");
         assert!(b.get("mcam").is_none() && b.get("group").is_none(), "{b}");
+    }
+
+    #[test]
+    fn a_context_of_the_wrong_shape_is_not_sent() {
+        let nc = b"G21\nM30\n";
+        assert!(sheet_request("a.nc", nc, Some("J\n1"), None, None).is_err());
+        assert!(sheet_request("a.nc", nc, None, Some("part.mcam"), None).is_err(), "relative");
+        assert!(sheet_request("a.nc", nc, None, Some("C:\\P\\..\\a.mcam"), None).is_err());
+        assert!(sheet_request("a.nc", nc, None, Some("C:\\P\\a.nc"), None).is_err());
+        assert!(sheet_request("a/b.nc", nc, None, None, None).is_err());
+        let long = "x".repeat(201);
+        assert!(sheet_request("a.nc", nc, None, None, Some(&long)).is_err());
+        if cfg!(windows) {
+            assert!(sheet_request("a.nc", nc, None, Some("C:\\P\\a.mcam"), Some("OP1")).is_ok());
+        }
+    }
+
+    #[test]
+    fn an_answer_for_other_bytes_is_refused() {
+        let sent = sheet_request("a.nc", b"G21\nM30\n", None, None, None).unwrap();
+        let mine = json!({"schema": "nc-setup-sheet/1", "verdict": "hold", "nc": {"sha256": s(&sent, "sha256")}});
+        assert!(answer_ok(&sent, &mine).is_ok());
+        let other = json!({"schema": "nc-setup-sheet/1", "verdict": "pass", "nc": {"sha256": "00"}});
+        assert!(answer_ok(&sent, &other).is_err());
+        assert!(answer_ok(&sent, &json!({"verdict": "pass"})).is_err(), "no schema");
     }
 
     #[test]

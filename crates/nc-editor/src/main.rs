@@ -25,15 +25,16 @@ struct Args {
     group: Option<String>,
 }
 
-fn args(raw: Vec<String>) -> Args {
+fn args(raw: Vec<std::ffi::OsString>) -> Args {
     let mut a = Args::default();
     let mut it = raw.into_iter();
+    let text = |v: Option<std::ffi::OsString>| v.and_then(|v| v.into_string().ok());
     while let Some(x) = it.next() {
-        match x.as_str() {
-            "--hub" => a.hub = it.next(),
-            "--job" => a.job = it.next(),
-            "--mcam" => a.mcam = it.next(),
-            "--group" => a.group = it.next(),
+        match x.to_str() {
+            Some("--hub") => a.hub = text(it.next()),
+            Some("--job") => a.job = text(it.next()),
+            Some("--mcam") => a.mcam = text(it.next()),
+            Some("--group") => a.group = text(it.next()),
             _ if a.path.is_none() => a.path = Some(PathBuf::from(x)),
             _ => {}
         }
@@ -61,13 +62,13 @@ struct Editor {
     note: String,
     drafts: PathBuf,
     summary: Option<Summary>,
-    summarized: u64,
+    /// The text changed since the summary was read; when it last changed.
+    stale: Option<std::time::Instant>,
     jump: Option<usize>,
 }
 
-fn text_key(t: &str) -> u64 {
-    gcode_highlight::program_key(t) ^ (t.len() as u64).rotate_left(17)
-}
+/// The summary is read again once typing pauses this long.
+const SUMMARY_PAUSE: std::time::Duration = std::time::Duration::from_millis(400);
 
 impl Editor {
     fn new(a: Args, ctx: &egui::Context) -> Editor {
@@ -98,7 +99,7 @@ impl Editor {
             note,
             drafts,
             summary: None,
-            summarized: 0,
+            stale: None,
             jump: None,
         }
     }
@@ -139,10 +140,16 @@ impl eframe::App for Editor {
         };
         let name = posted.path.file_name().and_then(|n| n.to_str()).unwrap_or("program").to_owned();
         let modified = posted.modified();
-        let key = text_key(&posted.text);
-        if self.summary.is_none() || key != self.summarized {
+        let paused = self.stale.is_none_or(|t| t.elapsed() >= SUMMARY_PAUSE);
+        if self.summary.is_none() || (self.stale.is_some() && paused) {
             self.summary = Some(summary(&posted.text));
-            self.summarized = key;
+            self.stale = None;
+        } else if let Some(t) = self.stale {
+            ui.ctx().request_repaint_after(SUMMARY_PAUSE.saturating_sub(t.elapsed()));
+        }
+        // Closing with unsaved edits keeps them as a draft first.
+        if ui.ctx().input(|i| i.viewport().close_requested()) && modified {
+            self.save_draft();
         }
         let mut save_clicked = false;
         let mut write_clicked = false;
@@ -195,7 +202,7 @@ impl eframe::App for Editor {
                         return Err("The posted file changed on disk. Reopen the new post.".to_owned());
                     }
                     let name = posted.path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-                    Ok(sheet_request(name, &posted.original, job, mcam, group))
+                    sheet_request(name, &posted.original, job, mcam, group)
                 });
             });
         }
@@ -220,6 +227,9 @@ impl eframe::App for Editor {
                         .desired_rows(lines)
                         .layouter(&mut layouter)
                         .show(ui);
+                    if out.response.changed() {
+                        self.stale = Some(std::time::Instant::now());
+                    }
                     if let Some(line) = jump {
                         let at = line_start(&posted.text, line);
                         let chars = posted.text[..at].chars().count();
@@ -244,7 +254,7 @@ impl eframe::App for Editor {
 }
 
 fn main() -> eframe::Result {
-    let a = args(std::env::args().skip(1).collect());
+    let a = args(std::env::args_os().skip(1).collect());
     let title = a
         .path
         .as_ref()
@@ -277,7 +287,7 @@ mod tests {
         assert!(a.hub.is_none() && a.job.is_none());
         let b = args(
             ["C:\\NC\\a.nc", "--job", "J-TEST-1", "--mcam", "C:\\P\\a.mcam", "--group", "OP1", "--hub", "http://127.0.0.1:8095"]
-                .map(String::from)
+                .map(std::ffi::OsString::from)
                 .to_vec(),
         );
         assert_eq!(b.job.as_deref(), Some("J-TEST-1"));
