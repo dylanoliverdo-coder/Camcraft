@@ -331,6 +331,8 @@ fn between_columns(columns: &mut Columns<'_>, b: &FixtureBox, mesh: &FixtureMesh
     worst
 }
 
+mod separate;
+
 /// One fixture's depth in `body`: the box flags, the mesh judges what it
 /// flagged (#1530). A coarse-fidelity fixture (#864) or a mesh that
 /// refuses keeps the box verdict, logged.
@@ -346,7 +348,7 @@ fn fixture_depth(world: &World, fname: &str, fe: &Entity, body: &Body) -> Option
     match FixtureMesh::build(&tris) {
         Ok(mesh) => {
             let mut budget = MESH_VISIT_BUDGET;
-            let d = mesh_proof(&mut columns, &b, &mesh, &mut budget);
+            let d = separate::judge(&mut columns, &b, &tris, &mesh, &mut budget);
             if budget == 0 {
                 tracing::info!(fixture = %fname, "carried-stock hold partly judged by the bounding box: the mesh visit budget ran out");
             }
