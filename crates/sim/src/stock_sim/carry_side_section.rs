@@ -12,7 +12,7 @@
 
 use std::f64::consts::TAU;
 
-use super::carry_boundary_prune::{box_in_arc_sweep, cut_current_bounds, dist2d_seg};
+use super::carry_boundary_prune::{box_in_arc_sweep, dist2d_seg};
 use super::carry_capsule::capsule;
 use super::carry_history::{Cut, History, Shape, Span};
 use super::dexel_arc::ArcSweep;
@@ -153,6 +153,9 @@ pub(super) fn side_uniform_remove(cut: &Cut, x: (f64, f64), y: (f64, f64), offse
         Some(_) => return None,
     };
     let z_cut = m.from.z;
+    if !reachable(cut, w_ax, arc.as_ref(), x, y, offsets) {
+        return None;
+    }
     let dw = if w_ax == 0 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
     let at = |w: f64, h: f64, z: f64| if w_ax == 0 { Point3::new(w, h, z) } else { Point3::new(h, w, z) };
     let holds = |w: Span, h: Span| {
@@ -212,6 +215,35 @@ pub(super) fn side_uniform_remove(cut: &Cut, x: (f64, f64), y: (f64, f64), offse
     Some((za.min(zb), za.max(zb)))
 }
 
+/// A necessary test before any chord: some stencil offset must put the
+/// region inside the section's band across the ray (the path's box
+/// widened by the tool radius) and above the floor (below the flank top
+/// for an arc). An offset moves the region at most its own length, in
+/// the cut's frame as in the world. Most cuts beside a region fail it,
+/// so the chords and rectangle tests run only where they can succeed.
+fn reachable(cut: &Cut, w_ax: usize, arc: Option<&LevelFlatArc>, x: Span, y: Span, offsets: &[(f64, f64)]) -> bool {
+    let m = &cut.profile.motion;
+    let r = cut.profile.radius;
+    let reach = offsets.iter().fold(0.0f64, |a, &(dx, dy)| a.max(dx.hypot(dy))) + 1e-9;
+    let (mut h, mut z) = ((f64::INFINITY, f64::NEG_INFINITY), (f64::INFINITY, f64::NEG_INFINITY));
+    for (px, py) in [(x.0, y.0), (x.1, y.0), (x.0, y.1), (x.1, y.1)] {
+        let q = cut.frame.back(Point3::new(px, py, 0.0));
+        let qh = if w_ax == 0 { q.y } else { q.x };
+        h = (h.0.min(qh), h.1.max(qh));
+        z = (z.0.min(q.z), z.1.max(q.z));
+    }
+    let band = match arc {
+        Some(a) => {
+            let (x0, x1, y0, y1) = a.sweep.bbox();
+            if w_ax == 0 { (y0 - r, y1 + r) } else { (x0 - r, x1 + r) }
+        }
+        None if w_ax == 0 => (m.from.y.min(m.to.y) - r, m.from.y.max(m.to.y) + r),
+        None => (m.from.x.min(m.to.x) - r, m.from.x.max(m.to.x) + r),
+    };
+    let top = arc.map_or(f64::INFINITY, |a| a.floor + a.flank);
+    h.0 + reach >= band.0 && h.1 - reach <= band.1 && z.0 + reach > m.from.z && z.1 - reach < top
+}
+
 /// Where the region `x` x `y` crosses the end of a side-on level path
 /// (the world line two cuts' sections meet on, or a floor's plane): the
 /// split nearest the region's middle, `(true, x)` or `(false, y)`. Each
@@ -222,11 +254,12 @@ pub(super) fn side_junction(h: &History, x: (f64, f64), y: (f64, f64)) -> Option
     let (cx, cy) = ((x.0 + x.1) * 0.5, (y.0 + y.1) * 0.5);
     let (sx, sy) = ((x.1 - x.0).max(f64::MIN_POSITIVE), (y.1 - y.0).max(f64::MIN_POSITIVE));
     let mut best: Option<(f64, bool, f64)> = None;
-    for cut in &h.cuts {
+    let bounds = h.region_bounds();
+    for i in h.region_candidates(x.0, x.1, y.0, y.1) {
+        let (cut, &(lo, hi)) = (&h.cuts[i], &bounds[i]);
         if cut.frame.q[2][2] != 0.0 || ray_axis(cut).is_none() {
             continue;
         }
-        let (lo, hi) = cut_current_bounds(cut);
         if hi.x < x.0 || lo.x > x.1 || hi.y < y.0 || lo.y > y.1 {
             continue;
         }
