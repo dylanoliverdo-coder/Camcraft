@@ -364,8 +364,10 @@ fn pocket_frame_is_explicit_and_reverse_requires_stock_and_fixture() {
     c.ok("add_setup", json!({"name":"Front"}));
     c.ok("add_setup", json!({"name":"Back","datum_from":"Front"}));
     c.ok("turn_part", json!({"setup":"Back","deg":[180,0,0],"pivot":"part_centre"}));
-    let world = c.ok("detect_pockets", json!({"model":"part"}));
-    assert_eq!(world["count"], 1);
+    // #7120: with no setup named, the active setup's pose is read - here
+    // Back, turned over, so its pocket opens downward.
+    let active = c.ok("detect_pockets", json!({"model":"part"}));
+    assert_eq!(active["count"], 0);
     let back = c.ok("detect_pockets", json!({"model":"part","setup":"Back"}));
     assert_eq!(back["count"], 0);
     assert!(c.refused("detect_pockets", json!({"model":"part","setup":"Front"})).contains("activate"));
