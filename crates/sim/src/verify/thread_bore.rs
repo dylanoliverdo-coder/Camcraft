@@ -39,6 +39,23 @@
 //! allowance therefore convicts - the helix would cut that much past the
 //! model's real major circle - however small the mismatch, and so do a
 //! thread cut past its major circle and a plunge through the hole's floor.
+//!
+//! One declared exception: a wire thread insert (STI) bore. CAD draws a
+//! hole for a helical wire insert at the insert's NOMINAL size (Ø3 for an
+//! M3 insert), while the hole the shop cuts is the larger STI tapped hole
+//! the insert screws into (its minor and major circles stand about
+//! 0.11 x pitch and 0.65 x pitch past the nominal radius - our own reading
+//! of the STI basic profile: the tapped hole is the 60-degree thread of
+//! diameter D + 2 x 3/4 H). Read against the model's wall, that thread
+//! cuts past the wall's own major circle and convicts. When the operation
+//! declares the insert ([`ThreadBore::insert`], the nominal radius), a
+//! facet recognised on the NOMINAL circle's band - by the same rules as
+//! the minor wall - is the insert's prep bore, and the cap is the
+//! declared major circle (plus the allowance), not that wall plus the
+//! thread depth. A facet not on the nominal band keeps the reading above,
+//! and nothing is granted past the declared major circle. The operation
+//! layer bounds the declaration (pitch, form, the declared minor inside
+//! the STI minor band) before any bore carries it.
 
 use super::laws::dist2_seg;
 use crate::geo2d::Point2;
@@ -76,6 +93,11 @@ pub struct ThreadBore {
     pub exit: Option<f64>,
     /// Bottom of the programmed blind thread, for proving a side opening.
     pub opening_floor: Option<f64>,
+    /// The nominal radius of the wire thread insert the operation
+    /// declares (module doc): a wall on this circle is the insert's prep
+    /// bore, cut out to the declared `major`. `None` - every thread before
+    /// the declaration existed - is the plain minor-wall reading.
+    pub insert: Option<f64>,
 }
 
 impl ThreadBore {
@@ -89,8 +111,15 @@ impl ThreadBore {
     /// itself be on the minor circle's band, credited at most
     /// [`CHORD_CREDIT`] toward its nearest on-circle vertex - else `None`.
     fn wall_radius(&self, t: &Triangle) -> Option<f64> {
-        let band = (WALL_BAND_SHARE * self.minor).max(WALL_BAND);
-        let on = |r: f64| (r - self.minor).abs() <= band;
+        self.wall_on(t, self.minor)
+    }
+
+    /// [`Self::wall_radius`] read against the circle of radius `circle`
+    /// about the axis: the minor circle, or a declared insert's nominal
+    /// circle ([`Self::reach`]).
+    fn wall_on(&self, t: &Triangle, circle: f64) -> Option<f64> {
+        let band = (WALL_BAND_SHARE * circle).max(WALL_BAND);
+        let on = |r: f64| (r - circle).abs() <= band;
         let plan = self.plan_nearest(t);
         let ons: Vec<f64> = [t.a, t.b, t.c].iter().map(|p| self.rho(*p)).filter(|r| on(*r)).collect();
         if ons.is_empty() || !on(plan) {
@@ -143,6 +172,22 @@ impl ThreadBore {
         if d2.is_finite() { d2.sqrt() } else { f64::INFINITY }
     }
 
+    /// The wall `t` stands for, as the cap reads it: the radius of the
+    /// minor wall the helix's major cylinder grows from
+    /// ([`Self::wall_radius`]), or - when the operation declares a wire
+    /// thread insert and `t` is recognised on the insert's NOMINAL circle
+    /// (module doc) - the declared minor itself, so the cap is the
+    /// declared major circle and not the nominal wall plus the depth.
+    /// `None` when `t` is no wall of this bore.
+    fn reach(&self, t: &Triangle) -> Option<f64> {
+        if let Some(nominal) = self.insert.filter(|n| n.is_finite() && *n > 0.0 && *n <= self.minor)
+            && self.wall_on(t, nominal).is_some()
+        {
+            return Some(self.minor);
+        }
+        self.wall_radius(t)
+    }
+
     /// Whether a disc of radius `rho` swept between tips `p` and `q`
     /// stays inside the major cylinder of a wall standing at `wall` from
     /// the axis, `allow` granted. The farthest point of a segment from
@@ -155,6 +200,7 @@ impl ThreadBore {
         self.xy.x.is_finite() && self.xy.y.is_finite() && self.minor.is_finite()
             && self.minor > 0.0 && self.major.is_finite() && self.major >= self.minor
             && self.top.is_finite() && self.exit.is_none_or(|e| e.is_finite() && e <= self.top)
+            && self.insert.is_none_or(|n| n.is_finite() && n > 0.0 && n <= self.minor)
     }
 
     pub(super) fn holds_opening(&self, p: Point3, q: Point3, rho: f64, allow: f64) -> bool {
@@ -181,7 +227,7 @@ impl ThreadBore {
 /// between tips `p` and `q`, on facet `t` is a thread being cut.
 pub(super) fn excused(bores: &[ThreadBore], t: &Triangle, p: Point3, q: Point3, rho: f64, allow: f64) -> bool {
     bores.iter().any(|b| {
-        b.valid() && b.wall_radius(t).is_some_and(|wall| b.holds(wall, p, q, rho, allow))
+        b.valid() && b.reach(t).is_some_and(|wall| b.holds(wall, p, q, rho, allow))
     })
 }
 
@@ -190,7 +236,7 @@ mod tests {
     use super::*;
 
     fn bore(minor: f64) -> ThreadBore {
-        ThreadBore { xy: Point2::new(0.0, 0.0), minor, major: minor + 0.5413, top: 20.0, exit: None, opening_floor: None }
+        ThreadBore { xy: Point2::new(0.0, 0.0), minor, major: minor + 0.5413, top: 20.0, exit: None, opening_floor: None, insert: None }
     }
 
     /// A vertical wall facet on the chord between plan points `a` and `b`.
@@ -282,5 +328,66 @@ mod tests {
         // Non-finite or inverted exit fails closed.
         assert!(!excused(&[ThreadBore { exit: Some(f64::NAN), ..through }], &flat_exit, cut, cut, 3.0, 0.01));
         assert!(!excused(&[ThreadBore { exit: Some(21.0), ..through }], &flat_exit, cut, cut, 3.0, 0.01));
+    }
+
+    /// An M3 x 0.5 wire-insert bore (synthetic): the model draws the
+    /// insert's nominal r 1.5, the operation declares the STI minor
+    /// r 1.5648 and cuts the 0.2706 depth out to r 1.8354.
+    const STI_MINOR: f64 = 1.5648;
+    const STI_DEPTH: f64 = 0.2706;
+
+    fn sti(insert: Option<f64>) -> ThreadBore {
+        ThreadBore { major: STI_MINOR + STI_DEPTH, insert, ..bore(STI_MINOR) }
+    }
+
+    /// The sweep whose tooth reaches `reach` from the axis: a 0.6 mm
+    /// tooth disc centred `reach - 0.6` out.
+    fn tooth(reach: f64) -> Point3 {
+        Point3::new(reach - 0.6, 0.0, 15.0)
+    }
+
+    #[test]
+    fn a_declared_insert_bore_is_cut_to_its_declared_major() {
+        // A fine round wall at the insert's nominal r 1.5.
+        let w = wall(on(1.5, 0.0), on(1.5, 3.75));
+        let at = tooth(STI_MINOR + STI_DEPTH);
+        // Without the declaration the cap is the model's wall plus the
+        // depth (1.77): the tooth at 1.835 convicts, as before.
+        assert!(!excused(&[sti(None)], &w, at, at, 0.6, 0.005));
+        // Declared, the nominal wall is the prep bore: cut to 1.835.
+        assert!(excused(&[sti(Some(1.5))], &w, at, at, 0.6, 0.005));
+        // Past the declared major (plus the allowance) it still convicts.
+        let past = tooth(STI_MINOR + STI_DEPTH + 0.01);
+        assert!(!excused(&[sti(Some(1.5))], &w, past, past, 0.6, 0.005));
+    }
+
+    #[test]
+    fn an_insert_nominal_that_is_not_the_models_wall_grants_nothing_more() {
+        let w = wall(on(1.5, 0.0), on(1.5, 3.75));
+        let at = tooth(STI_MINOR + STI_DEPTH);
+        // A nominal r 1.3 is off the wall's band: today's reading stands
+        // (the wall is the minor's, capped at 1.77), and the tooth convicts.
+        assert!(!excused(&[sti(Some(1.3))], &w, at, at, 0.6, 0.005));
+        // A wall off both bands is no wall of the bore at all.
+        let far = wall(on(1.2, 0.0), on(1.2, 3.75));
+        assert!(!excused(&[sti(Some(1.5))], &far, at, at, 0.6, 0.005));
+        // A flat whose corners stand on the nominal circle is no wall either.
+        let flat = wall(on(1.5, 0.0), on(1.5, 90.0));
+        assert_eq!(sti(Some(1.5)).reach(&flat), None);
+        // A nominal wider than the declared minor is no declaration.
+        assert!(!sti(Some(1.6)).valid());
+        assert!(!excused(&[sti(Some(1.6))], &w, at, at, 0.6, 0.005));
+    }
+
+    #[test]
+    fn an_insert_bore_keeps_the_mouth_and_floor_laws() {
+        let b = sti(Some(1.5));
+        let at = tooth(STI_MINOR + STI_DEPTH);
+        // The top face around the nominal rim is the mouth: granted.
+        let mouth = Triangle::new(Point3::new(1.5, 0.0, 20.0), Point3::new(4.0, 1.0, 20.0), Point3::new(4.0, -1.0, 20.0));
+        assert!(excused(&[b], &mouth, at, at, 0.6, 0.005));
+        // A blind floor is never the wall.
+        let floor = Triangle::new(Point3::new(0.0, 0.0, 10.0), Point3::new(1.5, 0.0, 10.0), Point3::new(1.4, 0.5, 10.0));
+        assert!(!excused(&[b], &floor, at, at, 0.6, 0.005));
     }
 }
