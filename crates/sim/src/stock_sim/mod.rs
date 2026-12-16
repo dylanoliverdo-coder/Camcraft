@@ -159,6 +159,7 @@ pub use backend_edit::SET_TOPS_FIELD_REFUSAL;
 pub use carried::{clip_columns_under, lattice_of_grid, CarriedStock, FieldBody};
 pub use carry::{Body, LatticeTurn, CARRY_TURN_REFUSAL};
 pub use carry_boundary::RegionStock;
+pub use carry_history::clipped as clipped_spans;
 pub use carried_boundary_scan::{boundary_box_penetration, boundary_mesh_penetration};
 pub use carry_side::{CarryTurn, SideTurn, FIELD_SIDE_CARRY_REFUSAL};
 pub use columns::Columns;

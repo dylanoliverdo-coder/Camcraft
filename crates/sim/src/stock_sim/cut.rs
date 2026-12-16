@@ -176,6 +176,8 @@ pub fn simulate(dex: &mut Dexel, ops: &[SimOp]) -> Result<(), StockError> {
             Err(e) if e == super::carry_exact::READ_BUDGET || e == super::carry_history::RAY_SPENT => h.active = false,
             Err(e) => {
                 h.cuts.truncate(n);
+                // Readings and look-ahead indexes built on the longer list go too.
+                h.invalidate_projection();
                 dex.history = history;
                 return Err(StockError::Invalid(e));
             }

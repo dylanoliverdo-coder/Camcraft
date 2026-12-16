@@ -144,27 +144,45 @@ fn scan(
 /// Off-centre boundary samples still use the continuous proof directly.
 struct Columns<'a> {
     body: &'a Body,
+    /// The Z the proof asks about, when one fixture's: every reader of
+    /// these columns intersects them with that fixture's box (or a rail
+    /// inside it), so the column is read inside the box's height alone.
+    window: Option<(f64, f64)>,
     saved: std::collections::HashMap<usize, Box<[(f64, f64)]>>,
     remaining: usize,
 }
+
+/// The margin round a fixture's height its columns are read in: far
+/// past [`CARRIED_CONTACT_TOL`] and the ray step, so every overlap the
+/// proof takes inside the box is the whole column's.
+const WINDOW_PAD: f64 = 1.0;
 
 impl<'a> Columns<'a> {
     fn new(body: &'a Body) -> Self {
         // Bound both keys (including empty columns) and interval storage.
         // Exhaustion only costs another identical read.
-        Self { body, saved: Default::default(), remaining: 1 << 20 }
+        Self { body, window: None, saved: Default::default(), remaining: 1 << 20 }
+    }
+
+    /// Columns read only inside `b`'s height (padded by [`WINDOW_PAD`]):
+    /// the look-ahead that leaves out every cut above or below the
+    /// fixture before it is read.
+    fn within(body: &'a Body, b: &FixtureBox) -> Self {
+        let (z0, z1) = (b.min.z.min(b.max.z), b.max.z.max(b.min.z));
+        let window = (z0.is_finite() && z1.is_finite()).then_some((z0 - WINDOW_PAD, z1 + WINDOW_PAD));
+        Self { window, ..Self::new(body) }
     }
 
     fn at(&mut self, k: usize) -> std::borrow::Cow<'_, [(f64, f64)]> {
         use std::borrow::Cow;
         use std::collections::hash_map::Entry;
         if !self.body.needs_continuous_column(k) {
-            return Cow::Owned(material(self.body, k));
+            return Cow::Owned(material(self.body, k, self.window));
         }
         match self.saved.entry(k) {
             Entry::Occupied(slot) => Cow::Borrowed(slot.into_mut()),
             Entry::Vacant(slot) => {
-                let spans = material(self.body, k);
+                let spans = material(self.body, k, self.window);
                 let cost = 1 + spans.len();
                 if cost > self.remaining {
                     return Cow::Owned(spans);
@@ -182,17 +200,26 @@ fn box_depth(columns: &mut Columns<'_>, b: &FixtureBox, k: usize) -> f64 {
     overlap(&columns.at(k), bz0, bz1)
 }
 
-/// An unread exact ray keeps the conservative column hull.
-fn material(body: &Body, k: usize) -> Vec<(f64, f64)> {
+/// An unread exact ray keeps the conservative column hull. Inside
+/// `window` only, when one is given.
+fn material(body: &Body, k: usize, window: Option<(f64, f64)>) -> Vec<(f64, f64)> {
     #[cfg(test)]
     COLUMN_READS.with(|reads| reads.set(reads.get() + 1));
     if body.needs_continuous_column(k) {
         let c = body.dex.center(k % body.dex.nx, k / body.dex.nx);
-        if let Ok(spans) = body.continuous_spans_at(c.x, c.y) {
+        let read = match window {
+            Some(w) => body.continuous_spans_within(c.x, c.y, w),
+            None => body.continuous_spans_at(c.x, c.y),
+        };
+        if let Ok(spans) = read {
             return spans;
         }
     }
-    body.material_spans_at(k).unwrap_or_else(|_| vec![(body.floor_at(k), body.dex.top_at(k))])
+    let spans = body.material_spans_at(k).unwrap_or_else(|_| vec![(body.floor_at(k), body.dex.top_at(k))]);
+    match window {
+        Some(w) => camcraft_sim::stock_sim::clipped_spans(spans, w),
+        None => spans,
+    }
 }
 
 fn shared_spans(a: &[(f64, f64)], b: &[(f64, f64)]) -> Vec<(f64, f64)> {
@@ -339,7 +366,7 @@ mod separate;
 fn fixture_depth(world: &World, fname: &str, fe: &Entity, body: &Body) -> Option<f64> {
     let a = model::entity_world_aabb(world, fe)?;
     let b = FixtureBox { min: a.min, max: a.max };
-    let mut columns = Columns::new(body);
+    let mut columns = Columns::within(body, &b);
     let boxed = box_proof(&mut columns, &b)?;
     if crate::model_fidelity::chord_of(world, fe).is_some() {
         return Some(boxed);
