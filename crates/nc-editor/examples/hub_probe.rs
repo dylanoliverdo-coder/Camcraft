@@ -1,7 +1,8 @@
 //! Walk the editor's Hub calls from a terminal, with the same code the window
 //! runs: claim a six-digit code, check a posted program, read its sheet's timer.
 //! It never starts or ends a timer. `--release` (needs `--job`) sends the post to
-//! the job's cart instead of only checking it. Lab use:
+//! the job's cart instead of only checking it; with several `--job`, to each in
+//! turn on one sign-in. Lab use:
 //! `cargo run -p camcraft-nc-editor --example hub_probe -- --hub http://127.0.0.1:PORT --code 123456 C:\path\O21.nc`
 
 use std::path::PathBuf;
@@ -14,14 +15,14 @@ fn main() {
     let mut hub_url = None;
     let mut code = None;
     let mut path = None;
-    let mut job = None;
+    let mut jobs: Vec<String> = Vec::new();
     let mut release = false;
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
             "--hub" => hub_url = it.next(),
             "--code" => code = it.next(),
-            "--job" => job = it.next(),
+            "--job" => jobs.extend(it.next()),
             "--release" => release = true,
             _ => path = Some(PathBuf::from(a)),
         }
@@ -41,6 +42,12 @@ fn main() {
     });
     println!("claim: ok, expires {}", s(&claimed, "expires_utc"));
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    let first = jobs.first().cloned();
+    let runs: Vec<Option<String>> = if release { jobs.into_iter().map(Some).collect() } else { vec![first] };
+    for job in runs {
+    if release {
+        println!("== release under job {}", job.as_deref().unwrap_or(""));
+    }
     let body = sheet_request(name, &posted.original, job.as_deref(), None, None).unwrap_or_else(|e| {
         eprintln!("request: {e}");
         std::process::exit(2)
@@ -79,7 +86,7 @@ fn main() {
     }
     let Some(t) = doc.get("timer").filter(|t| t.is_object()) else {
         println!("timer: none in the answer");
-        return;
+        continue;
     };
     println!("timer key: part {} revision {} group {} program {}", s(t, "part"), s(t, "revision"), s(t, "group"), s(t, "program"));
     match hub.timer(s(t, "part"), s(t, "revision"), s(t, "group")) {
@@ -92,5 +99,6 @@ fn main() {
             eprintln!("timer: {e}");
             std::process::exit(1)
         }
+    }
     }
 }

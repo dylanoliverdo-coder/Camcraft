@@ -205,7 +205,12 @@ fn is_own_path(path: &Path) -> bool {
         None => real.strip_prefix(r"\\?\").unwrap_or(&real).to_owned(),
     };
     let given = path.to_string_lossy();
-    if cfg!(windows) { real.eq_ignore_ascii_case(&given) } else { real == given }
+    if cfg!(windows) {
+        // Windows takes / and \ alike; only the folders named must be the same.
+        real.eq_ignore_ascii_case(&given.replace('/', "\\"))
+    } else {
+        real == given
+    }
 }
 
 /// Write through a fresh temporary file, then rename it over the target. With
@@ -417,6 +422,15 @@ mod tests {
         }
         let p = Posted::open(&share).expect("a post on a share opens");
         assert_eq!(p.text, SQUARE);
+    }
+
+    #[test]
+    fn a_path_written_with_forward_slashes_opens() {
+        let d = scratch("slashes");
+        let f = d.join("square.nc");
+        fs::write(&f, SQUARE).unwrap();
+        let slashed = PathBuf::from(f.to_string_lossy().replace('\\', "/"));
+        assert!(Posted::open(&slashed).is_ok(), "{}", slashed.display());
     }
 
     #[test]
