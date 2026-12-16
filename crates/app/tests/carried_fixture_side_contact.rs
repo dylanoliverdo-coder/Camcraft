@@ -555,3 +555,28 @@ fn side_turned_contour_parallels_under_the_contoured_wall() {
     }
 }
 
+
+#[test]
+fn side_turned_contour_steel_deep_in_the_part_reports_its_full_depth() {
+    // The exact scan stops once the verdict is settled; the depth reported
+    // is still the deepest the column reads prove, not the first region
+    // past the contact tolerance the scan happens to settle.
+    let body = side_turned_contour_body();
+    let steel = |lo: (f64, f64, f64), hi: (f64, f64, f64)| FixtureBox {
+        min: Point3::new(lo.0, lo.1, lo.2),
+        max: Point3::new(hi.0, hi.1, hi.2),
+    };
+    for (what, b, want) in [
+        // Sunk 4 mm into the part's +Z' face (Z' 10).
+        ("plug in the top face", steel((-5.0, 4.0, 6.0), (5.0, 16.0, 14.0)), 4.0),
+        // Up from below through the part's -Z' face (Z' -10) to Z' -3.
+        ("block under the part", steel((-5.0, 4.0, -20.0), (5.0, 16.0, -3.0)), 7.0),
+        // Through the whole part's height, Z' -10..10.
+        ("bar through the part", steel((-5.0, 4.0, -20.0), (5.0, 16.0, 14.0)), 20.0),
+        // A jaw 3 mm into the X' 15 wall, top Z' -3.
+        ("jaw 3 mm into the wall", steel((12.0, 2.0, -20.0), (20.0, 18.0, -3.0)), 7.0),
+    ] {
+        let (boxed, meshed) = both_depths(&body, &b);
+        assert!(near(boxed, want) && near(meshed, want), "{what}: box {boxed:?}, mesh {meshed:?}, want {want}");
+    }
+}
