@@ -12,7 +12,7 @@
 
 use std::f64::consts::TAU;
 
-use super::carry_boundary_prune::{box_in_arc_sweep, dist2d_seg};
+use super::carry_boundary_prune::{box_in_arc_sweep, cut_current_bounds, dist2d_seg};
 use super::carry_capsule::capsule;
 use super::carry_history::{Cut, History, Shape, Span};
 use super::dexel_arc::ArcSweep;
@@ -49,7 +49,7 @@ impl LevelFlatArc {
     /// The tool disc at `c` along the ray.
     fn disc(&self, c: Point3, p: Point3, d: [f64; 3]) -> Option<Span> {
         let (t, e) = foot(c, p, d);
-        (e <= self.r).then(|| {
+        (e < self.r).then(|| {
             let h = (self.r * self.r - e * e).sqrt();
             (t - h, t + h)
         })
@@ -216,13 +216,18 @@ pub(super) fn side_uniform_remove(cut: &Cut, x: (f64, f64), y: (f64, f64), offse
 /// (the world line two cuts' sections meet on, or a floor's plane): the
 /// split nearest the region's middle, `(true, x)` or `(false, y)`. Each
 /// cut's section proves only its own side of such a line, so a region
-/// across it is read as its two halves.
+/// across it is read as its two halves. Only cuts that reach the region
+/// count: an end far off splits nothing.
 pub(super) fn side_junction(h: &History, x: (f64, f64), y: (f64, f64)) -> Option<(bool, f64)> {
     let (cx, cy) = ((x.0 + x.1) * 0.5, (y.0 + y.1) * 0.5);
     let (sx, sy) = ((x.1 - x.0).max(f64::MIN_POSITIVE), (y.1 - y.0).max(f64::MIN_POSITIVE));
     let mut best: Option<(f64, bool, f64)> = None;
     for cut in &h.cuts {
         if cut.frame.q[2][2] != 0.0 || ray_axis(cut).is_none() {
+            continue;
+        }
+        let (lo, hi) = cut_current_bounds(cut);
+        if hi.x < x.0 || lo.x > x.1 || hi.y < y.0 || lo.y > y.1 {
             continue;
         }
         let m = &cut.profile.motion;

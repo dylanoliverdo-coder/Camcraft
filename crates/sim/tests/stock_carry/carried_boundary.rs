@@ -164,3 +164,19 @@ fn a_side_on_ray_in_an_arc_floor_plane_reads_exactly() {
     }
 }
 
+#[test]
+fn a_side_on_ray_reads_the_deepest_floor_as_material_and_the_corner_ring_exactly() {
+    let body = side_turned_contour();
+    // The deepest level's floor (Y' 20): no level cuts below it, so its
+    // tie is the uncut block; a hair above it the level clears the ray.
+    assert_eq!(body.continuous_spans_at(17.0, 20.0), Ok(vec![(-15.0, 15.0)]));
+    assert_eq!(body.continuous_spans_at(17.0, 20.0 - 1e-4), Ok(Vec::new()));
+    // Past the wall's reach (X' 24) the corner rings end at
+    // |Z' -+ 10| = sqrt(19): the blank corners the round contour leaves.
+    let got = body.continuous_spans_at(24.0, 7.5).expect("an exact read");
+    let c = 10.0 + 19f64.sqrt();
+    assert!(
+        got.len() == 2 && (got[0].0 + 15.0).abs() < 1e-9 && (got[0].1 + c).abs() < 1e-9 && (got[1].0 - c).abs() < 1e-9 && (got[1].1 - 15.0).abs() < 1e-9,
+        "the corners at X' 24: {got:?}"
+    );
+}
