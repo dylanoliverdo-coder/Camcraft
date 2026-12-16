@@ -196,7 +196,11 @@ fn writable(bytes: &[u8]) -> Result<(), EditError> {
 fn is_own_path(path: &Path) -> bool {
     let Ok(real) = fs::canonicalize(path) else { return false };
     let real = real.to_string_lossy().into_owned();
-    let real = real.strip_prefix(r"\\?\").unwrap_or(&real);
+    // Windows spells a resolved path \\?\C:\... and a share \\?\UNC\server\...
+    let real = match real.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => real.strip_prefix(r"\\?\").unwrap_or(&real).to_owned(),
+    };
     let given = path.to_string_lossy();
     if cfg!(windows) { real.eq_ignore_ascii_case(&given) } else { real == given }
 }
@@ -393,6 +397,23 @@ mod tests {
         assert_eq!(fs::read_to_string(&f).unwrap(), SQUARE);
         let left: Vec<_> = fs::read_dir(&d).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
         assert_eq!(left.len(), 1, "no temporary file is left: {left:?}");
+    }
+
+    #[test]
+    fn a_post_on_a_share_opens_by_its_share_path() {
+        // This PC's own admin share stands in for the shop's file server; skipped
+        // where it does not answer.
+        let d = scratch("share");
+        let f = d.join("square.nc");
+        fs::write(&f, SQUARE).unwrap();
+        let local = f.to_string_lossy().into_owned();
+        let Some((drive, rest)) = local.split_once(":\\") else { return };
+        let share = PathBuf::from(format!(r"\\localhost\{drive}$\{rest}"));
+        if !cfg!(windows) || !share.exists() {
+            return;
+        }
+        let p = Posted::open(&share).expect("a post on a share opens");
+        assert_eq!(p.text, SQUARE);
     }
 
     #[test]
