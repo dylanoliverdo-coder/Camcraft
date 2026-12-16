@@ -118,3 +118,49 @@ fn arc_cut_side_turn_and_cylinder_classify_and_detect_sub_pitch_overlap() {
     let clip_body = turned.into_body().expect("body");
     assert_eq!(clip_body.classify_region((2.0, 10.0), (-5.0, -1.0), (5.2, 9.0), 0.01, 0.01, &mut budget), RegionStock::Empty);
 }
+
+/// A 30 x 20 outline contoured from a 50 x 30 block (Z -40..0) by a
+/// 10 mm flat end mill in levels at Z -5, -10, -15 and -20, round arc
+/// corners, then turned on its side (X' = X, Y' = -Z, Z' = Y): the
+/// contoured X walls stand at X' +-15, the part spans Z' -10..10, and each
+/// level's floor is a plane Y' = 5, 10, 15, 20 that side-on rays run in.
+fn side_turned_contour() -> Body {
+    let mut stock = CarriedStock::Column(Body::on_floor(Dexel::block(-25.0, -15.0, 25.0, 15.0, 0.0, 1.0).expect("block"), -40.0));
+    let line = |a: Point3, b: Point3| Move::new(MoveKind::Feed, a, b, Some(800.0));
+    let arc = |a: Point3, b: Point3, cx: f64, cy: f64| line(a, b).with_arc(Point2::new(cx, cy), true);
+    let mut moves = Vec::new();
+    for z in [-5.0, -10.0, -15.0, -20.0] {
+        moves.extend([
+            line(p(20.0, -10.0, z), p(20.0, 10.0, z)),
+            arc(p(20.0, 10.0, z), p(15.0, 15.0, z), 15.0, 10.0),
+            line(p(15.0, 15.0, z), p(-15.0, 15.0, z)),
+            arc(p(-15.0, 15.0, z), p(-20.0, 10.0, z), -15.0, 10.0),
+            line(p(-20.0, 10.0, z), p(-20.0, -10.0, z)),
+            arc(p(-20.0, -10.0, z), p(-15.0, -15.0, z), -15.0, -10.0),
+            line(p(-15.0, -15.0, z), p(15.0, -15.0, z)),
+            arc(p(15.0, -15.0, z), p(20.0, -10.0, z), 15.0, -10.0),
+        ]);
+    }
+    stock.simulate(&[SimOp { moves: &moves, radius: 5.0, ball: false, cone: None, corner: None }]).expect("contour");
+    let side = CarryTurn::from_matrix([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]], [0.0; 3]).expect("side turn");
+    stock.carry_through(&side).expect("carry").into_body().expect("body")
+}
+
+#[test]
+fn a_side_on_ray_in_an_arc_floor_plane_reads_exactly() {
+    let body = side_turned_contour();
+    assert!(body.has_continuous_history());
+    // On a level's floor plane (Y' 5, 10), a hair above and under it, and
+    // between levels: outside the part nothing is left, inside it the
+    // part's whole height - never "exhausted its ray budget".
+    for y in [5.0, 5.0 - 5e-5, 5.0 + 5e-5, 5.0002, 7.5, 10.0] {
+        for x in [15.002, 17.0, 20.0] {
+            assert_eq!(body.continuous_spans_at(x, y), Ok(Vec::new()), "beside the part at ({x}, {y})");
+        }
+        for x in [14.99, 0.0] {
+            let got = body.continuous_spans_at(x, y).expect("an exact read");
+            assert!(got.len() == 1 && (got[0].0 + 10.0).abs() < 1e-6 && (got[0].1 - 10.0).abs() < 1e-6, "in the part at ({x}, {y}): {got:?}");
+        }
+    }
+}
+

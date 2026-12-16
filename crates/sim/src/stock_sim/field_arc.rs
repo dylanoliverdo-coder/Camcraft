@@ -39,6 +39,7 @@
 //! - **Only upright mill tools.** A tilted pose and the lathe's
 //!   revolved footprint keep their chords (`field_cut`).
 
+use super::carry_side_section::LevelFlatArc;
 use super::dexel_arc::{piece_min, ArcSweep, SAMPLES};
 use super::field_bull::{bull_dist, bull_tie};
 use super::field_solid::{flat_tie, pose_dist, RevKind, ToolKind};
@@ -209,6 +210,27 @@ impl ArcPiece {
         };
         let a = self.anchor(self.nearest_tau(q));
         Some(((q.x - a.x).hypot(q.y - a.y), disc, self.z0))
+    }
+
+    /// A level flat piece's section for its side-on reads
+    /// (`carry_side_section`): its own arc, the tool disc, the floor and
+    /// the flank top. `None` for a helical piece or another tool.
+    pub(crate) fn level_flat(&self) -> Option<LevelFlatArc> {
+        let ArcKind::Rev(RevKind::Flat { r, flank }) = &self.kind else { return None };
+        if !self.level() || !(*r > 0.0 && r.is_finite() && flank.is_finite()) {
+            return None;
+        }
+        let sweep = ArcSweep {
+            ox: self.ox,
+            oy: self.oy,
+            rad: self.rad,
+            a0: self.b0,
+            dir: self.dir,
+            span: self.span,
+            from: self.p0,
+            to: self.p1,
+        };
+        Some(LevelFlatArc { sweep, r: *r, floor: self.z0, flank: *flank })
     }
 
     /// (lateral, along-axis) reach of the tool itself.
