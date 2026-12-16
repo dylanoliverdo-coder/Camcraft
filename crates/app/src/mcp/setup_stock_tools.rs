@@ -23,7 +23,7 @@ pub(super) const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "get_setup_incoming_stock",
-        description: "Read what a setup starts from, measured by the program sim run up to it: the box the incoming body fills (\"min\", \"max\", mm, in the setup's frame - where the part sits as that setup holds it) and its \"volume_mm3\", with the setup's \"stock_source\" - the numbers the setup sheet prints as its incoming stock. Unlike get_job's stock_bounds (the stock box the setup declares), this is the material that reaches it. Defaults to the active setup. Refused by name: an unknown setup, every refusal of the program sim, a setup the program never enters, and a body with no material left.",
+        description: "Read what a setup starts from, measured by the program sim run up to it: the box the incoming body fills (\"min\", \"max\", mm, in the setup's frame - where the part sits as that setup holds it) and its \"volume_mm3\", with the setup's \"stock_source\" - the numbers the setup sheet prints as its incoming stock. Unlike get_job's stock_bounds (the stock box the setup declares), this is the material that reaches it. A setup with no operation yet reads what the setups before it leave, carried into its frame (the same box once it has one). Defaults to the active setup. Refused by name: an unknown setup, every refusal of the program sim, and a body with no material left.",
         schema: s_get_setup_incoming_stock,
         run: get_setup_incoming_stock,
     },

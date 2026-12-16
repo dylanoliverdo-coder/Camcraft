@@ -143,10 +143,30 @@ pub struct Incoming {
 /// (`stock_sim::incoming_body`), measured.
 ///
 /// # Errors
-/// Every refusal of the program sim, a setup the program never enters,
-/// and a body with no material left.
+/// Every refusal of the program sim and a body with no material left. A
+/// setup with no operation yet reads what the setups before it leave
+/// ([`not_entered`]).
 pub fn incoming(world: &World, name: &str) -> Result<Incoming, String> {
     let body = crate::stock_sim::incoming_body(world, name)?;
     let (lo, hi) = body.bounds().ok_or_else(|| format!("no material reaches setup '{name}'"))?;
     Ok(Incoming { min: [lo.x, lo.y, lo.z], max: [hi.x, hi.y, hi.z], volume: body.volume() })
+}
+
+/// #7379: a setup the program does not enter yet (placed, no operation)
+/// is entered after the program steps (`steps`, each step's setup in
+/// program order) of the setups before it in setup order, so the program
+/// sim reads what they leave, carried or clipped into it: the stock the
+/// setup sheet prints once the setup has an operation. Before any such
+/// step the walk starts on the first setup's stock. Returns how many of
+/// the program's steps are kept.
+pub(crate) fn not_entered(world: &World, steps: &mut Vec<Option<String>>, name: &str) -> usize {
+    let order = crate::setup::names(world);
+    let at = crate::setup::rank(&order, Some(name));
+    let n = steps.iter().take_while(|s| crate::setup::rank(&order, s.as_deref()) < at).count();
+    steps.truncate(n);
+    if steps.is_empty() {
+        steps.push(crate::setup::first(world));
+    }
+    steps.push(Some(name.to_string()));
+    n
 }

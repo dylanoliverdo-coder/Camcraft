@@ -325,3 +325,30 @@ fn a_flipped_setup_renders_its_carried_body_and_reads_its_incoming_stock() {
     let why = refused(&mut s, "get_setup_incoming_stock", json!({ "setup": "S9" }));
     assert!(why.contains("no setup named 'S9'"), "{why}");
 }
+
+/// #7379: a turned setup placed with no operation yet reads its incoming
+/// stock the same as once it has one: what the setups before it leave,
+/// carried into its frame (the vise and the pilot holes are placed on it
+/// before any op is).
+#[test]
+fn a_turned_setup_with_no_operation_reads_the_stock_it_will_get() {
+    let dir = tmp_dir("unentered");
+    let stl = dir.join("block.stl");
+    write_box_stl(&stl);
+    let mut s = Server::new();
+    ok(&mut s, "import_model", json!({ "path": stl.display().to_string() }));
+    ok(&mut s, "add_setup", json!({ "name": "S1" }));
+    ok(&mut s, "set_stock", json!({ "box": { "dx": 60.0, "dy": 60.0, "dz": 20.0 } }));
+    ok(&mut s, "add_tool", json!({ "catalog": "EM-0400-2FL" }));
+    ok(&mut s, "add_operation", json!({ "kind": "Face", "tool": "EM-0400-2FL", "params": { "cut_z": 15.0 } }));
+    ok(&mut s, "add_setup", json!({ "name": "S2", "datum_from": "S1" }));
+    ok(&mut s, "turn_part", json!({ "setup": "S2", "deg": [180.0, 0.0, 0.0] }));
+    ok(&mut s, "generate", json!({}));
+    let before = ok(&mut s, "get_setup_incoming_stock", json!({ "setup": "S2" }))["structuredContent"].clone();
+    assert_eq!((&before["min"], &before["max"]), (&json!([-30.0, -30.0, -15.0]), &json!([30.0, 30.0, 0.0])), "{before}");
+    assert_eq!(before["stock_source"], json!("from_previous"), "{before}");
+    ok(&mut s, "add_operation", json!({ "kind": "Face", "tool": "EM-0400-2FL" }));
+    ok(&mut s, "generate", json!({}));
+    let after = ok(&mut s, "get_setup_incoming_stock", json!({ "setup": "S2" }))["structuredContent"].clone();
+    assert_eq!(before, after, "the same box before and after the setup's first operation");
+}

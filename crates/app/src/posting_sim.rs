@@ -141,7 +141,7 @@ fn judge_clause(world: &World) -> SimClause {
                 // Probes or torches only, across setups: no generator
                 // verdict judges the stock under it, so nothing did.
                 .or_else(|| {
-                    crate::stock_sim::carry::cuts_nothing_across_setups(world).then(|| {
+                    cuts_nothing_across_setups(world).then(|| {
                         format!("{line} - and the operation checks do not verify the stock under probes or torches across this setup change; refusing")
                     })
                 })
@@ -216,4 +216,23 @@ fn stock_edge_named(world: &World) -> Option<String> {
         let op = model::operation_of(world, e)?;
         Some(operation::kept_rejudge::stock_edge_problem(world, name, &op, &tp.path).unwrap_or_else(|| format!("{name}: {w}")))
     })
+}
+
+/// A program that cuts nothing (probes or torches only, no wire job) and runs
+/// in more than one setup. The walk is the only judge of the stock under
+/// such a program - its ops' generator verdicts judge their paths, not the
+/// stock - so when the walk cannot cross those setups, the post refuses
+/// instead of going ahead on a not-judged line.
+#[must_use]
+fn cuts_nothing_across_setups(world: &flecs_ecs::prelude::World) -> bool {
+    if !crate::stock_sim::plan_program(world).is_ok_and(|planned| planned.is_empty()) {
+        return false;
+    }
+    let Ok(ops) = crate::posting::program_ops(world) else { return false };
+    if ops.iter().any(|(_, e)| crate::model::operation_of(world, e).is_some_and(|op| crate::stock_sim::wire::skips(&op))) {
+        return false;
+    }
+    let setups: std::collections::BTreeSet<_> =
+        ops.iter().map(|(_, e)| crate::program_entry::effective_setup(world, e)).collect();
+    setups.len() > 1
 }

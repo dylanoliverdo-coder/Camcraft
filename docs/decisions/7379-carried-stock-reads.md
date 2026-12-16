@@ -12,3 +12,5 @@
 - A floor per column (each column's own `floor_at`): the render draws one skirt down to one floor today; the lowest floor fixes the reported fault without changing the renderer.
 
 **Cost to change later.** One field on `ProgramSim` (set in `simulate_document`), one tuple slot in `Held::verdict`, and one tool in `setup_stock_tools.rs`. A per-column floor would replace `scene`'s single floor.
+
+**A setup with no operation yet (follow-up on the PR).** The first real use asked for a new side's incoming stock right after the setup was placed: the vise position and the pilot holes depend on that box, before any operation exists. The walk refused ("the program never enters setup"). Now `setup_stock::not_entered` places such a setup after the program steps of the setups before it in setup order, so the walk reads what they leave, carried or clipped into it: the same box the setup sheet prints once the setup has an operation. With no step before it, the walk starts on the first setup's stock. To keep `stock_sim_carry.rs` from growing, `cuts_nothing_across_setups` moved to `posting_sim.rs`, its only caller.
