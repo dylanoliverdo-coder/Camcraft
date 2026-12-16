@@ -464,3 +464,19 @@ fn a_ramp_entry_runs_the_ladder_too() {
         .any(|m| m.kind == MoveKind::Plunge && (rad(m.to) - rad(m.from)).abs() > 1e-6);
     assert!(axial_dive, "the substituted dive stands on the floor's own room, radially");
 }
+
+#[test]
+fn skipped_levels_note_writes_radii_not_z() {
+    let mut p = params(24.0, 0.0);
+    p.tool_diameter = 2.5;
+    p.stepdown = 0.5;
+    let got = rotary_offset(&grooved(16), &p, &control(0.0, 0.0, None))
+        .expect("grooved bar with 2.5 mm tool cuts upper groove and skips narrow floor");
+    let skip_note = got
+        .notes
+        .iter()
+        .find(|n| n.starts_with("Rotary Offset skipped levels that are too narrow"))
+        .unwrap_or_else(|| panic!("expected Rotary Offset skipped-levels note, got {:?}", got.notes));
+    assert!(skip_note.contains(": R"), "expected R-prefixed radius levels in note: {skip_note}");
+    assert!(!skip_note.contains(": Z") && !skip_note.contains(", Z"), "unexpected Z-prefixed level in note: {skip_note}");
+}

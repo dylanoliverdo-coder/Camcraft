@@ -112,6 +112,7 @@ pub(super) fn validate_numbers_as(kind: &str, p: &RotaryFlowParams) -> Result<f6
             p.lateral_shift
         )));
     }
+    p.pass_lead.validate(kind)?;
     Ok(r)
 }
 

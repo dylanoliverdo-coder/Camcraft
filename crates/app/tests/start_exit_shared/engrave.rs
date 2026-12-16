@@ -81,6 +81,7 @@ fn engrave_op(src: SrcRef, start: Pick, exit: Pick) -> camcraft_app::schema::Ope
         coolant: Default::default(),
         after: Default::default(),
         suppressed: false,
+        spindle_rpm: None,
     }
 }
 

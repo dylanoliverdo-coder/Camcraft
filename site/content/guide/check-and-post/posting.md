@@ -30,7 +30,7 @@ or machine configuration. Check its travel, tools and clearance before use.
 | Tormach PathPilot | `tormach.cps` | PathPilot milling | `tormach-770mx.mch`, `tormach-770mx-ml.mch`, `tormach-770mx-microarc4.mch`, `tormach-770mx-microarc4-right.mch`, `tormach-770m.mch`, `tormach-770m-plus.mch`, `tormach-1100mx.mch`, `tormach-1100m.mch`, `tormach-1100m-plus.mch`, `tormach-1500mx.mch`, `tormach-pcnc440.mch`, `tormach-24r.mch`, `tormach-xstech.mch`, `tormach-xstech-pro.mch` |
 | grblHAL | `grblhal.cps` | grblHAL | `grblhal-3axis.mch`, `grblhal-4axis.mch`, `sienci-altmill-2x4.mch`, `sienci-altmill-4x4.mch`, `sienci-altmill-4x8.mch` |
 | TinyG | `tinyg.cps` | Synthetos TinyG | `tinyg-3axis.mch` |
-| LinuxCNC | `linuxcnc.cps` | LinuxCNC RS274NGC | `linuxcnc-3axis.mch` |
+| LinuxCNC | `linuxcnc.cps` | LinuxCNC RS274NGC | `linuxcnc-3axis.mch`, `linuxcnc-4axis.mch` |
 | Grbl 1.1 | `grbl.cps` | Grbl 1.1 | `grbl-3axis.mch` |
 | FluidNC | `fluidnc.cps` | FluidNC; not verified on a machine | `fluidnc-3040.mch` (typical 3040 router values; confirm them for your machine) |
 | Grbl 1.1 Laser | `grbl-laser.cps` | Grbl 1.1 laser mode; not verified on a control | `grbl-laser.mch` |

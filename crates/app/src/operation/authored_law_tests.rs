@@ -6,7 +6,7 @@
 //! Engrave and Trace take instead (#1595). Our own fixtures.
 
 use super::generate::{authored_law, depth_law_of, DepthLaw};
-use super::{seed_params, FeatureSel, GeoSel, OpType, SrcRef};
+use super::{seed_params, FeatureSel, GeoSel, OpParams, OpType, SrcRef};
 
 fn circular() -> super::OpParams {
     seed_params(OpType::Circular.ordinal())
@@ -120,4 +120,17 @@ fn engrave_and_trace_on_the_part_answer_to_the_mark_law() {
         assert_eq!(depth_law_of(&p, &SrcRef::Stock, false), DepthLaw::None, "{t:?} stock");
         assert_eq!(depth_law_of(&p, &picked(), false), DepthLaw::None, "{t:?} picked off the stock");
     }
+}
+
+#[test]
+fn an_edge_follow_trace_answers_to_the_keep_law_not_the_mark_law() {
+    // #6509: its offset and depth are typed, not a mark's; the part is
+    // judged with nothing excused, and it is no mark kind.
+    let mut p = seed_params(OpType::Trace.ordinal());
+    if let OpParams::Trace { edge, .. } = &mut p {
+        *edge = Some(super::EdgeFollow::default());
+    }
+    assert_eq!(depth_law_of(&p, &picked(), true), DepthLaw::Keep);
+    assert_eq!(depth_law_of(&p, &picked(), false), DepthLaw::None, "off the stock");
+    assert!(!super::mark_law::is_mark_kind(&p));
 }

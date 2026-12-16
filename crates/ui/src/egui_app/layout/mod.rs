@@ -51,6 +51,8 @@ mod form_seam_families;
 mod form_seam_tests;
 #[cfg(test)]
 mod form_seam_ops_tests;
+#[cfg(test)]
+mod kit_section_tests;
 
 use egui::{Rect, Sense, Ui, Vec2};
 

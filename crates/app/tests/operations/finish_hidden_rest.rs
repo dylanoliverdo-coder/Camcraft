@@ -142,6 +142,7 @@ fn finish_top_op() -> Operation {
         setup: None,
         area: Default::default(),
         coolant: Default::default(),
+        spindle_rpm: None,
         after: Default::default(),
         suppressed: false,
     }

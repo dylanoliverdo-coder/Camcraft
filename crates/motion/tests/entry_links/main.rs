@@ -7,6 +7,7 @@ mod common;
 
 mod entry_approach;
 mod entry_arc;
+mod contour_stay_down_closed;
 mod entry_ramp_angle;
 mod equal_steps;
 mod feed_start;

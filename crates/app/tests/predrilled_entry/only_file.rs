@@ -78,7 +78,13 @@ fn each_key_steps_the_file_to_its_own_version_and_both_keys_to_the_higher_one() 
     const { assert!(project::FLOOR_STOCK_PROJECT_VERSION > project::WCS_FROM_PIVOT_PROJECT_VERSION) };
     // #6132: the document work-offset step (v99) stands above the floor stock step.
     const { assert!(project::DOC_WORK_OFFSET_PROJECT_VERSION > project::FLOOR_STOCK_PROJECT_VERSION) };
-    assert_eq!(project::NEWEST_PROJECT_VERSION, project::DOC_WORK_OFFSET_PROJECT_VERSION);
+    // #6509: the edge-follow step (v100) stands above the document
+    // work-offset step.
+    const { assert!(project::EDGE_FOLLOW_PROJECT_VERSION > project::DOC_WORK_OFFSET_PROJECT_VERSION) };
+    // #5172: the spindle override step (v101) stands above the edge-follow
+    // step and is the newest step.
+    const { assert!(project::OP_SPINDLE_RPM_PROJECT_VERSION > project::EDGE_FOLLOW_PROJECT_VERSION) };
+    assert_eq!(project::NEWEST_PROJECT_VERSION, project::OP_SPINDLE_RPM_PROJECT_VERSION);
     let saved = |p: OpParams| {
         let (world, mut h) = world();
         create(&world, &mut h, "P1", "EM-0400-2FL", p);
@@ -128,6 +134,36 @@ fn a_file_with_both_keys_never_says_the_retract_feed_version() {
     // The strict choice off again: the file returns to the retract-feed step.
     h.execute(&world, EditOperationParams::new(&world, "P1", fed(pocket(true))).expect("edit back"));
     assert_eq!(project::save_text(&world).expect("save fed again"), fed_only);
+}
+
+/// #5172: a spindle speed override on the operation steps the file above
+/// this step. The reader of #1449 alone (its newest version is 94) refuses
+/// v100 by its version, so it never drops the override and posts the tool's
+/// speed. A file with all three keys must never say 93 or 94.
+#[test]
+fn a_spindle_override_steps_a_file_with_both_keys_above_v94_and_round_trips_all_three() {
+    const { assert!(project::OP_SPINDLE_RPM_PROJECT_VERSION > project::PREDRILLED_ONLY_PROJECT_VERSION) };
+    let (world, mut h) = world();
+    create(&world, &mut h, "P1", "EM-0400-2FL", only(fed(pocket(true))));
+    let strict = project::save_text(&world).expect("save strict");
+    assert_eq!(version(&strict), 94);
+    h.execute(&world, EditOperationParams::with_spindle_rpm(&world, "P1", Some(5400.0)).expect("override"));
+    let text = project::save_text(&world).expect("save override");
+    assert_eq!(version(&text), 101, "the override steps above v94 (and above v95 to v100)");
+    let held = |key: &str| text.matches(&format!("\"{key}\"")).count();
+    assert_eq!((held("retract_feed"), held("predrilled_only"), held("spindle_rpm")), (1, 1, 1));
+    let back = new_world();
+    project::open(&back, &text).expect("open");
+    assert_eq!(project::save_text(&back).expect("save again"), text, "byte-identical round trip");
+    let e = model::find_by_name(&back, "P1").expect("op");
+    let op = model::operation_of(&back, &e).expect("operation");
+    let approach = &op.params.links().expect("links").approach;
+    assert!(approach.predrilled_only, "the strict choice is read back");
+    assert_eq!(approach.retract_feed, Some(RETRACT_FEED), "the retract feed is read back");
+    assert_eq!(op.spindle_rpm, Some(5400.0), "the override is read back");
+    // The override off again: the file returns to the pre-drilled only step.
+    h.execute(&world, EditOperationParams::with_spindle_rpm(&world, "P1", None).expect("clear"));
+    assert_eq!(project::save_text(&world).expect("save strict again"), strict);
 }
 
 /// v92 was the number of this step before #4719 took v93. No release wrote

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- #3042: a 100 x 60 mm plasma plate with one 30 mm hole, 25 mm below the top edge (35 mm up after the Y flip). Hand-written for this repo's tests. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="60mm" viewBox="0 0 100 60">
+  <path d="M0 0 H100 V60 H0 Z"/>
+  <circle cx="35" cy="25" r="15"/>
+</svg>

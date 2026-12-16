@@ -80,3 +80,53 @@ fn adaptive_retract_links_name_the_visible_plane() {
     assert_link_planes(OpType::Adaptive2D, false);
     assert_link_planes(OpType::Adaptive2D, true);
 }
+
+/// Click the one combo whose selected text is `text`.
+fn open_combo(h: &Harness<'static, State>, text: &str) {
+    h.query_all_by(|n| n.role() == Role::ComboBox && n.value().as_deref() == Some(text)).next().expect("a combo showing the text").click();
+}
+
+/// #6548: the 2D Contour offers `Auto` between levels (its new default) and
+/// the link between passes does not. Picking another word through the combo
+/// keeps the choice.
+#[test]
+fn contour_between_levels_offers_auto_and_between_passes_does_not() {
+    let params = seed_params(KindInfo::ALL.iter().position(|kind| kind.ty == OpType::Contour).expect("contour kind"));
+    assert_eq!(params.links().map(|l| l.level), Some(Link::Auto), "a new Contour starts on Auto");
+    let mut leads = Harness::builder()
+        .with_size(Vec2::new(600.0, 1200.0))
+        .build_ui_state(
+            |ui, state: &mut State| super::super::params_page::params_fields(ui, state, super::super::op_tabs::SEC_LEADS),
+            opened(params.clone()),
+        );
+    leads.run();
+    let autos = combos_showing(&leads, "Auto");
+    assert_eq!(leads.state().op_ui.params, params, "drawing must preserve the stored link choice");
+    // The level link is one of the combos that show Auto; the pass link is not.
+    leads.state_mut().op_ui.params.links_mut().expect("links").level = Link::Clearance;
+    leads.run();
+    assert_eq!(combos_showing(&leads, "Auto"), autos - 1, "the level link showed Auto");
+    open_combo(&leads, "Clearance plane");
+    leads.run();
+    leads.get_by_label("Keep down").click();
+    leads.run();
+    assert_eq!(leads.state().op_ui.params.links().map(|l| l.level), Some(Link::KeepDown));
+    // Open the level list again: it offers Auto (one more label); the pass list does not.
+    let closed = leads.query_all_by_label("Auto").count();
+    open_combo(&leads, "Keep down");
+    leads.run();
+    assert_eq!(leads.query_all_by_label("Auto").count(), closed + 1, "the open level list offers Auto");
+    // A fresh page: the pass list offers Keep down but not Auto.
+    let mut passes = Harness::builder()
+        .with_size(Vec2::new(600.0, 1200.0))
+        .build_ui_state(
+            |ui, state: &mut State| super::super::params_page::params_fields(ui, state, super::super::op_tabs::SEC_LEADS),
+            opened(params),
+        );
+    passes.run();
+    let closed = passes.query_all_by_label("Auto").count();
+    open_combo(&passes, "Retract plane");
+    passes.run();
+    assert_eq!(passes.query_all_by_label("Keep down").count(), 1, "the pass list is open");
+    assert_eq!(passes.query_all_by_label("Auto").count(), closed, "the pass list does not offer Auto");
+}

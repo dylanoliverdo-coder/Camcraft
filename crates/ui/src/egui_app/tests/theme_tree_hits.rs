@@ -19,7 +19,7 @@ fn click_tree_control(kind: tree_rows::Kind, control: &str, ix: usize) -> Vec<Ac
             suffix: String::new(),
             kind,
             icon: None,
-            state: None,
+            state: None, live: None,
             selected: false,
             hidden: false,
             depth: 1,

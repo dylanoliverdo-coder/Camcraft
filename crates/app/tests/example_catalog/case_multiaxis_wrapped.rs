@@ -19,6 +19,8 @@ mod catalog_multiaxis_wrapped {
         assert!(notes.is_empty(), "unexpected load notes: {notes:?}");
         let mut kinds = Vec::new();
         for (name, entity) in setup::operation_order(&w) {
+            // #6168: the case was rebuilt after the Rotary Offset salt, so
+            // the saved rough cache reads Ok again, like the other two.
             assert_eq!(operation::status_of(&w, &entity), operation::OpStatus::Ok, "{name} saved cache");
             let op = model::operation_of(&w, &entity).expect("saved operation");
             kinds.push(match op.params {
@@ -52,7 +54,8 @@ mod catalog_multiaxis_wrapped {
 
         // Round-off can change posted coordinates by a few last digits (#4604).
         // The heavy tests compare the full program.
-        let rapid = [('X', 6.659), ('Y', 0.0), ('Z', 19.991), ('A', -78.266)];
+        // This one is a clearance rapid over the groove (#6168).
+        let rapid = [('X', 0.092), ('Y', 0.0), ('Z', 19.992), ('A', -75.658)];
         let reference = nc.lines().any(|line| {
             let mut words = line.split_ascii_whitespace();
             words.next() == Some("G0")
@@ -67,7 +70,8 @@ mod catalog_multiaxis_wrapped {
         assert!(reference, "the wrapped program must contain the rotary clearance rapid");
     }
 
-    /// The recorded rough keeps the documented radial allowance.
+    /// The recorded rough keeps the documented radial allowance on the
+    /// plain skin, and one level cuts beside the model in the groove (#6168).
     #[test]
     fn documents_rough_radial_allowance_in_recorded_program() {
         let dir = repo("examples/catalog/multiaxis/wrapped");
@@ -77,15 +81,19 @@ mod catalog_multiaxis_wrapped {
             .skip(1)
             .find(|section| section.starts_with("Wrap rough"))
             .expect("the recorded roughing section");
-        let mut y = 0.0_f64;
-        let mut z = 0.0_f64;
-        let mut radii = Vec::new();
+        let (mut x, mut y, mut z) = (0.0_f64, 0.0_f64, 0.0_f64);
+        // Cutting tip radii: over the 10 mm skin, and under it (the groove).
+        let mut skin = Vec::new();
+        let mut groove = Vec::new();
         for line in rough.lines() {
             let words: Vec<_> = line.split_whitespace().collect();
             if !words.contains(&"G0") && !words.contains(&"G1") {
                 continue;
             }
             for word in &words {
+                if let Some(value) = word.strip_prefix('X') {
+                    x = value.parse().expect("posted X coordinate");
+                }
                 if let Some(value) = word.strip_prefix('Y') {
                     y = value.parse().expect("posted Y coordinate");
                 }
@@ -94,35 +102,51 @@ mod catalog_multiaxis_wrapped {
                 }
             }
             if words.contains(&"G1") {
-                radii.push(y.hypot(z));
+                let radius = y.hypot(z);
+                if radius < 10.0 {
+                    // The groove mouth is 7.14 mm wide at the skin.
+                    assert!(x.abs() < 3.57, "a cut under the skin is in the groove: X{x}");
+                    groove.push(radius);
+                } else {
+                    skin.push(radius);
+                }
             }
         }
-        assert!(
-            !radii.is_empty(),
-            "the recorded rough must contain cutting moves"
-        );
+        assert!(!skin.is_empty(), "the recorded rough must contain cutting moves");
         // The skin has a 10 mm radius. The 0.05 mm roughing tolerance
         // covers the small changes in the posted radii along the chords.
         assert!(
-            radii.iter().all(|r| (r - 10.3).abs() <= 0.05),
-            "the rough cuts must leave 0.3 mm radially within the roughing tolerance"
+            skin.iter().all(|r| *r >= 10.1 - 0.05),
+            "the rough cuts must leave 0.1 mm radially within the roughing tolerance"
+        );
+        // #6168: one level cuts beside the model, 0.15 mm under the skin.
+        // Without it the stock in the groove stands and the run refuses.
+        assert!(!groove.is_empty(), "the recorded rough must cut a level in the groove");
+        assert!(
+            groove.iter().all(|r| (r - 9.85).abs() <= 0.05),
+            "the groove level sits at the 9.85 mm radius within the roughing tolerance"
         );
 
         let readme = fs::read_to_string(dir.join("README.md")).expect("read case notes");
         let script = fs::read_to_string(dir.join("build.camscript")).expect("read case script");
-        let min_radius = radii.iter().copied().fold(f64::INFINITY, f64::min);
-        let max_radius = radii.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let measured = format!("cutting tip radii are {min_radius:.3} to {max_radius:.3} mm");
+        let min = |radii: &[f64]| radii.iter().copied().fold(f64::INFINITY, f64::min);
+        let max = |radii: &[f64]| radii.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let measured = format!("cutting tip radii are {:.3} to {:.3} mm", min(&groove), max(&skin));
         assert!(
             readme.contains(&measured),
-            "case notes must report the measured tip radius range"
+            "case notes must report the measured tip radius range: {measured}"
+        );
+        let in_groove = format!("groove level are {:.3} to {:.3} mm", min(&groove), max(&groove));
+        assert!(
+            readme.contains(&in_groove),
+            "case notes must report the measured groove level: {in_groove}"
         );
         assert!(
-            script.contains("stock_to_leave: 0.3"),
-            "the case requests a nonzero allowance"
+            script.contains("stock_to_leave: 0.1") && script.contains("stepdown: 0.25"),
+            "the case requests a nonzero allowance and the stepdown that reaches the groove"
         );
         assert!(
-            readme.contains("leaves about 0.3 mm radially"),
+            readme.contains("leaves about 0.1 mm radially"),
             "case notes must state the recorded radial allowance"
         );
     }

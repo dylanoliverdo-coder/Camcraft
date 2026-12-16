@@ -74,7 +74,7 @@ fn contour5d(start: Option<(f64, f64)>, exit: Option<(f64, f64)>) -> camcraft_ap
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     }
 }
 

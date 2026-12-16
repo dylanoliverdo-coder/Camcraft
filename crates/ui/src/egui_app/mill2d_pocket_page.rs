@@ -33,7 +33,7 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
             corner_relief,
             tilt,
             pass_start, picks: _,
-            floor_stock: _,
+            floor_stock,
         } => {
             if tab == SEC_LEADS {
                 lead_page::leads_tab(ui, u, "p", Some((&mut *entry, helix_radius)), links);
@@ -43,6 +43,13 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
             }
             if tab == SEC_HEIGHTS {
                 orientation_editor(ui, u, tilt);
+                // #6369: the cut span in one line, whichever row is edited.
+                super::super::heights_row::levels_readout(
+                    ui,
+                    world,
+                    op_ctx.as_deref(),
+                    &super::super::heights_row::Levels { top: top_z, floor: bottom_z, floor_stock: *floor_stock, stepdown: *stepdown },
+                );
                 height_editor(
                     ui,
                     "Clearance Z",
@@ -103,7 +110,7 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
                 if let Some(note) = &auto_note {
                     consequence(ui, note);
                 }
-                super::super::rest_pocket_page::rest_group(ui, u, cx.tool_diameter, *strategy, &links.approach, rest);
+                super::super::rest_pocket_page::rest_group(ui, u, cx.tool_diameter, *strategy, &links.approach, rest, cx.rest_sources.as_deref());
             }
             if tab == SEC_FEEDS {
                 prop_row(ui, "Feed", |ui| num_feed(ui, u, feed));

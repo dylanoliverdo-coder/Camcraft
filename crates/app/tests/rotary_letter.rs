@@ -86,6 +86,7 @@ fn world(axis: usize, machine: Option<Machine>) -> World {
 fn op() -> Operation {
     Operation {
         tool: "BN-0600".into(),
+        spindle_rpm: None,
         src: SrcRef::Entity("bar".into()),
         params: OpParams::RotaryParallel {
             tolerance: 0.1,

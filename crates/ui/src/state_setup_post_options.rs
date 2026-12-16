@@ -237,8 +237,11 @@ impl State {
             let text = tool_list_export::csv(&self.world, setup.as_deref());
             let count = tool_list_export::rows(&self.world, setup.as_deref()).len();
             match crate::browser_files::offer(&name, text.as_bytes(), "text/csv") {
-                Ok(()) => *self.status = format!("tool list ({count} tool(s)) saved as {name} (downloaded)"),
-                Err(err) => *self.status = format!("tool list download failed: {err}"),
+                Ok(()) => {
+                self.clear_reason("Export");
+                *self.status = format!("tool list ({count} tool(s)) saved as {name} (downloaded)");
+            }
+                Err(err) => self.fail("Export", "tool list download failed", err.to_string()),
             }
             return;
         }
@@ -259,8 +262,11 @@ impl State {
         let text = tool_list_export::for_path(&self.world, setup, path);
         let count = tool_list_export::rows(&self.world, setup).len();
         match std::fs::write(path, text) {
-            Ok(()) => *self.status = format!("tool list ({count} tool(s)) written to {}", path.display()),
-            Err(err) => *self.status = format!("tool list write failed: {err}"),
+            Ok(()) => {
+                self.clear_reason("Export");
+                *self.status = format!("tool list ({count} tool(s)) written to {}", path.display());
+            }
+            Err(err) => self.fail("Export", "tool list write failed", err.to_string()),
         }
     }
 
@@ -295,8 +301,11 @@ impl State {
         let format = sheet_report::Format::of_path(path);
         let text = sheet_report::render(&self.world, setup, format);
         match std::fs::write(path, text) {
-            Ok(()) => *self.status = format!("job report written to {}", path.display()),
-            Err(err) => *self.status = format!("job report write failed: {err}"),
+            Ok(()) => {
+                self.clear_reason("Export");
+                *self.status = format!("job report written to {}", path.display());
+            }
+            Err(err) => self.fail("Export", "job report write failed", err.to_string()),
         }
     }
 }

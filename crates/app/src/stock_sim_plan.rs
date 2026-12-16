@@ -167,7 +167,7 @@ fn plan_ops(world: &flecs_ecs::prelude::World, ops: &[(String, flecs_ecs::prelud
                 }
             }
             crate::tools::ToolKind::Drill => {
-                if (tool.tip_angle - 180.0).abs() <= 1e-9 {
+                if tool.is_flat_drill() {
                     (None, false)
                 } else {
                     let tan_half = (tool.tip_angle.to_radians() * 0.5).tan();

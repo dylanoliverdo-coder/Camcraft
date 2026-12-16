@@ -60,9 +60,9 @@ fn post_mismatch_note_persists_in_issues_after_toast_change_and_clears_when_fixe
     assert!(out.exists(), "mismatched post must still write program: {}", state.status);
     let _ = std::fs::remove_file(&out);
     assert!(
-        state.status.contains("Tormach PathPilot"),
+        state.reason_only_in_card("Tormach PathPilot") && state.status.contains("WARNING"),
         "post toast must warn of the mismatch: {}",
-        state.status
+        state.issues_view.reasons.text()
     );
 
     let has_mismatch_note = |s: &State| {
@@ -76,6 +76,7 @@ fn post_mismatch_note_persists_in_issues_after_toast_change_and_clears_when_fixe
         })
     };
     assert!(has_mismatch_note(&state), "Issues card must show the mismatch note after posting: {:?}", rows::collect(&state));
+    assert!(state.reason_only_in_card("Tormach PathPilot"), "the warning is a stored row, not on the bar");
 
     // Another action replaces the status toast, but the Issues note persists.
     state.pending.push_back(CommandKind::SetUnits(Unit::Inches));
@@ -87,4 +88,12 @@ fn post_mismatch_note_persists_in_issues_after_toast_change_and_clears_when_fixe
     state.pending.push_back(CommandKind::SelectPostNamed("Tormach PathPilot".into()));
     state.drain_actions();
     assert!(!has_mismatch_note(&state), "Issues note must clear once post matches machine: {:?}", rows::collect(&state));
+    // A later post that wrote its file clears the stored warning row (#6300).
+    state.pending.push_back(CommandKind::PostProgramFile(out.clone()));
+    state.drain_actions();
+    assert!(out.exists(), "the matching post writes its program: {}", *state.status);
+    let _ = std::fs::remove_file(&out);
+    // The stored warnings are those of the last post: the mismatch is gone, the
+    // machine's own spindle note (a warning of every post) stays.
+    assert!(!state.issues_view.reasons.text().contains("Fanuc"), "{:?}", state.issues_view.reasons);
 }

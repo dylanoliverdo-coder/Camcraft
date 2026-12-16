@@ -209,7 +209,7 @@ pub fn drill_point_length(tool: &Tool) -> Result<f64, crate::machining2d::GenErr
             "drill tip angle {angle} must be finite and between 0 and 180 degrees"
         )));
     }
-    if (angle - 180.0).abs() <= 1e-9 {
+    if tool.is_flat_drill() {
         return Ok(0.0);
     }
     let tan_half = (angle.to_radians() * 0.5).tan();

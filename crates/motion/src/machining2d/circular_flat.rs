@@ -97,14 +97,14 @@ pub(super) fn walk(
         return Ok(());
     };
     // A lead-out is stated: each level's way out comes before its lift, so
-    // the levels are walked here (`run_level_walks`, with the way out
-    // between them). Levels linked at depth lead out in the plane too, and
-    // lift at feed only after the last one - the link starts at depth.
+    // the levels are walked here (`run_level_walks`, the way out between).
+    // Levels linked at depth lead out in the plane too and lift at feed after
+    // the last one; a link that cannot stay down feeds that lift (#6797).
     let stays = motion.links.level == Link::KeepDown;
     let mut ws = WalkState::new(motion.top_z);
     for (i, &z) in zs.iter().enumerate() {
         walk_one_level(b, z, &passes, Some(&runs), &motion, cert.as_ref(), cert.as_ref(), None, &mut ws);
-        circular_exit::leave(b, p, length, rc, z, &motion, !stays || i + 1 == zs.len());
+        ws.st.feed_up = circular_exit::leave(b, p, length, rc, z, &motion, !stays || i + 1 == zs.len());
     }
     ws.finish(b, &motion);
     Ok(())

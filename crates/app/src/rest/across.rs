@@ -46,7 +46,10 @@ impl super::PriorPlan {
     /// blank in this setup. Never substitute the raster hull or inherit a
     /// previous setup's cut as evidence of through clearance.
     pub(crate) fn faced_approach(&self) -> Option<Dexel> {
-        let super::Held::Carried(crate::stock_sim::CarriedStock::Column(base)) = &self.held else {
+        let super::stock_state::Source::Batch(held) = &self.source else {
+            return None;
+        };
+        let super::Held::Carried(crate::stock_sim::CarriedStock::Column(base)) = held.as_ref() else {
             return None;
         };
         let (_, ahead) = self.carried.last()?;

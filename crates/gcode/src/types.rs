@@ -139,6 +139,12 @@ pub enum CycleType {
     DeepPeck,
     /// `G84`: right-hand tapping.
     Tap,
+    /// `G74`: left-hand tapping, the same words as `G84` under the spindle turning
+    /// counter-clockwise (#5365; Haas Mill NGC Operator's Manual 2025, G74 p. 371).
+    /// Only a dialect that gives `G74` as a tapping cycle maps it
+    /// ([`crate::Dialect::g74_left_tap`]); the hand is the program's own `M4`, and
+    /// [`crate::cycle`] refuses a left-hand tap under `M3`.
+    TapLeft,
     /// `G85`: reaming / boring feed-in, feed-out.
     Ream,
     /// `G86`: boring feed-in, spindle stop, rapid retract.

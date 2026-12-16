@@ -101,6 +101,7 @@ fn contour_op(src: SrcRef, area: AreaControls) -> Operation {
         coolant: Default::default(),
         after: Default::default(),
         suppressed: false,
+        spindle_rpm: None,
     }
 }
 
@@ -370,6 +371,7 @@ fn a_full_depth_centreline_trace_on_a_box_is_blocked_by_the_post_gouge_gate() {
         climb: true,
         tilt: None,
         picks: Default::default(),
+        edge: None,
     };
     h.execute(&world, CreateOperation::new(&world, "Trace1", TOOL, SrcRef::Entity("part".into()), trace).expect("create"));
     h.execute(&world, GenerateOperation::new(&world, "Trace1").expect("generate"));

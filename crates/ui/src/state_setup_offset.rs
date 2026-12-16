@@ -44,7 +44,7 @@ impl State {
             }
         }
         if !unique.is_empty() {
-            *self.status = format!("{} - WARNING: {}", self.status, unique.join("; "));
+            self.warn_post(&unique.join("; "));
         }
     }
 }

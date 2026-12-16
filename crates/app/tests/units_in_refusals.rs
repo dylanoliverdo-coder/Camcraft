@@ -73,7 +73,7 @@ fn drill_op(src: &str, top: f64, clear: f64, holes: Vec<Hole>, cross: Vec<CrossH
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     }
 }
 
@@ -244,7 +244,7 @@ fn params(radius: f64, cycle: CycleChoice) -> OpParams {
 }
 
 fn raw_op(tool_name: &str, p: OpParams) -> Operation {
-    Operation { tool: tool_name.into(), src: SrcRef::Entity("block".into()), params: p, stamp: None, setup: None, area: Default::default(), coolant: Default::default(), after: Default::default(), suppressed: false }
+    Operation { tool: tool_name.into(), src: SrcRef::Entity("block".into()), params: p, stamp: None, setup: None, area: Default::default(), coolant: Default::default(), after: Default::default(), suppressed: false, spindle_rpm: None }
 }
 
 #[test]
@@ -377,7 +377,7 @@ fn floor_face(world: &World, z: f64) -> FeatureSel {
 }
 
 fn disc_op(src: SrcRef, p: OpParams) -> Operation {
-    Operation { tool: DISC_TOOL.into(), src, params: p, stamp: None, setup: None, area: Default::default(), coolant: Default::default(), after: Default::default(), suppressed: false }
+    Operation { tool: DISC_TOOL.into(), src, params: p, stamp: None, setup: None, area: Default::default(), coolant: Default::default(), after: Default::default(), suppressed: false, spindle_rpm: None }
 }
 
 #[test]
@@ -534,7 +534,7 @@ fn a_part_fills_the_selection_refusal_speaks_the_document_unit() {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     let e = refusal(&world, &op, "a pick of solid part material must refuse in mm");
     assert!(e.contains("the part fills the whole selection at Z 7.000"), "the mm refusal: {e}");

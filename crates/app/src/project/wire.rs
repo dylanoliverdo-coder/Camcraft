@@ -145,6 +145,7 @@ pub fn collect(world: &World) -> ProjectFile {
                 coolant: op.coolant,
                 after: op.after,
                 suppressed: op.suppressed,
+                spindle_rpm: op.spindle_rpm,
                 setup: op.setup,
                 failure: crate::operation::failure_of(world, &entity).as_ref().map(super::FailureDto::from_failure),
             });
@@ -203,6 +204,7 @@ pub fn collect(world: &World) -> ProjectFile {
                     .flatten()
                     .map(|s| super::SourceDto::of(&s)),
                 source_faces: kind.is_none().then(|| super::source_faces_dto::collect(world, &entity)).flatten(),
+                brep_faces: kind.is_none().then(|| super::brep_faces_dto::collect(world, &entity)).flatten(),
                 kind,
                 raw_stock_only: mark.is_some(),
                 raw_stock_print: mark.as_ref().map(crate::stock_print::to_text),

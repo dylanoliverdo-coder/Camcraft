@@ -292,7 +292,9 @@ fn the_orbit_round_trips_the_file_and_rides_the_mcp_params_door() {
     let r = call(&mut s, &mut id, "generate", json!({ "name": "Burn1" }));
     assert_eq!(r["isError"], json!(true), "{r}");
     assert!(r["content"][0]["text"].as_str().unwrap_or_default().contains("maximum orbit radius"), "{r}");
-    ok(&call(&mut s, &mut id, "undo", json!({})), "undo");
+    // #6876: the refusal is recorded as one undo step; the next takes the edit back.
+    ok(&call(&mut s, &mut id, "undo", json!({})), "undo the record");
+    ok(&call(&mut s, &mut id, "undo", json!({})), "undo the edit");
     ok(&call(&mut s, &mut id, "generate", json!({ "name": "Burn1" })), "generate after undo");
     // An unlisted pattern over the door, then the orbit dropped.
     ok(&call(&mut s, &mut id, "edit_operation", json!({ "name": "Burn1", "params": { "orbit": { "kind": "planetary" } } })), "edit");

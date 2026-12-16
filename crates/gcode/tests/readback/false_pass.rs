@@ -111,12 +111,22 @@ fn holes_as(kind: CycleKind, word: &str) -> super::Case {
 #[test]
 fn a_right_hand_tap_passes_and_a_reversed_tap_fails() {
     assert_clean(&holes_as(CycleKind::Tap, "G84").run());
-    // G84 with the spindle reversed (line 10 M3 to M4) taps left-hand: a reversed tap.
+    // G84 with the spindle reversed (line 10 M3 to M4) taps left-hand: a reversed tap. #5365: the
+    // reader refuses that block by name, so the program no longer reaches `plan-match`: `readable`
+    // fails at line 15 and the remaining rules are not checked. It never passes, and the refusal
+    // names the tap and the direction on the block it read.
     let right = holes_as(CycleKind::Tap, "G84");
     let r = right.with_text(mutate(&right.text, 10, "M3", "M4")).run();
-    assert!(has(&r, RuleId::PlanMatch, 15), "{:#?}", r.findings);
-    assert!(r.findings.iter().any(|f| f.message.contains("left-hand")));
-    // G74 (a left-hand tap word) is not read: the program is not checked, never passed.
+    assert!(!r.passed(), "{:#?}", r.findings);
+    assert!(has(&r, RuleId::Readable, 15), "{:#?}", r.findings);
+    assert!(
+        r.findings.iter().any(|f| f.message.contains("G84") && f.message.contains("reverse (M4)")),
+        "{:#?}",
+        r.findings
+    );
+    // G74 (a left-hand tap word) is not read by this dialect: the program is not checked, never
+    // passed. #5365: the refusal is the fanuc profile's own (it does not give G74 as a tapping
+    // cycle), and it still names G74.
     let left = holes_as(CycleKind::Tap, "G74");
     let r = left.with_text(mutate(&left.text, 10, "M3", "M4")).run();
     assert!(r.unjudged().is_some_and(|w| w.contains("G74")), "{r:#?}");

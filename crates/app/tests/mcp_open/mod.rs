@@ -5,6 +5,8 @@
 #[path = "../undercut_support/mod.rs"]
 mod undercut_support;
 
+mod new_document;
+
 use super::{Client, tmp_dir, write_box_stl};
 use serde_json::{Value, json};
 use std::path::Path;

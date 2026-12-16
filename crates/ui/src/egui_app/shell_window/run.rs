@@ -55,7 +55,7 @@ pub(crate) fn run_windowed(pick: gpu::GpuPick, want: Option<String>, mcp_port: O
             }
             Err(err) => {
                 diag_warn!("mcp: cannot listen on 127.0.0.1:{port}: {err}");
-                *shell.state.status = format!("MCP server not started: 127.0.0.1:{port}: {err}");
+                shell.state.fail("MCP server", "MCP server not started", format!("127.0.0.1:{port}: {err}"));
             }
         }
     }
@@ -73,7 +73,7 @@ pub(crate) fn run_windowed(pick: gpu::GpuPick, want: Option<String>, mcp_port: O
                     Ok(inbox) => shell.state.ui_link = Some(inbox),
                     Err(err) => {
                         diag_warn!("ui link: cannot open in {}: {err}", dir.display());
-                        *shell.state.status = format!("CLI link not started: {err}");
+                        shell.state.fail("CLI link", "CLI link not started", err.to_string());
                     }
                 }
             }

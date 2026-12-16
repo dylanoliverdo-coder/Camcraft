@@ -258,6 +258,7 @@ per_file! {
     step_tool_csys_none => "tool_csys_none.step",
     step_twisted_flank => "twisted_flank.step",
     step_twisted_flank_off => "twisted_flank_off.step",
+    step_twisted_rotor => "twisted_rotor.step",
 }
 
 /// Every STEP fixture has exactly one pinned row, and every row has a

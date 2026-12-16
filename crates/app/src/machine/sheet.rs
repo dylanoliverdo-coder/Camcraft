@@ -11,6 +11,7 @@
 
 use serde_json::Value;
 
+use camcraft_post::machine::AxisLimits;
 use super::validate::{axis_parts, head_parts};
 use super::{Kind, Machine};
 
@@ -50,6 +51,14 @@ fn yes_no(v: &Value) -> String {
         Some(false) => "no".to_owned(),
         None => v.to_string(),
     }
+}
+
+/// The axis as the file states its stroke, for the one readout wording.
+/// Only a millimetre file: the wording names mm, and the sheet shows the
+/// file's own unit.
+fn stated_axis(name: &str, part: &Value, rotary: bool, len: &str) -> Option<AxisLimits> {
+    let a = AxisLimits { name: name.to_owned(), rotary, stroke: part.get("stroke").and_then(Value::as_f64), ..Default::default() };
+    (len == "mm" && a.shown_stroke().is_some()).then_some(a)
 }
 
 /// A stated value as text: a number plainly, anything else as its JSON
@@ -132,13 +141,17 @@ pub(crate) fn groups(raw: &Value, m: &Machine, k: Option<Kind>, posts: &[&str]) 
     for (name, part, rotary) in axis_parts(raw) {
         let (dist, rate) = if rotary { ("deg", "deg/min") } else { (len, if len == "in" { "in/min" } else { "mm/min" }) };
         let t = part.get("travel");
-        let travel = match (t.and_then(|t| t.get("min")), t.and_then(|t| t.get("max"))) {
-            (None, None) => UNSTATED.to_owned(),
-            (lo, hi) => format!("{} .. {}", val(lo, ""), val(hi, dist)),
+        let travel = match stated_axis(&name, part, rotary, len) {
+            // #6595: a stroke reads as the stroke, with the derived band explained.
+            Some(a) => format!("{} ({})", a.readout(), a.readout_detail()),
+            None => match (t.and_then(|t| t.get("min")), t.and_then(|t| t.get("max"))) {
+                (None, None) => format!("travel {UNSTATED}"),
+                (lo, hi) => format!("travel {} .. {}", val(lo, ""), val(hi, dist)),
+            },
         };
         let c = ctrl.and_then(|c| c.get(name.as_str()));
         let mut s = format!(
-            "{}, travel {travel}, feed {}, rapid {}",
+            "{}, {travel}, feed {}, rapid {}",
             if rotary { "rotary" } else { "linear" },
             val(c.and_then(|c| c.get("max_normal_speed")), rate),
             val(c.and_then(|c| c.get("max_rapid_speed")), rate),

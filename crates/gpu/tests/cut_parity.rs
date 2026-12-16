@@ -1,7 +1,7 @@
 //! Parity of the stock removal kernel (#2627) with the f32 cut twin of
 //! camcraft-sim (#2626) and with the f64 field cut, read from the
 //! fixtures that camcraft-sim records (`fixtures/cut_twin_*_2627.txt`,
-//! written by `stock_cut_twin::the_gpu_kernel_fixtures_match_the_twin`).
+//! written by `stock_cut_twin::gpu_fixtures::the_gpu_kernel_fixtures_match_the_twin`).
 //! The CPU law always runs; the GPU path runs when the machine has an
 //! adapter with compute, and the test prints which path ran.
 //! The `*_arc_2628` fixtures are XY arcs cut as chords (#2628): their
@@ -14,17 +14,31 @@ use std::time::Instant;
 
 use camcraft_gpu::{
     cut_cpu, cut_or_cpu, cut_or_cpu_on, gpu_required, shared_device, spot_check, spot_probes, CutError, CutGrid,
-    CutInput, CutItem, CutKernel, CutPath, CUT_WAIT,
+    CutInput, CutItem, CutKernel, CutPath, CUT_WAIT, KIND_BALL, KIND_BULL, KIND_DRILL, KIND_FLAT, KIND_SHANKED,
+    KIND_TAPER,
 };
 
 const BALL: &str = include_str!("fixtures/cut_twin_ball_2627.txt");
 const FLAT: &str = include_str!("fixtures/cut_twin_flat_2627.txt");
 const BALL_ARC: &str = include_str!("fixtures/cut_twin_ball_arc_2628.txt");
 const FLAT_ARC: &str = include_str!("fixtures/cut_twin_flat_arc_2628.txt");
+// #2628: the other tools of the twin
+const TAPER: &str = include_str!("fixtures/cut_twin_taper_2628.txt");
+const DRILL: &str = include_str!("fixtures/cut_twin_drill_2628.txt");
+const BULL: &str = include_str!("fixtures/cut_twin_bull_2628.txt");
+const SHANKED: &str = include_str!("fixtures/cut_twin_shanked_2628.txt");
 
 /// Every fixture, with whether its chords stand for arcs (#2628).
-const FIXTURES: [(&str, &str, bool); 4] =
-    [(BALL, "ball", false), (FLAT, "flat", false), (BALL_ARC, "ball arc", true), (FLAT_ARC, "flat arc", true)];
+const FIXTURES: [(&str, &str, bool); 8] = [
+    (BALL, "ball", false),
+    (FLAT, "flat", false),
+    (BALL_ARC, "ball arc", true),
+    (FLAT_ARC, "flat arc", true),
+    (TAPER, "taper", false),
+    (DRILL, "drill", false),
+    (BULL, "bull", false),
+    (SHANKED, "shanked", false),
+];
 
 struct Fixture {
     input: CutInput,
@@ -63,10 +77,13 @@ fn fixture(text: &str) -> Fixture {
                 r: hex(t[7]),
                 flank: hex(t[8]),
                 margin: hex(t[9]),
-                ball: t[10] == "1",
+                kind: int(t[10]),
                 base: [int(t[11]), int(t[12]), int(t[13])],
                 lo: [int(t[14]), int(t[15]), int(t[16])],
                 hi: [int(t[17]), int(t[18]), int(t[19])],
+                cot: hex(t[20]),
+                corner: hex(t[21]),
+                shank: hex(t[22]),
             }),
             "twin" => twin = Some(u64::from_str_radix(t[1], 16).unwrap_or_else(|_| panic!("bad hash {line}"))),
             "t" => {
@@ -166,7 +183,10 @@ fn an_edge_only_chord_is_checked_at_its_deepest_cell() {
             r: 0.6,
             flank: 0.0,
             margin: 0.05,
-            ball: true,
+            kind: KIND_BALL,
+            cot: 0.0,
+            corner: 0.0,
+            shank: 0.0,
             base: [8, 8, 8],
             lo: [0, 0, 0],
             hi: [7, 7, 7],
@@ -201,7 +221,10 @@ fn a_wrong_texel_at_a_fixed_lattice_place_fails_the_spot_check() {
             r: 0.6,
             flank: 0.0,
             margin: 0.05,
-            ball: true,
+            kind: KIND_BALL,
+            cot: 0.0,
+            corner: 0.0,
+            shank: 0.0,
             base: [2, 2, 2],
             lo: [0, 0, 0],
             hi: [1, 1, 1],
@@ -247,6 +270,17 @@ fn bad_input_refuses_by_name() {
     refuse(&|i| i.items[0].b[2] = 2.0e6, "not finite or past");
     refuse(&|i| i.items[0].r = 0.0, "not a tool size");
     refuse(&|i| i.items[0].flank = 0.0, "no flank");
+    refuse(&|i| { i.items[0].kind = KIND_TAPER; i.items[0].cot = 0.0; }, "no cone");
+    refuse(&|i| { i.items[0].kind = KIND_DRILL; i.items[0].cot = 0.0; }, "no cone");
+    refuse(&|i| { i.items[0].kind = KIND_DRILL; i.items[0].cot = 0.6; i.items[0].flank = 0.0; }, "no flute");
+    refuse(&|i| { i.items[0].kind = KIND_BULL; i.items[0].corner = 0.0; }, "corner");
+    refuse(&|i| { i.items[0].kind = KIND_BULL; i.items[0].corner = i.items[0].r + 0.5; }, "corner");
+    refuse(&|i| { i.items[0].kind = KIND_BULL; i.items[0].corner = 2.0; i.items[0].flank = 1.0; }, "flank");
+    refuse(&|i| { i.items[0].kind = KIND_SHANKED; i.items[0].shank = 0.0; }, "no shank");
+    refuse(&|i| i.items[0].cot = -0.1, "not tool sizes");
+    refuse(&|i| i.items[0].corner = f32::NAN, "not tool sizes");
+    refuse(&|i| i.items[0].shank = -1.0, "not tool sizes");
+    refuse(&|i| i.items[0].kind = 99, "not a tool the kernel cuts");
     refuse(&|i| i.items[0].margin = -1.0, "margin");
     refuse(&|i| (i.items[0].lo[1], i.items[0].hi[1]) = (5, 4), "not inside one brick");
     refuse(&|i| i.items[0].hi[0] = 8, "not inside one brick");
@@ -295,7 +329,10 @@ fn synthetic(ball: bool) -> CutInput {
                         r: r as f32,
                         flank: flank as f32,
                         margin: (margin as f32) * (1.0 + f32::EPSILON),
-                        ball,
+                        kind: if ball { KIND_BALL } else { KIND_FLAT },
+                        cot: 0.0,
+                        corner: 0.0,
+                        shank: 0.0,
                         base: bk.map(|v| (v * 8) as i32),
                         lo: std::array::from_fn(|i| local(i, c[i].0)),
                         hi: std::array::from_fn(|i| local(i, c[i].1)),

@@ -61,7 +61,8 @@ fn save_from_the_prompt_saves_then_quits_and_a_failed_save_stays_open() {
     harness.run();
     let st = &harness.state().state;
     assert!(!st.request_quit, "a failed save must keep the app open");
-    assert!(st.status.starts_with("save failed:"), "status: {}", st.status);
+    assert!(st.status.starts_with("save failed"), "status: {}", *st.status);
+    assert!(st.issues_view.reasons.get("Save").is_some_and(|r| r.contains("does not exist")) && st.area_reason_off_bar("Save"), "the reason text is in the Issues store: {:?}", st.issues_view.reasons);
     assert!(st.history.is_dirty(), "nothing was saved");
 
     harness.state_mut().state.project_path = Some(path.clone());

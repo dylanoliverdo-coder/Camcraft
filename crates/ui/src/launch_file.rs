@@ -59,6 +59,6 @@ pub fn queue(state: &mut State, files: &[String], read_only: bool) {
         }
         Ok(Some(cmd)) => state.pending.push_back(cmd),
         Ok(None) => {}
-        Err(msg) => state.refuse_drop(msg),
+        Err(msg) => state.fail("Open", "open refused", msg.trim_start_matches("open refused: ")),
     }
 }

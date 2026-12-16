@@ -564,6 +564,9 @@ pub enum OpParams {
         /// 3+2 index; see [`OpParams::Face`]'s field.
         tilt: Option<Tilt>,
         picks: crate::path_picks::PathPicks,
+        /// #6509: ride the picked 3D edges with a control point; `None`
+        /// is the planar trace.
+        edge: Option<super::EdgeFollow>,
     },
     /// Hole machining. The hole list is params data - recognized from the
     /// model by an action in the panel, or typed - so it is undoable,
@@ -2182,24 +2185,9 @@ impl OpParams {
     }
 
     // (the world-feeding stamp_with stays in the parent module)
-
-    /// Per-chain side and direction overrides for operations supporting DXF
-    /// sketch chain overrides (`Contour` and `PlasmaProfile`).
-    #[must_use]
-    pub fn chain_overrides(&self) -> &[super::sel::ChainOverride] {
-        match self {
-            OpParams::Contour { chain_overrides, .. } => chain_overrides,
-            OpParams::PlasmaProfile(op) => &op.chain_overrides,
-            _ => &[],
-        }
-    }
-
-    /// Mutable access to per-chain overrides on `Contour` and `PlasmaProfile`.
-    pub fn chain_overrides_mut(&mut self) -> Option<&mut Vec<super::sel::ChainOverride>> {
-        match self {
-            OpParams::Contour { chain_overrides, .. } => Some(chain_overrides),
-            OpParams::PlasmaProfile(op) => Some(&mut op.chain_overrides),
-            _ => None,
-        }
-    }
 }
+
+// #6509 review: the per-chain override doors live in their own file (the
+// 400-line law).
+#[path = "params_chains.rs"]
+mod chains;

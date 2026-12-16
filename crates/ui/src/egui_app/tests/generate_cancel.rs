@@ -20,6 +20,11 @@ use egui_kittest::kittest::NodeT;
 use super::*;
 use crate::gen_worker::{GenProgress, overlay_text};
 
+// #4444 S2: the run-ownership pins sit next to the cancel pins (the test
+// list in `tests.rs` is over its size and must not grow).
+#[path = "generate_ownership.rs"]
+mod generate_ownership;
+
 fn overlay(h: &Harness<'static, ShellUi>) -> Option<String> {
     // The card's row ends in its seconds; the op page's line does not.
     painted(h).into_iter().map(|(t, _)| t).find(|t| t.starts_with("Generating ") && t.ends_with(" s"))

@@ -519,7 +519,7 @@ impl Tool {
                 // through straight to the flute shoulder.
                 // #3368: a flat or ball taper tip draws its own face first.
                 if !crate::taper::outline(self, r, zc, &mut p) {
-                    let flat_drill = self.kind == ToolKind::Drill && (self.tip_angle - 180.0).abs() <= 1e-9;
+                    let flat_drill = self.is_flat_drill();
                     let tan_half = (self.tip_angle.to_radians() * 0.5).tan();
                     if !flat_drill && self.tip_angle > 0.0 && self.tip_angle < 180.0 && tan_half > 0.0 && tan_half.is_finite() {
                         let zr = (r / tan_half).min(zc);

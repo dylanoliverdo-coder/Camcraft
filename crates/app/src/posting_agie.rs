@@ -13,6 +13,10 @@ use crate::model;
 
 #[path = "posting_agie_group.rs"]
 mod group;
+#[path = "posting_agie_separation.rs"]
+mod separation;
+
+pub use separation::{SeparationGap, SeparationInputs, separation_gap, separation_gap_of, separation_inputs};
 
 pub(crate) use camcraft_post::agie::{AgieJob, AgieSide, MAX_PUNCH_WORKS, Quality};
 pub use camcraft_post::agie::valid_name;

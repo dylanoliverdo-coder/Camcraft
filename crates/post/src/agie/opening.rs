@@ -13,7 +13,7 @@ pub(crate) use walls::Span;
 
 use super::contour::{self, Point};
 use super::round_profile::{HEIGHT_UM, LEAD, exact};
-use super::{AgieJob, AgieSide, ExportedJob, publish, valid_name};
+use super::{AgieJob, AgieSide, ExportedJob, publish, separation, valid_name};
 use crate::agie_setup::{InspectionSegment, PunchSetup20, Quality, qn2_offsets_um};
 
 const UNITS: f64 = 100_000.0; // Five decimal places in the native ISO geometry file.
@@ -344,9 +344,7 @@ pub fn export_opening_with_review(
     program: &str,
     separation_length_mm: f64,
 ) -> Result<ExportedJob, String> {
-    if separation_length_mm != 1.0 {
-        return Err("Set the separation cut length (separationLengthMm) to 1.0 mm for this closed contour. A zero or unspecified separation cannot pass the control formal check".into());
-    }
+    separation::check(false, separation_length_mm)?;
     if !valid_name(program) {
         return Err("The job program name must be a non-reserved 1–8 character DOS name starting with a letter and using uppercase letters or digits".into());
     }

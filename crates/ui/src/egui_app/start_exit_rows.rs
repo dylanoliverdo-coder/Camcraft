@@ -22,7 +22,7 @@ use camcraft_app::units::Unit;
 use crate::start_exit_pick::{StartExitAct, StartExitRole, act_id, armed_id};
 
 use super::fields::num;
-use super::layout::{GROUP_GAP, check_row, checkbox, consequence, group, hint, list_row, note, prop_row, small_button};
+use super::layout::{GROUP_GAP, check_row, checkbox, consequence, fold_open, group, group_id, hint, list_row, note, prop_row, small_button};
 use super::pick_button::pick_button;
 
 /// The two group titles, as the tab's structural tests find them.
@@ -335,8 +335,10 @@ fn point_group(ui: &mut Ui, u: Unit, rows: &PointRows, p: &mut Option<Point2>, s
     let mut picked = false;
     let mut cleared = false;
 
-    let id = ui.make_persistent_id(("camcraft.group", rows.title));
-    let collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
+    let id = group_id(ui, rows.title);
+    // #5962: the one fold reader seeds this ad hoc header, as for `group`.
+    let open = fold_open(ui.ctx(), id, true);
+    let collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, open);
     let header = collapsing.show_header(ui, |ui| {
         checkbox(ui, &mut on, "").on_hover_text(format!("use {}", rows.title));
         list_row(ui, RichText::new(rows.title).strong());

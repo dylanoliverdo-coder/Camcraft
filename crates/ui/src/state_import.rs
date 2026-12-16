@@ -32,6 +32,8 @@ impl State {
             Ok(mut command) => {
                 // #5955: a landed import ends the row of an earlier failure.
                 self.import_failure = None;
+                self.clear_reason("Open");
+                self.clear_reason("Drop");
                 let changed = if command.notes.is_empty() {
                     String::new()
                 } else {
@@ -112,7 +114,8 @@ impl State {
     /// #5955: a failed import says so on the status, in the Issues card
     /// and in the kit's notice; the document is unchanged.
     fn import_failed(&mut self, file: Option<&std::path::Path>, reason: String) {
-        *self.status = format!("import refused: {reason}");
+        // The reason is the row of the Issues card (#5955); the bar says the word.
+        *self.status = crate::status_reasons::word_line("import refused");
         let file = file.map_or_else(|| "The model".to_owned(), Self::file_name);
         self.import_failure = Some(crate::egui_app::import_failure::ImportFailure::new(file, reason));
     }

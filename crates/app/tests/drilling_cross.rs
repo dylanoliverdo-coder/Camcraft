@@ -91,7 +91,7 @@ fn a_cross_through_hole_checks_flute_reach_past_the_drill_point() {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     let refused = operation::generate(&world, &op, "").expect_err("the point exceeds the flute reach");
     let why = refused.to_string();
@@ -154,7 +154,7 @@ fn op(params: OpParams) -> Operation {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     }
 }
 

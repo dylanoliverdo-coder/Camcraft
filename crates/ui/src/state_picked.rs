@@ -95,12 +95,13 @@ impl State {
         let data = match bytes {
             Ok(data) => data,
             Err(why) => {
-                *self.status = match purpose {
-                    PickFor::Model => format!("import refused: {name} could not be read: {why}"),
-                    PickFor::Project => format!("open failed: {name} could not be read: {why}"),
-                    PickFor::Machine => format!("machine not loaded: {name} could not be read: {why}"),
-                    PickFor::Post | PickFor::Folder => format!("post not selected: {name} could not be read: {why}"),
+                let (area, word) = match purpose {
+                    PickFor::Model => ("Import", "import refused"),
+                    PickFor::Project => ("Open", "open failed"),
+                    PickFor::Machine => ("Machine file", "machine not loaded"),
+                    PickFor::Post | PickFor::Folder => ("Post file", "post not selected"),
                 };
+                self.fail(area, word, format!("{name} could not be read: {why}"));
                 return;
             }
         };
@@ -112,13 +113,17 @@ impl State {
             PickFor::Machine => match add_setup_file(&name, &data, &["mch"]) {
                 Ok(()) => {
                     self.machines_pane.list = None;
+                    self.clear_reason("Machine file");
                     self.load_machine_path(PathBuf::from(&name));
                 },
-                Err(why) => *self.status = format!("machine not loaded: {why}"),
+                Err(why) => self.fail("Machine file", "machine not loaded", why.to_string()),
             },
             PickFor::Post | PickFor::Folder => match add_setup_file(&name, &data, &["cps"]) {
-                Ok(()) => self.select_post(PostRef::File(name)),
-                Err(why) => *self.status = format!("post not selected: {why}"),
+                Ok(()) => {
+                    self.clear_reason("Post file");
+                    self.select_post(PostRef::File(name));
+                }
+                Err(why) => self.fail("Post file", "post not selected", why.to_string()),
             },
         }
     }
@@ -188,11 +193,12 @@ impl State {
             }
         }
         let plural = if added == 1 { "" } else { "s" };
-        *self.status = if refused.is_empty() {
-            format!("added {added} file{plural} to the machine and post lists")
+        *self.status = format!("added {added} file{plural} to the machine and post lists");
+        if refused.is_empty() {
+            self.clear_reason("Drop");
         } else {
-            format!("added {added} file{plural} to the machine and post lists; refused: {}", refused.join("; "))
-        };
+            self.fail("Drop", &format!("added {added} file{plural}, {} refused", refused.len()), refused.join("; "));
+        }
     }
 
     /// The bytes twin of `import_path`: parsed here, on this thread (a
@@ -213,7 +219,7 @@ impl State {
     /// afterwards (a browser file has none), so Save asks where.
     fn open_project_bytes(&mut self, name: &str, data: &[u8]) {
         let Ok(text) = std::str::from_utf8(data) else {
-            *self.status = format!("open failed: {name} is not a CamCraft project (not text)");
+            self.fail("Open", "open failed", format!("{name} is not a CamCraft project (not text)"));
             return;
         };
         let loaded = camcraft_app::world::new_world();
@@ -228,7 +234,7 @@ impl State {
                     format!("opened {name} - {}", notes.join("; "))
                 };
             }
-            Err(err) => *self.status = format!("open failed: {name}: {err}"),
+            Err(err) => self.fail("Open", "open failed", format!("{name}: {err}")),
         }
     }
 }

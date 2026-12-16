@@ -172,6 +172,64 @@ fn at_most_the_limit_of_parts_run_at_one_time() {
     }
 }
 
+/// Wait until `ready` holds, for at most 10 s, so that a test whose
+/// schedule goes wrong fails by its assertion and never hangs. True when
+/// `ready` held in time.
+fn wait_for(ready: impl Fn() -> bool) -> bool {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !ready() {
+        if std::time::Instant::now() > end {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    true
+}
+
+#[test]
+fn parallel_parts_really_overlap() {
+    // #4444 S1: an upper bound alone also passes when every part runs on
+    // one thread. Here each part waits for the other to start: two parts
+    // on a pool of two meet; a serial run would time out and fail.
+    let started = AtomicUsize::new(0);
+    let met = pool(2).install(|| {
+        map_parts_with(2, &[0_usize, 1], |_| {
+            started.fetch_add(1, Ordering::SeqCst);
+            Ok(wait_for(|| started.load(Ordering::SeqCst) == 2))
+        })
+    });
+    assert_eq!(met, Ok(vec![true, true]), "both parts were in the calculation at one time");
+}
+
+#[test]
+fn cancel_after_first_completed_part_stops_work() {
+    // #4444 S1: a cancel that comes during the work, not before it. Part 0
+    // completes and then sets the caller's flag (as the UI's Cancel does);
+    // each other part is held until then and checks the flag first, so no
+    // other part completes and the result is a refusal with no parts.
+    let items: Vec<usize> = (0..24).collect();
+    for n in [1, 4] {
+        let flag = Arc::new(AtomicBool::new(false));
+        let completed = AtomicUsize::new(0);
+        let r = pool(4).install(|| {
+            let _cancel = crate::cancel::Scope::install(Arc::clone(&flag));
+            map_parts_with(n, &items, |&i| {
+                if i != 0 {
+                    wait_for(crate::cancel::requested);
+                }
+                crate::cancel::check_inner()?;
+                completed.fetch_add(1, Ordering::SeqCst);
+                if i == 0 {
+                    flag.store(true, Ordering::SeqCst);
+                }
+                Ok(i)
+            })
+        });
+        assert_eq!(r, Err(GenError::Cancelled), "{n} threads");
+        assert_eq!(completed.load(Ordering::SeqCst), 1, "{n} threads: only the first part completed");
+    }
+}
+
 #[test]
 fn an_empty_list_gives_no_parts() {
     let none: [u8; 0] = [];

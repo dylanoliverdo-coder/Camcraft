@@ -18,7 +18,7 @@ use camcraft_app::model;
 use camcraft_app::operation::{Height, KindInfo, OpParams, OpType, REST_PREDRILLED, SrcRef};
 use camcraft_app::stock::StockShape;
 use camcraft_app::tools::catalog;
-use camcraft_app::units::Unit;
+use camcraft_app::units::{self, Unit};
 
 use super::op_tabs::SECTIONS;
 use crate::state::{CommandKind, ErrorScope, State, UiTarget};

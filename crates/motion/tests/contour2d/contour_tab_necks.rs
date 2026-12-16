@@ -15,17 +15,17 @@ use camcraft_motion::machining2d::{ContourParams, Lead, Side, contour, contour_o
 use camcraft_motion::path_picks::{PathPick, PathPicks};
 use common::tab_neck::{Neck, tab_necks};
 
-const D: f64 = 6.0;
-const W: f64 = 4.0;
-const BOTTOM: f64 = -4.0;
-const TAB_H: f64 = 1.0;
+pub(super) const D: f64 = 6.0;
+pub(super) const W: f64 = 4.0;
+pub(super) const BOTTOM: f64 = -4.0;
+pub(super) const TAB_H: f64 = 1.0;
 const CELL: f64 = 0.1;
 
-fn lp(pts: &[(f64, f64)]) -> Loop {
+pub(super) fn lp(pts: &[(f64, f64)]) -> Loop {
     Loop::new(pts.iter().map(|&(x, y)| Point2::new(x, y)).collect()).unwrap()
 }
 
-fn params(count: u32) -> ContourParams {
+pub(super) fn params(count: u32) -> ContourParams {
     ContourParams {
         tool_diameter: D,
         stock_to_leave: 0.0,
@@ -52,19 +52,19 @@ fn params(count: u32) -> ContourParams {
     }
 }
 
-fn necks(part: &Region, t: &Toolpath) -> Vec<Neck> {
+pub(super) fn necks(part: &Region, t: &Toolpath) -> Vec<Neck> {
     tab_necks(part, t, D, BOTTOM + TAB_H, CELL).unwrap()
 }
 
 /// A 60 x 40 part with a notch `g` wide in its top edge, its floor at
 /// `y = floor` (25 deep at `floor = 15`).
-fn notched_to(g: f64, floor: f64) -> Region {
+pub(super) fn notched_to(g: f64, floor: f64) -> Region {
     let (a, b) = (30.0 - g * 0.5, 30.0 + g * 0.5);
     Region::new(vec![lp(&[(0.0, 0.0), (60.0, 0.0), (60.0, 40.0), (b, 40.0), (b, floor), (a, floor), (a, 40.0), (0.0, 40.0)])]).unwrap()
 }
 
 /// Two parts `g` apart: 30 x 30, and 30 x 50 beside it.
-fn pair(g: f64) -> Region {
+pub(super) fn pair(g: f64) -> Region {
     Region::new(vec![
         lp(&[(0.0, 0.0), (30.0, 0.0), (30.0, 30.0), (0.0, 30.0)]),
         lp(&[(30.0 + g, 0.0), (60.0 + g, 0.0), (60.0 + g, 50.0), (30.0 + g, 50.0)]),
@@ -73,10 +73,10 @@ fn pair(g: f64) -> Region {
 }
 
 /// The meter reads the tab width to about one cell.
-const TOL: f64 = 0.25;
+pub(super) const TOL: f64 = 0.25;
 
 /// A loop is held: the note names the cut that reaches its tab.
-fn held(t: &Toolpath) -> usize {
+pub(super) fn held(t: &Toolpath) -> usize {
     t.notes.iter().filter(|s| s.starts_with("tabs:") && s.contains("cuts into it") && s.contains("cut nothing on this loop")).count()
 }
 
@@ -90,7 +90,7 @@ fn all_hold(part: &Region, t: &Toolpath, what: &str) -> usize {
 }
 
 /// Nothing is cut under the tab top.
-fn cuts_nothing_at_the_tabs(t: &Toolpath) -> bool {
+pub(super) fn cuts_nothing_at_the_tabs(t: &Toolpath) -> bool {
     t.moves.iter().all(|m| m.kind == MoveKind::Rapid || m.from.z.min(m.to.z) >= BOTTOM + TAB_H - 1e-9)
 }
 
@@ -183,7 +183,7 @@ fn a_tab_that_a_u_turn_in_a_shallow_notch_cuts_into_holds_the_loop() {
 }
 
 /// A box, its faces wound outward.
-fn boxf(min: [f64; 3], max: [f64; 3]) -> Vec<Triangle> {
+pub(super) fn boxf(min: [f64; 3], max: [f64; 3]) -> Vec<Triangle> {
     let v = |i: usize| Point3::new([min[0], max[0]][i & 1], [min[1], max[1]][(i >> 1) & 1], [min[2], max[2]][(i >> 2) & 1]);
     let quad = |a: usize, b: usize, c: usize, d: usize| [Triangle::new(v(a), v(b), v(c)), Triangle::new(v(a), v(c), v(d))];
     [quad(4, 5, 7, 6), quad(0, 2, 3, 1), quad(0, 1, 5, 4), quad(2, 6, 7, 3), quad(1, 3, 7, 5), quad(2, 0, 4, 6)].concat()
@@ -213,7 +213,7 @@ fn a_ring_that_stops_above_the_tabs_does_not_hold_another_loop() {
 /// The second review of #2705: the loop is held by name and cuts nothing
 /// under the tab top, or every tab keeps the tab width. Never a thin fin.
 /// Returns true when the loop is held.
-fn held_or_whole(part: &Region, t: &Toolpath, tabs: usize, what: &str) -> bool {
+pub(super) fn held_or_whole(part: &Region, t: &Toolpath, tabs: usize, what: &str) -> bool {
     if held(t) > 0 {
         assert!(cuts_nothing_at_the_tabs(t), "{what}: a held loop cuts nothing under the tab top");
         return true;
@@ -224,7 +224,7 @@ fn held_or_whole(part: &Region, t: &Toolpath, tabs: usize, what: &str) -> bool {
 
 /// The 10 mm notch (its ring 4 mm wide, floor at y = 18) with the start
 /// picked at `at`.
-fn notch_from(at: (f64, f64), count: u32, lead: Lead) -> (Region, Toolpath) {
+pub(super) fn notch_from(at: (f64, f64), count: u32, lead: Lead) -> (Region, Toolpath) {
     let part = notched_to(10.0, 15.0);
     let mut p = params(count);
     p.lead = lead;

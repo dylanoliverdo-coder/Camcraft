@@ -142,3 +142,57 @@ fn a_lone_refusal_keeps_todays_text() {
     assert!(!text.contains("generated:"), "{text}");
     assert!(!text.contains('\n'), "{text}");
 }
+
+/// The `post` refusal text; nothing may be written.
+fn post_refusal(c: &mut Client, file: &str) -> String {
+    let out = std::env::temp_dir().join(format!("camcraft-6876-{}-{file}", std::process::id()));
+    let text = error_text(&c.call("post", json!({ "output": out.to_string_lossy(), "post": "Fanuc" })));
+    assert!(!out.exists(), "a refused post writes no file: {text}");
+    text
+}
+
+/// #6876: a refused MCP generate is recorded on its operation, as the app
+/// records it. The operation reads Failed and the post refuses it by its
+/// failure, on the same inputs. Undo removes the record in one step.
+#[test]
+fn a_refused_generate_is_recorded_and_the_post_names_the_failure() {
+    let mut c = narrow_stock();
+    add_wide_pocket(&mut c, "Wide");
+    error_text(&c.call("generate", json!({ "name": "Wide" })));
+    assert_eq!(c.statuses(), ["failed"]);
+    let text = post_refusal(&mut c, "a.nc");
+    assert!(text.contains("Wide: its last generation failed (") && text.contains("narrower than the tool"), "{text}");
+    c.ok("undo", json!({}));
+    assert_eq!(c.statuses(), ["never"], "the record is one undo step");
+}
+
+/// #6876: an operation that generated, then is refused on new inputs,
+/// keeps its old cache only for reference: it reads Failed, and an edit
+/// back to the inputs of that cache reads Stale, not Ok, as in the app.
+#[test]
+fn a_refusal_after_a_success_never_leaves_the_old_cache_postable() {
+    let mut c = narrow_stock();
+    add_wide_pocket(&mut c, "Wide");
+    let outside = json!({ "operation": "Wide", "area": { "containment": "outside" } });
+    c.ok("set_operation_area", outside.clone());
+    c.ok("generate", json!({ "name": "Wide" }));
+    assert_eq!(c.statuses(), ["ok"]);
+    c.ok("set_operation_area", json!({ "operation": "Wide", "area": { "containment": "inside" } }));
+    error_text(&c.call("generate", json!({ "name": "Wide" })));
+    assert_eq!(c.statuses(), ["failed"]);
+    assert!(post_refusal(&mut c, "b.nc").contains("its last generation failed"));
+    c.ok("set_operation_area", outside);
+    assert_eq!(c.statuses(), ["stale"]);
+    assert!(post_refusal(&mut c, "c.nc").contains("regenerate before posting"));
+}
+
+/// #6876: an unnamed generate records each refusal and still generates
+/// the operations after it.
+#[test]
+fn an_unnamed_generate_records_each_refusal() {
+    let mut c = narrow_stock();
+    add_wide_pocket(&mut c, "Wide");
+    c.ok("add_operation", json!({ "kind": "Face", "name": "After", "tool": "EM-0400-2FL" }));
+    error_text(&c.call("generate", json!({})));
+    assert_eq!(c.statuses(), ["failed", "ok"]);
+}

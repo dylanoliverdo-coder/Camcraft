@@ -50,6 +50,7 @@ fn offset(start: Pick, exit: Pick, side: camcraft_app::machining2d::PassStart) -
         coolant: Default::default(),
         after: Default::default(),
         suppressed: false,
+        spindle_rpm: None,
     }
 }
 

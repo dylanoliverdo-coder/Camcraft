@@ -34,22 +34,21 @@ use camcraft_app::stock_view::{field_view_with, CutLayer, PackedBase};
 use camcraft_app::tools::catalog;
 use camcraft_app::world::new_world;
 
+#[path = "stock_play_picture/drilled.rs"]
+mod drilled;
+use drilled::drilled_doc;
+
 /// A staged face over a `side` x `side` block (the `stock_play_precalc`
 /// fixture).
 fn faced_doc(side: f64, stepover: f64, stepdown: Option<f64>) -> World {
-    faced_doc_with(side, stepover, stepdown, "EM-0400-2FL")
-}
-
-/// `faced_doc` with the catalog tool `name`.
-fn faced_doc_with(side: f64, stepover: f64, stepdown: Option<f64>, name: &str) -> World {
     let world = new_world();
     let mut history = History::default();
     let half = side / 2.0;
     let loc = Location { pos: Point3::ZERO, rot: IDENTITY_Q };
     let cmd = SetStock::new(&world, StockShape::Box { dx: side, dy: side, dz: 20.0 }, loc);
     history.execute(&world, cmd.expect("box stock"));
-    let tool = catalog().into_iter().find(|(n, _)| *n == name).map(|(_, t)| t).expect("catalog entry");
-    history.execute(&world, AddTool::new(&world, name, tool).expect("catalog tool"));
+    let tool = catalog().into_iter().find(|(n, _)| *n == "EM-0400-2FL").map(|(_, t)| t).expect("catalog entry");
+    history.execute(&world, AddTool::new(&world, "EM-0400-2FL", tool).expect("catalog tool"));
     let (lo, hi) = (Point3::new(-half, -half, 0.0), Point3::new(half, half, 14.0));
     history.execute(&world, ImportModel::from_mesh("part", cube(lo, hi)));
     let params = OpParams::Face {
@@ -67,7 +66,7 @@ fn faced_doc_with(side: f64, stepover: f64, stepdown: Option<f64>, name: &str) -
         blend_turns: false, blend_radius: None,
         picks: Default::default(),
     };
-    let cmd = CreateOperation::new(&world, "Face1", name, SrcRef::Stock, params);
+    let cmd = CreateOperation::new(&world, "Face1", "EM-0400-2FL", SrcRef::Stock, params);
     history.execute(&world, cmd.expect("create face"));
     history.execute(&world, GenerateOperation::new(&world, "Face1").expect("generate face"));
     world
@@ -349,16 +348,16 @@ fn the_layer_playback_with_the_calculation_before_playback_draws_the_field_pictu
 
 /// #3336: a program with no op for the layer keeps the layer mode off.
 /// A layer frame is always the whole layer; the field's play frames are
-/// patches. A bull nose has no f32 twin (#2628).
+/// patches. A drill cycle has no twin (the drill op stays on the field).
 #[test]
 fn a_program_with_no_twin_op_keeps_the_layer_mode_off() {
-    let world = faced_doc_with(12.0, 1.5, Some(2.5), "BB-0600-R1");
+    let world = drilled_doc(12.0);
     let seed = PlaySeed::gather(&world, false, 12.0 * 12.0 * 20.0).expect("seed");
     let mut play = FieldPlay::from_seed(seed).expect("play");
     let (base, _) = PackedBase::of(&play.view().stock, None).expect("packs");
     let kept = play.set_layer(base.meta.clone(), failing_after(0)).expect("the layer mode is asked");
-    assert_eq!(kept.len(), 1, "the bull nose face stays on the field: {kept:?}");
-    assert!(kept[0].contains("bull nose"), "the reason names the tool: {kept:?}");
+    assert_eq!(kept.len(), 1, "the drill stays on the field: {kept:?}");
+    assert!(kept[0].contains("Drill1") && kept[0].contains("drill op has no twin"), "the reason names the op: {kept:?}");
     assert!(!play.layer_on(), "no op for the layer: the mode is off");
     play.seek_to(play.total() / 2, 0.0).expect("seek");
     assert!(play.layer_frame().expect("no layer, no fault").is_none(), "the frame is the field's own");

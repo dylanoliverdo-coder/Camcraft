@@ -228,17 +228,21 @@ pub fn program_problems_by(world: &World, voice: &dyn Fn(Option<&str>) -> WorkVo
                 let Some(tool) = model::find_by_name(world, &op.tool).and_then(|t| model::tool_of(world, &t)) else {
                     continue; // the tool gate names a missing tool
                 };
-                if crate::cutting_turn::css_of(&op.params, &tool).is_some() {
+                if !crate::posting::is_g97(&op, &tool) {
                     continue; // G96: clamped by css_of above
                 }
-                let rpm = crate::posting::posted_rpm(&tool);
+                let rpm = crate::posting::posted_rpm_for(&op, &tool);
                 if rpm > hold {
                     let label = model::operation_label(world, &name, &e);
                     let (r, h) = shown(rpm, hold);
+                    let fix = if op.spindle_rpm.is_some() {
+                        format!("lower the operation's spindle speed, lower tool {}'s rpm, or state the chuck's real rating", op.tool)
+                    } else {
+                        format!("lower tool {}'s rpm or state the chuck's real rating", op.tool)
+                    };
                     out.push(format!(
-                        "{label}: turns the work at {r} rpm (G97), over setup '{}''s workholding maximum of {h} rpm - lower tool {}'s rpm or state the chuck's real rating",
+                        "{label}: turns the work at {r} rpm (G97), over setup '{}''s workholding maximum of {h} rpm - {fix}",
                         setup_name(),
-                        op.tool
                     ));
                 }
             }

@@ -85,7 +85,14 @@ fn body(ui: &mut Ui, state: &mut State, name: &str, op: &camcraft_app::schema::O
             // (Skipped on a frame that already queued a tool change, so
             // two ChangeTools never race on one tool.)
             super::spindle_row::row(ui, state, &tool_name, &tool);
-            op_chip_load_rows(ui, state, &tool, u);
+            super::spindle_row::op_row(ui, state, name, op, &tool);
+            for note in cutting::spindle_override_notes(&state.world, op, &tool) {
+                hint(ui, &note);
+            }
+            // Vc and fz of this operation read the speed it runs at: its
+            // own spindle speed when set (#5172), else the tool's.
+            let op_tool = camcraft_app::tools::Tool { rpm: op.spindle_rpm.unwrap_or(tool.rpm), ..tool.clone() };
+            op_chip_load_rows(ui, state, &op_tool, u);
         }
     }
 
@@ -124,9 +131,13 @@ fn body(ui: &mut Ui, state: &mut State, name: &str, op: &camcraft_app::schema::O
                 })
                 .unwrap_or(0.0);
             let tool_now = model::find_by_name(&state.world, &tool_name).and_then(|t| model::tool_of(&state.world, &t));
-            let rpm_now = tool_now.as_ref().map_or(0.0, |t| t.rpm);
-            // A turning tool that already states this Vc and f/rev.
-            let data_same = s.turning.is_none()
+            let rpm_now = op.spindle_rpm.unwrap_or_else(|| tool_now.as_ref().map_or(0.0, |t| t.rpm));
+            // #5172: an operation that states its own spindle speed does not
+            // write the shared tool, so a tool whose Vc still differs is not
+            // a reason to offer Apply again. The feed and the rpm still have
+            // to match.
+            let data_same = op.spindle_rpm.is_some()
+                || s.turning.is_none()
                 || tool_now.and_then(|t| t.turning).is_some_and(|d| d.vc == s.vc && d.feed_per_rev == s.fz);
             prop_row(ui, "Spindle", |ui| list_row_wrapped(ui, format!("{rpm_now:.0} -> {:.0} rpm", s.rpm)));
             prop_row(ui, "Feed", |ui| list_row_wrapped(ui, format!("{} -> {}", units::feed(feed_now, u), units::feed(s.feed, u))));
@@ -249,3 +260,7 @@ fn plunge_feed_mut(p: &mut camcraft_app::operation::OpParams) -> Option<&mut f64
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "feeds_page_tests.rs"]
+mod tests;

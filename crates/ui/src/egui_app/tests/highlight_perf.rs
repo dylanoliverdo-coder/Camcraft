@@ -323,8 +323,10 @@ fn dense_45k_model_with_multiple_ops_and_many_limit_findings_stays_stable_across
 
         let face_params = crate::operations::quick_params(OpType::Face.ordinal());
         let mut contour_params = crate::operations::quick_params(OpType::Contour.ordinal());
-        if let camcraft_app::operation::OpParams::Contour { stepdown, .. } = &mut contour_params {
+        if let camcraft_app::operation::OpParams::Contour { stepdown, links, .. } = &mut contour_params {
             *stepdown = 1.0;
+            // #6548: the many limit findings are the clearance retracts between levels; Auto stays down.
+            links.level = camcraft_app::links::Link::Clearance;
         }
         let dense = model::find_by_name(&st.world, "Dense").expect("Dense");
         let features = model::features_of(&st.world, &dense).expect("features");

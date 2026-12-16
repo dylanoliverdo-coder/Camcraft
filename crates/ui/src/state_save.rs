@@ -36,6 +36,7 @@ impl State {
             Ok(()) => {
                 // What is on disk now matches the history position (#107).
                 self.history.mark_clean();
+                self.clear_reason("Save");
                 self.save_guard.stamp = camcraft_app::project::DiskStamp::of(&path);
                 *self.status = match rebased {
                     0 => format!("saved {}", path.display()),
@@ -45,7 +46,7 @@ impl State {
                 self.project_path = Some(path);
                 self.project_read_only = false;
             }
-            Err(err) => *self.status = format!("save failed: {err}"),
+            Err(err) => self.fail("Save", "save failed", err.to_string()),
         }
     }
 }

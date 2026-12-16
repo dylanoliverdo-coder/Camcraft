@@ -163,10 +163,10 @@ pub use align_model::AlignModelToZPlane;
 pub use move_model::MoveModel;
 pub use operation::{
     ApplyCutRecipe, ChangeOperationKind, ClearToolpath, CreateOperation, DeleteOperation, EditOperationLinks,
-    EditOperationParams, FinishedRound, GenerateOperation, MarkOperationReviewed, PasteOperation,
-    RecordGenerationFailure, RegenerateAll, RegenerateBatch, RegenerateRound, RenameOperation, ReorderOperation,
-    SetOperationDoNotTouch, SetOperationGeometry,
-    StagedGeneration,
+    EditOperationParams, FinishedRound, GenRead, GenerateOperation, MarkOperationReviewed, PasteOperation,
+    record_refusal, RecordGenerationFailure, RegenerateAll, RegenerateBatch, RegenerateRound, RenameOperation, ReorderOperation,
+    FinishedProgramRound, ProgramBatch, ProgramRound, RegenerateProgram,
+    SetOperationDoNotTouch, SetOperationGeometry, StagedGeneration,
 };
 // #4444: the live progress of a background generation, for the UI.
 pub use camcraft_motion::progress::Progress as GenerationProgress;

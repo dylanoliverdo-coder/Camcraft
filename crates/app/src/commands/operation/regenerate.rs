@@ -98,6 +98,8 @@ impl Command for RegenerateAll {
 /// same call. [`finish`](Self::finish) gives the one undoable command.
 pub struct RegenerateBatch {
     parts: Vec<GenerateOperation>,
+    /// #4444 S2: where each landed round starts in `parts`.
+    starts: Vec<usize>,
     skipped: Vec<(String, String)>,
     /// #6721: Stale operations this batch leaves alone.
     spared: Vec<String>,
@@ -116,7 +118,7 @@ impl RegenerateBatch {
     #[must_use]
     pub fn new(world: &World) -> Self {
         let cap = crate::setup::operation_order(world).len().max(1);
-        Self { parts: Vec::new(), skipped: Vec::new(), spared: Vec::new(), rounds: 0, cap, done: false }
+        Self { parts: Vec::new(), starts: Vec::new(), skipped: Vec::new(), spared: Vec::new(), rounds: 0, cap, done: false }
     }
 
     /// #6721: leave the Stale operations named in `spared` alone. They are
@@ -168,6 +170,7 @@ impl RegenerateBatch {
     /// Take a finished round's results: its generated paths join the
     /// batch, and its refusals are named in `skipped`.
     pub fn land(&mut self, round: FinishedRound) {
+        self.starts.push(self.parts.len());
         for (name, result) in round.0 {
             match result {
                 Ok(part) => self.parts.push(part),
@@ -179,17 +182,25 @@ impl RegenerateBatch {
     /// #2257: the operations of the batch, and of `round`, are still what
     /// they were when they were staged. A round that lands after an edit,
     /// an undo or a delete of one of them must not be written.
+    /// #4444 S2: each landed round is checked against the world it was
+    /// staged in - the earlier rounds applied, not its own parts - and only
+    /// then applied; a part's inputs stamp can read a part of its own round
+    /// (a carried stock across setups).
     #[must_use]
     pub fn still_current(&self, world: &World, round: &FinishedRound) -> bool {
         let mut applied = 0;
         let mut current = true;
-        for part in &self.parts {
-            if !part.still_current(world) {
+        for (i, &start) in self.starts.iter().enumerate() {
+            let end = self.starts.get(i + 1).copied().unwrap_or(self.parts.len());
+            let parts = self.parts.get(start..end).unwrap_or_default();
+            if !parts.iter().all(|p| p.still_current(world)) {
                 current = false;
                 break;
             }
-            part.apply(world);
-            applied += 1;
+            for part in parts {
+                part.apply(world);
+            }
+            applied = end;
         }
         if current {
             current = round.0.iter().all(|(_, r)| r.as_ref().map_or(true, |p| p.still_current(world)));
@@ -234,6 +245,32 @@ impl RegenerateRound {
     /// The operations this round generates, in program order.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.0.iter().map(|s| s.name.as_str())
+    }
+
+    /// #6955: as [`finish`](Self::finish), with one cancel flag for the
+    /// whole round and one progress sink for each operation (in the order
+    /// of [`names`](Self::names)). Each parallel task installs both on its
+    /// own thread. A set flag stops each running job at its next cancel
+    /// point and starts no job that has not begun.
+    #[must_use]
+    pub fn finish_watched(
+        self,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        sinks: Vec<std::sync::Arc<crate::commands::GenerationProgress>>,
+    ) -> FinishedRound {
+        use rayon::prelude::*;
+        let sinks = &sinks;
+        FinishedRound(
+            self.0
+                .into_par_iter()
+                .enumerate()
+                .map(|(ix, job)| {
+                    let name = job.name.clone();
+                    let sink = sinks.get(ix).cloned().unwrap_or_default();
+                    (name, job.finish_watched(std::sync::Arc::clone(&cancel), sink))
+                })
+                .collect(),
+        )
     }
 
     /// Run the round's generators in parallel. Reads no world.

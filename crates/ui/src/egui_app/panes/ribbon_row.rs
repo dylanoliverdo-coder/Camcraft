@@ -143,36 +143,41 @@ pub(in crate::egui_app) fn row(
 ) -> RowDrawn {
     let kt = solidcraft_theme::Tokens::get();
     let open_fixed_title = open_fixed(ui, base);
-    // Owned strings first: the kit row borrows them for the frame.
-    let ids: Vec<Vec<String>> = plan.iter().map(|g| g.cells.iter().map(|c| id_of(*c)).collect()).collect();
-    let texts: Vec<Vec<String>> = plan.iter().map(|g| g.cells.iter().map(|c| text_of(*c)).collect()).collect();
-    let names: Vec<Vec<String>> = plan
-        .iter()
-        .zip(&texts)
-        .map(|(g, t)| g.cells.iter().zip(t).map(|(c, t)| access_name(*c).map_or_else(|| t.clone(), str::to_owned)).collect())
-        .collect();
+    // Fixed commands borrow the table's strings. Only registry commands
+    // need dynamic ids and captions. The accessible name can borrow either.
+    use std::borrow::Cow;
+    let labels_for = |c: &Cmd| match super::table::row_of(*c) {
+        Some(row) => (Cow::Borrowed(row.id), Cow::Borrowed(row.label)),
+        None => (Cow::Owned(id_of(*c)), Cow::Owned(text_of(*c))),
+    };
+    let strings: Vec<Vec<_>> = plan.iter().map(|g| g.cells.iter().map(labels_for).collect()).collect();
     let painter = ui.painter().clone();
     let groups: Vec<kit::Group<'_>> = plan
         .iter()
         .enumerate()
         .map(|(gi, g)| {
-            let (ids, texts, names) = (&ids[gi], &texts[gi], &names[gi]);
+            let cells = &strings[gi];
             let buttons = g
                 .cells
                 .iter()
                 .enumerate()
                 .map(|(i, c)| {
-                    let size = if labels {
-                        let w = kit::button_width(&painter, &texts[i]);
-                        kit::ButtonSize { width: w, min_width: kit::BUTTON_MIN_WIDTH.min(w) }
-                    } else {
+                    let (id, text) = &cells[i];
+                    let size = if !labels {
                         COMPACT
+                    } else if matches!(c, Cmd::RegenerateStale | Cmd::RegenerateAll) {
+                        // Leave the first word whole above "stale" or "all".
+                        let width = kit::BUTTON_MAX_WIDTH + kit::BUTTON_LABEL_PADDING;
+                        kit::ButtonSize { width, min_width: width }
+                    } else {
+                        let w = kit::button_width(&painter, text);
+                        kit::ButtonSize { width: w, min_width: kit::BUTTON_MIN_WIDTH.min(w) }
                     };
                     kit::Button {
-                        id: &ids[i],
-                        run: &ids[i],
-                        label: &texts[i],
-                        name: &names[i],
+                        id,
+                        run: id,
+                        label: text,
+                        name: access_name(*c).unwrap_or(text),
                         // The PNG bridge paints the glyph (#5889 P1).
                         icon: "",
                         size,
@@ -186,16 +191,6 @@ pub(in crate::egui_app) fn row(
                     }
                 })
                 .collect();
-            let more = g
-                .cells
-                .iter()
-                .enumerate()
-                .map(|(i, c)| {
-                    let mut item = solidcraft_ui_kit::Item::action(&ids[i], &texts[i], "");
-                    item.enabled = enabled(*c, state);
-                    item
-                })
-                .collect();
             let open = match key_of(g) {
                 MenuKey::Section(s) => state.ribbon_more == Some(s),
                 MenuKey::Fixed(t) => open_fixed_title == Some(t),
@@ -207,12 +202,12 @@ pub(in crate::egui_app) fn row(
                 tip: g.title,
                 buttons,
                 cells: Vec::new(),
-                commands: ids.iter().map(String::as_str).collect(),
+                commands: cells.iter().map(|(id, _)| id.as_ref()).collect(),
                 icon: None,
                 enabled: true,
                 open,
                 running: None,
-                more,
+                more: Vec::new(),
             }
         })
         .collect();
@@ -226,7 +221,17 @@ pub(in crate::egui_app) fn row(
         more_tip: "More groups",
         handles: KIT_HANDLES,
     };
-    let out = kit::show(ui, &row, rect, &mut |_| None);
+    // Build the kit's fallback actions only when the overflow menu opens.
+    let out = kit::show(ui, &row, rect, &mut |gi| {
+        let group = row.groups.get(gi)?;
+        Some(group.buttons.iter().map(|b| {
+            let mut item = solidcraft_ui_kit::Item::action(b.id, b.label, "");
+            item.enabled = b.enabled;
+            item.aliases.push(format!("{}{}", KIT_HANDLES.more_row, b.id));
+            item.params = Some(serde_json::json!({"ribbon_fallback": true}));
+            item
+        }).collect())
+    });
     drop(row);
     let more_rect = Rect::from_min_size(egui::Pos2::new(rect.right() - MORE_W, rect.top()), Vec2::new(MORE_W, rect.height()));
     let mut drawn = RowDrawn {
@@ -250,8 +255,11 @@ pub(in crate::egui_app) fn row(
         if b.response.clicked() && !en && matches!(c, Cmd::Create(_)) {
             follow_gate(c, state);
         }
-        let tip = tip_of(c, state);
-        ui.ctx().accesskit_node_builder(b.response.id, |n| n.set_description(tip.as_str()));
+        let tip = match c {
+            Cmd::RegenerateStale | Cmd::RegenerateAll => Cow::Borrowed(super::cmd::regeneration_tip(c, state)),
+            _ => Cow::Owned(tip_of(c, state)),
+        };
+        ui.ctx().accesskit_node_builder(b.response.id, |n| n.set_description(tip.as_ref()));
         if let Some(d) = b.deferred {
             let name = access_name(c).map_or_else(|| text_of(c), str::to_owned);
             deferred.push((
@@ -270,7 +278,8 @@ pub(in crate::egui_app) fn row(
                 },
             ));
         }
-        b.response.on_hover_text(tip);
+        // The kit gates the action but keeps the response hoverable.
+        b.response.on_hover_ui(|ui| { ui.label(tip.as_ref()); });
         drawn.cells.push(Cell { cmd: c, rect: b.whole });
     }
     kit::paint_deferred(ui, deferred, "camcraft:ribbon");

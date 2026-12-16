@@ -19,6 +19,7 @@ use super::*;
 
 #[path = "ribbon_kit_row/menus.rs"]
 mod menus;
+mod regenerate;
 
 /// The row the last frame drew.
 pub(super) fn drawn(h: &Harness<'static, ShellUi>) -> panes::RowDrawn {

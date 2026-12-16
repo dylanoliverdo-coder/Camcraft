@@ -189,7 +189,7 @@ fn show(ctx: &egui::Context, state: &mut State, kind: RecentKind, id: egui::Id, 
     state.ribbon_recent_open = None;
     match row.clone() {
         // Refused by name, never a crash: the file is gone.
-        RecentRow::Entry(e) if e.missing => *state.status = e.refusal(kind),
+        RecentRow::Entry(e) if e.missing => state.fail("Open", "open refused", e.refusal(kind)),
         RecentRow::Entry(e) => state.pending.push_back(CommandKind::OpenRecent(kind, e.path)),
         RecentRow::Clear => state.pending.push_back(CommandKind::ClearRecent(kind)),
         RecentRow::Browse | RecentRow::Import => browse(state, kind),

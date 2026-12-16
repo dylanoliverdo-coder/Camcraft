@@ -76,6 +76,15 @@ fn a_kept_answer_is_walked_once_per_input() {
     assert_eq!(bits(part_aabb_in(&world, None)), bits(copied(&world, None, true)), "with a new model");
     let _ = part_aabb_in(&world, None);
     assert_eq!(super::memo::walks(), w0 + 2, "a new model walks once");
+
+    let e0 = super::memo::entity_walks();
+    for _ in 0..4 {
+        assert_eq!(bits(super::entity_aabb_in(&world, &a, None)), bits(model::entity_world_aabb(&world, &a)));
+    }
+    assert_eq!(super::memo::entity_walks(), e0 + 1, "entity_aabb_in walks once per unchanged pose");
+    a.entity_view(&world).set(Location { pos: Point3::new(0.0, 0.0, 24.0), ..Location::default() });
+    assert_eq!(bits(super::entity_aabb_in(&world, &a, None)), bits(model::entity_world_aabb(&world, &a)));
+    assert_eq!(super::memo::entity_walks(), e0 + 2, "entity_aabb_in re-walks when pose changes");
 }
 
 /// A tilted, moved part alignment and a mesh with non-finite vertices:
@@ -132,4 +141,24 @@ fn a_closed_document_frees_its_kept_meshes() {
     // A new document prunes too.
     let world = crate::world::new_world();
     assert!(part_aabb_in(&world, None).is_none());
+}
+
+/// #6629: one entity's kept bounds leave with a closed document, without
+/// a later bounds call.
+#[test]
+fn a_closed_document_frees_its_kept_entity_bounds() {
+    let weak = {
+        let world = crate::world::new_world();
+        let mut h = History::default();
+        h.execute(&world, ImportModel::from_mesh("one_gone", cube(Point3::ZERO, Point3::new(3.0, 1.0, 2.0))));
+        let e = model::find_by_name(&world, "one_gone").expect("one_gone");
+        assert!(super::entity_aabb_in(&world, &e, None).is_some());
+        let w = std::sync::Arc::downgrade(&model::facets_of(&world, &e).expect("facets"));
+        assert!(super::memo::holds(&w), "the entity answer is kept");
+        drop((h, world));
+        w
+    };
+    assert_eq!(weak.strong_count(), 0, "the document let go of the mesh");
+    crate::world::forget_closed_document();
+    assert!(!super::memo::holds(&weak), "and no kept entity answer holds its allocation");
 }

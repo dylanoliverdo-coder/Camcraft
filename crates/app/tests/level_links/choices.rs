@@ -12,7 +12,10 @@ fn roundtrip(params: OpParams, key: Option<&str>) -> OpParams {
     let tool = catalog().into_iter().find(|(n, _)| *n == TOOL).map(|(_, t)| t).expect("catalog");
     h.execute(&world, AddTool::new(&world, TOOL, tool).expect("tool"));
     h.execute(&world, CreateOperation::new(&world, "Op1", TOOL, SrcRef::Stock, params).expect("create"));
-    let path = std::env::temp_dir().join(format!("camcraft-level-links-{}-{}.camproj", key.map_or(String::from("none"), |k| k.chars().filter(char::is_ascii_alphanumeric).collect::<String>()), std::process::id()));
+    static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    // One file per call: the tests of this suite run in parallel (#6548).
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("camcraft-level-links-{}-{}-{seq}.camproj", key.map_or(String::from("none"), |k| k.chars().filter(char::is_ascii_alphanumeric).collect::<String>()), std::process::id()));
     project::save(&world, &path).expect("save");
     let first = std::fs::read_to_string(&path).expect("read");
     match key {
@@ -112,4 +115,21 @@ fn nonsense_links_are_refused_at_the_door() {
         assert!(!contour_op(bad).is_sane(), "{bad:?}");
         assert!(!pocket_op(Entry3D::Plunge, bad).is_sane(), "{bad:?}");
     }
+}
+
+/// #6548: the Contour's level link Auto. A new Contour carries it, the file
+/// writes the word `auto`, a file that states no link keeps Clearance (every
+/// earlier program posts as before), and no other kind or link slot takes it.
+#[test]
+fn the_contour_level_link_auto_is_the_new_default_and_the_file_says_so() {
+    let seeded = operation::seed_params(operation::OpType::Contour.ordinal());
+    assert_eq!(seeded.links().map(|l| l.level), Some(Link::Auto), "a new Contour steps down where proved");
+    let auto = Links { level: Link::Auto, ..Links::PLANAR };
+    let back = roundtrip(contour_op(auto), Some("\"level\": \"auto\""));
+    assert_eq!(back.links(), Some(&auto));
+    let old = roundtrip(contour_op(Links::PLANAR), None);
+    assert_eq!(old.links().map(|l| l.level), Some(Link::Clearance), "no stated link reads as Clearance");
+    assert!(contour_op(auto).is_sane());
+    assert!(!pocket_op(Entry3D::Plunge, auto).is_sane(), "Auto is a 2D Contour link only");
+    assert!(!contour_op(Links { pass: Link::Auto, ..Links::PLANAR }).is_sane(), "Auto is a level link only");
 }

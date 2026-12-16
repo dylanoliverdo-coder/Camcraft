@@ -65,6 +65,7 @@ fn a_trace_under_stock_over_top_z_keeps_the_level_at_top_z() {
         climb: true,
         tilt: None,
         picks: Default::default(),
+        edge: None,
     });
     assert_eq!(levels(&t), vec![18.0, 15.0, 12.0], "the first bite is 2 mm, not 5 mm");
 }

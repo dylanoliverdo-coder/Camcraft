@@ -170,7 +170,7 @@ fn adaptive2d_spiral_and_offset2d_support_relief_while_trochoidal_and_do_not_tou
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     let (tp, warns) = camcraft_app::operation::generate(&world, &adp_op, "AdpDog").expect("adaptive2d dogbone");
     assert!(!tp.moves.is_empty());
@@ -249,7 +249,7 @@ fn adaptive2d_spiral_and_offset2d_support_relief_while_trochoidal_and_do_not_tou
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     off_dnt.area.do_not_touch.clearance = 1.0;
     off_dnt.area.do_not_touch.picks = vec![GeoSel { entity: "guard_box".into(), feature: FeatureSel::Face(f_guard) }];

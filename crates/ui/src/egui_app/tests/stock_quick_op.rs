@@ -21,7 +21,7 @@ type H = Harness<'static, ShellUi>;
 fn stock_page(mut shell: ShellUi) -> H {
     shell.state.ui_target = UiTarget::Stock;
     let mut h = Harness::builder()
-        .with_size(Vec2::new(1280.0, 1100.0))
+        .with_size(Vec2::new(1280.0, 1600.0))
         .build_ui_state(frame_undrained, shell);
     h.run_steps(2);
     h

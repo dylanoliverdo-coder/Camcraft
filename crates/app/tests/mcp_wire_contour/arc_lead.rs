@@ -32,10 +32,13 @@ fn edit_operation_sets_the_arc_lead_radius_and_refuses_what_it_is_not_cut_with()
     let text = body.to_string();
     assert!(err && text.contains("not a selected DXF chain"), "{err}: {text}");
 
-    // A null radius is the straight lead again; undo restores the radius,
-    // and a second undo the straight lead.
+    // A null radius is the straight lead again; undo restores the radius.
+    // The refused generate above is one undo step too (#6876), so a
+    // third undo gives the straight lead.
     c.ok("edit_operation", json!({ "name": "W", "params": { "lead_arc_radius": null } }));
     assert_eq!(lead(&mut c), Value::Null);
+    c.ok("undo", json!({}));
+    assert_eq!(lead(&mut c), json!(0.75));
     c.ok("undo", json!({}));
     assert_eq!(lead(&mut c), json!(0.75));
     c.ok("undo", json!({}));

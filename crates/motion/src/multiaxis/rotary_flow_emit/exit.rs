@@ -23,6 +23,12 @@ impl Emitter<'_> {
         self
     }
 
+    /// The cylinder the exit feeds out to: the stock radius plus a tool
+    /// diameter, never past clearance; clearance with no stock stated.
+    pub(in crate::multiaxis) fn exit_out(&self) -> f64 {
+        self.stock.map_or(self.clear, |s| (s + 2.0 * self.r).min(self.clear))
+    }
+
     /// The program's exit off a band (#6323): the last centre stands on
     /// the finished skin under stock never cut there, so the tool feeds
     /// out along the last radial ([`retract`](Self::retract)) to the
@@ -31,9 +37,7 @@ impl Emitter<'_> {
     /// stated: the feed runs all the way to clearance, never a rapid
     /// guessed clear of material it cannot see.
     pub(in crate::multiaxis) fn exit(&mut self, last: Point3) -> Result<(), GenError> {
-        let out = self
-            .stock
-            .map_or(self.clear, |s| (s + 2.0 * self.r).min(self.clear));
+        let out = self.exit_out();
         let (v, th, at) = cyl_of(self.ax, self.basis, last);
         if at.is_none_or(|rho| rho < out) {
             self.retract(last, out)?;

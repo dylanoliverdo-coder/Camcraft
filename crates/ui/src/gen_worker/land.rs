@@ -7,7 +7,7 @@
 //! from the Jobs log.
 //! Provenance: our own code; no HSMWorks material.
 
-use camcraft_app::commands::{CommandError, GenerateOperation, RecordGenerationFailure};
+use camcraft_app::commands::{record_refusal, CommandError, GenerateOperation};
 use camcraft_app::{model, operation};
 
 use super::{GENERATE_FAILED, Read};
@@ -59,12 +59,8 @@ impl State {
                 // A staged run records only against the inputs it read: an
                 // edit while it ran leaves the new inputs untried (the
                 // success path discards a stale result the same way).
-                let record = match read {
-                    Read::Now => RecordGenerationFailure::new(&self.world, name, &err),
-                    Read::At(stamp) => RecordGenerationFailure::for_inputs(&self.world, name, &err, stamp),
-                };
-                if let Ok(record) = record {
-                    self.history.execute(&self.world, record);
+                // #6876: the one app helper that MCP, the CLI and scripts use too.
+                if record_refusal(&self.world, &mut self.history, name, &err, read) {
                     self.doc_version += 1;
                 }
                 // #5504: a failure that the operation does not record (its
@@ -89,5 +85,30 @@ impl State {
     #[cfg(test)]
     pub(crate) fn land_for_test(&mut self, name: &str, result: Result<GenerateOperation, CommandError>, background: bool) {
         self.land_generation(name, result, background, Read::Now);
+    }
+}
+
+impl super::GenJobs {
+    /// #4444 S2: a new request for the operation that runs now owns its
+    /// result. The running run is retired: its cancel flag is set and its
+    /// receiver dropped, so it lands nothing, also when the operation's
+    /// values return to those it read (an edit, then an undo). Its thread
+    /// still runs to its next cancel point; a bound on such draining runs
+    /// is slice S3's work.
+    pub(super) fn supersede(&mut self, name: &str) {
+        if self.running.as_ref().is_some_and(|r| r.name == name) {
+            self.rx = None;
+            if let Some(old) = self.running.take() {
+                old.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                // As `abandon`: the Jobs tab names the retired run.
+                self.ended.push(&old.name, super::JobEnd::Cancelled);
+            }
+        }
+    }
+
+    /// For tests: what the running job read, for its refusal record.
+    #[cfg(test)]
+    pub(crate) fn running_read(&self) -> Option<super::Read> {
+        self.running.as_ref().map(|r| r.read)
     }
 }

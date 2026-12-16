@@ -77,7 +77,7 @@ fn armed_operation(kind: OpType) -> Harness<'static, ShellUi> {
     }
     h.run_steps(3);
     let boundary = h.get_by_label("Boundary").rect();
-    click(&mut h, egui::pos2(boundary.left() - 10.0, boundary.center().y));
+    click(&mut h, boundary.center());
     h.get_by_label("Pick protected").scroll_to_me();
     h.run_steps(4);
     h.get_by_label("Pick protected").click();
@@ -148,3 +148,7 @@ fn contour_takes_a_protected_face_and_edge_by_viewport_click() {
 // (declared here: tests.rs is past its size limit).
 #[path = "hole_pick_click.rs"]
 mod hole_pick_click;
+
+// #5370: the Slot's protected rows sit under its Boundary note.
+#[path = "do_not_touch_slot.rs"]
+mod do_not_touch_slot;

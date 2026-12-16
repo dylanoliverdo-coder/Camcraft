@@ -242,7 +242,7 @@ impl OpParams {
             let link = |k: crate::links::Link| match k {
                 crate::links::Link::Clearance => 0u8,
                 crate::links::Link::Retract => 1,
-                crate::links::Link::KeepDown => 2,
+                crate::links::Link::KeepDown => 2, crate::links::Link::Auto => 3,
             };
             h.write_u8(match l.transition {
                 None => 0,

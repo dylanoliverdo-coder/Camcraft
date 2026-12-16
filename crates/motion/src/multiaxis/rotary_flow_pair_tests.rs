@@ -67,6 +67,7 @@ fn params<'a>(tool: &'a Tool) -> RotaryFlowParams<'a> {
         climb: true,
         link_style: RotaryLinkStyle::Lift,
         lateral_shift: 0.0,
+        pass_lead: Default::default(),
     }
 }
 

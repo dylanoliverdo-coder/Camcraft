@@ -181,7 +181,7 @@ fn region(part: Mesh, params: OpParams) -> Region {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     camcraft_app::operation::region_of(&world, &op).expect("the hole kind's region")
 }

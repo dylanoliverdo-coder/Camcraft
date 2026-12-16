@@ -86,14 +86,15 @@ pub(super) fn check_plasma_ops(
             .ok_or_else(|| format!("{name}: tool {} is not in the library", op.tool))?;
         let tool = model::tool_of(world, &tool_entity)
             .ok_or_else(|| format!("{name}: tool {} is not in the library", op.tool))?;
-        // The spindle word: today every op posts its tool's rpm, so a
-        // tool stating one asks the program for an S/M3 a torch has not.
-        if tool.rpm > 0.0 {
+        // The spindle word: an op posts its own override or its tool's rpm, so
+        // stating one asks the program for an S/M3 a torch has not.
+        let rpm = op.spindle_rpm.unwrap_or(tool.rpm);
+        if rpm > 0.0 {
             say(
                 &mut out,
                 format!(
-                    "{name}: tool {} states {:.0} rpm - a plasma table has no spindle to turn",
-                    op.tool, tool.rpm
+                    "{name}: tool {} states {rpm:.0} rpm - a plasma table has no spindle to turn",
+                    op.tool
                 ),
             );
         }

@@ -1,6 +1,8 @@
 //! Modal state interpreter that executes decoded RS-274/ISO 6983 blocks into `cl::Toolpath` sections.
 //! Provenance: block execution order and modal group semantics from RS-274/NGC (NISTIR 6556 §3.8) and ISO 6983.
 
+use std::collections::HashSet;
+
 use camcraft_geometry::geometry::Point3;
 use camcraft_geometry::geometry::units::{from_display, Unit, MM_PER_INCH};
 
@@ -8,7 +10,7 @@ use crate::block::{decode_block, DecodedBlock, PathControlG, StopOrEnd};
 use crate::comp::CompState;
 use crate::cycle::ActiveCycle;
 use crate::domain::{check_feed, check_len, check_options};
-use crate::lexer::tokenize;
+use crate::lexer::{ParsedLine, tokenize, tokenize_line};
 use crate::section::SectionBuilder;
 use crate::types::{
     DwellEvent, GcodeError, LineMap, ModalState, MotionMode, MoveLine,
@@ -17,6 +19,9 @@ use crate::types::{
 
 pub(crate) struct Interpreter<'a> {
     pub(crate) options: &'a ParseOptions,
+    pub(crate) max_moves: Option<usize>,
+    /// Cycle expansion work that did not produce a stored move.
+    pub(crate) cycle_move_overhead: usize,
     /// Machine origins of `G54`..`G59`: the caller's values, then each program `G10 L2`.
     pub(crate) wcs_table: crate::offset_data::WcsTable,
     pub(crate) modal: ModalState,
@@ -29,18 +34,20 @@ pub(crate) struct Interpreter<'a> {
     pub(crate) motion_before_cycle: MotionMode,
     program_number: Option<u32>,
     pub(crate) sections: Vec<ParsedSection>,
+    pub(crate) closed_section_moves: usize,
     pub(crate) current: SectionBuilder,
     pub(crate) dwells: Vec<DwellEvent>,
     stops: Vec<StopEvent>,
     pub(crate) passive_m: Vec<crate::types::PassiveMEvent>,
     ended: Option<ProgramEnd>,
     pub(crate) tools: Vec<u32>,
+    pub(crate) seen_tools: HashSet<u32>,
     path_tolerances: Vec<crate::types::PathToleranceEvent>,
     pub(crate) comp: CompState,
 }
 
 impl<'a> Interpreter<'a> {
-    fn new(options: &'a ParseOptions) -> Self {
+    fn new(options: &'a ParseOptions, max_moves: Option<usize>) -> Self {
         let modal = ModalState::from_dialect(&options.dialect);
         let pos = options.dialect.initial_position;
         let wcs_table = crate::offset_data::wcs_table(&options.references);
@@ -48,6 +55,8 @@ impl<'a> Interpreter<'a> {
         current.work_origin = wcs_table.known(modal.work_offset);
         Self {
             options,
+            max_moves,
+            cycle_move_overhead: 0,
             wcs_table,
             modal,
             pos,
@@ -57,15 +66,29 @@ impl<'a> Interpreter<'a> {
             motion_before_cycle: MotionMode::None,
             program_number: None,
             sections: Vec::new(),
+            closed_section_moves: 0,
             current,
             dwells: Vec::new(),
             stops: Vec::new(),
             passive_m: Vec::new(),
             ended: None,
             tools: Vec::new(),
+            seen_tools: HashSet::new(),
             path_tolerances: Vec::new(),
             comp: CompState::default(),
         }
+    }
+
+    fn step_line(&mut self, parsed: &ParsedLine) -> Result<(), GcodeError> {
+        let block = decode_block(parsed, self.options)?;
+        self.step_block(&block)
+    }
+
+    pub(crate) fn move_work(&self) -> usize {
+        self.closed_section_moves
+            .saturating_add(self.current.move_lines.len())
+            .saturating_add(self.held_move_count())
+            .saturating_add(self.cycle_move_overhead)
     }
 
     fn step_block(&mut self, b: &DecodedBlock) -> Result<(), GcodeError> {
@@ -266,11 +289,38 @@ fn scale_rate(v: f64, unit: Unit) -> f64 {
 pub fn interpret(program: &str, options: &ParseOptions) -> Result<ParsedProgram, GcodeError> {
     check_options(options)?;
     let lines = tokenize(program)?;
-    let mut interp = Interpreter::new(options);
+    let mut interp = Interpreter::new(options, None);
     for parsed in &lines {
-        let block = decode_block(parsed, options)?;
-        interp.step_block(&block)?;
+        interp.step_line(parsed)?;
     }
     interp.comp_end(lines.last().map_or(0, |l| l.line))?;
     Ok(interp.finish())
+}
+
+pub(crate) fn interpret_bounded(
+    program: &str,
+    options: &ParseOptions,
+    max_moves: usize,
+) -> Result<ParsedProgram, GcodeError> {
+    check_options(options)?;
+    let mut interp = Interpreter::new(options, Some(max_moves));
+    let mut line = 0;
+    for (index, raw) in program.lines().enumerate() {
+        line = index + 1;
+        interp.step_line(&tokenize_line(line, raw)?)?;
+        check_move_budget(line, interp.move_work(), max_moves)?;
+    }
+    interp.comp_end(line)?;
+    check_move_budget(line, interp.move_work(), max_moves)?;
+    Ok(interp.finish())
+}
+
+pub(crate) fn check_move_budget(line: usize, used: usize, max_moves: usize) -> Result<(), GcodeError> {
+    if used > max_moves {
+        return Err(GcodeError::OutOfRange {
+            line,
+            message: format!("program exceeds the {max_moves}-move budget"),
+        });
+    }
+    Ok(())
 }

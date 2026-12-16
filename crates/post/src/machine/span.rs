@@ -117,6 +117,7 @@ impl MachineCheck {
         }
         for k in 0..3 {
             let Some(ax) = machine.axis(k) else { continue };
+            // #6595: every readout shows a stroke that this loop judges (`shown_stroke`).
             let Some(stroke) = ax.stroke else { continue };
             if k == 2 && !extent.unmeasured.is_empty() {
                 for tool in &extent.unmeasured {
@@ -296,5 +297,16 @@ mod tests {
         // Without a Z stroke there is no Z span to judge, and nothing to refuse.
         let out = lifted(&machine(None), &[(path(), 0.0)]);
         assert!(out.problems.is_empty(), "{:?}", out.problems);
+    }
+
+    #[test]
+    fn a_stroke_on_a_rotary_named_x_is_still_judged() {
+        // #6595: a project file or an MCP patch can state it, and the parser's
+        // refusal is not on that path. The readout hides it; the check does not.
+        let mut m = machine(Some(500.0));
+        m.axes[0].rotary = true;
+        assert_eq!(m.axes[0].shown_stroke(), None);
+        let out = judged(&m, vec![line([-300.0, 0.0, 0.0], [300.0, 0.0, 0.0])]);
+        assert!(out.problems.iter().any(|p| p.contains("spans 600.000 mm in X")), "{:?}", out.problems);
     }
 }

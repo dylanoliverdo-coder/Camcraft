@@ -3,7 +3,7 @@
 //! Provenance: our own domain model, following the same command pattern
 //! as the import/stock siblings.
 
-use flecs_ecs::prelude::{ComponentId, World};
+use flecs_ecs::prelude::{ComponentId, Entity, World};
 
 use crate::commands::{Command, CommandError};
 use crate::model;
@@ -16,6 +16,9 @@ use crate::schema::{Operation, Toolpath};
 /// success carries its finished output as inert fields.
 pub struct GenerateOperation {
     name: String,
+    /// #4444 S2: the entity that staged; a re-created operation of the
+    /// same name is a different target.
+    entity: Entity,
     prev_operation: Operation,
     prev_cache: Option<Toolpath>,
     /// #4480: a success removes the failure record; undo puts it back.
@@ -33,6 +36,7 @@ pub struct GenerateOperation {
 /// loop it replaces.
 pub(super) struct Staged {
     pub(super) name: String,
+    entity: Entity,
     prev_operation: Operation,
     prev_cache: Option<Toolpath>,
     prev_failure: Option<operation::GenFailure>,
@@ -72,6 +76,7 @@ pub(super) fn stage_generation(world: &World, name: &str) -> Result<Staged, Comm
     let stamp = operation::op_stamp(world, &prev_operation, name);
     Ok(Staged {
         name: name.to_string(),
+        entity,
         prev_operation,
         prev_cache,
         prev_failure: operation::failure_of(world, &entity),
@@ -81,6 +86,24 @@ pub(super) fn stage_generation(world: &World, name: &str) -> Result<Staged, Comm
 }
 
 impl Staged {
+    /// #6955: `finish` with `cancel` and `progress` installed on this
+    /// thread. A batch round calls it inside each of its parallel tasks,
+    /// so each worker thread has its own scopes. Only a result marks the
+    /// progress complete.
+    pub(super) fn finish_watched(
+        self,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        progress: std::sync::Arc<camcraft_motion::progress::Progress>,
+    ) -> Result<GenerateOperation, CommandError> {
+        let _flag = camcraft_motion::cancel::Scope::install(cancel);
+        let _sink = camcraft_motion::progress::Scope::install(std::sync::Arc::clone(&progress));
+        let result = self.finish();
+        if result.is_ok() {
+            progress.complete();
+        }
+        result
+    }
+
     pub(super) fn finish(self) -> Result<GenerateOperation, CommandError> {
         let (path, warnings) = operation::run_job(self.job).map_err(|e| machining(&self.name, &e))?;
         let stamp = self.stamp.ok_or_else(|| {
@@ -95,6 +118,7 @@ impl Staged {
         };
         Ok(GenerateOperation {
             name: self.name,
+            entity: self.entity,
             prev_operation: self.prev_operation,
             prev_cache: self.prev_cache,
             prev_failure: self.prev_failure,
@@ -122,12 +146,21 @@ impl GenerateOperation {
     /// #4480: the failure record too - a refusal that was undone, then
     /// redone while the run was out, would otherwise be lost to the undo
     /// of this success (it restores the record as it was at staging).
+    /// #4444 S2: also the same entity (a deleted and re-created operation
+    /// of the same name is a new target), and the same inputs stamp (a tool,
+    /// stock, geometry or predecessor edit that leaves the operation record
+    /// as it was still makes the result stale). The stamp runs last: it is
+    /// the one check that reads more than this operation.
     #[must_use]
     pub fn still_current(&self, world: &World) -> bool {
         model::find_by_name(world, &self.name).is_some_and(|e| {
-            model::operation_of(world, &e).as_ref() == Some(&self.prev_operation)
-                && model::toolpath_of(world, &e) == self.prev_cache
-                && operation::failure_of(world, &e) == self.prev_failure
+            e == self.entity
+                && model::operation_of(world, &e).is_some_and(|op| {
+                    op == self.prev_operation
+                        && model::toolpath_of(world, &e) == self.prev_cache
+                        && operation::failure_of(world, &e) == self.prev_failure
+                        && operation::op_stamp(world, &op, &self.name) == self.next_operation.stamp
+                })
         })
     }
 }
@@ -154,6 +187,13 @@ impl StagedGeneration {
     #[must_use]
     pub fn inputs_stamp(&self) -> Option<operation::GenStamp> {
         self.0.stamp
+    }
+
+    /// #4444 S2: what this run read, for the record of its refusal: the
+    /// inputs stamp and the entity that staged.
+    #[must_use]
+    pub fn read(&self) -> super::GenRead {
+        super::GenRead::Staged { stamp: self.0.stamp, entity: self.0.entity }
     }
 
     /// Run the generator, verification and stamp on the staged job.

@@ -162,7 +162,7 @@ fn the_wcs_page_work_offset_group_title_uses_the_posts_word_without_a_setup() {
     for _ in 0..6 {
         if super::structural::painted(&h)
             .iter()
-            .any(|(t, _)| t.starts_with("Work offset ("))
+            .any(|(t, _)| t.starts_with("WORK OFFSET ("))
         {
             break;
         }
@@ -171,11 +171,11 @@ fn the_wcs_page_work_offset_group_title_uses_the_posts_word_without_a_setup() {
     }
     let texts = super::structural::painted(&h);
     assert!(
-        texts.iter().any(|(t, _)| t.starts_with("Work offset (") && t.contains("preset")),
+        texts.iter().any(|(t, _)| t.starts_with("WORK OFFSET (") && t.contains("PRESET")),
         "the WCS page work-offset group title must use the post's word ('preset'): {texts:?}"
     );
     assert!(
-        !texts.iter().any(|(t, _)| t == "Work offset (G54-G59)"),
+        !texts.iter().any(|(t, _)| t == "WORK OFFSET (G54-G59)"),
         "a Heidenhain post must not show the G54-G59 group title: {texts:?}"
     );
     h.get_by(|n| {

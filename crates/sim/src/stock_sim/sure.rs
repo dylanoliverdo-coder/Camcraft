@@ -264,6 +264,33 @@ fn rim_rise(op: &SimOp<'_>) -> Option<f64> {
     (rise.is_finite() && rise >= 0.0).then_some(rise)
 }
 
+const BOX_STRIP_TOL: f64 = 1e-9;
+
+fn box_strip_axes(m: &Move, (x0, x1, y0, y1): (f64, f64, f64, f64)) -> (bool, bool) {
+    if m.kind == MoveKind::Rapid || m.arc.is_some() || m.rotary.is_some()
+        || m.axis.is_some_and(|a| !crate::cl::is_vertical(&a))
+        || !(m.from.is_finite() && m.to.is_finite())
+    {
+        return (false, false);
+    }
+    let horizontal = (m.from.y - m.to.y).abs() <= BOX_STRIP_TOL
+        && m.from.x.min(m.to.x) <= x0 + BOX_STRIP_TOL
+        && m.from.x.max(m.to.x) >= x1 - BOX_STRIP_TOL;
+    let vertical = (m.from.x - m.to.x).abs() <= BOX_STRIP_TOL
+        && m.from.y.min(m.to.y) <= y0 + BOX_STRIP_TOL
+        && m.from.y.max(m.to.y) >= y1 - BOX_STRIP_TOL;
+    (horizontal, vertical)
+}
+
+impl Dexel {
+    /// Whether a move can supply a strip to the full-box coverage proof.
+    #[must_use]
+    pub fn is_box_strip_candidate(m: &Move, bounds: (f64, f64, f64, f64)) -> bool {
+        let (horizontal, vertical) = box_strip_axes(m, bounds);
+        horizontal || vertical
+    }
+}
+
 /// Exact continuous upper bound over every point of an axis-aligned box
 /// `(x0, x1, y0, y1)` proved by full-span straight upright cutting passes in
 /// `ops` (such as a Face operation whose outer rows run tangent to the box
@@ -271,7 +298,6 @@ fn rim_rise(op: &SimOp<'_>) -> Option<f64> {
 /// sliver or inter-lane gap wider than 1e-9 mm refuses coverage (`None`).
 #[must_use]
 pub fn sure_box_top(ops: &[SimOp<'_>], bounds: (f64, f64, f64, f64), raw_top: f64) -> Option<f64> {
-    const TOL: f64 = 1e-9;
     let (x0, x1, y0, y1) = bounds;
     if !(x0.is_finite() && x1.is_finite() && y0.is_finite() && y1.is_finite() && raw_top.is_finite() && x1 > x0 && y1 > y0) {
         return None;
@@ -284,32 +310,22 @@ pub fn sure_box_top(ops: &[SimOp<'_>], bounds: (f64, f64, f64, f64), raw_top: f6
         }
         let Some(rise) = rim_rise(op) else { continue };
         for m in op.moves {
-            if m.kind == MoveKind::Rapid
-                || m.arc.is_some()
-                || m.rotary.is_some()
-                || m.axis.is_some_and(|a| !crate::cl::is_vertical(&a))
-                || !(m.from.is_finite() && m.to.is_finite())
-            {
+            let (horizontal, vertical) = box_strip_axes(m, bounds);
+            if !(horizontal || vertical) {
                 continue;
             }
             let z_hi = m.from.z.max(m.to.z) + rise;
             if !(z_hi.is_finite() && z_hi < raw_top) {
                 continue;
             }
-            if (m.from.y - m.to.y).abs() <= TOL
-                && m.from.x.min(m.to.x) <= x0 + TOL
-                && m.from.x.max(m.to.x) >= x1 - TOL
-            {
+            if horizontal {
                 let (ylo, yhi) = (m.from.y.min(m.to.y), m.from.y.max(m.to.y));
                 let (lo, hi) = (yhi - op.radius, ylo + op.radius);
                 if hi > lo {
                     h_slabs.push((lo, hi, z_hi));
                 }
             }
-            if (m.from.x - m.to.x).abs() <= TOL
-                && m.from.y.min(m.to.y) <= y0 + TOL
-                && m.from.y.max(m.to.y) >= y1 - TOL
-            {
+            if vertical {
                 let (xlo, xhi) = (m.from.x.min(m.to.x), m.from.x.max(m.to.x));
                 let (lo, hi) = (xhi - op.radius, xlo + op.radius);
                 if hi > lo {
@@ -328,15 +344,15 @@ pub fn sure_box_top(ops: &[SimOp<'_>], bounds: (f64, f64, f64, f64), raw_top: f6
         let mut started = false;
         for (lo, hi) in ivs {
             if !started {
-                if lo > a + TOL {
+                if lo > a + BOX_STRIP_TOL {
                     return false;
                 }
                 started = true;
-            } else if lo > covered + TOL {
+            } else if lo > covered + BOX_STRIP_TOL {
                 return false;
             }
             covered = covered.max(hi);
-            if covered >= b - TOL {
+            if covered >= b - BOX_STRIP_TOL {
                 return true;
             }
         }

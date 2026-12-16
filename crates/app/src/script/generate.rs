@@ -3,7 +3,7 @@
 use super::api::{generate_targets, op_view, refusal_text};
 use super::Env;
 
-use crate::commands::GenerateOperation;
+use crate::commands::{record_refusal, GenRead, GenerateOperation};
 use crate::operation::OpStatus;
 
 use serde_json::Value;
@@ -16,7 +16,8 @@ use serde_json::Value;
 /// GenerateOperation command. #6127: a refusal does not stop the call -
 /// every later operation is still tried, the generations stay real and
 /// undoable, exactly as in the app, and the call then fails with one line
-/// per refusal and the operations it generated (`outcome_text`).
+/// per refusal and the operations it generated (`outcome_text`). #6876:
+/// each refusal is recorded on its operation, as one undo step.
 pub(crate) fn v_generate(env: &mut Env, args: Vec<Value>) -> Result<Value, String> {
     let targets = generate_targets(env, &args)?;
     let mut done = Vec::with_capacity(targets.len());
@@ -32,7 +33,12 @@ pub(crate) fn v_generate(env: &mut Env, args: Vec<Value>) -> Result<Value, Strin
                 done.push(op_view(env, &name, &entity, false));
                 names.push(name);
             }
-            Err(e) => refused.push(refusal_text(&name, &e)),
+            Err(e) => {
+                // #6876: the refusal goes on the operation, as in the app,
+                // so its old cache reads Failed and never posts.
+                record_refusal(&env.world, &mut env.history, &name, &e, GenRead::Now);
+                refused.push(refusal_text(&name, &e));
+            }
         }
     }
     match outcome_text(&refused, &names) {

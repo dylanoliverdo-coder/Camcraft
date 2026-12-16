@@ -198,7 +198,7 @@ fn standoffs_and_detour_grow_by_the_excess_on_a_coarse_model() {
             area: Default::default(),
             coolant: Default::default(),
             after: Default::default(),
-            suppressed: false,
+            suppressed: false, spindle_rpm: None,
         };
         operation::generate(&world, &op, "").expect("generate").0
     };
@@ -220,7 +220,7 @@ fn cross_reach_and_raw_stock_mouth_grow_by_the_excess() {
         let mut t = dr0400();
         t.flute_len = flute;
         let (world, _h) = doc(coarse, stock.clone(), loc, t);
-        let op = Operation { tool: "DR-0400".into(), src: SrcRef::Entity("bar".into()), params: drill_params(holes.clone()), stamp: None, setup: None, area: Default::default(), coolant: Default::default(), after: Default::default(), suppressed: false };
+        let op = Operation { tool: "DR-0400".into(), src: SrcRef::Entity("bar".into()), params: drill_params(holes.clone()), stamp: None, setup: None, area: Default::default(), coolant: Default::default(), after: Default::default(), suppressed: false, spindle_rpm: None };
         operation::generate(&world, &op, "").map_err(|e| e.to_string())
     };
     assert!(try_reach(None, 10.0).is_ok());
@@ -234,7 +234,7 @@ fn cross_reach_and_raw_stock_mouth_grow_by_the_excess() {
         t.flute_len = flute;
         let raw_loc = Location { pos: Point3::new(0.0, 0.0, -15.0), ..Location::default() };
         let (world, _h) = doc(coarse, StockShape::Box { dx: 40.0, dy: 40.0, dz: 30.0 }, raw_loc, t);
-        let op = Operation { tool: "DR-0400".into(), src: SrcRef::Entity("bar".into()), params: drill_params(holes.clone()), stamp: None, setup: None, area: Default::default(), coolant: Default::default(), after: Default::default(), suppressed: false };
+        let op = Operation { tool: "DR-0400".into(), src: SrcRef::Entity("bar".into()), params: drill_params(holes.clone()), stamp: None, setup: None, area: Default::default(), coolant: Default::default(), after: Default::default(), suppressed: false, spindle_rpm: None };
         operation::generate(&world, &op, "").map(|(p, _)| p).map_err(|e| e.to_string())
     };
     let p_plain = try_raw(None, 15.0).expect("plain raw fits 15.0 flute");
@@ -265,7 +265,7 @@ fn cross_holder_between_the_plain_and_tightened_clearance_is_refused_only_on_a_c
         h.execute(&world, LoadMachine::new(&world, "bench.mch".into(), Some(m)).expect("machine"));
         h.execute(&world, AddTool::new(&world, "DR-0400", t).expect("tool"));
         h.execute(&world, ImportModel::from_mesh("bar", Mesh::from_facets(part_mesh.clone())).with_fidelity(coarse));
-        let op = Operation { tool: "DR-0400".into(), src: SrcRef::Entity("bar".into()), params: drill_params(holes4.clone()), stamp: None, setup: None, area: Default::default(), coolant: Default::default(), after: Default::default(), suppressed: false };
+        let op = Operation { tool: "DR-0400".into(), src: SrcRef::Entity("bar".into()), params: drill_params(holes4.clone()), stamp: None, setup: None, area: Default::default(), coolant: Default::default(), after: Default::default(), suppressed: false, spindle_rpm: None };
         operation::generate(&world, &op, "").map_err(|e| e.to_string())
     };
     let plain = try_flange(None, 3.004);
@@ -282,7 +282,7 @@ fn cross_part_gouge_between_the_tolerances_is_refused_only_on_a_coarse_model() {
         let mut t = dr0400();
         t.flute_len = 50.0;
         let (world, _h) = doc(coarse, stock.clone(), loc, t);
-        let op = Operation { tool: "DR-0400".into(), src: SrcRef::Entity("bar".into()), params: drill_params(vec![hole(15.0, 0.0, 10.0, -1.0, depth, false)]), stamp: None, setup: None, area: Default::default(), coolant: Default::default(), after: Default::default(), suppressed: false };
+        let op = Operation { tool: "DR-0400".into(), src: SrcRef::Entity("bar".into()), params: drill_params(vec![hole(15.0, 0.0, 10.0, -1.0, depth, false)]), stamp: None, setup: None, area: Default::default(), coolant: Default::default(), after: Default::default(), suppressed: false, spindle_rpm: None };
         operation::generate(&world, &op, "").map_err(|e| e.to_string())
     };
     // 0.006 mm past the modelled floor (x = 5): inside GOUGE_TOL (0.01),

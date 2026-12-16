@@ -7,7 +7,6 @@
 //! script verbs; schemas are JSON Schema as the MCP spec carries them.
 
 use super::{area, do_not_touch, edit, features, holders, job, pick, pockets, render, tool_delete, tool_edit};
-use crate::commands::ImportMode;
 use crate::script::{api, Env};
 
 use serde_json::{json, Map, Value};
@@ -34,8 +33,8 @@ const TOOLS: &[Tool] = &[
     Tool { name: "add_tool", description: "Add a tool to the document, from the catalog by name or from a full definition (the shape get_job shows). Assigns the lowest unused tool number in 1-99999 that the mounted machine does not reserve (a probe takes the machine's reserved probe pocket; a cutter on a reserved number or name is refused) and starts with the machine's default holder unless \"holder\" says otherwise; one undo removes the tool and its holder. A form mill (kind \"form_mill\") states \"form\": a \"preset\" (kind roundover, cove, ogee, v_groove or bead, with its numbers) or drawn \"points\" [z, r, arc] from the tip up, and \"pilot_len\" (the non-cutting bearing at the tip); the preset writes the points, and the outline sets diameter and flute_len. No operation cuts with a form mill yet.", schema: s_add_tool, run: edit::add_tool },
     Tool { name: "edit_tool", description: "Edit a document tool: \"patch\" is a partial tool definition (the shape add_tool's definition and get_job show, JSON merge patch - null removes an optional key). It runs the app's undoable ChangeTool, one undo step, so every gate applies (a retype that strands an operation, bad cutting_data rows, catalog values) and refuses by tool name. An unknown key is refused by name. Operations using the tool go stale. A form mill (kind \"form_mill\") states \"form\": a \"preset\" (kind roundover, cove, ogee, v_groove or bead, with its numbers) or drawn \"points\" [z, r, arc] from the tip up, and \"pilot_len\" (the non-cutting bearing at the tip); the preset writes the points, and the outline sets diameter and flute_len. No operation cuts with a form mill yet.", schema: s_edit_tool, run: tool_edit::edit_tool },
     Tool { name: "delete_tool", description: "Delete a document tool through the app's undoable DeleteTool, one undo step (undo restores it with its number, holder body and cutter). Refused by tool name, changing nothing: an unknown name, an entity that is not a tool, or a tool an operation still uses (give that operation another tool with set_tool first).", schema: s_name_only_tool, run: tool_delete::delete_tool },
-    Tool { name: "export_tool_library", description: "Write the document's tools to a CamCraft library (.camtools), a Tormach PathPilot tool table (.csv), or a Hurco WinMax tool library (.TCM), detected from path or chosen with format. units (mm or inch) applies to controller tables and defaults to document units. Refuses a document with no tools, an unwriteable path, or a tool that cannot fit the target table.", schema: s_library, run: export_tool_library },
-    Tool { name: "import_tool_library", description: "Import a CamCraft library (.camtools/.json), Tormach PathPilot tool table (.csv), or Hurco WinMax tool library (.TCM) as one undo step. format (default auto) overrides detection; units (mm or inch) applies to controller tables and defaults to document units. mode add (default): skips an identical tool, renames a clashing name; update: updates matching names in place; replace: removes absent tools unless used. holders (default true) takes holders from .camtools files. Malformed rows, unsupported Hurco tool types, or tool-number clashes refuse by name.", schema: s_import_library, run: import_tool_library },
+    Tool { name: "export_tool_library", description: "Write the document's tools to a CamCraft library (.camtools), a Tormach PathPilot tool table (.csv), or a Hurco WinMax tool library (.TCM), detected from path or chosen with format. units (mm or inch) applies to controller tables and defaults to document units. Refuses a document with no tools, an unwriteable path, or a tool that cannot fit the target table.", schema: super::tool_library_tools::s_library, run: super::tool_library_tools::export_tool_library },
+    Tool { name: "import_tool_library", description: "Import a CamCraft library (.camtools/.json), Tormach PathPilot tool table (.csv), or Hurco WinMax tool library (.TCM) as one undo step. format (default auto) overrides detection; units (mm or inch) applies to controller tables and defaults to document units. mode add (default): skips an identical tool, renames a clashing name; update: updates matching names in place; replace: removes absent tools unless used. holders (default true) takes holders from .camtools files. Malformed rows, unsupported Hurco tool types, or tool-number clashes refuse by name.", schema: super::tool_library_tools::s_import_library, run: super::tool_library_tools::import_tool_library },
     Tool { name: "set_stock", description: "Set the active setup's stock: a box, a cylinder, or a copy of a model, through the undoable SetStock. Optional axis (z, x or y) or angles_deg {yaw, pitch, roll} turns it; the simulation refuses a stock tilted off the axes, by name. A box or cylinder stays where the setup's stock already sits (for example after fit_stock; the origin when there is none or it is a copy of a model) unless origin [x, y, z] places it; fit_stock already sizes and places the stock, so it needs no set_stock after it.", schema: s_stock, run: super::stock_tools::set_stock },
     Tool { name: "add_operation", description: "Add an operation of a kind (see list_operation_types) with a tool, on the stock, a model or a placed DXF profile (2D milling, plasma, waterjet, laser and wire EDM kinds only; a kind that needs a solid model refuses a profile by name), seeded with the kind's defaults and an optional params patch. Not generated until generate runs.", schema: s_add_op, run: edit::add_operation },
     Tool { name: "edit_operation", description: "Patch an operation's parameters: the given fields replace the current ones (JSON merge patch over the kind's fields; null clears an optional field). One undo step.", schema: s_edit_op, run: edit::edit_operation },
@@ -49,7 +48,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "set_operation_geometry", description: "Set picks by list_features ids, with per-chain overrides; open Left/Right looks from drawn_start to drawn_end, flipped by Reverse. Undo restores the previous source.", schema: pick::s_set_geometry, run: pick::set_operation_geometry },
     Tool { name: "set_operation_area", description: "Replace an operation's area controls (containment, offset, outer_offset, corner, extension, extra include/exclude boundaries, open boundary). One undo step.", schema: area::s_set_area, run: area::set_operation_area },
     Tool { name: "get_operation_do_not_touch", description: "Read an operation's 'Do not touch' protected faces/edges and standoff clearance (mm).", schema: pick::s_op, run: do_not_touch::get_operation_do_not_touch },
-    Tool { name: "set_operation_do_not_touch", description: "Set protected faces or edge chains (plus standoff clearance, mm) that 2D Contour, 2D Pocket, Trace, 2D Offset, 2D Adaptive, 3D Pocket, Face, 3D Finish and Engrave paths must stay clear of across flutes, shank, and holder. Refuses unsupported operation kinds, vertex picks, and overlap with the machining selection. One undo step.", schema: do_not_touch::s_set_do_not_touch, run: do_not_touch::set_operation_do_not_touch },
+    Tool { name: "set_operation_do_not_touch", description: "Set protected faces or edge chains (plus standoff clearance, mm) that 2D Contour, 2D Pocket, Trace, 2D Offset, 2D Adaptive, 3D Pocket, Face, 3D Finish, Engrave and Slot paths must stay clear of across flutes, shank, and holder. Refuses unsupported operation kinds, vertex picks, and overlap with the machining selection. One undo step.", schema: do_not_touch::s_set_do_not_touch, run: do_not_touch::set_operation_do_not_touch },
     Tool { name: "undo", description: "Undo the last document change.", schema: s_empty, run: edit::undo },
     Tool { name: "redo", description: "Redo the last undone change.", schema: s_empty, run: edit::redo },
     Tool { name: "generate", description: "Generate toolpaths: one named operation (always regenerated) or, with no name, every operation that is not current when reached in program order, including operations made stale by earlier generations in this call. A refused operation does not stop the call: every later one is still generated, and the call answers with an error that names each refused operation, one per line, then the operations it generated.", schema: s_opt_name, run: generate },
@@ -60,10 +59,12 @@ const TOOLS: &[Tool] = &[
 
 /// Every row: this table, then the setup furniture's (#181), then the
 /// part placement (#716), ..., then operation names and order (#45), then the DXF profiles (#1862).
-pub(super) fn all() -> impl Iterator<Item = &'static Tool> {
+pub(super) fn all(headless: bool) -> impl Iterator<Item = &'static Tool> {
     TOOLS
         .iter()
         .chain(super::axial::TOOLS)
+        .chain(headless.then_some(&super::nc_sim_tools::TOOL))
+        .chain(super::document_tools::TOOLS)
         .chain(super::setup_tools::TOOLS)
         .chain(super::fixture_tools::TOOLS)
         .chain(super::fixture_turn_tools::TOOLS)
@@ -122,14 +123,22 @@ pub(super) fn all() -> impl Iterator<Item = &'static Tool> {
 }
 
 /// The `tools/list` rows (#4445: with the `outputSchema` of a fixed answer).
-pub(super) fn list() -> Vec<Value> {
-    all().map(super::output_schemas::row).collect()
+pub(super) fn list(headless: bool) -> Vec<Value> {
+    all(headless).map(super::output_schemas::row).collect()
+}
+
+/// The script bridge can only use tools available to a script run.
+pub(crate) fn call_from_script(env: &mut Env, name: &str, args: &Value) -> Result<Value, String> {
+    call(env, name, args, false)
 }
 
 /// Run one tool by name. An unknown name is a refusal like any other.
-pub(crate) fn call(env: &mut Env, name: &str, args: &Value) -> Result<Value, String> {
-    let Some(tool) = all().find(|t| t.name == name) else {
-        let names: Vec<&str> = all().map(|t| t.name).collect();
+pub(super) fn call(env: &mut Env, name: &str, args: &Value, headless: bool) -> Result<Value, String> {
+    if !headless && name == super::nc_sim_tools::TOOL.name {
+        return Err(super::nc_sim_tools::HEADLESS_ONLY.into());
+    }
+    let Some(tool) = all(headless).find(|t| t.name == name) else {
+        let names: Vec<&str> = all(headless).map(|t| t.name).collect();
         return Err(format!("unknown tool '{name}' - tools: {}", names.join(", ")));
     };
     let empty = Map::new();
@@ -203,41 +212,6 @@ fn import_model(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> 
     Ok(out)
 }
 
-fn export_tool_library(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> {
-    let path = std::path::PathBuf::from(req_str(a, "path")?);
-    let format = match opt_str(a, "format")? {
-        None => None,
-        Some(f) => crate::tool_table::ToolTableFormat::parse_opt(f)?,
-    };
-    let unit = match opt_str(a, "units")? {
-        None => None,
-        Some(u) => Some(crate::tool_table::parse_unit(u)?),
-    };
-    api::export_tools(env, &path, format, unit)
-}
-
-fn import_tool_library(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> {
-    let path = std::path::PathBuf::from(req_str(a, "path")?);
-    let mode = match opt_str(a, "mode")? {
-        None => ImportMode::Add,
-        Some(m) => ImportMode::parse(m)?,
-    };
-    let holders = match a.get("holders") {
-        None | Some(Value::Null) => true,
-        Some(Value::Bool(b)) => *b,
-        Some(other) => return Err(format!("\"holders\" must be true or false, got {other}")),
-    };
-    let format = match opt_str(a, "format")? {
-        None => None,
-        Some(f) => crate::tool_table::ToolTableFormat::parse_opt(f)?,
-    };
-    let unit = match opt_str(a, "units")? {
-        None => None,
-        Some(u) => Some(crate::tool_table::parse_unit(u)?),
-    };
-    api::import_tools(env, &path, mode, holders, format, unit)
-}
-
 fn generate(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> {
     let args = opt_str(a, "name")?.map(|n| vec![json!(n)]).unwrap_or_default();
     let ops = api::v_generate(env, args)?;
@@ -246,7 +220,7 @@ fn generate(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> {
 
 // ---- input schemas ----------------------------------------------------
 
-fn obj(props: Value, required: &[&str]) -> Value {
+pub(super) fn obj(props: Value, required: &[&str]) -> Value {
     json!({ "type": "object", "properties": props, "required": required, "additionalProperties": false })
 }
 
@@ -265,30 +239,6 @@ fn s_save() -> Value {
             "overwrite": { "type": "boolean", "description": "Replace the file even if the file on disk changed after this session opened or saved it. Without this, that save is refused." }
         }),
         &[],
-    )
-}
-
-fn s_library() -> Value {
-    obj(
-        json!({
-            "path": { "type": "string", "description": "Output path (.camtools, PathPilot .csv, or Hurco WinMax .TCM)." },
-            "format": { "type": "string", "enum": ["auto", "camtools", "pathpilot", "hurco"], "description": "File format; default auto (from extension)." },
-            "units": { "type": "string", "enum": ["mm", "inch"], "description": "Length units for PathPilot .csv and Hurco .TCM; default document units." }
-        }),
-        &["path"],
-    )
-}
-
-fn s_import_library() -> Value {
-    obj(
-        json!({
-            "path": { "type": "string", "description": "A tool library or controller tool table file (.camtools, .json, PathPilot .csv, or Hurco .TCM)." },
-            "mode": { "type": "string", "enum": ["add", "update", "replace"], "description": "What to do with a tool whose name the document has; default add." },
-            "holders": { "type": "boolean", "description": "Take each tool's holder body from the file (default true); false keeps only the holder cylinder for new tools and leaves existing tools' bodies as they are." },
-            "format": { "type": "string", "enum": ["auto", "camtools", "pathpilot", "hurco"], "description": "File format; default auto (from extension or file header)." },
-            "units": { "type": "string", "enum": ["mm", "inch"], "description": "Length units for PathPilot .csv and Hurco .TCM; default document units." }
-        }),
-        &["path"],
     )
 }
 
@@ -366,7 +316,7 @@ fn s_add_op() -> Value {
             "tool": { "type": "string", "description": "A document tool name (add_tool first). Required, except for a kind that mounts no tool (list_operation_types says \"mounts_tool\": false): omit it there; naming one is refused." },
             "name": { "type": "string", "description": "Operation name; defaults to the kind's label plus a number." },
             "source": { "type": "string", "description": "\"stock\" (default), a model name, or a placed DXF profile's name." },
-            "params": { "type": "object", "description": "Fields to change from the kind's defaults. For Drill, top_z is the cycle R plane (where the rapid stops and feed starts, not the hole mouth); it defaults to 2 mm above model top." },
+            "params": { "type": "object", "description": "Fields to change from the kind's defaults, plus optional spindle_rpm (positive number or null) to override the tool's spindle speed. For Drill, top_z is the cycle R plane (where the rapid stops and feed starts, not the hole mouth); it defaults to 2 mm above model top." },
             "after": { "type": "string", "enum": ["none", "optional-stop", "program-stop", "go-home"], "description": "Optional post-operation stop or home action." }
         }),
         &["kind"],
@@ -384,7 +334,7 @@ fn s_edit_op() -> Value {
     // #3329: the chain kinds, whose pick chooses the edge chain cut first and last.
     // #3325: Trace and Engrave say their limits beside their names.
     let chain: Vec<&str> = crate::operation::KindInfo::ALL.iter().filter(|k| k.pick() == crate::operation::PickCapability::Chain).map(|k| match k.ty {
-        crate::operation::OpType::Trace => "Trace (its chains are closed loops, read in X and Y; a start and an exit on one loop are refused unless they meet it at one place; refused on a sketch pick and on a tilt)",
+        crate::operation::OpType::Trace => "Trace (its chains are closed loops, read in X and Y; a start and an exit on one loop are refused unless they meet it at one place; refused on a sketch pick and on a tilt; with an edge follow record, no pick is taken. #6509: edge { radial, depth, side, keep? } rides the picked model edges in 3D (mm): the tool axis stands radial from the edge to the side (on, left or right of an open chain, outside or inside of a closed loop) and the tip rides depth under the edge height; keep [[x, y], [x, y]] cuts one picked edge only from the first point to the second; null clears it. The part is judged with no mark allowance)",
         crate::operation::OpType::Engrave => "Engrave (its chains are closed loops, read in X and Y; a start and an exit on one loop are refused unless they meet it at one place; refused on a sketch pick, on a tilt, and with 'Do not touch')",
         crate::operation::OpType::Chamfer2D => "2D Chamfer (closed model boundaries only, in X and Y, upright and at zero tip offset; a start and an exit on one loop must meet it at one place)",
         _ => k.label,
@@ -394,7 +344,7 @@ fn s_edit_op() -> Value {
     let region: Vec<&str> = crate::operation::KindInfo::ALL.iter().filter(|k| k.pick() == crate::operation::PickCapability::Region).map(|k| k.label).collect();
     let params = format!("{params} Region picks, taken by {}: each level's first pass starts at its point nearest the start pick (a ring is re-seated there) and the descent rides the entry rule; the last pass ends at its point nearest the exit pick; the X and Y are read. 3D Pocket: a zigzag row chain starts at its nearer end; refused under Adaptive and with Rest roughing. 2D Offset: the first ring is the one that Pass starts at gives; a pick farther than 1.5 tool diameters from its ring or from the entry is refused; refused on a tilt.", region.join(", "));
     let params = format!(
-        "{params} Trochoidal Slot picks select the nearest authored end in model X and Y. The start chooses the bore and the exit chooses the opposite cap. An exit pick alone puts the bore at the other end. For Drill, top_z is the cycle R plane (where the rapid stops and feed starts, not the hole mouth); it defaults to 2 mm above model top."
+        "{params} Trochoidal Slot picks select the nearest authored end in model X and Y. The start chooses the bore and the exit chooses the opposite cap. An exit pick alone puts the bore at the other end. For Drill, top_z is the cycle R plane (where the rapid stops and feed starts, not the hole mouth); it defaults to 2 mm above model top. spindle_rpm (positive number, or null to clear) overrides the tool's spindle speed for this operation."
     );
     obj(
         json!({

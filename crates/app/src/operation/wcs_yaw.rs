@@ -242,6 +242,12 @@ impl WcsYaw {
         Rot2::new(self.origin, -self.yaw_rad).p2(p)
     }
 
+    /// One Setup `S` region carried into `W_gen` (#3527: the 'Do not touch'
+    /// keep-out of a Face, whose items stay in `S` for the final check).
+    pub(super) fn enter_region(self, reg: &Region) -> Result<Region, GenError> {
+        Rot2::new(self.origin, -self.yaw_rad).region(reg)
+    }
+
     /// Transform generation inputs into `W_gen` (`-yaw` about `origin`) and
     /// return the unmodified `S` copies for post-generation checks.
     #[allow(clippy::too_many_arguments)]
@@ -375,40 +381,11 @@ impl WcsYaw {
     }
 }
 
-fn rotate_params(r: &Rot2, params: &mut OpParams) {
-    match params {
-        OpParams::Circular { center, .. } => *center = r.p2(*center),
-        OpParams::Pocket { corner_relief, .. }
-        | OpParams::Adaptive2D { corner_relief, .. }
-        | OpParams::Offset2D { corner_relief, .. } => {
-            for ov in &mut corner_relief.overrides {
-                ov.at = r.p2(ov.at);
-            }
-        }
-        OpParams::Slot { a, b, .. } | OpParams::TrochoidalSlot { a, b, .. } => {
-            *a = r.p2(*a);
-            *b = r.p2(*b);
-        }
-        OpParams::Drill { holes, .. } | OpParams::Bore { holes, .. } | OpParams::Thread { holes, .. } => {
-            for h in holes {
-                h.xy = r.p2(h.xy);
-            }
-        }
-        _ => {}
-    }
-    // #3326 review: each start and exit pick is stated in Setup `S` and
-    // enters `W_gen` with the geometry that it names, for every kind. This is
-    // the one place that turns a pick (the Slot of #3325 included): a second
-    // loop in a kind's arm turns its picks two times. The stored picks stay in
-    // model coordinates; these are the temporary generation-frame points.
-    // #5781: the typed pre-drilled entry point is not turned here: it stays
-    // in `S` and enters `W_gen` at its one reader, `predrilled_typed::with_typed`.
-    if let Some(picks) = params.path_picks_mut() {
-        for k in picks.start.iter_mut().chain(&mut picks.exit) {
-            k.xy = r.p2(k.xy);
-        }
-    }
-}
+// #6509 review: the typed points each kind carries turn in their own
+// file (the 400-line law).
+#[path = "wcs_yaw_params.rs"]
+mod params;
+use params::rotate_params;
 
 #[cfg(test)]
 #[path = "wcs_yaw_tests.rs"]

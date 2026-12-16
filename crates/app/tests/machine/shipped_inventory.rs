@@ -40,6 +40,8 @@ fn every_shipped_machine_mounts_and_speaks_its_declaration() {
         ("grblHAL 4-axis", Kind::Mill),
         ("TinyG 3-axis", Kind::Mill),
         ("LinuxCNC 3-axis", Kind::Mill),
+        // #6743: an A about X leans the tool - a mill, like the microARC 4.
+        ("LinuxCNC 4-axis", Kind::Mill),
         ("Mikron WF3 DCM (LinuxCNC)", Kind::Mill),
         ("Grbl 3-axis", Kind::Mill),
         ("3040 router (FluidNC)", Kind::Mill),

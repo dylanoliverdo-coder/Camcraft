@@ -16,8 +16,8 @@ use super::cover::{
     ARC_SAG, Ask, Raw, check_step, check_tol, finish, geo, judge, loop_walks, pieces, planar, uncovered,
 };
 use super::mark::{Mark, MarkKind};
+use super::parts::{PartRunner, SerialParts};
 use super::{Family, GuideChoice, GuidePlanner, GuideSet, RingRef, RingsChoice};
-use crate::frame::PlanePoint;
 use crate::region::{KernelRegion, PlanarRegion};
 use crate::verdict::{Refusal, Stage, Verdict};
 use crate::{KERNEL_TOL, Loop, Point2, Region, in_area};
@@ -51,10 +51,19 @@ pub struct RingPlanner;
 
 impl GuidePlanner for RingPlanner {
     fn guide(&self, r: &KernelRegion, g: &GuideChoice, tol: f64) -> Result<Verdict<GuideSet>, Refusal> {
+        self.guide_parts(r, g, tol, &SerialParts)
+    }
+}
+
+impl RingPlanner {
+    /// The guide of [`GuidePlanner::guide`], with the full-width marks of
+    /// each ring index run as independent work items by `parts` (#4444).
+    /// The guide is the same for every runner that keeps its contract.
+    pub fn guide_parts(&self, r: &KernelRegion, g: &GuideChoice, tol: f64, parts: &dyn PartRunner) -> Result<Verdict<GuideSet>, Refusal> {
         let GuideChoice::Rings(c) = g else {
             return Err(Refusal::new(Stage::Guide, NOT_RINGS));
         };
-        plan(planar(r)?, c, check_tol(tol)?)
+        plan(planar(r)?, c, check_tol(tol)?, parts)
     }
 }
 
@@ -103,7 +112,7 @@ impl Field {
     }
 }
 
-fn plan(p: &PlanarRegion, c: &RingsChoice, tol: f64) -> Result<Verdict<GuideSet>, Refusal> {
+fn plan(p: &PlanarRegion, c: &RingsChoice, tol: f64, parts: &dyn PartRunner) -> Result<Verdict<GuideSet>, Refusal> {
     if c.reference() == RingRef::Band {
         return Err(Refusal::new(Stage::Guide, BAND_NOT_YET));
     }
@@ -144,7 +153,7 @@ fn plan(p: &PlanarRegion, c: &RingsChoice, tol: f64) -> Result<Verdict<GuideSet>
         }
         Some(n) => Ask::Count(n),
     };
-    full_width(p, &raws, &mut marks, rad, (margin, tol))?;
+    super::parts::full_width(p, &raws, &mut marks, rad, (margin, tol), parts)?;
     let (curves, marks, notes) = finish(&raws, marks, |_| Family::Ring)?;
     judge(p, GuideSet::with_marks(curves, marks)?, notes, ask, margin)
 }
@@ -201,40 +210,10 @@ fn fill_index(l: &Loop, levels: &[Region]) -> u32 {
     deepest.map_or(0, |j| u32::try_from(j).map_or(u32::MAX, |j| j.saturating_add(1)))
 }
 
-/// Names each full-width stretch: a stretch of a curve of index `k` whose
-/// tool disc overlaps no disc of a curve of index `k + 1` (the next deeper
-/// curves; a deeper curve is farther, behind them) and no air beyond the
-/// stock edge. When the deeper curves are cut first, the tool cuts there
-/// at full width (#3788: the strands of a ring through the neck between two
-/// lobes). A crumb of `tol` or less where the test is tangent is no stretch.
-pub(super) fn full_width(p: &PlanarRegion, raws: &[Raw], marks: &mut Vec<(usize, Mark)>, rad: f64, (margin, tol): (f64, f64)) -> Result<(), Refusal> {
-    let air = if p.stock_edge().is_empty() { Region::empty() } else { geo(Region::sweep(&loop_walks(p.stock_edge()), rad))? };
-    let Some(top) = raws.iter().map(|r| r.k).max() else {
-        return Ok(());
-    };
-    for k in 0..=top {
-        let deeper: Vec<Vec<Point2>> = raws.iter().filter(|r| r.k == k.saturating_add(1)).map(Raw::walk).collect();
-        let near = if deeper.is_empty() { Region::empty() } else { geo(Region::sweep(&deeper, 2.0 * rad + margin))? };
-        let reach = if air.is_empty() { near } else { geo(near.union(&air))? };
-        for (i, raw) in raws.iter().enumerate().filter(|(_, r)| r.k == k) {
-            let stretches = if raw.closed {
-                match geo(reach.clip_ring(&raw.pts, false))? {
-                    RingClip::Whole => {
-                        marks.push((i, Mark::whole(0, MarkKind::FullWidth)));
-                        continue;
-                    }
-                    RingClip::Pieces(ps) => ps,
-                }
-            } else {
-                geo(reach.clip_polyline(&raw.pts, false))?
-            };
-            for s in stretches.into_iter().filter(|s| length(s) > tol) {
-                let pts: Result<Vec<PlanePoint>, Refusal> = s.into_iter().map(PlanePoint::flat).collect();
-                marks.push((i, Mark::part(0, MarkKind::FullWidth, pts?)?));
-            }
-        }
-    }
-    Ok(())
+/// The full-width marks of `raws` (the law is in `parts.rs`), run
+/// serially: the exact circle rings of `helix.rs`.
+pub(super) fn full_width(p: &PlanarRegion, raws: &[Raw], marks: &mut Vec<(usize, Mark)>, rad: f64, margin_tol: (f64, f64)) -> Result<(), Refusal> {
+    super::parts::full_width(p, raws, marks, rad, margin_tol, &SerialParts)
 }
 
 /// The length of a polyline.

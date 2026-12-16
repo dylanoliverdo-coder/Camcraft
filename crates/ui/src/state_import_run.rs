@@ -95,7 +95,7 @@ impl State {
                 self.forget_link_import();
                 let file = self.import.file.take().map_or_else(|| "The model".to_owned(), |p| Self::file_name(&p));
                 self.import.started = None;
-                *self.status = String::from("import failed: worker lost");
+                *self.status = crate::status_reasons::word_line("import failed");
                 // #5955: the failure is told in the Issues card and a notice.
                 self.import_failure = Some(crate::egui_app::import_failure::ImportFailure::new(
                     file,

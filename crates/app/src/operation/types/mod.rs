@@ -15,6 +15,9 @@
 mod area;
 mod avoid;
 mod dwell;
+// #6509: the Trace's edge-follow record.
+mod edge_follow;
+pub use edge_follow::{EDGE_FOLLOW_MAX_MM, EdgeFollow, EdgeFollowSide};
 mod fine_bore;
 mod height;
 mod links;

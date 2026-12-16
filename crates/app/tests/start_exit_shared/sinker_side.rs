@@ -127,7 +127,7 @@ fn the_generator_refuses_an_impossible_sinker_pick_by_name() {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     let refused = |params: OpParams| match operation::generate(&world, &op(params), "") {
         Ok(_) => panic!("the generator made a path for an impossible pick"),

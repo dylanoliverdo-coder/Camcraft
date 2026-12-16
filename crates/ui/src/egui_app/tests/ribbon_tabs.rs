@@ -64,10 +64,14 @@ fn the_group_name_is_under_its_buttons() {
     let create = find("Create").expect("the Create group label is painted");
     let toolpath = find("Toolpath").expect("the Toolpath group label is painted");
     let output = find("Output").expect("the Output group label is painted");
-    for (label, caption) in [("Generate", toolpath), ("Post", output)] {
-        let cell = h.get_by_role_and_label(Role::Button, if label == "Generate" { panes::GENERATE_NAME } else { label }).rect();
-        assert!(caption.y >= cell.bottom() - 1.0, "{label}: the group name stands under the button");
-        assert!(caption.x >= cell.left() - 60.0 && caption.x <= cell.right() + 60.0, "{label}: under its own group");
+    // The Toolpath caption centres under the whole group, now four buttons wide.
+    let cell = |name: &str| h.get_by_role_and_label(Role::Button, name).rect();
+    for (label, caption, bounds) in [
+        ("Toolpath", toolpath, cell(panes::GENERATE_NAME).union(cell("Delete"))),
+        ("Post", output, cell("Post")),
+    ] {
+        assert!(caption.y >= bounds.bottom() - 1.0, "{label}: the group name stands under the buttons");
+        assert!((caption.x - bounds.center().x).abs() <= 60.0, "{label}: under its own group");
     }
     let face = h.get_all_by_role_and_label(Role::Button, "Face").next().expect("the Face cell is on the 2D tab").rect();
     assert!(create.y >= face.bottom() - 1.0, "Create stands under the kinds");

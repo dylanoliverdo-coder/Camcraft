@@ -54,3 +54,17 @@ pub fn parse(program: &str) -> Result<ParsedProgram, GcodeError> {
 pub fn parse_with(program: &str, options: &ParseOptions) -> Result<ParsedProgram, GcodeError> {
     interp::interpret(program, options)
 }
+
+/// Parse with a cumulative move budget across all sections. Canned cycles are
+/// charged by their expansion estimate before execution. Held cutter-compensation
+/// moves also count while they are being buffered.
+///
+/// # Errors
+/// Returns a line-numbered error if parsing fails or a block exceeds the move budget.
+pub fn parse_with_move_limit(
+    program: &str,
+    options: &ParseOptions,
+    max_moves: usize,
+) -> Result<ParsedProgram, GcodeError> {
+    interp::interpret_bounded(program, options, max_moves)
+}

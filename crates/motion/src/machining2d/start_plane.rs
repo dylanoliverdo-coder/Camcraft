@@ -12,6 +12,9 @@ use crate::cl::{MoveKind, PathBuilder};
 use crate::geo2d::Point2;
 use crate::geometry::Point3;
 
+use super::descent::{Cuts, Descent, Lvl};
+use super::levels::Motion;
+
 /// The note of the stand-in, one text for every 2D entry.
 pub(super) const LIFTED_CROSS_NOTE: &str = "entry: a descent from the plunge height over the level above \
      crosses an earlier entry or does not fit - fed straight down to the level above first";
@@ -47,6 +50,30 @@ pub(super) fn feed_to_floor(b: &mut PathBuilder, at: Point2, tz: f64, from: f64,
     }
     b.push(MoveKind::Rapid, Point3::new(at.x, at.y, from), None);
     b.push(MoveKind::Plunge, Point3::new(at.x, at.y, prev_z), Some(feed));
+}
+
+/// #6797: post the descent `d` from the plane the tool stays on. Where the
+/// descent first climbs straight up from there (a ramp to depth starts over
+/// the top of the cut), the fed lift `up` that the level held back is fed
+/// before that climb: a ring with no room is never left by a rapid.
+pub(super) fn push_held(b: &mut PathBuilder, up: Option<(f64, f64)>, d: &Descent, l: &Lvl, z: f64, tz: f64, m: &Motion) -> Cuts {
+    if up.is_some() {
+        let cur = b.at();
+        let mut t = b.clone();
+        super::descent::push(&mut t, d, l, z, tz, m);
+        let climb = t
+            .moves()
+            .get(b.moves_len()..)
+            .unwrap_or_default()
+            .iter()
+            .take_while(|mv| mv.to.x == cur.x && mv.to.y == cur.y && mv.to.z > cur.z + 1e-9)
+            .map(|mv| mv.to.z)
+            .reduce(f64::max);
+        if let Some(top) = climb {
+            crate::fed_retract::feed_up(b, up, top);
+        }
+    }
+    super::descent::push(b, d, l, z, tz, m)
 }
 
 /// Does a rapid posted on `t` after `n0` end under `from`? After the

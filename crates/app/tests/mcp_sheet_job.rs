@@ -120,6 +120,8 @@ fn sheet_doc(dir: &Path, clearance: f64) -> Client {
             "retract_z": { "reference": "top_of_stock", "offset": 2.0 },
             "top_z": { "reference": "top_of_stock", "offset": 0.0 },
             "bottom_z": { "reference": "bottom_of_stock", "offset": -INTO_SPOILBOARD_MM },
+            // #6548: the rapids across between levels exist under the clearance link, not under Auto.
+            "links": { "level": "clearance" },
         },
     }));
     c

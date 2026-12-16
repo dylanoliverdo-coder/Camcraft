@@ -28,6 +28,8 @@ interface OperationInfo {
   /** null for the implicit first setup (the document's own law). */
   setup: string | null;
   status: OpStatus;
+  /** Per-operation spindle speed override in rpm, when stated. */
+  spindle_rpm?: number;
   /** Generation warnings carried by the cached path, if any. */
   warnings?: string[];
   /** Why the last generation failed; present only when status is "failed". */

@@ -16,7 +16,7 @@ pub(in crate::egui_app) const REFRESH_POSTS: &str = "Refresh post list";
 pub(in crate::egui_app) fn post_section(ui: &mut Ui, state: &mut State) {
     let current = posting::post_of(&state.world);
     ui.label("Post");
-    ui.label(posting::post_label(&state.world));
+    super::super::issues_card::separation_reason::post_row(ui, state);
     // #902: the unit the program is written in - the document's own.
     super::super::post_options::units_row(ui, state, "Program units");
     post_offer_banner(ui, state);

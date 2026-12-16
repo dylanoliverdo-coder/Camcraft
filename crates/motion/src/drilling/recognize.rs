@@ -30,13 +30,13 @@ use std::collections::HashMap;
 use crate::geometry::{Point3, Triangle};
 
 /// Facets with a normal-component at or above this along the
-/// candidate axis are caps of that axis, or too steep to be one of
-/// its walls. A 45-degree chamfer sits at 0.707 - outside by
-/// design; a shallower chamfer ring is caught and merged below.
-/// The same filter the pre-F2 Z-only recognition stood on, read of
-/// the candidate's coordinate: a cap never welds, so a plate's two
-/// face sheets can never bridge its holes into one blob.
-pub(super) const WALL_NZ: f64 = 0.7;
+/// candidate axis are caps or cones of that axis, not one of its
+/// cylindrical walls. A true cylinder wall has `|n_along| == 0`, while
+/// any real countersink or chamfer (e.g. 60 deg at 0.500, 82 deg at
+/// 0.656, 90 deg at 0.707) sits well above 0.1 (~5.7 deg) and is
+/// skipped so its cone facets never weld to the bore wall below it
+/// (#6163). Matches `thread_bore::WALL_NZ`.
+pub(super) const WALL_NZ: f64 = 0.1;
 
 /// Farthest a fitted vertex may sit from the shared circle before the
 /// component is "not a cylinder". 20 um: over the chord noise of our

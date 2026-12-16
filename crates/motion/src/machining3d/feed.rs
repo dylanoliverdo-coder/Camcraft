@@ -97,6 +97,10 @@ pub(super) fn sample_engagement(top: impl Fn(Point2) -> Option<f64>, from: Point
 /// law test pins that. Vertical feeds (plunges, ramps, helices) keep
 /// their `plunge_feed`/`feed` as assigned - axial engagement is a
 /// different curve we do not model here (decision, RECOMMENDED).
+/// The sim sweeps each move with the tip that the level fit reads
+/// (`links.approach.tool_corner`, #6182): a ball or a bull nose leaves
+/// its cusps standing for the next read, and a corner of 0 is the flat
+/// sweep as before.
 pub fn optimize_feed(
     path: &Toolpath,
     facets: &[Triangle],
@@ -124,7 +128,9 @@ pub fn optimize_feed(
                 ),
             ));
         }
-        dex.subtract_flat(m, r, CHORD_TOL)?;
+        // #6182: the tip that the level fit reads (0 is the flat call),
+        // so a ball or a bull nose leaves its cusps for the next read.
+        dex.subtract_tip(m, r, p.links.approach.tool_corner, CHORD_TOL)?;
     }
     if !bites.is_empty() {
         // The anchor is the median of the *loaded* bites only: an

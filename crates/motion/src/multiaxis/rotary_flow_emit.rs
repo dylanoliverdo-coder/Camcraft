@@ -41,6 +41,9 @@ use super::tilt::{AxisControl, command_axis};
 
 mod exit;
 mod finish;
+mod lead;
+
+pub(super) use lead::{LeadRead, Rise};
 
 /// Chord cap of one cylinder index (`rotary_links`' own clamp).
 const INDEX_CHORDS: usize = 8192;
@@ -157,6 +160,12 @@ impl<'a> Emitter<'a> {
     /// first cut - the pose-stating record first, then the plunge
     /// into the first station along its own radial.
     pub(super) fn open(&mut self, first: Point3) -> Result<(), GenError> {
+        self.open_above(first)?;
+        self.plunge_from(self.clear, first)
+    }
+
+    /// The opening's rapid alone: the clearance pose over `first`.
+    pub(super) fn open_above(&mut self, first: Point3) -> Result<(), GenError> {
         let (v, th, _) = cyl_of(self.ax, self.basis, first);
         let top = station(self.ax, self.basis, th, v, self.clear);
         let Some(rad) = station_radial(self.ax, self.basis, top) else {
@@ -174,7 +183,7 @@ impl<'a> Emitter<'a> {
         b.push(MoveKind::Rapid, t0, None);
         self.builder = Some(b);
         self.held = Some(rad);
-        self.plunge_from(self.clear, first)
+        Ok(())
     }
 
     /// Plunge from the `cyl` cylinder above `into`, along `into`'s
@@ -340,6 +349,12 @@ impl<'a> Emitter<'a> {
     /// short way round, chorded at `ARC_FIT_TOL`), then the plunge
     /// into `next` along its own radial.
     pub(super) fn link(&mut self, last: Point3, next: Point3, cyl: f64) -> Result<(), GenError> {
+        self.index(last, next, cyl)?;
+        self.plunge_from(cyl, next)
+    }
+
+    /// The link's index alone: onto the `cyl` cylinder over `next`.
+    pub(super) fn index(&mut self, last: Point3, next: Point3, cyl: f64) -> Result<(), GenError> {
         let (v0, th0, _) = cyl_of(self.ax, self.basis, last);
         let (v1, th1, _) = cyl_of(self.ax, self.basis, next);
         let dphi = (th1 - th0 + PI).rem_euclid(TAU) - PI;
@@ -374,6 +389,6 @@ impl<'a> Emitter<'a> {
                 at = to;
             }
         }
-        self.plunge_from(cyl, next)
+        Ok(())
     }
 }

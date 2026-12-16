@@ -7,6 +7,7 @@ mod cutoff;
 mod group;
 mod opening;
 mod round_profile;
+pub mod separation;
 mod spacing;
 mod tangent_profile;
 pub use crate::agie_setup::{MAX_PUNCH_WORKS, Quality};
@@ -75,16 +76,7 @@ pub fn export_with_review(
 ) -> Result<ExportedJob, String> {
     // An open cut has no separation section (#2962). A closed contour keeps
     // the 1 mm separation rule of #2984 unchanged.
-    if job.side.is_open() {
-        if separation_length_mm != 0.0 {
-            return Err(
-                "Set the separation cut length (separationLengthMm) to zero for an open cutoff"
-                    .into(),
-            );
-        }
-    } else if separation_length_mm != 1.0 {
-        return Err("Set the separation cut length (separationLengthMm) to 1.0 mm for this closed contour. A zero or unspecified separation cannot pass the control formal check".into());
-    }
+    separation::check(job.side.is_open(), separation_length_mm)?;
     if !valid_name(program) {
         return Err("The job program name must be a non-reserved 1–8 character DOS name starting with a letter and using uppercase letters or digits".into());
     }
@@ -141,9 +133,7 @@ pub fn export_punch_with_review(
             quality.name()
         ));
     }
-    if separation_length_mm != 1.0 {
-        return Err("Set the separation cut length (separationLengthMm) to 1.0 mm for this closed contour. A zero or unspecified separation cannot pass the control formal check".into());
-    }
+    separation::check(false, separation_length_mm)?;
     if !valid_name(program) {
         return Err("The job program name must be a non-reserved 1–8 character DOS name starting with a letter and using uppercase letters or digits".into());
     }

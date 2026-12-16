@@ -17,6 +17,7 @@ use super::contour_depth::Ladder;
 use super::contour_params::ContourParams;
 use super::contour_step::Said;
 use super::contour_whole_reach::band_sweep;
+use super::tab_band::line_up;
 use super::face::GenError;
 use super::fillet_tally::FilletTally;
 
@@ -91,8 +92,12 @@ pub(super) fn flush(
 ) -> Result<(), GenError> {
     // The whole-model bands are cut from the Outside side (#2677).
     let rooms = (0..planned.len()).map(|i| room(planned, i, false)).collect::<Result<Vec<_>, _>>()?;
-    for (mut pl, room) in planned.drain(..).zip(rooms) {
+    for (pl, room) in planned.iter_mut().zip(rooms) {
         pl.band.room = room;
+    }
+    // #2562: each band's tabbed cuts keep off the tabs of the bands below.
+    line_up(planned, p);
+    for pl in planned.drain(..) {
         emit_band(b, &pl.band, p, &pl.lad, pl.pick, pl.exit, sink.said, sink.lead_notes, sink.tally)?;
     }
     Ok(())
@@ -121,8 +126,11 @@ impl WholePlan {
 
     /// Emit every band in order with the given lead rooms, then finish the path.
     pub(super) fn emit_with(mut self, rooms: Vec<Option<Region>>, p: &ContourParams) -> Result<Toolpath, GenError> {
-        for (mut pl, room) in self.planned.drain(..).zip(rooms) {
+        for (pl, room) in self.planned.iter_mut().zip(rooms) {
             pl.band.room = room;
+        }
+        line_up(&mut self.planned, p);
+        for pl in self.planned.drain(..) {
             emit_band(&mut self.b, &pl.band, p, &pl.lad, pl.pick, pl.exit, &mut self.said, &mut self.lead_notes, &mut self.tally)?;
         }
         if let Some(e) = self.pending {

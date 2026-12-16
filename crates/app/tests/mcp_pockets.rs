@@ -7,9 +7,11 @@
 //! the channel does not.
 //!
 //! Gate map (#35): covers app::mcp (pockets, tools), app::recognize,
-//! app::commands (CreateOperation).
+//! app::commands (CreateOperation, EditOperationParams, params_patch).
 
 mod pocket_support;
+#[path = "mcp_pockets/params_patch_door.rs"]
+mod params_patch_door; // #6883
 
 use camcraft_app::mcp::Server;
 use pocket_support::{block_with_pocket, height_field, rounded_rect, write_stl};

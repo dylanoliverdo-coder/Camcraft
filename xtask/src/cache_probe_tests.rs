@@ -75,7 +75,7 @@ fn the_probe_names_a_wrapper_that_does_not_start() {
 }
 
 #[cfg(unix)]
-mod unix {
+pub(crate) mod unix {
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
@@ -113,7 +113,8 @@ mod unix {
     }
 
     /// `start()`, called again after 10 ms while it fails with os error 26 (ETXTBSY), for 2 s at most.
-    fn again_while_busy(mut start: impl FnMut() -> Result<(), String>) -> Result<(), String> {
+    /// Also used by the retry tests of `cache_retry_tests`, which start fake scripts in the same way.
+    pub(crate) fn again_while_busy<T>(mut start: impl FnMut() -> Result<T, String>) -> Result<T, String> {
         for _ in 0..200 {
             match start() {
                 Err(e) if e.contains("(os error 26)") => std::thread::sleep(Duration::from_millis(10)),
@@ -134,7 +135,7 @@ mod unix {
         assert_eq!((answer, starts), (Ok(()), 3));
         // Each other failure is the probe's answer at once.
         let mut starts = 0;
-        let answer = again_while_busy(|| {
+        let answer: Result<(), String> = again_while_busy(|| {
             starts += 1;
             Err("`sccache rustc -vV` ended with exit status: 2".into())
         });

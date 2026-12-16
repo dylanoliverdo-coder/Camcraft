@@ -60,7 +60,10 @@ pub fn arm(state: &mut State, role: StartExitRole) {
 
 /// Disarm viewport picking.
 pub fn disarm(state: &mut State) {
-    state.op_ui.start_exit_pick = None;
+    // #6366: a cancelled pick leaves no highlight; only an armed picker had one.
+    if state.op_ui.start_exit_pick.take().is_some() {
+        state.clear_pick_highlight();
+    }
 }
 
 /// Toggle `role` on/off, or switch from the other role.

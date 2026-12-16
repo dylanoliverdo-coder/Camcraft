@@ -6,7 +6,26 @@
 use crate::tools::{Tool, ToolKind};
 use crate::turning_data::{MAX_FEED_PER_REV, MAX_RPM_CLAMP, MAX_VC, TurningData};
 
+/// Tolerance (degrees) around 180 degrees within which a drill point is treated
+/// as flat-bottomed (#3902): `f64::tan(90 deg)` is finite (~1.63e16), so angles
+/// within this band collapse to a square end instead of a cone.
+pub const FLAT_DRILL_ANGLE_TOL: f64 = 1e-9;
+
+/// True when `tip_angle` (degrees) lies within [`FLAT_DRILL_ANGLE_TOL`] of 180,
+/// where a drill point is flat rather than conical (#3902).
+#[must_use]
+pub fn is_flat_drill_angle(tip_angle: f64) -> bool {
+    (tip_angle - 180.0).abs() <= FLAT_DRILL_ANGLE_TOL
+}
+
 impl Tool {
+    /// True when this tool is a flat-bottom drill (`ToolKind::Drill` with a
+    /// 180-degree point within [`FLAT_DRILL_ANGLE_TOL`], #3902).
+    #[must_use]
+    pub fn is_flat_drill(&self) -> bool {
+        self.kind == ToolKind::Drill && is_flat_drill_angle(self.tip_angle)
+    }
+
     /// The first rule this tool's numbers break, in plain words (e.g.
     /// "corner radius 4 mm is more than half the 6 mm diameter"), or
     /// `None` when the tool is sane: finite, positive where it must be,

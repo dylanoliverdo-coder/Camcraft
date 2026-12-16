@@ -558,11 +558,19 @@ function aRefuse(s) {
 // axis: the pose's canonical A 0 B 180 (the face underneath) is a = 180.
 function toolAngle(a0, b0, c0) {
   if (Math.abs(c0) > A_EPS) return null;
-  var r = Math.PI / 180;
-  var sa = Math.sin(a0 * r), ca = Math.cos(a0 * r), sb = Math.sin(b0 * r), cb = Math.cos(b0 * r);
-  var ax = ca * sb, ay = -sa, az = ca * cb;
-  if (Math.abs(ax) > 1e-9) return null;
-  var a = Math.atan2(-ay, az) / r;
+  var a;
+  if (Math.abs(b0) <= 1e-9) {
+    a = a0 - 360 * Math.round(a0 / 360);
+  } else if (Math.abs(Math.abs(b0) - 180) <= 1e-9) {
+    a = 180 - a0;
+    a = a - 360 * Math.round(a / 360);
+  } else {
+    var r = Math.PI / 180;
+    var sa = Math.sin(a0 * r), ca = Math.cos(a0 * r), sb = Math.sin(b0 * r), cb = Math.cos(b0 * r);
+    var ax = ca * sb, ay = -sa, az = ca * cb;
+    if (Math.abs(ax) > 1e-9) return null;
+    a = Math.atan2(-ay, az) / r;
+  }
   if (a <= -180 + A_EPS) a = 180;     // one name for the face underneath
   return Math.abs(a) < 1e-9 ? 0 : a;
 }

@@ -259,6 +259,7 @@ pub(super) fn drive_chains_of(world: &World, op: &Operation) -> Result<Vec<Vec<P
     let kind = match &op.params {
         OpParams::RotaryFlow { .. } => "Rotary Flow",
         OpParams::RotaryGuided { .. } => "Rotary Guided",
+        OpParams::Trace { .. } => "Trace edge follow",
         _ => "Multi-Axis Contour",
     };
     match &op.src {
@@ -271,7 +272,7 @@ pub(super) fn drive_chains_of(world: &World, op: &Operation) -> Result<Vec<Vec<P
         SrcRef::Selection(items) if matches!(op.params, OpParams::RotaryFlow { .. } | OpParams::RotaryGuided { .. }) => {
             super::side_chains::side_chains(world, op.setup.as_deref(), items, kind)
         }
-        SrcRef::Selection(items) => drive_chains(world, op.setup.as_deref(), items, kind),
+        SrcRef::Selection(items) => drive_chains(world, op.setup.as_deref(), items, kind, matches!(op.params, OpParams::Trace { .. })),
         SrcRef::Stock => Err(GenError::Invalid(format!(
             "{kind} machines picked edge chains - pick them in the Geometry section, \
              or use 5-Axis Contour to machine the stock's own pattern"

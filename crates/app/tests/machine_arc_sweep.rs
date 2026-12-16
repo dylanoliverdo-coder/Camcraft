@@ -52,7 +52,7 @@ fn judged(mv: Move) -> MachineCheck {
                 picks: Default::default(),
             },
             stamp: None, setup: None, area: Default::default(), coolant: Default::default(),
-            after: Default::default(), suppressed: false,
+            after: Default::default(), suppressed: false, spindle_rpm: None,
         })
         .set(Toolpath::new(ClPath { moves: vec![mv], ..Default::default() }, Vec::new()));
     machine::check_ops(&w, &mill(), &[("Cached".into(), e)]).expect("the check runs")

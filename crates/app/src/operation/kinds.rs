@@ -804,9 +804,8 @@ fn seed_contour(c: &Carried) -> OpParams {
         helix_radius: 1.0,
         // Turning-point blends are opt-in (M11.1 B), as on Face.
         blend_turns: false, blend_radius: None,
-        // Retract and re-enter: the transition every earlier contour
-        // posted; staying down is the user's pick on Lead in / Lead out.
-        links: crate::links::Links::PLANAR,
+        // #6548: a new Contour starts on level link Auto (a file that states none keeps Clearance).
+        links: crate::links::Links { level: crate::links::Link::Auto, ..crate::links::Links::PLANAR },
         tilt: c.tilt,
         chain_overrides: Vec::new(),
         finish: None,
@@ -1023,20 +1022,11 @@ fn seed_trochoidal_slot(c: &Carried) -> OpParams {
     }
 }
 
-fn seed_trace(c: &Carried) -> OpParams {
-    OpParams::Trace {
-        clearance_z: c.clearance,
-        retract_z: None,
-        top_z: c.top,
-        bottom_z: c.bottom,
-        stepdown: c.stepdown,
-        feed: c.feed,
-        plunge_feed: c.plunge,
-        climb: c.climb,
-        tilt: c.tilt,
-        picks: crate::path_picks::PathPicks::default(),
-    }
-}
+// #6509 review: the Trace seed lives beside its edge-follow record (the
+// 400-line law).
+#[path = "kinds_trace.rs"]
+mod trace;
+use trace::seed_trace;
 
 fn seed_drill(c: &Carried) -> OpParams {
     OpParams::Drill {

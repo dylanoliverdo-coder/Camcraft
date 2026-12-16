@@ -9,7 +9,7 @@ use crate::geometry::{Point3, Triangle};
 
 use super::params::{Finish3DParams, FinishPattern, GapLink, dirs};
 use super::rings::emit_rings_with_trim;
-use super::scan::level_region;
+use super::scan::{facet_polygon, level_region};
 use super::support::{build_sups, column_clear};
 
 const R: f64 = 3.0;
@@ -185,4 +185,58 @@ fn closed_ring_entry_search_finds_clear_vertex_between_old_stride_samples() {
             .any(|m| m.kind == MoveKind::Feed && (m.to.z - Z_TIP).abs() < 1e-9),
         "expected feed moves on the closed ring at Z_TIP"
     );
+}
+
+#[test]
+fn shallow_edge_supports_do_not_leak_endpoints_and_preserve_mirror_symmetry() {
+    // Groove-wall facet from wrapped.obj at cz = 3.7429503456318045, r = 3.0,
+    // whose shallow edge had |t| = ~2e-15 at k = steps on libm sin(asin(...)),
+    // flipping hull topology across platforms (#4604).
+    const CZ: f64 = 3.7429503456318045;
+    let ds = dirs(R, 0.2);
+    let tri_pos = Triangle::new(
+        p3(1.0, 8.47035169, 1.49355154),
+        p3(1.0, 8.08231551, 2.94172227),
+        p3(2.0, 8.37963782, 3.04993874),
+    );
+    let tri_neg = Triangle::new(
+        p3(-1.0, 8.47035169, 1.49355154),
+        p3(-2.0, 8.37963782, 3.04993874),
+        p3(-1.0, 8.08231551, 2.94172227),
+    );
+    let hull_pos = facet_polygon(&tri_pos, R, CZ, &ds);
+    let hull_neg = facet_polygon(&tri_neg, R, CZ, &ds);
+    assert_eq!(hull_pos.len(), hull_neg.len());
+    // Endpoint tangency leak produced ~(0.096757, 10.828619) near x = 0.097.
+    assert!(
+        hull_pos.iter().all(|p| !((p.x - 0.096757).abs() < 1e-3 && (p.y - 10.828619).abs() < 1e-3)),
+        "endpoint t=0/1 must not leak into shallow-edge samples: {hull_pos:?}"
+    );
+    for p in &hull_pos {
+        assert!(
+            hull_neg.iter().any(|q| (q.x + p.x).abs() < 1e-9 && (q.y - p.y).abs() < 1e-9),
+            "mirrored facet must produce mirrored hull vertex for {p:?} in {hull_neg:?}"
+        );
+    }
+
+    // Interior shallow-edge samples (steps >= 2) must also stay mirror-symmetric.
+    let steep_pos = Triangle::new(
+        p3(2.0, 8.91742431, 0.0),
+        p3(3.0, 8.9270799, 3.24919136),
+        p3(3.0, 9.5, 0.0),
+    );
+    let steep_neg = Triangle::new(
+        p3(-2.0, 8.91742431, 0.0),
+        p3(-3.0, 9.5, 0.0),
+        p3(-3.0, 8.9270799, 3.24919136),
+    );
+    let sp = facet_polygon(&steep_pos, R, CZ, &ds);
+    let sn = facet_polygon(&steep_neg, R, CZ, &ds);
+    assert_eq!(sp.len(), sn.len());
+    for p in &sp {
+        assert!(
+            sn.iter().any(|q| (q.x + p.x).abs() < 1e-9 && (q.y - p.y).abs() < 1e-9),
+            "interior shallow samples must be symmetric for {p:?} in {sn:?}"
+        );
+    }
 }

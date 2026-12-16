@@ -12,6 +12,7 @@ pub fn save_text(world: &World) -> Result<String, ProjectError> {
     for dto in &file.entities {
         super::validate::validate_kind(dto, dto.kind.unwrap_or(EntityKind::Model))?;
     }
+    super::validate_spindle::validate_ops(&file.entities)?; // #5172
     super::model_group_dto::validate_members(&file.entities)?;
     super::shared_geometry_dto::validate_all(&file.entities)?; // #5985
     super::cache_codec::compress_file(&mut file)?;

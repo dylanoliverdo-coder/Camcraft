@@ -183,6 +183,9 @@ fn the_lateral_shift_edits_through_mcp_and_refuses_a_fitted_axis() {
     assert!(edit["params"].to_string().contains("\"lateral_shift\":2.5"), "{edit}");
     let why = c.refused("generate", json!({ "name": "F1" }));
     assert!(why.contains("lateral shift needs a stated rotation axis"), "{why}");
+    // #6876: the refusal is recorded as one undo step, as in the app; the
+    // next undo takes the edit back.
+    c.ok("undo", json!({}));
     let undone = c.ok("undo", json!({}));
     assert_eq!(undone["undone"], json!(true), "{undone}");
     let back = c.ok("get_job", json!({})).to_string();

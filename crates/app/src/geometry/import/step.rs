@@ -16,8 +16,10 @@
 //! - A model reads whole or not at all: a file with one refused solid is
 //!   refused, never handed out with a body missing.
 //! - The mesh of each solid is watertight and measured inside its chord
-//!   tolerance, or refused by name. A model over the facet budget is meshed
-//!   again at a coarser chord, and that chord is reported (#864, #1054).
+//!   tolerance, or refused by name. A model that meshes but together passes
+//!   the facet budget is meshed again at a coarser chord, and that chord is
+//!   reported (#864, #1054). A model whose plan is already past the kernel's
+//!   facet cap is refused by name, never coarsened (#6906).
 //! - A time bound (a watchdog thread) cancels a read that runs too long.
 
 use super::{ImportError, MAX_FACETS};

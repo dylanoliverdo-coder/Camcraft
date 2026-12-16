@@ -44,14 +44,9 @@ pub const TWIN_ULPS: f32 = 32.0;
 /// may read this much above the truth, so the twin's margin holds it.
 const GS_RESIDUAL: f64 = 1e-6;
 
-/// Golden-section iterations of the f32 search (the f64 count).
-const GS_ITERS: u32 = 32;
-
-/// (sqrt(5) - 1) / 2 in f32.
-const PHI: f32 = 0.618_034;
-
-/// The tool of one twin chord. Only the two the kernel has: other
-/// tools refuse by name in `twin_work`.
+/// The tool of one twin chord (#2628: the tools of `field_sweep` the
+/// kernel cuts; the dovetail and the lathe still refuse by name in
+/// `twin_work`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TwinTool {
     /// Ball nose of radius `r`; the chord is the ball's CENTER path.
@@ -59,7 +54,26 @@ pub enum TwinTool {
     /// Upright flat end mill: disc of `r`, flank `flank` up +Z; the
     /// chord is the TIP path.
     Flat { r: f64, flank: f64 },
+    /// Taper (V-bit, chamfer mill): cone of top radius `r` with its
+    /// apex at the tip, `cot` its half angle's cotangent; TIP path.
+    Taper { r: f64, cot: f64 },
+    /// Twist drill: the taper's cone to `r`, then a flute of `r` up to
+    /// `flank`; TIP path.
+    Drill { r: f64, cot: f64, flank: f64 },
+    /// Bull nose: radius `r`, corner radius `corner`, flank `flank`;
+    /// TIP path.
+    Bull { r: f64, corner: f64, flank: f64 },
+    /// Ball nose with a shank of `shank` above its center; CENTER path.
+    Shanked { r: f64, shank: f64 },
 }
+
+/// The kernel's code of each tool (`TileChord::kind`, the WGSL `kind`).
+pub const KIND_FLAT: u32 = 0;
+pub const KIND_BALL: u32 = 1;
+pub const KIND_TAPER: u32 = 2;
+pub const KIND_DRILL: u32 = 3;
+pub const KIND_BULL: u32 = 4;
+pub const KIND_SHANKED: u32 = 5;
 
 /// One linear chord in world coordinates (f64), as the CPU uploads it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -83,9 +97,16 @@ pub struct TileChord {
     pub a: [f32; 3],
     pub b: [f32; 3],
     pub r: f32,
-    /// Flank length; `0` marks the ball.
+    /// Flank length (flat, drill, bull); `0` for the others.
     pub flank: f32,
-    pub ball: bool,
+    /// One of the `KIND_*` codes.
+    pub kind: u32,
+    /// Cotangent of the half angle (taper, drill); `0` otherwise.
+    pub cot: f32,
+    /// Corner radius (bull); `0` otherwise.
+    pub corner: f32,
+    /// Shank length above the center (shanked ball); `0` otherwise.
+    pub shank: f32,
     pub margin: f32,
 }
 
@@ -95,14 +116,23 @@ impl TileChord {
     pub fn of(ch: &TwinChord, origin: [f64; 3], cell: f64) -> TileChord {
         let rel = |p: [f64; 3]| [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
         let (ra, rb) = (rel(ch.a), rel(ch.b));
-        let (r, flank, ball) = match ch.tool {
-            TwinTool::Ball { r } => (r, 0.0, true),
-            TwinTool::Flat { r, flank } => (r, flank, false),
+        // (kind, r, flank, cot, corner, shank, and whether a golden
+        // section can answer: its bracket joins the margin)
+        let (kind, r, flank, cot, corner, shank, searched) = match ch.tool {
+            TwinTool::Ball { r } => (KIND_BALL, r, 0.0, 0.0, 0.0, 0.0, false),
+            TwinTool::Flat { r, flank } => (KIND_FLAT, r, flank, 0.0, 0.0, 0.0, true),
+            TwinTool::Taper { r, cot } => (KIND_TAPER, r, 0.0, cot, 0.0, 0.0, true),
+            TwinTool::Drill { r, cot, flank } => (KIND_DRILL, r, flank, cot, 0.0, 0.0, true),
+            TwinTool::Bull { r, corner, flank } => (KIND_BULL, r, flank, 0.0, corner, 0.0, true),
+            TwinTool::Shanked { r, shank } => (KIND_SHANKED, r, 0.0, 0.0, 0.0, shank, false),
         };
+        // the tool's own reach: the drill's cone may stand above its
+        // flank, the taper's top is r * cot up
+        let height = flank.max(r * cot).max(shank);
         let reach = ra.iter().chain(rb.iter()).fold(0.0f64, |m, v| m.max(v.abs()));
-        let scale = reach + r + flank + f64::from(BRICK) * cell;
+        let scale = reach + r + height + f64::from(BRICK) * cell;
         let mut margin = f64::from(TWIN_ULPS) * f64::from(f32::EPSILON) * scale + ch.extra.max(0.0);
-        if !ball {
+        if searched {
             let d = [rb[0] - ra[0], rb[1] - ra[1], rb[2] - ra[2]];
             margin += (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() * GS_RESIDUAL;
         }
@@ -112,7 +142,10 @@ impl TileChord {
             b: f(rb),
             r: r as f32,
             flank: flank as f32,
-            ball,
+            kind,
+            cot: cot as f32,
+            corner: corner as f32,
+            shank: shank as f32,
             // rounded UP so the margin never shrinks in the cast
             margin: (margin as f32) * (1.0 + f32::EPSILON),
         }
@@ -124,84 +157,16 @@ impl TileChord {
 /// (the f64 claim's two rejects) and for any non-finite value.
 #[must_use]
 pub fn cell_cut(tc: &TileChord, q: [f32; 3], cap: f32) -> Option<f32> {
-    let d = if tc.ball { ball_dist(tc, q) } else { flat_dist(tc, q) };
+    let d = match tc.kind {
+        KIND_BALL => super::cut_twin_dist::ball_dist(tc, q),
+        KIND_SHANKED => super::cut_twin_dist::shanked_dist(tc, q),
+        _ => super::cut_twin_dist::swept_dist(tc, q),
+    };
     let phi = d + tc.margin;
     if !phi.is_finite() || phi >= cap {
         return None;
     }
     Some((-phi).min(cap))
-}
-
-/// The capsule: distance to the center segment, less `r`.
-fn ball_dist(tc: &TileChord, q: [f32; 3]) -> f32 {
-    let d = sub(tc.b, tc.a);
-    let v = sub(q, tc.a);
-    let dd = dot(d, d);
-    let t = if dd > 0.0 { (dot(v, d) / dd).clamp(0.0, 1.0) } else { 0.0 };
-    let w = [v[0] - t * d[0], v[1] - t * d[1], v[2] - t * d[2]];
-    dot(w, w).sqrt() - tc.r
-}
-
-/// The upright flat cylinder swept along the tip chord: closed form on
-/// a level move (foot at the XY projection) and a plunge (foot at
-/// mid-flank), the golden section on every other move - the three
-/// paths of `field_sweep::Sweep::dist`, in f32.
-fn flat_dist(tc: &TileChord, q: [f32; 3]) -> f32 {
-    let d = sub(tc.b, tc.a);
-    let at = |t: f32| pose(tc, [tc.a[0] + t * d[0], tc.a[1] + t * d[1], tc.a[2] + t * d[2]], q);
-    if d[2] == 0.0 {
-        let dd = d[0] * d[0] + d[1] * d[1];
-        let t = ((q[0] - tc.a[0]) * d[0] + (q[1] - tc.a[1]) * d[1]) / dd;
-        return at(if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 });
-    }
-    if d[0] == 0.0 && d[1] == 0.0 {
-        let t = (q[2] - tc.a[2] - 0.5 * tc.flank) / d[2];
-        return at(if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 });
-    }
-    let (mut lo, mut hi) = (0.0f32, 1.0f32);
-    let mut c = hi - PHI * (hi - lo);
-    let mut e = lo + PHI * (hi - lo);
-    let mut fc = at(c);
-    let mut fe = at(e);
-    for _ in 0..GS_ITERS {
-        if fc < fe {
-            hi = e;
-            e = c;
-            fe = fc;
-            c = hi - PHI * (hi - lo);
-            fc = at(c);
-        } else {
-            lo = c;
-            c = e;
-            fc = fe;
-            e = lo + PHI * (hi - lo);
-            fe = at(e);
-        }
-    }
-    fc.min(fe)
-}
-
-/// One upright flat pose with its tip at `t`: the box distance in the
-/// (rho, z) half-plane (`field_solid::pose_dist`'s flat arm).
-fn pose(tc: &TileChord, t: [f32; 3], q: [f32; 3]) -> f32 {
-    let (x, y, zl) = (q[0] - t[0], q[1] - t[1], q[2] - t[2]);
-    let rho = (x * x + y * y).sqrt();
-    let (e1, e2, e3) = (rho - tc.r, -zl, zl - tc.flank);
-    let m = e1.max(e2).max(e3);
-    if m > 0.0 {
-        let (p1, p2, p3) = (e1.max(0.0), e2.max(0.0), e3.max(0.0));
-        (p1 * p1 + p2 * p2 + p3 * p3).sqrt()
-    } else {
-        m
-    }
-}
-
-fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 /// The order-preserving key of an f32: for any two non-NaN values,

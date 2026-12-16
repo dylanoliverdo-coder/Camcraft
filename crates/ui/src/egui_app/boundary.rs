@@ -63,8 +63,8 @@ const EXTEND_HINT: &str = "Carries the area past its exterior edges - edges with
 /// - the app's one list (`area_unsupported`), never a UI copy.
 pub(super) fn boundary_group(ui: &mut Ui, state: &mut State) {
     if let Some(why) = area_unsupported(state.op_ui.params.kind()) {
-        state.boundary_pick = None;
         list_row(ui, RichText::new(format!("Boundary settings do not apply to it: {why}.")).weak());
+        protected_only(ui, state);
         return;
     }
     let u = state.units();
@@ -74,6 +74,26 @@ pub(super) fn boundary_group(ui: &mut Ui, state: &mut State) {
     state.boundary_view.shown = open;
     if !open {
         state.boundary_pick = None;
+    }
+}
+
+/// #5370: a kind without a machining area that still honors "Do not
+/// touch" (a Slot) shows only the protected rows; any other boundary
+/// collecting stops.
+fn protected_only(ui: &mut Ui, state: &mut State) {
+    let applies = operation::do_not_touch_applies(state.op_ui.params.kind());
+    if !applies || state.boundary_pick != Some(BoundaryPick::DoNotTouch) {
+        state.boundary_pick = None;
+    }
+    if !applies {
+        return;
+    }
+    let mut acts = Vec::new();
+    collecting_line(ui, state, &mut acts);
+    let u = state.units();
+    do_not_touch_ui(ui, state, u, &mut acts);
+    for act in acts {
+        apply(state, act);
     }
 }
 

@@ -262,10 +262,19 @@ fn the_retract_hop_seeds_a_radius_below_the_clearance_radius() {
     // On: the row is named for the radius, the hint describes the
     // cylinder, and the seed sits at or below the clearance radius -
     // never above it (#4005 review item 3).
+    h.get_by_label("Hop below clearance").scroll_to_me();
+    h.run_steps(2);
     h.get_by_label("Hop below clearance").click();
     h.run_steps(2);
-    let row = h.get_by_role_and_label(egui::accesskit::Role::Label, "Retract radius");
-    assert!(!row.accesskit_node().is_disabled(), "the radius is editable");
+    // #5962: the row's title is the kit section's disclosure, painted in
+    // capitals. The radius value is the first number field under it.
+    let title = h.get_by_role_and_label(egui::accesskit::Role::DisclosureTriangle, "Retract radius").rect();
+    let field = h
+        .query_all_by_role(egui::accesskit::Role::SpinButton)
+        .filter(|n| n.rect().top() >= title.bottom())
+        .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .expect("a number field under the Retract radius title");
+    assert!(!field.accesskit_node().is_disabled(), "the radius is editable");
     // The toggle and the displayed text: the row reads as a radius on
     // the shared reference, its readout one step of radius below the
     // clearance's (= Z 45.000) readout above.
@@ -278,7 +287,7 @@ fn the_retract_hop_seeds_a_radius_below_the_clearance_radius() {
     assert!(r.offset <= draft_c.offset, "the seed is at or below clearance: {r:?} vs {draft_c:?}");
     let texts = painted_texts(&h);
     assert!(
-        texts.iter().any(|t| t.contains("Retract radius")),
+        texts.iter().any(|t| t.contains("RETRACT RADIUS")),
         "the radial row is named for the radius; painted: {texts:?}"
     );
     assert!(

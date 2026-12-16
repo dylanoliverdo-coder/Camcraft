@@ -70,7 +70,7 @@ fn ring_pocket(world: &World, outer: &str, start: PassStart) -> Toolpath {
         *clearance_z = Height::of(HeightReference::TopOfStock, 10.0);
     }
     let src = SrcRef::Selection(vec![layer_pick(world, outer), layer_pick(world, "PART")]);
-    let o = Operation { tool: EM10.into(), src, params: p, stamp: None, setup: None, area: AreaControls::default(), coolant: Default::default(), after: Default::default(), suppressed: false };
+    let o = Operation { tool: EM10.into(), src, params: p, stamp: None, setup: None, area: AreaControls::default(), coolant: Default::default(), after: Default::default(), spindle_rpm: None, suppressed: false };
     operation::generate(world, &o, "").map(|(t, _)| t).unwrap_or_else(|e| panic!("{start:?}: {e}"))
 }
 

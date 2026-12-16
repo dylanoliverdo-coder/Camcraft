@@ -235,7 +235,7 @@ fn unaligned_chamfer_rides_the_modelled_top() {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     assert_eq!(setup_align::generation_problem(&world, &op), None, "no alignment, no door");
     let (path, _) = generate_on(Case::Modelled).unwrap_or_else(|e| panic!("2D Chamfer generates as modelled: {e}"));

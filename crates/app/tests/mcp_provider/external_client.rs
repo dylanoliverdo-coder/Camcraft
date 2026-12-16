@@ -42,7 +42,16 @@ fn a_real_stdio_server_answers_handshake_list_and_call() {
     let mut client = ExternalClient::connect(&real, &LOCAL, patient(), &GO).expect("handshake");
     let listing = client.list_tools(&LOCAL, &GO).expect("tools/list");
     assert!(listing.refused.is_empty(), "{:?}", listing.refused);
-    assert_eq!(listing.tools.len(), super::live_tools().len());
+    let request = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+    let expected = camcraft_app::mcp::Server::new()
+        .handle(&request)
+        .expect("headless tools/list response");
+    let expected = expected["result"]["tools"].as_array().expect("headless tools");
+    assert_eq!(listing.tools.len(), expected.len());
+    assert!(
+        listing.tools.iter().any(|tool| tool.full_name() == "solidcraft__simulate_gcode"),
+        "the stdio server lists the headless simulation tool"
+    );
     let job = client.call_tool("solidcraft__get_job", &json!({}), &LOCAL, true, &GO).expect("tools/call");
     assert_eq!(job["isError"], false, "{job}");
     // A refusal of the tool is an answer, not an error of the session.

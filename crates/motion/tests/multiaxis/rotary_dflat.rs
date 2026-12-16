@@ -93,7 +93,7 @@ pub(super) fn prism(rings: &[Vec<Point3>]) -> Vec<Triangle> {
 /// A bar of radius RAD over stations `z0..z1`, `n` round, with a D-flat
 /// at depth `d` along `phi`: `None` for flat through both ends, else the
 /// flat ground over the stations `lo..hi` only, round either side.
-fn dflat_bar(n: usize, z0: f64, z1: f64, phi: f64, d: f64, span: Option<(f64, f64)>) -> Vec<Triangle> {
+pub(super) fn dflat_bar(n: usize, z0: f64, z1: f64, phi: f64, d: f64, span: Option<(f64, f64)>) -> Vec<Triangle> {
     let fl = Some((phi, d));
     match span {
         None => prism(&[ring(n, z0, fl), ring(n, z1, fl)]),
@@ -171,18 +171,18 @@ fn in_part(q: Point3, n: usize, phi: f64, d: f64, span: Option<(f64, f64)>, z0: 
     q.z > z0 && q.z < z1 && deep_inside(&sect, q, 0.05)
 }
 
-/// Every placement of a D-flat wraps: a flat ground through both ends
-/// (r5.8) and one closed over the middle stations (r5), at four azimuths,
-/// the default seam's own included (#226: refused by name before, the
-/// wrap now turns its seam clear of the flat). The closed one's channel
-/// is roughed under the round's skin AT THE FLAT'S AZIMUTH (the turned
-/// seam moves where the development splits, never where metal is cut),
-/// and no cut tip stands inside the part.
+/// Every placement of a D-flat wraps when a level cuts on the flat: a
+/// flat ground through both ends (r5.8, D1.5 at stepdown 0.15: #6168
+/// refuses the D2 run that cuts no level on it, `rotary_uncut_v`) and one
+/// closed over the middle stations (r5, D2), at four azimuths, the default
+/// seam's own included (#226). The closed one's channel is roughed under
+/// the round's skin AT THE FLAT'S AZIMUTH (the turned seam moves where the
+/// development splits, never where metal is cut), and no cut tip stands inside the part.
 #[test]
 fn a_d_flat_bar_wraps_in_every_placement() {
     let st = stock(6.5, -20.0, 20.0);
-    let p = params(PocketStrategy::OffsetRings, 2.0, 12.0);
-    for (name, d, span) in [("through", 5.8, None), ("closed", 5.0, Some((-8.0, 8.0)))] {
+    for (name, d, span, (tool, step)) in [("through", 5.8, None, (1.5, 0.15)), ("closed", 5.0, Some((-8.0, 8.0)), (2.0, 0.5))] {
+        let p = Pocket3DParams { stepdown: step, ..params(PocketStrategy::OffsetRings, tool, 12.0) };
         for phi in PHIS {
             let f = dflat_bar(64, -20.0, 20.0, phi, d, span);
             let t = rotary_offset_in(&f, Some(&st), &p, &control()).unwrap_or_else(|e| panic!("{name} flat at phi {phi}: {e}"));

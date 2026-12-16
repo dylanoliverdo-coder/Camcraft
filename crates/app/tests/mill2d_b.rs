@@ -111,7 +111,7 @@ fn trace() -> OpParams {
         plunge_feed: 200.0,
         climb: true,
         tilt: None,
-        picks: Default::default(),
+        picks: Default::default(), edge: None,
     }
 }
 
@@ -182,7 +182,7 @@ fn refuse(world: &World, tool_name: &str, params: OpParams) -> String {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     match operation::generate(world, &op, "") {
         Ok((path, _)) => panic!("a door was meant to refuse, got {} moves", path.moves.len()),
@@ -416,7 +416,7 @@ fn the_open_run_refusal_names_the_engrave_too() {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     let err = match operation::generate(&world, &op, "") {
         Ok((path, _)) => panic!("engrave generated from an open run: {} moves", path.moves.len()),

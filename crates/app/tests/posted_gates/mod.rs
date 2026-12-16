@@ -239,6 +239,7 @@ pub fn region_verdicts() -> Vec<(&'static str, Vec<Warning>)> {
         climb: true,
         tilt: None,
         picks: Default::default(),
+        edge: None,
     };
     let (reg, mode) = op_region(op, Some(Mesh::from_facets(part)));
     check("trace_plate_with_hole.cl", &t, region_law(&t, &reg, &mill(3.0), mode, 0.0, 5.0, 0.0));

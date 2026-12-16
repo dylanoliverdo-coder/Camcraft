@@ -202,8 +202,9 @@ pub(super) fn apply_add(
     }
 }
 
-/// Build the `EditOperationParams` command for `edit_operation`, including
-/// the `#3476` wrapped-kind suggestion on error (#5802).
+/// Build the `EditOperationParams` command for `edit_operation` through
+/// the command's own patch door (#6883), adding the `#3476` wrapped-kind
+/// suggestion on error (#5802).
 pub(super) fn build_edit_patch(
     env: &Env,
     current: &OpParams,
@@ -211,8 +212,8 @@ pub(super) fn build_edit_patch(
     key: &str,
     patch: &Value,
 ) -> Result<EditOperationParams, String> {
-    let named_entry = patch.as_object().is_some_and(|p| p.contains_key("entry"));
-    let next = super::edit::patched(current, patch).map_err(|error| {
+    EditOperationParams::with_params_patch(&env.world, key, patch).map_err(|error| {
+        let error = cmd_err(error);
         let tagged = project::params_to_json(current);
         let Some(fields) = tagged
             .as_object()
@@ -222,16 +223,10 @@ pub(super) fn build_edit_patch(
         else {
             return error;
         };
-        let Ok(next) = super::edit::patched(current, fields) else {
-            return error;
-        };
-        let explicit_entry = fields.as_object().is_some_and(|p| p.contains_key("entry"));
-        if EditOperationParams::with_named_entry(&env.world, key, next, explicit_entry).is_err() {
+        if EditOperationParams::with_params_patch(&env.world, key, fields).is_err() {
             return error;
         }
         let call = json!({ "name": name, "params": fields });
         format!("{error}. Use flat parameter fields without the kind wrapper. Corrected call: edit_operation {call}")
-    })?;
-    super::stepover_unread::refuse_unread(&next, patch)?;
-    EditOperationParams::with_named_entry(&env.world, key, next, named_entry).map_err(cmd_err)
+    })
 }

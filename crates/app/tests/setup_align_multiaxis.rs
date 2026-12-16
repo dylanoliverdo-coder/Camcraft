@@ -604,7 +604,7 @@ fn all_ten_multiaxis_and_rotary_kinds_stay_refused_on_aligned_mill_turn() {
             area: AreaControls::default(),
             coolant: CoolantMode::default(),
             after: AfterOperation::default(),
-            suppressed: false,
+            suppressed: false, spindle_rpm: None,
         };
         let err = setup_align::generation_problem(&w, &op)
             .unwrap_or_else(|| panic!("{ty:?} must stay refused on aligned mill-turn"));
@@ -633,7 +633,7 @@ fn all_ten_multiaxis_and_rotary_kinds_stay_refused_on_aligned_mill_turn() {
         area: AreaControls::default(),
         coolant: CoolantMode::default(),
         after: AfterOperation::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     let mill_err = setup_align::generation_problem(&wm, &wire).expect("a wireEDM kind is refused on an aligned mill");
     assert!(mill_err.contains("5-Axis Contour") && mill_err.contains("Multi-Axis Contour"), "{mill_err}");

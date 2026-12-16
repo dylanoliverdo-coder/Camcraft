@@ -15,7 +15,7 @@ use camcraft_app::geo2d::Point2;
 use camcraft_app::geometry::{IDENTITY_Q, Point3, cube};
 use camcraft_app::machine::{AxisDirection, AxisLimits, Machine};
 use camcraft_app::nc_sim::{
-    frame_for, play_seed, simulate_nc, simulate_nc_text, unmapped_tools, NcFindingKind, NcSimError, NcSimOptions,
+    frame_for, map_tools, play_seed, simulate_nc, simulate_nc_text, unmapped_tools, NcFindingKind, NcSimError, NcSimOptions,
     NcToolSource,
 };
 use camcraft_app::schema::Location;
@@ -184,6 +184,36 @@ fn nc_tools_come_from_the_map_and_the_library() {
     let opts = NcSimOptions { tool_map: vec![(9, "PROBE".into())], library: vec![probe], ..Default::default() };
     let err = simulate_nc(&world, &parsed, &opts).expect_err("a probe is no cutter");
     assert!(matches!(err, NcSimError::UnmappedTools { .. }), "{err}");
+}
+
+#[test]
+fn nc_tool_mapping_preserves_first_use_order_and_first_explicit_entry() {
+    let world = world();
+    let mut row = LibraryTool::bare("LIB-4", tool(TOOL));
+    row.number = Some(9);
+    let opts = NcSimOptions {
+        tool_map: vec![(7, "LIB-4".into()), (7, "missing".into()), (3, "missing".into())],
+        library: vec![row],
+        ..Default::default()
+    };
+    let map = map_tools(&world, &[9, 42, 7, 1, 42, 3, 9, 7, 3, 1], &opts).expect("maps");
+    let mapped: Vec<_> = map.tools.iter().map(|t| (t.number, t.name.as_str(), t.source)).collect();
+    assert_eq!(
+        mapped,
+        [
+            (9, "LIB-4", NcToolSource::Library),
+            (7, "LIB-4", NcToolSource::Explicit),
+            (1, TOOL, NcToolSource::Document),
+        ]
+    );
+    assert_eq!(map.unmapped, [42, 3]);
+    assert_eq!(
+        map.reasons,
+        [
+            "T42: no document tool, library row or map entry carries this number",
+            "T3: the tool map names 'missing', which is no document tool and no library row",
+        ]
+    );
 }
 
 #[test]

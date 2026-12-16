@@ -32,6 +32,7 @@ pub use waterjet::waterjet_refusals;
 mod laser;
 pub use laser::laser_refusals;
 mod limits;
+mod readout;
 mod rows;
 mod stated_travel;
 mod swing;

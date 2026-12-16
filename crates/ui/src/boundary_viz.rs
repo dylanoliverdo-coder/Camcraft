@@ -159,6 +159,20 @@ pub fn boundary_marks(state: &State, aspect: f64) -> Vec<Mark> {
     out
 }
 
+/// Paints the viewport marks of this frame: the Boundary group's, then the
+/// resolved side of a 2D Chamfer on Auto (#6382). `to_px` maps viewport uv
+/// to screen points. Kept here so `shell.rs` stays one call.
+pub(crate) fn paint(painter: &egui::Painter, state: &State, aspect: f64, to_px: &dyn Fn([f32; 2]) -> egui::Pos2) {
+    for m in crate::frame_cost::time("ui/viewport.boundary_marks", || boundary_marks(state, aspect)) {
+        painter.line_segment([to_px(m.a), to_px(m.b)], egui::Stroke::new(m.width, crate::egui_app::colorvision::ink(m.rgb)));
+    }
+    crate::frame_cost::time("ui/viewport.chamfer_side", || {
+        crate::chamfer_side_viz::for_each_mark(state, aspect, |a, b, rgb| {
+            painter.line_segment([to_px(a), to_px(b)], egui::Stroke::new(2.0, crate::egui_app::colorvision::ink(rgb)));
+        });
+    });
+}
+
 /// Dash length and gap, viewport uv.
 const DASH: f32 = 0.014;
 const GAP: f32 = 0.008;

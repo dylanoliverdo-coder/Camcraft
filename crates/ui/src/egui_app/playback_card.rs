@@ -96,7 +96,7 @@ struct Measure {
 impl Measure {
     fn of(ui: &Ui, pal: &Tokens) -> Self {
         let line = |size: f32| ui.painter().layout_no_wrap("Ag".to_owned(), FontId::proportional(size), pal.text).size().y;
-        Self { pad: pal.window_margin, place_h: line(pal.font_row), names_h: line(pal.font_caption), bar_h: pal.control_height * BAR_SHARE }
+        Self { pad: pal.window_margin, place_h: 2.0 * line(pal.font_row), names_h: line(pal.font_caption), bar_h: pal.control_height * BAR_SHARE }
     }
 
     /// The room over the bar (the playhead's knob) and under it.
@@ -152,12 +152,15 @@ pub(crate) fn speed_text(speed: f64) -> String {
 /// Draw the card in `card` and apply its controls to the playhead.
 /// `sc` is the frame's script. Returns true when Stop was pressed: the shell then leaves the
 /// simulation.
-pub(crate) fn draw(ui: &mut Ui, state: &mut State, card: Rect, sc: &Script) -> bool {
+pub(crate) fn draw(ui: &mut Ui, state: &mut State, card: Rect, sc: &std::sync::Arc<Script>) -> bool {
     let _s = crate::frame_cost::span("ui/viewport.playback_card");
     let pal = theme::current();
     let starts = cached_op_starts(state);
     let unit = camcraft_app::units::of(&state.world);
     let held = crate::play_precalc::holds_playhead(state);
+    // #6372: the Fixture verdict is one stored word of the Checks cache; the
+    // rest of the readout is cached in `sim_readout` (nothing is cloned).
+    let fixture = if sc.is_empty() { None } else { state.fixture_verdict() };
     let Some(sim) = state.sim.as_mut() else { return false };
     let m = Measure::of(ui, &pal);
     paint_card(ui, card, &pal);
@@ -211,10 +214,13 @@ pub(crate) fn draw(ui: &mut Ui, state: &mut State, card: Rect, sc: &Script) -> b
     let place = Rect::from_min_size(pos2(middle.left(), top), vec2(middle.width().max(0.0), m.place_h));
     let bar = Rect::from_min_size(pos2(middle.left(), place.bottom() + over), vec2(middle.width().max(0.0), m.bar_h));
     let names = Rect::from_min_size(pos2(middle.left(), bar.bottom() + under), vec2(middle.width().max(0.0), m.names_h));
+    // #6372: the second line of the place: tip Z, work offset, deepest cut and fixture verdict.
+    let mut readout = String::new();
     let text = if total > 0.0 && !parts.bar {
         TOO_NARROW.to_owned()
     } else if total > 0.0 {
         timeline::draw(ui, Rows { bar, names, show_names: parts.names }, sim, sc, &starts, held, &pal);
+        readout = crate::sim_readout::line(&mut state.sim_readout_cache, &state.world, sc, sim.t, unit, fixture);
         sim_place(sc, sim.t, unit)
     } else if sc.truncated {
         // #5741: one message - the strip at the top of the view says it
@@ -223,8 +229,15 @@ pub(crate) fn draw(ui: &mut Ui, state: &mut State, card: Rect, sc: &Script) -> b
     } else {
         "nothing to run".to_owned()
     };
-    ui.scope_builder(UiBuilder::new().max_rect(place).layout(Layout::left_to_right(Align::Center)), |ui| {
+    ui.scope_builder(UiBuilder::new().max_rect(place).layout(Layout::top_down(Align::Min)), |ui| {
         ui.add(egui::Label::new(RichText::new(text).size(pal.font_row).color(pal.text)).truncate());
+        if !readout.is_empty() {
+            // The whole line is the hover, so a narrow card loses nothing.
+            let r = ui.add(egui::Label::new(RichText::new(readout.as_str()).size(pal.font_row).color(pal.text_dim)).truncate());
+            r.on_hover_ui(|ui| {
+                ui.label(readout.as_str());
+            });
+        }
     });
     stop
 }

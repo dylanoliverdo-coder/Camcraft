@@ -107,22 +107,76 @@ pub struct Power {
 /// law): an untabulated tool, unstated flutes, no fixed engagement.
 #[must_use]
 pub fn power_of(p: &OpParams, tool: &Tool, m: WorkMaterial) -> Option<Power> {
+    power_of_rpm(p, tool, m, tool.rpm)
+}
+
+/// [`power_of`] evaluated at a stated spindle speed `rpm` (#5172), so an
+/// operation overriding `Tool::rpm` judges power at its actual speed.
+#[must_use]
+pub fn power_of_rpm(p: &OpParams, tool: &Tool, m: WorkMaterial, rpm: f64) -> Option<Power> {
     if !tabulated(tool.kind) || tool.kind == ToolKind::Taper {
         return None;
     }
-    if !(tool.diameter.is_finite() && tool.diameter > 0.0) {
+    if !(tool.diameter.is_finite() && tool.diameter > 0.0 && rpm.is_finite() && rpm > 0.0) {
         return None;
     }
     let z = tool.flutes?;
     let (ap, ae) = engagement(p, tool.diameter)?;
     let ap = ap.min(tool.flute_len);
     let vf = feed_of(p)?;
-    let fz = vf / (tool.rpm * f64::from(z));
+    let fz = vf / (rpm * f64::from(z));
     let hm = cutting::mean_chip(fz, ae / tool.diameter)?;
     let kc = cutting::kc(m.row(), hm);
     let mrr = ae * ap * vf;
     let kw = cutting::power_kw(ae, ap, vf, kc);
     kw.is_finite().then_some(Power { kw, mrr, kc })
+}
+
+/// Cutting-data notes for an operation's spindle speed override (#5172):
+/// checks the setup's mounted machine range, the tool's turning maximum,
+/// and the setup's workholding rpm limit when `op.spindle_rpm` is set.
+#[must_use]
+pub fn spindle_override_notes(world: &World, op: &crate::schema::Operation, tool: &Tool) -> Vec<String> {
+    let Some(rpm) = op.spindle_rpm else {
+        return Vec::new();
+    };
+    let mut notes = Vec::new();
+    if let Some(hi) = tool.turning.and_then(|t| t.max_rpm)
+        && rpm > hi
+    {
+        notes.push(format!(
+            "operation spindle speed {rpm:.0} rpm is above tool {}'s maximum {hi:.0}",
+            op.tool
+        ));
+    }
+    if let Some(hold) = crate::setup_workholding::of(world, op.setup.as_deref())
+        && (crate::cutting_turn::css_op(&op.params)
+            || op.params.kind().info().family() == crate::operation::Family::Turn)
+        && rpm > hold
+    {
+        notes.push(format!(
+            "operation spindle speed {rpm:.0} rpm is above the setup's workholding maximum {hold:.0}"
+        ));
+    }
+    if let (_, Some(m)) = crate::machine::of_setup(world, op.setup.as_deref()) {
+        if let Some(hi) = m.spindle_max
+            && rpm > hi
+        {
+            notes.push(format!(
+                "operation spindle speed {rpm:.0} rpm is above {}'s maximum {hi:.0}",
+                m.model
+            ));
+        }
+        if let Some(lo) = m.spindle_min
+            && rpm < lo
+        {
+            notes.push(format!(
+                "operation spindle speed {rpm:.0} rpm is below {}'s minimum {lo:.0}",
+                m.model
+            ));
+        }
+    }
+    notes
 }
 
 /// What the page offers: the table's numbers for the op's tool on the
@@ -340,61 +394,5 @@ pub fn feed_mut(p: &mut OpParams) -> Option<&mut f64> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn made_up_tool(kind: ToolKind, diameter: f64) -> Tool {
-        let mut t = crate::tools::catalog()
-            .into_iter()
-            .find(|(n, _)| *n == "EM-0600-4FL")
-            .map(|(_, t)| t)
-            .expect("catalog entry");
-        t.kind = kind;
-        t.diameter = diameter;
-        t.flutes = Some(4);
-        t.tool_material = Some(ToolMaterial::Carbide);
-        t
-    }
-
-    #[test]
-    fn compute_refuses_non_positive_or_non_finite_diameter() {
-        let machine = crate::machine::Machine { spindle_max: Some(12_000.0), ..Default::default() };
-        for d in [0.0, -0.0, -6.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            for (kind, mat) in [(ToolKind::EndMill, WorkMaterial::Aluminium6061), (ToolKind::Taper, WorkMaterial::Softwood)] {
-                let tool = made_up_tool(kind, d);
-                for m in [None, Some(&machine)] {
-                    let err = compute("EM-BAD-D", &tool, 4, ToolMaterial::Carbide, mat, None, m)
-                        .expect_err("non-positive or non-finite diameter must be refused");
-                    assert!(err.contains("EM-BAD-D"), "missing tool name for {d}: {err}");
-                    assert!(err.contains("diameter"), "missing diameter word for {d}: {err}");
-                    assert!(err.contains(&d.to_string()), "missing diameter value {d}: {err}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn compute_refuses_subnormal_diameter_that_overflows_rpm() {
-        let tool = made_up_tool(ToolKind::EndMill, 1e-320);
-        let machine = crate::machine::Machine { spindle_max: Some(12_000.0), ..Default::default() };
-        for m in [None, Some(&machine)] {
-            let err = compute("EM-TINY-D", &tool, 4, ToolMaterial::Carbide, WorkMaterial::Aluminium6061, None, m)
-                .expect_err("subnormal diameter overflowing rpm must be refused");
-            assert!(err.contains("EM-TINY-D"), "missing tool name: {err}");
-            assert!(err.contains("diameter"), "missing diameter word: {err}");
-        }
-    }
-
-    #[test]
-    fn power_of_returns_none_for_non_positive_or_non_finite_diameter() {
-        let slot_idx = crate::operation::KindInfo::ALL
-            .iter()
-            .position(|k| k.label == "Slot")
-            .expect("slot kind");
-        let params = crate::operation::seed_params(slot_idx);
-        for d in [0.0, -6.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            let tool = made_up_tool(ToolKind::EndMill, d);
-            assert!(power_of(&params, &tool, WorkMaterial::Aluminium6061).is_none(), "expected None for {d}");
-        }
-    }
-}
+#[path = "cutting_tests.rs"]
+mod tests;

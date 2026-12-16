@@ -45,6 +45,8 @@ fn the_stock_page_offers_per_side_fields_for_a_box() {
     harness.state_mut().state.ui_target = UiTarget::Stock;
     harness.run();
     assert!(harness.query_by_label("Fit margin Top").is_none(), "one margin by default");
+    harness.get_by_label("Per side").scroll_to_me();
+    harness.run();
     harness.get_by_label("Per side").click();
     harness.run();
     assert!(harness.state().state.stock_ui.fit_per_side);

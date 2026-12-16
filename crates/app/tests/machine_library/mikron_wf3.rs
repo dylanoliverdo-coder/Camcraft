@@ -71,7 +71,7 @@ fn mikron_wf3_dcm_linuxcnc_pins_envelope_spindle_and_refuses_3500_rpm() {
                 area: Default::default(),
                 coolant: Default::default(),
                 after: Default::default(),
-                suppressed: false,
+                suppressed: false, spindle_rpm: None,
                 params: OpParams::Face {
                     floor_stock: 0.0,
                     holes: Default::default(),

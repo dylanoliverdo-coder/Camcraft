@@ -148,7 +148,7 @@ pub fn rotary_offset_radial(
     // other strategies keep the sagitta-only chords they always had.
     let cap = (p.strategy == crate::machining2d::PocketStrategy::Adaptive)
         .then(|| wrap_exit::ADAPTIVE_TURN_DEG.to_radians());
-    wrap_exit::wrap_exit(&base, &d.ax, &d.e1, &d.e2, d.rho_ref, d.r, c, cap)
+    super::rotary_uncut::exit(&base, &d, c, cap)
 }
 
 /// [`rotary_offset_in`] about an axis the caller STATES and has judged
@@ -169,7 +169,7 @@ pub fn rotary_offset_stated(
     let (base, d) = develop_about(facets, stock, ax, p, radial)?;
     let cap = (p.strategy == crate::machining2d::PocketStrategy::Adaptive)
         .then(|| wrap_exit::ADAPTIVE_TURN_DEG.to_radians());
-    wrap_exit::wrap_exit(&base, &d.ax, &d.e1, &d.e2, d.rho_ref, d.r, c, cap)
+    super::rotary_uncut::exit(&base, &d, c, cap)
 }
 
 /// The DEVELOPED program [`rotary_offset_in`] wraps (issue #9): the
@@ -181,16 +181,8 @@ pub fn rotary_offset_developed(
     stock: Option<&[Triangle]>,
     p: &Pocket3DParams,
 ) -> Result<Toolpath, GenError> {
-    develop(facets, stock, p, RadialHeights::NONE).map(|(base, _)| base)
-}
-
-/// What the world exit needs of the development.
-struct Developed {
-    ax: axis::Axis,
-    e1: Point3,
-    e2: Point3,
-    rho_ref: f64,
-    r: f64,
+    develop(facets, stock, p, RadialHeights::NONE)
+        .and_then(|(base, d)| super::rotary_uncut::keep(base, d.uncut))
 }
 
 fn develop(
@@ -198,7 +190,7 @@ fn develop(
     stock: Option<&[Triangle]>,
     p: &Pocket3DParams,
     radial: RadialHeights,
-) -> Result<(Toolpath, Developed), GenError> {
+) -> Result<(Toolpath, super::rotary_uncut::Exit), GenError> {
     if facets.is_empty() {
         return Err(GenError::Invalid("no facets to wrap".into()));
     }
@@ -215,7 +207,7 @@ fn develop_about(
     ax: axis::Axis,
     p: &Pocket3DParams,
     radial: RadialHeights,
-) -> Result<(Toolpath, Developed), GenError> {
+) -> Result<(Toolpath, super::rotary_uncut::Exit), GenError> {
     if facets.is_empty() {
         return Err(GenError::Invalid("no facets to wrap".into()));
     }
@@ -390,9 +382,9 @@ fn develop_about(
     // part is - the refusal keeps its words and drops the moves.
     let mut base = machining3d::pocket3d_air_split(&wrap, &one_lap, &rect, air_above, Some((period, 2.0 * pad)), &q)
         .map_err(GenError::without_ghost)?;
-    machining3d::name_skips(&mut base.notes, "Rotary Offset"); // #4967
+    machining3d::name_skips(&mut base.notes, "Rotary Offset", 'R'); // #4967, #6183
     base.notes.extend(laid_clip);
-    Ok((base, Developed { ax, e1, e2, rho_ref, r }))
+    super::rotary_uncut::pack(base, ax, e1, e2, rho_ref, r, rho_stock, rho_max, facets, v_lo, v_hi)
 }
 
 /// The ladder's lift over the stock skin (#4975): the radial leave less

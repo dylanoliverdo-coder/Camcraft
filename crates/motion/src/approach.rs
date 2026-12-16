@@ -216,6 +216,13 @@ pub struct Approach {
     /// the first level - never a rapid into it. `None` (every stored op):
     /// the top of the cut is the material's top, as before.
     pub material_top: Option<f64>,
+    /// #6548: the contour's closed rings step down in place between levels
+    /// where the stay-down proof holds (`machining2d::contour_stay_default`).
+    /// Not a saved parameter: the application lays it over a 2D Contour
+    /// generation's copy where the stored level link is `Auto`, and reads
+    /// the link as `Clearance`. `false` - every other op - keeps the level
+    /// link as stated.
+    pub stay_down_closed: bool,
 }
 
 /// The note prefix of a non-centre-cutting fallback.

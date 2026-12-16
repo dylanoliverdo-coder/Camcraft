@@ -28,6 +28,7 @@
 
 pub(crate) mod api;
 mod generate;
+mod op_view;
 mod model_import;
 mod call;
 // #1862: `cam.importDxf` and the profile view.
@@ -44,6 +45,8 @@ mod save_guard;
 pub(crate) mod window;
 #[cfg(test)]
 mod step_source_tests;
+#[cfg(test)]
+mod load_forget_tests;
 
 use crate::commands::History;
 use crate::world;

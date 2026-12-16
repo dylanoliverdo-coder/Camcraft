@@ -326,3 +326,6 @@ mod path_rules;
 mod tabs;
 #[path = "mcp_plasma/lead_plan.rs"]
 mod lead_plan;
+// #3042: an SVG plate posted to a pinned program.
+#[path = "mcp_plasma/svg_profile.rs"]
+mod svg_profile;

@@ -230,7 +230,7 @@ fn file_and_edit_menus_list_their_groups_in_order() {
         groups(panes::Menu::Operation),
         vec![
             vec!["setup.setups", "setup.stock", "setup.origin"],
-            vec!["operation.run", "operation.apply_cut_recipe"],
+            vec!["operation.run", "operation.regenerate_stale", "operation.regenerate_all", "operation.apply_cut_recipe"],
             vec!["inspect.simulate", "inspect.paths", "inspect.deviate"],
         ]
     );

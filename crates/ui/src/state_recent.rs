@@ -64,9 +64,10 @@ impl State {
     pub(crate) fn open_recent(&mut self, kind: RecentKind, path: PathBuf) {
         let entry = RecentEntry::of(&path);
         if entry.missing {
-            *self.status = entry.refusal(kind);
+            self.fail("Open", "open refused", entry.refusal(kind));
             return;
         }
+        self.clear_reason("Open");
         match kind {
             RecentKind::Project => self.open_project_path(path),
             RecentKind::Model => self.import_path(path),

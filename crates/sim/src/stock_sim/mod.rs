@@ -96,6 +96,7 @@ mod display;
 mod dual;
 // #2626: the f32 twin of the GPU cell cut and its brick work list.
 mod cut_twin;
+mod cut_twin_dist;
 mod cut_twin_work;
 // #2629 (GPU stock sim S3b): the playback layer of the twin-able ops.
 mod layer_play;

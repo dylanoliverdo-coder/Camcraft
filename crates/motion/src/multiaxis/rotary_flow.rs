@@ -67,6 +67,9 @@ use super::rotary_flow_set::{
 };
 use super::rotary_flow_spiral::{band_is_full, spiral_band, spiral_range};
 use super::rotary_flow_unwrap::{self, Basis, TAU, Unwrapped};
+use super::rotary_lead::RotaryLead;
+pub use super::rotary_flow_style::RotaryLinkStyle;
+use super::rotary_lead_drive::Leads;
 use super::tilt::AxisControl;
 
 #[cfg(test)]
@@ -127,26 +130,10 @@ pub struct RotaryFlowParams<'a> {
     /// parallel to the radial (`rotary_flow_frame`). 0 is today's
     /// program, bit for bit.
     pub lateral_shift: f64,
-}
-
-/// The intra-band link style (#5084), an additive enum in the
-/// GapLink shape: the default is the link every pre-spiral file ran,
-/// so no version step-up.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum RotaryLinkStyle {
-    /// Retract onto the hop cylinder, index, plunge back in - the
-    /// link every Rotary Flow program rode before #5084.
-    #[default]
-    Lift,
-    /// One curve in the cut: on a full band the continuous spiral
-    /// (#5584), on an open pair the surface-riding lap+link ramp. A
-    /// seam the ramp cannot certify falls back to the Lift hop, and
-    /// the notes say so.
-    Spiral,
-    /// The #5084 lap+link ramp kept selectable (#5584): every pass
-    /// rides the band and the seam ramp (or hop) carries pass k to
-    /// pass k + 1, even on a full band.
-    SpiralLap,
+    /// The tangential lead-in and lead-out where a Lift hop joins a
+    /// pass (#6762, `rotary_lead`). [`RotaryLead::None`] is today's
+    /// plunge and lift, bit for bit.
+    pub pass_lead: RotaryLead,
 }
 
 /// The Rotary Flow program: the picked guide chains of the work's
@@ -294,10 +281,12 @@ pub fn rotary_flow_over(
         .filter(|s| !s.is_empty())
         .map(|s| rotary_flow_unwrap::mesh_radius(ax, s).max(rho_mesh));
     let mut emit = Emitter::new(ax, &basis, c, r, p.clearance, p.feed, p.plunge_feed).with_stock(stock_rho);
+    let mut ld = Leads::new(p.pass_lead, (facets, &boxes), hop, tol_chord, "Rotary Flow");
     let mut opened = false;
     let mut prev_last: Option<Point3> = None;
     let mut prev_dir: Option<(f64, f64)> = None;
     for k in 0..tracks.len() - 1 {
+        ld.band(k + 1);
         let a = &tracks[k];
         let mut b = super::rotary_flow_pair::second_boundary(lap, k, &tracks, &clean, ax, &basis, eps2, &mut notes);
         let shift = if lap && k == 0 {
@@ -360,23 +349,23 @@ pub fn rotary_flow_over(
             let out = orient_spiral(&sense, p.climb, k + 1, |o| &o.centers, wind)?;
             capped |= out.depth_capped;
             let centers = out.centers;
-            let Some(first) = centers.first().copied() else {
+            if centers.is_empty() {
                 return Err(GenError::Invalid(
                     "Rotary Flow: the spiral band held no station".into(),
                 ));
-            };
+            }
             if !opened {
-                emit.open(first)?;
+                ld.open(&mut emit, &centers)?;
                 opened = true;
             } else {
                 let last = prev_last.ok_or_else(|| {
                     GenError::Invalid("Rotary Flow lost the last pass's end".into())
                 })?;
                 // Between bands the hop is the clearance cylinder.
-                emit.exit(last)?;
-                emit.link(last, first, p.clearance)?;
+                ld.exit(&mut emit, last)?;
+                ld.link(&mut emit, last, &centers, p.clearance)?;
             }
-            emit.pass_helix(&centers, tol_chord)?;
+            ld.helix(&mut emit, &centers, tol_chord)?;
             prev_last = centers.last().copied();
             let span = if shift.abs() > 1e-9 {
                 format!("{shift:.2} rad of whole-turn alignment")
@@ -423,19 +412,19 @@ pub fn rotary_flow_over(
                 RotaryLinkStyle::Spiral | RotaryLinkStyle::SpiralLap
             );
             for (e, centers) in band.iter().enumerate() {
-                let Some(first) = centers.first().copied() else {
+                if centers.is_empty() {
                     continue;
-                };
+                }
                 if !opened {
-                    emit.open(first)?;
+                    ld.open(&mut emit, centers)?;
                     opened = true;
                 } else if e == 0 {
                     // Between bands the hop is the clearance cylinder.
                     let last = prev_last.ok_or_else(|| {
                         GenError::Invalid("Rotary Flow lost the last pass's end".into())
                     })?;
-                    emit.exit(last)?;
-                    emit.link(last, first, p.clearance)?;
+                    ld.exit(&mut emit, last)?;
+                    ld.link(&mut emit, last, centers, p.clearance)?;
                 } else if spiral {
                     let last = prev_last.ok_or_else(|| {
                         GenError::Invalid("Rotary Flow lost the last pass's end".into())
@@ -473,18 +462,18 @@ pub fn rotary_flow_over(
                                 e + 1,
                                 k + 1
                             ));
-                            emit.retract(last, hop)?;
-                            emit.link(last, first, hop)?;
+                            ld.retract(&mut emit, last, hop)?;
+                            ld.link(&mut emit, last, centers, hop)?;
                         }
                     }
                 } else {
                     let last = prev_last.ok_or_else(|| {
                         GenError::Invalid("Rotary Flow lost the last pass's end".into())
                     })?;
-                    emit.retract(last, hop)?;
-                    emit.link(last, first, hop)?;
+                    ld.retract(&mut emit, last, hop)?;
+                    ld.link(&mut emit, last, centers, hop)?;
                 }
-                emit.pass(centers)?;
+                ld.pass(&mut emit, centers)?;
                 prev_last = centers.last().copied();
             }
             let span = if shift.abs() > 1e-9 {
@@ -522,8 +511,9 @@ pub fn rotary_flow_over(
         }
     }
     if let Some(last) = prev_last {
-        emit.exit(last)?;
+        ld.exit(&mut emit, last)?;
     }
+    notes.extend(ld.notes());
     let path = emit.finish(notes)?;
     // The proof over every emitted move - cuts, plunges, retracts,
     // links and the exit: safe stations do not prove a safe sweep. An

@@ -184,8 +184,12 @@ fn assert_untouched_field_keeps_bits(
             Leave::Enter => h.key_press(Key::Enter),
             Leave::Escape => h.key_press(Key::Escape),
             // A click on another group's header: the field's own header
-            // would fold its group.
-            Leave::ClickAway => h.get_by_label("Accuracy and output").click(),
+            // would fold its group. Scroll it clear of the sticky footer first.
+            Leave::ClickAway => {
+                h.get_by_label("Accuracy and output").scroll_to_me();
+                h.run();
+                h.get_by_label("Accuracy and output").click();
+            }
         }
         h.run_steps(3);
         let case = format!("{unit:?} {field} {leave:?}");

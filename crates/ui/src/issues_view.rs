@@ -14,6 +14,8 @@ pub struct IssuesView {
     pub selected: Option<String>,
     /// The marked row is scrolled into view once, on the next draw.
     pub scroll: bool,
+    /// #6300 slice A: the reasons of failed actions; their rows are the card's.
+    pub reasons: crate::status_reasons::StatusReasons,
 }
 
 impl IssuesView {

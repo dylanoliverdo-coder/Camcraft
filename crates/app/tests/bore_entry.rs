@@ -76,7 +76,7 @@ fn generate(world: &World, tool: &str, params: OpParams) -> Result<Toolpath, Str
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     operation::generate(world, &op, "B").map(|(p, _)| p).map_err(|e| e.to_string())
 }

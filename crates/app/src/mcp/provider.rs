@@ -55,7 +55,7 @@ pub fn tools_in(provider: Provider, set: ToolSet) -> Vec<Value> {
 /// OpenAI stays non-strict: MCP has optional fields and typed additional properties.
 #[must_use]
 pub fn tools_with_external(provider: Provider, set: ToolSet, external: &[ExternalTool]) -> Vec<Value> {
-    let rows: Vec<Value> = registry::list()
+    let rows: Vec<Value> = registry::list(false)
         .into_iter()
         .filter(|tool| set == ToolSet::Full || tool["name"].as_str().is_some_and(|n| CORE_TOOLS.contains(&n)))
         .chain(external.iter().map(|tool| {

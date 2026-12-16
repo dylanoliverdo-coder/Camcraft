@@ -4,7 +4,7 @@
 //! parameter model over standard CAM link strategies (`camcraft_motion`'s
 //! `links.rs` names the sources); no vendor material.
 
-use crate::links::{FeedStart, Links};
+use crate::links::{FeedStart, Link, Links};
 
 use super::params::OpParams;
 
@@ -65,14 +65,17 @@ impl OpParams {
         feed_start.validate().err().map(str::to_owned)
     }
 
-    /// The by-name refusal of an invalid approach distance (#3745) or of a
-    /// stated [`FeedStart`] on a kind that does not read it (#4720, #5098).
+    /// Named link and approach refusals used by the command and load doors.
     #[must_use]
-    pub(super) fn approach_or_feed_start_refusal(&self) -> Option<String> {
-        let a = &self.links()?.approach;
-        a.approach_distance_refusal()
+    pub(super) fn link_param_refusal(&self) -> Option<String> {
+        let links = self.links()?;
+        links.approach.approach_distance_refusal()
             .map(str::to_owned)
             .or_else(|| self.feed_start_refusal())
+            .or_else(|| match links.level {
+                Link::Auto => links.validate().err().map(str::to_owned),
+                _ => None,
+            })
     }
 
     /// The load door (#5098): a file saved before the door refused it can
@@ -92,7 +95,8 @@ impl OpParams {
     /// Whether the operation's `links` values and feed-start target are sane.
     #[must_use]
     pub(super) fn links_sane(&self) -> bool {
-        self.links().is_none_or(|l| l.validate().is_ok()) && self.feed_start_refusal().is_none()
+        self.links().is_none_or(|l| l.validate().is_ok() && (l.level != Link::Auto || matches!(self, Self::Contour { .. })))
+            && self.feed_start_refusal().is_none()
     }
 
     /// Only 2D Contour and Pocket apply a stated feed start; only 2D Pocket
@@ -107,6 +111,13 @@ impl OpParams {
         }
         if !matches!(self, Self::Pocket { .. }) {
             links.approach.retract_feed = None;
+        }
+        // #6548: the Auto level link steps closed 2D Contour rings down in
+        // place where proved, and lifts to clearance elsewhere; the
+        // generators read Clearance and the flag.
+        links.approach.stay_down_closed = links.level == Link::Auto && matches!(self, Self::Contour { .. });
+        if links.level == Link::Auto {
+            links.level = Link::Clearance;
         }
         links
     }

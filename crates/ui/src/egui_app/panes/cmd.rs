@@ -38,6 +38,8 @@ pub(in crate::egui_app) enum Cmd {
     Undo,
     Redo,
     Run,
+    RegenerateStale,
+    RegenerateAll,
     Delete,
     Frame,
     Paths,
@@ -235,6 +237,14 @@ pub(in crate::egui_app) fn text_of(c: Cmd) -> String {
     }
 }
 
+/// Borrow these tips in the ribbon, including the disabled explanation.
+pub(super) fn regeneration_tip(c: Cmd, state: &State) -> &'static str {
+    super::gates::disabled_reason(c, state).unwrap_or(match c {
+        Cmd::RegenerateStale => "Regenerate only stale toolpaths",
+        _ => "Regenerate every operation, including current toolpaths",
+    })
+}
+
 /// The tip table, `tips_match_the_imgui_table`'s guard. The strings
 /// were imgui's verbatim (ribbon.rs:140-222) until M6.2 restructured
 /// the ribbon; the promise retired that day (RECOMMENDED.md) and the
@@ -300,6 +310,7 @@ pub(in crate::egui_app) fn tip_of(c: Cmd, state: &State) -> String {
         Cmd::Undo => with_key("Undo", c),
         Cmd::Redo => with_key("Redo", c),
         Cmd::Run => with_key("Generate the selected operation", c),
+        Cmd::RegenerateStale | Cmd::RegenerateAll => regeneration_tip(c, state).into(),
         Cmd::Delete => with_key("Delete the selection", c),
         Cmd::Frame => with_key("Frame all", c),
         Cmd::Paths => if state.show_all_paths {

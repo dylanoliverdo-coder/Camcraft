@@ -167,7 +167,7 @@ fn the_gate_names_a_part_it_cannot_read_never_passing_it_clear() -> Result<(), S
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     let boxes = [jaw([12.0, 20.0], [-5.0, 5.0])];
     let e = lathe_steel_hits(&world, &op, &ride(8.0, 8.0, &[0.0]), &body, (&boxes, &[])).err().unwrap_or_default();

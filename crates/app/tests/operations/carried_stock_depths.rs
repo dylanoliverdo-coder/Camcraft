@@ -272,3 +272,23 @@ fn pocket_without_a_prior_cut_keeps_the_top_level() {
         path.notes
     );
 }
+
+/// #6548: the closed ring steps down in place between levels - no lift over
+/// the faced top between the first and the last cut.
+#[test]
+fn contour_after_facing_steps_down_in_place_between_levels() {
+    let block = cube(Point3::new(-20.0, -20.0, 0.0), Point3::new(20.0, 20.0, 36.0));
+    let (world, mut history) = faced(block, 36.0);
+    let mut params = contour();
+    // A 12 mm cut in 4 mm levels: the flutes cover it, so Auto stays down.
+    if let OpParams::Contour { top_z, bottom_z, stepdown, links, .. } = &mut params {
+        (*top_z, *bottom_z, *stepdown) = (Height::fixed(36.0), Height::fixed(24.0), 4.0);
+        links.level = camcraft_app::links::Link::Auto;
+    }
+    let path = run(&world, &mut history, "Contour", SrcRef::Entity("part".into()), params);
+    assert_eq!(levels(&path), vec![32.0, 28.0, 24.0], "the faced top is no level");
+    let first = path.moves.iter().position(|m| m.kind == MoveKind::Feed).expect("a cut");
+    let last = path.moves.iter().rposition(|m| m.kind == MoveKind::Feed).expect("a cut");
+    let lifts = path.moves[first..last].iter().filter(|m| m.to.z > 36.0 + 1e-6).count();
+    assert_eq!(lifts, 0, "no retract over the faced top between levels: {:?}", &path.moves[first..last]);
+}

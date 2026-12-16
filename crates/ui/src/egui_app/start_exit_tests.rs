@@ -32,6 +32,9 @@ mod hole_pick;
 // #6098: Pick holes - one hole in or out of the list.
 #[path = "hole_list_pick_tests.rs"]
 mod hole_list_pick;
+// #6370: Drill hole count, Detect holes and the depth summary.
+#[path = "drill_summary_tests.rs"]
+mod drill_summary;
 
 fn kind(label: &str) -> usize {
     KindInfo::ALL.iter().position(|k| k.label == label).expect("the kind")

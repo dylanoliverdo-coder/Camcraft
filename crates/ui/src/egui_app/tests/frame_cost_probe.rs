@@ -306,9 +306,9 @@ fn adaptive_preview_with(h: &mut Harness<'static, ShellUi>, patch: GeoSel, conta
     open(h, UiTarget::Operation(ADAPTIVE.into()));
     if !h.state().state.boundary_view.shown {
         // The group remembers that (b) left it closed: open it as a user does.
-        // The header's arrow sits left of its title.
+        // The kit section folds on a click anywhere on its header.
         let r = h.get_by_label("Boundary").rect();
-        let p = egui::pos2(r.left() - 10.0, r.center().y);
+        let p = r.center();
         h.input_mut().events.push(egui::Event::PointerMoved(p));
         h.run_steps(1);
         for pressed in [true, false] {

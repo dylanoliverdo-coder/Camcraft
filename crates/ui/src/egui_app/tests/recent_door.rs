@@ -141,7 +141,7 @@ fn a_missing_entry_is_refused_by_name() {
     h.get_by_role_and_label(egui::accesskit::Role::Button, "gone.camproj (missing)").click();
     h.run_steps(2);
     let st = &h.state().state;
-    assert!(st.status.contains("gone.camproj is missing"), "refused by name: {}", st.status);
+    assert!(st.reason_only_in_card("gone.camproj is missing"), "refused by name: {}", st.issues_view.reasons.text());
     assert!(st.unsaved_prompt.is_none(), "a missing file asks nothing");
     assert_eq!(st.project_path, None, "nothing opened");
     assert_eq!(st.history.is_dirty(), dirty, "the document is untouched");
@@ -150,7 +150,7 @@ fn a_missing_entry_is_refused_by_name() {
     // between the frame that drew it and the click).
     h.state_mut().state.pending.push_back(CommandKind::OpenRecent(RecentKind::Model, d.join("gone.stl")));
     h.run_steps(2);
-    assert!(h.state().state.status.contains("gone.stl is missing"), "{}", h.state().state.status);
+    assert!(h.state().state.reason_only_in_card("gone.stl is missing"), "{}", h.state().state.issues_view.reasons.text());
 }
 
 #[test]

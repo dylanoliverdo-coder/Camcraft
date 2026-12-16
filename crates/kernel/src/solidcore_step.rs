@@ -287,11 +287,15 @@ fn read_guarded(
     }
     // #6304: the reader's edge tolerances are 1.5 or 3 times the gaps it
     // measured, so each raised edge is measured again by a proved bound.
+    // #4200: this stage is timed like the other reads - on a twisted rotor
+    // it was the largest untimed part of the read.
+    let t_gap = std::time::Instant::now();
     let raised = read
         .solids
         .iter()
         .map(|s| proved_raised_edge_gap(&s.brep, measured, stop))
         .fold(0.0, f64::max);
+    tracing::debug!(stage = "topology", ms = t_gap.elapsed().as_millis() as u64, "proved edge-gap bounds done, widest={raised:.6} mm");
     if stop.is_cancelled() {
         return Err(timed_out("measuring edge gaps"));
     }

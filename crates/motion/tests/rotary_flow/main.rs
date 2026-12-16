@@ -9,7 +9,8 @@
 //! band width at every knot, extreme coordinates (`guides`) - and
 //! the #2829 multi-band and single-chain laws (`bands`) and the #6037
 //! lateral shift laws (`shift`) and the #6600 buried-station laws on a
-//! twisted part (`twisted`) share one binary and one fixture module.
+//! twisted part (`twisted`) and the #6762 tangential lead (`lead`)
+//! share one binary and one fixture module.
 //! The #6461 Rotary Guided kernel's suite (`rotary_guided`, a
 //! sub-directory of this suite) joins this binary and reads the same
 //! fixture.
@@ -24,6 +25,7 @@ mod bands;
 mod cut_sense;
 mod fixture;
 mod guides;
+mod lead;
 mod lobes;
 mod rotary_guided;
 mod rotor;

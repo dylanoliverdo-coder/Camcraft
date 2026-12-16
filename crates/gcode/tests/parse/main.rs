@@ -16,6 +16,8 @@ mod degenerate_input;
 mod dialects_and_planes;
 mod fanuc_g80;
 mod frames;
+// #5365: the Haas left-hand tap (G74).
+mod haas_left_tap;
 mod linuxcnc_tap;
 mod numeric_domain;
 mod passive_m;

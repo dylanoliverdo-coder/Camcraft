@@ -24,10 +24,10 @@ You drive CamCraft, a CAM program, through its MCP tools.
 - An unknown argument is refused. Use only the arguments that a tool lists.
 - Post only when verify answers \"ok\": true. Never say that a refused post was written.";
 
-/// Every live tool name, in table order.
+/// Every headless tool name, in table order.
 #[must_use]
 pub fn tool_names() -> Vec<&'static str> {
-    tools::all().map(|t| t.name).collect()
+    tools::all(true).map(|t| t.name).collect()
 }
 
 /// The argument list of a tool's schema: `name` when required, `name?`
@@ -71,7 +71,7 @@ pub fn reference_markdown() -> String {
         "<!-- Generated from crates/app/src/mcp/tools.rs. Do not edit by hand. Write it again with: {REFERENCE_COMMAND} -->\n"
     ));
     out.push_str("# CamCraft MCP tool reference\n\n");
-    let all: Vec<_> = tools::all().collect();
+    let all = tools::all(true);
     out.push_str(
         "The live `tools/list` reply is the authority; this file is generated from the same table. An argument with `?` is optional.\n\n",
     );
@@ -93,7 +93,7 @@ pub fn schemas_json() -> String {
         "server": "camcraft",
         "version": env!("CARGO_PKG_VERSION"),
         "protocolVersion": super::PROTOCOL_VERSIONS[0],
-        "tools": tools::list(),
+        "tools": tools::list(true),
     });
     let mut out = serde_json::to_string_pretty(&doc).unwrap_or_default();
     out.push('\n');
@@ -118,7 +118,7 @@ pub fn document(word: &str) -> Option<String> {
 pub fn local_prompt() -> String {
     let mut out = String::from(RULES);
     out.push_str("\n\nTools, as name(arguments): what it does. An argument with ? is optional.\n");
-    for t in tools::all() {
+    for t in tools::all(true) {
         let args = arguments(&(t.schema)()).join(", ");
         out.push_str(&format!("- {}({}): {}\n", t.name, args, first_sentence(t.description)));
     }

@@ -43,7 +43,13 @@ pub fn peck_count(r_z: f64, bottom_z: f64, peck_mm: f64) -> Option<usize> {
 pub fn moves_per_hole(kind: CycleType, pecks: usize) -> usize {
     match kind {
         CycleType::ChipBreakPeck | CycleType::DeepPeck => 4 + 2 * pecks,
-        _ => 6,
+        CycleType::Drill
+        | CycleType::DwellDrill
+        | CycleType::Bore
+        | CycleType::Tap
+        | CycleType::TapLeft
+        | CycleType::Ream
+        | CycleType::BackBore => 6,
     }
 }
 
@@ -94,9 +100,12 @@ pub fn expand_hole(
             peck_down(h, &mut e)?;
             e.push(MoveKind::Rapid, at(h.clear_z), None);
         }
-        CycleType::Tap | CycleType::Ream => {
-            // G84/G85: feed out to R, then rapid to the clear level when it is higher.
-            let down = if h.kind == CycleType::Tap { MoveKind::Feed } else { MoveKind::Plunge };
+        // G74 (#5365) has the same words and the same chain as G84: the spindle turns the other
+        // way (M4, the program's own word, and `crate::cycle` refuses it under M3), and the tap
+        // feeds in and back out at its pitch. G85 reams the same way at its feed.
+        CycleType::Tap | CycleType::TapLeft | CycleType::Ream => {
+            // G84/G74/G85: feed out to R, then rapid to the clear level when it is higher.
+            let down = if matches!(h.kind, CycleType::Tap | CycleType::TapLeft) { MoveKind::Feed } else { MoveKind::Plunge };
             e.push(down, at(h.bottom_z), feed);
             e.push(MoveKind::Feed, at(h.r_z), feed);
             if h.clear_z > h.r_z + 1e-9 {
@@ -116,7 +125,10 @@ pub fn expand_hole(
         CycleType::ChipBreakPeck => CycleKind::Peck,
         CycleType::Drill | CycleType::DwellDrill => CycleKind::Drill,
         CycleType::DeepPeck => CycleKind::Deep,
-        CycleType::Tap => CycleKind::Tap,
+        // The cl::Cycle records the cycle kind only, not the tap hand: `CycleKind` has no
+        // left-hand tap, and the hand is the section's spindle direction (M4), which the reader
+        // refuses to see contradicted (`crate::cycle`). A G74 hole is never read as a G84 one.
+        CycleType::Tap | CycleType::TapLeft => CycleKind::Tap,
         CycleType::Ream => CycleKind::Ream,
         CycleType::Bore => CycleKind::Bore,
         CycleType::BackBore => CycleKind::BackBore,

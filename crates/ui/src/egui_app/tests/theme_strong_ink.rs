@@ -60,9 +60,10 @@ fn group_titles_paint_readable_on_the_panel_in_both_themes() {
             });
         });
         h.run_steps(2);
+        // #5962: the kit's section paints its caption in capitals.
         let (_, _, ink) = texts(&h)
             .into_iter()
-            .find(|(s, _, _)| s == "Selection")
+            .find(|(s, _, _)| s == "SELECTION")
             .unwrap_or_else(|| panic!("{name}: the group title is painted"));
         let r = contrast::ratio(ink, t.ink);
         assert!(r >= contrast::BODY, "{name}: the group title reads {r:.2}:1 on the panel ({ink:?})");

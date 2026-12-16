@@ -31,12 +31,31 @@ pub(super) fn is_alert(state: &State) -> bool {
     state.feedback.as_ref().is_some_and(|(_, m)| m == s)
         || s.starts_with("cannot ")
         || REFUSAL_MARKS.iter().any(|mark| s.contains(mark))
+        // #6300: a failure's state word points at the Issues card; a post that
+        // wrote its file with a warning is a warning, not a refusal.
+        || (s.contains(" - see Issues") && !s.contains("WARNING"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::state::CommandKind;
+
+    /// #6300: a failure's state word is an alert (the error toast), also when
+    /// its words carry no refusal mark; a post that wrote its file with a
+    /// warning is not.
+    #[test]
+    fn a_failure_word_is_an_alert_and_a_post_warning_is_not() {
+        let mut state = State::new();
+        state.fail("Browser", "Help: could not open the browser", "no browser");
+        assert!(is_alert(&state), "{}", *state.status);
+        state.fail("Panel setup", "panel setups not loaded", "unreadable");
+        assert!(is_alert(&state), "{}", *state.status);
+        *state.status = "posted 1 file(s) to out".to_owned();
+        state.warn_post("the stock was not judged");
+        assert!(state.status.ends_with("WARNING - see Issues"), "{}", *state.status);
+        assert!(!is_alert(&state), "a warning is not a refusal: {}", *state.status);
+    }
 
     #[test]
     fn ordinary_status_is_not_an_alert() {

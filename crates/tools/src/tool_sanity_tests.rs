@@ -324,3 +324,25 @@ fn flat_bottom_drill_180_is_sane_and_other_kinds_stay_under_180() {
         assert_eq!(bad.why_not_sane().as_deref(), Some("tip angle 180 degrees must be under 180"), "{kind:?}");
     }
 }
+
+/// #3902: `Tool::is_flat_drill` and `is_flat_drill_angle` agree on the 180-degree
+/// tolerance band and stay false for non-drills, conical drills, and non-finite angles.
+#[test]
+fn is_flat_drill_matches_only_drills_within_180_tolerance() {
+    let (_, drill) = catalog().into_iter().find(|(_, t)| t.kind == ToolKind::Drill).expect("a drill");
+    for angle in [180.0, 180.0 - 1e-10, 180.0 - FLAT_DRILL_ANGLE_TOL, 180.0 + 1e-10] {
+        assert!(is_flat_drill_angle(angle), "angle {angle} should be flat");
+        assert!(Tool { tip_angle: angle, ..drill.clone() }.is_flat_drill(), "drill at {angle} should be flat");
+    }
+    for angle in [180.0 - 1e-8, 179.5, 118.0, 0.0, -180.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(!is_flat_drill_angle(angle), "angle {angle} should not be flat");
+        assert!(!Tool { tip_angle: angle, ..drill.clone() }.is_flat_drill(), "drill at {angle} should not be flat");
+    }
+    for kind in KINDS {
+        if kind == ToolKind::Drill {
+            continue;
+        }
+        let non_drill = Tool { kind, tip_angle: 180.0, ..drill.clone() };
+        assert!(!non_drill.is_flat_drill(), "non-drill {kind:?} at 180 must not be flat_drill");
+    }
+}

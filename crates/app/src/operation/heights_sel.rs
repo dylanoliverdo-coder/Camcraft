@@ -26,7 +26,10 @@
 //! other reference. A selection that yields no finite Z refuses by name
 //! - never a silent 0.
 
+use std::sync::Arc;
+
 use super::*;
+use crate::schema::Location;
 
 /// The empty-pick-list refusal, quoted by the command door and by
 /// generation alike.
@@ -71,19 +74,44 @@ pub fn selection_z_range(
     }
 }
 
-/// The picks' half of [`selection_z_range`].
+#[path = "heights_sel_memo.rs"]
+mod memo;
+pub(crate) use memo::{holds as picks_z_memo_holds, prune as prune_picks_z_memo};
+
+/// The picks' half of [`selection_z_range`], memoized by exact geometry pointer and pose.
 fn picks_z_range(world: &World, setup: Option<&str>, items: &[GeoSel]) -> Result<(f64, f64), &'static str> {
     if items.is_empty() {
         return Err(SELECTION_EMPTY);
     }
+    let Some(bodies) = memo::bodies_of(world, setup, items) else {
+        return picks_z_range_fresh(world, setup, items);
+    };
+    if let Some(span) = memo::find(items, &bodies) {
+        return Ok(span);
+    }
+    let span = picks_z_range_fresh(world, setup, items)?;
+    memo::keep(items, bodies, span);
+    Ok(span)
+}
+
+fn picks_z_range_fresh(world: &World, setup: Option<&str>, items: &[GeoSel]) -> Result<(f64, f64), &'static str> {
     let mut lo = f64::INFINITY;
     let mut hi = f64::NEG_INFINITY;
+    let mut per_entity: std::collections::HashMap<&str, (Arc<crate::geometry::feature::Features>, Location)> =
+        std::collections::HashMap::new();
     for g in items {
-        let entity = model::find_by_name(world, &g.entity)
-            .ok_or("a picked entity is gone - re-pick the selection")?;
-        let features = model::features_of(world, &entity)
-            .ok_or("a picked entity carries no geometry - re-pick the selection")?;
-        let loc = crate::setup_align::pose_in(world, &entity, setup).unwrap_or_default(); // #326
+        let (features_arc, loc) = match per_entity.entry(g.entity.as_str()) {
+            std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
+            std::collections::hash_map::Entry::Vacant(v) => {
+                let entity = model::find_by_name(world, &g.entity)
+                    .ok_or("a picked entity is gone - re-pick the selection")?;
+                let features = model::features_of(world, &entity)
+                    .ok_or("a picked entity carries no geometry - re-pick the selection")?;
+                let loc = crate::setup_align::pose_in(world, &entity, setup).unwrap_or_default(); // #326
+                v.insert((features, loc))
+            }
+        };
+        let (features, loc) = (features_arc.as_ref(), *loc);
         let mut take = |vi: u32| {
             if let Some(p) = features.verts.get(vi as usize) {
                 let w = transform_point(Point3::new(p[0], p[1], p[2]), loc.pos, loc.rot);
@@ -98,7 +126,7 @@ fn picks_z_range(world: &World, setup: Option<&str>, items: &[GeoSel]) -> Result
                 f.loops.iter().flat_map(|l| l.verts.iter()).for_each(|&v| take(v));
             }
             FeatureSel::Patch(pid) => {
-                let p = feature::patches(&features)
+                let p = feature::patches(features)
                     .into_iter()
                     .find(|p| p.id == pid)
                     .ok_or(gone)?;
@@ -107,11 +135,11 @@ fn picks_z_range(world: &World, setup: Option<&str>, items: &[GeoSel]) -> Result
                 }
             }
             FeatureSel::Vertex(vid) => {
-                take(feature::resolve_vertex(&features, vid).ok_or(gone)?);
+                take(feature::resolve_vertex(features, vid).ok_or(gone)?);
             }
             FeatureSel::Chain(cid) => {
-                let c = crate::model::resolve_chain(&features, cid).ok_or(gone)?;
-                for p in feature::chain_points(&features, &c) {
+                let c = crate::model::resolve_chain(features_arc, cid).ok_or(gone)?;
+                for p in feature::chain_points(features, &c) {
                     let w = transform_point(Point3::new(p[0], p[1], p[2]), loc.pos, loc.rot);
                     lo = lo.min(w.z);
                     hi = hi.max(w.z);
@@ -309,5 +337,43 @@ mod tests {
         assert_ne!(digest(&world, &sel, &lo), digest(&world, &fixed, &lo), "the tag is its own");
         let bot = face(Height::of(HeightReference::BottomOfSelection, 25.0));
         assert_ne!(digest(&world, &sel, &lo), digest(&world, &bot, &lo), "the two ends differ");
+    }
+
+    /// A document whose mesh a kept span names, on this thread or another.
+    fn kept_span(name: &str) -> std::sync::Weak<[Triangle]> {
+        let world = crate::world::new_world();
+        let mut h = History::default();
+        h.execute(&world, ImportModel::from_mesh(name, cube(Point3::ZERO, Point3::new(2.0, 2.0, 5.0))));
+        let e = model::find_by_name(&world, name).expect("the model");
+        let fid = model::features_of(&world, &e).expect("features").faces.first().expect("a face").id;
+        let picks = SrcRef::Selection(vec![GeoSel { entity: name.into(), feature: FeatureSel::Face(fid) }]);
+        assert!(selection_z_range(&world, None, &picks).is_ok());
+        let w = Arc::downgrade(&model::facets_of(&world, &e).expect("facets"));
+        assert!(memo::holds(&w), "the span is kept");
+        drop((h, world));
+        w
+    }
+
+    /// #6629: a closed document leaves the kept spans, without a later
+    /// span lookup, also when another thread kept the span.
+    #[test]
+    fn a_closed_document_frees_its_kept_selection_spans() {
+        let here = kept_span("closed_here");
+        let there = std::thread::spawn(|| kept_span("closed_there")).join().expect("the worker");
+        for w in [&here, &there] {
+            assert_eq!(w.strong_count(), 0, "the document let go of the mesh");
+        }
+        crate::world::forget_closed_document();
+        assert!(!memo::holds(&here), "no kept span holds this thread's allocation");
+        assert!(!memo::holds(&there), "nor the worker's");
+    }
+
+    /// #6629: a new document prunes the kept spans too.
+    #[test]
+    fn a_new_document_frees_the_kept_selection_spans() {
+        let gone = kept_span("replaced");
+        assert_eq!(gone.strong_count(), 0);
+        let _empty = crate::world::new_world();
+        assert!(!memo::holds(&gone), "no kept span holds the old allocation");
     }
 }

@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use super::{
-    AgieJob, AgieSide, ExportedJob, contour, export_with_review, iso, publish, valid_name,
+    AgieJob, AgieSide, ExportedJob, contour, export_with_review, iso, publish, separation, valid_name,
 };
 use crate::agie_setup::{GROUP_HEIGHT_UM, GroupPunch, MAX_PUNCH_WORKS, PunchGroup20, Quality};
 
@@ -47,9 +47,7 @@ pub fn export_group_with_review(
         [job] => return export_with_review(job, destination, program, separation_length_mm),
         [first, ..] => first,
     };
-    if separation_length_mm != 1.0 {
-        return Err("Set the separation cut length (separationLengthMm) to 1.0 mm for this closed contour. A zero or unspecified separation cannot pass the control formal check".into());
-    }
+    separation::check(false, separation_length_mm)?;
     if !valid_name(program) {
         return Err("The job program name must be a non-reserved 1–8 character DOS name starting with a letter and using uppercase letters or digits".into());
     }

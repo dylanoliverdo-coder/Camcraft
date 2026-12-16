@@ -127,13 +127,11 @@ fn collect(world: &World, name: &str, with_moves: bool, keep: impl Fn(&Option<St
             e.entity_view(world)
                 .try_get::<&crate::schema::Toolpath>(|t| {
                     let cut = !t.path.moves.is_empty();
-                    (cut, t.path_sig(), if cut && with_moves { t.path.moves.clone() } else { Vec::new() }, t.path.comps.is_empty())
+                    (cut, t.path_sig(), if cut && with_moves { super::stock_state::copy_moves(&t.path.moves) } else { Vec::new() }, t.path.comps.is_empty())
                 })
                 .unwrap_or((false, 0, Vec::new(), false))
         };
-        let flat_drill = tool.as_ref().is_some_and(|t| {
-            t.kind == crate::tools::ToolKind::Drill && (t.tip_angle - 180.0).abs() <= 1e-9
-        });
+        let flat_drill = tool.as_ref().is_some_and(crate::tools::Tool::is_flat_drill);
         let cone = tool
             .as_ref()
             .filter(|t| matches!(t.kind, crate::tools::ToolKind::Taper | crate::tools::ToolKind::Drill))
@@ -188,59 +186,55 @@ fn collect(world: &World, name: &str, with_moves: bool, keep: impl Fn(&Option<St
 }
 
 /// One predecessor's contribution to the digest: a never-cutting
-/// operation names itself and nothing else (its tool's size is as
-/// irrelevant to this stamp as its moves - inert data law), a cutting
-/// one contributes the path it would post and the atom that would
-/// carve it.
+/// operation contributes nothing (#6551: every reader of the chain
+/// filters on `cut`, so its name, kind and tool are inert data - its
+/// delete must not make a later operation stale), a cutting one
+/// contributes the path it would post and the atom that would carve it.
 pub(super) fn digest_of(ahead: &[Ahead]) -> u64 {
     use std::hash::Hasher;
     let mut h = std::hash::DefaultHasher::new();
     h.write(b"camcraft-rest-v1");
-    for a in ahead {
+    for a in ahead.iter().filter(|a| a.cut) {
         h.write(a.name.as_bytes());
         // The kind (review N3): the prior plan and the pilot and turned
         // credits branch on it (Facing, Drill, the turning family).
         h.write_u8(a.kind.info().tag);
-        if a.cut {
-            h.write_u8(1);
-            h.write_u64(a.path);
-            h.write(&a.radius.to_bits().to_le_bytes());
-            h.write_u8(u8::from(a.ball));
-            if a.flat_contour {
-                h.write(b"straight-contour-proof-v1");
-            }
-            // The cone's slope is part of the atom the grid depends
-            // on, so a re-coned chamfer mill churns the stamp.
-            match a.cone {
-                Some(c) => {
-                    h.write_u8(1);
-                    h.write(&c.to_bits().to_le_bytes());
-                }
-                None => h.write_u8(0),
-            }
-            // The bull's corner (M13.1) is atom too; only a bull
-            // writes the byte, so every other stamp hashes unchanged.
-            if let Some(c) = a.corner {
-                h.write_u8(2);
+        h.write_u8(1);
+        h.write_u64(a.path);
+        h.write(&a.radius.to_bits().to_le_bytes());
+        h.write_u8(u8::from(a.ball));
+        if a.flat_contour {
+            h.write(b"straight-contour-proof-v1");
+        }
+        // The cone's slope is part of the atom the grid depends
+        // on, so a re-coned chamfer mill churns the stamp.
+        match a.cone {
+            Some(c) => {
+                h.write_u8(1);
                 h.write(&c.to_bits().to_le_bytes());
             }
-            // The insert's nose is atom too (#89 review).
-            if let Some(n) = a.nose {
-                h.write_u8(3);
-                h.write(&n.to_bits().to_le_bytes());
-            }
-            // A grooving blade's width is atom too (#2878).
-            if a.band > 0.0 {
-                h.write_u8(4);
-                h.write(&a.band.to_bits().to_le_bytes());
-            }
-            // #3902: a 180-degree flat-bottom drill credits a flat cylinder
-            // rather than the 118-degree fallback for an unstated point.
-            if a.flat_drill {
-                h.write_u8(5);
-            }
-        } else {
-            h.write_u8(0);
+            None => h.write_u8(0),
+        }
+        // The bull's corner (M13.1) is atom too; only a bull
+        // writes the byte, so every other stamp hashes unchanged.
+        if let Some(c) = a.corner {
+            h.write_u8(2);
+            h.write(&c.to_bits().to_le_bytes());
+        }
+        // The insert's nose is atom too (#89 review).
+        if let Some(n) = a.nose {
+            h.write_u8(3);
+            h.write(&n.to_bits().to_le_bytes());
+        }
+        // A grooving blade's width is atom too (#2878).
+        if a.band > 0.0 {
+            h.write_u8(4);
+            h.write(&a.band.to_bits().to_le_bytes());
+        }
+        // #3902: a 180-degree flat-bottom drill credits a flat cylinder
+        // rather than the 118-degree fallback for an unstated point.
+        if a.flat_drill {
+            h.write_u8(5);
         }
     }
     h.finish()

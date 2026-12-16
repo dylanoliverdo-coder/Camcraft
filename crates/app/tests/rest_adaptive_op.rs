@@ -23,6 +23,8 @@ mod pocket_support;
 mod followups;
 #[path = "rest_adaptive_op/refusals_and_roundtrip.rs"]
 mod refusals_and_roundtrip;
+#[path = "rest_adaptive_op/sources_across_setups.rs"]
+mod sources_across_setups;
 
 use camcraft_app::cl::{MoveKind, Toolpath};
 use camcraft_app::commands::{

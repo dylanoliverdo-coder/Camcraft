@@ -49,6 +49,7 @@ fn notch_op(world: &World, p: &Pocket, kind: OpType) -> Operation {
         coolant: Default::default(),
         after: Default::default(),
         suppressed: false,
+        spindle_rpm: None,
     }
 }
 

@@ -21,12 +21,19 @@ Rotary Parallel uses Top and Bottom as radii about the axis.
 
 | Order | Operation | Kind | What it does |
 | --- | --- | --- | --- |
-| 1 | Wrap rough | Rotary Offset | Cuts the outer stock and leaves about 0.3 mm radially on the plain skin |
+| 1 | Wrap rough | Rotary Offset | Cuts the outer stock, leaves about 0.1 mm radially on the plain skin, and cuts one level in the groove |
 | 2 | Wrap finish | Rotary Parallel | Passes along X and steps around the bar; it also finishes the two end faces |
 | 3 | Groove rings | Rotary Contour | Rings around the axis from X−5 to X5, over the groove |
 
-`Wrap rough` uses a 1 mm radial stepdown and requests 0.3 mm of radial stock to leave.
-The recorded cutting tip radii are 10.292 to 10.301 mm over the nominal 10 mm skin.
+`Wrap rough` uses a 0.25 mm radial stepdown and requests 0.1 mm of radial stock to leave.
+The recorded cutting tip radii are 9.842 to 10.851 mm.
+The lowest level on the plain skin is at 10.1 mm, over the nominal 10 mm skin.
+The next level, at 9.85 mm, fits only in the groove: its cuts stay within 0.4 mm of X0.
+The cutting tip radii of the groove level are 9.842 to 9.851 mm.
+A roughing level must fit the full 6 mm tool width plus the stock to leave.
+The levels below 9.85 mm are too narrow for that, and the operation names them in a note.
+Rotary Offset refuses when stock stands in a groove and no level cuts there (issue #6168).
+With a 1 mm stepdown and 0.3 mm of stock to leave, no level fits in this groove, and the operation refuses.
 
 Rotary Parallel finishes each free end face down to the A centreline.
 The tool must reach the centreline from the stock radius.

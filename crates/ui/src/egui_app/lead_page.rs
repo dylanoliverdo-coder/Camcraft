@@ -55,6 +55,7 @@ fn link_idx(l: Link) -> usize {
         Link::Clearance => 0,
         Link::Retract => 1,
         Link::KeepDown => 2,
+        Link::Auto => 3,
     }
 }
 
@@ -62,6 +63,7 @@ fn link_of(i: usize) -> Link {
     match i {
         1 => Link::Retract,
         2 => Link::KeepDown,
+        3 => Link::Auto,
         _ => Link::Clearance,
     }
 }
@@ -151,7 +153,7 @@ fn linking_group(ui: &mut Ui, u: Unit, tag: &str, entry: Option<Entry3D>, links:
             "the tool stays at depth only where the link is proved clear of the part; every other link lifts to Clearance Z because Hop below clearance is off",
         )
     };
-    let link_names = ["Clearance plane", retract_label, "Keep down"];
+    let link_names = ["Clearance plane", retract_label, "Keep down", "Auto"];
     let mut t_idx = links.transition.map_or(0, |e| entry_idx(e) + 1);
     prop_row(ui, "Level to level", |ui| combo(ui, &format!("{tag}_transition"), &mut t_idx, &TRANSITIONS));
     links.transition = t_idx.checked_sub(1).map(entry_of);
@@ -183,10 +185,12 @@ fn linking_group(ui: &mut Ui, u: Unit, tag: &str, entry: Option<Entry3D>, links:
     check_row(ui, "Equal depth steps", &mut links.approach.equal_steps);
     hint(ui, "the same number of levels, each step the same depth, none over the stepdown");
     let mut l_idx = link_idx(links.level);
-    prop_row(ui, "Between levels", |ui| combo(ui, &format!("{tag}_level_link"), &mut l_idx, &link_names));
+    // #6548: only the 2D Contour offers Auto (stay down on closed rings where proved).
+    let level_names = if tag == "c" { &link_names[..] } else { &link_names[..3] };
+    prop_row(ui, "Between levels", |ui| combo(ui, &format!("{tag}_level_link"), &mut l_idx, level_names));
     links.level = link_of(l_idx);
     let mut p_idx = link_idx(links.pass);
-    prop_row(ui, "Between passes", |ui| combo(ui, &format!("{tag}_pass_link"), &mut p_idx, &link_names));
+    prop_row(ui, "Between passes", |ui| combo(ui, &format!("{tag}_pass_link"), &mut p_idx, &link_names[..3]));
     links.pass = link_of(p_idx);
     if links.level == Link::KeepDown || links.pass == Link::KeepDown {
         auto_value(ui, "Max stay-down distance", "No limit", &mut links.max_stay_down, "no limit", 50.0, |ui, v| {

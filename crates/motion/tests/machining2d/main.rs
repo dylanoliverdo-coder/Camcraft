@@ -2,7 +2,12 @@
 //! Provenance: Cargo's directory-suite layout; each module is a former flat suite and keeps its own
 //! header and coverage paragraph, which the gate reads through this file.
 
+#[path = "../common/mod.rs"]
+mod common;
+
 mod arc_floor_sites;
+mod arc_touch_bound;
+mod closed_parts;
 mod corner_arc_radius;
 mod corner_blend;
 mod corner_blend_arc;
@@ -12,6 +17,7 @@ mod face_blend;
 mod face_concave_holes;
 mod face_holes;
 mod face_keep;
+mod face_keep_swept;
 mod face_start_exit;
 mod golden_undercut;
 mod headless_bin;

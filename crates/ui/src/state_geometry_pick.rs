@@ -8,6 +8,14 @@ use camcraft_app::operation::GeoSel;
 use crate::state::{ErrorScope, State};
 
 impl State {
+    /// Drop the viewport's pick highlight (#6366): a cancelled picker or an
+    /// undone or redone step must not leave the old pick lit until the
+    /// pointer moves. The next hover pass draws what is under the cursor.
+    pub(crate) fn clear_pick_highlight(&mut self) {
+        self.hover = None;
+        self.hover_mesh = None;
+    }
+
     /// Run `SetOperationGeometry`. With `replace`, first undo the step the
     /// previous pick made - only if it is still the newest - so a
     /// double-click is one undo step, never two.

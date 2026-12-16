@@ -75,6 +75,7 @@ fn hole(origin: Point3, dir: Point3, floor_d: f64) -> CrossHole {
 fn op(cross: Vec<CrossHole>) -> Operation {
     Operation {
         tool: "DR-0400".into(),
+        spindle_rpm: None,
         src: SrcRef::Entity("bar".into()),
         params: OpParams::Drill {
             break_through: None,

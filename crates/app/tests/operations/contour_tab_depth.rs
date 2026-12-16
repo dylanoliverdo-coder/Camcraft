@@ -96,6 +96,7 @@ fn generate_refuses_a_stored_tall_tab() {
         coolant: Default::default(),
         after: Default::default(),
         suppressed: false,
+        spindle_rpm: None,
     };
     let why = operation::generate(&world, &op, "").map(|_| ()).expect_err("no path").to_string();
     assert!(why.contains(WHY), "{why}");

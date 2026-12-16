@@ -83,7 +83,7 @@ pub fn check_server_id(id: &str) -> Result<(), String> {
 pub fn from_list(server_id: &str, rows: &[Value]) -> Result<(Vec<ExternalTool>, Vec<String>), String> {
     check_server_id(server_id)?;
     let built_in: BTreeSet<String> =
-        registry::list().iter().filter_map(|t| t["name"].as_str().map(str::to_owned)).collect();
+        registry::list(false).iter().filter_map(|t| t["name"].as_str().map(str::to_owned)).collect();
     let (mut tools, mut refused, mut seen) = (Vec::new(), Vec::new(), BTreeSet::new());
     for (index, row) in rows.iter().enumerate() {
         match read(server_id, row) {

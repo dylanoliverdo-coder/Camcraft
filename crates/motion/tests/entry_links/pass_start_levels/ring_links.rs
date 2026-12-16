@@ -184,12 +184,9 @@ fn dogbone_start_side_lifts() {
     }
 }
 
-/// #3747 pin: a fixture (a clamp in the band) across the in-plane link
-/// gives a lift, the note names the fixture, and the clamp is not cut.
-#[test]
-fn lift_reason_is_named() {
-    let part = disc_part();
-    let spec = AvoidSpec {
+/// The clamp of the fixture cases: a box 4 x 10 in the band above the disc.
+fn clamp_spec() -> AvoidSpec {
+    AvoidSpec {
         items: vec![AvoidItem {
             label: "clamp".into(),
             tris: box_facets([-2.0, 20.0, -10.0], [2.0, 30.0, 5.0]),
@@ -205,18 +202,30 @@ fn lift_reason_is_named() {
             holder_len: 20.0,
         }),
         clearance: 0.5,
-    };
+    }
+}
+
+/// The disc in the box with the clamp of [`clamp_spec`], from `start`.
+fn clamp_plan(spec: &AvoidSpec, start: PassStart) -> Toolpath {
     let mut p = params();
     p.stepover = 2.0;
+    pocket_avoid_started_on(
+        &band(&disc_part()),
+        &p,
+        spec,
+        &CornerRelief::default(),
+        &side(start),
+    )
+    .expect("plan")
+}
+
+/// #3747 pin: a fixture (a clamp in the band) across the in-plane link
+/// gives a lift, the note names the fixture, and the clamp is not cut.
+#[test]
+fn lift_reason_is_named() {
+    let spec = clamp_spec();
     for start in [PassStart::Inside, PassStart::Outside] {
-        let path = pocket_avoid_started_on(
-            &band(&part),
-            &p,
-            &spec,
-            &CornerRelief::default(),
-            &side(start),
-        )
-        .expect("plan");
+        let path = clamp_plan(&spec, start);
         let hits = avoid_hits(&path, &spec, AVOID_VERIFY_TOL).expect("verify");
         assert!(hits.is_empty(), "{start:?}: the clamp is touched: {hits:?}");
         let (up, _) = lifts(&path);
@@ -241,5 +250,29 @@ fn lift_reason_is_named() {
             "{start:?}: no link leaves the area: {:?}",
             path.notes
         );
+    }
+}
+
+/// #3867 pin of the edge route (#3824): where the straight chord of a ring
+/// link hits the clamp, crosses a planned cut or leaves the band, the link
+/// walks along the edge of the area and stays down. The walk cuts nothing
+/// outside the band, does not touch the clamp and crosses no feed. With the
+/// edge route taken out, the same plans lift 3 times (Inside) and 26 times
+/// (Outside), against 2 and 1 with it.
+#[test]
+fn edge_route_keeps_the_clamp_links_down() {
+    let spec = clamp_spec();
+    for (start, most) in [(PassStart::Inside, 2), (PassStart::Outside, 1)] {
+        let path = clamp_plan(&spec, start);
+        let (up, _) = lifts(&path);
+        assert!(
+            up <= most,
+            "{start:?}: {up} lift(s), more than the {most} that the edge route leaves: {:?}",
+            path.notes
+        );
+        let hits = avoid_hits(&path, &spec, AVOID_VERIFY_TOL).expect("verify");
+        assert!(hits.is_empty(), "{start:?}: the clamp is touched: {hits:?}");
+        mask("ring_links_clamp", &band(&disc_part()), &path).assert_no_overcut();
+        assert_no_crossing(&format!("clamp {start:?}"), &path);
     }
 }

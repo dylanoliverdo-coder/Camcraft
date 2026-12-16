@@ -197,7 +197,7 @@ fn generate(world: &World, style: camcraft_app::multiaxis::RotaryLinkStyle) -> R
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     camcraft_app::operation::generate(world, &op, "B")
         .map(|_| ())

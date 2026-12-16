@@ -124604,3 +124604,11930 @@ the Browser row and `frame_memo`'s stamp read.
 **Cost to change.** Add a row to the `FIELDS` table in `panes/op_field_search.rs`; a test reads it against the live page.
 
 **Apply after a pick.** A numeric field with the focus lights Apply (`numeric::editing`: the buffer may hold an edit that is not in the draft yet). A pick focuses the field, so Apply lights, and it goes dark when the focus leaves. The draft stays equal to the stored operation; a test pins both.
+
+## v0.32.0 - decisions gathered at the cut
+
+## #853 - Interface languages: English-keyed catalogues, a bundled CJK face, and the seams a translation rides
+
+**Scope of this entry (Part 1, #4255).** This PR lands the language core and
+its zh-CN data only. The bundled font, the View-door picker, the `prefs.json`
+`language` key and the translated seams/snapshot described below belong to
+Part 2 (#4256 / PR #4259) and Part 3 (planned); they are recorded here as the
+shape of the whole pilot, not as files this PR adds.
+
+**What was decided.** A pilot of the multi-language direction, one complete
+language (Simplified Chinese) end to end:
+
+- A new dependency-free crate, `camcraft-i18n`, holds `Lang`, the catalogue
+  reader and the lookup (`tr`, `tr_in`, `count`, `set_lang`,
+  `init_from_env`, `missing`, `report`). The crate has no runtime dependency:
+  it is a leaf, and no other crate in this PR depends on it. Part 2 will make
+  `camcraft-ui` depend on `camcraft-i18n` **directly** (`ui -> i18n`);
+  `camcraft-app` does not depend on `camcraft-i18n`. The graph stays acyclic.
+- **English is the key.** A catalogue line is `"English source" = "translation"`,
+  so a miss shows the English string (never a key, never a blank), and a
+  rewording in the source degrades to English until a translator follows it.
+  Transported CL/G-code/project text never passes through the lookup.
+- The catalogue is `assets/i18n/zh-CN.toml` (3 638 pairs), checked without a
+  build by `scripts/i18n/check.py`, with a translator's guide beside it.
+- The language follows the system locale on first start (`LC_ALL`, then
+  `LC_MESSAGES`, then `LANG`). The View door carries a **Language** list -
+  *Follow system*, English, 简体中文 - which switches at once and writes the
+  pin to `prefs.json` beside the theme (`language`, absent = follow the
+  system). `CAMCRAFT_LANG` (BCP 47: `zh`, `zh-CN`, `zh_Hans`) overrides both
+  for that run. The picker adds rows to an existing painted door rather than a
+  new ribbon cell, so the English window's pixels do not move. English
+  installs no font and translates no string, so it is byte-identical to
+  before.
+- A translated language installs `NotoSansSC-Regular-Subset.ttf` (Noto Sans
+  SC 400, OFL 1.1) first in `Proportional`, so Latin, digits and hanzi in one
+  label share one face and one line height. The subset is GB2312 plus
+  punctuation: 8 090 code points, 2.3 MB, reproducible from the upstream
+  variable font with `scripts/fonts/subset_sc.py`.
+- Translation happens at five seams, not at 4 600 call sites: the property
+  grid (`label_cell`, `group`, `action_bar`), the model tree (`t_row`), the
+  ribbon (`text_of`, `caption`, dropdown rows, machine tabs), the operation
+  tabs, and a handful of page details.
+
+**Why.**
+
+- The maintainer's goal in #853 starts with "English as the source and
+  fallback". English-as-key is the smallest shape that keeps that promise
+  and needs no dependency, against #853's own warning that the mechanism
+  "adds a dependency, so it needs a decision". If the maintainer prefers
+  Fluent, only `crates/i18n` changes: every call site already says `tr`.
+- The seams are where nearly every label funnels, so a five-file change
+  covers the ribbon, the tree, every property page and its footer. The
+  remaining work (hints, status line, app refusals, panel titles) is listed
+  in `docs/I18N.md` rather than half-done.
+- Layout: the worry was that Chinese would break the fixed ribbon cells. The
+  measurement says otherwise - at 11 px the English operation captions
+  already overflow the 74 px cell in 13 of 42 cases (`Multi-Axis Contour`
+  = 101 px), while their Chinese translations measure 33-55 px. Two tests
+  pin it: every translated ribbon caption fits the cell, and the translated
+  set is narrower in aggregate than the English one. The snapshot
+  `tests/snapshots/egui_app_zh.png` shows the whole window in Chinese.
+
+**What was considered and dropped.**
+
+- Rewriting call sites to symbolic keys (`ribbon.save`): every string would
+  need a name, and a missing one would show a key. Dropped for this pilot.
+- A separate languages page or a new ribbon cell: the door already exists and
+  is where panel/view choices live; a new cell would move the English ribbon's
+  pixels for every user, including those who never change language.
+- Shipping the full Noto Sans SC (16 MB) or the whole CJK TTC: the subset
+  carries every shipped string, which a test proves by reading the TTF
+  `cmap`; a rare hanzi outside GB2312 falls back to a box like any missing
+  glyph in any app.
+- Translating the app's refusal and diagnostic sentences now: #853 requires
+  each to keep a stable name or code so issue reports and tests still match,
+  which is its own change.
+
+**Cost to change later.** The catalogue format and the lookup live in
+`crates/i18n`; swapping them for Fluent replaces that crate and keeps every
+`tr` call site. Adding a language is a row in the `crates/i18n` `REGISTRY`, a
+catalogue file and, if the script is not covered, one font; `ALL`, locale
+parsing, the cache and the picker all read that row, with no call-site change.
+The seams are ordinary functions, so widening the translated surface is
+additive.
+
+## #987 - Thread form model and the Whitworth depth law (slice 1)
+
+**Decided.**
+
+1. A thread mill states its form in a new field, `Tool::thread_form`
+   (`camcraft_tools::thread_form::ThreadForm`: `Iso60`, `Whitworth55`).
+   The flank angle alone does not name a form: two standards can share an
+   angle (ISO metric and NPT at 60 degrees, Whitworth and BSPT at 55).
+2. The form door (`thread_mill::form_refusal`) passes a mill only when
+   `tip_angle` agrees with the angle of the stated form. A 55-degree
+   record that states no form reads as the ISO form and stays refused, as
+   before this change. The message names the form to state.
+3. The depth law of the Whitworth form is `0.640327 x pitch`, for a hole
+   and for a boss. The source is the public Whitworth profile (BS 84,
+   ISO 228-1): triangle height `H = 0.960491 x pitch`, with one sixth of
+   `H` rounded away at the crest and at the root.
+4. Each reading takes the depth from the form: the ride
+   (`ThreadParams::depth`), the operation door, the bore grant
+   (`thread_rims::thread_bores`), the root cutter, the simulated radius
+   (`thread_op::sim_radius`, `tool_law::cutting_radius`), the tool sanity
+   law and the drawn teeth.
+5. A tap keeps the ISO depth in `tool_law::cutting_radius`, also when its
+   record states a different form. No tap of a different form is cut.
+6. The file key `thread_form` is additive, with no project version step.
+   It is written only for a form that is not `iso60`. A missing key reads
+   as `iso60`. A word that has no depth law does not read: the reader
+   names the two words that it accepts. An MCP `edit_tool` patch that
+   states `"thread_form": "iso60"` is accepted and written as absent, as
+   `"cutter_hand": "right"` is.
+7. The tool stamp digests one byte for the form, only for a form that is
+   not `iso60`. No stamp of an ISO mill moves.
+8. `ThreadForm` is in `camcraft-tools`. `camcraft-motion` already depends
+   on that crate and re-exports the type. No new dependency edge.
+9. This pull request adds no form row to the tool editor. The editor
+   carries the form of a tool through an edit without a change. A
+   Whitworth mill comes from the tool JSON (project file, tool library,
+   the MCP tool definition) or from a catalog asset.
+
+**Why.**
+
+- A wrong depth is a gouge or a thread that does not fit. One law for
+  each form, read by each check, keeps the ride and the gouge readings in
+  agreement.
+- The lead-arc law became tighter with the form: a tooth that is `dz`
+  off the helix must be `dz / tan(half angle)` out of the groove
+  (`1.921 x dz` at 55 degrees, `1.732 x dz` at 60 degrees). The test
+  `the_teeth_never_leave_the_thread_form_on_the_lead_arcs` now runs for
+  the two forms with that factor.
+- A build before this change reads a Whitworth mill as a 55-degree ISO
+  record and refuses its Thread operation by name. Thus the additive key
+  is safe without a version step.
+- A stamp byte only for a form that is not the default follows the
+  `tip_form` digest (#3368). The cached paths of the example catalog stay
+  valid.
+
+**Dropped.**
+
+- A form read from `tip_angle` alone. It cannot tell a parallel thread
+  from a taper pipe thread of the same angle (slice 5 of #987).
+- A project version step for the key. It gives no more safety than the
+  refusal by an older build.
+- A form row in the tool editor and a form-aware infeed hint on the
+  Thread page. These are UI work with screenshots. The hint of the Thread
+  page still shows the ISO numbers for a Whitworth mill.
+- Trapezoidal, ACME and taper pipe forms, pitch entry in threads per
+  inch, and catalog tools of the new form (slices 2 to 6 of #987).
+
+**A reading that is new, with its cause.**
+
+- In that test, the lead-in of a hole is on the helix within `2e-6` mm
+  for the ISO form (not changed) and within `5e-6` mm for the Whitworth
+  form. The measured value is `2.7e-6` mm. The cause is the micron
+  lattice of the path: the Whitworth pass radius `2.240122625` is written
+  as `2.240123`. Near the axis (0.09 mm from it) that half micron turns
+  the angle. The tooth is 2.15 mm out of the groove at that point.
+
+**The lead-arc law at a long lead (review of head 58b756307).**
+
+- Found: a boss thread with several starts has a long lead for the same
+  groove. The review measured a Whitworth thread (pitch 3, 8 starts, a
+  2.75 mm boss radius, a 6 mm mill) that the generator posted with its
+  lead arcs 0.074 mm short of the form at a final-pass midpoint.
+- Chosen: a refusal by name, not a new lead. `machining2d::
+  boss_lead_refusal` (module `thread_lead_law`) evaluates the quarter lead
+  arc beside a boss for each pass radius of the ride. At each sampled arc
+  angle the tooth must have backed out radially by `lag / tan(half the
+  form angle)`, where `lag` is its axial error off the helix, unless it
+  has backed out by the pass depth (its crest is then outside the boss's
+  major circle). `ThreadParams::validate` and the app door
+  (`thread_op::door`, asked at create and edit) call the same function,
+  so they refuse with the same words. The message names the lead, the
+  starts, the pitch, the shortfall, the form and the boss, and says to cut
+  fewer starts. A hole is not judged: its lead-in leaves the axis on the
+  helix itself.
+- Why: it is the smallest correct change. A new lead construction (a
+  shorter arc, or a lead arc of another radius) moves every boss thread's
+  posted moves and their goldens, and needs its own clearance proof.
+- The law is the form's, so it holds for the ISO form too. On the
+  review's boss the ISO form now takes 7 starts and refuses 8 (measured
+  0.077 mm short on the posted path before this change); the Whitworth
+  form takes 6 and refuses 7 and 8 (0.096 mm and more). The pins are in
+  `machining2d/thread_lead_tests.rs` (both forms, each allowed start
+  count, both hands, climb and conventional) and in
+  `operation/thread_form_tests.rs` (the door at the same boundary, in the
+  kernel's words).
+- Dropped: the reviewer's midpoint-only check as the law. A point near
+  the end of the arc can be shorter than the midpoint, so the law samples
+  the whole arc (400 angles). Dropped also: a law without the depth cap.
+  It refuses leads whose teeth are already outside the boss at that point.
+
+**Cost to change later.** Low. A new form is one variant with its angle,
+depth law, word and stamp byte. A change of a word of the file key needs
+a reader for the old word.
+
+## #1531 - 3D Finish Waterline takes flat end mills and bull-noses
+
+**Decided.** 3D Finish accepts a flat end mill or a bull-nose in its
+Waterline pattern only, at a stated `stepdown` (a new optional field; absent
+in every older file). The levels are planned with the cutter's own shape
+(`finishing3d::shaped_waterline`, the `shaped` module): each level is the
+outline of where the cutter's axis may not go, cut as whole closed loops
+with straight moves. Every other pattern refuses those tools by name and
+says to pick Waterline (`operation::finish3d_tool`), at creation, at a
+pattern edit or re-tool, in the tool problem the tree and the post read,
+and again at generation. A ball's behaviour does not change: its arm is
+untouched, and a ball refuses a stated stepdown by name.
+
+**Mesh.** The levels are planned on the mesh the operation reads, and the
+verdict judges the path against that mesh, as ball Waterline does. A
+default STEP import may stand up to 0.005 mm inside the true surface, so
+a path clear of the mesh may stand up to that far into the CAD. On the
+coarse meshes of our pilot this was 0.0035 to 0.0046 mm: that is this
+limit, not a planner fault. Changing the shared mesh or fidelity code was
+considered and dropped for this PR.
+
+**Verify.** Law (f) judges a flat end mill as it already judged a straight,
+upright bull-nose cut (#3808): the solid sweep of the real cutter against
+the model for gouge, any arc or tilted cut held as a gouge. The sphere
+envelope scan would have judged a flat tool as a ball, which can miss a
+gouge.
+
+**Rest (`verify::shaped_rest`).** A gouge-free flat or bull-nose Waterline
+at a stated stepdown has its rest measured; every other upright flat or
+bull-nose path still reports it unmeasured (`rest_unjudged`, holds the
+post), as before. The model is sampled on every facet in the band the
+levels cut, from the lowest level to one stepdown over the highest. For
+each sample, the distance along its outward normal to the swept cutter
+(exact sections: a level move's sweep, a vertical move's stretched
+flutes, an oblique move in poses) is the rest there. A ray that leaves
+the band through its top ends there: over the highest level, the floor of
+a next level one stepdown up bounds the step as it does between two
+levels. Without that, a convex fillet running into a top over the highest
+level read as stock the levels missed (3.6 mm on the convex pin) and held
+the post of a clean path. Where the rest is
+over the tolerance, the cutter is posed to touch the sample and backed off
+along the normal until the solid sweep finds it clear of the model; how
+far it had to back off is what that cutter cannot form there. The verdicts:
+
+- within the tolerance: clean;
+- within what the cutter cannot form: `rest_unformed`, named as a corner
+  tighter than the cutter, and it holds the post;
+- within the stepdown plus the corner radius: a step mark between levels
+  (a bull-nose's corner stands up to that off near-flat ground between two
+  levels a stepdown apart), shown as a scallop note; it does not hold the
+  post, as for every scallop. With a corner radius at or over the stepdown,
+  one missing level also fits this bound, and so does a missing highest
+  level on a slope (a wall still shows it);
+- more: an envelope finding, which holds the post.
+
+Not judged, and said so: a sample farther than the cutter radius plus the
+stepdown from every cut (a floor no level reaches, a face over the top
+level) and a sample the cutter could touch only with its tip below the
+lowest level. More than 2,000,000 samples, or a face looking down inside
+the band, report the rest unmeasured (`rest_unjudged`) rather than guess.
+
+The rest is read on the mesh, so a bull-nose reports the mesh's own
+creases in a concave fillet as rest it cannot form: an R1 corner in an R3
+fillet of 6 chords (15 degree creases) leaves 0.019 mm. At the default
+STEP chord (0.005 mm) such creases leave about 0.002 mm, under a 0.01 mm
+tolerance. The cutting moves are held in a bounding-volume tree searched
+nearest first, so each distance reads a few moves however finely the
+planner splits its round joins.
+
+Why `rest_unformed` holds the post: the material is there by geometry,
+not by choice of stepdown, and a later operation or a smaller cutter has
+to take it; holding matches how an unmeasured rest is held today. If the
+maintainers want it as a note, it is one line in `blocks_post`.
+
+**Links.** Rapids stay at or above a rapid floor 1 mm (`TRAVEL_MARGIN`)
+over the top of the model and stock; below it the tool feeds down and up
+in the column of its entry. The retract plane is raised to that floor when
+it is lower, with a note. A clearance inside the margin is refused by name.
+
+**Not read yet, refused by name.** Fill openings, ramped entries, straight
+gap links, a stated chord tolerance, area controls, picked faces, 'Do not
+touch' items and picked start or exit points. A tool that is not
+centre-cutting is refused when an entry plunges into the solid.
+
+**Cost to change.** The planner is its own module; arc fitting or ramped
+entries replace pieces of it without touching the ball rings. The rest law
+is its own module read only when the context carries the Waterline's
+stepdown (`level_stepdown`, absent for every other path). Planning time
+grows with facets times levels, and the rest check with samples times the
+cuts near each; neither is bounded beyond the sample cap.
+
+## #1690 - Retry a gate cargo step once on mid-build sccache transport failure
+
+- **What was decided:**
+  - When a non-`expect_fail`, non-stalled gate `cargo` step exits non-zero while `sccache` is active (either set by the gate or inherited via `RUSTC_WRAPPER`), `xtask::cache_probe::run_cargo_with_retry` inspects the step log for a line starting with `sccache: error:` combined with a known transport/shutdown phrase (`Failed to read response header`, `Failed to send data to or receive data from server`, `The server looks like it shut down unexpectedly`, `Connection reset by peer`, `Connection refused`, `Broken pipe`, `unexpected end of file`, `early eof`, `An existing connection was forcibly closed by the remote host`, or `The pipe is being closed`).
+  - On a match, the gate marks sccache broken (`BROKEN = true`) for the remainder of the run, preserves the failed attempt's log at `<step>.log.sccache-failed`, and retries that step exactly once with `RUSTC_WRAPPER=""` (`cache_probe::off()`).
+  - Both `exec::Run::execute` and `shard_run::Run::list` route through `cache_probe::run_gate_cargo`.
+- **Why:**
+  - The start-of-step `sccache rustc -vV` probe passes when the daemon is alive at step start, yet the daemon can crash or reset mid-build (runs 47506164727 and 47700871904).
+  - Requiring both `sccache: error:` and a transport phrase prevents retrying compiler errors, Clippy diagnostics, or test output that merely quotes an sccache message.
+  - Renaming the first attempt's log to `.sccache-failed` (not ending in `.log`) prevents `select::failed_in_dir` from misclassifying a passed retry as failed on `--failed` reruns while keeping the failure log for diagnostics.
+- **What was considered and dropped:**
+  - Retrying any non-zero exit when `sccache` is active was dropped because it would mask/slow real compiler errors and Clippy failures.
+  - Appending the retry into the same `.log` without rotating was dropped because `error: could not compile` from the first attempt would poison `select::log_failed`.
+- **Rework 1 (review of #6850):**
+  - *Chosen:* `transport_reason` now needs a real sccache client failure: a `sccache: error:` line and the transport phrase on a line that, trimmed, starts with `sccache: ` (the client prints `sccache: error: ...` then `sccache: caused by: ...`). It returns `None` when the log shows that a test harness ran (`running N tests`, `test result:`, cargo's `Running unittests ...`/`Running tests/...` but not a verbose ``Running `rustc ...` `` line, `Doc-tests `, nextest's `Starting N tests`, or a `test <name> ... ok|FAILED|ignored` line), or when it carries a rustc/Clippy diagnostic (an `error[E` line or a `--> ` span line).
+  - *Why:* the first version searched the whole log, so a failed test that printed captured client lines was retried and a green retry turned the red step green. Cargo builds every target before it runs any test, so a wrapper failure stops before the harness; rustc and Clippy diagnostics carry spans and sccache client errors do not. A mixed log stays red without a retry: a lost retry costs one rerun, a wrong retry hides a failure.
+  - *Dropped:* rejecting on cargo's `error: could not compile` (cargo prints it after a wrapper failure too); matching only `error[E` without the span line (Clippy lints have no `E` code); parsing the JSON message stream instead of the text log (the text log is what every step has).
+- **Cost to change later:**
+  - Low; localized to `xtask/src/cache_probe.rs`, `xtask/src/exec.rs`, and `xtask/src/shard_run.rs`.
+
+## #1870 - PlasmaProfile through-cut on DXF sketches with per-chain overrides
+
+- **What was decided**:
+  1. Reuse `contour_sketch_pick::collect_chains` and `ChainOverride` for `OpParams::PlasmaProfile`, adding `chain_overrides: Vec<ChainOverride>` directly to `PlasmaOp` and `PlasmaDto` (omitted from serialization and digest stamping when empty so non-sketch plasma operations preserve existing stamps and project files).
+  2. Enforce plasma centerline-only open-chain safety across both validation layers: `contour_chain_rows` refuses `Left`/`Right` and `Inside`/`Outside` on open chains for `PlasmaProfile`, and `plasma_sketch::validate_plan` refuses `PlasmaComp::Control` (`G41`/`G42`) when any open chain is present. Per-chain `reverse` flips open runs cleanly and feeds `ContourOverride` into `motion::plasma::plasma_profile_with_overrides`.
+  3. Permit standalone `Inner` cuts (`parent: None`) in `sim::verify::plasma::shape::well_formed` and construct per-contour role-aware material regions in `motion::plasma::roles::build_forbidden` when `part_solid = false` and explicit overrides differ from natural nesting parity, preserving the single `part_by_nesting` region path when natural parity holds.
+
+- **Why**: Sharing `ChainOverride`, `SketchChain`/`SketchLayer`, and `collect_chains` keeps UI/MCP/DTO behavior aligned with `2D Contour`, avoids inventing a parallel override type, keeps existing plasma digests stable, and ensures standalone hole or forced-side DXF picks are kerf-verified against the surviving plate rather than false-positiving on nesting parity.
+
+- **What was considered and dropped**:
+  - Mapping DXF sketch chains only inside `selection.rs::selection_geometry_impl`: dropped because `Contour` and sibling sketch ops already resolve through dedicated `*_sketch.rs` modules where `ChainOverride`, chord approximation error tracking, and summary notes live.
+  - Leaving `Inner` without `parent` malformed in `sim::verify::plasma`: dropped because picking a single `holes` layer or `SketchChain` hole from a DXF produces legitimate parentless inner holes whose surrounding enclosure check (`found != c.parent`) already rejects mismatched nesting.
+
+- **Cost to change later**: Confined to `crates/app/src/operation/plasma_sketch.rs`, `crates/motion/src/plasma/roles.rs`, `crates/app/src/project/plasma_dto.rs`, and one check removal in `crates/sim/src/verify/plasma/shape.rs`.
+
+## #2032 - Prove the full cutter on a 2D rest entry
+
+**What was decided:** A 2D rest pass that still has cleared stock plunges
+only where the whole cutter disc, inset by the rest margin, lies in stock
+the previous cut proved clear, then feeds in a straight line into the rest
+pass. The line stays in the pocket's legal cutter-center area, so a wall
+or an island blocks it. The nearest such point to each pass is the plunge.
+A clear tool axis is not accepted. Unknown, missing, and stale stock stay
+occupied, and a cut depth no floor proves is refused by name. No entry
+hole is assumed.
+
+The entered previous tool's opening is that proof at every depth of this
+operation: the tool is still trusted to have cut the pocket to the same
+floor. Previous-operations rest reads the proved floors, one depth at a
+time, and refuses an unreadable grid before it cuts. When the previous
+tool fits nowhere, or no earlier operation cut, the whole pocket is still
+cut by the ordinary pocket entry. That path is not a cleared-space entry
+and is not changed.
+
+**Why:** PR #1817 measured corner plunges whose axis stood on cleared
+floor while the rim met the cusp. Issue #1490 is that gouge. The rest
+rings (#1816) stay as they are; only the plunge that starts them moves.
+
+**Considered and dropped:** Reusing the adaptive rest entry module would
+couple waterline rest to a planner it does not run. Treating `cleared_links`
+as the entry would change pass links, not the plunge. Prepending the
+cleared point onto every ring of a corner would put the cutting leg back
+over cleared floor, which #1816 removed. A plunge anywhere the axis is
+clear leaves the rim in the cusp.
+
+**Cost to change:** The plunge point is the nearest proved center, not a
+search over curved approaches. A closed ring rotates its seam so that
+feed cuts neither the ring nor a neighbour. A pass that does not start
+in proved clear stock and has no such feed is refused by name, with its
+start point: keeping its own dive would plunge with no proof (review of
+PR #6024). The pocket is also refused by name when no cleared room exists
+at all (missing, stale, unproved, or smaller than the cutter). Dropped:
+keeping that dive, and narrowing the PR to part of #2032. The ladder certifies a cleared plunge against the legal
+centers, widened by the dive's wall margin, so a plunge on that
+boundary is accepted. The plunge stays inside the legal centers. The
+approach is posted as a straight feed, because folding it into the
+ring's arc fit bows that arc across the ring. A feed shorter than the
+rest reach and outside that reach is not posted: it would be a
+cleared-floor lap (#1816). It is posted after all when the pass start
+is not itself proved clear, because a dive there could meet the rest
+material by up to that short distance. A helix or a ramp needs a radius of floor
+the cleared band beside a corner ring does not have, and swinging one
+there cuts the wall, so those entries keep the rest center's own dive.
+Replacing the straight feed with a path inside the clear region would
+be a new planner.
+
+**Rework after the refusal (review of PR #6024):** The refusal stopped
+rest passes that a proved feed can enter. Two narrow changes and one
+test change, no looser proof:
+
+- An open pass whose start is a tip behind its own path (the corner
+  of a rest ring) is fed at a later vertex. It walks back to its start
+  over the same segments, then runs as planned. The feed obeys the
+  same checks as before, and a feed past the start also crosses no
+  other pass. Cost: the walked prefix is cut twice, the first time in
+  the other direction. The seat with the least feed plus twice the
+  prefix wins. Fixes `the_rest_path_cuts_what_was_left_and_keeps_the_walls`
+  (bull nose, X41.400 Y31.400) and `fig8_rest_pocket_says_pass_start_is_not_used`
+  (X34.042 Y0.211). Dropped: a cap on the prefix (a refusal is worse
+  than a longer walk back).
+- A feed that stays in the rest's reach wins over a shorter one across
+  cleared floor. The shortest feed was often 0.02 to 0.06 mm along a
+  wall, over cleared floor, and the lead the refusal posts there was a
+  cleared-floor lap (#1816). Fixes
+  `deep_corner_and_filleted_turns_clear_residue_without_cleared_floor_laps`
+  (0.13 mm). Where no such feed exists, the shortest proved feed is kept.
+- `previous_stock_to_leave_drops_cleared_floor_hole_lap` with 5.8 mm
+  left: the refusal is correct, so the test now expects it with the
+  plunge entry. The 5.8 mm band is wider than the 4 mm tool. Its inner
+  rest ring encloses all the cleared stock, so each straight feed to the
+  outer pass crosses that ring (the verifier's Crossing law), and the
+  outer pass starts in the band (X55.000 Y35.000). A dive there meets
+  0.8 mm of stock. The test still checks the 5.8 mm case with the helix
+  entry, which keeps its own dive, and the 0.3 mm case with the plunge.
+  Dropped: reordering the passes so that a pass already cut proves the
+  feed. That is a new planner, and a feed across a cut ring still
+  breaks the Crossing law.
+
+## #2070 - User post store and preview service: public app modules; draft saves of a broken script left open
+
+**Decided:** The user post folder code of #2074 moves from the MCP module
+(`mcp/post_files.rs`) to the public app module `camcraft_app::post_store`
+with no change in behaviour. The preview core moves from the MCP tool to
+the public app module `camcraft_app::post_preview` (`preview`,
+`PreviewRequest`, `ScriptPreview`, `ScriptError`). The MCP `preview_post`
+tool is now a thin wrapper over it. A script error carries its 1-based
+`line` and `column` when the engine message names them (`at line L, col C`
+for a syntax error, `user.cps:L:C` for a runtime place). The MCP answer
+adds `column` to each error and `warning_count` next to `warnings`.
+
+**Left open for the maintainer:** item 3 of the issue, "allow saving
+work-in-progress `.cps` drafts even when the script has compile errors".
+`post_store::save` still runs the script before it writes, and refuses a
+script that does not run (validate-before-write, as `machine::store` does
+for a `.mch`). This PR does not loosen that rule. A draft save needs a
+maintainer decision on one of these:
+
+- a separate draft save (for example a `drafts/` subfolder, or a
+  `.cps.draft` extension) that `list_posts`, `SelectPost` and
+  `SetSetupPost` never offer or load, with the compile status in the
+  answer;
+- or saving broken scripts as `.cps` in the user folder, and relying on
+  the front doors (`commands::post::validate`, `posting::post_setup`) to
+  refuse them at assignment and at the post.
+
+The second option puts files that cannot run in the folder that the post
+picker lists. The first option adds a second store. The post editor of
+#2071 is the first caller that needs drafts, so it is the natural place
+to decide.
+
+**Why:** mkinney's completion check names three missing parts: draft
+storage, the error column and a shared entry point for app callers. Two of
+them do not change any safety rule. The draft save does (a broken script
+written to the user posts folder), so it waits for the maintainer.
+
+**Dropped:** A `column` field in `camcraft_post::post::PostError`. The
+column is read from the engine message text, as the line already was, so
+`crates/post` does not change (open PR #6283 changes that file).
+
+**Cost to change:** A draft save is a new function in `post_store` and an
+MCP argument or tool. Its tests are new; the existing ones stay.
+
+## #2227 - read-back reads HEIDENHAIN Klartext programs
+
+### The read-back takes the reader from its input
+- **Decided:** `readback::CheckInput` has a field `klartext: Option<&KlartextOptions>`. `Some`
+  reads the program with the Klartext reader; `None` keeps the RS-274 / ISO 6983 reader with
+  `options`. The caller (the export gate of #5764 / #5859) states the dialect; read-back does not
+  guess it from the text.
+- **Why:** a guess from the text can read a program with the wrong reader. The caller knows the
+  post it ran.
+- **Dropped:** a dialect flag inside `ParseOptions` (the RS-274 options do not apply to Klartext);
+  a second entry point `check_klartext` (two entry points drift).
+- **Cost to change:** one field; `CheckInput` is built in two test helpers today
+  (`crates/gcode/tests/readback/main.rs` `Case::input`, `crates/app/tests/klartext_builtin/readback.rs`
+  `readback`).
+
+### `M140 MB MAX` is a machine-frame retract
+- **Decided:** the read-back trace marks a rapid on an `M140 MB MAX` line as a machine-frame rapid,
+  as a `G28` / `G53` rapid is in RS-274: no rule judges it, the next move has an unknown start,
+  and Z is unknown (at the machine's reference height) until a block states it. When the caller
+  states no traverse end, read-back gives the reader `READBACK_TRAVERSE_END_Z` (`1.0e5` mm,
+  `crates/gcode/src/readback/check.rs`), a Z that no rule uses (pinned by
+  `after_m140_mb_max_z_is_unknown_so_no_rule_judges_the_assumed_height` and
+  `a_cut_after_m140_mb_max_that_states_no_z_does_not_pass`). A rapid after the retract that states
+  no Z is not judged and gives no "not checked" reason: this is the rule that RS-274 read-back
+  already applies after a `G28` return of Z (`rules_motion.rs`, the arm for an unknown Z at the
+  reference height). The end of the traverse range is above the part, as the reference height is. `M140 MB <distance>` stays an ordinary work-frame rapid.
+- **Why:** the end of the traverse range is a machine position. Its work-frame Z depends on the
+  preset and the tool length, which the program does not state. The plain reader keeps its
+  refusal without `tool_axis_max_z`: a simulation must not show a guessed height.
+- **Dropped:** reading the Z from the machine file (machine frame, not work frame, without the
+  preset); refusing every program that retracts with `M140 MB MAX` (the built-in post writes it
+  at each tool change).
+- **Cost to change:** a caller that knows the work-frame traverse end passes it in
+  `KlartextOptions::tool_axis_max_z`; the trace still treats the retract as machine frame.
+
+### Klartext words are read by Klartext rules
+- **Decided:** the known-axis walk reads a Klartext line by its words: only the absolute `X`, `Y`,
+  `Z` words of an `L`, `C`, `CR` or `CT` block state an axis. `IX`/`IY`/`IZ`, `LP`, `CP`, `CC`,
+  `TOOL CALL ... Z`, `BLK FORM` and cycle parameters state none. The unit is the word of
+  `BEGIN PGM`.
+- **Why:** the RS-274 scan reads any `X`, `Y` or `Z` letter: it read `FMAX` and `MB MAX` as an X
+  word and the tool axis of `TOOL CALL 1 Z` as a Z word. A wrong "known" axis can pass a rapid
+  that read-back cannot place. Fewer known axes give "not checked", never a false pass.
+- **Dropped:** treating polar `LP` / `CP` ends as known from the pole (the pole can be
+  incremental or implicit; not needed by the built-in post, which writes `CP` only as a helix).
+- **Cost to change:** one function, `klartext_written_axes`.
+
+### A Klartext cycle call is held to the planned cycle kind
+- **Decided:** a move on a `CYCL CALL` or `M99` line carries the number of the last `CYCL DEF` of
+  a machining cycle (200, 203, 205, 206, 207; `CALLED_CYCLES` in `trace_klartext.rs`). A
+  `CYCL DEF 247` preset between a definition and its call does not replace the called cycle. Drill and spot: 200 or 203. Peck: 203 or 205. Deep: 200, 203 or 205. Rigid tap: 207, or
+  206 (a floating holder, as the post writes it with `TappingMode` floating). Floating tap: 206.
+  Bore, back-bore, ream and fine bore: no Klartext cycle (the reader reads none). Cycle 206 taps in
+  the spindle direction, so a planned right-hand tap with 206 needs M3; cycle 207 turns the spindle
+  itself and is right-hand for a positive Q239 (the reader refuses a negative one), so its
+  spindle word is not judged.
+- **Why:** the depth signs, clearances, peck and dwell of each cycle are already the reader's
+  (Q201 negative from the surface Q203, Q200 set-up clearance above it, Q204 second clearance,
+  Q202 plunging depth, Q211 dwell); the hole bottom and the column are judged by plan-match as for
+  RS-274. Only the kind of cycle was not compared.
+- **Dropped:** comparing the peck count (plan-match judges a hole by its column and lowest Z for
+  every dialect).
+- **Cost to change:** one table, `klartext_cycles`. Each arm has a test in
+  `crates/gcode/tests/readback/klartext.rs` (`a_planned_*`).
+
+### TOOL CALL n states length offset n
+- **Decided:** the Klartext reader sets the section's length offset to the tool number of
+  `TOOL CALL n`. A named tool (`TOOL CALL "NAME"`) states no number and no length offset.
+- **Why:** the control takes the tool length from tool table row n at the call; there is no
+  separate H word. Without it, plan-match left the length offset "not checked" on every Klartext
+  program.
+- **Dropped:** none.
+- **Cost to change:** one line in `blocks.rs`.
+
+### The sweep runs in the app suites, on the catalog
+- **Decided:** each milling catalog case (`2d/*`, `3d/*`, `probing/probe-face`; not
+  `2d/adaptive-pocket`, whose regeneration is a heavy-lane case) is mounted on the qualified Picomax with the Klartext
+  post, regenerated and posted. A posted program must read back whole and pass `readable`,
+  `plan-match` and `coverage`; a case that the post refuses must be listed with a part of its
+  refusal text. The plan comes from each operation's cached CL path, in the WCS frame; clearance
+  and retract are the highest planned rapid; no stock is stated (`rapid-in-stock` is not judged
+  in the sweep; it is judged in the gcode read-back suite). A tool faster than the Picomax spindle
+  (`MAX_RPM` = 9000 in `klartext_readback.rs`, from `spindle.max_speed` of
+  `assets/machines/fehlmann-picomax55.mch`) is set to it, as the post's limit refusal asks.
+- **Why:** a test needs the post and the plan of the same job: only the app has both. The post
+  golden inputs are post streams, not CL paths, so they cannot plan.
+- **Dropped:** adding Klartext to the byte-exact conformance goldens (the Picomax needs a named
+  control release and a manual change procedure that the generic stream does not carry; see the
+  exclusion note in `conformance.rs`).
+- **Cost to change:** one table (`REFUSED`) per case outcome.
+
+## #2325 - The corner arc touch law: what is not finite is a crossing
+
+**Decided.**
+
+1. *The safe answer is "not a touch".* `arc_touch` takes a pair (corner arc,
+   other chord) out of the crossing law when the chord only touches the
+   tangent at an end of the arc. A wrong "touch" lets a crossing stand in the
+   posted path. A wrong "not a touch" costs one corner its arc: the corner
+   stays sharp and the note says so. So each input the law cannot measure in
+   finite numbers reads "not a touch":
+   - `Touch::of` gives no touch (`None`) for a bracket with a point that is
+     not finite. Before, the reach was a `f64::max` fold, which drops a NaN:
+     the touch was made with a reach that skipped that point.
+   - `Touch::grazes` gives `false` when the chord in the frame of the arc end
+     (along the tangent, off the tangent) or its span along the tangent is
+     not finite.
+2. *One guard in `grazes`, in the frame of the end, not on the four raw
+   coordinates.* The radius at the end is a unit vector, so an end with a NaN
+   or an infinite coordinate is not finite in the frame: the guard holds each
+   raw case. It also holds a case that a check of the raw coordinates does not
+   see: two finite ends whose span along the tangent overflows. There the clip
+   to the reach fell to the one point `a`, and a chord that starts on the
+   tangent line and passes through the arc read as a touch.
+3. *The bound is pinned at three levels.* `TOUCH` stays 1e-5 mm. The tests
+   write 1e-5 out, so a changed constant fails:
+   - the predicate (`arc_touch.rs`): exactly 1e-5 mm is a touch, the next
+     number up is not;
+   - the law on a posted path (`blend_cross.rs`): a feed 0.9e-5 and 1e-5 mm
+     inside the end tangent keeps the corner arc; one step past 1e-5, 1.1e-5
+     and 1e-3 mm make the corner sharp, with the note;
+   - a pocket from the public generator (`tests/machining2d/arc_touch_bound.rs`):
+     a Zigzag row 1.75e-3 mm inside the end tangent of each ring corner arc
+     keeps those corners sharp.
+
+**Why.** The review of PR #2323 found that the NaN guard of `grazes` does not
+fire for one NaN end (`f64::min` and `f64::max` drop the NaN, the clip becomes
+the whole chord), and that the answer was right only because a comparison with
+a NaN is false. That is an accident of the arithmetic, not a rule. The same
+review found that only two unit tests held the bound.
+
+**Readings.** For a chord with a NaN or infinite end, `grazes` gave `false`
+before this change in each case (15 cases in the test: three values, each
+coordinate of each end, both ends). The case with a wrong answer was the
+overflow: `(-1e308, 0) - (1e308, 0.4)` against the 0.5 mm arc of the unit
+fixture read `true`; that chord passes 0.2 mm through the arc. `Touch::of`
+gave a touch for a bracket with a NaN at an inner point.
+
+**Dropped.**
+
+- *A check of the four raw coordinates at the start of `grazes`* (the words
+  of the issue). No test can fail without it: the arithmetic already answers
+  `false` for each such chord. It does not see the overflow. The guard in the
+  frame holds both.
+- *A panic or a `Result` for input that is not finite.* The caller
+  (`arc_cross::crossing_arcs`) already refuses an own chord that is not
+  finite and keeps the others out of its grid, so such a chord does not come
+  here today. `false` keeps the law total and on the safe side.
+- *1e-3 mm exactly in the pocket test.* The rows of a Zigzag pocket stand a
+  quarter step inside the ring and four gaps apart, and the smallest corner
+  arc is 0.01 mm. Under a gap of a sixth of the radius (1.67e-3 mm) the second
+  row cuts the chord of the arc at a real angle, which is a crossing at any
+  bound, so the test would say nothing about `TOUCH`. 1e-3 mm exactly is held
+  on the posted path instead.
+- *A pocket test at, just inside and just outside the bound.* Rings of one
+  offset family do not cross, so a feed that stands a chosen 1e-5 mm inside a
+  corner arc's tangent does not come out of the generator. The touches that
+  it does make are the lattice dip (about 7e-8 mm), already held by
+  `corner_arc_radius`.
+
+**Item 4 of the issue** (the words "the unrounded pass" in the #2317
+decision): no change. The #2317 entry, now in `RECOMMENDED.md`, reads "After
+that no corner is rounded and the classic law (`post_crossing_free`) holds on
+the fitted walks", which is what the code does (`blend_cross.rs`: `bans.all`,
+then `post_crossing_free` on the fitted walks). An issue branch does not edit
+`RECOMMENDED.md`.
+
+**Cost to change later.** Two guards (one `if` each) and their tests in
+`arc_touch.rs`. A new value of `TOUCH` changes the constant and the three
+tests that write it out.
+
+## #2501 - WCS page footer follow-up of #1209: Set origin only while pending, plain words, a footer that wraps, the origin words' frame, pages.rs split
+
+**What was decided.** Six review findings of #1209, one at a time:
+
+1. **Set origin is enabled only while an edit is pending** (`wcs_footer::footer`,
+   `ui.add_enabled(pending(state), ..)`). A click with nothing pending queued a
+   `SetWcs` that changed nothing and left an empty undo step. Known limit, not
+   changed here: **Level** on a WCS that is already level still queues a
+   `SetWcs` that changes nothing. Level, the anchor buttons and the quarter
+   turns are explicit buttons that write the drafts and apply them at once
+   (`wcs_page.rs`, the `apply_wcs_drafts` callers). No field applies on Enter.
+2. **Plain words instead of "(X0 Y0 Z0)"**. The WCS page reads
+   "G54 origin: top of stock, front-left corner - the program's zero point", and the
+   setup sheet's line reads "origin: ... - the program's zero point". `RECOMMENDED.md`
+   keeps the old text in #870's entry. That entry is history, and issue branches
+   never edit that file.
+3. **The footer row wraps at the pane's visible edge**. With an edit pending,
+   the flag ran past the right edge in a Properties card 200 points wide. The
+   engine's minimum card width is 160 points (`workspace::engine::MIN_WIDTH`).
+   The flag's galley reached x 1282 in a pane that ends at 1264. I tried card
+   widths of 300, 250, 220, 200, 180 and 160 points. The flag was cut at
+   200 and below and fitted at 220 and above. I also tried window widths of
+   400-1280 points at the default card width: the flag was cut only in the
+   400-point window. Swapping `ui.horizontal` for `ui.horizontal_wrapped` did
+   not fix it. The page body is laid out wider than the card (276 points in a
+   200-point card) and the card clips it, so the footer's `ui` was 276 points
+   wide. The row is now laid out in a child that is as wide as the room up to
+   the clip rect's right edge. The flag is an `extend` label, so it moves to
+   the next row whole and is never split.
+4. **Setup sheet origin distances stay in mm (closed, no change)**. The sheet
+   is mm by its own law: every float goes through `setup_sheet::mm`, and the
+   sheet has about 57 such calls (stock, offsets, heights, tools). If only the
+   origin line were in the document's unit, one sheet would mix inch and mm.
+   Each number on the line says "mm". Putting the whole sheet in the
+   document's unit is a separate change (a follow-up of #902).
+5. **The origin words stay in the table frame (closed, no code change)**. The
+   words read the origin's position only. The frame of that position is the
+   table frame for every setup that the post accepts:
+   - `setup_align.rs` (module laws "Two frames, kept apart" and "Only parts
+     move"): the setup frame is where the part sits on the table. The stock,
+     the work offsets and the fixtures are furniture placed in that frame. Only
+     a part reads `alignment * Location`. `model::stock_world_aabb_for` reads
+     the stock through its own Location. The fallback
+     `setup_align::solid_aabb_in` returns the parts aligned into the setup frame.
+   - `setup_relative.rs` ("On the part, never the work offset"): a re-clamp is
+     stored as the part's alignment, so it is the aligned case.
+   - `wcs_page::turn_wcs` and Level and Bottom rotate the work offset only.
+     `posting_wcs_rotation.rs` refuses an X or Y tilt by name ("align WCS Z to
+     machine +Z"). A Z yaw posts on table axes (`schema::WcsRotationOutput`):
+     Bake writes table XY and enters no rotation on the control; Control
+     writes G68 / ROT and keeps the table axes. A Z yaw of the offset does not
+     move the origin's position, so the corner named stays true for Bake and
+     for Control.
+   The user guide (`docs/user-guide/work-origin.md`) says this.
+6. **`pages.rs` split at the 400-line law** (727 to 311 lines). The post
+   section went to `pages_post.rs`, the Setups page and the sheet export row
+   to `pages_setups.rs`, and the Model page with its draft apply and quarter
+   turn to `pages_model.rs`. These are child modules (`#[path]`, as
+   `tap_hand_tests` already was), because `egui_app/mod.rs` is over the limit
+   and must not grow. The moved text is unchanged except for its paths:
+   `super::` became `super::super::`. The names that other modules read through
+   `pages` (`post_section`, `sheet_footer`, the test-only `REFRESH_POSTS`) are
+   re-exported. `setups_page` and `model_page` are called only by the
+   dispatcher, so they are `pub(super)` in their child.
+
+**Dropped.** For 5: words in the WCS frame. With a Bake yaw the program and
+the operator both use the table's axes, so words in the turned frame would
+name the wrong side. For 4: putting only the origin line in the document's
+unit (it mixes units). For 6: siblings declared in `mod.rs`, which would grow
+a file that is over the limit.
+
+**Pins.** `wcs_footer` tests
+`set_origin_is_enabled_only_while_an_edit_is_pending`,
+`the_not_applied_flag_stays_inside_a_narrow_pane` and
+`the_page_says_where_the_origin_is_in_words`, and `setup_wcs`
+`the_setup_sheet_says_where_the_origin_is_in_words`. All four fail on an
+assertion before the change.
+
+**Cost to change later.** Small. The wording is one `format!` in each of
+`wcs_footer.rs` and `setup_sheet/sections.rs`.
+
+## #2520 - arc_chords: two radii that differ by float noise are one circle
+
+**Decided.** `arc_chords` (`crates/cl/src/cl/moves.rs`) compares the two
+endpoint radii with a tolerance, not with `ra != rb`. The new helper
+`circle_radius_noise(ra, rb)` returns `Some(|rb - ra|)` when
+`|rb - ra| <= 1e-10 * max(ra, rb)` (`ARC_RADIUS_NOISE`). For such an arc,
+the chord step is the circle sagitta law at `tol - noise`, and the spiral
+bound does not apply. All other arcs keep the spiral bound
+`sqrt(8 * tol / hypot(r, 2 * |rb - ra| / d))` as before. An arc with
+`ra == rb` gets the same chords as before (noise 0).
+
+**Why the chords stay inside `tol`.** Let the two endpoint radii differ by
+`noise`. Each chord endpoint is within `noise` of the circle of the curve
+point that the chord spans, along the radius. The chord of that circle is
+within `r(1 - cos(step / 2)) <= tol - noise` of the circle. Moving the two
+chord endpoints by at most `noise` moves each point of the chord by at most
+`noise`. So each chord is within `tol` of the curve. The unit test samples
+the curve and checks this.
+
+**Why `1e-10` relative.** A radius from `sqrt` or `hypot` of float
+coordinates carries a few ulps, about `1e-15` relative. `1e-10` leaves a
+margin of five orders over that. It stays below the half micron of the
+lattice (`lattice`, 1e-6 mm) for radii up to 1 m. Thus a radius change of
+one lattice step is a real ramp and keeps the spiral bound
+(`a_lattice_step_of_radius_change_keeps_the_spiral_bound`). The scale is
+relative to `r` because the float noise of a radius grows with `r`.
+
+**The `tol - noise` step.** The noise is at most `1e-10 * r`. Against a
+tolerance of 1e-3 mm, this changes `d / max_step` by a relative 1e-10 or
+less. The lattice of 1e-6 on `d / max_step` absorbs that. If `noise >= tol`
+(a tolerance below `1e-10 * r`), the arc keeps the spiral bound.
+
+**`transform_rotary.rs` `chord_error_bound`.** It had the same exact compare
+(`ra == rb`). It reports the error of the chords that `segments3` makes, so
+it must use the same law. It now uses `circle_radius_noise` too: for a
+noise-only arc it reports the circle sagitta plus the noise. Before, it
+reported the spiral estimate, which is larger by about `tol / (12 r)`
+relative: conservative, but it did not match the new chords. The unit test
+`noise_radii_get_the_circle_bound_plus_the_noise` pins it. No golden reaches
+this function (its only callers are in `transform_tests.rs`).
+
+**Considered and dropped.**
+- Keep the exact compare and record it: the chord count then depends on the
+  last bits of the endpoints, and the issue asks to remove that.
+- A continuous law (the circle law at an effective radius
+  `hypot(r, 2 |dr| / d)` for every arc): the sagitta law does not satisfy
+  the `|p''| * step^2 / 8` bound that proves the spiral case, and it changes
+  the chords of each real spiral. That is more than this issue.
+- An absolute threshold (for example 1e-9 mm): float noise scales with the
+  radius, and an absolute value is either too small for large radii or too
+  large for small ones.
+- Absorb lattice-size differences (1e-6 mm) as noise: that is a real ramp
+  at the resolution of the CL, not float noise. The spiral bound stays.
+
+**Cost to change later.** One constant and one helper in `moves.rs`. A
+change of the scale moves the chord count only of arcs whose radii differ
+by less than the new scale. The pin tests name the edge cases.
+
+## #2562 - Whole-model contour tabs line up across a band boundary
+
+**Decided.** The windows line up; no short tab is left with a note. Before
+the bands of a whole-model contour are emitted, each band gets the tab cores
+of the bands below it (`tab_band::line_up`). A core is a window between two
+keeps of a lower ring, less a tool radius at each end, on the tool-centre
+ring. Each ring of a band above that is cut at tabbed levels keeps its own
+windows, and its keeps also lose every arc whose cut (walk and both leads)
+comes nearer than a tool diameter to a core. The window grows until no cut
+does (64 rounds). A ring that then keeps nothing, or never keeps off, cuts
+nothing at the tabbed levels and says so with a `tabs:` note. A picked
+start that falls in such a window is moved past it, with a `tabs:` note.
+
+**Why.** Reading on `main` at `04b481e25`: a 40 x 20 block on a plate that
+grows 1 mm on three sides and 4 mm on +X, the shoulder 1 mm over the
+bottom, 2.5 mm tabs. The block's ring cuts the tabbed levels above the
+shoulder through the plate ring's tab near (20, -4): the tab was 1.0 mm
+tall there, not 2.5. The same holds for a uniform 1 mm shoulder. Thus the
+defect of the review is real whenever the outline grows less than one tool
+diameter at a boundary inside the tab height. A lower band's ring is the
+outer one (its outline is the overhead silhouette of all above it), so its
+tabs are the ones that hold the part: the upper ring must keep off them. A
+tool diameter from the core keeps the cutter disc a tool radius off it,
+which is the tab's own width of material, as `tab_clear` reads a cut into a
+tab.
+
+**Dropped.** A `tabs:` note on the short tab (the issue's second option):
+lining up is possible in every case, and the fallback (the upper ring cuts
+nothing at the tabbed levels) keeps the full tab height too. Lower rings
+keeping off the upper rings' tabs: those tabs hold nothing (the lower
+ring's kerf surrounds them), and it would add tabs past the asked count.
+Dropping the upper ring's own windows: a change to output where no lower
+tab is near, out of scope.
+
+**Cost to change.** Local to `tab_band.rs` and the two emit loops of
+`contour_whole_fence.rs`. The cores come from every lower band, also from
+an intermediate band whose tabs hold nothing; that is conservative (more
+uncut stubs on the upper ring), never short.
+
+## #2590 - ship camcraft-sim in the release packages
+
+**Decided.** `camcraft-sim` (crate `camcraft-simview`) ships in each release package beside
+`camcraft-ui` and `camcraft-cli`:
+
+- Windows zip and installer: `camcraft-sim.exe` in the staged tree (xtask `EXES`), built through
+  `PRODUCT` and signed with the other executables.
+- Linux tar.gz, deb and rpm: `/usr/lib/camcraft/camcraft-sim`, with a `/usr/bin/camcraft-sim`
+  wrapper like `camcraft-cli`. AppImage: `usr/bin/camcraft-sim`. Flatpak: `/app/bin/camcraft-sim`.
+  Snap: the binary comes with the tarball, and a `sim` app exposes it (`home` plug only).
+- AUR: the recipe builds and installs it, and the CI check compares its SHA256 with the tarball.
+- macOS: `CamCraft.app/Contents/MacOS/camcraft-sim`, made universal with `lipo` when Intel is on,
+  and signed before the bundle as a subsidiary executable.
+- FreeBSD tar.gz: beside `camcraft-ui`.
+
+**Why.** The issue scope asks for it on the three platforms. The launch of #2589 finds the program
+beside `camcraft-ui`. The Linux, FreeBSD, AUR, Flatpak and Snap packages ship the same set of
+executables as the tarball today. A package that left one out would make the "Simulate" launch fail
+on that package only.
+
+**Dropped.**
+- Linux, FreeBSD, AUR, Flatpak and Snap only for a later PR: this would split one list into two
+  states, and the pin test would need an exception list.
+- No `/usr/bin` wrapper (the UI starts it by its path): a wrapper is cheap, and a user can run the
+  simulator headless from a shell, as the crate description says.
+
+**Cost to change.** Low. Removing the program from one package is one line in that script, plus the
+pin `release_tests::packages::every_package_that_ships_the_cli_ships_camcraft_sim`.
+
+## #2734 - A picked start's lead law holds only where the first cut starts at the pick
+
+**What was decided.** On a tabbed level, the picked start's lead law
+(`contour_start::lead_held`, which refuses a pick where no lead-in fits) is
+applied to the first cut only when that cut starts on the ring's seat, the
+pick. When the first tab grew back over the pick (`tab_bridge::moved_start`,
+#2561), the first cut starts after that tab and takes the after-tab lead law,
+like each later cut: no refusal in the name of a point that the user did not
+pick. The `tabs:` note that names the move stays. One test for "starts on
+the seat" (`tab_bridge::at_seat`) is shared by `moved_start` and both callers
+of `lead_held` (`contour.rs`, `contour_avoid_emit.rs`), so the note and the
+law cannot disagree.
+
+**Why.** The issue's expected behaviour, first branch. The pick is inside a
+tab at that level, so no lead-in runs at the pick there; the cut that runs
+starts at a point the tab law chose, as every after-tab cut does. A level
+that does start at the pick (an untabbed level above the tab top, or a tabbed
+level whose first tab did not move it) keeps the refusal, with the pick's
+own coordinates.
+
+**Dropped.** (1) Pass the pick, not `poly[0]`, to `lead_held` (the scout's
+first idea): the refusal would name the right point but still refuse a cut
+that never starts there. (2) Refuse with both points and the tab as the
+cause: the issue allows it, but it refuses a legal program.
+
+**Cost to change.** Small: one condition at two call sites and one helper.
+
+**Bundle.** #4667 bundles this issue with #2768. This PR fixes #2734 only
+(one issue per session). #2768 is review notes (acute corner clearance, a
+NaN span, missing tests, wording) of a different size, and stays open for
+its own PR, so the umbrella stays open.
+
+## #2743 - Profile of Parallel 3D finishing: the ring ladder's level union is the hot path
+
+**What was decided.** The profile is a stage profile, run from test code
+(`crates/motion/src/finishing3d/profile_tests.rs`, three `#[ignore]`d
+probes). No production code changes. The hot path is
+`scan::level_region`, and inside it the `Region::union_all` of every facet
+hull at each ring level. The proposed fix is to make that union cheaper
+(see the draft fix issue below). This PR does not do that fix.
+
+**Why a stage profile.** The host has no sampling profiler (no perf,
+valgrind, gdb, samply or flamegraph), and installing one needs the network.
+The probes call the pub(super) stages of `parallel_with_angle` one at a
+time on the same mesh instance. One probe asserts that the staged run gives
+the same move count as the generator, so the table times the real work.
+
+**Conditions.** Release build. Pattern Parallel, angle 0, ball diameter 6,
+tolerance 0.01, waterlines on. A synthetic height field with 2*n*n facets,
+`z = 4 sin(0.21x) + 3 cos(0.15y) + 0.05x + 8`, over 60 x 60 mm: n=30
+(cell 2, 1800 facets) and n=60 (cell 1, 7200 facets). This is not the
+reporter's mesh. Run with `cargo test --release -p camcraft-motion --lib
+profile_ -- --ignored --nocapture --test-threads 1`.
+
+**Measured.** "Exp." is the growth exponent, log base 4 of t7200/t1800.
+
+| Stage | 1800 facets | 7200 facets | Exp. |
+|---|---|---|---|
+| `parallel_with_angle`, whole | 20.40 s | 193.24 s | 1.62 |
+| `build_sups` | 0.001 s | 0.003 s | 1.01 |
+| `raster_pass` (march, plunge_support, bridge, order, emit_runs) | 2.34 s | 7.54 s | 0.84 |
+| `ladder::levels` | 0.000 s | 0.000 s | - |
+| `rings::emit_rings_with_trim` | 18.05 s | 185.47 s | 1.68 |
+| inside the rings: `scan::facet_polygon`, all facets, all levels | 0.53 s | 1.86 s | 0.90 |
+| inside the rings: `scan::level_region` (hulls + `Region::union_all`), all levels | 17.13 s | 182.92 s | 1.71 |
+| inside the rings: `ring_holes::outer_loops`, all levels | 0.000 s | 0.000 s | - |
+
+There are 44 levels at both sizes. At 7200 facets, `level_region` takes
+95% of the whole job. Taking away the 1.86 s of hulls leaves about 181 s
+in the union step (`Region::union_all` and the `Loop::new` checks before
+it). That is the only part of the job that grows faster than linear. The
+rest of the ring stage (column trim, arc fit, entry certification, walk)
+is about 2.5 s at 7200 facets. The probe cannot reach it one at a time
+(`rings_overhang` is private to `rings`), so it is not split further here.
+
+The same 7200-facet mesh, timed in two runs, gave 193.24 s and 193.09 s.
+The issue reports 13.2 s and 162.9 s (exponent 1.82) on its own mesh. This
+field gives the same order and the same superlinear shape. The raster's
+point scans (#2619's grid) take 4% of the time, which agrees with the
+issue: the grid could not help, because the time is not in the point
+scans.
+
+**Dropped.** Timers in production code: they cost every user, and the
+probe reaches the stages without them. A guess list of full-facet scans in
+`rings.rs`, `raster_bridge.rs` and `gaplink.rs`: the measurement does not
+point at any of them, so this document does not name them as findings.
+
+**Cost to change later.** None. The probes are test-only and ignored.
+
+### Draft issue comment (to paste on #2743)
+
+Profile (stage timers from test code, release build, 1800 and 7200
+facets of a 60 x 60 mm height field, ball 6, tol 0.01, Parallel with
+waterlines): the whole job takes 20.4 s and 193.2 s (exponent 1.62).
+`emit_rings` takes 96% of it at 7200 facets, and inside it
+`scan::level_region` takes 182.9 s, of which about 181 s is the
+`Region::union_all` of all facet hulls at each of the 44 levels and
+the `Loop::new` checks before it (not split further; exponent 1.71).
+The raster, the grid and `build_sups` together take
+under 8 s. Full table: `docs/decisions/2743-parallel-profile.md`.
+Proposed fix: <link to the new issue>.
+
+### Draft fix issue
+
+Title: 3D finishing: the waterline level union grows superlinearly (level_region)
+
+Body: `scan::level_region` unions every facet's hull at every ring level
+in one `Region::union_all`. On a 7200-facet height field that union and
+the `Loop::new` checks before it (not split further) take about 181 s of
+a 193 s Parallel job, and they grow with exponent 1.71 in the
+facet count (#2743).
+
+First split this 181 s between the `Loop::new` checks and the union
+itself, so the fix aims at the right one. Proposed fix, cheapest first:
+1. Skip facets whose zmax lies below the level z (the ball's lowest
+   point) before they reach the union: they add no forbidden area.
+   Facets above must stay, because a facet wholly above the ball still
+   forbids its footprint (the shank, and the solid under it). This may
+   already happen inside `facet_polygon` and `level_region`: check that
+   first.
+2. Union in a spatial tree: sort the hulls by a grid or Morton key and
+   union them pairwise, so that each step merges neighbours with short
+   boundaries (the pattern of `sim::verify::avoid_poly::union_all`).
+   This is instead of one sweep over thousands of overlapping polygons.
+
+Done means:
+- The probes `profile_parallel_refined_field` and
+  `profile_ring_levels_refined_field` (release) show the 7200-facet time
+  and the growth exponent of `level_region` before and after.
+  The target is an exponent at or under 1.2 and a 7200-facet job well
+  under the 193 s measured here.
+- Each region and each toolpath is the same as before: a pin test
+  compares the new union with the old one on the height field and on the
+  degenerate facets of `grid_tests` (the output-equality law of #2619).
+
+## #2768 - The notes of the #2705 reviews on the Contour tab bridge
+
+**What was decided.** Each note of the second review of #2705 (rounds 2
+and 3) gets an answer and a pin:
+
+1. **Acute inside corner (kept).** A ring corner sharper than about 75
+   degrees near a tab end keeps its hold: the loop is held by name and
+   cuts nothing under the tab top. Pinned by
+   `an_acute_inside_corner_beside_a_tab_holds_the_loop_by_name`.
+2. **NaN span in `tab_kerf::core` (hold, not refuse).** `core` skips a
+   piece only for no length or no window. A NaN window keeps the whole
+   piece (`f64::max` and `min` keep the number), and a NaN length is not
+   skipped. `kerf_gap` reads any NaN as a touch (0), so `tab_clear` holds
+   the loop with its `tabs:` note. The operation is not refused. Pinned by
+   the three tests of `tab_kerf_tests.rs`.
+3. **Tabbed levels off the depth grid (fixed).** `tab_clear` read a ring
+   against the tabs of another ring only when the two rings shared a
+   tabbed level, by exact Z. A ring that stops on a shelf at an off-grid Z
+   under the tab top shares no level with a deep ring beside it, so neither
+   was read against the other: no note, and both tabs cut on the shape
+   mask. Now every ring that is cut under the tab top is read against
+   every tab of the band. A ring that stops above the tab top is still not
+   read (`a_ring_that_stops_above_the_tabs_does_not_hold_another_loop`).
+   Pinned by `a_ring_cut_at_an_off_grid_tabbed_level_holds_the_tab_it_reaches`
+   (red on main) and `tabbed_levels_off_the_depth_grid_hold_like_the_grid`.
+4. **Tests that were missing.** Arc and Tangential leads with the neck
+   check, and the pick at (28, 18): pinned by
+   `arc_and_tangential_leads_keep_each_tab_or_hold_the_loop` and
+   `a_tab_that_ends_on_the_far_corner_of_the_notch_floor_holds_the_loop`.
+5. **Module doc of `tab_kerf.rs`.** It now says that the skipped part
+   takes at most the first D/2 of the core adjacent to the end kerf, and
+   that the W + D window of `tab_bridge` includes it.
+
+**Why.** (1) The hold is safe: the part stays held, and a note says
+where. Taking it away would turn a hold into cuts at the tabbed levels,
+and the test meter (`common::tab_neck`) reads outside contours only, so no
+test could prove that an inside tab at an acute corner still joins the
+slug. Near such a corner the slug is narrower than the tool, so part of
+the tab joins nothing. (2) A NaN cannot reach `core` from a valid
+operation (`validate` refuses a NaN tool or tab, and `fit_tabs` holds a
+tab window that is not a length). Where one still does, a named hold is
+the safe answer and keeps the rest of the operation. (3) A cut at any
+level under the tab top takes the material from that level up to the tab
+top, and the tab stands over that whole height; the exact-level match was
+a wrong output (a tab cut with no note).
+
+**Dropped.** (1) A sharper read of the acute corner (the disc of the
+other leg against the slug, not against the tab line): it changes output
+toward fewer holds, with no meter to prove it. (2) Refuse the operation
+on a NaN span: it refuses a program that is safe with the loop held.
+(3) Read only rings cut at or below the tab's own lowest level: a ring
+that stops on a shelf between the tab's floor and its top also cuts it.
+
+**Cost to change.** Small. (1) needs an inside-contour neck meter first.
+(3) is one line in `tab_clear::fit_band`.
+
+## #2903 - Four mesh laws of the removed truck STEP modules, pinned on the solidcore path
+
+**Decided (unattended).**
+
+- **A tie in the winding note is broken by the lowest face entity id.**
+  `step_face_winding::winding_note` names the smaller side of each
+  connected group as "wound against their neighbours". When the two sides
+  are the same size, it used to name the side without the group's first
+  shell member. That made the answer hang on the order of the members:
+  box.step with #25, #32 and #39 turned named {#25, #32, #39} with #18 or
+  #53 listed first, and {#18, #46, #53} with #25 or #39 listed first. It
+  now names the side without the lowest entity id (compared as numbers).
+  Why: the same file content gives the same answer in every member order.
+  Dropped: the member position (order dependent), and a geometric vote
+  by face normals (the check reads the p21 graph only, with no surfaces).
+  Cost later: a tie is still a convention, so renumbering the file can
+  name the other side. The "(k of n)" positions in the note still follow
+  the member order, by design.
+- **The crack pairs of a sheet are named in crack-point order.**
+  `machining_mesh_open/inner_gap.rs` named the face pairs in the order of
+  their sheet positions. On a sheet of three squares A, B and C with the
+  cracks A|B and B|C, the shell order (#209, #109, #69) named B|C first.
+  Each pair now keeps the least point of its crack (x, then y, then z),
+  and the pairs are named in that order, with the position pair breaking
+  a tie. The text still says "face k and face l" (positions), so a note
+  with one pair does not change. Why: the first crack named is the same
+  crack in every order. Dropped: naming by STEP entity id (the sheet
+  record, `StepSheet`, has no face ids, and adding them changes the
+  `sheet_mesh` API), and widest gap first (two equal cracks would tie on
+  float noise).
+
+**The four laws and their pins.** This section supersedes the #2903
+cells of decision 917 ("Removed truck modules", gathered into
+RECOMMENDED.md): rows `step_fit_tests.rs`, `step_nearest_tests.rs`,
+`step_orient_tests.rs` and `step_seams_tests.rs`.
+
+1. Unmeasured face (`step_fit_tests.rs`). Pinned before this PR at
+   `crates/kernel/tests/machining_mesh_bounds.rs`
+   (`a_face_with_no_surface_to_measure_is_refused_by_name`).
+2. A boundary point on its own sheet (`step_nearest_tests.rs`). Truck's
+   nearest-point search is gone, and no boundary point is searched now.
+   A pcurve is written by the reader, or made by the kernel
+   (`solidcore_trims`). Both are checked:
+   - Kernel-made pcurves go through `solidcore_trims::checks::lifts_onto`,
+     33 lift samples against the 3D edge. Pin:
+     `solidcore_trims::checks::tests::a_made_pcurve_on_another_sheet_of_a_fold_is_refused_by_name`.
+     It uses a degree 1 B-spline folded into three sheets. The edge's
+     pcurve on its own sheet passes. On sheet 2 it is refused at 0.032 mm,
+     and on sheet 3 at 0.048 mm.
+   - Every record is checked by solidcore-ops `record_check::agreement`.
+     At the pinned commit fa67b3f, the STEP reader runs it on every solid
+     (solidcore-step `assembly.rs`, after `record_check::validate`). It
+     lifts each pcurve at the start, middle and end of its edge interval,
+     within the edge tolerance (`solidcore/src/eval/agreement.rs`,
+     `Problem::Off`, "pcurve ... lifts off its edge's curve"). It takes
+     three samples only.
+   - Pins: `crates/kernel/tests/step_agreement/step_boundary_sheet.rs`.
+     `every_boundary_use_of_a_read_flank_lifts_onto_its_own_edge` lifts
+     every use of twisted_flank.step, spline_revolved.step and
+     fillet_corner.step at 33 points. Each lies within its edge
+     tolerance. `a_pcurve_moved_to_another_sheet_is_refused_by_the_record_check`
+     moves one use of each curved face a quarter of the face's box, inside
+     the box. The record check names that use, with `Problem::Off`.
+3. Orientation in every order (`step_orient_tests.rs`). Pins:
+   `crates/kernel/tests/step_agreement/step_face_order.rs`.
+   - `the_winding_note_names_the_same_faces_in_every_order`: fails before
+     the tie change above.
+   - `an_outward_mesh_is_the_same_in_every_face_order`: the same outward,
+     closed box at the same volume, in four member orders, with none, one
+     or three faces turned.
+   - `the_first_gap_named_is_the_same_in_every_order`: fails before the
+     crack-point order above.
+4. A seam bow against the gap tolerance (`step_seams_tests.rs`).
+   - Within the tolerance: `crates/kernel/tests/step_edge_gap.rs`
+     (`a_curved_edge_off_its_surface_meshes_at_the_loose_chord_on_one_finer_plan`,
+     a rim 0.009 mm inside its wall that meshes within 0.02 mm), and the
+     straight gaps `a_gap_just_under_twice_the_stated_tolerance_reads_with_a_note`
+     and `a_file_without_a_stated_tolerance_keeps_the_fixed_cap`.
+   - Past it, new: `a_curved_edge_bowed_past_twice_the_stated_tolerance_is_never_meshed`.
+     The same rim is moved to 0.021 mm inside the wall. Observed: refused
+     at the read, "first #15 at check: a vertex sits 2.100e-2 mm off its
+     edges (limit 0.01 mm; the file states a tolerance of 0.01 mm)". The
+     rim's vertex stays on the wall, so the bow puts it off its own edges.
+     The straight gap past the cap is pinned by
+     `a_gap_just_over_twice_the_stated_tolerance_is_refused_by_name`.
+
+## #3035 - Tree-chunk Region::union_all and separate inner-loop cancel counter
+
+- **What was decided**:
+  1. In `crates/geometry/src/geo2d/union_all.rs` (called from `geo2d.rs` `Region::normalize` when `!parity`, i.e., `Region::union_all`), skip per-loop `EvenOdd` decomposition for strictly CCW convex single-turn quantized loops, keep each unit as its own `Paths64`, and when more than 512 units exist, sort by first vertex `(x, y)` and merge complete unit regions in tree chunks (`32` first round, then `8`) via `FillRule::NonZero`. Inputs of 512 units or fewer continue in one flat `union_subjects_64` pass to keep micro-vertex ordering unchanged on small/medium fixtures such as `first-continuous-4axis-part` and the dome `golden_cl` fixtures.
+  2. In `crates/sim/src/stock_sim/columns.rs` (`above_strips`) and `dexel.rs` (`strip_loop`), collect raw uncut cell strip `Loop`s and fuse them in one `Region::union_all` call instead of calling incremental `Region::union` on every strip.
+  3. In `crates/motion/src/cancel.rs`, add `check_inner()` with a separate `INNER_PASSED` counter for inner loops (`machining2d::adaptive::{morph, grow, rounds, air_rings}`, `finishing3d::scan`, `finishing3d::rings_overhang`, `app::rest::simulate_ahead`), while outer loops of the remaining generators (`flow`, `polar`, `geodesic`, `shadow`, `deburr`, `multiaxis::stamp`) call `check()`.
+
+- **Why**:
+  1. `Region::union_all` ran a single flat `union_subjects_64` pass over thousands of triangle-ball footprints per Z level (taking 26s out of 29s on a 4044-triangle mould core waterline test). Merging spatially sorted tree chunks of complete unit `Paths64` regions keeps outers and holes paired, guarantees termination in `O(log N)` rounds even when disjoint loops remain, and cuts waterline generation by >5x while avoiding O(N^2) incremental strip unions in `Dexel::above`.
+  2. Existing pinning tests (`a_cancelled_morph_stops_with_no_path`, `generation_progress`) assert exact per-level `progress::step()` / `points_reached()` counts (`lofted == 2 * rings`). Routing inner-loop cancellation checks through `check_inner()` makes inner loops cancelable without mutating outer progress step counts.
+
+- **Considered and dropped**:
+  - **Flattening chunk outputs (`while paths.len() > 32`)**: dropped because a partial chunk output that contains a hole alongside an outer loop can split across chunks on the next pass, and 33+ disjoint loops cause an infinite loop.
+  - **Calling `cancel::check()` inside inner loops**: dropped because every check increments `progress::step()` and breaks `morph` and progress pinning tests.
+  - **Changing public generator signatures**: dropped per #3035 thread-local scope design.
+
+- **Cost to change later**: Local to `geo2d.rs`, `columns.rs`, `dexel.rs`, and `cancel.rs`; easy to tune chunk sizes, sort keys, or add finer progress callbacks later.
+
+## #3047 - Waterjet Profile: fill the cut data from the nozzle's recipe
+
+**Decided.** A new op option `use_recipe` (file key `use_recipe`, absent =
+off). With it on and a waterjet nozzle mounted, the job's collect reads the
+workpiece material in force (the setup stock's, else the document's) and the
+sheet thickness (resolved top minus bottom), and takes the nozzle's recipe row
+for that exact pair (`cutting_rows::waterjet_row_for`). The recipe's kerf, the
+row's feed, the pierce time and the abrasive delay replace the op's stored
+numbers for that generation. No row for the pair, or no material at all, is
+refused by name, naming the nozzle, the material and the thickness.
+
+**Why.**
+- Resolved at `collect_job` (new module `operation/waterjet_recipe.rs`):
+  that is the one door every generation passes, and the world, the mounted
+  tool and the resolved heights are already read there. `run_job` and
+  `waterjet_params` stay world-free and unchanged. In the `GenJob` literal the
+  `params:` field now stands before `tool`, because the resolve borrows the
+  tool and the literal moves it; `job.rs` does not grow.
+- With the option on, the recipe's kerf wins over the op's kerf override:
+  the issue says the recipe gives the kerf.
+- The thickness is snapped to 1e-6 mm before the exact lookup, only to drop
+  the float residue of the subtraction. The lookup stays exact, and a 4 mm
+  sheet never borrows a 5 mm recipe.
+- The generation stamp gets the material in force and the nozzle's waterjet
+  rows, but only when the option is on. A changed material or recipe marks
+  the op Stale, and no existing stamp moves (no version bump: output with the
+  option off is unchanged).
+- The op's own feed, dwell and kerf fields stay stored, validated and
+  editable. They apply again when the option is turned off.
+
+**Dropped.** Carrying the material on `GenJob` as a new field (it grows the
+686-line `job.rs` and every reader would have to know about it). A
+nearest-thickness fallback (the issue forbids it).
+
+**Known gap, follow-up.** The setup sheet and the feed readers in
+`operation/kinds.rs` still show the op's stated feed, not the recipe's,
+while the toolpath (and so the post) carries the recipe's feed. The
+follow-up issue #6520 makes those readers show the recipe's feed when the
+option is on.
+
+**Cost to change later.** Small: one module, one DTO key, one checkbox.
+
+## #3372 - The post, the tool tables and the tip-formed tools
+
+**Decided** (by the issue worker; no maintainer ruling was asked for):
+
+- The control compensation refusal is a separate door in
+  `tool_gate::tool_problem`, read before the kind fit and before the
+  #3368 / #3369 "tip not read yet" refusal. A Control op with a flat or
+  ball tipped chamfer mill or a form mill names the compensation reason.
+  The text is in `camcraft_tools::tip_post::control_comp_refusal`.
+- The #3368 / #3369 refusal stays as it is. It still refuses these tools
+  for every operation in every compensation mode, Wear included. "Wear
+  stays" therefore means: Wear has no compensation refusal. A Wear op
+  with these tools still posts nothing until an operation reads the tip.
+- The tool comment writes `<FORM> TIP [D<tip diameter>]` before the
+  corner radius, and `FORM <preset>` after it, from three optional PARAMs
+  (`ToolTipForm`, `ToolTipDiameter`, `ToolFormPreset`). The tip radius is
+  the corner radius that the comment already writes.
+- Heidenhain Klartext refuses the three PARAMs by name. Its TOOL DEF
+  states only a diameter and a corner radius, and its PARAM list is a
+  positive list.
+- PathPilot refuses a flat or ball tipped chamfer mill by name. The
+  table has no tool type and no tip radius, and the reader rebuilds the
+  tool from the description. Its round-trip check now compares the tip
+  form too.
+- Hurco writes a flat or ball tipped chamfer mill as type 2 (the chamfer
+  mill), with `TipRadius` = the corner radius when it is above 0. The
+  Hurco reader takes it back as a sharp chamfer mill.
+- A form mill stays refused by name in both exports, as before.
+
+**Why:** Lifting the tip refusal for Wear would loosen a safety rule:
+no generator reads the tip, so the toolpath of such a tool is the path
+of a smaller cutter. The issue text does not order that. Each export
+keeps its round-trip rule; where the format holds no place for the tip,
+the tool is refused by name and never written as a different cutter.
+
+**Dropped:** Lift the tip refusal for Wear. Write the tip into the
+PathPilot description (a change to the reader). Teach the Hurco reader
+to take `TipRadius` back on a type 2 tool (this would change the import
+of existing files).
+
+**Cost to change:** One condition in `tool_gate::tool_problem`, when an
+operation reads the tip. One branch in each export.
+
+## #3454 - A straight move that ends where the tool stands is not posted
+
+**Decided.** The post engine does not call `onRapid`, `onLinear` or
+`onPlunge` for a straight move that ends at the end point of the last move.
+The rule is in `crates/post/src/post/repeat_move.rs`. It holds only when all
+of these are true:
+
+- The end point and the A/B/C angles are the same. The grid is 1 nm for a mm
+  program and 0.0001 in for an inch program. A grid of 0.001 mm is not
+  correct for a mm program: a lathe writes diameters, and two radius values
+  on one step can print as two different words.
+- The last move wrote a line. A move in a canned-cycle group writes none.
+- No other record stands between the two moves (compensation, torch, cycle,
+  section, parameter, warning).
+- The two moves are both rapids, or both cuts.
+
+An arc is always posted, because equal ends can mean a full turn.
+
+**Why.** One rule serves each post. A script that does not see the move keeps
+its own modal words true. The first feed at the end point of a rapid stays,
+so a post can still refuse it (`sinker-iso.cps`, a burn of zero depth). A
+second feed at the same point is now not seen by the post.
+
+The grid holds against the last written point. Small steps add up, and the
+program writes them when they reach one digit. The CL path does not change,
+so simulation and verification do not change.
+
+**Dropped.**
+
+- A text filter on the output lines. It must read each dialect, and it can
+  remove a modal word that the next block needs.
+- A check in each `.cps` file. That is more than twenty copies of one rule.
+- A change of the CL or of the intermediate stream. Both keep one record for
+  each toolpath move.
+
+**Modal words of a dropped move.** A script writes the mode words of a
+move only when it sees that move. On the Tormach wrapped-A golden, the two
+dropped moves were the only reason for a `G94` line and for the `G93` word
+on the next line. Both go with them, and the program stays in `G93`, as
+it was before and after the two moves. A lathe G32 chain that had a feed
+to the point the tool is on is now one chain, because no `G01` block is
+written between the half turns. A feed that moves still ends the chain
+and is refused by name (`lathe_post_thread_dips`).
+
+**Limit.** A post that writes more digits than the grid (for example
+`tormach-lathe.cps` in inch) does not write a step that is smaller than
+0.0001 in until the steps add up to one grid digit.
+
+**Cost to change.** One module and one call in `engine.rs`, plus the NC
+goldens.
+
+## #3484 - Setups: a command and an MCP tool to change the setup order
+
+**What was decided.** `ReorderSetup::new(world, name, index)` (0-based
+index) moves a setup; the MCP tool `reorder_setup { name, position }`
+takes a 1-based position (1 posts first), like `set_work_offset`'s
+1-based index. Both are stated in the command's doc comment and the
+tool's schema.
+
+- **Order values.** The new list's i-th setup takes the i-th smallest
+  stored `order`, so only the moved setup and the setups between the two
+  places change. When a setup has no stored order (a file from before
+  #3447) or two stored values tie, every setup is numbered 0..n-1: `None`
+  sorts first and a tie sorts by name, so no partial write could state the
+  new order. Undo writes the exact old values back, `None` included.
+- **Datum.** No setup may end before the setup its `datum_from` names.
+  The check walks every setup of the new order, so moving a source down
+  past its dependent is refused like moving the dependent up. A legacy
+  file whose order already breaks a datum pair (name order put a setup
+  before its datum source) is not held against a move: only a pair the
+  move itself turns round is refused, so the move that repairs it is
+  allowed.
+- **Carried stock.** Stricter than the issue's words: every setup must
+  carry stock from the same setup after the move as before (or from none,
+  as before), judged with `setup_stock::between` against the new
+  predecessor. A move that would hand a from-previous setup a different
+  source, or make a setup start or stop carrying stock through the
+  implicit rule, is refused by name.
+- **Implicit first setup.** A move that changes which setup is first is
+  refused while any operation, program entry, pattern folder, DXF profile
+  or fixture names no setup (it belongs to "the first setup" and would
+  re-home to another stock and WCS). The text names it and says to give
+  it a setup by name first.
+- **Active setup.** When the first setup changes and no active setup is
+  stored (the app then falls back to the first setup), the old first
+  setup is stored as the active one, and undo clears it again. The
+  context the user works in (mounted machine, WCS, where edits go) does
+  not move with a reorder. Posting does not read the active setup.
+- **Placement.** The command lives in `commands/operation/setup_order.rs`
+  next to `ReorderOperation`, reached as
+  `commands::operation::ReorderSetup`; the tool is in
+  `mcp/order_tools.rs` next to `reorder_operation`. `commands/mod.rs`,
+  `commands/setup.rs`, `mcp/tools.rs`, `mcp/mod.rs` and
+  `mcp/setup_tools.rs` are over 400 lines and do not grow.
+
+**Why.** The output must be correct or refused (Prime Directive): a
+silent change of the stock a setup starts from, or of the setup that
+operations without a named setup machine in, changes the simulation and
+the gouge check behind the user's back.
+
+**Dropped.** Refusing only the moved setup's own sources (misses a source
+moved past its dependent). Renumbering every setup on every move (the
+issue asks that only the range between the two places changes). Letting
+the active setup follow the new first setup (the user's context would
+jump). Checking `relative_to`: it reads another setup's alignment, not
+its output, so order does not matter to it.
+
+**Not done.** The issue asks for a row in the `camcraft-mcp` skill
+(`.claude/skills/camcraft-mcp/SKILL.md` and its `.agents/` mirror). Those
+are process files this change may not edit; the row is a follow-up. The
+tool is in `tools/list`, `docs/agents/mcp-tools.md` and the MCP guide.
+
+**Cost to change later.** Low. The command only writes `SetupDef::order`
+and the stored active setup; a looser refusal is a change of the checks
+in `setup_order.rs` alone.
+
+## #3527 - Face with 'Do not touch': what a hole lift is, and the keep-out under a turned WCS
+
+**What was decided.**
+
+1. The note "facing rows lifted over the region's holes" is written only
+   when a hole caused a lift. A lift has a hole as its cause when the rows
+   before the keep-out (the pieces around the bridged holes alone) already
+   ask for it at that place: two pieces of one row with a hole between
+   them, or a row-end step that a hole took. A lift that only the keep-out
+   asks for does not write the note. The 'Do not touch' note tells of it.
+2. A level whose first rows are inside the keep-out is entered one time,
+   at its first piece. The link does nothing when the path already stands
+   at its target.
+3. Under a WCS turned about Z, the keep-out of a Face is carried into the
+   frame that the facer works in (`W_gen`). The pin of item 2 of the issue
+   found that it was not: the rows were cut short at the wrong place and
+   ran through the protected item. The path was not posted (the
+   independent check found the hit and blocked the post), but the Face
+   was not usable in a turned setup.
+
+**Why.** Item 5 of the issue asks that the note stays silent "when only
+the keep-out caused the lift". The cause is read at each lift, so a path
+that lifts for a hole in one row and for a keep-out in a different row
+keeps the note. A Face with no protected item takes the same decisions as
+before, at each lift, so its notes and its moves do not change. Item 3
+is in this PR because the pin that the issue asks for cannot be green
+without it, and the fix is one transform that 3D Finish already uses for
+its own keep-out.
+
+**Considered and dropped.**
+- One dry run of the rows without the keep-out, and the note when that
+  run lifts at all. A keep-out that removes the rows beside the hole
+  would then still write the note, with no lift over a hole in the path.
+- The note when the link passes over a hole, whatever its cause. A row
+  end that the keep-out took, with a hole under the link, would write
+  the note. The issue asks for the cause.
+- A known-fail pin for the turned setup and a new issue for the fix. The
+  fix is small and the pin proves it, so the pin and the fix stay
+  together.
+
+**Cost to change later.** Low. The two reads are `face_holes::parts` and
+`face_holes::takes_step` (motion), and the transform is
+`WcsYaw::enter_region` (app). The pins are in
+`crates/motion/tests/machining2d/face_keep_swept.rs` and
+`crates/app/tests/do_not_touch_face.rs`.
+
+**Not decided here.** The other 2D kinds that take 'Do not touch'
+(Pocket, Contour, Adaptive, Engrave, Trace, Slot) were not read under a
+turned WCS in this PR.
+
+## #3685 - The low tab hop is proved along the whole chord
+
+**Decided.** A tab-to-tab hop uses the low plane `tab_top + 1` only when
+two things hold. (1) The low plane is not below the plane the dive starts
+from (`lead_top`) or the tool's own height. (2) Earlier straight, flat
+feeds at or below the low plane, with the tool centre on the chord's own
+axis-aligned line, cover the whole closed chord with no gap. Otherwise the
+hop stays at the level's `hop_z`, which is the behaviour of `main`.
+
+**Why.** The review of head `9409a9d4d` found two gouge classes. Eight
+sample points on the chord let a narrow part feature between two samples
+pass, and a rapid at `tab_top + 1` then went through the part. A low plane
+under `lead_top` made the dive post a plunge that moves up. A covered
+chord is a proof: the tool disc already swept the whole band that the
+rapid passes through. The test oracle now uses the exact distance from
+each chord to the part outline, not samples.
+
+**Dropped.** A denser sampling (any finite sample can miss a narrower
+feature). An exact distance from the chord to the part outline inside the
+kernel (the contour kernel does not carry the part outline into the link
+code; the cut history is already there and is what `disc_floor` reads).
+Coverage by diagonal or arc feeds (the same rule as `disc_floor`: only
+axis-aligned straight feeds are certified; the others keep the high hop,
+which is safe).
+
+**Cost to change.** Local to `contour_tab_hop.rs`; a wider proof (diagonal
+feeds) can replace `chord_covered` later without a change to its callers.
+
+## #3722 - a named over-deep dive stands as a proven floor
+
+**Question.** Law (d3) (#3679, `crates/sim/src/verify/plunge_depth.rs`) names a feed dive that takes more than one stepdown of uncut stock (`PlungeTooDeep`). The rest model (`verify::rest`) records the chord of every non-rapid move, that dive included. So a later move in the dive's column reads it as cleared to the dive's bottom, and the later laws judge it against that floor. Should a named dive count as removed material, or be left out of the clearing set so the later laws judge against the stock that should still stand?
+
+**Decided: keep the current reading.** A named dive stands as a proven floor for the cuts after it.
+
+**Why:**
+- **The rest model is the material, not the plan.** The dive did remove that material, unsafely but really. A verifier that judged the later moves against stock that is gone would name cuts that take no material, for a load that the machine never sees. Law (d3) is advisory, so this would not hold a post, but it would be noise.
+- **The unsafe move is not hidden.** The dive is named once, at its own index, with its depth and the limit. That finding is where the repair belongs (a pecked or ramped entry, or one stepdown per level), and it stays on the job until the dive is fixed.
+- **One finding per fault.** Leaving the dive out would name the dive and then every later move through its column, all for the one cause. The user would fix the dive and see the rest vanish.
+- **It only reaches hand-built or imported programs.** Since #3678 no generator makes an over-deep tab-window dive, so the case is an NC file or a hand-edited path, where the dive itself is what the user must see.
+
+**Pinned by** `crates/sim/tests/reach_laws/plunge_depth.rs`:
+- `a_feed_plunge_deeper_than_one_stepdown_below_uncut_stock_is_named`: in #3453's tabbed program only the dive is named (exact list).
+- `a_named_dive_stands_as_the_floor_for_a_later_re_entry` (new): the mid-level re-entry through the dive's column is clean after the dive. A control shows the same re-entry with no dive before it is named. A rest model that drops the dive's column turns both red.
+
+**Dropped:**
+- **Leave named dives out of the clearing set.** The reasons are above. It would also need the rest model to know the verdicts of the laws that read it, a cycle between law (d3) and the rest it judges against.
+- **Name the later moves as "after an over-deep dive".** This adds findings for no new fault. The dive's own finding already says it.
+
+**Cost to change.** If the maintainer chooses the other reading, the rest model takes a set of excluded move indices from law (d3). The new pin's first assertion then flips, and its control stays. No other law reads the dive differently.
+
+## #3850 - `camcraft-cli --ui script <job.js>`: a job script on a running window
+
+The issue asks that `--ui script <job.js>` runs each script verb on the
+selected window, on its History, and exits 3 with no window. Each answer
+below was taken unattended, as the recommended option.
+
+**1. Where the script runs.** In the CLI process, in the same boa host as
+`camcraft-cli script`. Only the verbs travel: each `cam` verb that reads or
+changes the document is sent over the window's UI link as the MCP tool that
+is its twin (`cam.save` is `save_project`, `cam.import` is `import_model`,
+`cam.generate` is `generate`, `cam.post` is `post`, `cam.call(tool, args)`
+is that tool).
+- This follows `docs/decisions/3751-cli-ui-link.md` point 3: the session
+  speaks the MCP JSON-RPC of `camcraft-cli mcp`, answered by
+  `answer_live_with` on the window's History behind the same live gate, and
+  "there is no second command set". Point 3 also named the way: "the script
+  host sends each verb over the link". This change does that.
+- Dropped: a new window tool that runs a script verb by name. The live gate
+  decides approval by tool name and by `path`/`output` arguments, so a
+  wrapper would hide a `post`, a file write or `open_project` from it, and it
+  would be a second command set. With the twins, the window's gate stays the
+  one authority: a post or a file write still needs the user's approval in
+  the window, and `open_project` stays refused.
+
+**2. One session per run.** The link is opened before the job is read or
+run, and stays open until the job ends.
+- With no window the lane exits 3 and nothing runs (no headless fallback);
+  several windows without `--window` exit 2; a busy window exits 4.
+- Dropped: one connection per verb. Another client could take the window
+  between two verbs of one job.
+- Cost: while a job runs, another `--ui` client gets "busy" (exit 4).
+
+**3. Undo.** Each verb that changes the document is its own step on the
+window's History, as the issue asks. One Ctrl+Z undoes the job's last verb,
+not the whole job.
+
+**4. Verbs with no window form are refused by name.** A refusal is a script
+`Error` and an `errors` line, as in a headless run, so the job exits 1.
+- `cam.load`: the window refuses `open_project` (it would replace the user's
+  document without the unsaved-changes prompt). The text says to open the
+  file in the window.
+- `cam.operations`, `cam.report`: no tool answers in their shape. The text
+  points to `cam.call("get_job")` and `cam.verify()`.
+- `cam.post` with `program` or `options`: the post tool has no such argument.
+- `cam.verify` / `cam.check` with more than one name: the tool checks one
+  operation or all.
+- `cam.log` and `cam.result` stay local: they touch only the run's console
+  and its parked value.
+- An answer is the window tool's answer (for example `cam.post` returns the
+  post tool's files); `cam.generate` returns the joined `generated` lists,
+  the shape it returns headless.
+
+**5. Out of scope.** `process --ui` (also named in 3751 point 3) is not part
+of this issue.
+
+**Cost to change later.** The verb map is one table in
+`crates/app/src/script/window.rs`. A verb that gains a twin tool is one arm
+there.
+
+## #3867 - Ring links: pin the edge route of the pass link
+
+**What was decided.** Option 1 of the issue: keep the edge route in
+`crates/motion/src/machining2d/ring_links.rs` (`link`, the `Err(why)` arm
+that calls `edge_route`) and pin it with a named test,
+`edge_route_keeps_the_clamp_links_down` in
+`crates/motion/tests/entry_links/pass_start_levels/ring_links.rs`. The test
+plans the disc in the 80 x 50 box with the clamp of `lift_reason_is_named`
+(Inside and Outside), and asserts: at most 2 lifts (Inside) and 1 lift
+(Outside); no avoid hit on the clamp; no overcut of the band (shape mask);
+no crossing planar feeds. The clamp spec and plan moved into two helpers,
+`clamp_spec` and `clamp_plan`, that the two tests share.
+
+**Why.** A probe on `main` `862be6196` showed that the branch is reached:
+the clamp case takes the edge route on links blocked by the fixture, by a
+planned cut and by the band edge. The disc and dog-bone cases do not reach
+it. With the edge route taken out (the found walk replaced by
+`Err(why)`), the clamp plans lift 3 times (Inside) and 26 times (Outside),
+against 2 and 1 with it. A real part needs the branch, so removal (option
+2) would add lifts. The old test `lift_reason_is_named` failed under that
+mutation only through its note assertion on Outside, and not on Inside;
+the new test names the edge route and fails on both sides.
+
+**Dropped.** A unit test of `link` or `edge_route` inside the crate: it
+needs a `PathBuilder`, a `Motion` and a `Cert` built by hand, and
+`ring_links.rs` is at 396 lines. An exact lift count (`==`): an upper
+bound catches the removal and does not break when a later change keeps one
+more link down.
+
+**Cost to change later.** If a planner change makes the clamp case lift
+more for a different, named reason, the bound in the test moves with a
+note of that reason.
+
+## #3902 - Allow `tip_angle = 180.0` for `ToolKind::Drill` (flat-bottom drills)
+
+**Decided.** Keep `ToolKind::Drill` as the single drill kind and allow
+`tip_angle == 180.0` (`60.0 < tip_angle <= 180.0`) for `ToolKind::Drill` only:
+
+- `crates/tools/src/tool_sanity.rs`: allow `tip_angle <= 180.0` for
+  `ToolKind::Drill` (refusing `> 180.0` by name); every other `ToolKind` keeps
+  its strict `< 180.0` bound.
+- `crates/tools/src/meridian.rs`: allow `0.0..=180.0` for `ToolKind::Drill` and
+  treat `(tip_angle - 180.0).abs() <= 1e-9` explicitly as the square tip
+  (required because `90.0_f64.to_radians().tan()` is finite `~1.63e16` in
+  IEEE-754 `f64`).
+- `crates/tools/src/tools.rs` (`Tool::profile`): draw the flat bottom rim
+  `(0.0, r)` for a 180-degree drill instead of a degenerate `1e-16` cone point.
+- `crates/sim/src/verify/probe.rs` (`Cutter::of` and `Cutter::atoms`): map a
+  180-degree drill to a flat-ended `Prof::Flat(r)` cutter (`tip_height = 0.0`,
+  `lift_at = 0.0`), matching `drilling::drill_point_length`, `stock_sim_plan`,
+  and `nc_sim::tools`, all of which already handled `(tip_angle - 180.0).abs() <= 1e-9`
+  as a flat-bottom drill.
+- `crates/app/src/rest/ahead.rs` & `crates/app/src/rest/pilots.rs`: distinguish an
+  explicit 180-degree flat-bottom drill (`flat_drill: true` -> `cone: None`) from
+  an unstated point (`tip_angle == 0` -> 118-degree fallback), and include
+  `flat_drill` in `digest_of`, so pre-drilled pocket entry and lathe axial pilots
+  credit the flat floor without a discontinuity at `180.0`.
+
+**Why.** `motion::drilling::drill_point_length`, `app::stock_sim_plan`, and
+`app::nc_sim::tools` already implemented 180-degree flat-bottom drills with zero
+point allowance and flat cylinder stock removal, but `tool_sanity` and
+`meridian` rejected `tip_angle = 180.0` upfront, blocking `.camtools` import and
+tool creation. Representing flat-bottom drills via `ToolKind::Drill` with
+`tip_angle = 180.0` keeps the `.camtools` and `.camproj` file formats unchanged
+(no version bump).
+
+**Dropped.**
+
+- Adding a separate `ToolKind::FlatBottomDrill` enum variant: unnecessary
+  duplication across every `ToolKind` match, `.camtools` schema version bump,
+  and divergence from `drilling::hole` / `stock_sim_plan` / `nc_sim` which
+  already key off `ToolKind::Drill` + `tip_angle == 180.0`.
+
+**Cost to change later.** Low. All seven layers (`tool_sanity`, `meridian`,
+`tools::profile`, `verify::probe`, `drilling`, `stock_sim_plan`/`nc_sim`, and
+`rest::ahead`/`rest::pilots`) share the same `(tip_angle - 180.0).abs() <= 1e-9`
+predicate on `ToolKind::Drill` with zero save-format migration.
+
+# 4200 - the rotor import bound: record, fixture and pins, no speed change
+
+## #4200 - STEP import: a twisted rotor class that reportedly passed the 300 s bound
+
+**What was decided.** No change to the speed of the STEP import path.
+Instead:
+
+1. The single-import time at current main is recorded on the issue, derived
+   from the stage table of PR #5187 and a code read of the import path: both
+   chord paths (0.005 mm app cap, 0.01 mm) finish in ≈ 235–254 s, inside the
+   300 s bound. The reported cancellation came from the filing-head flow
+   (≈ 403 s at 0.01 mm) and was removed by #4632 and #5187, unrecorded. The
+   447 s figure quoted in the issue thread is the bench wall of two tolerance
+   rows in one run, not one import.
+2. A clean-room synthetic twisted-rotor STEP fixture (10 faces, 30 KB,
+   written from ISO 10303-21/-42 conventions) is committed, with structural
+   pins of the rotor-class import flow: one chord plan and one measure per
+   tolerance (the fixture does not overshoot at 0.005 or 0.01 mm, so the
+   #4632 probe sweeps in full), bounded triangle counts, and the judged
+   deviation within each tolerance.
+3. A debug timing event is added around the `proved_raised_edge_gap` fold
+   (#6304) in `read_step`, the one read stage that no measurement sees.
+4. Two findings are recorded on the issue for routing: the `TooLarge`
+   terminal refusal versus the module doc's "meshed again at a coarser
+   chord" promise - filed as #6906 on the maintainer session's order - and
+   the untimed edge-gap read stage (item 3 closes it).
+5. The fixture's first cut was a 24-side ring (26 faces, 87 KB). Its corner
+   bends fall under the 40-degree crease threshold, so the welder merged all
+   side faces into one patch and the G1 seam rule refused to join the
+   mesher's collinear corner fragments: 96 split tangent pairs, failing
+   `feature_edge_g1_join` and the #2209 pick law on a legitimate
+   gentle-corner class. The committed fixture is regenerated at 8 sides,
+   which passes the law (0 split pieces); the rule gap is filed as #6930
+   for routing and is not fixed here - the test is not weakened.
+
+**Why.** The issue stayed open on a cost model that conflated two bench rows.
+The bound is met at current main, so a speed change would fix nothing and
+carry verdict risk. What was missing was the record, a committed input that
+reproduces the behaviour class (the reporter's file was never attached and
+cannot be obtained), and the profiling the issue asks for. Repro-first:
+current main gives the expected result, so no fix is invented.
+
+**Considered and dropped.**
+
+- *Raise the 300 s bound.* The issue itself says raising it "is not the
+  fix", and it is the maintainer's bound. Unnecessary: both paths are inside
+  it.
+- *Skip the doomed 2.5e-3 plan by projecting its triangle count* (∝ chord⁻²
+  scaling) to refuse faster at 0.005 mm. The projection is an estimate, not
+  a proof; skipping on an estimate can flip a verdict (a refusal that should
+  have passed, or a pass that should have been refused). The bound is met,
+  so the ≈ 65 s saving buys nothing.
+- *Extend `loosen()` to `TooLarge`* so an over-cap model re-meshes at a
+  coarser chord with the #864 fidelity note. That turns a terminal refusal
+  into a reduced-fidelity import: a fidelity-law change (#864, #2976, #689),
+  not a worker's call. Recorded as a finding on the issue.
+- *A wall-clock pin on import time.* Pins assert verdicts and bounds, never
+  wall-clock. The structural pins assert the flow (plan chords in order,
+  probe samples below the full measure, judged value within tolerance).
+- *Ask the reporter for the file again.* The thread shows no route to it;
+  the fixture is the supported stand-in.
+
+**Limits.** The rotor was not re-measured (file unavailable). The stage
+table is from 2026-12-02; the kernel changed after that date (solidcore
+bump, SC record v5, constrained-mesher cancel fixes — all correctness). The
+fixture run at this head confirms the stage flow survives. Headroom against
+the bound is 15–21 %; a machine ≈ 20 % slower could still cancel.
+
+**Side observation, not isolated.** A machine-local generator variant
+(`--splits 4`) produced a chord-invariant deviation reading (68.5 mm) on
+faces that are planar by construction. Cause not isolated between the
+generator and the kernel measure; the 24-side cut used the validated
+`--splits 2` configuration, and the committed 8-side fixture (item 5)
+comes from a different machine-local generator that has no `--splits`.
+Recorded here so the anomaly is not lost; a
+future isolation pass should print the deviation fields separately and dump
+face uv against the knot domain.
+
+**Cost to change later.** If a regression or a slower machine pushes the
+import over the bound, the stage table plus the new timing event name the
+dominant stage in one run, and the fixture is a committed input to profile
+with. Reversing this decision is new speed work filed as its own issue; the
+record on #4200 stays true either way.
+
+## #4291 - RichAuto DSP A11 post: flood code by number, VFD note, refusal texts
+
+**What was decided.**
+- The flood coolant code of the machine is compared as an M number:
+  `M8`, `M08`, `M008` (any case, spaces trimmed) are one code and post as
+  `M8`. Any other number, or a text that is not `M` and digits, is refused
+  as before ("requires M8, got ...").
+- The header note now reads `(VFD: 3 OUTPUT LINES S1-S3 ENCODE 8 SPEED STEPS)`.
+  The A11 has three outputs (Y2 to Y4, marked S1 to S3); their states
+  encode 8 speed steps.
+- The G41/G42 refusal says that this post does not support radius
+  compensation, because the A11 has no D word and no tool radius table.
+- The G84 refusal says that this post does not support tapping, because a
+  standard A11 has no spindle encoder input and no reverse spindle output.
+- Refusal behaviour is unchanged.
+
+**Why.** The issue's "Done means". The note text is shorter than the
+issue's wording because `note()` in the post cuts a comment at 48
+characters; the chosen text is 46 characters and keeps the full meaning.
+
+**Dropped.** Keeping the label `VFD MULTI-SPEED:` - with it, the full
+statement does not fit in 48 characters. The 2026-12-05 field-data
+comment on #4291 is not covered by this PR.
+
+**Cost to change later.** One line in `assets/posts/richauto.cps` and the
+22 richauto goldens that hold the note.
+
+## #4308 - Closed rings and open runs in one pick list take the finish bands together
+
+**What was decided.** A 2D Contour pick list that holds closed rings and
+open runs together now takes the finish sequence (until now it was refused
+by name). Each radial band cuts the rings of the band first, then every
+open run of the band at the same allowance and feed, before the next band
+starts. The rings are planned exactly as `contour_finish_bands` plans them
+(all bands first, so the cross-band lead fence of #4303 stays). Rings and
+runs of one band are joined at the clearance plane, as two bands are. A
+band whose runs cannot be cut, or cut nothing, refuses the operation by
+band. The floor allowance stays at the operation's stock to leave.
+
+**Why.** The issue asks for the full offset sequence on every Contour
+source, all items at one radial offset before the next, and no keep-down
+link across radial bands. Ring first, then runs, is the order of the plain
+(unbanded) mixed path, so a user sees the same item order with or without
+the sequence.
+
+**Dropped.** (1) Cutting each band of the rings with the plain single-band
+ring contour inside a `contour_finish_each` closure: simpler, but it loses
+the cross-band lead fence of #4303, so a lead of one band could cross the
+wall cut of another. (2) Joining rings and runs inside a band with the
+app's `stitch` link: it can keep the tool down between a ring and a run; a
+clearance rise is the safe and simple join here.
+
+**Still open on #4308.** The DXF sketch source keeps its refusal of the
+finish sequence. The explicit open boundary keeps its one-chain
+restriction, as the issue says.
+
+**Cost to change later.** Small: the join and the order live in
+`contour_finish_rings_runs` (motion) and one branch of the Contour arm in
+`generate.rs`.
+
+## #4372 - Haas lifts Z before a later section's G49; Tormach and LinuxCNC not affected
+
+**What was decided.**
+
+- `haas.cps` now keeps the #4341 law ("Z goes up before a later tool
+  change's G49", `assets/posts/AGENTS.md`). A section after the first lifts
+  Z once with `retractHome(false)` (the `safeRetract` method: `G91 G28 Z0`
+  and `G90` by default, or `G53 G49 G0 Z<safeRetractZ>`), before its safe
+  block `G17 G90 G94 <wcs> G40 G49 G80`. A `zUp` flag, as in `mazak.cps`,
+  skips the lift after a Go home or a setup-change lift. The first section
+  and single-section programs do not change.
+- `tormach.cps` and `linuxcnc.cps` are recorded as not affected. They do
+  not change.
+
+**Why.**
+
+- Haas is a Fanuc-family control, the reason of #4341. Before this
+  change a multi-tool Haas program changed tools with no Z lift at all:
+  `program_entry/haas_pause_home.nc` went from `M0` to
+  `G17 G90 G94 G54 G40 G49 G80`, then `T2 M6`.
+- Tormach PathPilot runs on LinuxCNC. In the LinuxCNC interpreter, `G43`
+  and `G49` change the active tool length offset; the offset applies to
+  the next move that names the axis, and the block makes no motion of
+  its own (LinuxCNC G-code reference, sections G43 and G49). Both posts
+  already lift Z in machine coordinates (`G53 G0 Z`, or the chosen
+  `retractMode`) before each `T M6` and again after the `G43`, before
+  the first X/Y move. A `G53` move is not shifted by the length offset, so
+  the order of the `G49` block and that lift does not move the tool.
+  The pin `tormach_and_linuxcnc_lift_z_before_the_second_m6` keeps that
+  order.
+
+**Dropped.**
+
+- Moving the Tormach and LinuxCNC lift before the `G49` too (the
+  stricter reading). It was tried: it changes the order that the #1594,
+  #1596 and #495 pins hold (`G53 G0 Z0` directly before `G30`), eight
+  app tests and five goldens, for a move that the manual says the `G49`
+  block does not make. A reviewer who reads the LinuxCNC reference
+  differently can ask for it; the change is three lines in each
+  `startPreamble`.
+
+**What was not confirmed.** The manual text was not quoted in this
+session (no web access). The LinuxCNC reading above is from the public
+G-code reference as the author knows it; the reviewer should confirm it.
+
+**Cost to change later.** Small. The Haas lift is one guarded call in
+`startPreamble`. Goldens that change: `haas/drill_default_r_plane.nc`,
+`program_entry/haas_pause_home.nc`, `haas_classic/contour.nc` and
+`machine/haas_fourth_axis/index_4face_hrt210.nc`. Pinned by
+`crates/post/tests/script_wcs/setup_change/retract_before_g49.rs`.
+
+## #4444 - the full-width marks of a ring guide as independent work (slice S5)
+
+Date: 2026-12-14. Taken unattended by the qsmits worker for slice S5 of the
+reviewed #4444 plan, under the maintainer's answer to M1-M7 on #4444
+(accept the recommended option: M2 a small `full_width` extraction, M3
+the scheduling in motion, M4 a caller check in long kernel loops, M5 the
+kernel stage first as its own serial-equivalence PR).
+
+**What was decided**
+
+1. The full-width marks of the ring planner (`guide/rings.rs`, #3788) are
+   split into one work item per ring index (`guide/parts.rs`). The item
+   for index `k` reads only the finished rings, the air beyond the stock
+   edge and the tool radius. It never reads the marks of another index.
+2. The kernel gives the work to a caller-supplied `PartRunner`. The
+   runner calls each item in any order and gives the results back in input
+   order, with the refusal of the lowest failing item. The kernel folds the
+   results in index order, so the marks are in the same order as in the
+   serial loop: ring index, then ring position, then stretch.
+3. The kernel checks the runner's list: one result per item, each with its
+   own item number in input order. Any other list is refused by name
+   (`PARTS_OUT_OF_ORDER`). A wrong runner cannot reorder or drop marks
+   silently.
+4. `PartRunner::check` is the caller's check before each ring of an item
+   (M4: for example a cancel flag). Its default never refuses. Its refusal
+   stops the item and passes through unchanged.
+5. `GuidePlanner::guide` of `RingPlanner` runs `SerialParts`: each item in
+   order on the caller's thread. The new entry `RingPlanner::guide_parts`
+   takes a runner. The exact circle rings of `helix.rs` stay serial and do
+   not use the runner.
+6. No thread, pool, global state or new dependency enters
+   `camcraft-pathkernel`. The motion runner on `parallel::map_parts_with`
+   is slice S6.
+
+**Why**
+
+Option C of the plan: the marks of each ring index are independent, their
+count is known, and the split changes no geometric decision. The fold in
+index order keeps the output the same as the serial loop. A one-time
+record test printed an FNV-1a digest of the `{:?}` text of the guide
+result (an f64 prints as the shortest text of its bits) for the nine cases
+of `crates/pathkernel/tests/laws/guide_parts.rs`. The digests were the
+same before the split (commit e1788ec46) and after it (commit 120f2efe1),
+on the same build host. The PR body lists them. The record test was then
+removed: a fixed digest would break on each later kernel change.
+
+**Considered and dropped**
+
+- A runner without the item number check: a runner bug then gives wrong
+  marks without a diagnostic (Prime Directive).
+- Cancel through a `cancel` flag inside the kernel: the kernel keeps no
+  global or thread-local state; the caller check is enough (M4).
+- The circle rings through the runner: a hole has few rings, and the
+  plan keeps the serial caller in `helix.rs`.
+- Option B (whole guide requests in motion) and option D (parallel ring
+  construction): see the plan. D is deferred (M7).
+
+**Cost to change later**
+
+Small. `PartRunner` has two methods and one caller in the kernel. A
+change of the contract changes `parts.rs`, its law tests and the motion
+runner of S6.
+
+# #4444 part 2: the parts of one generation on the shared pool
+
+Date: 2026-12-10. Taken unattended by worker-4444-threads-1 (sn3ro contributor team).
+
+## Context
+
+Part 1 of #4444 (PR #5686) gave the live progress and Cancel. Part 2 asks for threaded
+work inside one path kernel operation, one shared thread pool with a limit, a serial browser
+build, and the same output for 1 and N threads.
+
+On main (d1ba0ecb7) the path kernel plans no operation yet: under `CAMCRAFT_PLANNER=new`
+`check_engine` refuses each of the 16 phase-1 kinds, and `camcraft-pathkernel` has only stage
+types and laws (`kernel_region.rs`: "No old planner calls it"). So no kernel operation has Z
+levels or region pieces to split yet.
+
+## Decision
+
+1. This slice adds the primitive the kernel recipes call: `camcraft_motion::parallel::map_parts`
+   (and `map_parts_with` with an explicit limit). It does not change any planner, so the
+   output of every operation is unchanged. A kernel recipe (K6 kind PR) calls it on its list
+   of independent parts. A stage that reads an earlier part (remaining stock) stays serial.
+2. The pool is rayon's global pool, the one the batch generation in
+   `crates/app/src/commands/operation/generate.rs` uses. A batch and the parts of one
+   operation share it through rayon's work stealing, so there is no second pool.
+3. The limit: `set_part_threads(n)` per process (0 = pool size, 1 = serial). Inside one call
+   the parts are cut into at most `n` contiguous groups, one task each.
+4. The laws (pinned in `crates/motion/src/parallel_tests.rs`): results in input order; the
+   refusal of the lowest failing part, for any thread count; a panic gives one refusal
+   (`PART_PANICKED`) and no toolpath; the caller's cancel flag and progress sink are installed
+   on each worker, so Cancel stops the parts and the steps count on the caller's reading.
+5. wasm32 runs the parts serially on the caller's thread (`effective_threads` gives 1).
+6. Crate placement: rayon goes into `camcraft-motion`, not `camcraft-pathkernel`. The kernel
+   stays geometry-only (`docs/decisions/4407-pathkernel-dependency-edges.md`). rayon is
+   already a workspace dependency (app, kernel), so `Cargo.lock` gets no new package, only
+   the motion entry's dependency list. No new `camcraft-*` edge.
+
+## Left for later (stays on #4444)
+
+- Calling `map_parts` from the first kernel recipe that has independent parts, and the
+  1-thread / N-thread equality test on that recipe's fixtures.
+- Generation times for 1 thread and N threads on the large fixtures (needs that recipe).
+- A user setting for the limit: not needed until a recipe uses it.
+
+## #4444 - slice S1: race pins, baseline facts and the owner's answers
+
+Date: 2026-12-14. Taken by `worker · qsmits` for slice S1 of the reviewed plan of #4444.
+
+### Owner answers (O1-O8)
+
+The issue owner (qsmits) accepted the recommendation of each open owner question
+of the plan. Later slices of #4444 follow them:
+
+| # | Question | Decided |
+|---|---|---|
+| O1 | Regenerate All gets live progress and a real cancel in #4444? | Yes. |
+| O2 | A thread-count setting in the UI? | No. The thread count is automatic. The programmatic limit (`parallel::set_part_threads`, `map_parts_with`) stays for tests and diagnostics. |
+| O3 | Progress when the total is unknown? | The stage, the completed count and the elapsed time. A percentage only with an announced total. |
+| O4 | Does Cancel keep the completed rounds of a batch? | No. A batch publishes all or nothing, as one undo unit. |
+| O5 | Which edits make a running generation stale? | A change of the input stamp, the target identity, the previous state or the run ownership. A selection or presentation change does not. |
+| O6 | The first extra memory allowance for parallel scratch? | 128 MiB, to measure and tune later. It is separate from the stock-cache budget of #6555. |
+| O7 | Live cancellable generation in the browser? | No. The browser stays synchronous and serial. |
+| O8 | Parallel work in the old 2D planners? | No. Their output stays the reference. |
+
+The path-kernel questions (M1-M7) are the maintainer's. The maintainer answered them on
+2026-12-14: he accepted the recommended option for each of M1-M7 (`Maintainer:` line on #4444,
+https://github.com/NeoTech/Camcraft/issues/4444#issuecomment-7696458989). This PR does not
+decide them.
+
+### What S1 adds
+
+Tests only. No production code changes.
+
+- `camcraft-motion` lib (`crates/motion/src/parallel_tests.rs`):
+  - `parallel_parts_really_overlap`: two parts on a pool of two each wait for the other to
+    start, with a 10 s bound. A serial run fails the assertion. The existing
+    `at_most_the_limit_of_parts_run_at_one_time` proves only an upper bound, which a serial
+    run also passes.
+  - `cancel_after_first_completed_part_stops_work`: the cancel flag is set by the first part
+    after it completes, not before the call. With 1 and 4 threads, no other part completes
+    and the result is `GenError::Cancelled`.
+- `camcraft-app` test `generate_staged` (`crates/app/tests/generate_staged.rs`):
+  - the helper `HeldWorker` (`hold`, `deliver`): a worker thread holds a staged job until the
+    test releases it, so a test sets the order of edits and a late result with no sleep.
+  - `a_result_held_on_its_worker_is_stale_after_two_edits_land_first`: A is staged and held,
+    edits B and C land, A finishes late and is not current. The same hold with no edit lands.
+
+### Baseline facts on main (already pinned, not changed)
+
+- Serial against batch, cache and stamp: `threaded_batch_matches_the_serial_loop_bit_for_bit`
+  (`crates/app/tests/operations.rs`) compares the path bytes and the operation record (with
+  its stamp) of `RegenerateAll` and of the stepped `RegenerateBatch` against the serial loop.
+  S1 adds no second copy of it.
+- An edit then an undo makes a staged result current again (value contract):
+  `a_result_is_stale_after_an_edit_a_generation_or_a_delete`.
+- A cancel flag set before the call stops the job at its first cancel point:
+  `a_cancelled_generation_refuses_with_no_path_and_never_reads_complete`,
+  `the_callers_cancel_flag_stops_the_threaded_parts`.
+
+### Known gaps (documented, not pinned as failing tests)
+
+Each gap gets its regression test in the slice that closes it:
+
+- `GenerateOperation::still_current` compares the previous operation record, cache and
+  failure by name. It does not compare the live input stamp, so an edit of the tool or the
+  stock alone does not make a held result stale. It does not compare the entity identity, so
+  a deleted and re-created operation with the same values can take an old result. There is
+  no run ownership, so a superseded run whose values return to A can land. Slice S2. (Read
+  from `crates/app/src/commands/operation/generate.rs` by the plan; not exercised by a test
+  in S1.)
+- The batch worker runs `RegenerateRound::finish` without a cancel flag or a progress sink,
+  and an abandoned batch is not signalled, so its jobs run to their end. Slices S3 and S4
+  (work of #6955).
+- `cancel::check` counts a progress step also when it returns `Cancelled`. New inner cancel
+  points use `check_inner`, which counts no step.
+
+### Why
+
+The plan asks for the baseline before the fixes, so a later slice shows its change against
+a known state. A test that asserts the current gap would have to be turned around by the fix.
+A test that fails now would make the gate red. So S1 adds only assertions that hold before
+and after the later slices, and lists the gaps here.
+
+### Dropped
+
+- Pinning the gaps as passing "today it is wrong" tests: rejected, see Why.
+- A serial-against-batch test with a forced part-thread count: `set_part_threads` is a process
+  setting, and `operations.rs` is over 400 lines and must not grow. The existing pin covers
+  the comparison.
+- A cancel raised from a second thread while a real job runs: no hook holds the real job at a
+  cancel point, so the test would depend on timing. The motion pin covers a cancel during
+  work with a cooperating closure.
+
+### Cost to change
+
+Low. The pins are tests only and the helper is local to one test file.
+
+## #4444 - slice S2: result ownership and stale-input checks
+
+Date: 2026-12-14. Taken by `worker · qsmits` for slice S2 of the reviewed plan of #4444.
+It follows the owner answer O5: a running generation is stale after a change of the input
+stamp, the target identity, the previous state or the run ownership. A selection or
+presentation change does not make it stale.
+
+### Decided
+
+- `GenerateOperation::still_current` (`crates/app/src/commands/operation/generate.rs`) also
+  checks two more things:
+  - The entity found by the name is the entity that staged. A deleted and re-created
+    operation is a new target.
+  - `operation::op_stamp` of the live operation equals the stamp that the run staged with.
+    So an edit of the stock, the tool, the geometry or a predecessor makes a late success
+    stale, also when the operation record does not change. The stamp check runs last,
+    because it is the one check that reads more than this operation.
+- The staged stamp is `next_operation.stamp` (the stamp that the success writes). No new
+  stamp field.
+- A refusal of a staged run carries its target: `GenRead::Staged { stamp, entity }`
+  (`StagedGeneration::read`). `record_refusal` writes no failure record when the entity is
+  not the live one. `GenRead::At` stays for the `record_refusal` arm and a UI test helper; after
+  this PR no production caller passes it.
+  `RecordGenerationFailure::still_current` also checks the entity.
+- The UI worker (`crates/ui/src/gen_worker.rs`) and the MCP background lane
+  (`crates/app/src/mcp/background.rs`) use `StagedGeneration::read`. The UI keeps no private
+  copy of the read type.
+- An Undo of a Delete is a new target. `DeleteOperation::invert` spawns a new entity with the
+  same operation, cache and failure. A single run or a Regenerate All round that was out
+  during the Delete and its Undo is discarded with the named message ("the operation changed
+  while it generated"), and a late refusal writes no failure record. On main such a result
+  landed, because all values were equal. This is a visible change, and it is safe: the user
+  generates again.
+- Run ownership in the UI: a new request for the operation that runs now retires the running
+  run. Its cancel flag is set and its receiver is dropped, so it lands nothing. This is also
+  true when an edit and its undo put the values back to those that the run read
+  (`GenJobs::supersede`, `crates/ui/src/gen_worker/land.rs`). The Jobs tab gets a Cancelled
+  end for the retired run, as for `abandon`. The MCP lane already had a ticket for each run.
+- Left for slice S3: the retired thread runs to its next cancel point while the new run
+  starts, so repeated requests can leave several draining threads. The plan keeps the
+  resource reservation of a cancelled worker until it exits; that is S3's work.
+- `RegenerateBatch::still_current` (`crates/app/src/commands/operation/regenerate.rs`) checks
+  each landed round against the world that the round was staged in: the earlier rounds
+  applied, not the parts of the same round. Then it applies that round. Before, it applied
+  the earlier parts one at a time. That was correct for the value check. But with the stamp
+  check, a part whose stamp reads a part of its own round (a carried stock) would have made
+  the batch stale.
+
+### Why
+
+The plan (section (e), "Stale results") found that the success path compared the operation
+record, the cache and the failure by name only. The failure path compared the stamp but not
+the entity. The exact-undo value contract stays: an edit and its undo make a staged result
+current again (`a_result_is_stale_after_an_edit_a_generation_or_a_delete`,
+`late_success_after_a_stock_edit_is_discarded`).
+
+### Dropped
+
+- A document identity field. A document change already calls `GenJobs::abandon`, which
+  drops the receiver. A re-created entity has a new id, so the entity check also covers a
+  different document.
+- A stable operation id that survives a Delete and its Undo, so that a run out during them
+  could still land. Dropped: it needs a new schema field and a project file change, and the
+  only gain is to keep one result that the user can generate again.
+- Cancel of the old run only when the inputs changed. The plan pin asks that the later
+  request owns the result also when the values return to A.
+- A stamp check in `RegenerateBatch::next_round`. The round is staged from the world, so its
+  stamp is correct by construction.
+
+### Cost to change
+
+Low. The checks are in four functions, with one field (`starts`) on `RegenerateBatch`. The
+stamp check adds one `op_stamp` call for each landed result and for each part at each round
+check. It runs at landing, not in a frame.
+
+## #4476 - Quick ops: a hole-pattern form on the Stock page
+
+**Decided:** the Stock page gets a "Hole pattern" group. It makes a Drill, Bore or Thread operation on the
+stock from a point list, a line, a grid or a full or partial bolt-hole circle. A spot drill ahead of it is
+optional. Both operations go in as one undo step. Both the form and the MCP tool `add_hole_pattern` go through
+one app-layer door, `camcraft_app::hole_pattern_op::add`. That door holds the hole list, the stock heights, the
+spot and main build, and the undo group, which moved there from `mcp/hole_pattern_tools.rs`.
+
+**Sketch context:** the app has no separate Sketch context. There is no sketch page, sketch editor or sketch
+context menu: `UiTarget` and `TreeMenuTarget` have no sketch entry. A profile appears only as a row of the
+Stock page's "Profiles" group, so that row is the Sketch entry point. Its "Use circle centres" button fills the
+form with the centres of the profile's circles and their one diameter. Circles of two diameters (beyond
+`SAME_DIAMETER_MM`, 1e-6 mm) are refused by name, with both sizes in the document's units.
+
+**Params patch through a callback, not a move of `patched`:** `add` takes an `apply` callback that sets the
+field map on the seeded params.
+- MCP passes its own `edit::patched`, which keeps the full free-form patch validation.
+- The form passes `hole_pattern_op::apply_fields`, a whole-field replace. For the fixed map that the form sends
+  (stock heights, `cycle`, `holes`), it gives the same params. A pin test compares the two field for field.
+- Dropped: moving `patched` out of `mcp/`. It would carry about 440 lines of MCP-only checks with it
+  (`nested_keys.rs`, which two other MCP tools also use). The app module never imports from `crate::mcp`.
+- Cost to change later: if a future shared field needs a deep merge, `apply_fields` must learn it.
+
+**Preview as text:** the form lists the hole count and the first 12 centres in the document's units. The list
+is cached in the draft and computed again only when the pattern numbers or the units change. Dropped: a
+viewport overlay of the centres. It needs a new draw-list layer and a frame-cost cache of its own; it can come
+later over the same cached points.
+
+**Direct execute, no new `CommandKind`:** the button runs the history group itself, as `panes/run.rs` and
+`setup_orient_pick.rs` do. It does not queue a new `CommandKind` variant, because `state.rs` (4995 lines) must
+not grow. The history marks the document changed, and `doc_version` is bumped.
+
+**Read-only:** a read-only project (#3609) takes changes; only a save over the opened file is refused. The form
+follows that rule like every other command.
+
+**Refusals and warnings:** the status line shows refusals in plain words, never a JSON key. A setup with no
+stock says to set the stock first. After an add, the status line names the operations and the hole count. It
+also lists the holes off the stock and the same clearance or pocket-fit advice that MCP returns as its
+`warning`.
+
+## #4590 - 2D sheet job report: pierces, lengths, cycle time, CSV / HTML / JSON
+
+**What was decided**
+
+- **Where the code lives.** The report model, the pierce law and the three
+  writers are in `camcraft-cl` (`cl::sheet_report`,
+  `cl::sheet_report_write`): they work only on toolpaths and plain values.
+  `crates/app/src/sheet_report.rs` reads the document (the setup's
+  operations in program order, their cached paths, the sheet job record or
+  the stock box, the material) and fills the model. No new edge between our
+  crates: `app` already uses `cl`, and `cl` already uses `geometry` (for
+  `NestReport`).
+- **The pierce law.** A path with a plasma record counts its torch spans
+  (the program's own statement of each torch on). Any other path counts
+  each cutting move (feed, plunge or arc) that follows a rapid or starts the
+  path. A waterjet or laser contour is then one pierce; a gap crossed at
+  rapid is a re-pierce; a router entry is one plunge after a rapid, and
+  depth passes inside the cut add none.
+  - Dropped: "a rapid that descends to the cut plane" (the waterjet tests'
+    own reading). It needs the cut plane height, and it misses a path that
+    starts in the cut. On the recorded goldens both readings give the same
+    count, and the cl tests pin that.
+- **The time law** is the tool list's (`tool_list::tally`, now
+  `pub(crate)`): each move's length over its feed, rapids at
+  `RAPID_MM_S`, plus the cycle dwells. No tool change time: a sheet job
+  report is about the cut, and the tool list keeps its own change
+  allowance.
+- **The pierce delay** is the operation's own: a plasma path's recorded
+  `DELAY` wins over the operation field; a waterjet adds its abrasive
+  delay to its pierce time; a laser uses its pierce time; other kinds
+  state none. The generators do not yet write waterjet and laser dwell
+  records (they say so in a path note), so the report takes the operation
+  fields. The HTML page and the MCP description say that the times are
+  estimates.
+- **The sheet** is the setup's sheet job record (`set_sheet_job`) when it
+  has one, else the world box of the setup's stock. The material is the
+  stock's own, else the document's, else "not stated".
+- **No nest yet.** The document holds no nest (#2160 is open), so the nest
+  section (sheets, material use, requested and placed parts) is absent
+  (`null` in JSON). `NestSummary::of(&NestReport)` is ready and tested, so
+  the nest work only has to pass its report in.
+- **Formats.** CSV: a "Field,Value" block, a blank line, the operations
+  table with a total row, then the parts table with a nest; CRLF line
+  ends (RFC 4180). JSON: one object with the keys `setup`, `sheet`,
+  `nest`, `operations`, `totals` in that order. HTML: one page, inline
+  style, no script and no outside file. All three are deterministic: no
+  time stamp, fixed decimals (0.001 mm, 0.1 s, 0.01 %).
+- **Surfaces.** MCP `get_sheet_report {setup?, format?}`: JSON as the
+  structured result, CSV or HTML as `{format, text}`. GUI: an "Export job
+  report…" row in the setup's Tool list page, Export group, next to
+  "Export tool list…"; the file extension picks the format. Both are pure
+  reads: no command, no history step.
+  - Dropped: a row on the Setup post page or in the menu bar. The menu
+    bar is being changed by the SolidCraft kit series (#4245); the Tool
+    list page already holds the setup's paperwork exports.
+- **Wire EDM operations are left out**, as in the tool list (they mount no
+  tool and are not sheet cuts).
+- **Suppressed operations are left out**, as the post leaves them out
+  (#110): a report must not state pierces and time for a cut the program
+  does not make (review audit of PR #5075).
+- **A stale path is marked, not hidden.** A path generated before the
+  operation's last edit is still counted, as the tool list counts it (an
+  estimate), but its row reads `stale` (CSV/HTML Generated cell, JSON
+  `"stale": true`) and the summary names it under "Stale paths": its
+  numbers are the old path's while its pierce delay is the current
+  parameters'. Generating again clears the mark.
+
+**Cost to change later:** small. The writers are three functions over
+one struct. A nest, a per-part row or a consumable cost is a new field and
+a new block in each writer. When the generators write dwell records, the
+plasma rule (the record wins) extends to them.
+
+## #4604 - Host-deterministic wrapped A-axis toolpaths and post tool angles
+
+**What was decided.**
+1. In `crates/motion/src/finishing3d/scan.rs` (`push_shallow_edge_supports`), replace platform `libm` calls (`asin`, `sin_cos`, `cos`, `tan`, `hypot`) with pure IEEE-754 arithmetic: 4-halving `det_asin`, 4-doubling `det_sin_cos`, `(1.0 - s * s).max(0.0).sqrt()`, and `(dx * dx + dy * dy).sqrt()`, keeping the `for k in 0..=steps` loop and `if t <= 0.0 || t >= 1.0` interior guard under the `M4.2b` bit-determinism invariant.
+2. In `assets/posts/tormach.cps` and `assets/posts/haas.cps` (`toolAngle(a0, b0, c0)`), bypass `Math.sin` / `Math.cos` / `Math.atan2` when `Math.abs(b0) <= 1e-9` (direct `a0 - 360 * Math.round(a0 / 360)`) or `Math.abs(Math.abs(b0) - 180) <= 1e-9` (`180 - a0` normalized to `(-180, 180]`), falling back to the trig projection only when `b0` tilts off `0` and `180`.
+3. Regenerate the fixtures previously sensitive to platform `libm` rounding: `examples/catalog/multiaxis/wrapped/`, `crates/app/tests/goldens/wrap_rotary_parallel_microarc4.nc`, and `examples/first-continuous-4axis-part.{camproj,nc}`, and synchronize the derived guide charts and NC excerpts (`site/static/guide-pictures/first-continuous-4axis-{a-count,paths}.svg`, `site/content/guide/getting-started/first-continuous-4axis-part.md`, `site/tests/test_first_continuous_4axis_part.py`).
+
+**Why.**
+- `examples/catalog/multiaxis/wrapped` previously diverged between Linux x86_64 (`glibc` `libm`) and macOS arm64 (`libSystem` `libm`) in two places, plus one downstream cache digest:
+  - In `push_shallow_edge_supports`, evaluating `t` at `k = 0` (`theta_lo`), `k = steps` (`theta_hi`), and interior angles via platform `libm` `sin(asin((cz - z) / r))` flipped `t` by 1 ULP across hosts (`t = +2.05e-15` on macOS vs `<= 0.0` on Linux for the groove-wall facet at `cz = 3.7429503456318045`), shifting the convex-hull intersection `(0.778468, 11.050566)` vs `(0.779934, 11.051441)` across four groove segments (`28` moves in `Wrap finish`), which also changed `Groove rings`'s upstream `prior_digest` stamp.
+  - In `tormach.cps::toolAngle`, passing exact 4-axis records (`B == 0` or `B == +-180`, quantized to `0.001` deg in `cnc::serialize`) through `Math.atan2(Math.sin(...), Math.cos(...))` injected `~1e-13` deg of platform `libm` noise, flipping exact `.0005` turning midpoints (`b1 = a0 + (a1 - a0) * 0.5`) across hosts (`75` A-word `.0005` ties and `56` downstream `G93 F` lines in `wrapped.nc`, including opposite roundings on forward vs reverse passes of the same `488.859 <-> 493.302` move on Linux itself).
+- Using only IEEE-754 `+`, `-`, `*`, `/`, and `sqrt` (`det_asin`, `det_sin_cos`, `toolAngle` fast-path) makes both shallow-edge tangency selection and 4-axis post output bit-identical across hosts without adding any crate dependency.
+
+**Considered and dropped.**
+- *Restricting `push_shallow_edge_supports` to `1..steps` (skipping `k = 0` and `k = steps`):* drops tangent samples near `|sin(theta)| = 1` needed by `rotary_coverage` at `seam 180` (`12.8 deg` gap) and shifts `first-continuous-4axis-part`.
+- *Unconditionally accepting `t` at `0` / `1` (`t.clamp(0.0, 1.0)`):* breaks `rotary_coverage` at `seam 0` (`12.1 deg` gap).
+- *Table-based 1-ULP `det_asin` / `det_sin_cos` (`0..=steps`):* alters the `k = 0`/`steps` `+-1 ULP` crossing sign relative to existing `rotary_coverage` coverage (`seam 180`), `microarc_test_part`, and `continuous_4axis_part`, whereas 4-halving `det_asin` + 4-doubling `det_sin_cos` preserves `rotary_coverage` (`4/4`), `finishing3d` (`126/0/1`), `multiaxis` (`157/0/3`), and symmetric `Groove rings` output while removing all platform `libm` calls.
+- *Adding a software `libm` dependency across workspace crates:* blocked on maintainer approval (`Cargo.toml` dependency rule) and unnecessary once `scan.rs` uses pure IEEE-754 arithmetic and `toolAngle` avoids trig for `B = 0 / +-180`.
+- *Replacing `tormach.cps`'s incremental `var to = aSection + d` with `haas.cps`'s `a + 360 * Math.round(...)`:* avoided to keep existing non-wrapped Tormach goldens untouched.
+
+**Cost to change later.**
+Local to `push_shallow_edge_supports` in `scan.rs` (`det_asin`, `det_sin_cos`), `toolAngle` in `tormach.cps` and `haas.cps`, and the `4604` pinning tests in `rings_tests.rs` and `tool_angle_exact.rs`.
+
+## #4659 - Whole-model 2D Contour: owed notes of the #2460 and #2659 reviews
+
+Bundle of #2539, #2673 and #2674. One entry for each choice.
+
+### In-between band, and a note when it has no floor level (#2539, owed from #2436)
+
+- **What was decided:** when the outline changes between the last cut level
+  and the next flat level (a step shorter than the stepdown), the contour
+  cuts an in-between band at the floor of that step, and does not refuse.
+  When that band has no floor level, the contour gives a note ("the outline
+  changes between Z a and Z b but has no floor level there - that wall is
+  not cut; reduce the stepdown") and goes on to the next flat level. It does
+  not stop with an error.
+- **Why:** a refusal would block every part with a step shorter than the
+  stepdown, and the user's only cure would be a smaller stepdown for the
+  whole operation. The in-between band cuts the wall where it can. Where it
+  cannot, the material stays on the part (no gouge), and the note names the
+  Z range, so the result is never silent.
+- **Dropped:** refusing the operation (blocks legal parts); cutting the
+  in-between outline at the next flat level (that level is under the step,
+  so the ring would gouge the wider part).
+- **Cost to change:** small. `plan_whole` and its protected twin hold the
+  choice in one arm each; the pins are in `contour2d/contour_whole_owed.rs`.
+
+### The cover holds only the rings that keep a level (#2674)
+
+- **What was decided:** after `trim_ladder`, a band adds to `cover` only the
+  sweeps of the rings that keep a level (`contour_whole_reach::grow_cover`).
+  When every ring keeps a level, the band's whole `center` is used, as
+  before, so the output of every existing case is unchanged.
+- **Why:** the cover says which material a pass removed. The second review
+  of PR #2659 proved that a trimmed ring in the cover cannot make a later
+  pass start too deep, but that proof lived only in a review comment. Now
+  the code itself keeps the invariant. No reading of a generated path on
+  `main` shows the old rule. A probe over the `contour2d` suite finds 4
+  bands that trim a ring away: 3 in band 0 with an empty cover, and 1 in
+  the in-between band of
+  `contour_whole_no_floor::in_between_band_names_the_uncut_range_of_the_ring_without_a_floor_level`,
+  whose path and notes are identical under both rules. No app catalog,
+  golden or operations case hits it. So the pin is a unit test of
+  `grow_cover`; the old rule turns it red. The planners grow the cover only
+  through `plan_band`, from the ladder of the band they emit, so a call
+  site cannot pass the untrimmed ladder without emitting it too.
+- **Dropped:** a per-ring union of sweeps for every band (the same area, but
+  other polygon vertices, which could move the freshness test of later
+  bands by offset noise).
+- **Cost to change:** small; one function.
+
+### The thin strip under `FRESH_HALF_WIDTH` stands (#2673)
+
+- **What was decided:** a ring whose sweep reaches less than 0.05 mm outside
+  the sweeps cut before it is still not stepped down from Top Z. The strip
+  is named in the user guide (`docs/user-guide/contour-whole-model.md`).
+  The test `contour2d/contour_whole_strip.rs` measures it on a round
+  chamfer that grows 0.02 mm per mm, stepdown 2: strips 0.040 mm wide, the
+  tallest 20 mm (Top Z to Bottom Z, the last band).
+- **Why:** the radial engagement is under 0.05 mm, the load of a light
+  finish pass. Stepping each such ring down from Top Z would add a pass at
+  every level above it for every band of a slow draft: many passes, nearly
+  all in air. The threshold also keeps the offset noise of two slices of one
+  wall from being read as new material.
+- **Dropped:** a note on the path each time it happens (a real 0.04 mm strip
+  and the slice noise cannot be told apart by the freshness test, so the
+  note would also come on parts that do not grow); a smaller threshold (the
+  noise then steps rings down that need no step).
+- **Cost to change:** small. One constant and the pin's bounds.
+
+### Smaller owed items (#2539)
+
+- **Pick miss by type:** `contour_start::pick_ring` and `pick_exit` return a
+  miss (no ring within reach) as `Ok(Some(Err(..)))`, apart from the hard
+  refusals. The whole-model planners defer a miss to a later band by type.
+  Before, they matched the message text ("farther than", "no contour ring"),
+  which a text edit could break silently. Dropped: a new `GenError`
+  variant (wider than this need).
+- **`first_split` counts holes after the tool offset:** kept. The band's own
+  hole rings are offset rings, so the next section is compared after the
+  same offset. A hole narrower than the tool closes under the offset; an
+  Outside contour cannot enter it, so it must not split the band.
+- **"levels below skipped" on a bore that narrows:** the note of a hole ring
+  is not handed on when a hole of the next band's region lies inside it:
+  the next band cuts those levels in the narrower bore. A blind bore keeps
+  its note. Dropped: dropping every hole note of a band that continues (a
+  blind bore's note is true and useful).
+- **Messages:** the notes and stop messages of both planners are built in
+  one module, `contour_whole_say`, so the two cannot drift. The two texts
+  that held about 30 spaces of source indent now read as one line.
+- **Band limit:** the "too many outline changes" stop is a guard. Each band
+  lowers the ceiling to a vertex plane or advances a flat level, so a
+  finite model ends the loop first; no fixture reaches the limit. Its text
+  is pinned by a unit test.
+- **Real tip:** `operations/contour_whole_real_tip.rs` is the whole-model
+  twin of `real_tip_contour.rs`: the same filleted part with no faces
+  picked, generated through the app, verifies clean with the bull nose's
+  real tip and with the flat end mill, down past the fillet's foot.
+
+## #4661 - Mazak post: guards and limits (#4344, #4531)
+
+Provenance: the MAZATROL MATRIX EIA/ISO programming manual for machining
+centres, at the pages the audits of #4130 (#4344) and #4531 cite. Behaviour
+only, per the Clean-Room Protocol; no vendor script text.
+
+**Decided.**
+
+- Probe alarms (#4344): `#3000` numbers 1-20 show a fixed control message,
+  not ours. The three probe alarms are now 21 (out of tolerance), 22 (no
+  contact) and 23 (hit on a protected move). Each kind keeps its own
+  number, in the old order, offset by 20.
+- Block numbers (#4344): the N word has five digits. The
+  `sequenceNumberStart` option stops at 99999. A block number past
+  N99999 is refused by name, once, and not written. It does not wrap.
+  A probe alarm's label cannot be left out, so the labels of a probing
+  move, a protected move or a probe result are taken before its first
+  block. If one would be past N99999, that move or result is refused by
+  name and none of its blocks is written: no G31 is posted without its
+  check.
+- Cycle signature (#4531 item 1): hole data is modal (pdf p201-p203,
+  p217). The dwell and the F word as written are part of every cycle's
+  signature, so a hole that changes either states its own words.
+- G43 after G49 (#4531 item 2, pdf p127-p128, p307): a section with no
+  TOOL record of its own writes `G43 H<the tool in the spindle>` after the
+  preamble's G49. A program whose first section has no TOOL record at all
+  is refused by name: there is no length offset to state.
+- G00 before a cycle (#4531 item 3, pdf p204): the post tracks the group
+  01 mode it wrote. When a cycle group opens after G01/G02/G03 (or before
+  any motion word), the `G99` block states `G00 G99`.
+- Q on G73/G83 (#4531 item 4, pdf p207, p215): Q is mandatory and Q0 is
+  alarm 809. A peck cycle with no positive Q is refused by name.
+- G31 with compensation (#4531 item 5, pdf p351): a probing or protected
+  move while G41/G42 is engaged is refused by name; the G31 block is not
+  written.
+- Comment characters (#4531 item 6, pdf p23, p26-p27): the ISO tape code
+  table has upper case letters only. All comment text (notes, the O-word
+  comment, program notes, explanations) is written in upper case, and
+  `! _ \ { } | ~` become spaces. The filter is applied where a block is
+  joined, so no comment path misses it.
+
+**Why.** Each item is a refusal by name or a fix, as #4531 asks. A refusal
+is chosen where the post cannot know the right word (no tool, no Q, active
+compensation, a number past N99999). A fix is chosen where the right word
+is known (the alarm number, the tool in the spindle, G00, the case of a
+letter).
+
+**Dropped.**
+
+- Wrapping N past 99999 back to a low number: it would repeat N numbers,
+  and the probe labels must be unique jump targets (#4342).
+- Removing lower case and the other characters from comments: upper case
+  keeps the operator's text readable.
+- A separate `G00` block before the cycle: one word on the `G99` block
+  says the same thing in one block less.
+- A G43 re-arm for the first section with no tool: no H number is known.
+- Leaving out only the alarm whose label is past N99999 (the first
+  version): the G31 before it was already written, so the probe moved
+  with no no-contact or hit check (review of #6597).
+
+**Output contracts.** The shipped goldens change: every Mazak comment is
+upper case (`(OPERATION: PROBE1 - G54)`), and the probe alarm numbers move
+from 1/2/3 to 21/22/23. A section with no TOOL record of its own now
+writes `G43 H..`, and a cycle after a feed move writes `G00 G99`; no
+shipped golden has these cases.
+
+**Cost to change later.** Low. Each guard is a few lines of
+`assets/posts/mazak.cps` with its own pinning test; the alarm numbers are
+three named constants.
+
+## #4662 (#4357, #4358) - Sodick wire posts: short condition ids pad to the C word; LN2W names Approach Pattern
+
+**Decided.** Both Sodick wire posts (`sodick-wire.cps`, Mark 21;
+`sodick-ln2w.cps`, LN2W) pass the operation's condition id through one
+helper, `conditionWord`, when the `EdmCondition` parameter arrives. An id
+of exactly `C` and one to three digits becomes `C` and three digits
+(`C1` -> `C001`, `C02` -> `C002`; `C0` and `C00` -> `C000`, the row the
+LN manual's header names "Approach", which was already accepted as
+`C000`). Any other id is kept as it is and the
+existing C-word check refuses it by name, for the cut and for a skim, as
+before (`C`, `C1000`, `c1`, `C01A`, `C-1`, `1`). The machine-file row
+lookup (`conditionRow`, the #3214 kerf-gap note) takes the row whose id is
+the operation's own id first (the app picks the row by exact id), and only
+then compares the padded forms on both sides, so an operation on `C1`
+takes a row named `C001` when no row is named `C1` (pinned by
+`a_short_id_takes_the_one_row_its_word_names`). The machine file may hold `C1` and `C001` as
+two rows (`edm_conditions.rs` `id_key` keeps them apart), while the control
+has one row `C001`: an operation whose id is padded (`C1`) to a word that
+more than one row pads to is refused by name, for the cut and for a skim
+("condition ids "C001" and "C1" of machine ... all post as C001 - the
+control has one row C001; rename one in the machine file"). Otherwise
+`C1` would post `C001` and the control's other row, and the kerf note
+would state that row's gap, not the one the path used. An operation on
+`C001` itself is that row, as before #4662. Because
+the id is padded before the LN2W offset law runs, `C1` is the `C001` that
+`H001` goes with (#4076).
+
+The LN2W header of an offset program (a COMP record in any section) gets
+one note: `THE LN2W MANUAL GLOBAL OFFSET CHANGING FLAG7D NOTES RECOMMEND
+PARAMETER APPROACH PATTERN = 1 - CHECK IT AT THE CONTROL BEFORE START`. A
+wire-centre program does not get it.
+
+**Why.** Sodick Inc., "Wire EDM Machine Operation Training, LN1W / LN2W
+Control" (part number 6300015, January 2012; public at
+fab.cba.mit.edu/content/tools/sodick_edm/sodick_user_manual_small.pdf):
+its taper program example writes `N0030 C1` (printed p. 67), and its word
+list gives the three-digit word ("C001 for the first cut, C002 for the
+second cut", p. 56). The post writes the three-digit word that both posts
+already write and that the goldens pin; the short form is accepted as
+input only. The same manual's p. 63 gives "Recommended to use parameter
+"Approach Pattern =1"" as the third bullet of the notes of its GLOBAL
+OFFSET CHANGING / FLAG7D section (the global offset change code); the
+post never writes `FLAG7D`. Inferred, not stated: the manual gives it in
+the FLAG7D notes; we show it on each offset program because the parameter
+governs the control's offset approach (#4357), and the note says where the
+manual gives it. The post cannot set a control parameter, so the header
+names it for the operator, like the other operator notes.
+
+**Dropped.** Writing the short form (`C1`) as the word: the existing
+output and its goldens use three digits, and the issues ask for `C001`.
+Refusing every table that holds two rows padding to one word: an
+operation on `C001` itself names its own row, as on main. Reading `C` and
+digits as one key in `id_key` (crates/post/src/machine): a wider change to
+the machine table law than the issues ask. Case-insensitive ids (`c1`): the check was case-sensitive before and no
+manual example uses lower case. Four digits and more: outside C000 to
+C999. Writing `FLAG7D` or the Approach Pattern parameter itself: not a
+program word in the manual's examples.
+
+**Cost to change later.** Low: one helper and one note in each post; the
+pins are `script_edm` `sodick_short_condition::*`.
+
+## #4671 - The constrained-mesher fallback: cancellable and reported (#3511, #3512)
+
+**Decided.** The constrained-mesher fallback of the machining mesh (#3444)
+moves to `crates/kernel/src/mesh_fallback.rs`.
+
+- It runs `solidcore_tess::mesh` on a worker thread with an 8 MiB stack. The
+  worker has its own copy of the record.
+- The caller polls its `CancelToken` every 20 ms while it waits. On a cancel
+  it returns `MeshRefusal::TimedOut("the constrained mesher")` at once. The
+  worker finishes inside the mesher's own bounds and its plan is dropped:
+  nothing it makes after the cancel is used.
+- A run that a cancel abandoned still counts. A process-wide count of
+  live runs (`mesh_fallback::constrained_mesher_runs()`) lets one run at
+  most be alive, as #5955 lets one import worker at most run. The next
+  fallback waits until the live run ends, and polls its own token while it
+  waits: a cancel there is its own
+  `TimedOut("waiting for an earlier constrained-mesher run")`, so the user
+  and the tests can tell the wait from the run.
+- If the thread cannot start, the mesher runs on the caller's thread as
+  before, still in its turn. That run cannot be cancelled, and a warning
+  is logged.
+- When the fallback replaces the display plan, the mesh adds one note for
+  each capped face, and the same text goes to the log at info level.
+- A fallback that fails returns the new `MeshRefusal::FallbackFailed`. It
+  keeps the face, the sag and the tolerance of the first capped face, and
+  the mesher's reason.
+
+**Why.** The pinned solidcore-tess (`fa67b3f`) has no cancel hook in
+`mesh`. The upstream head (`74a23617cf`, 2026-11-26) has none either. A
+token in the mesher is a change in another repository plus a new pin. A
+time or triangle bound would also need a watchdog, because nothing inside
+the mesher can be polled. Stopping the wait is the smallest change that
+gives the user a clean cancel now, and it keeps the rule that a partial
+plan is never handed out. `FallbackFailed` is a new variant, not
+`FaceCapped`: in `camcraft_geometry::step`, a `FaceCapped` refusal can make
+the importer try a coarser chord for a file with edge gaps (#2976). A
+failed fallback must not newly take that path, because the acceptance
+checks must not change (#3511 "Not in scope").
+
+**Dropped.**
+- A cancel token in solidcore-tess. That is the right end state, but it
+  needs work upstream: the follow-up is #6587.
+- Refusing a fallback while an abandoned run is alive, in place of the
+  wait. The user's next import would fail for a run that ends on its own
+  soon; the wait gives the same bound on runs and keeps the import.
+- A time or triangle bound with its own refusal. It also needs a thread,
+  and a fixed bound can refuse a slow model that would have meshed.
+- Returning the original `FaceCapped` when the fallback fails. It hides the
+  mesher's reason and triggers the edge-gap loosening.
+- Giving `FallbackFailed` the face-bound advice in
+  `camcraft_geometry::step::refusal`. The refusal text already names the
+  face and the sag, and changing the advice is wording work in another
+  crate.
+
+**Cost.**
+- After a cancel, the abandoned worker uses one core, plus the mesher's own
+  rayon threads and a copy of the record, until the mesher's bounds end it.
+  On the #3444 plate that is about 1.2 s in debug; on a large model it is
+  much longer.
+- Because of the one-run rule, an import after a Cancel that needs the
+  fallback waits for the abandoned run to end. An import that does not
+  need the fallback does not wait. #6587 removes this cost.
+- Each fallback copies the record once.
+- If solidcore-tess gains a token (#6587), `run` passes it to the mesher
+  and drops the thread, the wait, its stage and the count. `STAGE` and
+  `FallbackFailed` stay as they are.
+
+## #4675 - CL arcs: one minimum chord, shared by the builder, the `.cl` writer and the stream writer (#3463, #3491)
+
+**Decided.** One module of the cl crate, `cl::arc_floor`, holds the arc
+floor and the writers' lattice law:
+
+- `short_arc_on_lattice` is the stream writer's law of #3442 and #3474,
+  moved from `post::cnc_arc_lattice` without a change. The post calls it
+  from there, so a short arc in an outside `.cnc` file stays legal input
+  and posts as before.
+- `arc_under_floor` is that law plus the chord floor `ARC_FLOOR_CHORD =
+  0.001` mm (one micrometre, the lattice step of the `.cnc` stream and the
+  `.cl` dump): an arc of half a turn or less whose true in-plane chord is
+  under one micrometre. `PathBuilder::push_arc` and `push_arc_in` give such
+  an arc as the straight move to its end (a helix keeps its Z), and
+  `cl::text::to_text` writes such a record as a `Feed`.
+- **Law: a generator writes a full turn as two halves**, never as one arc
+  record whose end is its start (#3491 item 2). An arc with equal true
+  in-plane ends is a full turn stated as one record, and neither rule
+  touches it. But float noise that puts the end of such a record a little
+  ahead of its start makes it a short arc, and the floor (and the stream
+  writer) give it as a straight move. `holes/full_turn_halves.rs` pins the
+  law over Circular with its helix entry, both Bore strategies and Thread:
+  no arc past half a turn, the fixture's exact arc count and summed sweep
+  (derived from its parameters), and no straight move under the floor.
+  The exact counts are what see a one-record turn whose end drifted ahead
+  of its start: the floor makes it a crumb, or, where the generator snaps
+  its ends to the lattice first (Bore, Thread), a vertical feed or no move
+  at all, and a lower bound would miss one turn of many.
+  #3491 names `docs/decisions/3442-coincident-arc-blocks.md` for this law;
+  that decision is in `RECOMMENDED.md` (`## #3442`, gathered at the 0.26.0
+  cut), and AGENTS.md forbids edits there, so the law is stated in this
+  file. The floor does not bring back the "distance band" that #3442
+  dropped: that band made a true short arc a full circle; this floor makes
+  it a line, and only at a sweep of half a turn or less.
+
+**Why.** Every generator site that #3463 names (the corner fillet at its
+radius floor, `fit_arcs_sided`, the biarc refit, the arc lead) emits
+through `push_arc` or `push_arc_in`, so one rule at the CL boundary covers
+them all, and each new generator gets it for free. The `.cl` record has no
+start: after the reader, a sub-micrometre arc has its end on its start and
+posts as a full circle (the reproduction on #3491). The writer is the last
+place that knows the true sweep, so it takes the same rule.
+
+**Dropped.**
+- A floor in each generator: five copies of one rule, and the next
+  generator would miss it.
+- The ring's `MIN_ARC_CHORD = 0.01` mm (`motion::ring_zig`) as the shared
+  floor: ten times the issue's limit, and it would change real arcs of the
+  shipped goldens. The ring keeps its own stricter floor; the cl floor is
+  named `ARC_FLOOR_CHORD` so the two cannot be taken for each other.
+- The chord floor in the post's input law: #3463 says that a short arc in
+  an outside `.cnc` file stays legal input, so the post reads only the
+  lattice law, as before.
+
+**Output contracts.** A generator arc under one micrometre of chord now
+reaches the toolpath, the simulation, the `.cl` file and the stream as
+the straight move to its end. In the posted G-code: a sub-micrometre arc
+whose rounded ends the stream writer's lattice law (#3442, #3474) already
+caught posts as before (a straight move); one whose rounded ends differ off
+one ray (it posted as a 1-2 um G2/G3 on main, e.g. the 0.9 um arc of R50
+in `arc_floor_tests.rs`) now posts as the straight move (`G01`). No shipped
+golden holds such an arc. An arc of one micrometre or more is unchanged.
+The G-code and Klartext importers (`gcode::section`, `gcode::klartext`) build an
+outside program through `push_arc` / `push_arc_in` too, so a sub-micrometre
+G2/G3 with distinct written ends is a line in the imported toolpath
+(simulation, verify); it leaves the arc by under half its chord
+(< 0.5 um). The post's `.cnc` input law is unchanged.
+
+**Limits.** The floor is judged on the whole arc. `push_arc_in` splits an
+XZ arc at its Z extremum; a piece from an off-lattice start (a lead start,
+#1555) to the snapped extremum can be 0.5-1 um long. Its written ends
+differ, so it posts as a valid tiny arc, not a full circle.
+
+**Cost to change later.** Low: one constant and one function. A larger
+floor changes real arcs and the goldens that hold them.
+
+## #4718 - Separate floor stock for 2D milling
+
+Add signed floor stock to 2D Pocket, 2D Contour and Face. Add it to the
+resolved bottom or cut height before the existing level, region and
+safety checks. Keep the nominal height in the operation and setup sheet.
+The setup sheet names the floor stock separately. The radial allowance
+keeps its existing meaning.
+
+A nonzero Face allowance requires Top Z. The authored top gives create,
+edit and generation the same limit for the last cut. An inferred material
+top can depend on earlier setups and would make that limit uncertain.
+A single-plane Face with zero allowance keeps its previous behavior.
+Existing files with a Face missing its required top open for repair.
+Regeneration and posting refuse that Face until the operator sets Top Z
+or clears the allowance.
+
+Projects and cut recipes with no saved allowance load with zero floor
+stock. A nonzero allowance requires project version 98 or cut recipe
+library version 2. An older CamCraft refuses the whole recipe library
+while any recipe has nonzero floor stock. A library with only zero
+allowances uses version 1.
+
+The stock Pocket preview keeps the legacy outline at zero. With a
+nonzero allowance, the cut depth determines which islands appear.
+The outline stays on the same preview plane.
+
+Changing the stored bottom would lose the authored height reference.
+Shifting the generated path alone would leave earlier checks at the
+wrong depth. Keeping the default at zero preserves existing paths and
+stamps. A future change to this rule would need to review the protected
+floor checks and the path stamps again.
+
+### Native missing-file fixture
+
+The Windows check found the same model-link test failure on the base.
+Build its missing-file path from native components, rather than one
+slash-containing suffix. Keep the absolute-path assertion and all
+slash-separated relative-path assertions unchanged. This corrects the
+fixture spelling without changing model-link behavior.
+
+## #4784 - The stock simulation reads G41/G42 only under a stated D reading
+
+**Decided:** `app::nc_sim` (`NcSimOptions::comp`) and `camcraft-sim check`
+(`--comp radius|wear`) fill the cutter radii of `G41`/`G42` only when the caller
+states what the program's `D` register holds:
+
+- `radius` (control compensation): `D<n>` holds the radius of `T<n>`; the
+  program is the part contour and is offset by that radius. With no `D` word,
+  the active tool's radius is used.
+- `wear`: the program is already the cutter-centre path; `D<n>` holds a wear
+  delta, read as 0. The path is not offset.
+
+The tool radii come from what the run already knows: the document's numbered
+tools, the explicit tool map and the numbered library rows (`nc_sim`), or the
+`--tools` diameters (`check`). Under the radius reading a compensated contour
+whose offset is not the radius of the cutting tool (a `D` word that names a
+different tool) is refused on its engage line. A `D` number with no tool stays
+unset and the parser refuses it. With no stated reading nothing is filled, and
+a `G41`/`G42` program is refused with a message that names the setting.
+
+The shared part (`DReading`, `DReading::radii`, `check_span_tools`) lives in
+`camcraft-gcode` (`comp_reading.rs`), the lowest crate both callers use; no new
+crate dependency.
+
+**Why:** The two readings cut the same text a full radius apart, and the NC
+text does not say which one it was posted for. A guessed reading gives a wrong
+stock and a wrong verdict (Prime Directive). The issue asked for a refusal by
+default; this takes that safe reading unattended.
+
+**Dropped:** A default reading (control is the common case, but a wear program
+read as control is cut a radius undersize with no warning). A wear delta other
+than 0 (no source for it in either caller). A `D` register whose number is not
+the tool number (a later flag can add an explicit `D` table; today such a
+program is refused).
+
+**Cost to change:** Adding a `D` table or a non-zero wear value is one more
+option in each caller and one more argument to `DReading::radii`.
+
+## #4855 - Envelope rapid out of a cut: the edge keeps that cut's engagement, and the swarf tolerance has a bound
+
+**Decided.** On an envelope rapid out of a cut (`verify::solid::judged`,
+`rapids_only`, the rapid follows a cutting move that ends where it starts,
+no pose change along it, not a lift up the tool's own axis and not a
+fine-bore stopped rapid), the cutting edge keeps the engagement the cut
+left it with, as two allowances (`solid::engagement`, each from the gouge
+tolerance up to the finish tolerance, bisection to 1e-6 mm, read from
+above): the tip's, the least raise of the edge's bottom under which the
+edge standing at the rapid's start enters nothing with the flank at the
+finish tolerance; and the flank's, the least radial allowance under that
+raise. The rapid is judged with each where it acts
+(`SolidIndex::hits_lo`). Before, the edge kept the whole finish tolerance
+along the whole rapid. The shank and holder keep the gouge tolerance, and
+a lift up the tool's own axis keeps its column rule, both as before.
+
+The Swarf and Advanced Swarf `tolerance` is at most
+`SWARF_TOLERANCE_MAX` = 1.0 mm. A larger value is refused by field and
+value (`OpParams::named_refusal`, `operation/types/swarf_tol.rs`) when the
+operation is created, edited, pasted or retyped: "tolerance must be at
+most 1 mm for a swarf operation (got X)". A project file is not held to
+it: load and save run `OpParams::stored_refusal`, which leaves the bound
+out, so a project saved with a larger tolerance (legal before) opens and
+saves byte for byte. Its operation refuses by name when it is generated
+(`collect_job`), with the same words, so the user reads why. MCP
+`list_operation_types` states the range (`kind_ranges`, #5639).
+
+**Why.** The issue's Expected: the flute allowance on a rapid out of a cut
+is at most the engagement of that cut, and a rapid that drives the edge
+deeper is convicted by the rapid law itself (`RapidInPart`), not only by
+the column law (`RapidInStock`). One engagement for the whole edge (this
+PR's first head) let a flank's bite on a side wall license a dive that
+deep into the floor (a probe: a 0.05 / 0.08 mm wall bite
+with no floor depth, then a 0.03 / 0.05 mm dive, gave only
+`RapidInStock`; pinned in `envelope_rapid_depth::a_side_wall_bite_licenses_no_dive_into_the_floor`).
+The solid law already reads the allowance in two places, the raise of the
+atoms' bottoms and the radial penetration (`swept::pen`'s `cut_lo` and
+`allow`), so the engagement is measured in the same two: a tip's depth
+buys no step into a wall (pinned in `a_tip_depth_licenses_no_step_into_a_wall`)
+and a flank's bite no dive. Both are scalars of
+the start pose, so the rule does not depend on how the model is
+tessellated (an engagement per facet was weighed and dropped below). It
+can only be tighter than the #4684 budget: each is never above the finish
+tolerance and never below the gouge tolerance.
+
+The bound: the swarf tolerance is the envelope's finish budget, and the
+edge's allowance on a rapid out of a cut can reach it, so the issue asks
+for a stated upper bound. 1 mm is our own judgement, not derived from the
+tool or the geometry: a finish budget past a millimetre is a roughing
+allowance, not a finish tolerance, and the shipped example, the catalog
+five-axis project and every test fixture use 0.05 to 0.3 mm. It is not a
+fraction of the tool radius because the tolerance bounds the finished
+surface's error, which is a property of the part, not the cutter: a 20 mm
+ball does not make a 3 mm finish error acceptable, and a 1 mm ball's
+finish tolerance is already bounded far below 1 mm by its own scallop.
+The door is create and edit, not load: a bound added after projects were
+saved must not turn a legal file into a corrupt one (release.md's
+project-file compatibility); generation is where the value does harm, so
+it refuses there by name.
+
+**Dropped.** A bound by the axial drop of the rapid alone (no allowance
+when the rapid moves down its tool axis): it misses a sideways step into
+a wall, and it would convict a rapid that moves down and away from the
+face it touched. A cap on the finish tolerance inside `camcraft-sim` for
+every envelope kind (Finish3D, the 5-axis and rotary kinds): those kinds
+read the same tolerance as their scallop and ladder budget, so a bound
+there is a product decision for each kind. The engagement rule already
+makes the rapid's allowance independent of the tolerance's size beyond
+what the cut itself went into. A refusal at project load (this PR's first head): it
+turned a previously legal project into `Corrupt`, a breaking
+project-file change; generation refuses instead.
+An engagement per facet (the start pose's penetration of each facet as
+that facet's allowance along the rapid): tessellation-dependent, a rapid
+at the cut's own depth onto the next facet of the same plane or surface
+would be convicted. A swarf bound tied to the tool radius: see Why.
+
+**Cost.** Two bisections, up to about 40 zero-length edge reads
+(`SolidIndex::hits_lo`), for each envelope rapid out of a cut that is
+judged by the rapid sweep (not a lift, not a fine-bore stop) and whose
+edge touches the model at its start; three reads when it does not; one
+when the finish budget is no larger than the gouge tolerance. No other
+rapid pays; a lift, the most common rapid out of a cut, pays nothing.
+Changing the bound later is the one constant and its pins
+(`operations::swarf_tolerance_bound`, `mcp::swarf_tolerance_range`).
+
+## #4967 - The rest leg cuts with the tip that the level fit reads
+
+**Decided.** The rest-roughing leg of 3D Pocket subtracts its moves with the corner radius of
+`Pocket3DParams` (`links.approach.tool_corner`). The app fills that value from
+`verify::Cutter::judged`. A new `Stock::subtract_tip` cuts a ball or a bull nose. A corner of 0 is
+the flat call as before, so a flat end keeps its moves.
+
+**Why.** A flat sweep counts as cut the cusps and the round floor corner that a ball leaves. The
+rest ladder then does not go to them, and its report reads less rest than there is.
+
+**Effect.** A rest-roughing path with a ball or a bull nose can have more rest moves than before.
+
+**Flute shorter than the corner (#4976).** The sweep takes the whole corner arc. Over the flute
+this takes less material than the body of the tool occupies, so the rest read does not go low.
+Dropped: a flute-length cut in the sweep.
+
+**The note.** Multi-Axis Rough and Rotary Offset rewrite the first words of the shared ladder's
+note after the ladder returns. Dropped: an operation name in `Pocket3DParams`, which each
+constructor of the struct would have to set. The UI matches the words after the name
+(`SKIPPED_WORDS`).
+
+**Found by the pin.** The 5-axis stamp built a new path without the ladder's notes. Multi-Axis
+Rough thus showed no skipped-levels note and no entry note at all. `multiaxis_rough_prev` now keeps
+the ladder's notes. Dropped: a change in `stamp_axes`, which other operations use.
+
+**After the merge of main (2026-12-12).** Main fixed the same gap two times: #6181 makes the stamp
+keep the base notes, and #6124 prepends them again in `multiaxis_rough_prev`. Thus Multi-Axis
+Rough showed each ladder note twice, and the pin read two skipped-levels notes. Chosen: the copy
+of the stamp only (#6181), because it covers each operation that stamps. Dropped: the copy in
+`multiaxis_rough_prev`. The refusal of #6124 (`open_side::uncut_beside`) finds its note with one
+copy too.
+
+**Not changed.** `optimize_feed` and the point of a drill or a taper tool still read a flat end.
+The level fit reads no tip cone, so this change does not add one.
+
+**Cost to change.** Small: one parameter of `subtract_upright` and one helper for the note.
+
+## #5107 - the sheet lead plan on the waterjet and laser profiles (part 2)
+
+**Decided (writer agent, outside contributor):** the waterjet profile,
+and the laser profile that rides its generator (#4081), read the sheet
+lead plan of #4586 (`motion::sheet::lead_plan::LeadPlan`) by the rules
+the plasma profile already reads it. `WaterjetParams` and `LaserParams`
+gain `leads: LeadPlan`; its door (`LeadPlan::door`, with the kerf radius
+as the shortest lead under G41/G42) runs in the generator's door and at
+the command door. The planner reads the manual order through
+`sheet::order::resolve`, the overrides through `LeadPlan::check` and
+`LeadPlan::of`, the corner start through `sheet::start::corner_seats`
+and the edge start through `sheet::start::edge_seat` / `edge_lead`. The
+app keeps the plan on the waterjet and laser ops, on the same six
+project-file keys as the plasma profile (`lead_in_style`,
+`lead_out_style`, `corner_start`, `edge_start`, `contour_leads`,
+`cut_sequence`), each absent when off, through the plasma DTO types
+(`plasma_leads_dto::LeadKeys` now converts for all three). The property
+page rows are part 3.
+
+The rules, one by one:
+
+1. **`LeadShape` and the plan.** The operation's old word `lead`
+   (`arc` / `straight`) stays and keeps its file key. `Straight` lays an
+   *arc* style of the plan - the operation's or an override's - as the
+   perpendicular line (`LeadStyle::straightened`, the G41/G42 entry
+   rule's own mapping). Every other style of the plan (perpendicular,
+   tangent, angled) stands under either word: an explicit plan style
+   wins. With the default plan (both styles `Arc`) this is exactly the
+   earlier cut: `Arc` gives the arc lead, `Straight` the perpendicular
+   line. Under G41/G42 every style is straightened, as for the torch.
+2. **Tabs.** A tabbed contour takes the plasma rule
+   (`LeadStyle::beside_tab`, moved from `plasma::tabbed` into the shared
+   `sheet::lead` so both cuts read one rule): a style that leans to the
+   gap (the arc, the tangent, an angle under 90 degrees) is laid square
+   to the cut; an angle of 90 degrees or more leans away from the gap
+   and stands. The earlier jet rule ("every stretch is led straight") is
+   the special case of the default plan, so a tabbed cut of each
+   earlier file is unchanged, its notes too. A leaning style that is
+   turned square, and a corner start (not used beside a tab), are said
+   in a note. Under an edge start each stretch is led in from off the
+   plate on its own, or refused by name, as for the torch. The bridge
+   law reaches past the longest lead laid (an override, or an edge
+   start's straight lead), as for the torch.
+3. **Edge start.** The waterjet and laser entry points gain
+   `waterjet_profile_on_plate` / `laser_profile_on_plate`; the app hands
+   them the setup's stock outline as the plate, as it does for the torch
+   (read only when the edge start is on). Refused by name: no stock
+   outline ("an edge start needs the outline of the plate"), a hole ("an
+   edge start cannot reach it from the plate edge without a cut through
+   the part"), a contour with no clear straight path from the plate
+   edge, a tabbed stretch with none, and an open run that does not
+   start off the plate (`sheet::start::open_edge_door`, moved out of
+   `plasma::emit` with its words). The waterjet / laser path has no CL
+   record of the edge start (the torch's `PlasmaCut.edge_start`), so the
+   posts still write their pierce dwell (the waterjet post also its valve
+   lag and abrasive start) at each start, off the plate. The notes say
+   "no pierce on the plate" and add one head line that says the post
+   still dwells there.
+4. **The tight-hole rule stays.** A hole whose leads find no room, even
+   shortened, at its automatic start is still pierced at its centre (the
+   jet's own rule, where the torch has its small-hole rule). A corner
+   start that finds no corner with room falls back to the automatic
+   start, with a note, and so to that rule; a law of the finish (the
+   overcut, the corner loops) found at a corner is refused, never
+   stepped round. The tight hole's lead-out is the contour's own length.
+5. **Refused by name**, in the waterjet's or the laser's voice: an angle
+   outside (0, 180); a lead override with no contour number, a second
+   override of one contour, a negative override length, and under
+   G41/G42 an override shorter than the kerf radius (at the command door
+   against the op's kerf or the mounted nozzle's / head's diameter); an
+   override that names no contour of the cut or names an open run; a
+   cut sequence that names a contour two times, leaves one out, names
+   one the cut does not have, cuts a ring before a contour inside it, or
+   that the sheet order law refuses; each edge-start case of item 3.
+
+**Why:** the issue asks for the plan on these two profiles with the
+plasma profile's file keys; the plasma rules are already reviewed
+(#4586), so copying them gives one behaviour across the sheet cuts. An
+old file must cut as before, so the old word is read as a mapping onto
+the plan rather than replaced. The tab rule of the torch is stricter
+only where the plan asks for more than the jet did; the bridge law stays
+the final judge either way.
+
+**Pinned:** `waterjet::lead_plan_tests` (motion), with
+`the_default_plan_cuts_each_earlier_file_byte_for_byte`: sixteen cuts
+over each earlier option (both lead words, G41/G42, manual and automatic
+tabs, the tight hole, the finish, open runs, reversed with chords, no
+silhouette, a shortened lead, zero leads, the laser voice),
+fingerprinted on the code before this change (FNV-1a over the whole
+`Debug` of the result, notes included) and compared byte for byte. No
+golden or catalog file changed. App: `mcp_waterjet::lead_plan` and
+`machine::laser_lead_plan`.
+
+**Considered and dropped:** retiring `lead` in favour of the plan's
+styles (breaks every earlier file's key, or needs a migration that
+writes new keys on save); `#[serde(flatten)]` of one shared plan DTO
+(hides the keys from the `list_operation_types` trace, which names no
+keys of a flattened struct); refusing the edge start on the jet (the
+app has the stock outline at hand, as for the torch).
+
+**Cost to change later:** local to `motion::waterjet::{seat, plan,
+emit}` and the two DTOs. A different `Straight` mapping changes only
+cuts that set both `lead: straight` and a plan style.
+
+## #5148 - SVG in the viewport drop, the Stock page picker and the units prompt
+
+Agent: gh-2219838.tank-fresh · mkinney
+
+### Split into two pull requests (V3, then V4)
+
+**Decided:** #5148 ships as two draft PRs, following the split proposed
+for #5142 (V3 and V4 of the step table). qsmits commented on this issue
+and asked workers not to take it as one large PR. The dispatcher's order
+says the same.
+- **V3** (`Refs #5148`): a single `.svg` drop on the viewport and the
+  Stock page picker go through `ImportSvg`, with the same no-stock refusal
+  as `.dxf`. UI only; `camcraft-app` is not changed.
+- **V4** (`Fixes #5148`): a typed units-missing error from `ImportSvg`
+  that keeps the extents, and the Millimeters/Inches prompt for a
+  unitless SVG. This step touches the units prompt, which is under the
+  safety floor.
+
+**Why:** small PRs, each under 400 changed lines, with V4 reviewed alone
+under the safety floor.
+
+**Dropped:** one PR for all of the issue.
+
+**Cost to change:** none. The steps are independent apart from their order.
+
+### V3: a unitless SVG is refused, not prompted
+
+**Decided:** until V4 lands, a `.svg` with no physical size is refused on
+the status line with `ImportSvg`'s own text ("SVG profile not placed: ...
+states no physical size ..."). Nothing is placed, and no unit is guessed.
+
+**Why:** `ImportSvg` reports the missing size as an untyped
+`CommandError::Needs`, so the UI cannot read the extents for the prompt.
+A visible refusal keeps the Prime Directive. V4 replaces this refusal with
+the prompt.
+
+**Dropped:** parsing the message text for the extents (fragile), and
+opening the prompt without extents (it would show no size).
+
+### V3: dispatch by file extension in the UI
+
+**Decided:** `DxfSource::is_svg` reads the extension of the file name
+(case-insensitive). A `.svg` goes to `ImportSvg`. Every other name goes
+to `ImportDxf`, as before. The status lines name the format ("placed SVG
+profile ...", "SVG profile not placed: ..."). The public `summary_line`
+keeps its DXF text.
+
+**Why:** both commands already refuse a file with the wrong extension
+before they read it, so the extension is the same seam that the app uses.
+The type names `DxfSource` and `DxfUnitsPrompt` stay the same: renaming
+them would add churn that #5146 (the drawing-types move) is meant to do.
+
+**Dropped:** sniffing the file content (it duplicates the readers), and
+renaming the types in this PR.
+
+### V4: a new `CommandError::SvgUnitsMissing`, not a shared variant
+
+**Decided:** `ImportSvg` reports a missing physical size as the new typed
+`CommandError::SvgUnitsMissing { width, height }`, with the same text as
+before. The UI opens the same Millimeters/Inches prompt for it as for
+`DxfUnitsMissing`, titled "SVG units" for a `.svg`. This replaces the V3
+refusal.
+
+**Why:** the issue allows either a shared `DrawingUnitsMissing` or a
+typed path that both commands use. A separate variant keeps each refusal
+text exactly as it was. The MCP and script surfaces show the error
+through `to_string()`, and `crates/app/tests/mcp/svg.rs` pins that text,
+so MCP output does not change. The DXF variant, its text and its callers
+are untouched.
+
+**Dropped:** renaming `DxfUnitsMissing` to `DrawingUnitsMissing`. That
+would change every DXF caller and either merge the two texts or need a
+format field. #5146 (the drawing-types move) is a better place for it.
+
+**Cost to change:** small. Merging the two variants later touches one
+match arm in the UI and the two `map_err` lines.
+
+## #5153 - Shard the release tier of the cut gate over a runner matrix
+
+**What was decided**
+
+The gate stage of `cut.yml` runs one job for each entry of the
+repository variable `CUT_GATE_RUNNERS`, a JSON list of runner label lists.
+Each job runs `cargo xtask gate release --no-snapshots --lane k/n`, so
+every step of the release plan is in exactly one lane. One `verdict` job
+reads the lane records with `cargo xtask gate-verdict`, is green only when
+every lane is green, and records the tested tip in `cut-tip-vX.Y.Z` only
+then. The tag stage stays on `[self-hosted, camcraft-cut]`.
+
+A `guard` job refuses a list with a runner class other than
+`["self-hosted","camcraft-cut"]` or `["self-hosted","camcraft-post-merge"]`,
+or more than 16 lanes (`cargo xtask cut-runners`).
+
+**Why**
+
+Part 1 of #5153: the release tier of a cut took about 2 h on one runner.
+The steps after the two whole-workspace builds divide over M machines, so
+the cut gate falls towards 30-40 min. The verdict refuses each missing,
+red, void, empty or mismatched lane, so the speed gain does not weaken
+"the tagged tree is exactly the gated tree".
+
+**Considered and dropped**
+
+- A scheduled heavy run before the cut (part 2). It needs a new workflow
+  trigger, which only the maintainer may approve. Not in this PR.
+- Sharding the two whole-workspace builds. Each lane needs its own
+  `target/`, so each lane builds; the builds do not divide.
+- Checking `CUT_GATE_RUNNERS` inside the matrix expression. A matrix value
+  cannot refuse a run, so a separate `guard` job does the check.
+- Including `github.run_attempt` in the lane artifact names. A second
+  attempt would then leave two records for each lane in the same run, and
+  the verdict would be red for an unclear cause. The `release-cut` skill
+  instead says that a red gate starts again as a new run.
+
+**Cost to change**
+
+The lane split is `xtask/src/lane_split.rs` plus the matrix in `cut.yml`.
+A different runner class is one row in `cut_runners::ALLOWED`. A cut on
+one runner stays the default when the variable is unset, so dropping the
+shard is deleting the `guard` job and the matrix.
+
+## #5172 - Per-operation spindle speed override
+
+**What was decided.** Store `spindle_rpm: Option<f64>` on `Operation` (`crates/app/src/schema.rs`), blank (`None`) by default so every existing operation keeps using `Tool::rpm`. Route posting (`posting::posted_rpm_for`), machine range and power checks (`machine::check_ops`, `cutting::power_of_rpm`, `posting_default_machine`), G97 workholding checks (`setup_workholding`), plasma checks, cutting-data `ApplyCuttingData`, and setup-sheet `OPERATIONS` rows through the operation's effective RPM. Expose `spindle_rpm` in `add_operation` / `edit_operation` `params` and `get_job`, and add an optional "Operation spindle speed" row on the Feeds tab following the shared `rpm` / `surface` unit toggle. Gate saved files that carry `spindle_rpm` behind conditional `OP_SPINDLE_RPM_PROJECT_VERSION` (v100) so older builds refuse them rather than silently posting the tool's speed.
+
+**Why.** Putting `spindle_rpm` on `Operation` alongside `coolant`, `after`, and `suppressed` applies uniformly across all spindle-turning operation kinds without duplicating fields on every `OpParams` variant, keeps `EditOperationParams::with_spindle_rpm` stamp-preserving (toolpath geometry is unaffected), and keeps `posted_rpm(&Tool)` intact for tool-level callers. Reusing the Feeds tab's `spindle_as_vc` switch avoids duplicate `"rpm"` / `"surface"` controls while giving surface-speed entry and machine-maximum clamping.
+
+**Considered and dropped.** Adding `spindle_rpm` to every `OpParams` variant was dropped because spindle speed is an operation-level post/limit property across all milling/drilling/turning kinds and does not invalidate generated toolpaths. Introducing a new standalone MCP tool (`set_operation_spindle_speed`) was dropped because the issue specifies `add_operation` `params` alongside `feed` and `plunge_feed`, and `edit_operation` `params` covers edits and clears cleanly.
+
+**Cost to change later.** Low. `Operation::spindle_rpm` is an optional field with `skip_serializing_if = "Option::is_none"`; folding v100 into an unconditional `PROJECT_VERSION` bump takes removing one constant and its read/write check.
+
+**Version step moved from v92 to v95 (merge of `main`, 2026-12-05).** `main` got two conditional steps while this PR was open: v93 for the retract feed of the 2D Pocket (#4719, `RETRACT_FEED_PROJECT_VERSION`) and v94 for "pre-drilled only" (#1449, `PREDRILLED_ONLY_PROJECT_VERSION`). The override step is now v95, the newest step, above both. A file with `spindle_rpm` is v95 whatever other keys it holds, and this build reads v95 natively (`apply.rs`); such a file may also hold the v89, v90, v91, v93 and v94 records. A file without an override keeps the version it had.
+
+*Why.* A reader of #4719 or #1449 accepts v93 or v94, refuses each other number above v91, and ignores an unknown key. With the step at v92, below them, a file with an override and the retract feed or the strict choice would be saved as v93 or v94: that reader would open it, drop `spindle_rpm` and post the tool's speed, a wrong S word without a refusal. With v97, each earlier reader refuses the file by its version. The same build guard as v93 and v94 (`PROJECT_VERSION == 88`) stops the build when the ladder moves, so a person maps v97 again.
+
+*Dropped.* To keep the step at v92: dropped for the reason above. To keep v92 readable beside v97: dropped, because no release and no merged commit of `main` wrote v92 with this key; only the unmerged heads of this PR did, and `main` already pins that a v92 file is refused (`UnsupportedVersion(92)`). A file that a build of this branch saved as v92 opens again when its `version` is set to 97. To share v94 with #1449: dropped, because a build of `main` already reads v94 without the override key. The pin `NEWEST_PROJECT_VERSION == 94` of `tests/predrilled_entry/only_file.rs` is now `>=`, because a step stands above v94 (the precedent of #1449 for the v93 pin).
+
+**Version step moved from v95 to v97 (merge of `main`, 2026-12-09).** `main` took v95 for the coarse_cause key of #4670 (`COARSE_CAUSE_PROJECT_VERSION`) and v96 for the shared geometry rows of #5985 (`SHARED_GEOMETRY_PROJECT_VERSION`). The override step is now v97, above both, for the same reason as above: a reader of #4670 or #5985 accepts v95 or v96 and would drop an unknown `spindle_rpm`. `written_version` steps through v94, v95, v96 and then v97, and `apply.rs` reads a v97 file natively with any of the earlier keys. The pin in `tests/predrilled_entry/only_file.rs` is now `NEWEST_PROJECT_VERSION == OP_SPINDLE_RPM_PROJECT_VERSION`. *Dropped.* To share v95 or v96: dropped, because a build of `main` already reads those numbers without the override key. To keep v95 readable as an override file: dropped, because v95 on `main` is #4670's step; no release wrote v95 with `spindle_rpm`.
+
+*Also in this merge.* The MCP doors `add_operation` and `edit_operation` keep this PR's `spindle_rpm` split and also run `main`'s stepover refusal of #5619 (`stepover_unread::refuse_unread`) on the params part of the patch. One more `Operation` literal that `main` added (`operations/contour_tab_depth.rs`) got `spindle_rpm: None`.
+
+*Also in the merge.* Seven `Operation` literals in tests that `main` added (`pocket_recognition/open_notch.rs`, `operations/contour_dive_carried.rs`, `operations/contour_dive_stock.rs`, `start_exit_shared/engrave.rs`) got `spindle_rpm: None`, the field of this PR.
+
+**Version step moved from v97 to v98 (merge of `main`, 2026-12-09, second time).** `main` took v97 for the WCS-from-pivot setup key of #5455 (`WCS_FROM_PIVOT_PROJECT_VERSION`). The override step is now v98, above it, for the same reason as above: a reader of #5455 accepts v97 and would drop an unknown `spindle_rpm`. `written_version` steps through v96, v97 and then v98, and `apply.rs` reads a v98 file natively with any of the earlier keys. *Dropped.* To share v97: dropped, because a build of `main` already reads v97 without the override key; no release wrote v97 with `spindle_rpm`.
+
+**Version step moved from v98 to v99 (merge of `main`, 2026-12-12, third time).** `main` took v98 for the floor stock key of #4718 (`FLOOR_STOCK_PROJECT_VERSION`, `project/floor_stock_version.rs`) and moved the native-read chain of `apply.rs` into `floor_stock_version::normalize_conditional_versions`. The override step is now v99, above floor stock, for the same reason as above: a reader of #4718 accepts v98 and would drop an unknown `spindle_rpm`. `written_version` steps through v97, v98 and then v99; a file without an override is written at the version that `main` writes. `apply.rs` maps a v99 file onto the current shape with `op_spindle_version::read_natively` and then runs `main`'s `normalize_conditional_versions` unchanged; `NEWEST_PROJECT_VERSION` is `op_spindle_version::newest_with(floor_stock_version::newest_above(geometry))`. The pin in `tests/predrilled_entry/only_file.rs` keeps `main`'s floor stock assertion and adds `OP_SPINDLE_RPM_PROJECT_VERSION > FLOOR_STOCK_PROJECT_VERSION`. *Dropped.* To share v98 with floor stock: dropped, because a build of `main` already reads v98 without the override key. To move the spindle read into `normalize_conditional_versions`: dropped, so that `main`'s floor stock module stays as it is and the spindle step keeps its own module.
+
+**Version step moved from v99 to v100 (merge of `main` 1ea321aa4, 2026-12-12, fourth time).** `main` took v99 for the document work offset of #6132 (`DOC_WORK_OFFSET_PROJECT_VERSION`, `project/wcs_pick.rs`), with its own `wcs_pick::normalize_conditional_versions` in `apply.rs` and one more link in `NEWEST_PROJECT_VERSION`. #6132 merged first, so its v99 is authoritative. The override step is now v100, above it, for the same reason as above: a reader of #6132 accepts v99 and would drop an unknown `spindle_rpm`, posting the tool's speed. `written_version` gives a file with an override v100 whatever other keys it holds, and `wire.rs` takes the larger of that and v99 for a document work offset, so a file with both is v100. `apply.rs` runs `op_spindle_version::read_natively` (maps 100 only) and then `main`'s `wcs_pick::normalize_conditional_versions` (maps 99 only) and the floor stock chain, so a v99 and a v100 file both load here, and a build of `main` (newest 99) refuses v100 by its version. `NEWEST_PROJECT_VERSION` is `newest_with(max(DOC_WORK_OFFSET_PROJECT_VERSION, newest_above(geometry)))`, which is 100. The build guard asserts `OP_SPINDLE_RPM_PROJECT_VERSION > DOC_WORK_OFFSET_PROJECT_VERSION`, and `tests/predrilled_entry/only_file.rs` keeps `main`'s v99 assertion and pins `NEWEST_PROJECT_VERSION == OP_SPINDLE_RPM_PROJECT_VERSION`. A new pin (`a_document_work_offset_and_an_override_save_as_v100_...`) saves both keys at v100, reads them back byte-identically, and returns to v99 when the override is cleared. *Dropped.* To share v99 with #6132: dropped, because a build of `main` already reads v99 without the override key. To ask #6132 to move: dropped, because it is merged. To keep v99 readable as an override file: dropped, because no release wrote v99 with `spindle_rpm`; only the unmerged heads of this PR did.
+
+**Version step moved from v100 to v101 (merge of `main`, 2026-12-13, fifth time).** `main` took v100 for the Trace edge-follow record of #6509 (`EDGE_FOLLOW_PROJECT_VERSION`, `project/edge_follow_dto.rs`), whose `normalize_conditional_versions` now also calls the #6132 and floor stock normalizers, and whose `newest_above` is the last link of `NEWEST_PROJECT_VERSION`. #6509 merged first, so its v100 is authoritative. The override step is now v101, above it, for the same reason as before: a reader of #6509 accepts v100 and would drop an unknown `spindle_rpm`, posting the tool's speed. `written_version` takes the edge-follow step over floor stock, then the override step over that, so a file with both keys is v101. `apply.rs` runs `op_spindle_version::read_natively` (maps 101 only) and then `edge_follow_dto::normalize_conditional_versions` (maps 100, then 99 and the floor stock chain), so v98 to v101 files all load here, and a build of `main` (newest 100) refuses v101 by its version. `NEWEST_PROJECT_VERSION` is `newest_with(edge_follow_dto::newest_above(geometry))`, which is 101. The build guard asserts `OP_SPINDLE_RPM_PROJECT_VERSION > EDGE_FOLLOW_PROJECT_VERSION`, `tests/predrilled_entry/only_file.rs` keeps `main`'s v100 assertion and pins `NEWEST_PROJECT_VERSION == OP_SPINDLE_RPM_PROJECT_VERSION`, and a new pin in `tests/sketch_engrave_trace/edge_follow.rs` saves an edge-follow record with an override at v101, reads both back byte-identically, and returns to v100 when the override is cleared. *Dropped.* To share v100 with #6509: dropped, because a build of `main` already reads v100 without the override key. To keep v100 readable as an override file: dropped, because no release wrote v100 with `spindle_rpm`; only the unmerged heads of this PR did.
+
+*Also in this merge.* `main` moved the patch logic of the MCP tools `add_operation` and `edit_operation` into `mcp/program_entry_tools.rs` and `list_operation_types` into `mcp/job/op_types.rs`; the `spindle_rpm` handling of this PR moved with them (`build_edit_patch` takes the override beside the patch; a patch of only `spindle_rpm` still keeps the stamp), and `edit_operation` reports both `spindle_rpm` and `after`. `main` and this PR had each split `EditOperationLinks` out of `commands/operation/edit.rs` (`edit_links.rs` and `links.rs`): `main`'s `edit_links.rs` stays, with this PR's override check on a tool retarget, and `links.rs` is gone. This PR's `mcp/job/missing_fields.rs` is gone too, because `main`'s `op_types.rs` holds `push_missing_fields`. *Dropped.* To keep `links.rs`: dropped, because two modules would define one command.
+
+**Split for the 400-line law (quick pass of 2026-12-09).** The step constant and its build guards moved out of `project/file.rs` into `project/op_spindle_version.rs`; the load check of an override's tool moved out of `project/validate.rs` into `project/validate_spindle.rs`; the posting pins moved out of `tests/posting.rs` into `tests/posting/op_spindle_rpm.rs`. No behaviour changed. *Dropped.* Moving the one-field additions (`schema.rs`, `entity.rs`, `state.rs`, `apply.rs`, `mcp/job.rs`, `script/api.rs`) to new modules: dropped, because a struct field or one read line cannot leave its struct or its function; each addition is 1 to 16 lines.
+
+**No override on a tapping operation (review of 2026-12-11).** A tapping cycle feeds at the tool's pitch x rpm, and that feed is fixed in the toolpath at generate (`motion::drilling`). With an override the post wrote the override as the S word beside the feed of the tool's rpm: catalog `TAP-M6` (600 rpm, pitch 1 mm) with an override of 1800 rpm posted `S1800` with a feed of 600 mm/min, one third of the pitch. So an operation whose generated feed is tied to the spindle speed takes no override. One predicate answers it, `posting::feed_depends_on_spindle(params, tool kind)`: a Drill operation with the Tap or the Floating tap cycle, or with the Auto cycle on a Tap tool. It is read in each place that accepts an override:
+- the commands (`commands/operation/spindle_gate.rs`): `validate_spindle_rpm` for create, paste, edit and tool retarget, which is also the door of the MCP tools `add_operation` and `edit_operation`; and `kept_override_gate` for an edit of the parameters or a retype that keeps an override and would make the operation a tap;
+- the project load and save (`project/validate_spindle.rs`), as `Corrupt` by name, so no file is saved that cannot be loaded;
+- the post (`posting::verification_report`, clause `synced_feed_problems`), by name, for a document that got such an operation another way (a tool changed to a tap under an overridden operation). The clause reads the program's members as they stand and does not wait for a generated toolpath.
+
+*Why this class and no more.* The lead of a turned thread (`G32`, `G76`) is posted per revolution, so it holds at each S. The feed of a thread mill and of each other milling or drilling cycle is a stated number of the operation, not computed from the tool's rpm at generate. Cross holes refuse tapping cycles. A search of the generators found `tool.rpm x pitch` in the tapping cycle only.
+
+*Dropped.* To feed `op.spindle_rpm.unwrap_or(tool.rpm)` into the tap feed at generate: dropped, because the override would then change the toolpath, so `EditOperationParams::with_spindle_rpm` could no longer keep the stamp, each edit of the override would need a new generation, and the feed judgement and the tap gates that read the tool's rpm would each need the operation too. The refusal is the smaller change, and a tap's speed belongs to the tool. To refuse at the command only: dropped, because a file edited by hand or a later tool change would post the wrong pair without a refusal. To clear the override without a word when an operation becomes a tap: dropped, because a silent change of the posted speed is not a visible refusal.
+
+*Also in this change.* `validate_spindle_rpm` moved from `commands/operation/edit.rs` to `commands/operation/spindle_gate.rs` (the 400-line law; `edit.rs` re-exports it). The "Operation spindle speed" row draws the kit's own text field (`text_field_reserving`) at the width of `layout::field_width`, because `main` deleted `layout::kit_bevel` (#5962 slice 2); the field is the last control of its row, so it fills the control column as the other kit rows do. The machine check `turning_max_rpm_problem` got its pin (`g97_turning_operation_above_the_tools_max_rpm_is_refused_by_check_and_post`).
+
+**Delta review fixes (findings of the delta review, 2026-12-07).**
+- **CSS turning override (`G96` -> `G97`).** When `op.spindle_rpm` is `Some(_)`, the operation explicitly specifies a constant RPM override rather than surface speed. `posting::is_g97(op, tool)` returns true when `op.spindle_rpm.is_some()` or when no CSS rate is active, `Dump.css` drops to `None` so the post emits `G97 S<override>`, `setup_workholding` checks the G97 workholding RPM limit via `is_g97`, `cutting::spindle_override_notes` emits a setup-sheet note for overridden CSS turning ops too, and `machine::turning_max_rpm_problem` checks `tool.turning.max_rpm` only under `is_g97` so an un-overridden `G96` op is never refused on `tool.rpm > max_rpm`. Considered adding an operation-level `css` override mode; dropped as out of scope for #5172 (operation `spindle_rpm` is an RPM override).
+- **Non-spindle op and tool refusal on project load.** `project::validate::validate_kind` checks both `info.mounts_tool()` and `info.tool_kinds.iter().any(|t| posting::spins_spindle(*t))` (refusing Probe, Plasma, Waterjet, Laser, Sinker), and `project::validate::validate_op_tools` checks before any world mutation that any `spindle_rpm` override names a tool whose kind spins a spindle.
+- **UI clamp note and undo hygiene; breaking marking.** `CommandKind::EditOperationSpindleRpm` preserves any clamp status `note` when the user clears or commits a clamped RPM, and `spindle_row` skips dispatching a command when the clamped RPM equals the existing override within `1e-6`. Because conditional `v100` makes files saved with an override unreadable by older builds, the PR carries `!` (`feat(app,ui)!:`) and a `BREAKING CHANGE:` commit footer.
+
+## #5315 - Haas classic TR210 A/B air-cut kit
+
+**Decided (unattended):**
+- The kit is `docs/tester-kits/haas-classic-tr210-airtest/`: README, the machine file `haas-vf5-tr210-classic.mch`, and the golden `air_cut_tr210.nc`. The program is made by `crates/post/tests/script_rotary/ab_air_cut_kit.rs`: it builds a stream (tool tip and tool axis in the part's frame) from the reporter's numbers, posts it with the Haas post (`airTest`, classic control) and compares it with the golden.
+- The program tracks the ball's centre (the probed top less the radius 6.3475 mm) and holds the nose straight above it by the radius plus 0.5 mm. The first head held the gap over the point that is the top at A0 B0: at A near 90 that point is on the ball's side, and the nose passed 0.019 mm from the sphere (review on PR #6687). Dropped: holding the gap over that point.
+- The test checks the posted words with its own forward model (the one of the reporter's real-machine program): the nose 0.5 mm straight above the top of the ball at every block end (0.003 mm) and at the middle of every block (0.01 mm). A second test measures the true clearance from the tool end (a flat face square to the spindle of any radius up to 50 mm, or a point) to the whole sphere: at least 0.497 mm at the block ends and 0.49 mm at 15 points inside each block (now 0.4986 and 0.4968 mm). A third test shows that this check fails the first head's rule. A fourth shows that the check sees +A or +B turned the other way.
+- The flat face of 50 mm radius is the kit's assumption of the bare nose, not a measurement. The spindle housing, the ball stand and the platter are not checked.
+- The unproven values (A axis height 3.2 mm, A axis Y, the turn of +A and +B) are constants at the top of the test, at the values of the account and the drawing. They are marked UNPROVEN in the README and in the test. Changing one means `WRITE_GOLDEN=1` and reading the diff.
+- The Z word is the spindle's gauge line (airTest writes no G43). `BELOW_GAUGE_LINE` is 0 for a bare spindle. The README says not to run the program with a probe in the spindle as it stands.
+
+**Why:** #5313 is merged, so the post turns A and B together on a trunnion through its non-RTCP pass; the kit tests that pass against an independent model. The numbers are in the comments of #5315.
+
+**Dropped or left for later:**
+- A `.camproj`: no CamCraft operation holds a gap above one point while the table turns. The other kits are made through app commands; this one posts a stream.
+- Shipping the machine file in `assets/machines/` and registering it: the numbers are unproven, and a shipped machine would carry them to users. It stays in the kit folder.
+- Parameters outside the test (a command, an MCP tool, a screen): not asked for the kit.
+- The reporter's path stopped B at 359 and ran 788 blocks; this path ends B at 360 and has 498 G1 blocks. The post ends the program with `G0 A0. B0.`, which turns B back one whole turn from 360; this is stated in the README (finding on the post: it homes B by the plain word, not by the shortest way).
+- The `G93` F word is the post's, from the machine file's axis rates (made-up round numbers). The real run's feed (6 blocks a second at 100 per cent) is not reproduced.
+- A real-machine run: none has been done with this program.
+
+**Cost to change later:** a different ball, standoff or path is a constant and a new golden. A shipped machine file adds a row to the machine list and its tests.
+
+## #5347 - The time of each step of a cut
+
+**What was decided**
+
+The cut records the time of each of its steps in one file, prints a Markdown
+table of the steps for the release PR body, and prints a report naming the
+slowest steps when the total is over three hours.
+
+**What changed**
+
+`cargo xtask cut-times start "<step>"`, then `end "<step>"`, writes one
+`start`/`end` pair per step in `gate-logs/cut-times.tsv`. `cargo xtask
+cut-times table` prints the table; `cargo xtask cut-times report --threshold
+3h` prints the report over the threshold.
+
+**Why**
+
+The v0.29.0 cut ran from the 13:40 UTC line to a tag after 21:30 UTC, and no
+record said where the time went (#5153, part 8).
+
+**Considered and dropped**
+
+- A wall-clock log of every process: a manual step list with start and end
+  times, written by hand.
+- The gate's own step records: they cover gate steps, not the cut steps
+  (cut list, merge, release branch, gate, tag).
+
+**Cost to change**
+
+Low. The record format is one `kind<TAB>step<TAB>seconds` line per event, in
+the xtask crate. The threshold is a constant of the command.
+
+## #5365 - Read G74 as the Haas left-hand tapping cycle
+
+**Decided.**
+
+1. `G74` is read as a tapping cycle **only** in the `haas` dialect. The
+   dialect carries one new flag, `Dialect::g74_left_tap` (true for `haas`,
+   false in `rs274()` and so in every preset built on it), in the same style
+   as its sibling `tap_dwell`.
+2. In every other dialect `G74` is refused **by name**: an
+   `UnsupportedCode { code: "G74" }` that says the profile does not give G74
+   as a tapping cycle, that the word is not read as `G84`, and that on a
+   lathe control G74 is a different cycle. It never falls through to the
+   generic "unsupported G-code in 3-axis ISO mode" arm and never falls back
+   to `G84`.
+3. A new `CycleType::TapLeft` carries the cycle. It expands to the same chain
+   as `Tap` (feed in, feed out at the pitch), because `cl::CycleKind` records
+   the cycle kind only and has no tap hand; the hand is the program's own
+   `M4`, which the reader now refuses to see contradicted.
+4. The tap hand and the spindle direction must agree. `G74` under `M3` and
+   `G84` under `M4` are a **named parse refusal** (`InvalidCycle`), not a
+   warning: the control runs that pairing without an alarm, and the shipped
+   post refuses the same pairing, so no program a post legitimately writes is
+   rejected. Only a **stated** contradiction is refused; a spindle that no
+   word has started (`M5`, or no spindle word yet) states no direction that
+   the cycle could contradict, and stays accepted, as for every other cycle.
+   That boundary is pinned by its own test.
+
+**Why.**
+
+The issue's problem is that `camcraft-sim check` with the `haas` dialect
+refuses a program that CamCraft's own Haas post wrote: a left-hand tap could
+not be checked at all. Reading the word in the one dialect whose manual gives
+it, and refusing it elsewhere by name, keeps both halves of the Prime
+Directive: the program the post writes is checkable, and every program that
+the reader does not understand is still refused visibly rather than guessed
+at.
+
+**Considered and dropped.**
+
+- Reading `G74` in every dialect was dropped: on a lathe control `G74` is a
+  centre-line peck drill, so reading it as a tap would be a guess.
+- A warning instead of a refusal for the reversed pairing was dropped: the
+  post refuses that pairing itself, so a refusal rejects nothing that a post
+  writes, and a warning could pass a program that cuts a thread against its
+  own hand.
+- Adding `G74` to `readback`'s `cycle_words` for a planned `Tap` was dropped
+  as **not a worker's call**. `matcher_holes.rs` documents the rule on
+  purpose: "A planned tap is right-hand: the CL has no tap hand ... G74 and
+  G84.3 tap left-hand". Accepting G74 there would pass a left-hand tap
+  against a right-hand plan. Closing that gap needs a tap hand in
+  `cl::CycleKind`, which is a plan-model and fidelity decision, not this
+  issue. **Known gap, stated in the PR and on the issue:** a posted left-hand
+  tap is read and expanded, but checked against a plan it is still reported by
+  `plan-match` as a left-hand tap where the plan's cycle is `Tap`.
+- The pre-existing `false_pass` assertion was changed **deliberately** and is
+  stricter, not looser: the reversed `G84` program is now refused at the
+  parse, so it fails `Readable` on the same line and never reaches
+  `plan-match`. It still never passes, and the refusal still names the tap and
+  the direction.
+
+**Cost to change later.** Small for the dialect flag and the word (one arm
+each). The plan-model gap is the part that would need a real change: a tap
+hand on `cl::CycleKind`, its writers, and the post/readback agreement on it.
+
+## #5367 - Haas: through-spindle coolant before the spindle start
+
+**What was decided.** In `assets/posts/haas.cps`, a section whose coolant
+code is stopped by M89 (through-spindle coolant, M88) writes that code in
+its own block after `G43 H..` and before `S.. M3` / `M4`. Every other
+coolant code (flood M8, shower M7, air M83 / M73) keeps its place after the
+spindle start. The section end is unchanged: M89, then M5. The test is
+`coolant_followups::haas_starts_through_spindle_coolant_before_the_spindle`.
+
+**Why.** The Haas Mill NGC Operator's Manual (2025, M88/M89
+Through-Spindle Coolant, p. 449) commands M88 before the spindle speed. The
+old order was slower on the machine, not unsafe. The post picks the code by
+its off code (`coolantOff(code) === "M89"`), the same rule that already
+pairs M88 with M89 (#1977). Thus a machine file that names the entry
+"Through-spindle" or "Through-tool" gets the same order.
+
+**Considered and dropped.** Moving every coolant code before the spindle:
+the issue and the manual name only M88, and the change would move each
+flood golden. Writing M88 in the same block as `S.. M3`: the issue asks
+for M88 before the spindle start, and its own block keeps the order
+explicit.
+
+**Cost to change later.** One condition in `startPreamble`. No golden
+holds M88 today, so no golden changed. The Classic control path uses the
+same preamble and gets the same order.
+
+## #5445 - Grow 3D Pocket Offset rings around the part and trim excess outside stock reach
+
+**What was decided:**
+- Pass the level `band` alongside `plan_stock` (`stock`) into `machining3d::hsm::plan_level` and `level_side::start_side`. Set `around_part: !rest && !shell && !on_wrap && band.is_some() && start != PassStart::Auto`, while `start_side`'s `stock` field, `hsm::air_start`, and `level_side::ring_level` keep reading `plan_stock` (`stock`) so center-cutting tools do not falsely mark the outer `0.01 mm` open-side edge as in air or trigger `AIR_ENTRY` notes when `plan_stock` is `None`.
+- Add `machining2d::ring_side::sides_exact` for zero-offset `from_holes` levels (`off == 0.0`, where `c == part` and `holes = filled.difference(&part)`): split `c` directly into whole `WALL` (CCW) and level `0` (CW) closed loops without `SIDE_EPS` (`4 * ARC_TOL`) offsetting.
+- Add `machining2d::ring_side::{stock_reach, reach_check_area, trim_outside_stock}` for `around_part` plans whose `c` extends past `stock.offset(tool_r + 2.0 * ARC_TOL)`. When `c` reaches outside that envelope, trim rings and open pieces in `out[first..]` to `stock_reach` before `share_ends` / `edge_route`, and check `unswept` against `reach_check_area`.
+- Move the block and lug fixtures of `crates/app/tests/pocket3d_air_band.rs`, with their two tests, to the module `pocket3d_air_band/open_side.rs` of the same test target, because the file grew to 467 lines (**400-line files**). No assertion changed in the move.
+- Update `crates/app/tests/pocket3d_air_band/open_side.rs::a_face_mill_restarts_each_pass_from_its_open_side`: assert that a single central block (`world_with_block`) keeps its rings whole (`restarts == 0`), and exercise parted-ring restarts (`restarts > 0`, axial descents on air or cut floor, `warns.is_empty()`) on `world_with_two_blocks`. (`OPEN_SIDE_ENTRY` remains pinned in `machining3d::reentry::tests::a_non_centre_cutting_restart_enters_from_its_open_side`.)
+- Update `crates/app/tests/remachining/skin_lift.rs::a_low_retract_plane_leaves_the_lifts_for_verify_to_convict_by_name` to cut two levels (`stepdown = 0.5`) with `Link::Retract`, because single-level Offset rings now wrap continuously around the centered tower (`around_part: true`) with no mid-level split lifts beside the skin.
+
+**Why:**
+1. `level_side::start_side` previously checked `stock.is_some()` on `plan_stock`, which is `None` for center-cutting tools and in many 3D roughing calls, so `around_part` stayed `false` and `OffsetRings` / `Waterline` eroded inward from the stock outline and sliced every ring on raised bosses into separate pieces.
+2. When `off == 0.0` (3D level), `sides(&c, &hc.offset(SIDE_EPS)?, ...)` with `SIDE_EPS = 0.020` split hairline `wall_reach` corridors (`0.020 mm`) into dozens of alternating `0` and `WALL` fragments, adding unnecessary retracts.
+3. Because `around_part` grows holes outward over a `band` wider than the stock, rings outside `stock` caused crossing chords at corners when linked unless rings whose disc never reaches the stock were trimmed back before joining. Keeping `2 * ARC_TOL` on `stock_reach` preserves the skin `pocket_hsm::in_air` (`AIR_ENTRY_GAP = 0.005`) needs for non-center-cutting air entries.
+
+**Considered and dropped:**
+- Passing `band` into `plan_level` or `StartSide::stock` when `plan_stock` is `None`: dropped because center-cutting tools would falsely treat `0.01 mm` inside stock as air and suppress `PASS_START_NOTE` / `AIR_ENTRY` invariants.
+- Trimming `stock_reach` to `stock.offset(tool_r)` without `2 * ARC_TOL`: dropped because `pocket_hsm::in_air` needs the outer edge just outside `stock.offset(tool_r)` so `ring_lead` keeps its air-entry note and non-center-cutting plunge clearance.
+- Filtering pieces only after `share_ends` / `edge_route`: dropped because out-of-stock closed loops and chords create cross-links at corners before trimming.
+
+**Cost to change later:** Confined to `machining3d::{ladder, hsm, level_side}`, `machining2d::{level_rings, ring_side}`, and their tests (`ring_side_tests`, `pocket3d_around_part`, `pocket3d_air_band`). One `pub(crate)` signature (`hsm::plan_level`) adds `band: Option<&Region>`.
+
+## #5446 - A flat floor level stays on that floor
+
+A flat up-facing face still adds the level `face + stock to leave`. The
+ladder cuts that level only on the face grown by the tool radius plus the
+radial allowance. Stock past the part and the floor round a raised
+feature wait for the next regular plane, so that plane keeps its full
+stepdown there. A regular ladder plane
+within that same allowance below the flat gives the band to the flat level
+and keeps the stepdown on the rest of the region. A flat that lands on a
+ladder plane stays one full level.
+
+The Z list is the floor discovery's list. A refresh onto main keeps the
+#5795 predicate in that discovery: a face whose corners differ by at most
+1e-6 mm, and a floor within 1e-3 mm over Bottom Z when the allowance is 0.
+This issue adds no level of its own. The area limit lives in the ladder, which already
+holds each level's target, so the level-count tests and the rotary
+air-split ladder (it does not discover flats) stay as they are. The band
+is the reach `tool_fit` insets, so the cutter centre fills the face.
+
+Dropped: keeping the area outside the bounds of the part section under
+the flat on the flat level. On a raised rib or post that area is the
+whole open floor, so the flat level was again a full lap, 0.2 or 0.3 mm
+over the next plane (#5446 review, the rest catalog plate). A band level
+enters as each other closed level: the ladder's entry law, and the
+cleared plane of the last whole level for the rapids.
+
+The band keeps the air beside the stock too: the footprint outside each
+stock outline the run knows (the air band of #1950 and #5445). No stock
+stands there, so it adds no lap. It keeps the entries that the whole
+level had: a face mill that may not plunge into stock enters a flat level
+from the air, and restarts its parted rings there (review of edc606e1).
+Dropped: a separate access corridor from the air to an inner band. It
+would cut stock that the band does not ask for.
+
+A shell run (the offset shell) keeps each flat level whole, as before
+#5446. A shell level dips up to one stepdown under its plane where the
+part is lower, and that holds only where each plane above cleared the
+region. Under a band the next plane then took two stepdowns plus the
+stock over the band in one plunge (the 70 mm stock of the #1774 pin:
+a 6 mm plunge against a 3 mm stepdown, review of edc606e1). A shell
+level is not a lap at the flat height: it follows the relief down.
+Dropped: a dip floor per column from the last whole level. It needs the
+cleared height under every point, which the ladder does not hold.
+
+The ladder hands its regular step to the band law with the Z list
+(`cut_levels` takes the same step). Guessing the ladder back from the
+heights failed when the flat levels fell on the planes of a finer ladder:
+Z-2.5 and Z-7.5 between the 5 mm planes read as a half-step ladder, and
+both flat levels then cut the whole region (review of edc606e1). The
+rotary air split hands no step and gets no bands.
+
+Dropped: deleting the nearby ladder plane. The rest of the region still
+needs that step. Dropped: hanging a polygon off the Z list. Callers that
+only want the heights would all grow a region argument.
+
+The band is one allowance wider than the tool's metal, so a deeper plane
+can leave a ring about that wide uncut around the face. Cutting the ring
+would be the second lap this issue refuses. Narrowing the band to the raw
+face would leave the rim of the floor uncut. The deeper plane subtracts
+that band from the cutter centre after the one tool inset. Subtracting it
+before the inset would inset twice and leave a ring two allowances wide.
+
+A flat band does not clear the whole region, and neither does a plane that
+gave a band up. The ladder keeps the previous whole-region plane for the
+next entry, so that entry does not rapid through stock the band left
+standing.
+
+Reading of `app light: offset_pass_start` on the reworked head (the fig8
+3D Pocket, Inside; the heavy twin reads the same row for Outside):
+
+| Reading | Pinned (main) | This PR |
+|---|---|---|
+| lifts / re-entries | 98 / 98 | 151 / 151 |
+| leave (centre out of the one-level reach) | 68 | 2225 |
+| entries: column / solid | 2 / 98 | 1 / 152 |
+| solid by kind: ramp / helix | 7 / 91 | 7 / 145 |
+| over the engagement limit | 123 | 274 |
+| worst / full width / fallback | 180 / 5 / 1 | 180 / 5 / 1 |
+
+The head before this rework (edc606e1) reads the same row, so the change
+comes from the band law, not from the air or the ladder step. Each band is
+its own island, entered by its own helix, so the solid entries and the
+lifts grow. The levels that a band leaves standing keep the entry law of
+the last whole level, so they do not read the band's plane as cleared. The
+measure judges one level against a reach in XY (the stock grown by the
+radius, less the part grown by the radius). A band level runs over the
+face it cuts, inside the grown part outline, so its feeds count as
+`leave`. The light step does not read the 3D verify on fig8, and this
+rework did not read it there either; the quick gate's suites read it on
+their own parts and stay clean. Not traced feed by feed:
+the 30-fold rise of `leave` and the rise of `over`. The pinned table of
+`fig8_pocket_3d_readings_of_the_old_planner` is not changed here. The
+heavy lane reads red until a reviewer accepts the new table or the band
+law changes.
+
+## #5455 - A rotary setup that states no WCS-from-pivot figure is refused by name
+
+**Decided.** When the index-swing clause or its standing and tool-change
+siblings judge a setup (a level rotary line turns the work), and that setup
+states no `wcs_from_pivot`, the post is refused. The gate gives one problem
+for each such setup, in program order, that starts with the name
+`rotary pivot not stated` (`posting::swing_pivot::PIVOT_NOT_STATED`), names
+the setup and says how to fix it: state the setup's `wcs_from_pivot`, or
+`[0, 0, 0]` when the WCS origin is on the pivot. Before, the same setup
+posted, with the name only on the gate report's not-judged line. The
+refusal moves from the not-judged line to the problems; no data, no command
+and no project version change.
+
+**Why.** The Prime Directive: a swing judged about the WCS origin can read a
+sweep that is too small (case 2 of the issue: the old reading passes a turn
+that strikes the tool by 8.7 mm). A not-judged line lets that post out; a
+refusal is visible and the fix is one figure per setup. This is the
+recommended option of the ASK on the issue
+(https://github.com/NeoTech/Camcraft/issues/5455#issuecomment-7604539857) and
+the order of the maintainer session: refuse by name, as #3127 refuses a
+rotary line off the WCS origin.
+
+**Dropped.**
+- Keep the not-judged line only (the state after #5464): a silent-looking
+  pass of a sweep that can be wrong.
+- Refuse only when the reading about the WCS origin would pass (a refusal
+  that depends on the reading it doubts): it still needs the pivot to know,
+  so it cannot be decided without the figure.
+- Refuse one line per op: one per setup says the same with less noise, as
+  the not-judged line did.
+- The UI field for the figure: #5465. Until it lands, the figure is set by
+  the `SetSetupWcsFromPivot` command, MCP or the project file.
+
+**Cost to change later.** Small: the refusal is one function,
+`posting_swing_pivot::not_stated`, called once from the verification gate.
+Each rotary project that turns the work on a level line now needs the figure
+one time for each setup before it posts.
+
+## #5489 - A machine-mode switch over operations asks first; unfit operations read Blocked; the post chip flags a post that does not serve the machine
+
+**What was decided.**
+
+- A mode row of the machine-mode list mounts at once only when the target
+  setup (or the document, under `State::machine_target`) has no
+  operations whose machine changes. Otherwise it holds the switch in
+  `State::mode_prompt` and opens a Switch / Cancel confirm through
+  SolidCraft's `Confirm` (`kit_prompt`). The prompt names the operations
+  whose kind the new machine cannot run (skipping `part_in_spindle`
+  setups, matching `posting_family::misfit`) and the post if it does not
+  serve that machine. Switch mounts the machine as the one undoable
+  `LoadBuiltinMachine` of before, so one Undo restores the old machine.
+  Cancel, Escape and the close button change nothing; Enter gives no
+  answer, matching the UI owner decision for decision prompts (#6176).
+- An operation whose setup's machine cannot run its kind reads `Blocked`
+  in the one operation state (#5488), with the reason as its text. The
+  reason comes from `posting_family::misfit`, the same law the post
+  refuses on, so the Browser and the post never disagree.
+- The post is not changed with the machine. The status chip shows the
+  post with a "not for <machine>" flag while the post does not serve the
+  document's machine (`posting::post_serves`). A user's own post file is
+  not judged: its dialect is unknown before the post.
+
+**Why.** The issue asks for a warning before the switch and for a visible
+flag on unfit operations and a mismatched post. A flag keeps the user's
+post choice and is undone with the machine; it is the smaller change.
+
+**Considered and dropped.**
+
+- Changing the post with the machine: it picks a post for the user that
+  he may not own or want, and needs a rule for which post of a family.
+- Deleting or suppressing unfit operations on Switch: it loses work and
+  is not asked for; the post already refuses them.
+- A prompt on every switch: the issue says an empty document needs none.
+
+**Cost to change later.** Small: a post change can ride the same
+`LoadBuiltinMachine` command, and the prompt text is in
+`machine_modes::ModeSwitch`.
+
+## #5594 - probeLinkSections links only from a known end (review fix on #5629)
+
+**Decided.** In `haas.cps`, a touch (`onProbeMove`) leaves the planned end
+unknown (`planEnd = null`), and so does the incremental back-off after it
+(`onProbeRetreat` adds its delta only to a known start). Only an absolute
+move that ends at its target makes the end known again: a rapid, a feed,
+or a protected move (`onProbeGuard`), which alarms on a trip (M78, or the
+position check). A touch-probe operation whose first point follows a
+touch or a back-off with no such move does not run on: it lifts, indexes
+and moves to its first point, and the probe goes off at its preamble.
+
+**Why.** The review of #5629 (blocker 1, reviewer geddy-codex) showed a
+contact-dependent end treated as a known one: the trip check accepts a
+trip 0.5 mm off the expected face (Z17.75 for Z18), the +2 back-off then
+ends at Z19.75, and the post recorded the nominal Z20 and started the next
+simultaneous section from Z20 with no approach. The class is "a position
+that depends on contact"; a touch is the only move whose end depends on
+contact, and the back-off is the only move relative to it, so clearing the
+end at the touch covers the class. `block()` already clears the end on
+every other moving block.
+
+**Dropped.** (1) Keep the planned trip and widen `LINK_TOL` to the trip
+tolerance: the error is not bounded by `LINK_TOL`, and the post cannot
+know the tolerance a later check uses. (2) Read the trip back in macro
+variables and link from it: the post writes the program before the trip
+exists. (3) Refuse the program: an unlinked section is a safe, posted
+program, so a refusal would only take a working output away.
+
+**Cost to change.** Small: one assignment in `onProbeMove`. A stream that
+ends a probe operation on a back-off now lifts before the next operation
+(as with `probeLinkSections` off); a stream that ends on a protected
+move (the test streams of `ab_probe_armed.rs` do) links as before.
+
+## Review 6208241254 of #5629: a link never skips a frame check
+
+**Decided.** `solvedMove` judges the section's frame before `linkJudge` may run it on from the last section: an
+unreadable part turn, a turned setup under `trunnionSetups` refuse, and the work offset's pivot image. A link skips
+the lift, the turn and the approach, and nothing else. `trunFor`, the other way into a link, judged first already.
+Tests pin both ways in.
+
+**Why.** Blocker 1 of the review: linked, a section on a moved pivot (OriginX 1, its solved first point where the
+touch ended) and a turned setup under refuse posted without the refusals they get unlinked. The class is "a shortcut
+skips a check of the section".
+
+**Dropped.** The checks inside `linkJudge`: its two callers refuse differently (`trunFor` warns and drops the record,
+`solvedMove` throws), so each keeps its own checks and runs them first.
+
+## Review 6208241254 of #5629: a G93 block too slow for the least F is refused
+
+**Decided.** `solve_g93_segment` refuses a block whose `1 / dt_min` is under `f_min`, the least F the word takes
+(`G93Error::BlockTooSlow`), in the timed-rapid branch and in the shared feed branch. It never raises F to `f_min`.
+F over `f_max` still comes down to `f_max`, which only slows the block.
+
+**Why.** Blocker 2 of the review: a timed rapid that turns A 1 degree at a stated 0.0001 deg/min (10000 min) got
+F0.001, which turns it in 1000 min, ten times the stated rate. The feed branch did the same to a slow feed (5000 mm at
+1 mm/min ran five times faster than its feed). Raising F to the floor makes the move faster than its limit.
+
+**Dropped.** Splitting the move into pieces short enough for `f_min`: the solver judges one segment, and a block over
+1000 minutes is not a real program. The refusal names the block's time and the floor.
+
+## #5617 - Cap milling hidden-rest verdicts to actual stock in the overhang recess
+
+**What was decided.** Pass the setup's judged stock solid (`VerifyContext::stock_model`, gated by `stock_fidelity_known`) into the milling finish-envelope scan (`envelope_scan_with_stock`). Before capping any column, partition the stock mesh into edge-connected closed, outward-oriented 2-manifold components (`scan_hidden_solid::verified_components`). For each hidden part top `hi` under an overhang whose open recess reaches `roof`, pair ray crossings per verified component and take the mathematical union of occupied intervals in `(hi, roof)` so overlapping stock bodies never cancel material. For any stock triangle whose XY footprint intersects a sampled cell `[x0, x1] x [y0, y1]` away from the cell center, evaluate an interior witness point of `triangle_xy ∩ cell_xy` (subtracting part solid) so narrow stock ribs standing between sample centers are never treated as empty space. When no stock solid is provided, when `stock_fidelity_known` is false, when the stock mesh fails closed-solid verification (such as an open side-wall shell), or when any component's crossings are open (`Crossings::Open`), no cap applies and the conservative ball-distance verdict stands. Multi-axis milling operations (`Mode::Envelope` and `Mode::Rotary` in `MultiAxis`, alongside `Mill3D`) use the same relaxed hidden-rest verdict because the stock cap depends only on stock and part geometry, not on the tool axis. Bump the cache stamp (`finish-envelope-hidden-rest-stock-5617`) for all milling `Mode::Envelope` and `Mode::Rotary` operations (`Mill3D` and `MultiAxis`, excluding `Turning`, which uses `envelope_scan_turned`) so pre-fix saved caches read `Stale` on reopen instead of keeping old blocking warnings.
+
+**Why.** A top-down 3D Finish pass on an overhang part (such as an I-section bar whose stock only adds allowance on the top flange) previously reported the full distance from the swept ball down to the already-finished base under the overhang as blocking rest. Verifying closed stock components, taking their interval union, and checking off-center cell witnesses clears false refusals when no stock stands under the overhang while still blocking the post for raw block stock, thin residual layers, narrow ribs between sample centers, overlapping stock bodies, or invalid open stock shells.
+
+**What was considered and dropped.**
+- *Excusing every overhang recess that a top-down milling pass does not enter* (mirroring `TurnedBand::excuses`): dropped because it would silently pass a finish operation even when uncut raw stock still fills the recess under the overhang.
+- *Cropping `VerifyContext::model` to the operation's picked faces or Z bounds*: dropped because the gouge half of the finish envelope must still read the whole part solid to catch collisions with adjacent faces.
+- *Single center-ray parity across an unverified merged stock mesh*: dropped after PR #5913 review because narrow ribs between sample centers, open side-wall-only shells, and overlapping stock boxes could falsely clear the blocking finish-envelope warning.
+
+**Cost to change later.** Low. `VerifyContext::stock_model` defaults to `None`, `envelope_scan` is unchanged, and the stock-recess logic lives in two isolated modules (`crates/sim/src/stock_sim/scan_hidden_stock.rs` and `crates/sim/src/stock_sim/scan_hidden_solid.rs`).
+
+## #5621 - A closed chamfer boundary whose tip offset loses a span cuts the rest and names the skipped stretch
+
+**What was decided**
+
+1. A closed 2D Chamfer boundary with a positive tip offset no longer
+   refuses when the offset round trip loses a span of the selected
+   boundary (refusal 3 of #5621, "the tip offset of ... loses a selected
+   boundary span"). The ride runs the offset loops as before.
+2. The edge break is declared only on the kept stretches: the parts of
+   each selected loop that lie in the 0.011 mm tube round the restored
+   boundary (the same tube and the same test as before, now with
+   `keep_inside = true`). A kept stretch that crosses a loop's seam stays
+   one stretch.
+3. Each skipped stretch gets one `Toolpath.notes` line: the tip offset,
+   the skipped length and its two end points, and what to change ("pick a
+   smaller tip offset or a wider boundary to cut it").
+4. When nothing of the selected loops is kept, the old refusal text stays.
+   The loop-count refusal ("folds, disappears, or changes the selected loop
+   count") is unchanged.
+5. When no span is lost, the break is the whole selected loop as before,
+   so such a path and its records do not change.
+
+**Why**
+
+- The issue asks that 2D Chamfer cut the stretch it can reach and name the
+  stretch it skips, not refuse the whole operation. The reporter's band
+  has short spans near its feet that the cone cannot reach at its offset.
+- The #3153 / PR #3251 rule is "refuse that partial ride before it
+  declares an edge break on the complete selected edge". This change keeps
+  that law: a partial ride never declares a break on a span it skips. An
+  edge break is permission to remove, so a break on a skipped span would
+  let verification accept a cut there that was never promised. With the
+  break on the kept stretches only, any cut the ride leaves on a skipped
+  span is judged by verification as an ordinary cut against the model.
+- The offset loops are the same loops the old code rode when nothing was
+  lost: each point of an inward or outward offset stands at least the tip
+  offset from every selected boundary, so a skipped span gets less cone
+  contact, never more. The motion pins check that distance for every feed
+  move.
+
+**Considered and dropped**
+
+- Keep the refusal and only name the lost span. Dropped: the issue's
+  expected result for refusal 3 is the partial cut with the skipped stretch
+  named.
+- Declare the break on the whole selected loop. Dropped: see "Why"; it is
+  the case that PR #3251 refused.
+- A chamfer-width allowance on the tube. Dropped as in PR #3251.
+
+**Cost to change later**
+
+Small. The change is local to `chamfer_picked` in
+`crates/motion/src/machining2d/chamfer.rs` (`seam_joined`,
+`skipped_note`). Going back to the refusal is one branch.
+
+**Found while pinning**
+
+- The old round trip also lost short stretches of a curved boundary next
+  to a square corner (an arc that meets a straight span at 90 degrees):
+  the sharp restore gives back a straight-edged corner exactly, but not
+  the curve, and there the cone axis stands farther off than the tip
+  offset (2.15 mm against 1.5 mm on the pinned R27.5 arc). Such a band
+  was refused before; it now generates and names each stretch (0.874 mm
+  on the pin). This is likely the reporter's R22.5 crown band.
+- A sketch chamfer credits no break against a kept body (#4649,
+  `closed_chamfer_kept.rs`): any ride that touches the body is a blocking
+  `StockChamferGouge`. The partial band gives the same findings as the
+  same band without its skipped legs, so the change loosens nothing there.
+
+**Not exercised**
+
+The reporter's real part and band (R22.5 crown) are not available; the
+pins use made-up bands of the same shape: an arch round an R22.5 inner
+crown, 5 mm wide, with 1.5 mm wide legs 2 mm long (motion,
+`crates/motion/tests/edges_edm/chamfer_band_span.rs`), and a U band round
+three top edges of a box (app, generate + verify + post,
+`crates/app/tests/contour_dxf_sketch/closed_chamfer_band_span.rs`).
+
+## #5621 - An open drawn chain stays refused by 2D Chamfer, and the refusal says what to change
+
+**What was decided**
+
+1. 2D Chamfer still refuses an open sketch (DXF) chain (refusal 1 of
+   #5621). The whole selection is refused, also when closed chains are
+   picked with it, as before.
+2. The refusal text now says why and what to change: "... is an open
+   sketch chain - 2D Chamfer cuts a drawn chain only when it is closed,
+   because an open drawing gives no material side; to chamfer an open edge
+   of the part, pick that edge on the model (an open model edge takes its
+   side from the wall under it), or close the drawn chain"
+   (`crates/app/src/operation/chamfer_sketch.rs`, `resolve_plan`).
+3. The user guide line on 2D Chamfer sources says the same
+   (`site/content/guide/operations/operations-2d.md`).
+4. The cut of an open drawn chain with a stated side is not built here.
+   It is filed as its own issue, #6689 (`effort:max`).
+
+**Why**
+
+- The issue accepts either result for refusal 1: "2D Chamfer takes an open
+  chain with a side ... Or it refuses with a reason that says what to
+  change". The old text only said "select closed chains only", which
+  gives no way to chamfer the reporter's open edge.
+- Both named alternatives now work on `main`: an open model edge chamfers
+  with its side read from the wall (#4735), also with Top Z lifted over
+  the edge (#5906, refusal 2); a closed band that loses a span cuts the
+  rest (#6246, refusal 3).
+- The text puts the model edge first. A closed drawn chain is a sketch
+  chamfer, and a sketch chamfer gets no edge-break credit (#4649,
+  `stock_sim_breaks.rs`): a drawn band that touches a kept model is a
+  blocking `StockChamferGouge` at post. So for an edge of a model, the
+  model pick is the selection that posts.
+- To cut an open drawn chain safely, three new parts are needed: a side
+  for each open chain (left or right of travel; `Side` has only
+  inside/outside/auto, which an open chain does not define), the open-run
+  ride with air entry and exit past each end for a drawn chain, and a
+  verification rule that credits the bevel along a drawn open chain over
+  a kept model (without it every such cut over a model blocks the post).
+  That is a new operation parameter with command, project file, MCP and
+  panel parts, plus a gouge-check credit law: a collision law is
+  `effort:max` by the effort table, above this issue's `effort:high`.
+
+**Considered and dropped**
+
+- Route an open drawn chain through the open model-run ride and read its
+  side from the model wall under it. Dropped: with no edge-break credit
+  for sketch chamfers, the bevel into the model blocks the post every
+  time, so it would generate a path that can never post; and with no
+  model (the drawing is the part) there is no wall and it refuses anyway.
+- Credit the bevel of a drawn chain as a model run's break (filtered to
+  model walls, as #2435 does). Dropped here: it loosens a gouge check and
+  needs its own review as a verification law.
+- Keep the old text. Dropped: it does not say how to get the chamfer.
+
+**Cost to change later**
+
+Small. The text is one string. The follow-up feature (#6689) replaces the refusal
+branch in `resolve_plan` for chains that carry a stated side.
+
+**Not exercised**
+
+The reporter's real part. The pins use the issue's open three-sided
+polyline on the closed-chamfer fixture (`closed_chamfer_open_chain.rs`).
+
+## #5637 - The Multi-Axis Deburr planner sweeps a holder by its own outline, and a holder refusal names the holder
+
+**What was decided.**
+
+1. The Multi-Axis Deburr kernel (`camcraft_motion::multiaxis`) takes the
+   shank and holder as coaxial bands (`AxisDeburrParams::bands`, type
+   `SteelBands`). When the bands are given, each clearance law of the
+   ride reads them in place of the two cylinders of `Shank`: the tool
+   floor, the air height, the continuous sweep (`deburr_clear::sweep_clear`)
+   and the verifier-column filter (`avoid::bands_hit_at`). With no bands
+   the ride reads the two cylinders exactly as before.
+2. The app gives the kernel the bands that the verify laws already sweep:
+   `Cutter::shank_bands()` and `Cutter::holder_bands()` of the cutter that
+   `run_job_arms` builds (`multiaxis_deburr_op::steel_bands`). Below a
+   holder foot that stands beside the shank, the shank band has the stated
+   shank radius (#2199). From the foot up, each band is the holder outline.
+3. When edges were kept and no pose is clear, the refusal says so and
+   gives the counts. It comes before the refusal of the edge filter. #5635
+   landed the same order on `main` first (`deburr_unreached::Unreached`);
+   the merge of `main` keeps its wording and adds to it. A segment that a
+   pose reaches with the cone alone, but not with the shank and holder, is
+   counted apart (`Unreached::alone`, "by the shank or holder alone"), in
+   the refusal and in the skip note, and the "no pose reaches" refusal
+   then adds "check the holder and its projection".
+4. A scoped cache stamp salt, `multiaxis-deburr-holder-outline-5637`
+   (`stamp_deburr_holder.rs`). It applies to a Multi-Axis Deburr whose tool
+   carries a spindle-frame body. `GENERATOR_OUTPUT_VERSION` stays at 4.
+
+**Why.**
+
+- The defect. `tool_body::judged` gives each single-cylinder law the tool
+  that encloses the body (`HolderProfile::enclose`): the shank widened to
+  the widest radius of the body beside it, over the whole shank length,
+  and one holder cylinder of the widest radius above. The Deburr kernel
+  read that as its `Shank`. For a holder at projection 25 on a tool 50
+  long, the kernel swept a D31 "shank" from the flute top (10 above the
+  tip), 15 mm below the real holder foot. Each tilted pose on a vertical
+  corner put that cylinder into the part. Reproduced on `main`
+  `6f758108d`: projection 25 and 45 refused, projection 50 cut.
+- The fix must not make a check looser than the steel. The bands are the
+  same bands that verify reads, so the planner and verify judge one
+  shape. Each band is never smaller than the body over its span
+  (`HolderProfile`'s law), and below the foot the band is the stated
+  shank. A band that reaches the part still blocks the pose (pins below).
+  If the bands do not fit the kernel's cap (65), the kernel keeps the two
+  enclosing cylinders, which can only over-report.
+- The refusal. With a pick, `EdgeFilter::empty()` answered "the picked
+  edges hold no exposed edge" each time the ride kept nothing, also when
+  the edges were kept and each pose was blocked. That text sends the user
+  to the edge pick. The unreachable count is now read first.
+- The stamp. The planner output changes only for a Multi-Axis Deburr whose
+  tool has a spindle-frame body (more edge segments have a clear pose). A
+  tool with no body gives byte-identical moves (pin
+  `bands_equal_to_the_two_cylinders_give_the_same_ride`). An old cache of
+  an affected operation is not unsafe: it was planned against a larger
+  shape. It is incomplete, so it reads Stale once. The scoped salt follows
+  #3452, #5609 and #5681. The open PR #5789 already carries a
+  `GENERATOR_OUTPUT_VERSION` bump with the 22 example projects written
+  again; a second bump here would conflict with it file by file, and would
+  make each cache of each kind stale for a change that only this kind with
+  a body can see. No committed example has a Multi-Axis Deburr.
+
+**Dropped.**
+
+- A change of `HolderProfile::enclose`. Two cylinders cannot describe a
+  D25 nose under a D63.5 flange. To cut the shank at the holder foot and
+  stand the widest cylinder there is also conservative, but it is worse
+  for each other single-cylinder reader (the four other multi-axis kinds,
+  `stock_top`, `live_traverse`), and it changes their output.
+- A new field on `Shank`. `Shank` is `Copy` and has literals in 12 places;
+  the four other multi-axis kinds read it. They keep the two cylinders.
+  That they still plan against the enclosing cylinders is the same class
+  of defect for those kinds (shank-avoid tilt); it is not in this issue.
+- A `GENERATOR_OUTPUT_VERSION` bump 4 -> 5 (the #3704 rule read to the
+  letter). It is the alternative that a reviewer can ask for. Cost: the 22
+  example projects and three stamp pins captured again, and a conflict
+  with #5789.
+
+**What stays open in #5637.** Verify cases (B) and (C) of the issue are not
+closed by this change and were not reproduced as holder defects:
+
+- The verify laws already read the stepped shank and the body's bands
+  (`Cutter::of(..).with_body(..)`, #835, #2199). No verify law read the
+  wrong outline in the code that was traced.
+- On a test solid like case (C) (a block with a flange on top, the top
+  edge along Y 0), `verify` reports `shank/holder at move 3, 4, 8, 9, 13`
+  with **no holder at all**, and the same list with CAT40 ER32 and CAT40
+  Shrink 8 mm at projection 25 and 50. So these findings do not depend on
+  the holder. They come from the reach law on the entry and exit moves of
+  the ride, which the planner proves with its exact sweep.
+- Before this change the planner picked other poses and skipped other
+  segments at projection 25 than at 50 (5 skipped against 1), so verify
+  saw another program. After it, projection 25, projection 50 and no
+  holder give the same notes and the same findings on that solid.
+- Case (B) needs the window block laid over. It was not run.
+
+**Pins.**
+
+- `camcraft-motion` lib, `multiaxis::deburr_axis_tests::bands::`
+  `a_holder_outline_is_swept_at_its_own_heights_not_as_its_enclosing_cylinders`
+  (the before reading: enclosing cylinders 0 of 4 vertical corners, own
+  outline 4 of 4),
+  `a_band_that_reaches_the_part_blocks_the_pose_and_the_note_names_the_holder`,
+  `bands_equal_to_the_two_cylinders_give_the_same_ride`,
+  `a_picked_edge_that_only_the_holder_blocks_is_refused_by_the_holder_not_by_the_pick`,
+  `a_pick_on_no_exposed_edge_keeps_the_pick_refusal`,
+  `bands_with_no_shank_and_too_many_bands_are_refused`.
+- `camcraft-app` `mcp`, `multiaxis_deburr_holder::`
+  `a_library_holder_at_a_short_projection_is_judged_by_its_own_outline`
+  (CAT40 Shrink 8 mm at projection 25, 45 and 50: generated, nothing
+  skipped, verify clean) and
+  `a_holder_that_reaches_the_part_is_refused_by_the_holder_not_by_the_pick`.
+- `camcraft-app` lib, `operation::stamp_deburr_holder::tests::`
+  `a_multiaxis_deburr_with_a_holder_body_saved_before_5637_reads_stale` and
+  `a_tool_with_no_body_and_each_other_kind_keep_their_stamps`.
+
+**Cost to change later.** The kernel field is additive: a later change of
+`Shank` to bands for all multi-axis kinds can replace it. The salt is one
+line; a later `GENERATOR_OUTPUT_VERSION` bump does not need it removed.
+
+## Re-port onto the joined ride (#5636), 2026-12-09
+
+**Chosen.** `main` moved the posing loop into `deburr_ride::Ride` and
+`clipped` into `deburr_station`. The merge of `main` ports this PR's law
+there without a change of meaning: `Ride` and `clipped` take the judged
+`Steel`, and a stretch that every pose blocks, while a pose clears with
+the cone only, is `Skip::Blocked { alone: true }` and feeds
+`Unreached::alone`. The cone-only probe has no joints and no neighbour
+excuse, as the probe of the old loop had none.
+
+**Why.** It keeps one place for the pose search (main's) and the same
+two pins red under a mutation that drops the count.
+
+**Dropped.** A separate `Skip::Alone` variant: it would need a second
+arm at each `Skip` match for no gain.
+
+## Line budget, 2026-12-09
+
+**Chosen.** `generate.rs`, `stamp.rs` and `tests/mcp.rs` stay at the length
+they have on `main`. `path_with_holder` sets the holder bands and calls the
+kernel, so `generate.rs` changes one call and adds no line. The holder salt
+call replaces two lines of the `#5636` comment, so `stamp.rs` is one line
+shorter than `main`. The MCP suite is a module of `multiaxis_deburr_range.rs`
+(88 lines on `main`), so the 972-line `mcp.rs` list does not grow.
+
+**Dropped.** Two new lines in `generate.rs`, two in `stamp.rs`, and a new
+`mod` in `mcp.rs`.
+
+## Re-port onto the fixture obstacles (#5810), 2026-12-11
+
+`main` gained the obstacle check of #5810 (PR #6031): the posed tool is kept
+off the workholding and the table by `DeburrBand` bands (shank, holder and
+spindle, `multiaxis_deburr_op::tool_bands`), and a blocked stretch records
+the obstacles that it strikes (`Skip::Blocked`, `holder_note`, the
+`obs_list` of `Unreached`). It changed the same ride code as this PR.
+
+**Chosen.** Two checks side by side, each one unchanged:
+
+- The part check sweeps `Steel`: the holder's own outline, from the
+  verify cutter (`steel_bands(cutter)`), or the two cylinders of `Shank`
+  when there are no bands or too many. This is the check of this PR.
+- The obstacle check sweeps what `main` sweeps: `Shank` and the
+  `DeburrBand` list of `tool_bands` (or the two cylinders of `Shank` when
+  the list is empty). This is the check of #5810, not changed.
+- `Ride` carries both (`shank` and `steel`). A pose is cut only when both
+  checks pass. `Skip::Blocked { hit, alone }` keeps the struck obstacles
+  and the #5637 count. The "alone" probe sweeps the cone alone against
+  the part, and the whole tool against the obstacles, so a stretch that a
+  fixture blocks is never counted as blocked "by the shank or holder
+  alone".
+- The app's `ride` takes the cutter and sets `AxisDeburrParams::bands`
+  before it calls `multiaxis_deburr_with_obstacles`, so `path_with_holder`
+  is gone and `generate.rs` keeps the length it has on `main` (`stamp.rs`
+  is now the same length as `main`, not one line shorter). The refusal
+  texts carry both additions: `, or obstacle (<names>)` and `, N of them
+  by the shank or holder alone`.
+
+**Why.** The two band lists come from two fit rules that were reviewed
+apart. The verify cutter (`Cutter::with_body`) falls back to the
+enclosing cylinder when a body or a neck does not fit the tool, so it can
+only over-report. `tool_bands` reads the raw `HolderStack` bands of the
+steel geometry (`undercut::fixture_geom`) and adds the spindle. If the part
+check took the raw list, it could lose the fallback of the cutter. If the
+obstacle check took the cutter's list, it would lose the spindle and the
+steel geometry. Either change would weaken one check. Two lists keep both
+checks as strict as they were.
+
+**Dropped.** One band source for both checks (derive `SteelBands` from
+`tool_bands`, or `DeburrBand` from the cutter): see "Why". A later issue can
+join them when one fit rule covers both, with its own review.
+
+## #5645 - A leaning shank or holder is judged as its cylinder
+
+**What was decided**
+
+- Law (c) judges a leaning shank or holder band as the capped cylinder
+  it is. The upright column that encloses the band stays a reject:
+  a boundary sample outside the column cannot meet the cylinder. A
+  sample inside the column is a hit only when the vertical line
+  through it meets that cylinder. A meeting is read at the band's
+  lowest rim, the same dip the column names. The sample's own line
+  can stand clear while that rim is inside the face (#1303). A line
+  the cylinder misses is not a hit.
+- An upright band is unchanged. It is already that cylinder.
+- An axis with no direction (zero or non-finite) cannot be read as a
+  cylinder. The column stands, and the finding is
+  `Warning::ShankEnclosure` with how far the column may stand past
+  the cylinder. The axis door still names the move `NonFinite`.
+- Law (c3), the mid-turn sweep, still reads the column. A feed whose
+  pose does not change is not a sweep. A pose change that clears by
+  millimetres can still be an enclosure reading of the swing.
+- A tilted operation's planar laws walk the local path, where the tool
+  is upright and the stock cap is the high corner of the box. That
+  corner stands above the slab on the low side. The corner cap still
+  convicts. When the caller passes the stock solid, a stock hit is
+  dropped only when the whole band disc stands above the solid
+  (#4816). A miss of that reading keeps the hit. No solid: the corner
+  cap stands, and can only over-report.
+- That drop goes through one guard (`verify::solid_cap`), and any
+  doubt keeps the hit. The solid must be one closed, finite shell. The
+  model excess must be a finite length, and it widens the disc and
+  raises the solid's top. The move must have reach points. The disc is
+  the band column's own, centred at the tip plus the column's offset.
+  The app passes no solid, and not the stock box in its place, when
+  the stock's chord is unknown (`stock_top_law::tilted_solid`).
+- The guard reads every solid that can raise the corner cap
+  (`VerifyContext::cap_solids`), not the stock alone. A tilted plane's
+  cap is the high corner of the stock and of the part, so the app
+  passes both (`stock_top_law::cap_solids`), as the dive and clearance
+  re-reads do. Each solid must be a closed shell, or there is no drop
+  at all. The top in the disc is the highest over all the solids. A
+  disc that misses every solid keeps the hit. With no stock solid the
+  list is empty, and the part alone acquits nothing.
+- A leaning sample with no band to read fails closed: the column
+  stands and a floor inside the face is a hit, as with no axis. No
+  caller reaches this today; it was a silent pass.
+- After the merge of `main` with law (c4) (#5448), the pin
+  `a_leaning_holder_that_clears_a_wall_by_millimetres_is_not_a_hit`
+  puts its stock only beyond the wall. Its approach fed at Z 0 through
+  uncut stock 150 mm tall with 10 mm flutes. Law (c4) names that feed
+  as a shank in stock, and that is a real finding, not the column
+  this PR replaces. With (c4) turned off the old fixture passed. With
+  the new fixture, the column reading put back in place of the
+  cylinder still turns the pin red. Law (c4) is not changed here.
+- `ShankEnclosure` is a finding of the body, so the flute-reach
+  warning goes first when it is present, as for a shank hit.
+- This change is partial work on #5645 (`Refs #5645`, not a fix), so
+  the issue stays open. Two parts of its done-means are not met here:
+  - The issue's own reproduction, a single feed that leans 10° along
+    the wall and clears it by 3 mm, is still refused. Law (c) now
+    acquits it, and law (c3) still reads the swing from upright to
+    the lean as the column. The pins hold the pose with a plunge
+    first, so they do not reach (c3).
+  - The CM-0600-90 chamfer pin flags moves 2-6 and 9, not 1-6 and 9.
+    Move 1, the plunge, is clear on `main` too. Whether it is a real
+    hit, or the pin in the done-means changes, is for the owner on
+    #5645.
+
+**Why**
+
+- The column is wider than the cylinder beside a long lean, by up to
+  half the band's length times the sine of the tilt. On the measured
+  run that convicted most leaning moves, the cylinder itself cleared
+  the part by more than half a millimetre. The path must pass.
+- A wall the cylinder does reach, including a shank a little wider
+  than the ball, must still convict. The cylinder test fails closed
+  on a graze.
+- A PR that closes an issue meets its done-means. This one does not
+  meet the two parts above, so it refers to #5645 and leaves it open
+  with a record of what remains. Extending the cylinder test to (c3)
+  is a change to a second safety law, and it gets its own review.
+
+**What was considered and dropped**
+
+- Re-reading every leaning part hit against the part solid, as the
+  posed rapid law does. The false hits are samples the column reaches
+  and the cylinder misses, so the cylinder test on those samples is
+  the reading. A solid pass would not see a height-field wall that
+  has no mesh.
+- Reading the solid's top in a disc about the tip, with no check of
+  the shell, the excess or the stock's chord (the first form of the
+  #4816 drop). The review showed three real collisions it acquitted: a
+  leaning holder 0.6 mm inside a sloped slab, a shank inside a 2 mm
+  model excess, and an open or NaN stock mesh. A guard in each caller
+  was dropped too: one guard in the sim cannot be skipped by a new
+  caller.
+- One stock solid under the cap (the second form of the drop). The
+  review showed a part taller than its stock: the cap was the part's
+  corner, the slab stood far below the shank, and eight real shank
+  hits in the part's wall were dropped. A second, optional field for
+  the part was dropped too: a caller that left it out would be the
+  same hole. One list has one empty state, and it acquits nothing.
+- Reporting every leaning column hit as an enclosure. A meeting the
+  cylinder confirms is a collision, and the existing pins say so.
+
+**What it would cost to change later**
+
+- `ShankEnclosure` is a stored warning kind. Removing it is a project
+  file change. Law (c3) can take the same cylinder test in its own
+  change; this one does not move the sweep.
+
+## #5666 - A shipped machine file for a microARC 4 on the right side of the table
+
+**What was decided.** Ship `assets/machines/tormach-770mx-microarc4-right.mch`
+("Tormach 770MX + microARC 4 (right side)"). It is the left-side file with
+`"axis": [-1.0, 0.0, 0.0]` on the `arc4` part, and a new name and
+description. The guide section "A rotary on the right side of the table"
+names it and states what the post gives for the indexed walkthrough part on
+the right side. `crates/app/tests/first_4axis_part_right_side.rs` pins that
+statement.
+
+**Why.** The issue allows a second machine file ("or ship a second machine
+file for it"). The guide told the reader to copy and edit a machine file by
+hand. A hand edit of a safety value (the A sense) is easy to get wrong. A
+right-side unit is the left-side unit turned 180 degrees about Z, so a + A
+turns the part the other way about machine +X. That is the second sign of
+`axis` in `assets/machines/AGENTS.md`. The whole right-side setup is the
+left-side setup turned 180 degrees about Z. Thus the expected program is the
+left-side program with the sign of each X, Y, I and J word changed, with the
+same A and Z words. The test builds both jobs through the app's own commands
+and compares the two programs line by line. One A word differs from that
+expectation: the face under the bar posts `G0 A-180` on the right side where
+the left side posts `G0 A180`. The position is the same, but from A90 the
+rotary turns 270 degrees the other way with Z retracted. The test and the
+guide state the real output. A change of the post's choice between A180 and
+A-180 is post logic, outside this issue.
+
+**Dropped.**
+- Keep "copy the file and edit it" only: a hand edit of the A sense, and no
+  test of the right-side program.
+- A new example project and program (`examples/...-right.camproj`): the
+  page tests and the example catalog would need a second copy of each
+  check. The test builds the right-side job, so the pin needs no new
+  example file.
+- A post option that reverses A: the machine file already states the
+  direction sense, and a second switch makes a double reversal more likely.
+
+**Not decided here.** Issue items 3 and 4 (a PathPilot setting that also
+reverses A, and a PathPilot simulator reading of a right-side program) need
+a run in the PathPilot simulator. The issue stays open for them.
+
+**Cost to change later.** Low: one machine file, one library entry, two
+inventory rows and one guide paragraph.
+
+## #5696 - a waterline rides the wall and the chamfered mouth of an opening the ball fits into
+
+**What was decided.** The ring ladder of a 3D Finish (`finishing3d::rings::emit_rings_seamed`) rides the outer loops of each level's forbidden-center region, as before. For the waterline pattern it now also rides a hole of that region when the hole stands in open air. Two things decide it:
+
+- **A wall or a chamfer under the ball** (`rings_opening::on_a_wall`). One of 16 sampled stations of the hole's loop rests on a face that is not a flat: its nearest facet is met along that facet's own normal (cosine 0.99 or more), and the facet's normal stands no higher than 0.95 in Z (`WALL_MZ`).
+- **The column law, at every station.** A hole that is kept is column-trimmed whatever the caller asked: a center reached down a clear column (`column_clear`, the entry law's own test) came through air and touches the surface from outside. A kept hole with no clear station left after the trim is discarded, and it is not counted as a refusal.
+
+**Why.** The free space over a pocket is a hole of the forbidden-center region, the same as a wavefront buried in the solid's own material. The ladder dropped every hole, so a waterline made no ring on the walls of a pocket the ball fits into, and picking the chamfer round a pocket's mouth was refused as "nothing to machine". The column law tells the two apart: a buried wavefront has no station under a clear column, because every column over it leaves through the solid's own skin.
+
+**With #5643 (inside walls refused by name).** `main` moved the choice of the loops into `ring_holes::outer_loops`, which refuses a level for a kind that rides the outside only (`inside = Some(kind)`, the 5-Axis Contour) when an inside wall is open from above. `rings_opening::level_loops` keeps that law as it is for such a kind: no hole is ridden, and the refusal stays. Only the plain ladder (`inside = None`) rides the holes on a wall, and only for the waterline pattern. Chosen because each side keeps its own pinned behaviour; dropped: riding the walls for the outside-only kind too, which would turn the #5643 refusal into rings that its kind does not promise. Takeover of 2026-12-10, `uma-tbacon · mkinney`.
+
+**Considered and dropped.**
+- Every hole that answers the column law, for every pattern. This was the first cut. Its own tests went red then green, but it moved five pinned paths of the rasters' ring tail over plates with holes (`finish3d_holes`, `finish3d_gaplink`, `finish3d_waterlines`): the ball was sent to lean on the rim of holes it cannot enter, and hops appeared between the holes. So the rasters keep their outer rings, where a hole is the raster's own to cross or hop (#2431), and a ball that only leans on a rim or a lip gets no ring.
+- A sample of the stations asked for a clear column before the trim (one of 8). It decided nothing the trim does not decide, and it could only lose a ride: an opening whose open part fell between the samples was dropped whole. Under lids that leave a mouth 8 wide, a pocket was ridden with the mouth at X 26..34 and not at X 24..32 or X 28..36.
+- A refusal note for a hole left with no clear station: such a hole was a buried wavefront after all, and a note there would say something on every model with one.
+
+**Not covered.**
+- The ring tail of the raster patterns: an opening there gets no ring, as before.
+- A hole whose wall contact lies only between the 16 sampled stations: it is not ridden, as before.
+
+**Cost to change later.** One predicate and the loop choice (`level_loops`), `crates/motion/src/finishing3d/rings_opening.rs`, and its one call where `emit_rings_seamed` gathers a level's loops. The five tests of `crates/motion/tests/finishing3d/finish3d_cavity_rings.rs` pin both sides: a pocket's walls and a chamfered mouth are ridden, and a pocket under lids is ridden through its mouth wherever the mouth is; a hole the ball cannot enter and a void under a lid are not. `rings_opening_tests.rs`, inside the crate, pins the trim of a kept opening on the ladder that is called with the trim off: a pocket half under a lid is ridden on its open half only.
+
+## #5727 - The tag stage of `cut.yml` reads the counted review of the tag tip
+
+**What was decided.** `cut.yml` stage `tag` refuses unless the release PR has
+a counted clean review of exactly the gated tip. The new script
+`.github/scripts/cut-review-check.sh <repo> <pr> <tip>` reads the reviews and
+the plain comments of the PR and takes the newest one whose first line is
+`<!-- pr-reviewer: <tip> -->` and whose account has write access
+(`collaborators/<login>/permission` is `admin`, `maintain` or `write`). It
+refuses when there is none, and when that newest one requests changes, says
+"Needs changes before merge" or "Not built", has no `Findings:` line, has a
+`Findings:` line with a BLOCKER count other than 0, or has no `Agent:` line.
+Each `gh` error refuses. The check runs in a dry run too.
+
+It also reads every older record of the tip, not only the newest. When one of
+them, from a collaborator, is a change request (GitHub state
+`CHANGES_REQUESTED`, "Needs changes before merge", or a `Findings:` line with a
+BLOCKER count above 0), it refuses, also when a later record of the same tip is
+clean (**An open change request wins**: a clean review of a different
+collaborator on the same head does not override the request).
+
+**Rework after review 6282084436 (BLOCKER: a later clean record hid a
+same-tip change request).** Chosen: refuse on each same-tip change request,
+whatever comes after it. Why: the request ends only with a clean counted
+review of a new head, or with a withdrawal in a comment, and the rule gives a
+withdrawal no fixed form that a script can read. A new head is a new tip, so a
+clean record of the same tip can never end the request. Dropped: (a) accepting
+a later clean record of the same account as a withdrawal; the withdrawal must
+come from the reviewer or an independent agent of its account with a reason,
+and a script cannot tell these apart, so this would pass a hidden request;
+(b) a new machine-readable withdrawal marker; that is a new message form,
+which only a process change on the maintainer's order can add. Cost: a
+withdrawn same-tip request still refuses the tag, and that cut then waits for
+the maintainer. This fails closed, which is the safe side for a tag that is
+never moved.
+
+**Why.** A tag is never moved, so a tag on a tip without its review cannot be
+undone. Until now the review was required in text only (`release.md` **The
+release PR**, the `release-cut` skill), and the merger checked it by hand.
+The tag stage already forces the head of the release PR to be the gated tip,
+so only a marker of exactly that sha counts: class SAME or MECHANICAL cannot
+occur between the review and the tag. A marker of an account without write
+access is skipped and does not block: it is a pre-check (**Only
+collaborators' reviews count**), and a refusal there would let any commenter
+stop a cut.
+
+**Considered and dropped.**
+- Text only (the issue allows the maintainer to prefer it). Dropped: it keeps
+  the one check of a cut that no machine reads, on the one step that cannot
+  be undone.
+- Reading the evidence rows of the review level (**Review tier**) in the
+  workflow. Dropped: the rows are prose and a command table of a form that
+  changes with the level, and a parser of them would refuse good reviews or
+  pass bad ones. The merger still checks them (`release-cut` skill, step 4
+  item 1).
+- Requiring the `merge-ready` label. Dropped: the release PR has
+  `held-for-merge` until the tag and can conflict with `main`, so the label
+  is not a reliable record there.
+
+**What the workflow does not read.** The evidence rows; whether the agent of
+the `Agent:` line is independent of the change; whether a different account
+edited the record (REST does not show the editor). These stay with the merger.
+
+**Permissions.** No new permission. `pull-requests: read` covers the reviews
+and the comments of a PR, and the permission read of a collaborator needs
+`metadata: read`, which each workflow token has.
+
+**Cost to change later.** One script and its test
+(`.github/scripts/test-cut-review-check.sh`, run by `cargo test -p xtask
+cut_scripts`). A change of the verdict words or of the `Findings:` line in
+`.claude/agents/PR-reviewer.md` must change the script in the same PR: it
+fails closed, so a new form refuses the tag until then.
+
+## #5790 - The project save writes the cached toolpath exact
+
+**Decided:** The save conversion of a cached toolpath (`PathDto::from_cache` and the records beside it) no longer snaps a value to the 1 um lattice (`cl::lattice`). Each float of a move (ends, feed, arc centre, tool axis, rotary angle), of a cycle, of a compensation span (its radius and its programmed moves), of a thread cycle (its two points), of a probe touch and of an edge break is written as the session holds it. `serde_json` writes the shortest decimal that parses back to the same double, and the workspace builds it with `float_roundtrip`, so an open gives back the bits of the session. The post is not changed: it reads the cached toolpath, as before. The project file format and `PROJECT_VERSION` are unchanged: the keys and their types are the same, only the digits of an off-lattice value are longer.
+
+**Why:** The save wrote lattice values, but the session posted the exact values. The post rounds to 0.001 mm, half away from zero. A coordinate less than half a micron below a rounding tie, for example 23.1295 - 4e-8, posted as 23.129 in the session and as 23.130 after save and open. One job gave two programs. With the exact save the opened path is the session's path, bit for bit, so each reader of it (the post, the simulation, the checks) gives the same result before the save and after the open. No posted program of a session moves, so no posted golden moves.
+
+The snap was introduced (commit `be13119c7`) because the float parser of `serde_json` could read a 16-digit decimal one ulp off, so an off-lattice value drifted at each save and open. The feature `float_roundtrip` (commit `858aea6cf`, #169) removed that cause. Save, open, save is still byte-identical; the pin asserts it for an off-lattice value.
+
+**Considered and dropped:**
+- Option 1 of the finding on the issue: the post reads each cached toolpath as the file holds it (`project::as_saved`, the save and load conversions in memory). It was built and measured. It moved five committed posted programs (`indexed.nc`, `five-axis.nc`, `wrap_rotary_parallel_microarc4.nc`, `wire_4axis_punch.nc`, `edm_test_2axis.nc`), and not only by one unit at a tie: a word that the post derives from the stored values (a wrapped `A`, an angular feed, a wire `U`/`V`) moved by more than one output unit, feed words by up to 7.4 units. The session program would become the less exact of the two.
+- Snapping the cache in `schema::Toolpath::new` (held commit `08bf12c21` on `mkinney:issue/5790-post-lattice-tie`). It snapped the moves but not their records, so the G76 posts lost their thread record, and it changed the plan that the simulation, the laws and the goldens are stated against. 19 app suites failed, some of them safety-floor tests.
+- A change of the rounding of the post. It moves posted programs, and a tie exists for each rounding rule.
+
+**Known limits:**
+- A project file that an earlier version wrote keeps its snapped values. It posts what it posted before; it does not get back the exact session values. Generating the operation again gives them.
+- The recognised holes and cross holes in the operation parameters (`HoleDto`, `CrossHoleDto`) are still written on the lattice. They are parameters, not the cached path that the post reads, and their stamp digest (`hole_digest`) is stated on the lattice. They are outside this issue.
+- The stamp digests (`path_sig`, `hole_digest`) still hash on the lattice. They are not written from the file's digits, so they do not move.
+- A file with freeform paths is larger: an off-lattice coordinate takes up to 17 digits, where the snapped one took at most 6 decimals.
+
+**Cost to change later:** A file written from this version on holds off-lattice values. A reader that expects lattice values in the cached path would have to snap at the read; the quick gate of the app suites found none in the product code. Two tests stated the snap of the save (`a_stated_pose_round_trips_verbatim`, `old_project_keeps_basis_status_regeneration_and_posted_cut`); they now state the exact values. To go back, put the `lattice` calls back in the `from_*` conversions of `project/entity.rs`, `thread_dto.rs`, `touch_dto.rs` and `break_dto.rs`; the pin `a_move_just_under_a_half_micron_tie_posts_the_same_before_save_and_after_open` then fails, and the post would need option 1.
+
+## #5793 - Swarf on a twisted ruled blade
+
+**What was decided**
+
+1. **The ruling of a saddle facet is an asymptotic direction.** Where the
+   field analysis (`multiaxis/ruling.rs`) finds no developable ruling, and at
+   least half of the curved, answered area is saddle ground (the two principal
+   curvatures have opposite signs, and the smaller is at least a tenth of the
+   larger), the region is read as a twisted ruled surface. Each saddle facet
+   holds the direction of zero normal curvature (`multiaxis/twist.rs`). This
+   branch runs only where `main` refused with "swarf found no ruling to
+   follow". No program that generated before changes.
+2. **Of the two asymptotic directions, the one that stands is taken.** A
+   saddle has two. The pose takes the one with the larger `|z|`, pointed up:
+   the straight line from the bottom edge of a blade to its top edge. On the
+   blade of the issue the other line is level and turns with the height, and a
+   tool on it lies across the blade, outside the 60 degree tilt cone of the
+   report.
+3. **A twisted region has no single pass direction, and none is refused for
+   it.** The standing rulings are steep, so the flank is cut by the waterline
+   rings of the swarf plan. The raster direction is the level direction that
+   the saddles curve least along (it matters only on shallow ground). The
+   refusals "the ruling runs along Z" and "the ruling turns across the region"
+   apply to the developable branch only, as before.
+4. **Every twisted pose is proved; the proof covers the whole flank column.**
+   A flank on a twisted ruling is tangent at one point. Farther along the
+   ruling it stands `r(1 - cos phi)` in the surface, where `phi` is the turn
+   of the normal. The pose starts on the ruling and is lifted toward the
+   contact normal through a fixed ladder (0, 0.25, 0.5, 1, 2, 3, 5, 7.5, 10
+   degrees). The first step whose flank column is proved in air is the pose
+   (`multiaxis/stamp_twist.rs`). The proof is the every-point column proof
+   that `main` got with #6021 (`stamp_flank::column_proved`, behind
+   `stamp_link::flank_clear`): the ball centre is a sample, and a span between
+   two samples is halved until the nearest-point bound holds the floor
+   `r - tol`. It fails closed on a spent budget, a NaN read or an axis that is
+   not a unit vector. (The PR's own proof, a fixed step with a floor of
+   `r - tol/2` and a lead sample, was dropped at the merge of `main`: see item
+   9. The rim point of the quick pass on PR #6023, 0.063 mm in the flank
+   between the centre and the first sample, stays a pinned test.)
+5. **No step proved means the program is refused by name.** The refusal names
+   the move, the ball centre, the ruling and the tolerance. It does not fall
+   back to the lean law for that station.
+6. **The twist is reported in the notes of the path.** The note gives the mean
+   rate the normal turns about the ruling (deg/mm) and the error a flank on the
+   ruling would carry over the cut height.
+7. **The ball cuts the flank.** The swarf plan of this kernel is a ball raster
+   with rings, tangent to the model at the plan tolerance under each pose. The
+   lift moves only the flank above the ball. The surface accuracy stays that
+   of the ball path.
+8. **Each pose of a twisted region answers to the column proof.** On a region
+   that holds a twisted ruling, the poses that the twisted law does not state
+   (the hold, the lean law's fallback and the facet-plane ruling, at a rim or
+   cap edge, a level floor, or a rim facet whose ruled bit is cleared) are
+   proved by the same column proof as item 4 (`stamp_twist::pose_clear`).
+   Since the merge of `main` (item 9) a developable region answers to that
+   same proof: it is `main`'s own `flank_clear`, so a developable program is
+   posed as on `main`. The exit rise (`stamp_rise`) keeps `flank_clear` as
+   its precondition: its proof is the exact sweep of `stamp_sweep` that
+   follows. (Added after the same quick pass.)
+9. **Merge of `main` at `103e8ecb5`: `main`'s proofs win, the PR's copies
+   go.** `main` had gained the every-point column proof (#6021, #6052) and
+   the guard of the finished path between the move ends (#6232,
+   `stamp_between::guard_between`). Taken: `stamp_link.rs` as on `main`,
+   whole; `guard_between` after `guard_turns` in `swarf.rs`, unchanged;
+   `main`'s #6021 check of the ruled pose, through `pose_clear`. Dropped: the
+   PR's `stamp_link::flank_floor`, `stamp_twist::PROOF_SHARE` and the lead
+   sample, which did the same job with a fixed step. No guard of `main` was
+   dropped or loosened.
+10. **The way to each pose of a twisted region is proved, not only the
+    pose** (`stamp_twist::between`). After the merge the guard of item 9
+    refused the blade of this PR's own test, correctly: stations proved one
+    by one say nothing of the poses the control holds between them. Two
+    causes were read on that blade. (a) An entry out of air: the standstill
+    swing of #3414 turns the tool about its tip, which moves the ball
+    `r (new pose - old pose)` off the plan's centre (0.9 mm here), so the
+    plunge came down across the plan's line and stood 0.023 mm past the
+    tolerance. (b) Turns between two proved poses a millimetre or less apart:
+    the ruling is read per facet and the lift is a ladder step, so the pose
+    jumps (6.2 degrees over 0.14 mm at a blade end: the next facet's ruling,
+    and a lift of 3 degrees after one of 0.25), and the turn stood the flank
+    0.006 to 0.022 mm past the tolerance. Chosen:
+    - On a twisted region, after the standstill swing the stamp posts one
+      rapid in air to the tip under the plan's own ball centre, so the cut
+      comes down the plan's line under the pose it will hold.
+    - For each cutting station of a twisted region, the stamp proves the move
+      into it with the sweep of `stamp_between` (the same model as the guard:
+      straight tip line, great-circle turn). Where the sweep is not proved,
+      the pose is lifted toward the contact normal by the first later step
+      of the ladder whose column and whose way are both proved. Where no
+      step does it, a cut at least 0.5 mm long is halved at the middle of
+      the plan's centre line (the ball keeps the plan's path) and each half
+      is posed and proved as its own station. The halving stops when the
+      station list has doubled.
+    - Where neither helps, the stated pose stands and the guard refuses the
+      program by name. The guard is unchanged and stays the judge of every
+      move; the stamp only chooses among proved poses and adds proved
+      stations. On the test blade six stations were lifted (to 1, 2 or 5
+      degrees) and none was halved.
+    - A turn past the link threshold (30 degrees) is not touched: it is the
+      link law's, through air.
+    A developable region takes none of this (`twist` is empty), so its
+    programs are posed as on `main`.
+
+**Why**
+
+- The issue asks for the ruling as the direction of zero normal curvature and
+  for a report of the twist error. Items 1, 2 and 6 are that.
+- Prime Directive: a flank on a non-developable ruling is in the surface by
+  construction. Thus the pose is never taken as "surface truth" (the
+  developable law does that). It is stated only with a proof, or refused.
+- The half-radius step of the flank sweep that `main` had when this PR was
+  written proved its samples only. With that step and a sample floor of
+  `r - tol/2`, the independent sweep of the new test found a twisted pose
+  0.054 mm in the blade at a tolerance of 0.05 mm, between two samples at the
+  blade rim. Item 4 closes that for the new law, and item 8 for each other
+  pose of a twisted region. #6021 closed it on `main` for every region, and
+  item 9 takes that proof.
+- Item 10: the Prime Directive. A program whose flank is in the part between
+  two proved poses must not post, and the guard of #6232 sees to that. A
+  twisted blade that is refused for it is safe but is not the fix of #5793,
+  so the stamp has to pose it so that the whole move is proved. The lift is
+  taken before the halving because the poses jump at facet borders and
+  ladder steps: a shorter move does not make such a jump smaller.
+- Containment (item 1) keeps the change off each path that generates today:
+  no golden output, catalog case or heavy lane can move.
+
+**Considered and dropped**
+
+- *The level asymptotic direction* (the tool lies along the blade, as on a
+  developable tube). On the blade of the issue it is outside the tilt cone, it
+  turns 30 degrees over the height and 90 degrees between the sides, and its
+  flank error over a 60 mm blade is larger.
+- *A straightness test* (walk the asymptotic line across the mesh and prove
+  that it stays in the surface, so that a saddle that is not ruled is refused
+  at the analysis). Dropped for cost: it needs a spatial index that the field
+  analysis does not have. The flank proof guards the output instead: on a
+  saddle that is not ruled the pose is lifted, or the program is refused at
+  the stamp.
+- *Twisted facets inside a developable region* (a part with a tube and a
+  twisted blade). The developable branch is unchanged, so such a part keeps
+  the behaviour of `main`. Follow-up issue #6022.
+- *Fall back to the lean law where no lift is proved.* It gives more programs,
+  but the pose then swings off the blade in the middle of a flank, and the
+  fallback proof has the half-radius step.
+- *A new flank-contact path (one pass of the flute along the ruling, with the
+  error distributed between two rulings).* That is a new operation plan, not a
+  fix of the ruling test. The swarf kind of this kernel finishes with the ball.
+- *The tilt cone on the twisted pose.* The developable swarf pose does not
+  apply `max_tilt_deg` (the ruling is the pose). The twisted pose keeps that
+  behaviour. The machine limits check the posted angles.
+
+- *Halving alone* (item 10). Tried first. It did not converge: the pose
+  jumps at a facet border whatever the length of the move, and a half of the
+  0.14 mm move still turned 6.3 degrees and was refused.
+- *A looser guard, a looser test tolerance, or the test ignored.* Never: the
+  guard is correct.
+- *A smoothed ruling field* (the ruling per vertex, interpolated), which
+  would remove the jumps at their cause. That is a change of the field
+  analysis and of each twisted pose; the lift repairs the same moves inside
+  the stamp.
+- *The re-centre in air on a developable region too.* It would change posted
+  developable programs, which are `main`'s. Not this issue.
+- *An entry along the contact normal* (the mirror of the exit of
+  `stamp_rise`). Not needed on the fixture once the plunge runs the plan's
+  line; an entry that is still not proved is lifted, or refused by the
+  guard.
+
+**Limits (not exercised or not solved)**
+
+- The re-centre of item 10 is one more rapid in air, at the height where
+  the plan ends its own rapid. Like each rapid it is not judged to the
+  tolerance by the guard of #6232.
+- The stamp sweeps each posed cut of a twisted region one time and the guard
+  sweeps it again: a twisted program takes about twice the guard's time (the
+  test blade: about 35 s in a debug build, 13 s of it in the guard).
+- The readings at full size below were taken before the merge of `main` and
+  were not run again.
+- The reported STEP file was not run. The fixture is the same blade built in
+  code as four bilinear patches with 1.5 mm to 2 mm facets. A STEP
+  tessellation with long thin facets can read fewer facets as saddles.
+- Readings on the blade of the issue at full size (60 x 6, 40 high, 30
+  degrees, ball D6), one release run, each posed cut swept each 0.25 mm over
+  80 mm of flank: at tolerance 0.05 mm, 12678 moves, deepest flank 0.0357 mm;
+  at tolerance 0.01 mm, 34409 moves, deepest flank 0.0085 mm. 97 percent of
+  the posed cuts lie within 18 degrees of the true ruling.
+- A blade that twists fast relative to its chord reads partly as developable
+  far from its striction line, and takes the developable branch as on `main`
+  (seen at 150 degrees over 12 mm). Follow-up issue #6022.
+- The 60 degree turn over 20 mm is refused: at the blade ends no lift of the
+  ladder is proved.
+
+**Cost to change later**
+
+- The direction choice is one function (`twist::standing`), the ladder one
+  constant (`stamp_twist::LIFTS_DEG`), the region test two constants
+  (`ruling::TWIST_SHARE`, `twist::RATIO_SADDLE`). `ruling::Field` gained two
+  public fields (`twist`, `twist_rate`); no code outside `ruling.rs` builds a
+  `Field`.
+- A change of the column proof (`stamp_flank`) moves the lift of each twisted
+  pose, and the proof of each developable pose, as on `main`.
+- The way law is one function (`stamp_twist::between`) and one constant
+  (`stamp_twist::PIECE_MIN`), called at one place of the stamp's pose loop;
+  the re-centre is one line of the stamp's emission behind the `twisted`
+  flag. Both are off where `twist` is empty.
+
+## #5810 - Multi-Axis Deburr treats workholding and machine table as obstacles
+
+- **What was decided**: Multi-Axis Deburr passes workholding fixtures (closed valid meshes when unique, otherwise AABBs as box triangles), `Machine/Table`, and the full holder/spindle stack into `multiaxis_deburr_with_obstacles`. Pose selection checks cut, plunge, exit, and inter-piece rapid sweeps against every obstacle with no chamfer exemption. Unreadable workholding (`unread_steel`) is refused at the operation door.
+- **Why**: Previously Multi-Axis Deburr judged poses only against the source part mesh. Fixtures standing beside an edge were struck or caused post-gate refusals without being named or avoided during pose selection. Using obstacle meshes directly without raising the global `air_height` avoids falsely failing unrelated edges when a clamp rises above clearance height, while per-sweep AABB culling keeps checks fast when obstacles such as `Machine/Table` are clear.
+- **What was considered and dropped**:
+  - Folding obstacle triangles into the part's global `air_height`: dropped because any fixture taller than clearance would abort every edge in the operation, even edges on the far side of the part.
+  - Auditing fixtures only after toolpath generation: dropped because candidate poses inside `Max tilt` can tilt clear around narrow clamps when obstacles participate in pose search.
+- **Re-port onto the corner ride (#5636, refresh of 2026-12-09)**: main replaced the inline pose loop with `deburr_ride::Ride` (a fixed-point loop over joints with cached picks). The cut, plunge and exit sweeps of each stretch are now checked against the obstacles inside `Ride::clear`, so a struck pose falls back to the next candidate as before. Which stretch starts a piece is known only after that loop, so the rapid in air into each piece (and between its passes) is checked afterwards, in emit order, by `rapids_clear`: a piece with a struck rapid is dropped whole, its stretches count as blocked, the note and the refusal name the obstacle, and the next piece is checked from the last exit kept. Dropped: trying other poses for a piece whose rapid is struck, because that would reopen the joint loop for one rapid; dropping is the stricter result. Pin: `a_fixture_on_the_rapid_between_two_pieces_drops_the_piece_and_is_named`.
+- **Cost to change later**: Low. Obstacle handling lives in `deburr_obstacle` (`blocking`, `rapid`), `Ride::clear`, `rapids_clear` in `deburr_axis`, and two small helpers in `crates/app/src/operation/multiaxis_deburr_op.rs`.
+
+## #5817 - which shipped machine files state a slide stroke
+
+**What was decided.** Five more shipped machine files state `stroke` on
+each linear axis, as the travel that their description already takes from
+a public source: `doosan-dnm-3axis.mch` and `doosan-dnm.mch` (DN Solutions
+DNM 4500/5700/6700 catalog: X 1020, Y 570, Z 510 mm), `emco-vmc-200.mch`
+(EMCO VMC-200 specification handbook: X 420, Y 330, Z 240 mm),
+`maxicam-s0609.mch` (MachineTools.com and the MachineTo supplier tables:
+work area X 600, Y 900, Z 100 mm) and `mikron-wf3-dcm-linuxcnc.mch` (the
+public LinuxCNC configuration `paulsvc/linuxcnc-mill2-config`: X 500,
+Y 500, Z 350 mm). With `fehlmann-picomax55.mch` six files state it. Each
+stroke equals the travel max of its axis (the `-L..L` form of
+`assets/machines/AGENTS.md`), and each description says so in one phrase.
+`post_engine::shipped_strokes` pins the stroke == travel rule and the list.
+
+**Why.** The issue asks for a stroke where a public source gives it, and
+for a note where none does. A stroke only adds a span check: a program
+that spans more than the slide is refused, a program that fits gets a note.
+A stroke that is shorter than the real slide refuses too much; it never
+lets a wrong program pass. So the value is taken only where the file
+already names the source of its travel. No number was looked up or added
+from memory.
+
+**Left without a stroke, and why.** The issue stays open for these
+(`Refs #5817`): each needs a public source named in the file first.
+
+- No source for the travel is named in the file (no description, or a
+  description that names none): `3axis-vmc.mch` (the mirror-form default,
+  no travel), `carbide3d-shapeoko-5-pro-2x2.mch`,
+  `carbide3d-shapeoko-5-pro-4x2.mch`, `carbide3d-shapeoko-5-pro-4x4.mch`,
+  `grbl-3axis.mch`, `grblhal-3axis.mch`, `haas-dm1.mch`, `haas-dt1.mch`,
+  `haas-mini-mill.mch`, `haas-vf2.mch`, `haas-vf2ss.mch`,
+  `haas-vf2ssyt.mch`, `inventables-x-carve-1000.mch`,
+  `inventables-x-carve-pro-4x2.mch`, `inventables-x-carve-pro-4x4.mch`,
+  `lathe.mch`, `linuxcnc-3axis.mch`, `makera-carvera-air.mch`,
+  `makera-carvera.mch`, `makera-z1-pro.mch`, `makera-z1.mch`,
+  `millturn.mch`, `ooznest-workbee-1000x1500.mch`,
+  `sainsmart-genmitsu-3030-prover-ultra.mch`, `sienci-altmill-2x4.mch`,
+  `sienci-altmill-4x4.mch`, `sienci-altmill-4x8.mch`, `tilthead.mch`,
+  `tinyg-3axis.mch`, `vmc.mch`, and the Tormach files
+  `tormach-1100m-plus.mch`, `tormach-1100m.mch`, `tormach-1100mx.mch`,
+  `tormach-1300pl.mch`, `tormach-1500mx.mch`, `tormach-15l-slant-pro.mch`,
+  `tormach-15lx-slant-pro.mch`, `tormach-24r.mch`,
+  `tormach-770m-plus.mch`, `tormach-770m.mch`, `tormach-770mx-ml.mch`,
+  `tormach-770mx.mch`, `tormach-8l.mch`, `tormach-pcnc1100-s1.mch`,
+  `tormach-pcnc1100-s2.mch`, `tormach-pcnc1100-s3.mch`,
+  `tormach-pcnc440.mch`, `tormach-pcnc770-s3.mch`, `tormach-pcnc770.mch`,
+  `tormach-xstech-pro.mch`, `tormach-xstech.mch` (their
+  `tooling.mount_source` names the page of the spindle mount, not of the
+  travel).
+- `tormach-770mx-microarc4.mch` and `tormach-770mx-microarc4-right.mch`:
+  their sources are for the A axis only.
+- `haas-vf2-hrt210.mch`: its X, Y and Z are "the Haas VF-2 file's", which
+  names no source; the layout drawing it cites is for the nose height.
+- Invented or typical values, not a maker's sheet: `ac-trunnion-mach4.mch`
+  (EXAMPLE), `fluidnc-3040.mch`, `haas-vf7-classic.mch`, `grblhal-4axis.mch`
+  (EXAMPLE, no linear travel).
+- Templates with no linear travel: `g-edm.mch`, `grbl-laser.mch`,
+  `sinker-edm.mch`.
+- Wire EDM files whose travel is centred on zero (`-L/2..L/2`), not the
+  `-L..L` form: `sodick-alc400g.mch`, `sodick-aq600l.mch` (its description
+  also says to check the travels), and `agiecut-classic-2s.mch` (X and Y
+  are not stated as axes; U and V name no source). A stroke there would be
+  the full length, which differs from the travel max that the pinning test
+  holds; and the wire EDM check does not judge a span today. Later
+  decided in `5817-wire-edm-strokes.md`: these three files now state it.
+
+**Dropped.** Stating a stroke from the travel numbers of the files without
+a named source: the numbers may be typical values, and a stroke claims a
+physical length. Stating `stroke` = the full length on the centred EDM
+files: it needs a decision on the travel form of those files first.
+
+**Cost to change later.** One key per axis and one phrase in the
+description per file, plus one line in `STATED` of the pinning test.
+
+## #5817 - the stroke of the three wire EDM machine files
+
+**What was decided.** The three shipped wire EDM files state `stroke` on
+X and Y, the full slide length that the public source in each description
+gives: `sodick-alc400g.mch` X 400, Y 300; `sodick-aq600l.mch` X 600, Y 400;
+`agiecut-classic-2s.mch` X 350, Y 250 (AGIE technical data C2.1). The
+wire EDM machine check (`app::machine::wire_edm::check_wire_ops`) now
+judges the X/Y span of the lower guide over each set-up against the stated
+stroke, with the same `check_span` as the mill check, through the new
+`Extent::add_xy` (no tool length; Z is not counted). The centred travel
+form (`-L/2..L/2`) of the two Sodick files stays as it is.
+`post_engine::shipped_strokes` accepts the centred form for the files in
+`CENTRED` (stroke = max - min), and a stroke with no travel for the files
+in `STROKE_ONLY`, with the source lengths. The rule that each sourced file
+states a stroke on each linear axis now covers X, Y and Z only: the slides
+that `check_span` judges.
+
+**Why.** The issue asks that each file states the slide length from a
+public source and that the check judges the span. The sources name the
+lengths, so the stroke is a fact of each machine whatever the form of its
+travel. The Agie file states no X/Y travel because the Agie post refuses
+one (`posting_agie.rs`); before this change no check judged the X/Y reach
+of an Agie program in CamCraft's machine check. The wire check did not
+call `check_span` at all, so a stroke stated without it would claim a
+check that does not run.
+
+**Left out, and why.**
+- U and V: their travel is the offset of the upper guide from the
+  vertical wire (`wire_edm::judge_pose`), centred by meaning, and the lean
+  check already judges it. `check_span` judges X, Y and Z only.
+- Agie Z (256 mm in the same source): it is the height of the upper head,
+  set at the control. A wire program reaches no Z slide position, and a Z
+  stroke would ask for a tool length that a wire has not.
+- The centred travel of the Sodick X/Y: changing it to `-L..L` would let
+  each position reach the full length each way, a looser position check
+  on a file whose description tells the user to check the travels. It is
+  a different question from the stroke.
+
+**Dropped.** (a) Change the Sodick travel to `-L..L` with the stroke: it
+loosens the position check of two shipped files; not needed for the span.
+(b) State the strokes as data only, without the wire check: a stated
+stroke then judges nothing on the machines that state it. (c) Leave the
+three files without a stroke: the sources give the lengths, and the Agie X/Y
+reach stays unjudged in the machine check.
+
+**Rework after review (span key).** The span of each set-up is keyed by
+the effective setup (`setup::effective`), not by the raw `op.setup`: an
+op with no setup and an op of the materialized `Setup1` are one clamping
+and post together, so their span is one. The same key now holds in the
+three span callers: the wire check, the mill check (`machine::check_ops`)
+and the pattern-copy span (`posting_pattern`). Dropped: fix the wire
+check only and file the two other callers as a follow-up; the same gap
+would then stay open on the mill and the pattern copies. The pinning tests
+moved to `crates/app/tests/machine/wire_edm_span.rs` (the directory suite;
+`wire_contour.rs` is past 400 lines), with two dies that each fit the
+slide and together do not.
+
+**Cost to change later.** One key per axis in three files, one `CENTRED`
+and one `STROKE_ONLY` line in the pinning test; the wire check's span is
+one loop at the end of `check_wire_ops`.
+
+## #5836 - wasm build lane outside release.yml
+
+Decided unattended by worker-5836 (effort:low).
+
+- **Where:** a `wasm` job in `post-merge.yml`. AGENTS.md permits only `workflow_dispatch`, the release tag
+  push and the post-merge push to main as triggers, with self-hosted jobs only, so a PR lane (the issue's
+  first idea) is not allowed without the maintainer. The post-merge job needs no new trigger.
+- **Runner:** `[self-hosted, camcraft-post-merge]`, no hosted minutes. The runner needs clang-18, llvm-ar-18,
+  curl, tar and sha256sum; the job fails with a named error if clang-18 or llvm-ar-18 is missing. Maintainer
+  to confirm or install.
+- **Build:** debug (`web/build-app-wasm.sh`, no `--release`), then `web/check-app-page.sh target/web`.
+- **Paths:** a push runs it only when it changes `web/`, `vendor/`, `crates/`, `assets/`, `Cargo.lock`,
+  `Cargo.toml` or the two workflow files (the shell build compiles most workspace crates); a dispatch always runs.
+- **Reporting:** `report` needs `gate`, `verdict` and `wasm`; a red `wasm` job sets the report status to failure, so the
+  rolling "main is red" issue opens and the post-merge hold applies, as for a red gate.
+- **After the lanes:** `wasm` has `needs: verdict` (the two-lane gate, #6065, joins its lanes there), so it never
+  takes a runner next to a lane and "A free runner" (which counts runs) stays right. A red lane or verdict skips
+  `wasm`; `report` still goes red.
+- **Job budget:** the build step sets `CARGO_BUILD_JOBS` from `CAMCRAFT_GATE_JOBS` when that is set.
+- **Dropped:** a PR lane (not a permitted trigger); a separate runner label for `wasm` (needs a new runner).
+- **Cost to change later:** low. The job is one block in `post-merge.yml` plus one pin test; moving it to
+  its own label or into the `gate` job is a few lines. A PR lane needs the maintainer's trigger decision.
+
+## #5837 - Certified Finish3D links, feed-height plunges, and under-plane retract re-reading
+
+**What was decided.**
+- Kept standalone `camcraft_motion::finishing3d` generators (`parallel`, `waterline`, `emit_runs`) unchanged, and added `finishing3d::certify_links` in `crates/motion/src/finishing3d/certified_links.rs`, invoked from `crates/app/src/operation/generate.rs` with both the model triangles and `StockCeiling` (`prior_surface` for conservative cylinder clearance on rapid hops and plunges, `prior_ball_surface` for ball-shape clearance on surface-following feed links).
+- Internal links between cut spans or waterline rings follow the model and cleared prior stock along a `gaplink::straight_ok`-verified `MoveKind::Feed` polyline when continuous (`dist_xy <= 2 * d`, stock rest `<= max(0.5 * d, 1.5)`), or else hop to the stock-cleared ceiling (`+ 1.0`) when `retract_z` is `None`. Explicit `retract_z` stays at `retract_z` when the model clears it so traverses through standing prior stock still fail `RapidInStock`.
+- Vertical plunges from any hop (including initial entry) rapid down to `DEFAULT_PLUNGE_HEIGHT` (2.0 mm) over the higher of model and remaining stock before feeding at `plunge_feed`.
+- After the merge of main with #5873 (the prior-grid rapid check pads the tool radius by one cell diagonal), the rapid ceiling `cylinder_at` reads `prior_surface` under the same padded radius (`r + cell * sqrt(2)`). With the bare radius a low hop in `3d/rough-finish` stood inside the pad and verify held the post. Dropped: keep the bare radius and lift each hop by a fixed margin (does not follow the grid cell).
+- After the merge of main with #6224 (`clearance_stock::acquit` judges the rapids on the SURE prior grid, `PriorCell::sure`), the link ceiling reads the same sure grid: `LinkCeiling::of` takes the `PriorCell` and calls `sure()`. On the centre grid (`PriorCell::get`) eight Waterline hops in `3d/rough-finish` stood over ridges that only the sure grid shows, and verify held the post (review 6272103185). The hops in the regenerated example rise by up to 2 mm (Z13 to Z15, Z15.106 to Z17); one step-over that fed over the stock is now a hop. Dropped: keep the centre grid and lift each hop by a margin (does not bound the cell, and the verify law would still read another grid); make `acquit` read the centre grid again (undoes #6224's safety fix).
+- The test `finish_links_avoid_clearance_and_plunges_rapid_to_feed_height` builds its oracle stock on the same sure grid and the same padded disc, so its bound on a plunge start follows the grid that the generator reads. Unit tests in `finish_links.rs` pin the full-diagonal pad and the sure-grid choice (each goes red under its mutation).
+- Extended `clearance_stock::reread_under_plane` to `OpParams::Finish3D { .. }` and added a scoped `finish3d-links-retract-5837` stamp salt.
+- Rework after review 6289838464:
+  - The level rapid of a lowered hop reads a new `StockCeiling::swept_at`: the highest prior column over the whole capsule the tool sweeps, from `verify::prior_capsule_top` (every column whose centre lies within `r + cell * sqrt(2)` of the segment, on the sure grid). The verify traverse law (`prior_clear`) now reads the same function, so the planner and the verify read one bound. When the capsule cannot be read (a NaN column, more than `MAX_CELLS` columns), the hop stays at the clearance plane. The 64-sample ceiling missed a 0.5 mm rib between samples on a 400 mm hop (Z9.5 through a Z16 rib). Dropped: more samples, or samples padded by half their spacing (still a sampled bound, and the cost grows with the tool area at each sample).
+  - The salt is written last in `stamp_traverse::write`, the place where `stamp_full` wrote it, so no stamp moves and `stamp.rs` does not grow (400-line files).
+  - The Steep and Shallow/Flat operation-layer test moved to `crates/app/tests/operations/finish_split_floors.rs`, so `operations.rs` does not grow.
+  - `3d/rough-finish` is unchanged (`cargo xtask catalog --case 3d/rough-finish --check`).
+
+**Why.**
+- Standalone `finishing3d` has no prior stock grid; lowering hops or plunges unconditionally in `march.rs`/`rings.rs` would crash into unroughed raw stock and break existing unit and golden CL contracts. Passing `StockCeiling` into `finishing3d::certify_links` keeps all geometric certification in `camcraft-motion` while respecting unroughed stock and explicit `retract_z`.
+- Scoping the stamp salt to `Finish3D` invalidates saved `Finish3D` caches once without churning `3D Pocket1` or `2d/first-part`.
+
+**Considered and dropped.**
+- Changing default `march.rs` and `rings.rs` hop heights globally without prior stock: unsafe over unroughed stock and breaks existing standalone `waterline`/`hop_tests`/`golden_cl` invariants.
+- Raising explicit `retract_z` automatically above prior stock: hides user-specified unsafe retract planes such as `retract_z: 15` over a Z16 cap instead of refusing them.
+
+**Cost to change.**
+- Low and localized to `crates/motion/src/finishing3d/certified_links.rs`, `crates/sim/src/verify/{prior,prior_traverse}.rs`, `crates/app/src/operation/{clearance_stock,stamp_traverse,finish_links,generate}.rs`.
+
+## #5857 - The 2D Pocket's rest group is a typed edit
+
+**Decided.** The rest machining group of the 2D Pocket is edited as typed
+fields (`operation::rest_op::edit`), not as a JSON merge patch over the
+project encoding. The MCP params patch reads its `rest` key by name
+(`mcp::edit::rest_patch`); every other key of the patch, and every other
+kind, keeps the merge patch. The rules:
+
+- an omitted key keeps its value;
+- a stated value sets it, a default included (`source: entered_tool`);
+- `null` on a key resets it to its default; `"rest": null` turns the
+  group off;
+- a group that is off starts from the defaults when any key (or `{}`) is
+  given: the entered tool, a previous tool twice this operation's tool
+  diameter (at least 1 mm, 12 mm when no tool is known), and zeros. These
+  are the page's switch defaults (#1815), moved from the UI to the app;
+- a key or a `source` word the group does not take, a value of the wrong
+  type, or a `rest` that is neither an object nor null is refused by name.
+
+One table (`edit::FIELDS`) names the keys and their defaults. The parser
+reads exactly those keys, and `list_operation_types` adds `defaults` and
+an `edit` rule to the Pocket's `rest` row from it. The page's switch
+applies the same `RestEdit` (`arm` / `Off`); both clients commit through
+`EditOperationParams`, whose door still checks the values. Public JSON
+names and the compact project encoding are unchanged.
+
+**Why.** The project writer skips defaults, so a merge patch checked
+against the written keys could not tell a stated default from an unknown
+key (#5642 restored one field by hand). Clearing a key used to give the
+file's absent value (0 mm for the previous tool), which the door refuses
+on the entered tool: a listed default could not be reset to. A typed edit
+states the outcome for each case without reading the encoding.
+
+**Changed behaviour.** `"rest": {}` or a partial group on a Pocket with
+rest off now starts from the page's defaults instead of zeros (a 0 mm
+previous tool was refused). `"previous_tool_diameter": null` resets to
+the seed instead of 0. Previously accepted edits give the same result.
+
+**Dropped.** Converting the 2D Adaptive's rest group (same type) or other
+groups: this is the pilot (#5857 scope). The #5642 repair stays for the
+2D Adaptive only. A serde `deny_unknown_fields` on `RestDto` was dropped:
+it would refuse old files with stray keys on load and still not say what
+an omitted or cleared key does.
+
+**Cost to change later.** Another group follows the same shape: a field
+table, a `Field<T>` struct, a parser beside `rest_patch`, and one
+`annotate` line in `op_types`.
+
+## #5859 - the read-back report reaches clients as structured findings
+
+### One structured view, built from the `Report`
+- **Decided:** `posting_readback::ReadbackView` (`crates/app/src/posting_readback.rs`) holds a
+  verdict, `blocks_post`, rows and `more`. A row has a rule id, a severity, a 1-based line or
+  `None`, and a message. A finding is an `error` row with its line. A rule that did not judge is a
+  `not-checked` row with its reason in the message. Clients read these fields. They do not read
+  displayed text. `a_finding_is_a_row_with_its_rule_and_line_and_fails_the_read_back` checks the
+  row fields and the program line.
+- **Why:** the issue asks that clients identify findings without parsing text. A message that
+  holds a semicolon stays one row (test `a_finding_is_a_row_with_its_rule_and_line_and_fails_the_read_back`).
+- **Dropped:** a second report type in `camcraft-gcode` (the `Report` already has the data); JSON
+  built by each client.
+- **Cost to change:** one file. Add a field to `ReadbackRow` and set it in `from_report`.
+
+### A passed verdict requires judged checks
+- **Decided:** `failed` when a check fails or the report has findings, including omitted findings.
+  With no passing or failing checks and no findings, the verdict is `not-checked`. This includes an
+  empty report and a report whose checks give different reasons. `partial` requires a passing check
+  and an unjudged check.
+  `passed` requires at least one check and all checks to pass. The tests include
+  `empty_report_is_not_checked`, `different_reasons_still_mean_nothing_was_checked`,
+  `a_report_where_nothing_was_judged_is_not_checked_never_passed`,
+  `one_rule_not_checked_makes_the_read_back_partial_and_names_the_reason`,
+  and `only_a_report_where_every_rule_passed_is_passed`.
+- **Why:** `Report::passed` checks for failures. Its result alone does not establish that a rule
+  judged the program.
+- **Dropped:** two words (`passed`, `failed`); a "passed" with a note.
+- **Cost to change:** the `verdict` branch in `from_report`.
+
+### The writer identifies the program source
+- **Decided:** `qualify_source` checks the post reference, script, machine and records used by the
+  writer. A single program from the built-in `Heidenhain Klartext` post can be read back. Other
+  posts, native bundles, multiple program files and per-operation output give a `not-checked` row
+  with rule `read-back` and a reason. The output tests include
+  `explicit_post_overrides_select_the_reader_in_both_directions`,
+  `a_program_that_read_back_does_not_read_is_not_checked_never_passed`,
+  `script_post_reports_the_required_control_review_and_zero_working_steps`,
+  `the_mcp_post_tool_takes_the_choice_through_the_undoable_command`, and
+  `leftover_files_lists_earlier_matching_nc_files_without_removing_them`.
+- **Why:** An explicit override can change the dialect. #2227 qualified the Klartext reader against
+  the catalog. Each further dialect needs its own qualification.
+- **Dropped:** Choosing the reader from the mount's stored post or using the RS-274 reader for
+  every program.
+- **Cost to change:** Qualify the additional source and provide its reader in `readback_of`.
+
+### The expected plan follows the writer's operation list and resolved heights
+- **Decided:** `plan_of` uses `posting::program_ops` and resolves the operation's clearance and
+  retract heights separately. It applies the work offset origin. The writer records a named
+  refusal for frames that read-back cannot reproduce. The tests are
+  `suppressed_operations_with_and_without_cache_do_not_enter_the_readback_plan`,
+  `clearance_and_retract_use_distinct_resolved_floors`, and
+  `transformed_writer_frames_are_not_checked_by_name`. The stock Klartext writer
+  refuses yawed and flipped work offsets before read-back. The frame fixture supplies a
+  comment-only script through the built-in resolver during the tests. The real MCP `post`
+  and `get_readback` calls return the frame refusal for yaw, flip, and a trunnion datum in
+  `a_yawed_writer_frame_is_not_checked_by_post_or_get_readback`,
+  `a_flipped_writer_frame_is_not_checked_by_post_or_get_readback`, and
+  `a_trunnion_writer_frame_is_not_checked_by_post_or_get_readback`.
+  The plan refuses active pattern copies and offsets outside its supported range.
+  `active_pattern_copies_refuse_the_read_back_plan` checks the refusal before posting.
+  `work_offset_above_six_refuses_the_read_back_plan` checks the first unsupported offset.
+  Read-back also refuses a mismatch between the writer's and plan's operation counts, as
+  checked by `read_back_refuses_a_mismatched_operation_count`.
+- **Why:** Suppressed operations are outside the writer's program. An off-plan traverse must use
+  the floor for its location in the program. A frame or pattern that changes the posted points
+  needs an equivalent plan before the comparison can judge them. A count mismatch means
+  the plan does not account for the program that the writer emitted.
+- **Dropped:** Using all document operations, inferring both heights from the highest rapid, and
+  assuming untransformed coordinates for every setup.
+- **Cost to change:** Extend plan construction to use the writer's transforms or copy expansion.
+  Add comparison tests for each frame or pattern that becomes supported.
+
+### The findings are advice; the export gate is #5764
+- **Decided:** The response sets `blocks_post` for every failed verdict. The export path builds this
+  response after the writer succeeds. The tests `findings_without_a_failed_check_never_read_as_passed`
+  and `omitted_findings_still_make_the_verdict_failed` pin blocking with no failed check.
+  File retention after a failed read-back was not exercised.
+- **Why:** The blocking field must agree with a failed verdict. #5764 owns export enforcement.
+- **Dropped:** Copying the reader's blocking field when findings alone give a failed verdict.
+- **Cost to change:** none here.
+
+### The documentation gate follows the registered tool tables
+- **Decided:** The drift test follows `mcp::tools::all()` and its nested tables. Each table must
+  appear in the suite's Gate map. The guide and generated reference name `get_readback`.
+- **Why:** The quick gate must select the drift tests when an existing table gains a tool.
+  `the_drift_suite_maps_the_tool_table_catalog_and_prompt_context` checks for missing modules.
+- **Dropped:** A separate list of tool modules in the drift test. It could drift with the header.
+- **Cost to change:** When a tool moves to a new table, add that table to the drift suite's Gate map.
+
+### Not carried yet
+- The planned and the posted value of a finding. `Finding` has a message and no value fields, and
+  its constructors are in the files of #6565. A follow-up adds them to `Finding` and `ReadbackRow`.
+- The Issues card rows and the "go to line" action: a separate PR (UI), after this one.
+- The structured finding for the gate warnings and the script warnings of the post path
+  (`posting.rs` joins them as text). This stays open on #5859.
+
+## #5911 - setup sheet as PDF: an in-tree writer, first part
+
+**Decided (unattended, on the maintainer session's approval of the first part):**
+- A PDF writer of about 100 lines in `crates/post/src/text_pdf.rs` (`camcraft_post::text_pdf`): A4 pages of plain text in the built-in Courier font, from the file structure of ISO 32000-1. No new crate and no outside program.
+- `setup_sheet::pdf::render_pdf(world, detailed_steps)`: one section for each setup (the text sheet as it is), the steps as an option, off by default.
+- MCP tool `export_setup_sheet_pdf {path, detailed_steps?}`, a file write like `export_holders`. It is gated as a file write in live mode.
+- Steps (`setup_sheet/steps.rs`) come only from the project data: a tool to load (kind, diameter, flute length), the work offset and zero point when the offset is placed, and the operations with their time. A step with no data is left out.
+- Rework after the review of head `1abf5260b` (PR #6677):
+  - The writer moved from `crates/app/src/setup_sheet/` to `camcraft-post`. It works on strings and bytes only, so it does not belong in `app` (**`app` holds the document, nothing else**). `camcraft-post` was chosen because it already owns the file-output code that knows no document (`atomic_write`, `session_files`) and `app` already depends on it: no new edge between our crates. Its test is in the `post_engine` directory suite. Dropped: `camcraft-tools` (plain tool types and tool tables) and `camcraft-cl` (the motion record); a new crate for one file of 100 lines.
+  - The run steps read the active program (`active_program::active`), the same list that posts. They keep the program order: only adjacent operations with the same tool share a step, and a tool that comes back gets a new step. A suppressed operation gets no step, and a tool that only suppressed operations use is not in the load steps. Dropped: the rows of `tool_list::for_setup`, which merge each use of a tool and include suppressed operations. They stay for the inventory table of the sheet, which this PR does not change.
+  - The time of a run step is the sum of `op_time::cached` of its operations. It has no tool-change allowance: that allowance belongs to the tool row of the sheet, not to one run.
+  - The app tests are in the existing `setup_sheet` directory suite (`crates/app/tests/setup_sheet/pdf.rs`); the separate binary `setup_sheet_pdf` is gone.
+
+**Why:** the issue asks for a PDF path without an outside program. Text pages need none of the font, image or compression code of a PDF crate, and the writer is easy to check byte by byte (header, cross-reference offsets, trailer).
+
+**Dropped or left for later:**
+- A PDF crate: a new dependency, and the maintainer decides those.
+- Embedded PNG pictures, line drawings, and the pictures of stock, setup, tools and operations: the writer has no image code yet, and the step text needs none.
+- The part drawing from SolidCraft: `drawing.export`, `drawing.view.snapshot` and `drawing.dimension.add` are not on `main` (comment on #5911).
+- Steps that need data the project does not hold: tool stick-out, jaw height and parallels, probe notes, the between-setups turn. Tool numbers and offsets are not read either.
+- A UI button for the PDF: the Export action of the text sheet is not changed.
+- Characters outside Latin-1 print as `?`: visible, never dropped.
+
+**Cost to change later:** an image object or a second font adds objects to `build`; the cross-reference code stays the same. A UI button calls `render_pdf`.
+
+## #5941 - Viewport input owns its native gesture
+
+**Chosen.** Direct touchscreen input owns the tap, one-finger orbit,
+two-finger pan and pinch actions. The Orbit, Pan and Zoom toolbar tools stay
+latched for physical mouse drags only. Raw touch events, not only the active
+finger set, mark a frame as touch-owned. This includes a tap whose Start and
+End events arrive in the same frame.
+
+**Why.** Egui emits pointer-button events to emulate a mouse for touchscreen
+input. The shell previously read those events as physical mouse input. A
+latched Pan or Zoom tool could therefore replace the promised one-finger
+orbit, and a tap could not pick. The native touch events distinguish the
+source without changing camera math or document commands. The mouse tool
+stays active for the next physical mouse drag.
+
+**Considered and dropped.** Clearing the latched mouse tool on touch would
+make the touch gesture correct, but it would silently change the next mouse
+drag. Treating a one-finger drag as a normal mouse drag would still let Pan or
+Zoom replace orbit. Reading only `any_touches()` would miss batched Start and
+End events because egui has no active finger by the end of that frame.
+
+**Cost to change later.** Small. A later pointer source must update
+`viewport_touch::owns_input` and pin the same tap, orbit and mouse-return
+contract. Camera pan, orbit and dolly laws stay shared.
+
+## #5942 - A Deburr path with skipped edge stretches is marked incomplete
+
+**What was decided**
+
+- `cl::Toolpath` has a new field `skipped: u32`: the count of edge
+  stretches that the generator skipped as out of reach. More than 0 means
+  that the path is correct, but not complete.
+- The Multi-Axis Deburr sets it to the stretches with no clear pose (no
+  pose inside the max tilt, the rotary plane or the cone's flank, plus the
+  stretches that the shank, holder, cone, bottom window or entry/exit
+  sweep blocks). The 3D Deburr sets it to the edges that climb steeper
+  than the cone's flank.
+- Exclusions for topology or size are not counted: inconsistent winding,
+  more than two facets on an edge, degenerate faces and wedge angles
+  outside the break size's range. These edges are not a reach limit of
+  the tool, and their notes stay as before. The edge filters and the
+  programmed window are not counted either: they are the user's choice.
+- The project file saves the count as the additive key `skipped` of the
+  path (absent is 0). A file from before #5942 loads as a complete path.
+  The path transforms (frame, rigid map, rotary wrap, copies, stitch,
+  finish clip, WCS yaw) keep the count; a join adds the two counts.
+- `OpStatus` and `status_of` do not change. MCP and the scripts (the
+  `generate` answer, `get_job`, `cam.verify()`, so the CLI too) show
+  `"status": "incomplete"` and `"skipped": <n>` for a current path with a
+  count above 0. Each other row is as before, without the `skipped` key.
+- The UI has a new state word `Incomplete` ("Incomplete: N edge stretches
+  skipped"). It comes after "Post refused" and before "Review". The
+  Browser row shows "incomplete" with the warning badge; the folded
+  Browser chip counts it; the Issues card lists it as a row to review.
+- The mark does not block the post, and `cam.verify()` does not count it
+  as a failure. The cut that the path makes is correct; the setting
+  `Unreachable edges: Refuse` is the way to block (the issue's
+  recommendation).
+
+**Why**
+
+- The Prime Directive asks for a visible "incomplete" mark for an
+  operation that is computed only in part. A note alone is not visible
+  enough: a user who does not read the notes sees `ok`.
+- About 15 callers compare `OpStatus::Ok` (the post gate, the verify
+  freshness gate, the simulation). A new `OpStatus` variant would change
+  each of these gates without a review of each one. A count on the path
+  gives the mark and leaves the gates as they are.
+
+**Considered and dropped**
+
+- A new `OpStatus::Incomplete` variant: it silently flips the posting,
+  verify and simulation gates.
+- Parsing the notes for the count: text is not a contract.
+- Blocking the post for an incomplete path: `Refuse` already does that
+  for a user who wants it.
+- Counting the topology and size exclusions: they are not reach limits,
+  and the issue names the reach skips.
+
+**Cost of change**
+
+- Low. To block the post later, read `skipped_of` in the post gate. To
+  count other skips, set `skipped` in that generator. A new `OpStatus`
+  variant later needs the review of each `OpStatus::Ok` caller.
+
+**Merge of `main` (2026-12-09)**
+
+- `main` added three readers of the state word after this branch. The
+  Browser row tone (`row_tone`) gives `Incomplete` the tone `Warn`, as
+  `Review`: the path is current and posts, so it is not the `Refused`
+  tone of a failed or refused operation. The Jobs tab (`standing_of`)
+  lists no standing row for it, and a landed job of an incomplete path
+  ends as `Generated` (`job_end` already did so): the Jobs tab lists
+  failed and refused runs only, and the Issues card keeps the incomplete
+  row. The band keeps its sub line with the count; `main`'s "See Issues"
+  link stays for refused and blocked operations only.
+- Dropped: the `Refused` tone and a Jobs row for an incomplete path; both
+  would show a posting path as a failed run.
+- The Multi-Axis Deburr count reads `main`'s `Unreached::total()` (no pose
+  plus blocked), the same sum as before.
+
+## #5943 - Multi-Axis Deburr rides convex corners
+
+**What was decided**
+
+1. *Outward mitre in `deburr_station` and `deburr_ride`.* Two neighbouring edge
+   segments whose first admitted poses share one axis and break (setback and
+   wedge angle) now join at their vertex when the run turns away from the tool
+   (`Turn::Away`: `dot(tb, na) < -MEET && dot(ta, nb) > MEET`), extending both
+   tip lines past the vertex to their intersection (`la >= -MEET && mu <= MEET`),
+   bounded by one tool diameter (`2 * flank * sin(half)`). `Net.link` carries
+   `Option<Turn>` and `Ride::joins` requires every pass setback to meet with the
+   same `Turn`.
+2. *Maximal concave sub-chains and wedge-bounded outward corners in
+   `deburr_region::BreakRegion`.* Extracted `BreakRegion` out of `deburr_clear`
+   to keep both modules under the 400-line ceiling.
+   - Segments connected by `Turn::Toward | Turn::Straight` form maximal concave
+     sub-chains (`concave_groups`). Within each sub-chain every piece enforces
+     every `below` chamfer plane of that sub-chain, so concave corners retain
+     the exact intersection (upper envelope) guarantee of `#5636`.
+   - Across `Turn::Away`, the excused removal is the union of the two chamfers
+     (lower envelope). Each outward corner piece intersects `own.section`,
+     `other.wedge` (exact unit outward solid-face normals so `EPS` stays in
+     millimetres for every wedge angle), and the corner slab `[0, chord]` past
+     `a.end` and `[-chord, 0]` before `b.p`.
+   - On `<= 90 deg` convex wedges this corner intersection is empty (the two
+     segment prisms already cover the solid corner, and nothing outside either
+     wall is excused). On drafted `> 90 deg` convex wedges it covers the flared
+     corner ridge down to the lower chamfer plane without excusing obstacles
+     outside either wall or past a free run end.
+3. *Matching outward corner credit in `cl::EdgeBreakVolume`.* Extracted
+   `joint_spans` into `crates/cl/src/cl/edge_volume_joint.rs`. Inward turns
+   keep `#5636`'s exact higher-of-two-planes span. Outward turns intersect
+   `past`, `before`, `inward(own, 0..=depth)`, and the exact unit solid wedge
+   face slabs of both segments, granting union credit on drafted flared ridges
+   while granting zero phantom credit outside `<= 90 deg` convex corners.
+4. *Updated `a_run_ends_where_the_chamfer_plane_turns_at_a_corner`.* With
+   shared-axis convex corners now joined, the flat 40 x 40 sheet at `lead_deg =
+   0` rides in one closed mitred piece. The test now pins both behaviours:
+   unjoined corners (`lead_deg = 10`, distinct axes per edge) still end each
+   piece at the corner without dragging across a plane change, and shared-axis
+   upright corners ride in one closed mitred piece.
+5. *Scoped cache stamp salt (`#3704`).* `crates/app/src/operation/stamp_deburr.rs`
+   adds `multiaxis-deburr-convex-5943` for `OpParams::MultiAxisDeburr` only, so
+   a project saved before `#5943` reads `OpStatus::Stale` and refuses to post
+   until regenerated while unrelated operations keep their stamps. A scoped
+   salt is chosen over a `GENERATOR_OUTPUT_VERSION` bump: the bump would make
+   the cache of every operation kind Stale for a change to one kind. The
+   deburr salts live in one sibling module with one version (the count of its
+   salts), so `stamp.rs` keeps one call and does not grow (review 6249425004).
+   Dropped: a bump of `GENERATOR_OUTPUT_VERSION`; one more salt block in
+   `stamp.rs`.
+
+**Why**
+
+- On a rounded convex outline (such as the outer boundary of `window_block(6)`),
+  the upright cone at the end of a segment stands over the break of the next
+  segment; without joining outward turns, `deburr_clear` refused all 32 corner
+  and end stretches on the outline.
+- A convex corner's removal is the union of the two chamfers (lower chamfer
+  plane wins), never the intersection: enforcing `other.below` across an outward
+  turn would reject valid material inside `own`'s chamfer, and excusing an
+  unbounded corner box without both solid wedge faces would excuse obstacles
+  sitting outside a convex wall below the top face.
+- Bounding outward mitre extension to one tool diameter prevents needle-like
+  near-180-degree convex reversals from flying arbitrarily far past the vertex;
+  when the mitre exceeds the cap, the joint is declined cleanly and the two
+  edges break separately.
+- Keeping `BreakRegion` and `EdgeBreakVolume::joint_spans` on the same exact
+  unit wedge-face halfspaces ensures the stock verdict (`credit_breaks`) agrees
+  with the cut across rounded, sharp, mixed concave/convex, and drafted convex
+  loops (0 gouge cells after credit).
+
+**Considered and dropped**
+
+- *Roll a circular arc around convex corners instead of extending to a mitre.*
+  A rolling arc changes the emitted move grammar (`MoveKind::Arc` with tilted
+  poses, which `cl` refuses for non-vertical axes) and needs a new swept arc
+  clearance check. Mitred straight moves reuse the proven swept-prism clearance
+  and work identically for upright and tilted shared-axis runs, with the
+  one-diameter cap preventing long spikes on needle reversals.
+- *Leave outward `joint_spans` empty in `EdgeBreakVolume`.* Sufficient for
+  vertical-wall `<= 90 deg` convex corners (where `column_spans` covers the
+  solid), but convicts the flared corner ridge on drafted `> 90 deg` convex
+  walls where solid material sits past both segment end planes (36 gouge cells
+  up to 0.654 mm deep on the 100-deg drafted frustum at 0.05 mm lattice).
+- *Unbounded outward corner box (same cross-slab formula as inward turns,
+  without `other.wedge`).* Would grant phantom credit in `EdgeBreakVolume` and
+  excuse obstacles in `BreakRegion` in the air quadrant outside a convex corner
+  below `top_z`.
+
+**What it would cost to change later**
+
+- Outward mitre bounds live in `deburr_station::meet` (`max_ext`); changing the
+  cap or adding arc roll-around touches `deburr_station`, `deburr_ride`, and
+  `deburr_clear` together.
+- Any widening of the excused corner region in `deburr_region::BreakRegion` must
+  be mirrored in `cl::edge_volume_joint::joint_spans` so clearance and the stock
+  verdict stay identical.
+
+## Refresh on main with #5638 (2026-12-10)
+
+**Chosen:** main moved the Multi-Axis Deburr salt from the #5636 salt to
+`multiaxis-deburr-runout-5638` (one salt in force, not a list). The merge
+keeps this PR's `stamp_deburr` module and makes `ERAS` one salt per saved
+era (`""`, #5636, #5638, #5943). A digest writes only the salt of its own
+era, so `at_version(v)` gives exactly the stamp that a document of each
+older era carries (0, 1 and 2 are the eras that main shipped).
+
+**Why:** a cumulative list (5636 + 5638 + 5943) would make the test seam
+digest for the #5638 era differ from the digest that main writes, so the
+stale-load pin would test a stamp that no saved file has.
+
+**Dropped:** keep main's `DEBURR_SALT_ERA` seam in `stamp.rs` and change
+its constant to the #5943 salt. It works, but it drops the module that
+this PR extracted and its per-era seam.
+
+## #5957 - the Graphics page on the kit's segments and check boxes (slice B)
+
+**What was decided.** The Graphics page draws the line width, the
+anti-aliasing and the preset as the kit's `segmented` choices on the kit's
+settings block, and the ground shadow, the ambient occlusion and the origin
+names as the kit's `checkbox`. The local radio and `check_row` rows of this
+page are gone. An anti-aliasing count that the device does not offer stays
+visible and disabled, with its reason on hover. The Appearance and the
+Viewport toolbar and About pages are not in this slice.
+
+**Why.** Owner decision of 6 Dec: conform to SolidCraft in all cases. The
+kit has no radio row; its segments are the choice row of its own pages.
+
+**Dropped.** The per-preset hover tooltips: the row help names both
+presets and says that Quality can draw a large model more slowly. The
+help text of the three check rows is no longer searched: the kit's
+`checkbox` matches its label only, as on the slice A pages (Updates, AI,
+Tools and import). A search for "floor" no longer finds Ground shadow.
+The kit's check box is one target, box and caption, and carries the
+wireframe reason on both (pinned). A click on the chosen segment runs no
+pick (pinned).
+
+**Cost to change.** Low: one page file and its tests.
+
+## #5962 - The form seam's fields fill the kit row (slice 2)
+
+**Decided.**
+
+1. **Control order.** A seam row (`prop_row`, `prop_row_hint`,
+   `prop_row_wide`, `text_row`, `auto_value`, `auto_opt`) lays its
+   controls left to right, in the order the page draws them. This is the
+   kit's order, and it is now also the Tab order on screen. Slice 1 kept
+   right to left.
+2. **Fields fill the column.** A seam field in a kit row takes the room
+   that is left in the control column, as the kit's own fields fill
+   theirs: `num`, `num_feed`, `num_plain` (and their `_row`, `_named`,
+   `_by` forms), `num_narrow`, `num_unit`, `int_range_row`,
+   `value_with_unit`, `drag_sized_row` and `text_row`. Never under 64 pt
+   (the kit number field needs about 61 pt for "25.0 mm").
+   A control drawn before the field (a check box, a dropdown) keeps its
+   own width, so an Auto row's toggle and a height row's reference stay
+   whole from the first frame on. Outside a kit row a field keeps its old
+   width (`CTRL_W`, or 62 pt for `num_narrow`). `drag_row` keeps the width
+   its caller gives.
+3. **Controls after a field.** A row whose fields have other controls
+   after them (an echo, a button, a unit word, a second field) keeps its
+   fields at their old width, never more than the room left. That is known
+   only after the row drew: on the first frame such a row is clipped, and
+   it draws again at once when it ran past the column (one frame, once per
+   appearance). The book (`layout/kit_fill.rs`) holds only these rows, and
+   drops a row that was not drawn in the last frame (at the first kit row
+   of the next frame; len pin). It holds no document data, so a document
+   open needs no clear. Its key is the slice-1 row key (ui, label, count);
+   the value is a flag from the last frame's layout, not a cache of
+   document data, so the `doc_version` key rule does not apply. A row that
+   runs past its column also widens the properties pane, so no page may
+   have such a row: a walk over every tab of every operation page pins
+   that the book stays empty
+   (`op_page_names::no_operation_page_row_has_controls_after_a_field`).
+4. **Text rows on the kit.** `text_row` draws the kit's text field
+   (`text_field_reserving`) in place of a native `TextEdit` with the kit
+   bevel. `kit_bevel` is deleted. `id_salt` keeps the field's identity
+   (`push_id`). The `width` argument is the width outside a kit row only;
+   every caller draws in a kit row, so it is unused there.
+5. **Rows written for right to left.** Every row that drew in reverse
+   on purpose (a `.rev()` list or a draw order chosen for right to left)
+   draws in reading order now, so it looks as before: the height row
+   (reference, then offset), the mesh frame vector (X, Y, Z), the helix
+   row (field, then "deg"), the machined-side row (side, then the flip),
+   the Graphics settings' line width (1 pt first), anti-aliasing (Off
+   first) and quality preset (Performance first) radios, and the spindle
+   speed row (field, then the rpm/surface toggle). `radio_pair` draws
+   `second` first, so its callers do not change.
+6. **Rows whose controls change sides (intended).** The rule: a row's
+   main control starts at the left edge of the control column, as every
+   one-control row does; a secondary control (a check box, a button, a
+   note) follows it. A toggle that turns the value on or off comes before
+   the value. So these rows now read differently:
+   - the 48 `auto_value` / `auto_opt` rows (Auto, Default, No limit) and
+     the tool's "Limit max rpm" row: the toggle is left of the value;
+   - the Z and radial offset rows: the echo is left of the box, so the
+     box is last and fills; the echo draws with `readout_before_field`,
+     which leaves the box 64 pt and cuts a long echo in a narrow pane
+     (full text on hover);
+   - the dropdown-and-check-box rows (tool body assembly, lathe tool body,
+     post script options, wire inspection, post dialog tabs): the dropdown
+     is left, the check boxes right;
+   - the cutting-data Material row: the dropdown, then Remove;
+   - the tool holder's diameter and length rows: the value, then where it
+     comes from;
+   - the post dialog's End units row: the text, then the Clear button.
+7. **Not intended, disclosed.** The post dialog's output-folder row now
+   shows the Browse button left of the path field. `post_dialog_tabs.rs`
+   is in open PR #6165, so this PR does not reorder it; the swap is two
+   lines there or in a later slice.
+
+**Why.** Owner decision of 6 Dec 2026 on #5962: conform to SolidCraft in
+all cases, no local look-alike. The kit's text editors fill the width they
+get, and the kit row lays out left to right. A fixed 96 pt field in a
+300 pt column left most of the column empty and put the fields at the far
+right, away from their labels. Left to right also makes the screen order
+the Tab order.
+
+**Dropped.** Equal shares for several fields, from the width the other
+controls took last frame (a label after a field takes the room it is given,
+so the measure crept for six frames and never settled in a narrow pane).
+A pass discard on the first frame (a discarded pass gives the frame's
+clicks to the controls a second time, decision of slice 1). Keep right to
+left and fill (a field drawn first would take the whole column every
+frame). A fixed 112 pt field (still
+a local width, not the kit's rule). Changing the order of the 48
+`auto_value` / `auto_opt` rows back to field-then-toggle (the hold logic
+reads the toggle's response before the field, and the draw order is the Tab
+order). Moving the dropdowns to fill as well (the choice module is not
+this slice; dropdowns keep `CTRL_W`).
+
+**Cost to change.** Small. The fill rule is one module
+(`layout::kit_fill`): `controls` and `field_width`. The open row lives in
+a thread-local cell (egui's temp memory boxes each insert), so a still
+frame allocates nothing there; the book takes a row only when it first
+sees it. A row with two fields counts as a row with a control after its
+field. The visible changes are listed in points 6 and 7. Dropping the `width` argument
+of `text_row` touches its 17 callers; a later slice can do it. In a narrow
+pane a field and the controls after it can need more than the column: the
+kit row clips the last control (in the right-to-left row the overflow ran
+into the label column instead).
+
+# 5962 slice 3: groups without a header switch draw as the kit section
+
+- Decided: `layout::group`, `group_open` and `group_tip` draw through the
+  kit's `section_with_key` when the call has no header switch (`enabled` is
+  `None`). The disclosure state key stays `("camcraft.group", title)`.
+- Decided (owner): the kit section keeps its own height. The owner chose
+  `section_with_key` (header 30 pt: the kit's `space_2` plus its
+  `control_height` 28) over the kit's compact `editor_section` (24 pt).
+  Pages are about 10 px taller per group. Measured on the review
+  screenshots: on the Stock page at 1280 x 900 the Shape header to the
+  Material header was 90 px before and is 100 px after, and the Profile X
+  field (y 790 before) now needs a scroll; on the Tool list page at
+  1280 x 720 the Export group (y 638 before) is now under the pane edge.
+  Nothing becomes unreachable: the pane scrolls.
+- Decided: one reader of a group's fold, `layout::fold_open` (form.rs):
+  the kit's `bool` first, then egui's collapsing state of the old heading,
+  then the default. `group_inner` (the carry-over), `group_body_shown`
+  (#6369's summary under a closed group) and the ad hoc header in
+  `start_exit_rows.rs` use it, so a summary never shows under an open kit
+  group. Pinned by
+  `kit_section_tests::a_summary_shows_only_under_a_folded_kit_group`.
+- Decided: the old fold state carries over. The kit keeps the fold as a
+  `bool` under the same key. When that `bool` is not there yet and egui's
+  collapsing state of the old heading is, `group_inner` (layout/form.rs)
+  writes the old open state one time. A group that the user folded stays
+  folded. Pinned by
+  `kit_section_tests::the_old_fold_state_carries_over_to_the_kit_section`.
+- Decided: the shared test harness (`egui_app/test_harness.rs`) binds the
+  kit's weight families before the first pass, as the app does. Without
+  them, `group_inner` draws the old heading (egui paints no glyphs for a
+  font family with no faces), so a bare page test would not test the kit section.
+- Why: the owner decision of 6 Dec 2026 says to conform to SolidCraft. The
+  kit function exists at the pinned rev, so no rev bump and no new dependency.
+- Dropped: a group with a header switch keeps its own header drawing. The
+  kit section has no header checkbox. This gap goes to SolidCraft as a
+  proposal. The local drawing is deleted when the kit has it.
+- Dropped: a summary at the right of the header line (as in the revD
+  mockup). `section_with_key` has no summary or badge argument; the badge
+  form is private in the kit.
+- Dropped: the compact `editor_section` (owner decision above).
+- Dropped: the ad hoc collapsing headers (for example the one in
+  `start_exit_rows.rs`) stay for a later slice.
+- Cost to change: low. One branch in `group_inner`.
+
+## #6076 - Rotary Flow's guide picks become Side A / Side B chain selections
+
+**Chosen:** the picked guide chains group into SIDE chains by connected
+components - picks that connect end to end (endpoint match at the chain
+machinery's micron vertex key) join into one ordered polyline per side, and
+each further disconnected group is the next side (Side A, Side B, ... in
+the grouping order; no explicit side field). Closure is the ANGULAR
+EXTENT: each side's winding about the fitted/stated axis is read through
+the unwrap's own law (exposed as `camcraft_motion::multiaxis::side_turns`),
+and a side that does not wind a whole number of turns (within 0.05 turns)
+refuses the full wrap by name in the program notes while the operation
+falls back to the band between the sides as picked - never silent. The
+swept-ball guard and the kernel interface are unchanged; the grouping
+lives app-side (`operation::side_chains`), so only Rotary Flow's picks
+group and every non-touching pick set resolves to the exact chains the
+one-chain-per-pick walk always gave (the kernel's Lift digest pin and the
+three-ring band pin stay byte-identical).
+
+**Why:** the maintainer decided both halves on the issue thread
+(2026-12-07): side assignment = connected components, closure = angular
+extent (endpoint closure is not the test - a helix edge winds one turn and
+passes, a partial arc refuses). The oval-with-angled-end report showed the
+kernel receiving one chain per picked segment, so adjacent segments
+(they meet at their corners) were refused as a crossed set, and non-adjacent
+picks machined only the band between them - the partial wrap.
+
+**Considered and dropped:**
+- Capping the grouping at two sides with a refusal past them. Dropped: the
+  shipped #2829 law lets three or more guide chains machine one band per
+  adjacent pair with the shared boundary cut once, pinned by
+  `three_ring_chains_cut_two_bands_and_the_boundary_once`; a two-side cap
+  would regress that shipped behaviour, which neither the issue nor the
+  maintainer's decisions named. The sides still read Side A / Side B for
+  the two-side case the issue asks for; further sides keep counting
+  (Side C, ...).
+- An explicit side field set by the UI. Dropped: the maintainer chose
+  connected components over it.
+- Putting the closure note inside the kernel's `rotary_flow`. Dropped: the
+  kernel's own digest pin (`the_lift_link_is_the_program_the_kernel_rode_before_spirals`)
+  holds its notes verbatim, and the Lift program must stay the pre-spiral
+  code path; the read is exposed from the kernel (`side_turns`) and the
+  note is the app's, on the app's own note list.
+- A loose fixed tolerance for "whole number of turns". Dropped in favour of
+  0.05 turns with the reasoning in the code: a closed ring's unwrapped
+  extent is exact to the vertex dust, a one-pitch helix edge to the mesh
+  float, and an open loop is short by at most its one facet step; the
+  smallest partial that matters is a quarter turn.
+
+**Cost to change later:** the side count lives in the grouping (any number
+of sides), so a future "exactly two slots" rule is one named refusal in
+`drive_chains_of`'s RotaryFlow arm; the closure tolerance is one constant
+(`CLOSURE_TOL_TURNS`).
+
+## #6076 - closed sides pair vertex to vertex, not pick to pick
+
+**Chosen:** the kernel re-anchors a closed side chain's walk. When both
+boundaries of a band are physically closed rings (#6076's Side A /
+Side B), the second chain is re-walked from its OWN vertex standing
+nearest the first chain's start azimuth (deterministic: nearest azimuth
+under the half-turn wrap, ties to the first vertex), and the pair then
+takes the shipped whole-turn alignment (`align_pair`) and winding law
+(`normalize_set`'s reversal) as before. The program note states the
+re-anchor by name. The width the band then reads is the rings' own
+axial offset, not a skew.
+
+**Why:** the maintainer's second field report (2026-12-07, PR #6091):
+picking the end loops of his oval-with-angled-end part on BOTH ends
+refused with "the band is narrower than the tool" though the tool fits.
+Root cause found by reproduction on the PR's own fixture
+(`crates/app/tests/rotary_flow_sides.rs`): a closed side chain starts
+where the user's first pick happened to land (the grouping preserves
+pick order, and the feature walk decides winding from the mesh). The
+kernel's matched-place pairing then winds the band against itself: the
+measured band width jumped from the loops' own 33-37 mm to 40.5 mm
+(Side B started at a different corner) and 37.0 mm (Side B picked
+backwards). Skewed passes drift past the angled rim at the real part's
+stations, where the radial push-out finds no clearance within
+`PUSH_CAP` radii - the false refusal. The shipped fixture passed only
+because its picks were SORTED to start both loops at corresponding
+corners - an accident the user cannot reproduce by clicking.
+
+**Considered and dropped:**
+- Sorting/normalizing the start vertex app-side in `side_chains`.
+  Dropped: pairing is the kernel's law - `align_pair`'s own module
+  header says "the branch the second chain started on is arbitrary",
+  and the N-chain band order (three-ring pin) pairs adjacent picks
+  regardless of who produced them. The fix sits with the pairing
+  (motion), where both band sides of a shared chain can be cut against
+  one walk.
+- Rotating `b`'s unwrapped TRACK (index rotation). Dropped during the
+  fix: `normalize_set` may already have walked the track backwards, so
+  track indices do not correspond to chain vertices; the rotation is
+  computed from WORLD points and re-unwrapped, then the same winding
+  law applies to the new walk.
+- Choosing the anchor by minimizing the MEAN matched offset over all
+  rotations. Dropped for the shipped case: the nearest-to-start anchor
+  is one pass, deterministic, and reads the seam at the first chain's
+  own start vertex; for congruent sides the two readings coincide.
+- Refusing the mismatched set instead of pairing it. Dropped: the user
+  picks by hand in any order; a refusal would put the kernel's phase
+  accident in the user's face. The re-anchor is said in the notes.
+
+**Cost to change later:** the law is one block in the band loop
+(`rotary_flow.rs`) over three helpers in `rotary_flow_unwrap.rs`
+(`closed_ring`, `pair_rotation`, `rotated_closed`); an app-side anchor
+would move those three calls. The byte-identity for already-paired
+sets (`j = 0` means untouched) is pinned by the unchanged Lift digest,
+lap pass-count and three-ring pins.
+
+## #6076 - the turns read unwinds against the PREVIOUS point
+
+**Chosen:** `side_turns` (the exposed kernel read the closure account
+uses) unwinds each point's azimuth against the PREVIOUS point, the
+unwrap module's own continuous-track law (`unwrap_near`'s parameter is
+`prev`), not against the chain's first azimuth.
+
+**Why:** the review's SHOULD-FIX said the closure tolerance was not
+pinned - raising `CLOSURE_TOL_TURNS` 0.05 to 10.0 kept every shipped
+test green. Pinning the margin RANGE-wide (0.7/1.4-turn sides, just
+inside/outside the margin) caught a deeper defect the review had not
+named: the shipped read folded every point into a half turn of the
+START azimuth, so a side winding 0.7 turns read -0.30 turns and a
+closed one-turn side - the maintainer's whole-loop pick itself - read
+0.00. Every whole-loop pick therefore got a false "not a whole number
+of turns ... falls back to the lap band" note. No shipped test noticed
+because the fixtures' partial arcs wind under half a turn, where both
+readings coincide, and the closure notes are notes only - the band's
+full wrap comes from the pairing law.
+
+**Considered and dropped:**
+- Keeping the against-first read and only pinning its behavior.
+  Dropped: it misnames the feature's own flagship case (whole loops)
+  as not closing - a wrong record in the program notes, against the
+  Prime Directive's "never hide a diagnostic / never state a wrong
+  one" spirit.
+- Measuring turns from the unwrapped `Unwrapped.th` track. Dropped:
+  the read must work on the RAW chain before the kernel normalizes
+  (winding reversals, lap), and `Unwrapped` is private to the kernel;
+  the inline sequential walk over world points with `unwrap_near` is
+  the same law with no new door.
+
+**Cost to change later:** one loop in `side_turns`; the app's
+`closure_notes` and the app unit pins (`the_closure_margin_holds_
+across_its_range`) and the motion unit pin
+(`side_turns_reads_windings_about_the_axis`) read only its exposed
+contract: whole turns close either sign, a partial refuses by name
+with its own stated winding.
+
+## #6076 - round-2 review (uma-talice, head f53d2af78): the laws move into their own module
+
+The findings were file shape, not behavior (AGENTS.md **400-line files**;
+**New tests join a directory suite**). One decision, with the options dropped:
+
+- **New sibling module `crates/motion/src/multiaxis/rotary_flow_pair.rs`**
+  holds the pairing helpers (`closed_ring`, `pair_rotation`,
+  `rotated_closed`, moved verbatim), the band loop's block extracted as
+  `reanchor_pair` (it now carries the note sentence naming the pair by
+  guide-chain number), and the `side_turns` read. The band loop keeps an
+  eight-line call and the `!lap` guard - the lap's second boundary is
+  `lap_of`'s made-up track and `clean` has no entry to index it.
+  `rotary_flow_unwrap.rs` returns to main's exact bytes (354 lines, empty
+  diff); `rotary_flow.rs` keeps only the call-site wiring. Dropped:
+  keeping the helpers in `rotary_flow_unwrap` (427 lines - the BLOCKER)
+  and `side_turns` in `rotary_flow.rs` (487 then - the BLOCKER).
+- **Tests ride a new sibling file `rotary_flow_pair_tests.rs`** (the
+  `side_chains_tests.rs` `#[path]` pattern): both motion pins moved
+  verbatim; the fixtures (`ball`, `params`, `mitered_tube`, `wall_helix`)
+  are recreated local - test layers keep their fixtures independent.
+  `rotary_flow_tests.rs` returns to its reviewed size.
+- **The app pins stay top-level as `rotary_flow_sides.rs`** - the rule's
+  own route: a new top-level file in `crates/*/tests/` needs a one-line
+  reason in the PR body, and the body carries it. There is no rotary-flow
+  directory suite to join: the app's whole Rotary Flow family
+  (`rotary_flow_band`, `rotary_flow_lap`, `mcp_rotary_flow`) is top-level,
+  and a single-purpose directory suite would add another test binary on
+  top. The file came under 400 lines (399) by factoring the band width and
+  full-wrap assertions - stated byte for byte the same - into one
+  documented helper shared by the three pins that owe it.
+
+## #6076 - round-4 review (m3-tnancy, head 553e0682b): the domain reads move to the kernel, the wiring shrinks
+
+Three SHOULD-FIX findings, all file shape and crate placement; no
+behavior change (AGENTS.md **400-line files**; **`app` holds the
+document**).
+
+- **`closure_notes`, `azimuth_step` and `densify` move to
+  `camcraft-motion`** as the new sibling module
+  `crates/motion/src/multiaxis/rotary_flow_closure.rs` (with
+  `CLOSURE_TOL_TURNS`), next to the `side_turns` read they rest on; they
+  read only points and an `Axis`. Bodies moved verbatim. Exported:
+  `closure_notes` and `densify_sides` (renamed from `densify`: a bare
+  `densify` at `multiaxis` level would read as any kind's). The one
+  signature change: `closure_notes` takes the side's name as a
+  `Fn(usize) -> String`, because the panel naming (`side_label`) is the
+  app's and the UI reads it from there. The app passes `side_label`, so
+  the note text is byte for byte the same. Their three unit pins
+  (`a_run_inside_the_step_is_left_byte_for_byte`,
+  `a_run_wider_than_the_step_is_filled_on_its_edge`,
+  `the_closure_margin_holds_across_its_range`) move with them to
+  `rotary_flow_closure_tests.rs` (the `#[path]` sibling pattern of
+  `rotary_flow_pair_tests.rs`). `join_sides`, `side_chains`,
+  `rotary_flow_sides`, `side_label` and `prepare` stay in the app: they
+  read the world or name the panel's sides. Dropped: adding them to
+  `rotary_flow_pair.rs` (it would pass 300 lines and mix pairing with the
+  closure account), and moving `side_label` to the kernel too (it is the
+  panel's naming, and the UI already imports it from the app).
+- **`rotary_flow.rs` returns to main's length (522).** The band loop's
+  whole #6076 wiring is now one line,
+  `rotary_flow_pair::second_boundary(lap, k, &tracks, &clean, ...)`, which
+  replaces the loop's own `tracks[k + 1].clone()`; the `!lap` guard and
+  the `reanchor_pair` call moved behind it. Dropped: splitting
+  `rotary_flow.rs` along another seam (a refactor of shipped safety code
+  this PR does not need).
+- **`generate.rs` grows by 3 lines, not 16** (the round-1 SHOULD-FIX):
+  `side_chains::prepare` takes the chains by value and returns them with
+  every #6076 note (the sides note first, then the closure notes - the
+  order the program always carried), pushed after the kernel's own.
+
+**Cost to change later:** none new; the closure tolerance is still one
+constant, now `rotary_flow_closure::CLOSURE_TOL_TURNS`.
+
+## #6099 - Geometry pick modifier-click toggle and Select all
+
+**What was decided:**
+- Use egui's `Modifiers::command` (`Cmd` on macOS, `Ctrl` on Windows and Linux) as the toggle modifier for geometry picks, matching SolidCraft's selection rule (`modifiers.command` / `How::Toggle`) and CamCraft's existing edge-pick toggle (`edge_pick.rs`).
+- A command-click (without double-click) on an already-selected face, edge or vertex removes that item from the operation's `SrcRef::Selection` in one undo step (`SetOperationGeometry`, or `EditOperationLinks` back to `SrcRef::Stock` when removing the last item). A command-click on an unselected item adds it in one undo step.
+- Add a `"Select all"` button to the Geometry tab's Selection block (visible in Faces, Edges and Vertices modes) that selects all pickable items of the current mode across visible part bodies (`camcraft_app::pick::all_pickable`) in one undo step. Edge mode selects individual runs (`EdgeUnit::Run`) so a subsequent command-click removes one edge run rather than an entire tangent chain.
+- For holes (Drill, Bore and Thread), `"Detect holes"` selects all holes in one undo step, armed `"Pick holes"` toggles any hole in or out on click or command-click in one undo step, and every hole row across Drill, Bore and Thread now exposes a `"Remove N"` button that commits immediately as one undo step when the page draft matches the stored operation (or edits the draft when unapplied edits exist).
+
+**Why:**
+- Conforms to SolidCraft's command-modifier toggle convention while preserving Shift+click (add / edge loop) and double-click (tangent faces, #5890) without breaking existing tests.
+- Gives keyboard and AccessKit users an equal path for every surface: `"Select all"` + chip `"×"` for faces/edges/vertices, and `"Detect holes"` + `"Remove N"` for Drill, Bore and Thread holes.
+
+**What was considered and dropped:**
+- Splitting a picked tangent `Patch` into individual faces on command-click: dropped because #5890's overlap law pins that a face inside a picked tangent band is refused by name rather than silently rewritten. `"Select all"` selects individual faces directly, so every face is removed cleanly on command-click.
+- Binding global `Cmd/Ctrl+A` in the viewport: dropped to avoid competing with text-field select-all shortcuts; the explicit `"Select all"` button is keyboard- and AccessKit-accessible without shortcut collisions.
+
+**Cost to change later:**
+- Low. Toggle and select-all live in `crates/ui/src/geo_pick_toggle.rs`, `camcraft_app::pick::all_pickable`, and `crates/ui/src/hole_pick.rs::remove_at`, isolated from toolpath generation.
+
+## #6120 - Built-in indexable mills, creation UI, and CAM operation guards
+
+**What was decided**
+
+1. Store derived indexable cutter facts (`IndexableFacts`) as an optional additive field on `Tool` (omitted when `None` in `.camproj` and `.camtools` JSON) and extend `MillingBody` with optional `max_ramp_angle_deg`, `body_material` (`BodyMaterial`), and `engaged_edges_per_insert`, and `InsertRunning` with optional `insert_grade`.
+2. Provide four clean-room starter indexable milling families in `camcraft_tools::indexable_catalog` (90-degree square-shoulder APMT 1135, 45-degree face mill SEKT/SEHT 1204, 15-degree high-feed WNMU 0604, and round-insert RPMT 1204), each with three common ISO 1832 inserts, exposed through `component_library::builtins()`.
+3. Enforce indexable cutter limits at one operation-generation gate (`crates/app/src/operation/indexable_gate.rs`) called from `collect_job`: lead angle refusal on 2D square-wall operations, `APMX` stepdown refusal, non-center-cutting `Plunge` refusal, and `max_ramp_angle_deg` refusal on `Ramp` / `Helix` entries.
+4. Expose a `"New indexable mill…"` button in the Tool Library header that opens a modal dialog (`tool_library_dialog::indexable_mill`) backed by one undoable command (`CreateIndexableMill`) and `derive_seats` for group assignment, optional per-seat overrides, and named refusals for incomplete or incompatible seats.
+
+**Why**
+
+- Carrying `IndexableFacts` on `Tool` keeps nominal diameter (`DC`), maximum swept diameter, cutting diameter basis, lead angle, `APMX`, max ramp angle, body material, insert grade, and effective teeth directly readable by operation gates, operation staleness stamps, and the UI without extra ECS lookups, while keeping existing solid-tool files and digests byte-identical.
+- Enforcing the four safety checks in `collect_job` refuses unsafe programs before toolpath generation runs and names the tool and violated limit consistently across operations.
+- Reusing the existing `#3646` component library, `MillingBody`, `ToolAssembly`, and `derive` pipeline avoids a parallel tool model and keeps tool definition, assembled physical instance, and machine tool number separate.
+
+**What was considered and dropped**
+
+- Reading `MillingBody` only by joining `ToolAssembly` and `DocumentComponents` during operation generation was dropped because clearing an assembly or stamping `max_ramp_angle_deg` edits would then drift from `ToolDef`.
+- Adding a separate `ToolKind::IndexableMill` variant was dropped because `#3646` already maps indexable cutters onto `EndMill` / `BullNose` / `BallNose` so existing 3D toolpaths, rest-machining, and verification envelopes automatically read the insert corner radius.
+
+**Cost to change later**
+
+- Low. `IndexableFacts`, `MillingDto` additions, and `RunningDto.insert_grade` are additive optional fields. A future GTC / ISO 13399 importer can construct `LibraryComponent` rows with `MillingBody` and `InsertRunning` directly.
+
+## #6125 - A tap drill paired with its thread
+
+**Decided (maintainer).** `Maintainer: #6125 · decision: the gouge check accepts a tap drill only when a Tap or Thread operation exists on the same axis (option A) · "Pair with Tap op" · 2026-12-08`. A drill without such a pair keeps the full verdict, and the Drill operation gets no new parameter. The coordinator's brief first read the allowance as "up to the thread's major". The owner, a machinist, corrected that: a drill near the major leaves no thread. The allowance is therefore the thread's internal minor-diameter band only. This correction is stricter than the first reading.
+
+**How.** `operation::tap_pair::pair_of` reads a plain Drill operation: not a tapping cycle, no cross holes, not tilted. It looks for threads cut by the other unsuppressed operations of the same effective setup whose axis lies within 0.01 mm of a drill hole. A suppressed operation is not posted and cuts no thread, so it pairs nothing:
+- a Tap-kind tool in a tapping cycle, with nominal = tool Ø and pitch = `tool.pitch`;
+- an internal Thread operation, with nominal = modelled minor wall + 2 x thread depth, at its resolved pitch. For a Thread operation the band therefore follows the modelled wall, not a nominal size.
+
+Each such thread has the band D1 .. D1 + TD1:
+- D1 is the ISO 724 basic minor diameter.
+- TD1 is the ISO 965-1 grade-6 tolerance; the H position puts the band's floor at D1.
+- M8 x 1.25 gives Ø6.647 .. Ø6.912. The standard Ø6.8 tap drill lies inside it.
+- The thread's tolerance class is not recorded anywhere, so the 6H band is used for every thread.
+- For a pitch between table rows, the row of the largest pitch not above it is used. That is the narrower band.
+
+Three outcomes:
+- **Band.** Every hole has a thread on its axis and the drill lies in each band (D1 <= d <= D1 + TD1). The drill is judged at its diameter less the least TD1 (the same re-read a tap gets at its core, `tap_core::acquit`, #266). It may cut the modelled minor wall out to D1 + TD1 and no further. Its `RapidInPart` is re-read the same way only for a rapid that stays on a hole's axis, because that retract runs in its own kerf; a rapid between holes keeps the full verdict. The program simulation sweeps the drill at `d/2 - TD1/2`. This draws the played-back hole slightly smaller than the real cut, which is the conservative side for later operations. A real-diameter sweep with the band excused only in the gouge cells would need per-cell axis bookkeeping in the sim.
+- **Over.** A hole has a thread on its axis and the drill is larger than that band (Ø6.95 or Ø8 in M8). The full verdict stands, so the drill is a gouge. Its path carries the sentence "the 6.950 mm drill at (x, y) is larger than the tap drill band of M8 x 1.25 (Ø6.647 to Ø6.912, ISO 965-1 6H) ...".
+- **None.** No thread is on some hole's axis, or the drill is under a thread's minor D1 (a pilot, or a thread of another size): the full verdict, and the drill's stamp does not move.
+
+**Stamp.** The pair is an input of the drill's stamp:
+- Band writes `P` and the allowance.
+- Over writes `O` and the sentence.
+- A drill with no thread on its axes writes nothing, so its stamp does not move. There is no `GENERATOR_OUTPUT_VERSION` bump: every changed output comes with a changed stamp.
+
+Creating, re-pitching, suppressing or deleting the paired operation reads the drill Stale (pinned). The stamp bytes are written by `tap_pair::stamp_into`. A project that already holds a tap drill and its tap reads that drill Stale once, by design.
+
+**Pinned (tests/drill_prior/tap_drill_pair.rs, plus `tap_core` and `tap_pair` unit tests).**
+- Ø6.8 paired with a thread mill: clean (the generator, the post gate and the sim).
+- Ø6.8 paired with a tap, and with the Auto and floating tap cycles: clean.
+- Ø6.95 and Ø8 paired: a gouge, named on the path.
+- Ø6.8 off the axis by 0.3 mm: a gouge.
+- Ø6.8 unpaired: a gouge, both before the thread exists and after it is deleted.
+- A suppressed thread pairs nothing; a drill under the minor (Ø6.6 in M8) is not paired and keeps its stamp.
+- One unthreaded hole keeps the whole op at the full verdict; a thread of another size pairs nothing or names the drill.
+- A pitch under the ISO table (0.15) is named, never granted. A re-pitched thread moves the drill's stamp. A thread in another setup pairs nothing.
+- The `hole-work` example keeps its stamps.
+- Only a rapid on a paired hole's axis is re-read (unit pin).
+- `td1_6h`: an exact row, a pitch between rows (the narrower row), a pitch above 6.0, and a pitch under 0.2 (unit pins).
+
+**Stated limits.**
+- The posted-program sim (`nc_sim`) judges the paired drill at its full radius. It can only over-report.
+- A Drill op where only some holes have a thread keeps the full verdict for the whole op. Split the op.
+- A paired drill in its band is judged at the narrower diameter along its whole axis. A coaxial wall above or below the thread (a neck or a counterbore) that is modelled under D1 gets the same slack (at most TD1/2 on the radius).
+- The committed `hole-work` example keeps its stamps: its Ø6.6 tap drill is under the M8 minor, so it is not paired (pinned).
+
+**Considered and dropped.**
+- B, an explicit tap-drill parameter: the maintainer chose the pair.
+- C, inferring the thread from an ISO minor match: it is silent.
+- D, keeping the full law.
+- Allowing removal up to the major: it is wrong for a tap drill (the correction above).
+- A per-hole grant inside one op: it needs per-move axis bookkeeping in the solid law.
+
+**Cost to change.** `tap_pair.rs` holds the rule and the TD1 table. A recorded tolerance class would replace the fixed 6H row lookup.
+
+## #6128 - Built-in vise fit accepts quarter turns about Z instead of auto-rotating
+
+**What was decided.** Fitting a built-in vise to the setup's stock accepts a
+quarter turn about +Z (`0`, `90`, `180`, or `270` degrees). Negative or
+wrapped multiples of 90 degrees (such as `-90` or `360`) normalize modulo 360
+to the matching quarter turn. Non-quarter and non-finite angles are refused
+by name. At `0` degrees, fit does not auto-rotate when the stock is too wide
+across Y; if turning by 90 degrees would fit, the refusal message names that
+turn. In the GUI, **Turn about Z (yaw)** stays visible while **Fit to the
+stock** is ticked, and the fit preview updates its clamped axis and fixed-jaw
+side. In MCP, `add_builtin_vise` adds `turn_deg` (default `0`), refused when
+`fit_to_stock` is not true.
+
+**Why.** Existing scripts, tests, and user setups expect `0` degrees to clamp
+across Y with the fixed jaw on `+Y`. Auto-rotating at `0` degrees would
+silently change default placement. Accepting all four quarter turns lets the
+user pick both the clamped axis (`X` or `Y`) and the fixed-jaw side (`+Y`,
+`-X`, `-Y`, or `+X`) for standard and self-centering vises, while preserving
+exact axis-aligned stock bounds and collision geometry.
+
+**Dropped.** Auto-rotating at `0` degrees when the Y width exceeds
+`max_opening`. A separate axis-only dropdown that could not choose between
+`+Y`/`-Y` or `+X`/`-X` for the fixed jaw. Allowing arbitrary non-quarter
+angles during fit, which would leave the vise jaws out of square with an
+axis-aligned stock box.
+
+**Cost to change.** Low. Quarter-turn normalization and frame rotation live in
+`crates/app/src/vise.rs` (`quarter_turn`, `fit_to_stock_turned`). Adding
+quick-pick buttons or an auto-turn option later needs no file-format change.
+
+## #6131 - Group detected holes by diameter and hole type, and create one operation per group
+
+**What was decided.**
+- `drilling::group_holes` classifies each usable recognized axial hole into one of four types (`through`, `blind`, `counterbored`, `tapped`) and clusters holes of the same type within `DIAMETER_GROUP_TOL = 0.05` mm.
+- A stepped hole (`hole.stepped == true`) is always classified as `counterbored`.
+- A non-stepped hole is classified as `tapped` when its diameter matches a document `Tap` tool's ISO 724 minor or nominal tap-drill diameter (within `TAP_MATCH_TOL = 0.10` mm), or when it matches an unambiguous non-integer ISO 261 / DIN 336 metric coarse tap-drill size (`3.3`, `4.2`, `6.8`, `8.5`, `10.2` mm) or ISO 724 basic minor diameter (`M3..M16`) within `STD_TAP_TOL = 0.02` mm. Document `ThreadMill` tools are excluded from diameter-based tapped classification because a thread mill is narrower than the bore it cuts. Whole-millimeter bores such as `5.0` mm stay `through` or `blind` unless a matching `Tap` tool is present in the document.
+- One action creates one `Drill`, `Tap` (`OpType::Drill` with `CycleChoice::Tap`), or `Thread` (`OpType::Thread`) operation per group inside one undoable `BatchCommand`, with strictly sequential `OperationMeta::order` values. Tool selection refuses to mount a drill on a `Tap` cycle, refuses to mount a tap on a `Drill` group, and requires a `ThreadMill` strictly narrower than the hole diameter.
+- Both the existing MCP `detect_holes` tool (extended with `model`, `create`, `operations`, and `min_diameter`/`max_diameter`/`hole_type` filters while keeping `name`-only behavior unchanged) and the Model page's Holes section share `operation::hole_groups`.
+
+**Why.**
+- Keeping `STD_TAP_TOL` at `0.02` mm prevents nearby ISO 273 clearance holes (for example, M6 clearance `6.60` mm next to M8 basic minor `6.647` mm) from being misclassified as tapped.
+- Extending `detect_holes` instead of adding a second MCP tool preserves backwards compatibility with existing callers and avoids unnecessary tool-surface growth.
+- Wrapping all created operations in one `BatchCommand` ensures one click or one MCP call is undone cleanly in one step.
+
+**Considered and dropped.**
+- Classifying every whole-millimeter metric tap-drill size (`2.5`, `5.0`, `12.0`, `14.0` mm) as `tapped` without a document tap tool was dropped because plain dowel and clearance holes frequently use those exact diameters.
+- Changing the existing operation-page `Detect holes` button to create new sibling operations was dropped because it would silently alter default behavior on an existing single-operation form; instead, grouped detection and multi-operation creation live on the Model page beside `Detect pockets / slots`.
+
+**Cost to change later.**
+- Low. Classification tolerances and tables live in `crates/motion/src/drilling/group.rs`, and operation-kind defaults live in `crates/app/src/operation/hole_groups.rs`.
+
+## #6132 - Machine setup post mismatch warning, setup-free work offset, and missing-assets cause
+
+**What was decided.**
+1. Keep `#2374`'s invariant that mounting a machine never switches the post by itself. Instead, emit a non-blocking post-time warning (`posting::post_mismatch_warning`, carried on `Posted::warnings`, MCP `post` `warning`, and GUI status) whenever a mounted machine names a built-in post that differs from the built-in post being run. A user `.cps` file post is never second-guessed.
+2. Store a setup-free document's work offset in a `DocumentWorkOffset` singleton (persisted as optional top-level `work_offset` with conditional `DOC_WORK_OFFSET_PROJECT_VERSION = 99` when set) instead of silently auto-creating `Setup1`. The first `CreateSetup` adopts it on materialization and restores it on undo.
+3. Derive the WCS page's work-offset group title from `setup::work_offset_names` (`offset_group_title`) so Fanuc keeps `"Work offset (G54-G59)"` and Heidenhain Klartext shows `"Work offset (preset 1-6)"`, and show the picker even without a declared setup.
+4. Surface `machine_scan().problem` directly in the `load_machine` refusal when the machines assets folder is missing or empty, rather than formatting an empty `"names:"`.
+
+**Why.**
+- `#2374` established and pinned across multiple tests that `load_machine` offers the machine's post and never switches it automatically. Auto-switching would break those tests and silently change a user's chosen post. Warning at post time preserves `#2374` while preventing silent wrong-dialect output.
+- Storing `DocumentWorkOffset` follows the existing implicit-setup law (`STOCK_NAME`, `G54`) and keeps `set_work_offset` a single undoable command without side-effecting `get_job`'s `setups` list.
+- Using conditional project version 99 only when `work_offset` is set keeps every existing saved file byte-identical while ensuring older readers refuse a file with a document-level work offset rather than silently posting at offset 1.
+
+**What was considered and dropped.**
+- Auto-switching the post inside `LoadMachine` / `SetSetupMachine`: dropped because it violates `#2374` ("a mount never changes the post by itself").
+- Auto-materializing `Setup1` inside `set_work_offset`: dropped because it violates the one-tool-one-command rule and creates an unexpected setup entity when the user only asked for a preset.
+
+**Cost to change later.**
+Low. `post_mismatch_warning` is isolated in `posting_offer.rs`; `DocumentWorkOffset` is a single component with one conditional project-version step (`v99`).
+
+## #6137 - Recipes tab states the held value (feed or chip load)
+
+**Decided.** The Recipes tab has a "Hold: Feed / Chip load" choice. Hold
+feed (the default) keeps the stored feed when the user edits the spindle
+rpm or the flute count; the chip load follows. Hold chip load keeps
+fz = F / (n x z) and the feed follows (F = fz x z x n). A line under the
+choice names the held and the derived value after each edit. A result
+that cannot be derived (no flute count, rpm not above zero, no chip load
+before the edit), or is not finite or is below zero, or is over a stated
+limit, is refused by name: the edit is put back, nothing is clamped. No
+edit changes the choice.
+
+**Why.** The old tab kept the feed as a side effect and said nothing.
+Only the user's click changes the held value, so it is never swapped
+silently.
+
+**Undo.** The choice and the edits write the window's draft, as every
+other tab number does. The editor's one Apply lands them as one
+`ChangeTool` undo step; Cancel drops them. The choice is a window state,
+not document data, so it is not a command of its own.
+
+**Refusal text.** A refused edit shows its reason as the one short line
+of the editor (the typing-error exception of the UI owner rules), not on
+the Issues card: it is a typing error in an editor, not a document item.
+
+**Limits.** The tool data has no max rpm, max feed or max chip load for a
+rotating tool, so `Limits::default()` has none and only the finite and
+zero-or-more checks run. The limit checks are pinned with limits passed
+in; filling them from tool and material data is left (issue stays open).
+
+**Dropped.** A "stale" mark on every value (the line is shown only while
+its row still stands, else the plain rule reads in its place); high-feed
+mill rules and tool snapshots (not in this PR).
+
+**Added after pre-review.** The flute count combo of the Tool tab and of
+the Recipes tab both keep the held value (one function, `flutes_row`). A
+flute edit of a row that has no chip load (flutes not stated, or rpm 0)
+states the count and keeps the feed: there is no chip load to hold. An
+rpm edit of such a row stays refused. "Suggest feeds and speeds" sets the
+rpm and the feed together from the cutting table, so no hold applies; the
+status line says "rpm and feed set". The row lists are built only when
+the flute count changes, never per frame (pinned by a count over 30 idle
+frames). Add material and Copy write whole rows and keep no value.
+
+**Second round.** The plain rule under the choice is static text: an idle
+frame builds no text and no row list (pinned by two counters over 30 idle
+frames). There is no "Fill" button in the tool library. "Add material"
+copies the default row whole (its rpm and feed as they stand) and writes
+no value of the hold, so the hold does not apply; this is pinned. A new
+tool type seeds its own spindle rpm (a type with no spindle has none).
+This overrides the hold on purpose: it is a new tool type, not an rpm
+edit. The feed is not changed; this is pinned too.
+
+**Third round.** The type-switch line was a reason sentence on a page
+line, against the owner rule (#6176). It is now a state word only:
+"Rpm set by tool type: 10000". The reason (the hold does not apply, the
+feed stays) is not on the page. The code has no toast. The Issues card is
+for items of the document, and a draft in the tool library is none (a
+type switch is not a document row; "viewing is not an issue"). So the
+reason is kept here and in the hover text of the two hold buttons, which
+state the rule. Dropped: a toast (none exists) and an Issues row.
+
+**Fourth round.** Three behaviours were added after the third round.
+
+1. The base row under the table (the tool's own "Spindle rpm") keeps the
+   held value too (`recipes_held::held_base`, called from
+   `recipes_tab::draw`). A table row and the base row are one rule: an rpm
+   edit keeps the held value, or is refused by name and put back. It runs
+   for a rotating tool only, as the choice is drawn for a rotating tool
+   only; a lathe tool's base rpm edit is not held. Pinned by
+   `held_value::a_base_row_rpm_edit_keeps_the_held_chip_load_and_says_so`,
+   `held_value::a_base_row_rpm_edit_that_cannot_keep_the_held_value_is_put_back`,
+   `held_value::a_lathe_tools_base_rpm_edit_is_not_held` and, for an rpm
+   that is NaN or infinite (no drag can make one),
+   `recipes_held::tests::a_base_rpm_that_is_nan_or_infinite_is_refused_by_name_and_put_back`.
+2. A line under the choice belongs to one tool. `Notice` holds a tool
+   identity (`ToolKey`: the draft name, its tool number and whether it
+   exists yet), so another tool with the same rpm, feed and flute count
+   does not show it. The draft has no entity id. Two NEW tools with the
+   same name and the same tool number still share a line: not covered.
+   Pinned by `held_entries::a_notice_of_one_tool_is_not_shown_on_another_tool_with_the_same_numbers`,
+   `held_entries::a_notice_is_bound_to_the_tool_number_as_well_as_the_name` and, for
+   the identity being built only when the tool changes (no per-frame
+   build), `recipes_held::tests::the_tool_identity_is_built_when_the_tool_changes_and_not_while_idle`.
+3. Each tool editor tab keeps its own scroll offset (`mod.rs`, the
+   scroll area id has a salt for each tab), so the taller Recipes rows do
+   not inherit the Tool tab's offset. Pinned by
+   `tab_scroll::the_recipes_tab_does_not_inherit_the_scroll_offset_of_the_tool_tab`
+   and by `layout_window_tool_editor`.
+
+**Dropped.** A draft load counter as the tool identity (it needs a change
+at each place that loads a draft; the name, number and existence cover
+the tools of one library).
+
+## #6138 - 2D Contour and 2D Pocket: lower-level ramp and helix entries rapid only to the plunge height over the floor above
+
+**What was decided.** A lower level of a 2D Contour (outside side: ramp
+entry; inside side: ramp, zig-zag ramp, arc and helix entries in an opened
+column) and of a 2D Pocket (ramp, zig-zag ramp, helix and arc entries, and
+the ramp or helix level transitions) that lifted to a link plane `tz`
+(clearance or the retract plane) plans its descent from the floor of the
+level above plus the plunge height, capped at `tz`. The rapid down stops
+there; the arm (ramp, zig-zag, helix) runs the rest as a feed. This is the
+2D form of the #3671 rule for 3D Pocket (`(top + plunge_height).min(link
+plane)`).
+
+- One start plane for the class (review of #6184):
+  `start_plane::lifted_from(prev_z, tz, plunge_height)` is the one function
+  that the pocket ladder, the contour's wall ramp and its bore side call;
+  `start_plane::lifted_ramp_top` is the one start of a lower level's ramp
+  to depth; `start_plane::lifted_or_fed` is the one stand-in of the two
+  contour sides.
+- 2D Pocket: `lifted_from` gives the start
+  plane to `descent::plan` (`push_lifted`) for the Clearance and Retract
+  level links, and for a keep-down link whose stay-down feed was not proved
+  and lifts to the retract plane (the plan is made again from the lifted
+  plane). A proved keep-down link (the tool stays on the floor) and the
+  first level are unchanged. `descent::descent_from` is unchanged, so pass
+  restarts (whose `from` already holds the plunge height) do not get it
+  twice, and a ramp to depth keeps its start over the top.
+- Crossing stand-in: the band between the floor above and the plunge height
+  over it is cut air, but an arm that runs through it can cross an earlier
+  entry of a different shape in that band (seen: a non-centre-cutting tool,
+  helix stand-ins on level 1 and a ramp transition on level 2), which the
+  verifier's Crossing law flags. Where the lifted plan crosses and the plan
+  from the floor does not, the arm starts on the floor above as before and
+  the band over its start is fed straight down at the plunge feed, named
+  (`entry: a descent from the plunge height over the level above crosses an
+  earlier entry or does not fit - fed straight down to the level above
+  first`, one text for every 2D entry). The rapid still stops at the
+  plunge height.
+- Stand-in also where the lifted arm does not fit (review of #6184): where
+  the lifted plan stands down (a substituted dive, a named fallback or a
+  refusal) and the plan from the floor does not, the same stand-in runs
+  (seen: a ramp at 1 deg with a 1 mm leg limit dived on every level). After
+  the stand-in's feed to the floor, no rapid may end under the start plane
+  again (a re-routed helix would): then the lifted plan stands and the
+  verifier names any crossing it makes.
+- 2D Contour: `wall_ramp` caps a lower level's start at `tz` (the tool
+  stands there after the level lift) and adds the plunge height to the
+  floor above. With ramp to depth a lower level ramps from the top of the
+  cut plus the plunge height, capped at `tz`, as the pocket does; before,
+  the cap at the floor above made it the same rapid to the floor. The
+  same crossing stand-in applies: where the lifted ramp crosses the ramp
+  of the level above (common with an arc lead, whose helical ramp of each
+  level rides the same arc) and the ramp from the floor does not, the ramp
+  starts on the floor and the band is fed straight down at the plunge
+  feed, named (the same note).
+- 2D Contour, inside side (`contour_bore::bore_entry`): a lower level in a
+  column that an earlier descent opened starts its ramp, zig-zag ramp, arc
+  and helix at `lifted_from` (before: on the floor above), through the same
+  `lifted_or_fed` stand-in. The first level and an unopened column (#2004)
+  are unchanged; the plunge entry already stopped its rapid at the plunge
+  height.
+
+**Why.** The Prime Directive: a rapid that ends on the floor above with no
+margin turns a small tool-length error, a chip or stock to leave into a
+rapid into material (#6138, a real-machine report). The plunge entry
+already stopped its rapid at the plunge height over the material top.
+
+**Considered and dropped.**
+- A rapid to the plunge height, then a straight feed down to the old ramp
+  start on every level (no change of the ramp's shape): it breaks the pinned
+  ramp-angle laws (every descending feed of a ramp entry within the angle,
+  an axial move only as a named stand-in at the plunge feed), so it is kept
+  only as the named crossing stand-in above.
+- Adding the plunge height inside `descent::descent_from`: the pass-restart
+  path passes a `from` that holds it already (it would be added twice), and
+  `descent.rs` is at the 400-line limit.
+- Applying `links.approach.feed_start` to ramps and helixes: #4720 keeps it
+  a plunge-only setting.
+- Not changed here: the outside Contour's arc entry rapids to the stock top
+  on level 1 (a first-level fact, not a level link; reported for its own
+  issue).
+- Changing the verifier's Crossing law to treat the band as air: a verifier
+  law change, out of scope.
+
+**Cost to change later.** Small: `start_plane.rs`, `push_lifted` in
+`ladder_links.rs`, and the callers in `contour_wall_ramp.rs` and
+`contour_bore.rs`. A lower
+level's ramp or helix is longer by the plunge height, so a short lead or a
+tight pocket can reach a named fallback where it did not before. The
+path-kernel baselines `kernel_{bore,circular,contour,slot}_*.cl` moved with
+this change (`kernel_contour_inside_helix.cl` with the review round), and
+so did the app golden `circular_ring_arcs.cl` (each level's entry rapid
+2 mm higher; the last level takes the named stand-in), which the earlier
+head left stale.
+Pinned by
+`crates/motion/tests/entry_links/level_entry_clearance.rs`.
+
+**Stamp (review of #6184).** `GENERATOR_OUTPUT_VERSION` goes from 6 to 7
+(the #3704 rule at the salt): the generator's emitted moves change, so a
+cache saved with the old low entry rapid reads Stale once and clears on
+regenerate. The committed example caches move with it, as at the #5781,
+#5640 and #6048 bumps: the catalog caches are rebuilt (`cargo xtask
+catalog`), the three first-part projects are rewritten with WRITE_GOLDEN,
+and the pins of `deburr_cache_stamp`, `wire_stamp` and
+`open_chain_side_compat` are captured again.
+- The catalog rebuild moves one program, `adaptive-pocket.nc`, which the
+  earlier head left stale: one lower-level helix entry of its 2D Adaptive
+  (which walks its levels through the same `ladder_links`) and one of its
+  2D Pocket now rapid to Z11, 2 mm over the Z9 floor above, instead of to
+  Z9. No other catalog `.nc` moved.
+- The rebuild writes the save path of #5574: a cache above 5000 moves is
+  stored gzipped in `cache_gz`. `adaptive-pocket.camproj` and
+  `wrapped.camproj` lagged that form and take it now (the bulk of the
+  diff); `open` reads both forms.
+- `first-continuous-4axis-part.nc` stays byte-identical: WRITE_GOLDEN moved
+  three A words by one 0.001-degree rounding step, which
+  `wrapped_nc::compare` tolerates; the drift is reverted, as at #6048.
+- The earlier head's move of the first stamp of `first-router-part.camproj`
+  (`18047432464991709179` -> `3726119981660543132`) had a real input:
+  `2D Contour1` posts after `2D Pocket1`, and its stamp hashes the path
+  signature of the cached moves of each operation ahead of it
+  (`rest::ahead::digest_of`). The pocket's helix entry changed in this PR,
+  so the contour's stamp moved with no change of its own parameters.
+
+**A lifted stand-in never gets worse than the floor one (merge of main
+at 22faa186c).** Main's pin `open_notch::a_short_open_notch_a_little_wider_than_the_tool_is_cut`
+(#6196, #5730, #6255) wants exactly one stand-in dive on the 3.1 x 1.6
+notch. On this head its second level (Z 3.5) planned from Z 7 (5 + 2 mm)
+found no ramp along the first cut and dived axially at (-0.006, 10.552)
+from Z 7 to Z 3.5, 1.5 mm into uncut stock; from the Z 5 floor the same
+level ramps along the first cut, as on main. `push_lifted` kept the lifted
+plan whenever both plans stood down.
+- Chosen: rank the stand-down (none, named fallback, axial dive, refusal)
+  and take the floor plan, fed straight down from the plunge height
+  (`LIFTED_CROSS_NOTE`), where it is clear and stands down strictly less.
+  The level now rapids to Z 7, feeds to Z 5 in cut air and ramps as
+  before: one dive, the pin holds unchanged.
+- Dropped: moving the pin to `dives: 2`. That would accept a real extra
+  plunge into stock that the PR made, not a new reading of the same move.
+
+## #6139 - Tormach post: the same tool runs on between two operations
+
+**Decided.** `tormach.cps` holds the `M9` / `M5` of a section end. The next
+section's start writes them, unless that section runs on. A section runs on
+when all of these are true:
+
+- the same tool, already loaded by this program (#1626), with no stop since;
+- a stated spindle speed, the same rpm and the same direction;
+- the same work offset and the same setup name;
+- no part-in-spindle station (#4486) on either side.
+
+A section that runs on writes no `M5`, no belt note, no `S M3` and no
+`G53 G0 Z0`. It keeps the coolant when the coolant code is the same, and
+writes `M9` (with `M210` for `M207`) and the new code when it is different.
+Its first traverse is the `G0 Z<clearance>` of #1614, before X Y.
+
+An after-operation stop (`M0` / `M1`), a setup change and the program end
+write the held `M9` / `M5` at the place where they were before.
+
+**Why.** The script has no lookahead: `onSectionEnd` runs before the next
+section's `PARAM` and `TOOL` records. A held stop that the next
+`startPreamble` writes or drops keeps the change in the one post file. The
+written stop comes first in `startPreamble`, before the sequence-number
+force and the operation note. Thus each case that does not run on posts the
+same text as before.
+
+**A 4th-axis index between two sections that run on.** The index keeps its
+own `G53 G0 Z0`, then `G0 A..` (#3100), with the spindle on. The old output
+also had the spindle on at the index: its `S M3` came before the index
+lift. Thus the change adds no new move with the spindle on. It only removes
+the `M5` / `S M3` pair and one `G53 G0 Z0` before it.
+
+**Dropped.**
+
+- A whole-stream lookahead global in the Rust engine (as `programOffsets`).
+  It changes the shared engine for one post.
+- A run-on with a new work offset or a new setup. The clearance height of
+  the new section is relative to a different zero, and the operator can
+  expect a stop there. These keep the old output.
+- A run-on with no `TOOL` record or no `PARAM SpindleSpeed` for the second
+  section. The old output is kept; no state is guessed.
+
+**Cost to change.** One post file and its tests
+(`crates/post/tests/script_dialects/tormach_same_tool_spindle.rs`).
+
+## #6140 - Tormach measure-only probe DEBUG line before out-of-tolerance M2
+
+- **What was decided:** In `assets/posts/tormach.cps` (`onProbeResult()`), when `setOffset` is false (measure-only), emit each axis's `(DEBUG, PROBE <axis> ERROR #19n <unit>)` line immediately after computing `#19n` and before its `o<n> if` tolerance test and `M2` stop. Update the measure-only out-of-tolerance message to `(MSG, PROBE <axis> OUT OF TOLERANCE - CHECK DEBUG)`. Keep the `setOffset` (`G10 L20`) path and `assets/posts/linuxcnc.cps` unchanged.
+- **Why:** In PathPilot, `M2` stops the program before any later line executes, so placing `DEBUG` after `o<n> endif` hid the measured deviation whenever `|error| > tolerance`. Moving `DEBUG` before the tolerance test shows the value before `M2`, and `- CHECK DEBUG` points the operator directly to that line without duplicating `DEBUG` output or nesting parentheses inside a LinuxCNC comment. Leaving `setOffset` unchanged preserves the `#4521` `#<_task> EQ 1` guard and ensures no `G10 L20` runs after an out-of-tolerance result.
+- **Considered and dropped:**
+  - Replacing `(MSG, ...)` with a second `(DEBUG, PROBE <axis> OUT OF TOLERANCE ...)` inside `o<n> if`: dropped because it would emit two `DEBUG` lines per out-of-tolerance axis and diverge from the `MSG` alarm convention.
+  - Emitting all axes' `DEBUG` lines before any axis's tolerance check in multi-axis measure-only operations: dropped in favor of keeping each axis's assignment, `DEBUG` report, and tolerance check grouped per axis, matching the issue's requirement that each axis's `DEBUG` line precedes its out-of-tolerance `M2`.
+  - Modifying `assets/posts/linuxcnc.cps` in the same PR: dropped to keep this PR strictly focused on `#6140` (Tormach PathPilot).
+- **Cost to change later:** Trivial — a few lines in `onProbeResult()` in `assets/posts/tormach.cps` and the pinning assertions in `crates/post/tests/script_probe/probe_report.rs`.
+
+## #6141 - Tormach measure-only probe: the closing MSG names no parameter
+
+**What was decided.** In `assets/posts/tormach.cps`, the closing stop of a
+measure-only Probe operation (`set_wcs` none) now reads
+`(MSG, CHECK PROBE RESULT IN THE DEBUG LINES)` and then `M0`, the same text as
+`linuxcnc.cps` writes (#6172). The DEBUG lines, the tolerance tests and the
+set-WCS path are not changed.
+
+**Why.** The LinuxCNC G-code reference (the base of PathPilot) says a
+`(DEBUG, ...)` comment puts in parameter values and a `(MSG, ...)` comment shows
+its text as written. The old text `(MSG, CHECK PROBE RESULT #190..)` showed the
+literal `#190..` to the operator, who could read it as a value. Each value is
+already on its own `(DEBUG, PROBE <axis> ERROR #19n <unit>)` line before the
+stop.
+
+**Considered and dropped.**
+- Changing the MSG to a DEBUG comment that prints `#190`: a multi-axis result
+  has more than one value, and the per-axis DEBUG lines already show each one.
+- Changing the Fanuc-family `#3006` texts: a Fanuc `#3006` message is not a
+  LinuxCNC MSG comment, and the issue names Tormach only.
+
+**Cost to change later.** Low. No golden holds a Tormach measure-only probe
+program. The pins are in `crates/post/tests/script_probe/probe_report.rs`
+(`tormach_measure_only_msg_lines_name_no_parameter`) and the existing Tormach
+probe tests. Not run on a real PathPilot control.
+
+## #6142 - Tormach measure-only probe DEBUG lines run only in the program run
+
+- **What was decided:** In `assets/posts/tormach.cps` (`onProbeResult()`), each measure-only `(DEBUG, PROBE <axis> ERROR #19n <unit>)` line gets its own `o<n> if [#<_task> EQ 1]` / `o<n> endif` test. The set-WCS path does not change. The work is stacked on #6148 (#6140), which moves the same line.
+- **Why:** The preview interpreter of the control reads the program too and probes nothing. It must print no deviation. The test is the pattern of the set-WCS path (#4521).
+- **Considered and dropped:** One test that holds the `DEBUG` line and the tolerance test of an axis, with a nested `o` block: dropped, because the tolerance test already has its own `#<_task>` term. One test around all the `DEBUG` lines after the loop: dropped, because #6140 needs each line before the `M2` of its axis.
+- **Cost to change later:** A few lines in `onProbeResult()` and their pins in `crates/post/tests/script_probe/probe_report.rs`.
+
+## #6143 - Probe Bore and Boss modes report the X and Y diameter error
+
+**Decided.** The probing `FOUND` record gets an optional size part,
+`SIZE <axis> <span µm> <low> <high>` (property `Sizes` of
+`onProbeResult`). `post::dump` writes one size for each axis on which
+exactly two measuring touches travel in opposite senses: today, X and Y of
+Bore and Boss. The size error is `trip[High] - trip[Low] - Span`, where
+`Span` is the distance between the two nominal trips. The Tormach post
+writes it to `#192` (X) and `#193` (Y), the parameters after the centre
+deviations `#190`/`#191`, and reports each with
+`(DEBUG, PROBE <axis> DIA ERROR #19n IN|MM)` inside a `#<_task> EQ 1`
+block. The other probing posts do not write it yet: #6669 lists them.
+
+**Why.**
+- The nominal trips are the ball centre: a ball radius inside each wall of
+  a bore, outside each wall of a boss. So the nominal span is
+  `D - ball` (bore) or `D + ball` (boss), and the measured span minus the
+  nominal span is the measured diameter minus the nominal diameter for
+  both. The ball is applied with the correct sign by construction. The
+  post needs no mode, no radius and no ball diameter.
+- The size is read from the touches, as `Expected` of each axis already
+  is. `posting.rs` and `ProbeResult` stay the same, and a stream that has
+  no `SIZE` word parses as before.
+- `#192`/`#193` follow the existing `#190..` block. The measure-only stop
+  text is `(MSG, CHECK PROBE RESULT IN THE DEBUG LINES)` (#6141), and the
+  size lines are `DEBUG` lines before that stop, so it covers them.
+- On a machine with an inverted axis, `post::invert` mirrors the trips.
+  It swaps `Low` and `High` of a size on that axis, so `High` stays the
+  plus-side trip and the span stays positive. (No post reads `Sizes` and
+  also accepts an inverted axis today; the swap keeps the record true for
+  the first one that does.)
+- The `#<_task>` guard (#4521) keeps the preview interpreter, which has no
+  trips, from showing a report. In the set-offset branch the size lines
+  sit in the existing guard with the centre lines, before `G10 L20`.
+
+**Dropped.**
+- A tolerance on the diameter. The issue calls it optional. A size outside
+  a tolerance does not make the work offset wrong, so it is not a reason
+  to stop the program. A later issue can add it.
+- Passing the mode, the radius and the ball diameter from the operation to
+  the posts. That writes `[#100-#103]+ball-D` in the program, which is
+  easier to read, but it needs new fields from `posting.rs` to every post
+  and a mode test in each post. The span form gives the same value.
+- Reporting the diameter itself (not the error). The issue asks for the
+  error against the nominal diameter, as the centre error is reported.
+
+**Cost to change later.** Low. The record is additive. A post that wants
+the diameter adds `2 x Radius` to the error; that needs the radius in the
+stream.
+
+## #6144 - Probe operation: rectangular boss and pocket modes (centre and size in X and Y)
+
+**What was decided.**
+
+- Two new modes, `RectBoss` (a boss or a web) and `RectPocket` (a pocket
+  or a slot). They are appended at the end of `ProbeMode`, because the op
+  digest hashes the mode ordinal and the older modes must keep their
+  digest.
+- One new parameter `size: [X, Y]` (mm, the nominal full size). A size
+  of 0 skips its axis, so a web or a slot is probed in one axis. Both 0,
+  a negative size, or a pocket with no room for the ball and its
+  back-off on a probed axis are refused by name. One function
+  (`probing::rect_refusal`) holds the rule. The command doors (create,
+  edit, and the tool door for paste, retype and re-tool) call it with the
+  ball diameter of the mounted probe, and generation calls it again. When
+  the tool does not resolve or is not a touch probe, the door judges the
+  pocket room against the back-off alone (no ball) and the tool door
+  names the tool problem. The UI mode switch edits a draft, and only
+  Apply sends the edit command, so the door does not block the switch.
+  The digest covers `size` only in the rectangular
+  modes. The project file writes `size` only when it is not `[0, 0]`
+  (a size kept after a switch to another mode stays in the file, so a
+  switch back keeps it). An older file loads with `[0, 0]`.
+- The touches follow the round modes. A rectangular boss is touched
+  inward, with a rise to the safe plane between touches, as the Boss
+  mode is. A rectangular pocket is entered once at its centre and touched
+  outward, as the Bore mode is. The centre comes from the existing mean
+  of opposite trips (`found_axes`). No new centre logic was written.
+- The size goes through the post stream as the `SIZE` record of #6143
+  (`found_sizes`, `FoundRec.sizes`, the `Sizes` property of
+  `onProbeResult`). That record gives a size to each axis that exactly
+  two opposite measuring touches travel along, which is what a rectangle
+  probed in X and Y (or in one axis) makes. The post side has no
+  rectangle-specific code. The size error is `(trip high - trip low) -
+  span`; the ball diameter is in both the trip distance and `span`, so it
+  cancels out, and a positive value is a larger feature.
+- On Tormach the rectangle's size errors are reported as #6143 reports a
+  bore's or a boss's diameter error: in the `#19n` after the deviations
+  (`#192` X and `#193` Y when both axes are probed, `#191` for a
+  one-axis web or slot), on a `(DEBUG, PROBE <axis> DIA ERROR ...)` line.
+  They are reported only: no tolerance test, no offset write. The other
+  probing posts set or check the centre only, as they do for a bore.
+
+**Why.** The issue asks for the centre error and the size error in X and
+Y, and allows one axis only. The posts already average opposite trips
+for the centre, so a 4-touch rectangle needed no new centre code. #6143
+merged first with a size record for any pair of opposite touches; a
+rectangle makes such pairs, so one size record serves the round and the
+rectangular modes, and every post that reads it reports both.
+
+**Considered and dropped.**
+
+- A size record of this PR's own (`SIZE hi lo span` inside each `AXIS`,
+  a separate `onProbeSize` hook that refused the rectangle on each post
+  without it, and a tolerance stop on the size): dropped when #6143
+  merged its own record, so the stream has one size form and one hook.
+- Reuse `radius` and `inset` for the two sizes: this gives no new
+  field, but it gives two meanings to one word, and the UI and MCP would
+  show the wrong names.
+- Refuse a degenerate rectangle at generate time only: the review of
+  `16af2ff0b` showed that the command doors then accepted it into a
+  committed operation, against the rule to validate when the command is
+  created.
+- A second copy of the size and room checks in `is_sane`: it would give
+  two rules that can drift, and `is_sane` gives no name.
+- An `Edge`-only approach-distance law: there is none in the code. The
+  stylus laws (`stylus_hits`, `stylus_reach_hits`, `search_advisory`)
+  judge each move of each mode, so the rectangle touches get the same
+  limits as the Edge touches without a mode branch.
+
+**Cost to change later.** A tolerance on the size, or a `SIZE ERROR`
+label in place of `DIA ERROR` for a rectangle, is a change to #6143's
+record and to `tormach.cps`, shared by the round modes. Another post
+reports sizes when its `onProbeResult` reads `Sizes`.
+
+## #6168 - Rotary Offset refuses when stock stands and no level beside the model cut
+
+**What was decided.**
+
+1. *The rule.* Rotary Offset uses the 3D Pocket ladder in the unwrapped
+   frame. The run refuses by name only when all four hold: the ladder's
+   `NO_LEVEL_ON_MODEL` note is present; the stock's radius is more than
+   0.05 mm past the part's max radius; an interior station of the
+   part's OUTER skin (not an end cap) sits more than 0.05 mm under that
+   max; and no
+   developed feed goes below that max, so the recess is not cut. A
+   sleeve around a constant-radius bar is stock above the skin. The
+   levels above clear it, the note stays, and the run reads ok. The
+   sentence is the app arm's: the note, then "so the stock beside the
+   model stays standing - use a smaller tool, or pick the area to
+   clear". The error is `GenError::Invalid` with the moves as a ghost.
+   The wrapped entries ghost the world path. The developed entry ghosts
+   the path it returns.
+2. *Where.* The check is in `multiaxis::rotary_uncut`, after the ladder
+   and after the world exit. The ladder still does not refuse by itself:
+   it does not know the stock. The app's 2D `stock_beside` is the wrong
+   reading here. The unwrapped stock beside the model is an interior
+   recess the developed feed never enters, under a stock radius past
+   the part's max.
+3. *What stays ok.* No stock, or stock that does not stand past the
+   part, keeps the note and returns ok. A constant-radius bar with a
+   larger stock sleeve keeps the note and returns ok, also when it is
+   a tube whose bore steps (review of PR #6381): a vertex counts as
+   outer skin only when no facet that reaches the floor lies past it on
+   its own radial ray. The facet's vertices are judged, not the hit
+   point, so a coarse outer wall's chord still covers the bore. The ray
+   starts 1e-6 of the station span to each side of the vertex, never on
+   its station, and the vertex is open when either side is open: a
+   square-walled groove's floor vertex sits on the rim station, where
+   the outer wall's top edge would graze the ray and cover it (second
+   review of PR #6381). Dropped: exclusive edges in the hit test, which
+   would also let a ray slip between two facets of a real wall. A recess the
+   feed does enter stays ok. A partial skip, where a level beside the
+   model still cuts, never carries `NO_LEVEL_ON_MODEL` and stays ok.
+4. *Cache.* `operation/stamp_6168.rs` salts a Rotary Offset
+   (`rotary-uncut-6168`). No other kind's stamp moves.
+   `GENERATOR_OUTPUT_VERSION` stays 6. The old Wrap rough of
+   `examples/catalog/multiaxis/wrapped` (stepdown 1.0, leave 0.3) refuses
+   by the sentence above: its levels sit at 10.3 and 9.3, and the 9.3
+   level is too narrow. The case is rebuilt with new levels (item 5), so
+   the three saved caches read Ok, and the ignored heavy `regenerates`
+   and `rebuilds` of the case pass.
+5. *The case is updated.* Done-means item 2 of #6168 ("refused and its
+   case updated") is met in this PR (pre-check of PR #6381). The case
+   keeps the tool `BN-0600`, its feeds and `expect = "post"`. Wrap rough
+   changes two numbers: the stepdown from 1.0 to 0.25, and the stock to
+   leave from 0.3 to 0.1. The levels are then 10.85, 10.6, 10.35, 10.1
+   and 9.85. The 9.85 level is in the groove, 0.15 mm under the 10 mm
+   skin: its recorded tip radii are 9.842 to 9.851 mm, within 0.4 mm of
+   X0. That is a developed feed below the part's max, so the run reads
+   ok by the rule of item 1. The rule did not change.
+   - *Why both numbers.* The ladder fits a level by the flat law: the
+     groove's width at the level less the leave must hold the tool's
+     6 mm plus the leave on each side. With a leave of 0.3 the lowest
+     level that fits is above the skin, at each stepdown. With 0.1 it
+     is near 9.7. A stepdown of 0.25 puts one level on the skin's
+     allowance (10.1) and the next in that window (9.85).
+   - *Records.* `wrapped.camproj` and `wrapped.nc` come from `cargo
+     xtask catalog --case multiaxis/wrapped`. The README has the new
+     numbers. `stamp_6168_tests` pins the two sides: the case as
+     committed generates, and the same project with the old two numbers
+     refuses by name. The case test pins the groove level in the posted
+     program.
+   - *Cost.* The rough has five levels, not one. `wrapped.nc` grows
+     from 10765 to 17366 lines. The plain skin keeps 0.1 mm for the
+     finish, not 0.3 mm.
+   - Dropped: a smaller rough tool (it needs a tool and feeds from a
+     cited source). Dropped: `expect = "refusal"`, because that removes
+     the catalog's only posted A-axis program.
+
+6. *Merge with #4967 (refresh of PR #6381, 2026-12-13).* Main's #4967
+   made the Rotary Offset words name Rotary Offset, not the 3D Pocket
+   ladder, and pinned it with
+   `rotary_offset_allowance::the_skipped_levels_note_names_rotary_offset`:
+   a grooved bar (groove 2 mm wide) in a larger stock cylinder, leave 0,
+   read ok with a note. That case is the case of this issue: every level
+   beside the model is too narrow, and the stock stands beside the
+   groove. The law of #6124 and #6168 wins: the test now expects the
+   refusal. The refusal keeps #4967's naming: its sentence starts
+   "Rotary Offset cut no level beside the model", with the ladder's
+   words after it (the ladder's own note still says "3D Pocket"; only
+   the refusal renames it). `stamp_6168_tests` reads the same words.
+   Dropped: keeping the note-and-cut on main's case (it is the silent
+   "ok" that #6168 forbids); and a new case for the note (a part whose
+   skipped levels leave no stock beside it already reads ok by item 3).
+
+7. *V-groove (review of PR #6381, 2026-12-12).* The radial cover test
+   took any hit facet with one vertex at the outer radius as a cover.
+   At the single floor station of a V-groove, the ray from the floor
+   meets the groove's own sloping wall, whose far vertex is on the
+   outer skin, so the groove read covered and the run read ok. A hit
+   facet now covers only when its radius AT THE HIT reaches the floor:
+   the vertex radii blended by the hit's barycentric weights. A chord
+   of a coarse outer wall still reads as that wall (all its vertex
+   radii are the wall radius, so no chord sag), and a sloping groove
+   wall reads its own depth at the floor station. Pinned:
+   `a_narrow_v_groove_is_refused`, `an_asymmetric_or_wider_v_groove_is_refused`
+   (asymmetric, 64 segments, wider, off-centre), and
+   `a_v_shaped_bore_under_a_plain_outside_is_not_stock_beside_the_model`.
+   The catalog `wrapped.nc` output is unchanged by this. Dropped: the
+   exact hit-point radius (a 16-segment r5 chord sits at r4.90, under
+   the 0.05 mm floor, so a plain covered bore would refuse); a minimum
+   hit distance (any distance is tuned to one wall slope); the
+   outermost-hit radius alone (same chord sag problem).
+
+8. *Bar length (review of PR #6381, 2026-12-13).* The station offset
+   of the cover ray was a fixed fraction of the bar length. On a
+   2,400 mm bar it was 0.0024 mm, wider than a 0.001 mm V-groove, so
+   both rays started outside the groove, hit the outer wall, and the
+   run read ok. The offset of each vertex is now also at most a quarter
+   of the smallest station extent of the facets that have that vertex,
+   so the ray stays inside the vertex's own feature for each bar
+   length. A vertex whose feature is too small for a ray beside it
+   (offset under 1e-12 of the station scale) counts as open: the run
+   refuses by name, it does not read ok. Pinned:
+   `a_v_groove_is_refused_for_each_bar_length_and_groove_width` (bar
+   24 mm and 2,400 mm, groove 0.001 mm and 0.1 mm). Dropped: a fixed
+   absolute offset (a groove narrower than it reopens the same hole);
+   a ray on the vertex station itself (the square-groove rim case of
+   item 7's review). Item 9 renames the pin.
+
+9. *Shallow V-groove (review of PR #6381, 2026-12-13).* Inside the
+   feature was not enough: a 0.06 mm deep, 0.001 mm wide V-groove on a
+   2,400 mm bar read ok, because the steep wall at the ray's offset
+   rose over the cover floor. The offset of each vertex is now also at
+   most half of its clearance under the floor divided by each own
+   facet's rise per station on the vertex's meridian (`|n.axis| /
+   |n.dir|`). So a sloping wall at the ray stays under the floor, for
+   each depth, width and bar length. A facet that rises with no station
+   run gives offset 0, and the vertex refuses. Pinned:
+   `rotary_uncut_v::a_v_groove_is_refused_for_each_depth_width_and_bar_length`
+   (floor r3.1 and r4.94, groove 0.001 and 0.1 mm, bar 24 and 2,400
+   mm); with the clearance bound removed it goes red. The V-groove
+   tests moved to `rotary_uncut_v.rs` (400-line files). Dropped: halving
+   the offset until the cover fails (many more rays for each covered
+   bore vertex); refusing each vertex under a steep facet (refuses the
+   covered V-bore).
+10. *End-only tessellation (audit and review of PR #6381, 2026-12-13).*
+    `recess` checked only interior mesh vertices (`v_lo + inset < v <
+    v_hi - inset`), so a full-length V-keyway tessellated with vertices
+    only at the end stations read ok with stock standing.
+    `rotary_uncut_surface::facet_sample` now also clips each facet that
+    reaches under `floor` to `[v_lo + inset, v_hi - inset]` and
+    `r_blend <= 0.5 * (r_min + floor)`, and tests its interior centroid
+    with the same `point_open` cover-ray rule and station-slope bound
+    (`dv_bounds` and `0.5 * clear * across / along`). Using blended
+    vertex radii keeps coarse outer cylinder chords (`revolve(16, ...)`)
+    above `floor` while catching end-only straight, shallow and oblique
+    keyways, and keeping covered end-only bores ok. Pinned:
+    `rotary_uncut_v::an_end_vertices_only_v_keyway_is_refused` (floor
+    r3.0 and r4.90, both `rotary_offset_in` and
+    `rotary_offset_developed`),
+    `rotary_uncut_v::an_end_vertices_only_oblique_v_keyway_is_refused`,
+    `rotary_uncut_v::an_end_vertices_only_v_bore_tube_stays_ok`, and
+    `rotary_uncut_v::a_stepped_shaft_windowed_to_its_smaller_plain_section_stays_ok`.
+    `rotary_uncut_surface::window_rho_max` computes `rho_max` inside
+    `[v_lo, v_hi]` so a stepped shaft windowed strictly to a smaller
+    constant-radius section reads ok rather than comparing against an
+    out-of-window shoulder.
+    `rotary_dflat::a_d_flat_bar_wraps_in_every_placement` had an r5.8
+    through-end flat (`z = ±20`, outside `±12`) whose 0.5 mm stepdown
+    skipped every level beside the flat (`5.9 mm` has zero pocket width
+    at `5.8 mm`, `5.6 < bottom_z`) and only passed because no vertex sat
+    inside `±12`; updated it to wrap with D1.5 and stepdown 0.15 (which
+    cuts into the r5.8 flat at `6.00 mm`), and pinned the stepdown 0.5 D2
+    refusal by name.
+    Dropped: testing raw Cartesian chord-midpoint radii (same 16-segment
+    cylinder chord-sag false positive as item 7).
+    Item 11 changes three parts of this item: the window interval, the
+    place of the D-flat refusal pin, and the offset 0 of item 9.
+
+11. *Flatness by the part's size, the window interior, the D-flat pin
+    (safety-floor review of PR #6381, 2026-12-13).*
+    - *The false refusals.* A stepped-bore tube under a plain r5 outside
+      refused when it was turned (30 deg about X, or laid at 20 deg in
+      XY) and when its bore step had a 1e-11 mm bevel. A turn spreads
+      the stations of a radial face by about 1e-15 mm. The exact tests
+      `e > 0.0` and `q_vmax <= q_vmin` then read the face as a wall that
+      rises with no station run, gave the cover ray offset 0, and the
+      vertex counted as open with no ray cast.
+    - *The rule now.* `rotary_uncut_surface::flat_tol` is 1e-12 of the
+      part's size: the largest coordinate, station, radius or window
+      span. A facet that can cover (one vertex reaches the floor) is
+      axially flat when its station extent is at most that tolerance,
+      as the review asked. A facet that cannot cover (each vertex under
+      the floor) is flat when the ray bound it would give is at most
+      that tolerance: a quarter of its extent in `local_side`, the
+      sample's `dv_bounds` in `facet_sample`. Only a facet that can
+      cover bounds the ray by its slope. `point_open` uses the same
+      tolerance for "too small to cast a ray". So a facet under the
+      floor never gives an offset too small to cast, and a bore under a
+      plain outside is judged by its ray in each placement.
+    - *Why the wider test for a facet that cannot cover.* With the
+      extent test alone, a bore-step bevel between 1 and 4 times the
+      tolerance (3e-11 mm on the 24 mm tube) still refused: not flat,
+      and a quarter of it too small to cast. The reading with that one
+      rule for each facet is red on
+      `a_bevelled_bore_step_is_not_stock_beside_the_model` at 3e-11.
+      Such a facet cannot hide a point: its blended radius is under the
+      floor at each hit. Its bound only keeps the ray inside the
+      feature. A feature narrower than 1e-12 of the part holds no
+      stock that a tool removes.
+    - *What stays refused.* A facet that can cover keeps the slope
+      bound and the offset 0 of item 9 unless its whole extent is
+      rounding noise. The outer grooves stay refused in each placement
+      and with each wall bevel.
+    - *Window.* `window_rho_max` read the closed interval `[v_lo,
+      v_hi]`, and `recess` the interior. A stepped shaft windowed flush
+      at its shoulder (r6 on -16..4, r5 on 4..20, window 4..20) read
+      r6 from the shoulder face that only touches the window, and
+      refused the plain r5 section. Both now read
+      `rotary_uncut_surface::interior`: the ends moved in by
+      `max(1e-9 * span, 1e-9)`, and a facet with `vmax <= lo` or
+      `vmin >= hi` is outside.
+    - *400-line files.* The shallow through-flat refusal moved from
+      `rotary_dflat::a_d_flat_bar_wraps_in_every_placement` to
+      `rotary_uncut_v::a_shallow_through_d_flat_that_no_level_cuts_is_refused`.
+      `rotary_dflat.rs` is 411 lines, as on main: this PR adds no line
+      to it. Not done here: a split of that file under 400 lines. It
+      was 411 before this PR, and a split is a change of its own.
+    - *Pinned.* `rotary_uncut_flat` (new file):
+      `a_turned_stepped_bore_tube_is_not_stock_beside_the_model` (four
+      placements),
+      `a_bevelled_bore_step_is_not_stock_beside_the_model` (bevels 1e-14
+      to 0.2 mm, standing, tilted and laid),
+      `a_bore_groove_up_to_the_floor_is_not_stock_beside_the_model`
+      (walls that can cover, and sloped walls 1e-11 mm under the floor),
+      and the controls
+      `a_turned_outer_groove_on_a_tube_is_still_refused` and
+      `an_outer_groove_with_bevelled_walls_is_still_refused`.
+      `rotary_uncut_v::a_stepped_shaft_windowed_flush_at_its_shoulder_stays_ok`.
+      Mutations, each red: no facet samples (the two end-only keyway
+      pins, the D-flat refusal pin, the bevelled-wall control); the
+      part's whole `rho_max` in place of the window's (the two stepped
+      shaft pins); tolerance 0 (the bore groove pin, turned); the
+      extent test for each facet (the bevel pin at 3e-11); the slope
+      bound from each facet (the bore groove pin, sloped).
+    - *Found, not changed.* A bore-step bevel of 1e-6 to 3e-6 mm on a
+      bar tilted 30 deg about X is refused by the wrap's closed-solid
+      check ("the mesh is open"), before this refusal is read. That is
+      the vertex weld of `rotary_seam`, which this PR does not touch;
+      the refusal is by name. The bevel pins do not read that band.
+    - Dropped: the extent test for each facet (red, see above); an
+      absolute tolerance (a long bar's rounding passes it); skipping
+      each facet that cannot cover in `local_side` (its extent keeps
+      the ray inside a narrow groove's floor on a long bar, item 8).
+
+**Why.** A result that leaves the stock cylinder standing at every
+level beside the model must not read ok (Prime Directive). #6156
+refuses that case for 3D Pocket and Multi-Axis Rough and leaves Rotary
+Offset as this follow-up.
+
+**Considered and dropped.**
+
+- Calling `open_side::uncut_beside` from the Rotary Offset arm. That
+  test is a 2D silhouette. The unwrapped stock is a radius.
+- Refusing inside the ladder. The same ladder serves a part whose
+  stock is its own skin, and those levels above the model are the cut.
+- Refusing on the note plus an outer stock radius alone. That also
+  refuses the allowance sleeve around a constant-radius bar, whose
+  levels above the skin are the cut.
+
+**Cost of a change.** The 0.05 mm margin is the app's wall margin. A
+different margin, or a refusal that also fires when the stock is the
+part's own radius, changes which runs read ok.
+
+## #6172 - LinuxCNC measure-only probe: the deviation shows before its stop
+
+**What was decided.** In `assets/posts/linuxcnc.cps`, a Probe operation that
+writes no work offset (`set_wcs` none) now writes, for each probed axis:
+
+1. the deviation `#19n`,
+2. `o<n> if [#<_task> EQ 1]`, `(DEBUG, PROBE <axis> ERROR #19n <unit>)`,
+   `o<n> endif`,
+3. the tolerance test and its `M2`, as before.
+
+The closing stop of a measure-only result reads
+`(MSG, CHECK PROBE RESULT IN THE DEBUG LINES)` and then `M0`. The set-WCS
+path (G10 L20) is not changed: its O numbers, its guard and its text stay the
+same, because the new O number is taken only on the measure-only path.
+
+**Why.** The LinuxCNC G-code reference says a `(DEBUG, ...)` comment puts in
+parameter values and a `(MSG, ...)` comment shows its text as written. Before
+this change the `M2` of an out-of-tolerance axis came before that axis's
+DEBUG line, so the operator never saw the value that stopped the program. The
+DEBUG line had no `#<_task>` test, so the UI preview (`#<_task>` = 0) printed a
+value that was not probed. The MSG line showed the literal text `#190..`.
+This is the same fault set as #6140, #6141 and #6142 on the Tormach post.
+
+**Considered and dropped.**
+- One `#<_task>` block that holds the DEBUG line and the tolerance test
+  nested inside it: it gives the same result with one O number less, but a
+  nested O block is harder to read on the control, and the flat form matches
+  the existing guard of the set-WCS path.
+- Changing the out-of-tolerance MSG text (as open PR #6148 does for Tormach):
+  the issue does not ask for it, and the text has no `#` parameter.
+
+**Cost to change later.** Low. No golden holds a LinuxCNC probe program. The
+pins are in `crates/post/tests/script_probe/probe_g10_l20.rs` (text, and runs
+in the test LinuxCNC model with negative controls). Not run on a real
+LinuxCNC control.
+
+## #6182 - The feed pass sweeps the tip that the level fit reads
+
+**Decided.** `optimize_feed` lowers its sim with `Stock::subtract_tip` and the corner radius of
+`Pocket3DParams` (`links.approach.tool_corner`), as the rest leg does since #4967. A corner of 0
+is the flat call, so a flat end keeps its feed words byte for byte.
+
+**Why.** A flat sweep takes the cusps and the round floor corner that a ball or a bull nose
+leaves. The next engagement read then sees less material than the tool meets.
+
+**Effect.** The law scales each bite by `median / engagement`, so the change can go either way.
+On the pin's round pocket (8 mm tool, 4 mm stepover, two levels, 922 planar cuts):
+
+- Ball nose: the flat sweep slowed 4 cuts to 333 mm/min of 500. The tip sweep reads the cusps in
+  every ring, the median load rises to the first ring's load, and no cut is slowed.
+- Bull nose (2 mm corner): the flat sweep slowed 4 cuts; the tip sweep slows 68 (to 455 or
+  357 mm/min). 72 feed words change.
+
+No feed is above the programmed feed or below `FFO_FLOOR`, as before.
+
+**Dropped.** A separate engagement read at the tip's height: the chord reads the material above
+the tip, as before.
+
+**Cost to change.** Small: one call in `optimize_feed`. This supersedes the line "`optimize_feed`
+... still read a flat end" of the #4967 entry.
+
+## #6205 - Omit `CompSpan` when `G40` is a Z-only retract before program end
+
+- **What was decided:** When `comp_end` flushes a `G40` Z-only retract (`cancel == None`) at `M30`, `M2`, or EOF, `lay_down` emits the cutter-centre moves and records an explicit `toolpath.notes` entry (`compensation: G40 on a Z-only retract before program end has no XY cancel move - programmed contour span omitted`) instead of constructing an unchained `CompSpan` for `push_comp` to drop.
+- **Why:** By `CompSpan::is_sane`, a `CompSpan` must chain onto its surrounding cutter-centre moves (`p1.to == c1.to`). Without an XY cancel move after `G40`, the cutter centre ends at the offset XY while the programmed contour ends at the programmed XY. Fabricating an XY cancel move would invent machine motion that is not in the NC program, and weakening `is_sane` would let unchained spans reach downstream consumers (`post`, `stitch`).
+- **What was considered and dropped:**
+  1. Synthesizing a zero-motion or fake XY cancel move in `programmed` or `centre` — rejected because it corrupts either the simulated centre path or the programmed contour.
+  2. Relaxing `CompSpan::is_sane` for trailing spans — rejected because downstream post/stitch code relies on `p1.to == c1.to`.
+- **Cost to change later:** Low; isolated to `crates/gcode/src/comp.rs::lay_down` and `crates/cl/src/cl/comp.rs::CompSpan::is_sane` if open-ended spans are ever modelled explicitly.
+
+## #6233 - A chord end resting a rounding off another chord's interior is a touch
+
+**What was decided.** The fix goes in the crossing law (`crates/sim/src/verify/crossing.rs`), not
+in generation. The issue named both places and did not choose. A pair that `proper_cross_touch`
+reads as a crossing is now read as a touch when one chord's end point lies within `CROSSING_TOUCH`
+(1e-9 mm) of the other chord's interior AND the walk does not pass through there. The walk passes
+through when the chord's other end and the walk's far point past that end stand on opposite sides
+of the other chord, each farther than the touch. This is the test that `arc_wall.rs` `through()`
+already makes for a vertex on a trace (#1659). The walk's far point is the far end of the joined
+neighbour Feed chord (joint within the touch). Neighbours shorter than the touch are skipped, up to
+8 of them.
+
+The exact sign stays the law in every other case:
+- the walk passes through (the #1134 pass-through probe still reports);
+- the end has no joined walk past it (a rapid, the path's end, or a gap of even 2e-9 mm, so
+  `a_joint_just_past_the_touch_keeps_the_exact_reading` holds);
+- the other chord is shorter than the touch;
+- the end is farther than 1e-9 mm from the other chord.
+
+**Why.** A ring Bore ends each ring exactly on the keep-down link back to the centre. Turned by an
+angle with no exact f64 sine (30, 45, -17.3 degrees), the ring's end lands a picometre off the
+link's interior, and the exact sign reads a crossing. No snap like #5651's can carry these angles.
+Before the fix, the pin at 30 degrees read `Crossing` on the Rough (moves 34, 35, 36 against 43,
+and so on, ring by ring), and the unturned op read none. After the fix all three angles read the
+same as no turn. Judging in the generation frame would need the frame threaded into verify for
+every operation, which is a larger change. The law fix only ever removes a crossing where an end
+lies within 1e-9 mm of the other chord and the walk turns back there or runs along it.
+
+**What it accepts that the exact sign did not.** A walk that reaches a chord within 1e-9 mm, runs
+along its line and leaves on the other side further on is not reported at that vertex. The exact
+sign never reported that either when the vertex lay exactly on the line (collinear overlaps keep
+the exact reading). So the law now reads the rounded case the way it reads the exact one.
+
+**Pins.** `crates/sim/tests/gouge_laws/crossing_touch.rs`:
+`an_end_resting_on_a_chord_a_picometre_off_is_a_touch`,
+`an_end_a_picometre_through_with_no_walk_past_it_keeps_the_exact_reading`, plus the existing
+#1134 probe. `crates/app/tests/wcs_rotation_carry/quarter_turn.rs`:
+`ring_bores_verify_the_same_under_an_off_quarter_turned_wcs`.
+
+## #6234 - a contour lead may not cross its own ring
+
+**Decided (unattended, issue worker):** the contour lead fit (`lead_fit.rs`)
+refuses a lead-in or lead-out, at each size of its shrink ladder, that
+properly crosses the ring's own walk - the same law as the room law, so
+such a lead shrinks on, and where no size fits at the seam the existing
+reseat moves the ring start to the middle of a long straight run. The
+crossing test flattens the walk once per window and the lead per try,
+tests only ring chords whose box meets the lead's, and reuses the
+lead-in/lead-out crossing predicate of `contour_entry.rs` (extracted as
+`chords_cross`). Touching at the seam is contact, not crossing.
+
+**Why:** the room law lets a lead sample stand up to the slack (5 um)
+past the legal center region, and that region's boundary may stand past
+the fitted ring arcs too. On a tight cutter-center corner arc (a pocket
+whose fillet is only slightly larger than the tool radius) the seam can
+land on that arc; the 1 mm arc lead shrank to 0.125 mm, nearly the arc's
+own radius, and the shrunk arc ran across the ring's closing arc. The
+verifier reports that as two feeds crossing in XY. Made-up part:
+30 x 20 pocket, R3.2 fillets tessellated in 3 chords, 6 mm tool, Inside,
+climb, Arc lead 1 mm, tolerance 0.01 - feeds [3, 21] crossed on main
+d23aee9c4. Unturned already: the work frame turn of the report only
+changes which seam is chosen.
+
+**Considered and dropped:** tightening the slack (would refuse leads on
+every curved wall where the offsetter's flattening stands past the arc);
+reshaping the arc lead to the ring's curvature (a new lead shape, more
+than this issue needs); checking only the shrunk sizes (a full-size lead
+can cross the same way). The note text stays "leaves the legal cutter
+region - shrunk to"; a crossing is read as part of that room.
+
+**Cost to change later:** local to `lead_fit.rs`; removing the check
+restores the old leads. Toolpaths change only where a lead crossed its
+own ring.
+
+**A pinned refusal this changes (merge with main dd3cf7ba7):**
+`solid_law_goldens::a_lead_on_the_rings_own_circle_is_refused`, added by
+#862 (commit a78f977ef), pinned the R6 bore with 3 mm leads on the r = 3
+cutter-centre ring as refused by the verifier's crossing law - for the
+Arc lead, crossings [17, 20], [18, 21], [40, 43], [41, 44]. That is this
+issue's defect on another part: the lead fit kept a lead that crosses
+its own ring. With this change the fit shrinks the arc lead to 1.5 mm,
+the program verifies clean, and both shrinks are named in the notes
+(never silent). The test is now
+`a_lead_on_the_rings_own_circle_is_shrunk_or_refused`: the Arc lead
+must verify clean and name both shrinks; the Tangential lead keeps its
+eight crossing pairs, unchanged - its lead-in and lead-out meet at the
+seam (repaired after the fit by `contour_entry`), which this fit does
+not see, so the gate still refuses it. A refusal stays a refusal.
+
+## #6238 - The Issues card shows the post gate's stock-sim refusal before Post
+
+**Decided:** a new row source, `issues_card/sim_rows.rs`, reads the post
+gate's stock-sim clause (`posting::sim_clause`) and adds a Failed row with
+the gate's own text for its refusal (a gouge only the sim finds, a cut into
+a kept part, a program nothing judged) and a Note row for a line the sim
+did not judge. The sim runs only where the collision check would pass on
+the stored warnings (every operation judged, no stored hit), the same rule
+as the Checks tab's collision row (#6259). One reading, cached under the
+Checks rows' key (`checks_cache::Key`), serves the Issues card, the pill
+and the Checks tab, so a still frame runs no sim and the Checks tab no
+longer runs a second one. The rows' fix is a new `Fix::ShowChecks`
+("Show checks"), which opens the Checks tab.
+
+**Why:** the Checks tab already stopped saying "passed" for such a gouge,
+but the Issues card and its pill had no row: a user who reads only the
+pill saw no issue while the post would refuse (Prime Directive: a verdict
+display with a missing input). The gate stays the one binding verdict; the
+rows only report it, and the gate never reads this cache.
+
+**Dropped:**
+- Running the sim on a background job: a larger change (a job, its result
+  slot and a "checking" state for the row). The sim runs on the UI thread
+  once for each change of the key, as the Checks tab already did while the
+  card was open; it is named `issues_sim` for the frame-cost probe.
+- Reading the sim only when the card is open: the pill would then count no
+  failed row while the card is folded, the same fault this issue reports.
+- A fix that opens an operation page: the sim's refusal is about the
+  program, and an operation page shows no warning for it.
+
+**Cost to change later:** small. The row source is one file; moving the sim
+to a background job changes only `sim_rows::clause`.
+
+## #6262 - 2D Contour: the wall arc's capped drop at a next level names its stand-in
+
+**Decided.** Where the wall-side arc entry (`contour_entry::wall_arc`) feeds
+from the rapid's stop down to the arc top, and that plunge is into stock
+the path has not cleared (`plunge_law::into_solid`, over the stock
+footprint, the tool centre-cutting), the plunge is a named stand-in dive:
+the same `entry:` note and `STAND_IN_DIVE_NOTE` marker that
+`entry_warn::contour_stand_in_dive` writes for a later ring link (#6254),
+with the asked entry `Arc`. The motion is kept. A tool that is not
+centre-cutting is already refused by `contour_link::guard` at the arc's
+axial drop, and then no stand-in note is written.
+
+**Why.** The issue's "Done means" allows the arc from cleared stock, a
+named stand-in, or a refusal. A centre-cutting tool may legally plunge, so
+the drop stays and is named (Prime Directive: no silent plunge into solid).
+The site is the wall arc's own drop, not the ring-to-ring link #6254
+names, and `wall_arc` is the one function both the plain contour and the
+avoid contour call. The note reuses the #5730 warning, so the app sees it
+with no new warning kind.
+
+**Dropped.** Moving the arc start onto a column the level above cleared:
+that changes the lead geometry (a new start, a new chord, a new room
+proof) for every later level, a larger change than the issue requires.
+A refusal was dropped: the plunge is legal for a centre-cutting tool.
+
+**Output contracts.** The motion is unchanged; only advisory text moves.
+The kernel baseline `kernel_contour_outside_arc_lead.cl` gains two
+`; note:` lines (the named dive at Z -2 and the stand-in summary) and no
+motion line. The app checks of the reported outside contour
+(`wall_arc_entry`) now allow the one `StandInDive` advice, with its dive
+count equal to the named dives, and still fail on any other warning.
+
+**Cost to change later.** Low: the stand-in is one call in `wall_arc`. An
+arc that starts in cleared stock would replace the plunge, and the note
+would disappear with it.
+
+## #6264 - Swarf proves each rapid under a lean for its whole move
+
+**Decided.**
+
+1. The swept flank guard of #6232 (`stamp_between::guard_between`) now
+   judges rapids too. A rapid that leans at either end is proved by a
+   rapid model of its own (`stamp_rapid::rapid_proved`), not by the
+   tip-linear model of a cut. The first rapid that is not proved refuses
+   the path by name ("swarf rapid between its move ends at move N ..."),
+   with the path as the refusal's ghost. An upright rapid (upright at both
+   ends) is not judged here, as before.
+2. The rapid model: a posed rapid posts under tool-tip control (the posts
+   refuse a tilted move without it, `fanuc.cps` `tilt`), so the control
+   moves the tip on the programmed axes X, Y, Z of the part frame. Each
+   axis runs monotone from its start to its end. A straight G0 and each
+   dogleg order are such paths, so the tip stays in the axis-aligned box
+   of the two move ends. No machine setting says if G0 is straight or a
+   dogleg, so the model covers both.
+3. A held pose (the rapid ends on the bit-identical axis it starts on,
+   item 10): the union of the flute columns of
+   all tips in the box is a zonotope (the box plus the column segment).
+   The proof is exact, not sampled: a facet vertex in the zonotope fails,
+   and the exact triangle-triangle distance of `stamp_sweep` reads the 24
+   parallelograms that hold its boundary (6 box faces at each end of the
+   segment, 12 box edges swept along it). The floor is `r - tol` (less
+   the 0.1 micron slack of #6232), the floor of a cut: a rapid that leaves
+   a contact starts at the cut's own tolerance.
+4. A pose turn (review of PR #6282): the axis path between two poses is
+   the machine's. Its rotary joints can swing the axis through a
+   downward direction between two upward poses while tool-tip control
+   holds the tip (an A-outer head, A170 B110 to A10 B10: at A114 B75 the
+   axis is [0.966 -0.236 -0.105]). The plan knows no joint, so the proof
+   bounds no axis. It bounds the tool: each point of the ball, flute,
+   shank and holder stands within the tool's reach `rho` of the tip (and
+   of the ball centre), whatever the axis - `rho` is the stack's length
+   (at least `2 r`) plus its widest radius (`stamp_rapid::reach`). The
+   tip stays in the box of the move's two ends, so a turn is proved only
+   where each facet stands `rho - tol` off that box (the exact distance of
+   item 3, with the box as a zonotope of zero segment). A tool with no
+   finite, positive stack length proves no turn: no length is assumed.
+   The swarf op takes the stack from its tool (`swarf5d(.., stack)`, the
+   app's `shank_of`, the same stack that stage F's dodge and the
+   verifier's law (c) read).
+5. The turn lift (`stamp_rapid::lift_turns`, run on the linked path): a
+   rapid that turns where the turn rule does not prove it (with the
+   floor at the full radius `r`) rises straight up under the pose it
+   holds until both tips stand `rho` (plus 0.01 mm) over the part's
+   top, turns there, and comes straight down under its new pose. This
+   covers each turning rapid, the link swings of `link_swings` and the
+   plan's own turns at the clearance plane alike, so `link_swings` keeps
+   its single swing as before #6264. A straight rise or descent under a
+   held pose moves one axis, so the guard proves it exactly, or refuses
+   it by name (a column that meets the part on the way). A turn with no
+   finite reach is not lifted, and the guard refuses it by name. Swarf
+   adds a note with the count of lifted turns.
+6. `multiaxis::rapid_in_air` is public: the pinning test reads the guard
+   on each rapid of the open tube. It and `swarf5d` /
+   `swarf5d_advanced` take the tool stack (a breaking change of these
+   public signatures inside the workspace; each caller passes its tool).
+7. Pinning tests:
+   - `swarf_rapids::every_rapid_under_a_lean_on_the_open_tube_is_in_air_or_refused_by_name`:
+     an independent reader (the column of each tip on the straight line
+     and on the six dogleg orders, against the tube's exact distance)
+     finds 81 of 856 rapids under a lean in the wall (the plan's own
+     rapids past the tube's ends). The guard proves none of them, and
+     swarf refuses the tube by name. The guard proves each of the 181
+     link swings past 30 deg, each lifted the tool's reach off the tube
+     (the test reads each tip of each proved turn at least `rho - tol`
+     off the tube).
+   - `swarf_rapids::the_rapid_past_the_tube_end_under_a_lying_pose_is_not_proved`:
+     the rapid of the finding.
+   - `swarf_rapids::a_turn_between_two_up_poses_over_the_tube_is_proved_only_by_the_reach`
+     and `stamp_rapid::tests::a_turn_between_two_up_poses_whose_joints_swing_the_axis_down_is_not_proved`:
+     the review's case, with its numbers (the flute's centreline meets
+     the facet at (18.351190, -4.492074, 0), 18.998550 mm from the tip
+     at (0, 0, 2)). Both are red under the endpoint rule of the first
+     head (it returned `Clear`).
+   - `stamp_rapid` unit tests: a rapid that is clear on its straight line
+     but in on a dogleg is not proved; a retract along the normal and a
+     single-axis move at the contact height are proved; a facet wholly
+     inside the swept columns is caught; a turn is proved beyond the
+     tool's reach over or beside the part whatever its poses (a pose
+     straight down included) and not a millimetre inside it; a stack with
+     no length or a NaN proves no turn; the lift rises a turn within the
+     reach, proves its rise and turn, and refuses a descent whose column
+     meets the part; bad input fails closed; the guard refuses by name.
+8. The blade posts and verifies clean as before (the app's
+   `swarf_generates_blade_lying_axes_and_verifies_clean` and
+   `advanced_swarf_adds_the_coarse_rungs`, with the pivot law's rapid
+   contract: a lifted swing keeps its pivot, since both ends rise by one
+   height and the rise restates the held pose; and
+   `swarf_pose_continuity` with its link ratchets). The five-axis
+   catalog example's swarf op lifts 16 turns (item 10) to Z 169.01 or
+   over it (its part's top plus the reach of its BN-0600 stack; both
+   ends of a turn rise by one height), and still verifies clean;
+   its `.nc` and `.camproj` are regenerated with `build.camscript`.
+9. The swarf stamp salt (`stamp_swarf::salt`) gets a third era after
+   #6021 and #6232:
+   `swarf-ruled-flank-6021+between-ends-6232+rapid-reach-6264`: a swarf cache saved by a
+   build without the lift (its turns not lifted) reads Stale, and the
+   post refuses it until the op is generated again.
+10. A held pose is the same bits, not an angle under an epsilon (second
+   review of PR #6282 at 30fc74b51). The head before read a turn under
+   1e-6 rad as held. Two such axes can round to two 0.001 deg angle
+   words on the two sides of a joint branch: on the shipped tilt head
+   (A about X carries B about Y, each -120..120) the joint rule of
+   `cl::tilt_chain` keeps the branch nearest the held joints until its
+   A word leaves the travel at 120.001, then takes the other solution,
+   A 180 deg and B 50 deg away. A rapid is no cut, so the rule's
+   continuous-branch refusal does not apply to it. The plan knows no
+   joint and no travel, so it cannot tell which close pairs are such
+   pairs. `stamp_rapid::same_pose` therefore reads a rapid as held only
+   when each component of the two axes has the same bits (a move that
+   states no pose holds the pose before it, and reads as held). Then each
+   pure reading of the axis - the setup's turn, the angle words, and the
+   joint solution chosen from the held joints, which is the solution
+   already held - is the same, across the word's rounding and the
+   travel limits. Each other rapid is a turn (item 4): proved by the
+   tool's reach, lifted by `lift_turns` (item 5, the same test), or
+   refused by name. A turn under 0.05 deg is refused with its own text
+   ("restates its pose on an axis that is not the one it holds ... two
+   rotary joint branches"), since "pose turn 0.0 deg" alone would not
+   say why. Pinned by
+   `stamp_rapid::branch_tests::a_rapid_across_a_rotary_branch_is_a_turn_however_small`
+   (the pair is found by walking the head's A joint over +120 with
+   `cl::tilt_chain::Chain::solve`; the axes differ by under 1e-6 rad,
+   the A joint by over 179 deg; a facet on the shank's column half way
+   through the joint move, 2.8 mm off both end columns; red on
+   30fc74b51, where the rapid read `Clear`) and
+   `a_restated_bit_identical_pose_is_held_and_keeps_its_joints` (the
+   control: the same axis again commands the joints held, and the
+   held-column proof still stands, a signed zero and the float dust
+   of a pose computed twice are not held).
+   What moved: the blade, the tube and the guide paths do not change
+   (their tests and counts are as before). The five-axis catalog
+   example gains one lift (its note reads 16 lifted turns, 15 before):
+   the rapid to the raster line at Y -5.485 restates the lying pose
+   [1 0 0] with float dust in Y (under the project file's six
+   decimals), so it now rises to Z 169.01 and comes down again with no
+   rotary word between (`five-axis.nc` gains two lines; the case is
+   regenerated with `build.camscript`). The lift is air time, and it is
+   the safe reading: the plan cannot show that the dust stays on one
+   side of a word's rounding edge. The stamp salt of item 9 does not
+   change: its third era is on no released build and not on main, so
+   no cache of that era exists outside the builds of this PR's heads.
+11. No over-length file grows (the same review): the Swarf arm of
+   `generate.rs` reads `shank_of(&tool)` at its two calls (the file is
+   main's length); the Swarf entry test of `center_cut_multiaxis.rs`
+   moves to `center_cut_multiaxis/swarf.rs` (a module of the same test
+   binary, not a new test target); the stack constant of `pivot5d.rs`
+   moves to `pivot5d/swarf_tube.rs`.
+12. The broad-phase gap from the swept box to a facet box is computed
+   with `hypot`, not as the root of a sum of squares, and a gap that is
+   not finite fails closed (review of PR #6282 at 14f8e012d). A finite
+   gap past about 1e154 squared to infinity, and the skip `g >= need`
+   read that as clear. Dropped: a check of the squared sum alone (it
+   fails closed but also refuses each large, finite, clear gap that
+   `hypot` reads exactly).
+13. Fail-closed floor, slack, and non-finite facet propagation (review of
+   PR #6282 at 4ab2a7c39): `rapid_proved` refuses `tol >= r` instead of
+   clamping `floor = (r - tol).max(1e-6)`; `Zono::near_clear` bounds
+   `slack = SLACK.min(need * 0.5)` and requires `d > 0.0`, so `need <= SLACK`
+   never turns `need - slack <= 0.0` and passes an intersecting wall;
+   `facet_boxes` and `Mesh::new` propagate any non-finite vertex or box
+   as `[f64::NAN; 6]` instead of swallowing `NaN` through `f64::min` /
+   `f64::max`; and `lift_turns` counts a lift only when `dz > 0.0`.
+   Pinned by `stamp_rapid::tests::a_piercing_wall_with_large_tol_or_subslack_floor_fails_closed`
+   and `stamp_rapid::tests::a_partial_nan_facet_fails_closed`.
+
+**Why.** On the open tube a rapid under the pose [1 0 0] passed the tube
+end with its column through the wall, and the link swings turned the
+pose beside the part. No law proved either. The Prime Directive puts a
+refusal before an unproved move.
+
+**Not covered.** A control without tool-tip control that runs a dogleg
+in its own machine frame under a turned table: its tip path leaves the
+part-frame box. The posts' joint mode owns that case (the kinematics
+are known there). The spindle head above the holder is not in the tool
+stack, as in each tool law of the crate. A cutting move that turns (up
+to the 30 deg of the link law) is judged by the tip-linear model of
+#6232, not by this rule.
+
+A held-pose rapid (item 3) is proved for the flute column of radius
+`r - tol` only. A shank or holder wider than the ball on a tilted held
+pose is not in this proof: this rule does not judge it. Only the turn
+proof (item 4) reads the whole stack. The stack is judged elsewhere only
+where stage F's dodge and the verifier's law (c) read it (item 4); this
+PR adds no law for it (review of PR #6282 at e32a61e8e).
+
+The turn lift (item 5) rises to the part's top plus the reach plus
+0.01 mm (Z 169.01 on the five-axis catalog example). This rule does not
+compare that height with the machine's Z travel or with the clearance
+plane. A tall stack on a tall part can ask for a lift above the travel;
+this PR adds no check for it (review of PR #6282 at e32a61e8e).
+
+The held-pose rule of item 10 rests on the one joint rule of
+`cl::tilt_chain`: the same angle words with the solution held give that
+solution again. A post that solved its joints by another rule, or that
+forgot its held joints between two moves of one operation, is not
+covered by it; the shipped posts, the machine check and the replay all
+call that one rule. The pinning test reads the rule, not a posted
+program or a machine.
+
+**Considered and dropped.**
+
+- A smaller epsilon for the held pose, or a held pose read from equal
+  0.001 deg angle words in the plan: the plan does not know the setup's
+  turn that the post applies before it rounds, so equal words in the
+  plan frame need not be equal words in the post.
+- Solving the joints in the plan for the shipped machines: the plan has
+  no machine (the item below on the machine's own joints).
+- Restating the held pose's bits on a rapid whose stated axis is within
+  an epsilon of it, so that it holds and the next cut takes the hair
+  turn (the post refuses a cut across a joint branch by name): it puts
+  a pose change on an air-to-cut move, against the approach law of
+  `pivot5d` (a pose changes before the descent), for the sake of one
+  lift on the catalog example. A generator that restates one ruling's
+  pose with the same bits would remove such lifts at their source; that
+  is a follow-up, not this fix.
+- Unsigning the zeros of each stated axis before the lift: built and
+  measured; the catalog's rapid differs by float dust, not by a zero's
+  sign, so it changed nothing.
+
+- The ball on the diameter of the two ends (Thales) as the tip's set:
+  it covers a dogleg in any frame, but it also refuses each exit rise
+  straight up a flank (the ball dips into the flank by half the rise).
+  Built and measured: it refused the blade at its first exit rise. A
+  single-axis move under tool-tip control is straight, so the box is the
+  model.
+- The tip-linear model of #6232 for rapids: it does not cover a dogleg.
+- Proving a swing beside the part under one kinematic family (a tilt
+  axis and a rotary about Z, short way round): the post can take the
+  long way round for a rotary limit, so the model is not safe.
+- The endpoint rule of the first head: a turn proved when both poses
+  point up and the lowest tip stands the floor over the part's top.
+  Dropped on review: the end poses bound nothing between them. An
+  A-outer head moving A170 B110 to A10 B10 (both poses up) points the
+  axis at [0.965926 -0.236443 -0.105271] at A114 B75; with the tip held
+  at (0, 0, 2) the flute's centreline crosses a facet at z 0 18.998550
+  mm from the tip, and the rule returned `Clear`.
+- Bounding the axis path by the turn angle or by the great circle
+  between the poses: the joints do not follow it (the same case).
+- A proof from the machine's own joints: the plan knows no machine;
+  that proof belongs to the post, which knows its chain. A larger
+  change than this issue.
+- An assumed tool length when the stack states none: a silent guess;
+  no turn is proved instead.
+- Refusing each link swing beside the part, with no rise: built and
+  measured, it refused the blade of the app, its guide project and the
+  pose-continuity fixtures - a working swarf program that the rise
+  proves.
+- The rise of the first head to the clearance plane only, inside
+  `link_swings`: the clearance plane is not the tool's reach, and the
+  plan's own turns at the clearance plane need the same lift. One lift
+  pass over the linked path takes both.
+
+## #6265 - Swarf posts the open tube: the axial link and the station split
+
+**What was decided.** Two passes are added to the swarf close
+(`multiaxis::swarf::pose_and_link`), between the link law and the guards.
+Neither changes a guard: `guard_turns` and `guard_between` (#6232, #6264)
+run after them as before, with the same tolerance, the same rapid model and
+the same tool stack.
+
+1. `stamp_slide::slide_links` (after `link_swings`, before `lift_turns`).
+   Each run of moves between two feeds that holds a move the guard's proofs
+   do not prove (a rapid turn is judged as `lift_turns` will pose it) is
+   replaced by the axial route, if each move of that route is proved by
+   the same proofs: a stand-off of 1, 1/2 or 1/4 ball radius along the
+   contact normal, a slide back along the outgoing tool axis until the tip
+   is past the part's farthest vertex along that axis, the swing to the
+   mirror point of the entry (lifted by `lift_turns` where it is not proved
+   where it stands), the slide in along the incoming axis, and a plunge
+   along the entry's contact normal onto the cut's start. A slide or a
+   stand-off that crosses the axes runs as 1, 2, 4 ... 32 equal rapid legs,
+   because the rapid model of #6264 lets each rapid run as a dogleg inside
+   the box of its ends. Where no route proves, the old moves stay and the
+   guard refuses them by name, as before.
+2. `stamp_split::split_turns` (after `lift_turns`). A straight leaning feed
+   whose swept flank is not proved (the 1 to 4 micron cuts near the tube
+   rims, where the pose turns 2 to 3 deg) gets one station on the straight
+   line of its two ball centres, at 1/2, 1/4, 3/4, 1/8 or 7/8, under the
+   pose of its end or of its start, if both halves are proved. The ball
+   centre stays on the plan (the pivot law).
+
+On the open tube of `ruling.rs` (lead 15 / lag 0, lead 15 / lag 10 clamp
+45, lead 0 / lag 0, and the 1- and 2-pass ladder), swarf now posts. Before,
+the guard refused 109 moves on lead 0 (75 retracts along the normal through
+the wall, 10 rises and 2 descents after them, 13 re-entry plunges, 9
+feeds). After: 245 links take the axial route and 9 feeds are split, and
+an independent reader (`tests/multiaxis/swarf_tube_posts.rs`) finds no
+column of a leaning move in the tube's exact surface.
+
+**Why.** Retract and re-approach along the tool axis is the standard 5-axis
+link: a slide along the tool's own axis sweeps only the start column, which
+the stamp already proved. In a bore, the contact normal and world Z both
+point across the bore into the far wall. A pose law change (smoothing) was
+not needed for the rim feeds: one more station is enough, and it keeps the
+plan's balls.
+
+**Dropped.** (a) Making the slides feeds (G1, one move each). The test law
+of `ruling.rs` reads each non-rapid end ball on the plan, and a feed retract
+is slow. Rapid legs keep both. (b) Retract along the normal by a shorter
+length. In a bore the normal crosses the bore whatever the length. (c) A
+smoothing filter on the pose law near the rims. It changes every pose, and
+it needs its own proof.
+
+**Not covered.** The twisted blades of `swarf_ruled_flank.rs` and the 170
+deg blade of `swarf_between_ends.rs` are not pinned as posting here. The
+two passes run on them too, and the guard still refuses a move that no
+route proves. The first program entry (no feed before it) and the last
+retract (no feed after it) are not rerouted.
+
+**Cost to change later.** The two passes are local to the swarf close and
+are fed by the proofs of `stamp_between` and `stamp_rapid`; a change of
+those proofs changes what the passes accept, never what the guard accepts.
+
+## #6273 - A rapid that holds A and C under a turned table in joint mode
+
+**What was decided.** The non-RTCP trunnion pass (joint mode,
+`trunnionInverseKinematics`, `crates/post/src/post/trunnion_ik.rs`) now reads
+each rapid that holds A and C after the G93 solver
+(`crates/post/src/post/trunnion_dogleg.rs`). A control with no tool-tip
+control runs a G0 on its own machine axes, each at its own speed or in an
+order the post chooses (haas.cps: Z first going up, X Y first going down).
+Every such path stays in the machine-axis box of the move's two ends. With
+A and C held the machine-to-part map is affine, so that box maps onto a box
+in the part frame whose eight corners bound it. The pass maps the corners
+and compares them with the part-frame box of the two ends, the box a rapid
+proof in the part frame (#6264) covers:
+
+- every corner within 1e-6 mm of the box: **proved**, it stays a G0
+  (an untilted table, a move on one machine axis);
+- else, when the script declares `trunnionTimedTurns`: **linear**, timed as
+  a straight move by the stated X Y Z rates (`max_normal_speed`, the same
+  rates #5313 times a turning rapid by) and handed to the script with its
+  `InverseTimeFeed`; haas.cps writes it as G93 G1 on the solved line;
+  a moving axis with no stated rate is refused by name;
+- else: **refused by name** (operation, the two tips, A and C, the
+  excursion in mm), with the two ways out (declare `trunnionTimedTurns`,
+  or post with RTCP).
+
+**Why.** The pass cannot see the part, so it cannot prove a dogleg against
+the part itself; the part-frame box of the ends is the box a part-frame
+rapid proof reads, and the one a tool-tip-control G0 stays in. A box check
+is exact for a held pose (affine map) and cheap. A straight G93 move at the
+axes' normal rates is slower than a G0 but runs on the line the IK solved.
+Refusing instead of guessing a feed follows the Prime Directive: a script
+that never declared timed rapids would write the move as a G0.
+
+**Considered and dropped.**
+- Subdivide held rapids until each dogleg is inside a tolerance tube: many
+  G0 blocks, and the tube still needs a tolerance no machine field states.
+- A machine field that says whether G0 runs straight: none exists; adding
+  one is a schema change beyond this fix. The box check is safe for both.
+- Proving the machine-frame dogleg against the part in verify
+  (`crates/sim/src/verify/rapids_posed.rs` reads each rapid as a straight
+  line): needs the post's kinematics in sim; this fix makes the posted move
+  straight or refuses it, so the straight-line verify reading holds.
+
+**Existing pins.** `haas_writes_a_solved_rapid_z_first_going_up_and_xy_first_going_down`
+(`crates/post/tests/script_rotary/ab_trunnion_pass.rs`) pinned the dogleg
+under a tilted table (B20), which is the defect. It now runs on an
+untilted table, where the order is proved, and keeps its order assertions;
+`haas_writes_a_held_rapid_under_a_tilted_table_as_a_timed_g93_move` pins the
+tilted case as G93 G1 on the solved line. New pins: the three tests of
+`crates/post/tests/script_rotary/ac_trunnion_held_rapid.rs`.
+
+**Not covered.** A rapid that turns A or C on a script without
+`trunnionTimedTurns` (or with a rotary that states no rate) stays an
+untimed subdivided G0 as #5313 left it; haas.cps refuses it itself, a
+user's script is taken at its word.
+
+**File length.** `crates/post/src/post/trunnion_ik.rs` was already 404 lines
+on main (over the 400-line law). This fix does not grow it: the pass's one
+G93 solve line now calls `trunnion_dogleg::g93_feeds`, which runs the same
+solve and then the held-rapid check, so the file stays 404. Its doc note is
+folded into the existing #5313 paragraph. The check itself is in the new
+`trunnion_dogleg.rs`. Splitting `trunnion_ik.rs` is a separate refactor and
+is not part of this fix.
+
+## #6288 - Rotary Flow: the cut sense is read from geometry, not from the pick
+
+**What was decided**
+
+1. **The law.** The spindle turns M3: clockwise seen from the spindle, so
+   its angular velocity is `-a`, with `a` the tool axis from tip to spindle
+   (the station radial the emitter poses). The edge at an engagement offset
+   `c` from the ball centre moves along `-a x c`. Climb is that edge moving
+   against the tool's travel `t` over the part (the part's feed under the
+   tool): `det[a, c, t] > 0`. `t` is the ball centre's motion in the part
+   frame, the A turn times the radius plus the axial travel, so the posted
+   A sign and X direction carry the same sense. Source: the up/down milling
+   definition of public machining handbooks; the vector form is our own.
+2. **The engagement side.** A ball posed along the surface normal cuts
+   the stock on the uncut side of the pass: the band's developed advance
+   from the first guide to the second (`band_shape`), the reading one-way
+   raster finishing takes. Where that reads no sense (the band advances
+   along the tool axis or along the travel), the side of the mesh's
+   closest point to the ball centre decides (the ball riding on its
+   flank). Below a mean `|det| / |t|` of 1e-3 for both, the pass states no
+   sense and is refused by name (`rotary_flow_sense`).
+3. **Per pass, not per band.** A lens band's passes walk opposite ways on
+   either side of its pinch, so each pass is read and reversed on its own.
+   The seam ramp of the lap+link style reads each pass's own walk
+   direction (`seam_link`'s `walks` pair) instead of the climb flag.
+4. **The spiral.** Reversing the continuous spiral's station list also
+   reverses its advance across the band, so the sense stays (the reported
+   bug). The other sense is the spiral of the other hand: the same advance
+   from the first edge to the second, theta circulating the other way
+   (`spiral_band`'s `mirror`). The spiral is wound one hand, read, and
+   rewound mirrored when the sense is wrong; a mirror that still reads the
+   wrong sense is refused by name.
+5. **Known limit.** With a lateral shift (#6037) or on a non-revolved
+   (lobed) band, the contact sits off the tool axis and adds its own term;
+   the law reads the stepover side first, as the radial-pose kernel was
+   built for, and falls back to the contact side only where the stepover
+   side reads nothing.
+
+**Why `rotary_flow_tests.rs` grows past the 400-line law**
+
+The file was 675 lines on main. It grows by about 35 lines: the box
+fixture's second chain moves from the top face (normal to the axis, a band
+with no cut sense, now refused) to the front face, and one new test pins
+that refusal next to the fixture it reads. Splitting the box suite to place
+one test elsewhere would move the shared fixtures with it, for no gain in
+this change. The Lift digest is re-pinned: the new value is the one the
+pre-#6288 kernel (main 22faa186c) computes on the new band, where the
+as-picked walk is the climb walk, so the Lift program is still bit for bit
+the old kernel's.
+
+`rotary_flow.rs` (522 lines on main) shrinks to 513.
+
+# 6300 slice A: failed actions show a state word; the reason is an Issues row
+
+Issue: #6300 (slice A of the UI audit #6292). Taken unattended.
+
+## Chosen
+
+- One shared store, `State::issues_view.reasons` (`StatusReasons`): one reason
+  for each area (Open, Save, Export, Drop, Panel setup, Ribbon, MCP server,
+  CLI link, Browser, Delete, STEP import, Deviate, Post warning). The map is
+  bounded by the area names.
+- `State::fail(area, word, reason)` writes the status line as
+  "<word> - see Issues", logs the reason and stores it. The status toast
+  reads " - see Issues" as a refusal (error dot), except a post warning.
+- Each stored reason is one Issues row (`Failed`; a post warning is `Review`)
+  with the fix "Dismiss". A row goes when the same area works again, when the
+  user dismisses it, and when a new or opened document replaces the old one.
+- The import refusal already had a row (#5955); only its status line changed.
+
+- A row goes at the next attempt or success of its own area (Open, Drop,
+  Delete, Deviate, STEP import, Machine file, Post file, Panel setup,
+  Panel layout, Ribbon, Browser, Save, Export, Post warning). A new or opened
+  document clears only the document areas (Open, Save, Export, Drop, Delete,
+  Deviate, Post warning, STEP import); the window and user areas (MCP server,
+  CLI link, panel setup and layout, ribbon, browser, machine and post files)
+  stay until Dismiss or their own success. MCP server and CLI link start once,
+  so only Dismiss clears them.
+- One reason for each area: a later failure of the same area replaces the
+  earlier one. Dismiss is a deliberate exception to "an issue goes only when
+  its cause is fixed": these rows are reports of one failed action.
+
+## Dropped
+
+- A separate field for each area: more State fields in a file over 400 lines.
+- Row fixes that open pages: the cause of these failures is a file or a
+  folder, not a page; Dismiss is the one honest fix.
+- The two help sentences of the operation pages (start/exit chamfer note and
+  the Boundary line): they are page lines (group B), not status-line writes.
+  They stay for the group B slice.
+
+## Not in this slice
+
+Drop refusals are in. Browser-only static refusals (`state_browser.rs`
+`refused_in_browser`, `in_browser`), the ribbon search and gate hints, the
+viewport toolbar disabled-reason hint, cancels and the STEP unit question are
+not failures that carry a reason, or are hover hints: left as they are.
+
+## #6302 - Model group picker on the kit menu (slice I)
+
+**What was decided.** The model group chooser and the member checklist
+(`model_group_menu.rs`) are rows of the kit menu popup (`Menu::popup`). A
+group, a model, "New model group...", "Apply members" and "Cancel" are menu
+rows. A member row is a check row that keeps the menu open.
+
+**Behaviour kept.** The same commands and values are committed: one
+`SetMembers` for a group pick or for Apply, one `Create` for "New model
+group". A click on the group that holds the model changes nothing. A press
+outside closes the picker only when it hangs on a Browser row. A lost
+window focus closes nothing. Tests pin each of these cases
+(`model_groups_picker.rs`, `model_groups_picker_keys.rs`).
+
+**Behaviour changed: Escape.** The kit menu takes Escape (and the arrow
+keys) while the picker is open. Escape is now Cancel: it closes the chooser
+or the checklist and writes nothing, as docs/ui/structure.md section 2
+says ("Escape and the close button are Cancel"). Before, the hand-drawn
+panel ignored Escape. The picker reads the kit's close report for Escape
+only. With the picker closed it takes no key, so another kit window or menu
+still gets Escape (tested with the Display menu).
+
+**Why.** Audit group I of #6292: menus drawn by hand on an `Area` use the
+kit menu. A hand-drawn panel with raw `ui.button`, `ui.checkbox` and
+`ui.selectable_label` gave a second look for the same control.
+
+**Dropped.** Escape as a no-op (the first version of this slice kept it;
+the review asked for the structure.md rule). The other hand-drawn Area
+menus (ribbon group menu, View door) are other slices.
+
+**Cost to change.** Low: the `out.close && escape` branch in `draw_picker`.
+
+## #6303 - the Issues-card row of a failed preferences save
+
+**What was decided.** A failed preferences write stands as one failed row in
+the Issues card. The reason lives in one new `State` field,
+`prefs_save_failure`, that both write paths set: `persist_prefs` (the pick
+path) and the held write of the Settings window (`write_held_prefs`). The
+next write that lands clears it. A new row source
+(`crates/ui/src/egui_app/issues_card/prefs_reasons.rs`, after the
+`machine_reasons.rs` pattern of #6300) reads the field in `collect`. The row
+has a new fix, `Fix::OpenSettings`, whose button opens the Settings window
+(`settings_window::open`, the existing entry): there a pick or Apply retries
+the write. The log-line pin of the issue's "Done means" lives in
+`crates/app/tests/logging.rs`, alone in its binary. The effort label moved
+`effort:low` to `effort:medium`, with the reason in an issue comment.
+
+**Why.** The #5955 `import_failure` field and the #6300 `save_error` rows
+are the known pattern: a failure stands in one `State` field until it lands,
+and `collect` turns it into one row. The doc comment of `write_held_prefs`
+and the test header of `settings_window/failures.rs` already promised that a
+refused held write is "named in the Issues card"; feeding the same field
+from that path makes the promise true and keeps one row for one failed file.
+The log line is emitted in `camcraft_app::prefs::save`; tracing caches a
+callsite's interest per process (#2595), so its pin lives in a test binary
+no other test writes preferences in. The work is one crate with a known
+pattern: `effort:medium` by the effort table. The claim continued under the
+ORDER of the maintainer session (2026-12-13: work #6303 to a draft PR)
+instead of the escalate-and-release path; the record is here and in the
+issue comment.
+
+**Considered and dropped.**
+
+- Reusing `Fix::ChooseMachine` (the machine-editor write-failure precedent):
+  it opens the Machine page, which fixes nothing of a preferences write.
+- A typed `PrefsFailure` struct like `ImportFailure`: the failure holds one
+  string; a struct adds a type and a module for no field.
+- A "show details" notice like the import failure: the issue asks for the
+  status line (done in #6308) and the card row; a third surface adds
+  nothing.
+- Clearing the field on a document switch: the preferences are the person's,
+  not the document's; the row lives until a write lands.
+- Naming the refused view-file write in the card too: #6308 left the view
+  twin out of scope, and the issue names the preferences file. The doc
+  comment now says which refusal is named where.
+
+**What it would cost to change later.** Two tests pin the field name, the
+row cause text and the fix; a rename touches `state.rs`, `state_prefs.rs`,
+`state_settings.rs`, `prefs_reasons.rs`, `rows.rs`, `issues_card.rs` and
+the two tests. Dropping the held path returns its documentation to the
+claim it makes today.
+
+## #6304 - solidcore moves to rev 3e0426aa, the solidcore of SolidCraft 0.59.0
+
+**What was decided.** The six solidcore git pins in `crates/kernel/Cargo.toml`
+move from `fa67b3f5` (NeoTech/solidcore main, 24 Nov 2026, #3767) to
+`3e0426aadbdd391394c86ea70d4c80a27c1cd22c`. That commit is
+tangency-labs/solidcore main of 8 Dec 2026. Its tree is the same as
+`solidcore/` in the SolidCraft `v0.59.0` tag (tree `5a8a1ddb38`). Its
+`solidcore-record` reads B-rep record versions 4 and 5 and refuses the
+others by name. SolidCraft writes version 5 from 0.53.0, so CamCraft refused
+each design that 0.53.0 or a later release saved.
+
+**Version 5.** SolidCraft's `docs/native-brep.md`, "Record versions":
+version 5 adds the two offset definitions, `offset` and `blend_offset`, as
+`blend` face definitions, and a version 5 reader reads a version 4 record
+unchanged. The container (`solidcraft-container/1`), the model cache
+(`solidcraft-model-cache/10`) and the producer
+(`solidcraft-truck-adapter/4`) are the same in 0.58.0 and 0.59.0, so the
+reader in `crates/kernel/src/solidcraft/` does not change.
+
+**The URL stays the fork's.** GitHub serves the commit through
+`https://github.com/NeoTech/solidcore`, because a fork shares the objects of
+its parent. Cargo fetched it that way on 9 Dec 2026. The fork's own main is
+1182 commits behind its parent. A sync of the fork (as in #3767) puts the
+commit on the fork's main. The build does not need the sync.
+
+**The bump takes only what it forces:**
+
+- `BrepData::from_brep` takes the kernel as its first argument now.
+  `write_smb` passes `&k.k`.
+- The record has a new surface kind, `Surface::Sweep`. `analytic_distance`
+  and `analytic_tri_bound` have no closed form for it and return `None`, as
+  for splines, blends and revolutions. The machining mesh then measures
+  that face the way it measures a blend face.
+
+**Supply chain.** `Cargo.lock` changes only in packages from the
+NeoTech/solidcore git source. Six packages move to the new rev:
+`solidcore`, `solidcore-step`, `solidcore-convert`, `solidcore-ops`,
+`solidcore-record` and `solidcore-tess`. Thirteen are new, because the
+workspace split its kernel into crates: `solidcore-kernel`,
+`solidcore-numerics`, `solidcore-sweep`, `solidcore-blend`,
+`solidcore-offset`, `solidcore-deform`, `solidcore-forms`,
+`solidcore-failure`, `cad-values`, `cad-geom`, `cad-mesh`, `cad-refusals`
+and `cad-nurbs`. Each has `license.workspace = true`, and the workspace has
+`license = "Apache-2.0"`. No crates.io package is added, removed or moved.
+The workspace's LICENSE and NOTICE blobs are the same as at `fa67b3f5`.
+`assets/ui/LICENSES.md` (and its site copy) names the new rev and the new
+crates.
+
+**Blends built with "Certify geometry" off.** From its design format 77,
+SolidCraft builds blends by sampling when the design's "Certify geometry"
+setting is off, which is its default. The model cache lists those faces as
+`unchecked_faces` on the body's entry in `model.model_bodies`. CamCraft
+reads every blend certified, so it proves such a face or refuses the body.
+It does not read `unchecked_faces`. Readings on 0.59.0 saves of the
+`testdata/models` designs:
+
+| Design saved by 0.59.0 | Unchecked faces of the final body | Import |
+|---|---|---|
+| `solidcraft_for_beginners` | 6, 7, 8 | Imports: the faces prove |
+| `hole_on_pocket_wall` | none | Imports |
+| `filleted_block`, "Certify geometry" off | 7 (the variable round) | Refused: "does not certify its net". `prove_unchecked` answers `NotProved` |
+| `filleted_block`, "Certify geometry" on | none | Imports with the readings of the 0.48.1 copy |
+
+The two `filleted_block` saves are the fixtures `filleted_block_0_59.sc`
+(on) and `filleted_block_0_59_fast.sc` (off).
+
+**Pins.** `crates/kernel/tests/solidcraft_import/record_v5.rs`:
+
+- The certified 0.59.0 save imports with the readings of its 0.48.1 copy:
+  record version 5 against 4, volume 23858.637478691864 mm3, 8 faces, the
+  block's box, and the same machining mesh (1622 triangles).
+- The default 0.59.0 save is refused by name ("does not certify its net").
+- A body record of version 6 is refused ("unsupported version"). The test
+  changes the version in the encoded bytes, because `native::encode`
+  refuses to write a version 6 record.
+
+The other 14 tests of the `solidcraft_import` suite keep their readings.
+
+**STEP readings that moved.** The new solidcore changed six behaviors
+that 10 tests saw. Each one was traced to its cause in solidcore.
+
+1. The reader turns an inside-out solid outward itself, and it notes
+   "solid turned outward: its shells faced inward". The machining mesh then
+   sees a positive volume, so CamCraft's own turn and its #1617 message
+   stopped. Now `build_record` takes the reader's note into a new flag,
+   `StepSolid::turned_outward`, and the machining mesh reports the turn from
+   it. The user sees the same #1617 message as before.
+2. The reader certifies the side of each shell of a solid with voids. For
+   the box with a void whose outer shell points inward, it turns the outer
+   shell alone. The void stays a void, and the volume is the correct 0.875.
+   The test that expected a refusal now expects this turn, and the message.
+3. The reader raises an edge's tolerance to 3 times its gap in most places,
+   and to 1.5 times on the seams. CamCraft divided the tolerance by 1.5, so
+   a gap of 0.018 mm read as 0.036 mm, over the 0.02 mm cap, and the file
+   was refused. Now each raised edge is measured by the kernel's proved
+   bound on how far its trims stand from its curve
+   (`Body::edge_trim_gap_bound`). That bound is an upper bound over the
+   whole edge, not a sample. Where it is not proved, the edge counts at the
+   old estimate. The gap reads 0.018 mm again.
+4. The STEP lexer keeps a quote in its string unless `,` or `)` comes next.
+   The fixture `bad_entity_mid_data.step` had a missing comma after a
+   string, and that now parses as one string. The defect is now a missing
+   comma after a reference, which both lexers refuse with the entity and
+   the line.
+5. The reader keeps the dome of `spline_revolved.step` exact, as the
+   revolution of its spline profile. The earlier reader made it a
+   RationalSpline surface. The test now asks for two revolutions of spline
+   profiles. The sample count of the deviation sweep moved from 101841 to
+   102300. The gated figure and the worst face did not move.
+6. The volume port takes an accuracy of 0 or -1 and gives the exact volume.
+   CamCraft passes its own constant only. The test still refuses NaN and
+   infinity, and asks for the exact volume or a refusal at 0 and -1.
+
+**Dropped.**
+
+- The newest tangency-labs/solidcore main (9 Dec 2026). It is past the
+  0.59.0 tree, and no SolidCraft release writes its changes yet.
+- The first commit with record version 5 (SolidCraft `e64cc4a736`,
+  29 Nov 2026). It reads version 5, but no file of 0.59.0 was tested against
+  it.
+- A git URL to tangency-labs/solidcore. The owner keeps his fork as the
+  source (#916, #3767).
+- A version 5 reader in CamCraft. The record is the contract of
+  `solidcore-record`, and a second reader would drift from it.
+- Reading `unchecked_faces` and taking those faces at their stated bounds,
+  as SolidCraft's own open does (`to_kernel_unchecked`). CamCraft would then
+  machine a face that nobody proved. Under the Prime Directive that is the
+  maintainer's decision, so this PR keeps the certified read.
+
+**Cost to change later.** One rev per crate line and a lock update. A sync
+of the fork changes nothing in CamCraft.
+
+## #6305 - Axis4 deburr keeps the tangent rotary-plane pose on every libm
+
+**What was decided.** The Axis4 pose search (`Lean::candidates` in
+`crates/motion/src/multiaxis/deburr_pose.rs`) solves
+`r cos(l - phi) = -k` for the lean `l` that keeps the tool axis square to
+the rotary axis. When the root `q = -k / r` is `+-1` the pose is a
+tangent root: a level 90-deg edge whose across direction lies in the
+rotary plane (the side walls of the #5636 window mouth with an A axis
+about X), under a 90-deg cone, has exactly one rotary-plane pose, the
+upright axis. There `q = sin(h) n.x / (cos(h) |c.x|)` with `h = 45 deg`,
+and its last bit is rounding. Measured on the mouth's walls: `n.x` is
+`0x3fe6a09e667f3bcd`, `|c.x|` one ulp less. macOS (and, by the green
+Linux gate, glibc) round `sin(h)` one ulp under `cos(h)`, so `q` is
+exactly 1; the MSVC runtime rounds `sin(h)` equal to `cos(h)`, so `q`
+was `1.0000000000000002`, and the strict `q.abs() > 1.0` dropped the
+upright pose: 14 segments had no pose, their neighbours were blocked,
+and 22 of 93 mm of the mouth broke. A root up
+to `TANGENT = 1e-12` past 1 is now taken as the tangent pose and `q` is
+clamped to `[-1, 1]`.
+
+**Why.** The pose is real: the test of #5636 asserts the upright axis on
+those walls and Linux cuts it. Rounding must not decide whether a legal
+pose exists. The clamp leaves the axis at most `r * 1e-12` rad off the
+rotary plane, far below the `1e-9` that the Axis4 tests hold and far
+below any real miss (a 1-deg miss gives `|q|` near 1.035 and stays
+refused; pinned as the control case).
+
+**Considered and dropped.**
+- Loosening the window-mouth test: it would hide a real lost cut.
+- A platform-independent sin/cos (for example a bundled libm): a new
+  dependency for one comparison, and other tangent roots would stay
+  fragile to the input geometry's own rounding.
+- Special-casing `h = 45 deg`: other cone angles meet tangents on other
+  wedge angles; a tolerance covers them all.
+
+**Cost to change later.** One constant and one clamp; the pin
+`axis4_keeps_the_tangent_upright_pose_whatever_the_last_bit_of_the_half_angle`
+sweeps the half-angle 4 ulps each way and fails on every platform if the
+tolerance goes.
+
+## #6316 - Centroid CNC12 / Acorn mill and lathe posts (`centroid-mill.cps`, `centroid-lathe.cps`)
+
+**What was decided:**
+1. Added two clean-room posts, `assets/posts/centroid-mill.cps` (`Centroid CNC12 Mill`) and `assets/posts/centroid-lathe.cps` (`Centroid CNC12 Lathe`), sharing one program frame (`;` comments only, no `%`, no `O` word by default, refusal of `O9100`-`O9999`, optional `N` words, one M-function per line, explicit `G20`/`G21` in the first lines, `M05`/`M09`/`M30` on separate lines at program end).
+2. Exposed `machine.spindleOrientation` (from `spindle.orientation`) and `machine.workOffsetMax` (from `controller.work_offset_max`) in `crates/post/src/post/machine_installation.rs` so the posts gate `G76` fine bore on explicit spindle orientation and extended work offsets (`G54 P1`-`G54 P12`, offsets 7-18) on an explicit machine option.
+3. Implemented CNC12-specific safety and dialect rules:
+   - Mill rapid Z order: every rapid that changes both Z and X/Y splits into two lines (Z up first; XY first before Z down).
+   - Decimal point rule: every length word, cycle `Q`/`P`/`L`, and `F` word writes a decimal point.
+   - Mill canned cycles: `G81`, `G82` (`P` seconds), `G73`, `G83` (`L` dwell in seconds when positive, omitted when zero), `G84`/`G74` (`Q` rigid-tap lead on every hole line), `G85`, `G89`, `G76` (`Q` shift magnitude), `G98`/`G99`, with `X`/`Y` on every hole line. Refuses `G86`/`G87`/`G88`.
+   - Lathe motion and cycles: diameter `X`, radius-unit `I`, arcs over 180 degrees split into `<= 180` degree arcs by default (or refused when splitting is off or `useRadiusArcs` is on), tracked `G98`/`G99` feed mode so `G32` threading and `G84` tapping always run in `G99`, refusal of `G84` tapping under CSS (`G96`), `M29 P1` on its own line before left-hand `G84`, `G83`/`G84`/`G85`, and nose-comp state reset in preamble after `G40`.
+4. Marked both posts as `drafted` in `site/content/guide/check-and-post/posting.md` and `machines.md`, noting that state changes to `supported` only after a user runs an air cut on a Centroid machine and files a machine support report.
+
+**Why:**
+- CNC12 assigns different meanings to `G90`, `G92`, `G94`, `G98`/`G99`, `G73`, `G74`, and `G76` on mill vs. lathe, so two separate scripts keep each word table simple and safe.
+- Splitting rapid Z moves makes the posted path match CNC12's real dog-leg rapid motion so simulation and machine behavior agree.
+- Gating `G76` and extended WCS on machine-file capabilities prevents posting codes that alarm or misbehave on controllers without those options.
+
+**What was considered and dropped:**
+- One combined script with a mill/lathe mode switch: dropped because overlapping G-codes would risk silent cross-mode errors.
+- Lathe multi-pass canned turning/threading cycles (`G70`-`G76`, `G90`, `G92`, `G94`) in v1: deferred to a follow-up issue with its own goldens, per #6316; v1 posts profiles as plain moves and threading as `G32` passes.
+- Parenthesis `( )` comments: dropped because CNC12 manuals verify `;` internal comments and `:` display comments, not `( )`.
+
+**Cost to change later:**
+- Low. Both scripts are self-contained under `assets/posts/`, registered in `posting_files.rs` and `posting.rs`, and pinned by dedicated golden, refusal, and dry-run suites.
+
+## #6320 - The Fanuc mill post turns G43 on in a rapid with its Z word
+
+**What was decided.** At each tool change the Fanuc mill post
+(`assets/posts/fanuc.cps`) writes `G00 G43 H<n> Z<clearance>` in one
+block, right after `T<n> M6`, before the spindle start. The height is the
+section's ClearancePlane, else its RetractPlane: the height that the first
+X/Y traverse already used (#1633). The first traverse then does not
+write that height again. It writes its own Z-only rapid when its height
+differs (a first rapid above the clearance) or when Z has left the G43
+height. Z has left it after any later block that can move: a motion
+code, an incremental or machine-frame block, a Z word (a probe retreat, a
+cycle, the retract before the next section), and after a G43.4 arm. The
+post checks this in one place (`spendG43` in `block()`), not in each
+writer. A tool change in a section that states neither plane is refused
+by name: no program carries a bare `G43 H<n>`, with or without a later
+X/Y traverse. This is option 1 of the issue.
+
+The G43 block moves Z, so it is the section's first move. A touch probe
+(a stated speed of 0) therefore writes its `M5` (#574) between `T<n> M6`
+and the G43 block, not after it (#6510 review). A probe section with no
+tool change writes no G43 block and keeps its `M5` where it was. The
+spindle-stop pin (`script_probe/probe_spindle_stop.rs`) looks for the
+first axis word from the tool-change block on, so a G43 block with its
+Z word counts as that move.
+
+**Why.** G43 adds the H value to the end point of its own block. If the
+block has no axis word, a control with parameter 5006 bit 6 (TOS) = 0
+moves Z by the offset value, and the program does not state that move.
+With TOS = 1 the control shifts the coordinate system and does not move
+Z. (0i-F Operator's Manual for Machining Center B-64604EN-2/01, PDF
+p. 142 and p. 147; FANUC America D74F-0210-PB11, PDF p. 159.) When the
+Z word is in the G43 block, the tool goes straight to the compensated
+clearance height on both settings. The post states no move that the
+program does not show. This does not depend on the TOS value of the
+machine, and no manual gives its factory value.
+
+**Dropped.**
+- Option 2 of the issue: a machine-file field for TOS, with the bare
+  block only where the field says 1. It adds a field and a refusal for
+  each machine that does not state it, and the one-block form is safe on
+  both values.
+- Putting the G43 block after the spindle start, at the first traverse.
+  The issue asks for G43 H Z and then the X/Y positioning. A later block
+  also leaves more lines between the tool change and the offset, so more
+  output (probe and cycle paths) would have to keep the height state.
+
+**Not changed.** The Haas, Mazak, Doosan DNM, Mach3 and Mach4 posts write
+their own bare `G43 H<n>` after `T.. M6`. None of them uses the Fanuc
+output, so they are follow-ups and not part of this change. The
+`camcraft-gcode` read-back reads the new block as a rapid to the
+clearance height. A G43 block below the clearance still fails the
+`clearance` rule at the X/Y traverse after it (pinned in
+`readback/clearance.rs`).
+
+**Follow-ups named, not changed.** The G43.4 arm (`G43.4 H<n>`) also
+has no axis word; with the same H already on through G43 the offset does
+not change, so no move is expected, but it is the same class. A
+hand-written stream whose later section has no TOOL record runs under the
+preamble's G49 with no new G43 (the generator writes TOOL for every
+section).
+
+**Cost to change.** Low: `lengthOffsetOn`, `spendG43` and the height
+check in `xyFirst` in `fanuc.cps`. The goldens show each change.
+
+## #6323 - The Rotary Flow exit leaves the material at feed
+
+**Decided:** `Emitter::exit` (`rotary_flow_emit.rs`) no longer rapids out
+along the last radial from the finished skin. It feeds out along that radial
+(the existing `retract` law) to the stock radius plus one tool diameter, and
+rapids from there to the clearance cylinder. Where no stock is stated, it
+feeds all the way to clearance and emits no exit rapid. The same exit runs
+between bands, so the between-band hop also leaves the stock at feed.
+
+The stock reaches the kernel through a new entry `rotary_flow_over(chains,
+facets, stock, ax, p, c)`, which reads the largest vertex radius of the stock
+about the axis (never less than the part's own radius). `rotary_flow` is that
+entry with no stock.
+
+**Why:** The rapid crossed every millimetre of stock above the last pass
+(7.3 mm on the reporter's part), and verify then blocked the post. A rapid
+is never guessed clear of material the kernel cannot see (Prime Directive),
+so the no-stock case feeds to clearance. The margin is one tool diameter on
+the ball centre: the ball then clears the stock by its own radius, and so
+does verify's flat flute disc at the tip under a lean of up to 45 degrees.
+
+**App wiring is not in this change:** the operation layer still calls
+`rotary_flow` (no stock), so app programs feed all the way to clearance.
+That is safe, only slower. Passing `stock_facets` means changing the single
+line `generate.rs` calls the kernel on, and #6091 rewrites that same line, so
+the wiring follows as a one-line change once #6091 has merged.
+
+**Growth past 400 lines:** `rotary_flow.rs` (522 to 544) gains the
+`rotary_flow_over` entry and its doc; it is the kernel's public door and
+belongs with `rotary_flow`. `rotary_flow_tests.rs` (675 to 684) grows by the
+exit read-back in `flow_digest`, which keeps the #5084 Lift digest pin
+unchanged. Splitting either file now would collide with #6299 and #6091,
+which both edit them. The test file `crates/motion/tests/rotary_flow/spiral_band.rs`
+(603 to 605) grows by the two lines with which `stepover_gaps` leaves the
+exit feed out of the cut walk; its rapid-count pins change in place.
+
+**Dropped:** a new field on `RotaryFlowParams` (it would break the struct
+literals that #6091 adds); a fixed margin in mm (not tied to the tool).
+
+**Cost to change:** The margin is one expression in `exit`; the pins are
+`crates/motion/tests/rotary_flow/stock_exit.rs` and
+`crates/app/tests/operations/rotary_flow_exit.rs`.
+
+## #6324 - Rotary Flow sends no G2/G3 while A turns
+
+**Decided:** A Rotary Flow pass whose pose turns goes out as straight chords
+between its stations, within the chord budget. No G2/G3 is offered to the
+post while A turns, for every link style (Lift, Spiral, SpiralLap).
+
+**Why:** The 4th-axis posts write a turning A on straight G0/G1 moves only,
+and they refuse an arc that turns it by name. That refusal is correct: an
+RS-274 arc does not carry a rotary word as meant, so a G2/G3 with an A word
+is not a program the control runs as the toolpath says. The fix is to not
+produce that arc, instead of making the post accept it.
+
+**Dropped:** (1) Teaching the post to accept an arc with a turning A: it
+would write a program the control does not run as meant. (2) Fitting arcs in
+a turned frame: the frame turns with A inside one move, and no fixed plane
+holds the arc.
+
+**Cost:** Longer programs on the posed spiral, because the turning passes are
+chords where an arc could have been. If a control with true rotary arcs shows
+up, the arc path can come back behind a post capability.
+The rotor pins that read an arc's center and its Z-extremum split have no
+posed fixture left that reaches them; they now pin that the chords ride the
+stated origin's circle instead.
+
+## #6327 - Playback on a work-turning rotary: the work turn is read from the segment's poses
+
+**What was decided**
+
+1. **The turn comes from the poses, not the frame's lerped axis.** On a
+   work-turning rotary, `machine_view::play_turn(script, t)` finds the
+   segment at `t`. It takes the turn that stands the segment's start pose
+   upright and the turn that stands its end pose upright (`frame_turn` of
+   each commanded pose). The frame's turn runs between those two. The
+   lerp of the letters (`Frame::axis`) is no longer read for the turn.
+2. **The short way, on the segment's rotary clock.** The turn moves from
+   the start turn to the end turn by the shorter arc
+   (`d` wrapped to `[-pi, pi)`). The fraction is `sim::leg_frac`, the
+   same clock `Script::at` uses for the letters, so the work and the
+   readout stay in step. A dwell or a tail holds the end turn. Before 0
+   and past the end hold the first and last poses.
+3. **One read for the whole frame.** The tool marker
+   (`sim_marker_pose`), the tool body (`world::sim_tool_tris`) and the
+   work-side elements (`work_turn::play_view`: part, stock, steel and,
+   with #6296, the picks) all read `play_turn`. A frame cannot show the
+   work at one turn and the tool at another.
+4. **An unreachable pose is named.** When either pose of the segment has
+   a part along the line, turning the work alone cannot reach it.
+   `play_turn` returns `Unreachable`. The work is not turned, the tool
+   keeps the old tip-relative draw, and the playback place ends with
+   `· POSE NOT REACHABLE by turning the work`. No turn the machine
+   cannot make is drawn as if it were the machine's motion.
+5. **No work line, no change.** With no work-turning rotary (no rotary,
+   or a head-tilting rotary), `play_turn` returns `None` and every draw
+   is the same as before.
+6. **Display only.** Nothing here writes the world or feeds a verdict.
+   The gate's posed-steel laws are not touched.
+
+**Why**
+
+The machine turns A between two commanded poses. It never leaves the
+turn's plane. The letters' lerp can leave it: canonical B flips
+0 -> 180 as a pose passes under the line, so the lerped axis between two
+poses square to the line can lean out of the plane. `frame_turn` then
+had no answer, and the frame fell back to the tilted-tool draw (278 of
+401 frames on the repro on main, 197 with #6281). Reading the two
+commanded poses gives the turn the A-only machine actually makes, at
+every frame.
+
+**Dropped**
+
+- Fix the letters' lerp so it stays in the plane: the lerp serves the
+  readout and the other kinematics too, and the bad frames come from
+  canonical letters that #5013/#6281 own. The display should not depend
+  on which letters a pose was written with.
+- Snap to the nearest reachable turn on a frame that falls back: it
+  hides the bad frame instead of drawing the machine's motion, and it
+  jumps at segment ends.
+- Draw an unreachable pose as a turn anyway (best fit about the line):
+  it shows a motion the machine cannot make. Naming it is the honest
+  read.
+- Interpolate the turn by straight time instead of the rotary clock: the
+  work would lag the A shown in the readout on a move whose rotary leg
+  arrives before its linear one (the rotary clock holds at 1.0 once
+  arrived).
+- One shared window walk for `seg_at` and `Script::at` (review NIT):
+  it means a refactor of `Script::at` in `sim.rs` (1,519 lines, over
+  the 400-line limit), which every sim consumer and the verdict paths
+  read, in a display-only PR. Instead
+  `seg_at_walks_the_windows_as_script_at_does` compares the two walks
+  over t <= 0, t >= total, non-finite t, moves, a dwell, a zero-secs
+  move and every window edge, so a drift on either side goes red.
+
+**Cost to change later**
+
+Small. `play_turn` is the one place the turn is decided; its callers only
+match `Turned` / `Unreachable`. A different law (for example a
+head-and-table machine) is a new arm there and a pin in
+`machine_view_tests.rs`.
+
+## #6330 - Haas lathe post (classic and NGC)
+
+**What was decided.** Add `assets/posts/haas-lathe.cps`, registered as
+`Haas Lathe` in `BUILTINS` and `LATHE_POSTS`, built as a Haas dialect layer
+over CamCraft's Fanuc lathe conventions (`fanuc-lathe.cps`). One script
+serves both the classic control (`control: "classic"`) and the Next
+Generation Control (`control: "ngc"`), resolving from `machine.haasControl`
+when `control` is `"machine"` (defaulting to NGC when unstated). Both
+variants are marked `drafted` in the posting guide until a user with the
+machine reports an air cut through the Machine support report form.
+
+Key dialect choices:
+- **Program frame and safe start:** `%` fences, `O` with 5 digits by default
+  (4 digits optional for older classic controls), program name comment
+  directly after the `O` line, and `M30`. Each section writes a safe start
+  line (`G00 G18 G20/G21 G40 G80 G99`, plus `G172` on NGC).
+- **Decimal points and integer words:** every length, feed, arc `I`/`K`,
+  cycle `R`/`Q`/`K` and dwell `P` (in seconds) carries a decimal point so
+  Settings 162 and 77 cannot alter the value. `G76 A` (0-120), `G76 P`
+  (`P1`-`P4`), and thread start angle `Q` (0-360000) remain integer-only.
+- **Arcs:** always `I`/`K` centre increments (never `R`), fitted to the
+  output resolution (`0.001 mm` / `0.0001 in`) via `arcCentreFit`. Full-
+  circle meridian arcs are refused on `classic` and split into two
+  180-degree arcs on `ngc`.
+- **Spindle, coolant and single-M discipline:** `G50 S` stands alone in its
+  block before `G96`; `G97` is restored at section end after `G96`. Every
+  block has at most one M code, and `M89` cancels `M88` before any turret
+  index. Through-tool coolant is refused.
+- **Cycles and threading:** on-axis `G81`, `G82` (decimal `P` seconds),
+  `G83 Q` (with `R` on both variants), `G84` (requires `rigidTapping`),
+  `G85`/`G89`, optional `G74` centre-line peck (`X0.`, `K`, no `I`/`D`),
+  `G32` passes (default), and Haas one-block `G76` (`K`, `D`, `A`, `P1`-`P4`,
+  `F`, optional `Q`, preceded by `M23`/`M24`).
+- **Refusals:** live tooling, C-axis, Y-axis, secondary spindle, left-hand
+  tapping, YASNAC Setting 33, unstated/mismatched Setting 9, NGC radius
+  Setting 285 without `G172`, work offsets > 105 (or > 6 on classic without
+  software v5.02+), turret station above capacity, offset > 50, G02/G03 on
+  nose-comp engage/cancel, nose-comp departure shorter than twice the nose
+  radius, threading in `G96` or above 300 in/min, zero/negative peck, G70-G73
+  in DNC mode, and blocks exceeding `maxBlockLength`.
+
+**Why.** Haas lathe G-code follows Fanuc lathe system A (`X`/`Z` absolute,
+`G18`, `G96`/`G97`/`G50`, `G98`/`G99`, `Txxyy`) with specific Haas safety
+rules (one M code per block, `G04 P` seconds vs milliseconds, integer `G76
+A`/`P`/`Q`, `M89` before turret index, and classic vs NGC differences).
+Keeping all unconfirmed or out-of-scope features behind explicit refusals
+prevents silent misinterpretation on a real control.
+
+**What was considered and dropped.**
+- Extending `haas.cps` (mill post) for lathe work: dropped because the mill
+  post has no diameter `X`, `G98`/`G99` feed modes, turning cycles, or
+  `Txxyy` tool/offset words.
+- Emitting `G70`-`G73` stock removal cycles in v1: dropped per issue #6330;
+  CamCraft emits explicit `G00`/`G01`/`G02`/`G03` passes and refuses
+  `G70`-`G73` (including DNC mode).
+
+**Cost to change later.** Low. Adding `G70`-`G73` behind an option, live
+tooling, or dedicated Haas lathe `.mch` files is additive in
+`haas-lathe.cps` and `assets/machines/`.
+
+## #6366 - body-only pick message, pick highlight on cancel, replace and undo
+
+**Decided.**
+- A click that hits a body but no face, edge or point of it now says so on
+  the status line at once. In face mode: "the click found only the body of
+  '<name>', no face - click on a face of '<name>' to pick it". In edge or
+  vertex mode: "... no <kind> - click exactly on the <kind>, or switch the
+  pick to Faces" (`crates/ui/src/pick_words.rs`, `body_only`). The arm is
+  `feature_click::named_or_body_only`. Only a degenerate facet has no name
+  (`WeldedFace::sel`, `crates/app/src/pick/feature_graph.rs:79-81`), and a
+  click ray does not hit a zero-area facet. Thus the test calls this arm
+  directly.
+- Undo and redo of a step, and the disarm of an armed start or exit point
+  picker (its Cancel, a tab change, Apply, Generate, the close of the
+  property editor), clear the viewport highlight (`State::clear_pick_highlight`
+  in `crates/ui/src/state_geometry_pick.rs`). The next hover pass draws
+  what is under the cursor.
+- A replace (the double-click band, #5890) keeps the highlight of the new
+  pick. It does not clear it: the click already lit the band.
+- A cancel after a start-point click keeps that point in the draft. Apply or
+  Generate commits it, as before. A cancel before any click changes nothing.
+- `disarm` clears the highlight only when a picker was armed. It runs every
+  frame off the pick tab, and it must keep the live pointer highlight then.
+- The cancel of the other pickers (hole, plane, axis, WCS, locate,
+  measure) is out of scope. A follow-up issue holds it.
+
+**Why.** The issue asks that a body-only pick is shown at once with an
+offer of face picking, and that cancel, replace and undo do not leave an
+old highlight. Before, the hover kept the old pick until the pointer moved.
+
+**Dropped.**
+- A toast or a dialog for the body-only pick: the status line is where
+  every other pick miss is shown.
+- An automatic switch to the face pick: a mode change that the user did
+  not ask for.
+- A revert of the draft start point on cancel: the draft already has its
+  own Apply and Clear.
+
+**Cost to change.** Small. The text is in one function. The clear is one
+method with three callers.
+
+## #6369 - Pocket: one line for top, floor and max depth per pass; closed rest group names its source
+
+**Decided.**
+- The 2D Pocket Heights tab shows one line at the top: `Top <z> · Floor <z> · Max depth per pass <step>`. Top and floor use the same readout as the Contour's folded Heights summary (`heights_row::summary_z`), so a tilted or world-Z case reads as there. When the pocket has a floor allowance (#4718), the line names it beside the floor: `Floor 5.000 (+0.250 floor stock)`, because the path cuts to the floor plus that allowance. A step that is not a positive finite number reads "not set"; Apply still refuses it by name.
+- When the Rest machining group shows no body (the switch is off, or the group is folded), one weak line under its header names the active source: "Rest from entered tool Ø <d>", "Rest from previous operations", or "Off: no rest source".
+
+**Why.** The issue asks for the three heights in one place and for the active rest source with the group closed. The Contour page already uses compact summaries of resolved values (#6365 audit note).
+
+**Dropped.**
+- A new summary row in the Passes tab: the heights live on the Heights tab, so the line sits there.
+- Showing the line only for Pocket: the 2D Adaptive and 2D Offset pages share the Heights tab but their issue is not this one. They keep today's layout.
+- A total depth value: not asked for.
+
+**Cost to change.** Low: two small functions (`levels_line`, `rest_summary`) and their tests.
+
+## #6370 - Drill Geometry tab: hole count beside Detect holes, and a depth summary
+
+**Decided.** The Holes field of a Drill operation now starts with one row:
+"Selected holes: N" and the Detect holes button. The button moved from below
+the list to this row, so an empty operation shows the count and the recovery
+action together. The summary sits above the list, so it shows without a scroll at
+1280x720. It names the deepest tip Z first, then the floor, the
+break-through basis and the point extension. It covers the
+whole list as one summary (the deepest hole the program cuts), not one block
+for each hole. A blind hole counts at its floor; a through hole counts at its
+floor plus the tip run. The lines are cached on the draft's inputs
+(`DrillTipCache` in the frame cache), so a still frame builds nothing.
+
+**Source of the numbers.** The summary calls `drilling::through_tip_run`, the
+function the generator calls for the posted tip run, with the same cycle,
+tool, break-through and basis. A test compares the summary tip Z with the
+generator's own note on the public part `hole_on_pocket_wall.step`.
+
+**No summary.** A stated Bottom (the floors are set by hand), a Spot cycle (it
+stops at the entry dimple, not at the floor), a list with a radial hole (the
+generator refuses a mixed list), a through hole with an unknown tool and a
+refused tip angle show no summary. On a lathe the summary measures to the tip
+and ignores a stated break-through (the generator refuses one). The summary
+never shows a guessed value.
+
+**Dropped.** One summary block for each hole (long at 1280x720); a summary
+on Bore and Thread (the issue names Drill only).
+
+**Not done.** The issue names the refusal of an empty Drill. That refusal is
+the one shared line of the fixed action bar. UI owner rules (#6176, #5887)
+keep one refusal line and send each reason to the Issues card, so a Drill-only
+copy beside the Holes field is not added. Detect holes now sits at the top of
+the same tab. A cross (radial) hole has no summary.
+
+## #6372 - Playback readout: program Z, work offset, deepest cut, fixture verdict
+
+**Decided.**
+- The playback place gets a second line: the tip Z, the work offset of the
+  current operation, the deepest cutting Z of that operation, and the
+  verdict of the Fixture check. A rapid adds `(rapid)` to the tip Z.
+- The Z numbers are the Z the POSTED program reads, in the frame of the
+  operation's own setup. The script holds world Z; the post subtracts the
+  setup's WCS origin. One new function states that law for display
+  readers: `camcraft_app::posting_program_z::program_z` (it calls
+  `posting::wcs_context`, the post's own origin). A real post of the same
+  operation pins it at two origins and a flipped X
+  (`crates/app/tests/one_wcs.rs`).
+- A frame the law does not carry (a flipped Z, which the post refuses, or a
+  tilted or non-finite WCS) shows `not posted`, never a world number.
+- The deepest cut is per operation (the lowest fed Z of that operation in
+  the same `Script`), so it is in the same frame as the work offset beside
+  it. The tip Z and the deepest cut read one script.
+- The Fixture verdict is the Fixture row of the Checks tab, read as one
+  stored word (`State::fixture_verdict`); the rows are not cloned each
+  frame.
+- Frame cost: the per-operation world depths are keyed on the `Script`
+  itself. The work offset is read live for the current operation each frame
+  (a few lookups, no `doc_version` key), so a work offset moved by any
+  writer shows at once. The static part of the line is rebuilt only when
+  its inputs change.
+- `docs/ui/structure.md` says the playback card shows the readout line.
+
+**Why.** The issue asks for a readout that explains what a verified pass
+covered and says the deepest Z matches the posted program. World Z beside a
+WCS name read as a program Z and was wrong by the origin.
+
+**Dropped.**
+- Per-body fixture coverage. The Checks rows hold the names of operations,
+  not bodies. A per-body list needs a new check output; it is a follow-up.
+- Arc sampling for the deepest Z. A vertical-plane arc is Z-monotone
+  (`cl::plane`), so its endpoints give the range.
+- One long line. It cut the readout at 1280x720, so the readout has its own
+  second line and the whole text is its hover text.
+- A program-wide deepest cut. Operations in different setups sit in
+  different frames, so one number would have no WCS to name.
+
+**Cost to change.** `crates/ui/src/sim_readout.rs`, the place in
+`playback_card.rs` and `crates/app/src/posting_program_z.rs`.
+
+## #6374 S1 - thread tables and the one tap-drill rule
+
+**What was decided.** `crates/tools/src/thread_table.rs` (with `thread_table_un.rs` and `thread_table_fit.rs`) holds the ISO 261 metric sizes, the full UNC and UNF table with the class 2B minor limits and the inch tap drills, `minor_band`, the callout `label`, `tap_drill` and `fit`. `td1_6h` moved here from `tap_pair.rs` with its four tests; `tap_pair.rs` only imports it. No caller changes behaviour.
+
+1. **One tap-drill rule** (the feature owner's Q3): the table value when the size is a metric or inch row, else D - P rounded down to 0.05 mm and, when that is under D1, up to the next 0.05 mm. The drill must lie in the minor band (6H, or 2B for an inch row) or the thread is refused. A pitch under 0.2 mm or over 6.0 mm is refused by name.
+2. **UNC and UNF are recognised in full** (Q4), with inch tap drills, inch labels ("1/4-20 UNC", "No.10-32 UNF", " LH") and the 2B band.
+3. **A name needs one row.** The pitch, the major and the minor must all agree with exactly one row. Two agreeing rows (M5x0.8 and No.10-32 UNF on a short fit) give `Ambiguous` and no name.
+4. **No unit anywhere.** `fit` and `tap_drill` take millimetres only. A test runs each measurement as a millimetre model and as an inch model.
+
+**Sources.** ISO 68-1, 261, 724, 965-1, 2306 and ASME B1.1 (class 2B internal thread minor diameter limits, as the standard prints them), and the number, letter and fraction drills of general machinist handbooks. No vendor table is copied.
+
+**Rows left out, and one change.**
+- No.5-44 UNF, No.12-28 UNF and 1-12 UNF are not rows: the 2B table that was read gave no limits for them. They are not recognised, so they read as "no standard" (never a wrong name). They can be added with their limits.
+- 9/16-18 UNF: the handbook drill 33/64 (0.5156 in) is 0.0006 in above the printed 2B maximum (0.515 in). 5/8-18 UNF: 37/64 (0.5781 in) is 0.0001 in above 0.578 in. A tap drill must lie inside the band, so these two rows name a metric drill inside it: 13.0 mm and 14.5 mm. A test pins both.
+- Metric rows: the ISO 261 coarse series from M1 to M48 and the common fine pitches; the drill is the ISO 2306 value (D - P to 0.05 mm; M3 to M12 equal the seven catalog drills).
+
+**Dropped.** A rule of D - P alone (it gives 6.75 for M8x1.25, the standard says 6.8). A tie-break for ambiguous rows (it would name a thread that the measurement does not decide). Reading display units into the match.
+
+**Cost to change.** Adding or fixing a row is one line in a table and its pin. Changing a window is one named constant in `thread_table_fit.rs`.
+
+### Inch rows and their sources
+
+Each row: ASME B1.1 class 2B minor diameter limits (inch), as printed in the standard's internal-thread table; the drill from the handbook drill series (see the changes above).
+
+| Row | Major (in) | TPI | 2B minor min (in) | 2B minor max (in) | Tap drill |
+|---|---|---|---|---|---|
+| No.0-80 UNF | 0.06 | 80 | 0.0465 | 0.0514 | 3/64 |
+| No.1-64 UNC | 0.073 | 64 | 0.0561 | 0.0623 | No.53 |
+| No.1-72 UNF | 0.073 | 72 | 0.058 | 0.0635 | No.53 |
+| No.2-56 UNC | 0.086 | 56 | 0.0667 | 0.0737 | No.50 |
+| No.2-64 UNF | 0.086 | 64 | 0.0691 | 0.0752 | No.50 |
+| No.3-48 UNC | 0.099 | 48 | 0.0764 | 0.0845 | No.47 |
+| No.3-56 UNF | 0.099 | 56 | 0.0797 | 0.0865 | No.45 |
+| No.4-40 UNC | 0.112 | 40 | 0.0849 | 0.0939 | No.43 |
+| No.4-48 UNF | 0.112 | 48 | 0.0894 | 0.0968 | No.42 |
+| No.5-40 UNC | 0.125 | 40 | 0.0979 | 0.1062 | No.38 |
+| No.6-32 UNC | 0.138 | 32 | 0.104 | 0.114 | No.36 |
+| No.6-40 UNF | 0.138 | 40 | 0.111 | 0.119 | No.33 |
+| No.8-32 UNC | 0.164 | 32 | 0.13 | 0.139 | No.29 |
+| No.8-36 UNF | 0.164 | 36 | 0.134 | 0.142 | No.29 |
+| No.10-24 UNC | 0.19 | 24 | 0.145 | 0.156 | No.25 |
+| No.10-32 UNF | 0.19 | 32 | 0.156 | 0.164 | No.21 |
+| No.12-24 UNC | 0.216 | 24 | 0.171 | 0.181 | No.16 |
+| 1/4-20 UNC | 0.25 | 20 | 0.196 | 0.207 | No.7 |
+| 1/4-28 UNF | 0.25 | 28 | 0.211 | 0.22 | No.3 |
+| 5/16-18 UNC | 0.3125 | 18 | 0.252 | 0.265 | F |
+| 5/16-24 UNF | 0.3125 | 24 | 0.267 | 0.277 | I |
+| 3/8-16 UNC | 0.375 | 16 | 0.307 | 0.321 | 5/16 |
+| 3/8-24 UNF | 0.375 | 24 | 0.33 | 0.34 | Q |
+| 7/16-14 UNC | 0.4375 | 14 | 0.36 | 0.376 | U |
+| 7/16-20 UNF | 0.4375 | 20 | 0.383 | 0.395 | 25/64 |
+| 1/2-13 UNC | 0.5 | 13 | 0.417 | 0.434 | 27/64 |
+| 1/2-20 UNF | 0.5 | 20 | 0.446 | 0.457 | 29/64 |
+| 9/16-12 UNC | 0.5625 | 12 | 0.472 | 0.49 | 31/64 |
+| 9/16-18 UNF | 0.5625 | 18 | 0.502 | 0.515 | 13.0 mm |
+| 5/8-11 UNC | 0.625 | 11 | 0.527 | 0.546 | 17/32 |
+| 5/8-18 UNF | 0.625 | 18 | 0.565 | 0.578 | 14.5 mm |
+| 3/4-10 UNC | 0.75 | 10 | 0.642 | 0.663 | 21/32 |
+| 3/4-16 UNF | 0.75 | 16 | 0.682 | 0.696 | 11/16 |
+| 7/8-9 UNC | 0.875 | 9 | 0.755 | 0.778 | 49/64 |
+| 7/8-14 UNF | 0.875 | 14 | 0.798 | 0.814 | 13/16 |
+| 1-8 UNC | 1.0 | 8 | 0.865 | 0.89 | 7/8 |
+| 1 1/8-7 UNC | 1.125 | 7 | 0.97 | 0.998 | 63/64 |
+| 1 1/8-12 UNF | 1.125 | 12 | 1.035 | 1.053 | 1 3/64 |
+| 1 1/4-7 UNC | 1.25 | 7 | 1.095 | 1.123 | 1 7/64 |
+| 1 1/4-12 UNF | 1.25 | 12 | 1.16 | 1.178 | 1 11/64 |
+| 1 3/8-6 UNC | 1.375 | 6 | 1.195 | 1.225 | 1 7/32 |
+| 1 3/8-12 UNF | 1.375 | 12 | 1.285 | 1.303 | 1 19/64 |
+| 1 1/2-6 UNC | 1.5 | 6 | 1.32 | 1.35 | 1 11/32 |
+| 1 1/2-12 UNF | 1.5 | 12 | 1.41 | 1.428 | 1 27/64 |
+
+## #6374 - Thread plug geometry (slice S5)
+
+**What was decided.** `camcraft_geometry::thread_plug::plug(original,
+threads, options)` is a pure function on facets. It removes the crest,
+root and flank facets of each modeled through thread of the set, fills
+each end face again with the thread loop swapped for a circle polygon at
+the bore radius, and adds a plain bore wall between the two circles. It
+changes no world state and has no caller yet: the replace, restore and
+drop commands, the callout record and the snapshot are slice S6a.
+
+- The plan's rule holds: current facets = `plug(original, active
+  threads)`. An empty set returns the original facets bit for bit, with
+  the identity map. The set is sorted by id, so any order of the same set
+  gives the same facets.
+- Input per thread is `PlugThread`: the axis, the extent, the crest and
+  root radii, the pitch and the root and crest widths (all detector
+  measurements), the bore radius, and the facet indices of the thread
+  faces and of the end faces. `from_find` builds it from an S2
+  `ThreadFind`; the caller (S6a) maps record faces to facets with
+  `SourceFaces`. `from_find` is native only, as the kernel edge of the
+  geometry crate is.
+- The result has the kept original facets in their order, then the new
+  facets, and a map from each original facet to its new index (or none).
+  S6a rebuilds `SolidRanges` and `SourceFaces` from that map.
+- The vertices of every loop that is not replaced are kept, and the fill
+  adds no vertex, so no T-junction can appear. The bore polygon vertices
+  are shared by the end-face fill and the wall, and lie on the bore radius
+  (projected along the axis onto the end plane).
+- Refused by name, never approximated: a blind end (floor, bore, step,
+  drill point; slice S15), a cone entry (chamfer, countersink; S16), a
+  thread cut by another feature (the find cause, and also the geometry:
+  a thread facet that borders a facet of neither its thread nor its end
+  faces), an end that is not flat and square to the axis, and each class
+  B1 cause (tapered, flank angle, multi-start, partial, pitch not
+  constant), which is the forced path of S13. The ends are checked
+  before the causes, so a blind or chamfered find names its end.
+- Post-conditions (plan 6.6), all run on every result: closed and
+  consistently wound (each directed edge has exactly one reverse); no new
+  facet under the minimum area; no new
+  vertex inside a bore radius minus the chord, inside the extent; each
+  kept facet bit-identical; the bounding box unchanged; the volume change
+  inside its window. `verify` runs the same checks on a given result, and
+  also checks that the map is one to one onto the kept facets, in order.
+- The volume post-condition refuses a non-finite change, expected value
+  or window: a NaN or an infinity would make the comparison false and the
+  check pass silently. Validation caps the pitch at `PLUG_MAX_PITCH_MM`
+  and the chord at `PLUG_MAX_CHORD_MM`, because the chord widens both the
+  radius check and the volume window.
+- Four refusal guards cannot be reached from a closed input that passed
+  the earlier checks. They stay as refusals (never a panic), each with its
+  proof in a code comment:
+  - a loop that meets two threads (`EndLoopAmbiguous`): at a loop vertex
+    without a pinch, the facets outside the face form one edge-connected
+    fan, so a thread facet would border a foreign facet, which the
+    cut-by-feature check refuses first;
+  - a boundary walk that does not close (`PinchVertex`, `FillFailed`): the
+    boundary of a facet set is a cycle, so each vertex has as many boundary
+    edges in as out, and with at most one out every walk closes;
+  - in the fill, a zero normal, a flat loop and a hole without an outer
+    loop (`FillFailed`) cannot come from a flat end face that passed the
+    plane check. Unit pins reach them with hand-made loops.
+- The volume window is `2 % x |expected| + sum(2 pi x root radius x
+  length x chord)`. The expected net change is exact for a screw-symmetric
+  thread between two planes square to its axis (Pappus over one full
+  turn): the groove outside the bore radius is filled, the crest inside it
+  is cut away, with the open axial width linear from `P - crest width` at
+  the crest radius to the root width at the root radius. The shell term
+  covers the faceting of both the modeled thread and the bore polygon,
+  because each faceted surface lies within one chord of its true surface.
+  The plan's "within 2 %" alone fails when the net change is near zero.
+
+**Tolerances (plan Q14).** Named constants in
+`crates/geometry/src/thread_plug.rs`; a later change of one is its own PR
+with its pins.
+
+| Constant | Value | Use |
+|---|---|---|
+| `PLUG_CIRCLE_CLEARANCE_MM` | 0.05 mm | the bore circle keeps this far from every other loop of the end face (plan 6.6 step 4) |
+| `PLUG_RADIUS_TOL_MM` | 0.02 mm | a bore under the crest radius by more refuses; end loop vertices lie in the crest-root band within it (as `RADIUS_TOL_MM` of S2) |
+| `PLUG_PLANE_TOL_MM` | 0.001 mm | end-face vertices lie on one plane |
+| `PLUG_END_SQUARE_DEG` | 0.5 deg | end-face facet normals off the face normal, and the face normal off the axis (as `END_SQUARE_DEG` of S2) |
+| `PLUG_DEFAULT_CHORD_MM` | 0.01 mm | default chord of the bore polygon; S6a passes the chord of the import |
+| `PLUG_MIN_SEGMENTS`, `PLUG_MAX_SEGMENTS` | 12, 1024 | sides of a bore polygon |
+| `PLUG_VOLUME_REL_TOL` | 2 % | relative part of the volume window (plan 6.6) |
+| `PLUG_MAX_FACE_VERTICES` | 8192 | default of `PlugOptions::max_face_vertices`: boundary vertices of one end face that the fill takes; a larger face refuses (the fill is quadratic) |
+| `PLUG_MAX_CHORD_MM` | 0.1 mm | the largest chord the options take; at the cap, the shell of the volume window is about 2.5 mm3 per mm of thread length on an M8 |
+| `PLUG_MAX_PITCH_MM` | 10 mm | the largest pitch a plug thread takes (ISO 261 ends at 6 mm); a value that still overflows the analytic volume is refused by the finite check |
+| `PLUG_BOUNDS_TOL_MM` | 1e-9 mm | the bounding box may move by this much |
+| `PLUG_MIN_FACET_AREA_MM2` | 1e-9 mm2 | a new facet with less area refuses (post-condition, no sliver) |
+
+**Why.** One snapshot and one pure function make shared end faces safe
+(plan review blocker 1): restore of A after A and B is `plug(original,
+{B})`, built from the clean snapshot. A pure function is testable without
+a world, and S6a cannot apply a partial result, because a refusal returns
+no facets.
+
+**Considered and dropped.**
+- Editing the current facets in place, per callout: breaks when two
+  threads share an end face (review finding 1).
+- Taking the facet ranges straight from the detector: S2 reports record
+  face ids, not facet ranges, so the caller maps them.
+- A Delaunay or constrained triangulation of the end face: it can add
+  vertices or flip edges on kept loops. Ear clipping with hole bridges
+  uses the loop vertices only. An ear must turn by more than about 1e-9
+  rad (`orient > 1e-9 x longer side squared`): a flatter limit gave a
+  sliver next to a kept thread loop on the two-thread plate.
+- A bore polygon from the vertex count of the modeled thread: the import's
+  chord is the stated rule (plan 6.6 step 4), so the side count comes from
+  the chord.
+- Checking the volume against a pure 2 % window: see the last bullet
+  above.
+- A `recognize` pin in this slice: the hole recogniser is in
+  `camcraft-motion`, which depends on this crate. The exact bore radius of
+  the wall vertices is pinned here instead; S8 pins Detect holes on a
+  plugged model.
+
+**Cost to change.** Low: one module and its test suite, no caller. A
+change of a constant moves the refusal edges; the pins name each.
+
+## #6382 - 2D Chamfer Side Auto takes the Contour's level law on picked rings
+
+**Decided:** On picked model rings, 2D Chamfer resolves Side Auto with the
+same level law as 2D Contour (#1933, `contour_auto_pick`). A ring that bounds
+air at its own level (a bore) resolves Inside. A ring that bounds material
+(an outside edge) resolves Outside. An undecided reading on rings is refused
+by name, as for the Contour. The properties page shows the resolved side for
+2D Chamfer as a state word only (#6176): "Auto -> Inside", "Auto -> Outside"
+or "Auto -> undecided". The reason of a refused side goes to the Issues card
+through the generation's refusal. The 2D Contour's note does not change.
+
+For a chamfer, the law reads each picked piece on its own (an outer ring with
+its own holes; an outline and a bore in it stay one piece). When the pieces
+of one selection resolve to different sides, the generation is refused by
+name: "the picked edges need different sides; pick them in separate
+operations". The operation row shows the failed state and the Issues card
+gives the reason. We chose the refusal, not a cut of each piece on its own
+side: `chamfer_picked` offsets and orders the whole region with one `inside`
+flag, so a per-piece side would need a second path assembly in the
+generator. The refusal is the smaller safe change.
+
+The ring rule: EVERY picked ring reads the law on its own disc, the outer
+ring of each piece and each hole. The outer ring must read the same side as
+its piece. Each hole must read the other side (a bore's disc reads Inside
+under an Outside piece). A ring that disagrees makes the selection mixed,
+with the same refusal. A ring whose disc reads undecided refuses with the
+law's own sentence. The piece's own reading mixes the bands of all its rings,
+so it alone is not enough: a ring is a hole of its piece by nesting, not by
+material (an island rim picked with the outline, but without its pocket rim,
+is a hole of the outline piece), and a pocket floor rim picked with bores
+whose rims outweigh it read Outside although its own disc reads Inside.
+
+| Shape picked | Result | Covered by |
+|---|---|---|
+| Outline alone | Outside | `auto_chamfers_an_outside_edge_from_outside` |
+| Bore alone | Inside | `auto_chamfers_a_bore_from_inside_with_and_without_a_tip_offset`, `..._truncated_tip_band` |
+| Boss alone | Outside | `auto_chamfers_a_boss_from_outside`; the island alone in `auto_never_cuts_an_island_from_inside_beside_a_bore` |
+| Pocket rim alone | Inside | `auto_takes_inside_for_a_pocket_rim_with_or_without_its_island` |
+| Outline + bores | Outside | `auto_refuses_an_island_held_as_a_hole_of_the_outline` (second half) |
+| Pocket rim + island | Inside | `auto_takes_inside_for_a_pocket_rim_with_or_without_its_island` |
+| Boss in pocket in outline (+ bore) | Outside | `auto_takes_outside_for_a_boss_in_a_pocket_in_the_outline` |
+| Outline + island, no pocket rim | refused (mixed) | `auto_refuses_an_island_held_as_a_hole_of_the_outline` |
+| Island + bore | refused (mixed) | `auto_never_cuts_an_island_from_inside_beside_a_bore` |
+| Pocket floor rim + bores that outweigh it | refused | `auto_refuses_a_floor_rim_outweighed_by_its_bores` |
+| Ring with metal on both sides by level | refused (law's sentence) | `auto_refuses_a_ring_the_level_law_cannot_read` |
+| Open slot (open run) | wall side read per run | Not this law: open runs go to `runs` and the motion arm reads their air side from the part (#1777); a closed slot rim reads like a bore |
+| Hole touching the outline | refused or a notch | `Region::new` refuses the touching rings with a visible error, or merges the hole into a notch of the outer ring; the notch's outer side is air, so Outside is right (reasoned, no pin) |
+| Coincident rings | drop out | Even-odd `Region::new` cancels duplicates in the law and in the generator alike; pre-existing on main, never a wrong side |
+
+**Saved jobs:** A saved 2D Chamfer with Side Auto on a picked bore posts
+different G-code after Generate (Inside, climb); its old cache reads Stale
+once (the scoped salt `chamfer-auto-level-side-6382`, only for Side Auto on a
+Selection source). Outside edges do not change. A saved Chamfer Auto on
+picked rings that reads Undecided, or whose pieces need different sides, is
+now refused by name where it generated before (all rings Outside). Whole-model and
+sketch sources keep their stamp (the edge-work catalog example included).
+
+**Why:** Before, Auto meant Outside on every picked ring. On a bore with a
+tip offset the cone axis then stood in the metal, the band was wider than the
+programmed width, and the post refused a gouge. With no tip offset the pass
+ran conventional instead of climb. One law for both operations keeps the note
+and the generated path in agreement. One answer for the union of the rings
+let an island rim beside a larger bore rim take the bore's side, which cuts
+the island from inside its own metal. A per-piece reading alone still let
+an island held as a hole of the outline take the outline's side (Outside),
+which offsets the island into its own metal, and let a floor rim outweighed
+by its bores take Outside. Each fix of one shape found the same class in
+another shape; the ring rule closes the class: no ring is cut on a side its
+own disc does not read.
+
+**Dropped:** A chamfer-only Auto rule (for example, from the ring winding).
+It would be a second law that can disagree with the Contour's. A whole-model
+or sketch source is not changed: its law was already correct. A cut of each
+piece on its own side (see above). A change of the 2D Contour's union
+reading: it has the same mixed-ring gap on main and is left for the
+follow-up #6428. The Contour's reason sentences on the properties page: they
+are on main, and #6428 can change them with the Contour's law. A name of the
+refused reason on the Chamfer page: the owner rule #6176 puts every reason on
+the Issues card. The selection note "machining inside the ring - the selection
+bounds air" for a 2D Chamfer: it is a reason line, so it is now pushed only for
+the 2D Contour (its main behaviour).
+
+**Not done here:** The viewport does not yet draw the resolved side on the
+picked edges before Generate. The note on the properties page names it.
+Each piece is probed over the Z span of the whole selection. A pocket rim
+picked with the outline is a hole whose disc holds the island metal too; when
+that metal decides the disc's reading, the selection is refused, not cut. The
+state word "Auto -> undecided" also shows for a pick with no ring to read yet.
+
+**Cost to change:** The match in `contour_auto_pick::chamfer_rings_inside`,
+the per-piece loop in `contour_auto_pick::auto_side_of_picks`, the ring
+rule in `contour_auto_pick::piece_side` (each ring's own disc read: two
+more section probes per ring of a piece with more than one ring), the
+`per_ring` argument and the Contour-only "bounds air" note in `selection.rs`, the Chamfer2D pattern of the side note
+and `chamfer_side_word` in `params_page.rs`, the Selection arm of 2D Chamfer in `generate.rs` and the
+stamp salt `contour_auto_pick::chamfer_stamp_salt`.
+
+## #6382 - the resolved Auto side of a 2D Chamfer is drawn on the picked rings
+
+**Decided.** While a 2D Chamfer on Side Auto is open, each picked closed
+ring carries up to four small arrows in the viewport. They point into the
+ring when Auto resolved Inside and out of it when Auto resolved Outside.
+A side that the user chose (Inside or Outside) draws no arrows: the page
+already names it.
+
+**Why.** The verdict is `contour_auto_side`, the memoized walk that the
+properties note reads, so the arrows cannot name a side that generation
+does not take. The arrow mark is the one the Boundary group already uses
+for the machined side of an open boundary (`bound_include` ink, shaft plus
+two head strokes), so no new visual word is made. The arrows are screen
+strokes of the existing marks pass, not a new render pass.
+
+**Frame cost.** The strokes are built once per input and kept in the
+pick-highlight cache. The key is the selection outline's cache id and the
+verdict. A still frame only projects them (test pins zero builds).
+
+**Flat rings only.** A ring draws arrows only when all its points share one
+Z (a horizontal ring). The arrow is built in the XY plane, so on a tilted
+ring it could point to the wrong side of the true ring plane. A wrong side
+mark is worse than none: a tilted ring draws nothing, and the page note
+still names the side.
+
+**Frame cost, stated exactly.** The verdict is read by borrowing the
+operation in place (`try_get::<&Operation>`), then the selection memo. A
+still frame builds no arrows and walks no selection. It does pay the memo
+hit and the selection outline's key read, as the properties note and the
+outline already do each frame; a counting-allocator pin holds the draw path
+to that floor.
+
+**One rule, the generator's.** The arrows do not copy the region law. A new
+app function (`operation::selection_side::region`) returns the region that
+generation builds from the selection's closed loops (`Region::new`; for a
+drawn Chamfer its closed sketch chains). At the middle of each ring segment
+the viz asks that region which side stands on the segment: one side only
+means a cut boundary, and the arrow points to the region side for Inside and
+away from it for Outside. A hole, a ring at another level, overlapping rings
+that fuse, and a touching pair are the generator's own reading; a segment
+with the region on both sides or on neither gets no arrow. The region is
+built on a cache miss only (same key as the strokes).
+
+**Known limits.** A setup collector whose draft equals the Chamfer's own
+picks still shows the arrows: those rings are the ones this Chamfer cuts.
+The region is read in the frame of the selection walk; the arrows stand in
+the highlight's frame (equal for a setup without a rotation).
+
+**Dropped.** A tint of the ring: it would hide the pick colour and fails
+for colour-vision modes. A text label in the viewport: the page note keeps
+the words. Arrows for 2D Contour Auto: the issue names the Chamfer; the
+same helper can serve Contour in a later change.
+
+**Cost to change.** Colour, count or length are constants in
+`crates/ui/src/chamfer_side_viz.rs`.
+
+## #6383 - Threading: an insert as wide as the pitch shows at edit time
+
+**Decided.**
+- The Generate check `insert_width >= pitch - 2 * tolerance` in
+  `thread_planned_in` is now the public predicate
+  `camcraft_motion::turning::insert_fits_pitch`, with its text in
+  `insert_pitch_refusal`. Generate calls both. The edit-time advice
+  (`camcraft_app::operation::thread_insert_too_wide`, `thread_fit_advice`)
+  calls the same predicate. There is one source of truth.
+- The Pitch row of the Passes tab shows the state word "Insert too wide"
+  while the page draft's pitch and the draft tool's width fail the predicate.
+  No sentence is on the page.
+- The reason is a row of the Issues card (level Review, fix "Choose tool",
+  the shared key shape of #6295). It follows the committed operation. The
+  row text is built only when its inputs change: the cache compares, in
+  place, the tool's width and kind, the pitch and the tolerance (the row's
+  text reads no more), never `doc_version`. The walk borrows each operation:
+  a still frame builds nothing.
+  Entries of a deleted operation are dropped on each collect. The cache
+  lives in the owner of #6219 (`checks_cache`).
+- Generate refuses the same pairs with the same text. No toolpath and no
+  G-code changes. The one difference is for a NaN: the predicate answers
+  "does not fit", where the old inline `>=` answered "fits". A NaN never
+  reaches the door, because the finite checks above it refuse first.
+
+**Why.** The user saw a thread op accepted in the editor and refused only at
+Generate. The owner rules (#6176) allow a state word on the field and the
+reason on the Issues card. Review level, not Failed: the op is not yet a
+failed generation. The link is the existing Choose-tool fix.
+
+**Dropped.**
+- Putting the check in `tool_problem`: that law gates generation and the
+  post, so the check would move a refusal to a new door.
+- A sentence under the field: the owner rules forbid it.
+- The edit revision (`doc_version`) as the key: `crates/ui/AGENTS.md` forbids it alone.
+- The MCP edit reply: `MCP: none`. A follow-up may add the advice there, as
+  the 2D Pocket's advice is.
+
+**Cost to change.** Low. The predicate is one function. The row builder and
+the word are two small call sites.
+
+## #6384 - Classic 2S separation requirement shown when the post is chosen
+
+**Decided.**
+- One shared limit: `camcraft_post::agie::separation` (`check`, `required_mm`). The five exports (single
+  job, punch quality, group, die opening, round profile) and the desktop check call it. The refusal texts
+  are the same bytes as before, so the emitted NC and every refusal are unchanged.
+- The desktop reads the option as the post does (`posting::agie::separation_gap`) and names the post's own
+  refusal. It reports a gap only when the Classic 2S post is chosen for the setup, an active (not
+  suppressed) Wire Contour exists, and the separation is not the length that the job needs: zero for a lone
+  open cutoff, 1.0 mm for every other job.
+- The Post pane shows only the state word "Needs separation" beside the post label. The reason is a row of
+  the Issues card (level Note, like "No machine"), with the fix "Set separation" that opens the setup's Post
+  page, where the declared option is. The post gate stays the one binding verdict.
+- The gap is built when its inputs change (one slot, replaced, so it never grows). The key is the input
+  values (`SeparationInputs`): the active Wire Contour operations (open cutoff or not, setup), the
+  document's post and script options, and each setup's name, order, own post and own script options.
+  Each frame `same_as` compares them with the world by reference, with no clone and no digest; the owned
+  values are built on a miss only. It is not keyed on the edit revision. The setup name and order are
+  inputs: an operation that names no setup uses the first one (lowest order, then name), and one that names
+  a setup finds it by name. The post's own default is a constant of the built-in script.
+- The row cause is the post's own refusal text, with no extra prefix. The Post pane's word and the fix
+  button name the context.
+- Limit: a program that spreads its Wire Contours over several setups is refused by the post itself (the
+  works of a group must use one setup). The check names the setup of the first active operation in the order of the world's `each_entity` walk
+  (not `setup::operation_order`).
+
+**Why.** The post default is zero, so a closed contour refused only at the post step, and nothing was
+written. The user now sees it when the post is chosen.
+
+**Dropped.**
+- A new post default of 1.0: that changes posted output for saved jobs and is a post change.
+- Level Failed for the row: it would raise the failed count of the pill above the Browser's count, which
+  counts operations.
+- A message on the post row: the owner rule says state word only; reasons go to the Issues card.
+
+**Cost to change.** The word is one constant (`NEEDS_SEPARATION`); the limits are two constants in one
+file. Moving the row to Failed changes one line.
+
+## #6385 - same work offset warning
+
+**Decided.** Two or more setups that post the same work offset give one
+row in the Issues card at level Review (a warning). The row names every
+setup that shares the offset and the offset word of the post ("work
+offset G54", or "work offset 1" when the post names no offsets). Its fix,
+"Choose offset", makes the last of the setups active and opens its WCS page,
+where the offset picker is. It blocks neither Generate
+nor the post: the post gate decides alone.
+
+**Why.** A setup name does not move the part, so a flipped second setup
+on G54 is easy to miss. One shared offset can be correct, so the row is
+not a refusal. Level Review is the existing "current, with warnings to
+read before the post" level.
+
+**Dropped.**
+- The existing Post page fix. A clash is fixed by the work offset, not by
+  the post, and no existing `Fix` opens the picker. A new `Fix::ChooseOffset`
+  is used. Cost: it adds arms in `rows.rs`, `issues_card.rs` and
+  `tests/issues_card/jobs_agree.rs`, which open PRs #6519, #6165, #6811 and
+  #6631 also change; a textual conflict is likely and easy to resolve.
+- A row for each pair of setups. One row for each shared offset is shorter.
+- Level Failed or a refusal in the post. The issue asks for a warning.
+
+**Cost to change.** Low. The rows are in
+`crates/ui/src/egui_app/issues_card/same_offset.rs`, built inside the
+per-revision cache of `setup_refusals.rs`.
+
+## #6386 - Pocket: the Rest machining group names the earlier operations that supply its stock
+
+**Decided.**
+- New `camcraft_app::rest::rest_sources(world, name, setup)`. It is the generator's own chain (`chain_of`, across carried setups) filtered on `cut`, the filter that `prior_digest` and the staged rest simulation use. It returns the names in program order. An earlier operation that cut nothing (never generated, empty path, probe) is not a source. A suppressed operation that cut is named, as the generator keeps its cut. A stale operation is named while its recorded path stands; the page shows no stale hint (a later slice).
+- It returns `Err` when the reading refuses: a carry that cannot be made, or a turning pass ahead (or a lathe setup). The turning test is one function, `turning_refusal`, that `prior_plan` calls too.
+- The 2D Pocket Rest machining group shows the names in its folded summary and in one line under the "Rest stock from" row: "Rest from previous operations: <names>". With no cutting operation ahead the line says "no earlier operation has cut a path". A refusal shows the state word only ("refused"); the reason stays with the Issues card (#6176). The entered-tool source names no operation, because the generator reads none. A draft operation that does not exist yet shows no names.
+- The read happens only when the draft source is Previous operations. It is cached on `State` (`frame_cache.rest_sources`) under three cheap values: the edit revision `doc_version` (the writer bumps it on each edit and each landed path), the operation name and its setup. A still frame compares them and walks no chain. The line is an `Arc<str>`. The counter test counts chain walks (`rest_source_walks`).
+
+**Why.** Every name on the page comes from the data the generator reads, so the page cannot name an operation that the reading refuses or does not use.
+
+**Dropped.**
+- Keying on `prior_digest`: it walks the chain each frame, so the cache saved nothing.
+- Changed-region display and a stale hint: need the stale region of the earlier operation; a later slice.
+- 2D Adaptive: its page has no Rest group yet (#1446). The group is a larger slice; this PR is `Refs`.
+- The floor-layer test (Entered tool cannot see it): the generator side is pinned by `a_roughing_pass_that_stops_above_the_floor_leaves_the_whole_pocket`; the entered-tool half is not added here.
+- A cap on the length of a long name list.
+
+**Cost to change.** Low: `rest/sources.rs`, one cache file and one summary function.
+
+## #6387 - one edit state per operation, read from the post gate's freshness verdict (slice 1)
+
+**Decided.** `operation::edit_state_of` gives one of five states for an
+operation: `NoPath`, `Current`, `UnresolvedSelection(reason)`,
+`Regenerate` and `Failed`. Each state comes from one `OpStatus` of
+`status_of`, the verdict that the post gate reads (`posting.rs`,
+`gated_ops`). `Stale` splits into
+`UnresolvedSelection` when the geometry that the user chose is gone (a
+picked feature, or the body of a body source), and into `Regenerate`
+otherwise. The question is `source_stale_reason` in `stamp_stale.rs`,
+one function that `stale_reason` also calls. A stock source never reads
+`UnresolvedSelection`: it has no pick, and a deleted stock reads
+`Regenerate` for each height reference.
+`operation::kept_overrides` gives the typed heights
+(`HeightReference::Fixed`) of an operation with a selection source:
+these are the values that a re-pick keeps. The module is
+`crates/app/src/operation/edit_state.rs`, a child of `stamp_stale.rs`.
+
+**Why.** The issue asks that each UI word comes from the state that the
+post gate reads. A state that is built from the same `OpStatus` cannot
+read "current" while the freshness clause refuses the post. The test
+`stale_rapid_law::edit_state` pins this for each state against
+`posting::program_ops`. `stamp.rs` and `posting.rs` are over 400 lines,
+so the new code is in a new file. `stamp.rs` gets smaller (667 to 652
+lines): its source question moved to `stamp_stale.rs`, and the
+`#[path]` attribute moved onto the `mod` line to make room for the
+re-export.
+
+**Dropped.**
+- A "check to rerun" state (a valid path whose cumulative-stock check
+  is out of date). The app has no fact for it: the rest digest is part
+  of the one path stamp (`stamp.rs`, the `R` term), so an upstream change
+  reads `Regenerate`, as at the post. A separate verification stamp is
+  safety-floor work for slice 2.
+- A stored "override" flag. The height reference is already the fact:
+  a re-pick moves each selection height and keeps each `Fixed` height.
+- A selection-height question in `UnresolvedSelection`. For a stock or
+  a body source it gave pick advice to an operation with no pick (a
+  stock-sourced height `TopOfSelection` read differently from
+  `TopOfStock` for the same deleted stock). For a selection source
+  (`picks_z_range`) it fails only when a pick is gone or has no geometry
+  (the pick question answers first) or when the pick list is empty
+  (such an operation has no path).
+- The UI words. They are slice 2 (issues card, `rows.rs`).
+
+**Slice 2 (named, not done).**
+- A tool problem (deleted or unfit tool), a review problem and a spindle
+  problem: the gate refuses them before freshness and says that
+  "regenerate" is the wrong advice there. `edit_state_of` reads only the
+  freshness verdict, so a deleted tool reads `Regenerate`. The UI must
+  read `tool_problem_of` before it shows a word. A deleted stock also
+  reads `Regenerate`.
+- `NoPath` and `Failed` do not ask the source question: an operation
+  that was never generated and whose picked body is gone reads `NoPath`.
+- A re-pick re-seeds some values that are not heights: the width and
+  the ends of a Slot (`slot_pick.rs`) and the mode and target of a Probe
+  (`probe_pick.rs`). `kept_overrides` lists heights only.
+
+**Cost to change.** Low. The state is derived on each read and is not
+saved in the project file. A new `OpStatus` variant fails to compile
+in `edit_state_of` until it gets a state.
+
+## #6433 - Credit proved faced prior stock in 3D Pocket reach preflight and verify
+
+**Decided.** Credit prior top-stock removal in 3D Pocket reach preflight
+(`crates/app/src/operation/generate/run_job.rs`) and avoid false raw-stock
+backstop convictions in verify (`crates/sim/src/verify/{prior,engine,reach,sample_batch}.rs`)
+only when earlier operations in the same setup mathematically prove every point
+of the stock footprint lies at or below the credited height:
+
+- `stock_sim::sure_top(dex, bounds)` (`crates/sim/src/stock_sim/sure.rs`):
+  requires the sure dexel grid to cover the full requested XY bounds (never
+  clamping) and scans every cell overlapping those bounds, including partial
+  edge cells. Fails closed (`None`) on laid cylinders, bad spacing, empty
+  grids, or any unknown (`NaN` / `+inf`) column.
+- `stock_sim::sure_box_top(ops, bounds, raw_top)` + `cap_finite_top`:
+  proves exact continuous full-span planar coverage by upright straight cutting
+  passes lifted to each tool's rim (`rim_rise`), refusing any edge sliver or
+  inter-lane gap wider than `1e-9 mm`. Applied in `PriorPlan::simulate` /
+  `simulate_sure` only for same-setup analytic box stock so ceil-overhang edge
+  cells (`dy = 44.1`) do not hold phantom raw stock when a Face pass cleanly
+  covered the entire box, while real slivers and border ridges stay standing.
+- `pocket_reach`: checks raw stock first; only on refusal with analytic stock
+  above the part does it lazily evaluate `verify_prior.simulate_sure()` and
+  `sure_top()`. When prior removal is not proved/credited, the refusal keeps
+  telling the user that unproved/partial prior stock removal was not credited.
+- Verify (`prior.rs`, `engine.rs`, `reach.rs`, `sample_batch.rs`):
+  computes one O(1) `sure_top` global ceiling on the prior grid. Straight
+  moves (`m.arc.is_none()`) with finite endpoints above `global_top + z_tol`
+  short-circuit `acquit_reach_by_prior` (vertical arcs still sample
+  `reach_points`); `close_moves` skips the stock-only `hidden_in_annulus`
+  backstop only on upright, non-turning, non-rotary, non-cycle moves where
+  every sampled point clears `global_top + z_tol`, leaving `build_discs` and
+  `scan_plane` untouched.
+
+**Why.** On real parts with top facing allowance (e.g., 1 mm over the part) and
+a wider-shank cutter whose flute clears the finished part depth but not raw
+stock height, `pocket_reach` previously refused `"cannot prove shank clearance"`
+even after an earlier Face operation removed the allowance, and `verify` spent
+heavy time in raw-stock `hidden_in_annulus` checks that prior acquittal would
+clear.
+
+- Using `simulate_sure` + `sure_top` guarantees we never credit an unproved
+  centre-sampled cut or leave a sub-cell ridge unguarded.
+- Keeping `sure_box_top` alongside `#6260`'s `simulate_sure` handles analytic
+  boxes whose outer dimension is not an integer multiple of `dex.cell`
+  (ceil-overhang partial cells outside the physical box) without relaxing edge
+  coverage.
+- Restricting the verify backstop skip to moves whose every sampled point
+  clears `global_top + z_tol` guarantees equivalence with `acquit_reach_by_prior`
+  and never silences a dipping band or standing wall.
+
+**Dropped.**
+
+- Reading the centre-sampled cut grid (`PriorPlan::simulate`) in `pocket_reach`:
+  can miss a sub-cell ridge or unproved gap between lowered centres (#6224).
+- Insetting `sure_top` bounds by half a cell to dodge ceil-overhang cells:
+  would ignore a real uncut sliver sitting along the physical box edge.
+- Crediting lateral XY clearance in `pocket_reach`: the 3D Pocket ladder only
+  certifies cutter-radius clearance, not assembly clearance, so wider bands
+  must still clear the effective material top at `Bottom of Part Z`.
+
+**Cost to change later.** Low. `sure_top`, `sure_box_top`, and `cap_finite_top`
+are self-contained helpers in `stock_sim::sure`, and `acquit_ceiling` is an
+optional `Option<f64>` passed into `verify` that defaults to `None`.
+
+## #6452 - Direct downward-shadow and section-edge indices for whole-model 2D Contour depth ladders
+
+**Decided.** Replace the per-height `camcraft_sim::slice::shadow_above` Clipper2
+union in `crates/motion/src/machining2d/contour_depth.rs` with two spatial
+indices built once per depth ladder / cached section:
+
+- `ShadowIndex` (`crates/motion/src/machining2d/contour_shadow.rs`): extracts
+  every down-facing facet (`n.z < 0`) once, indexes them in a 2D uniform CSR
+  grid with per-cell `max_z` early reject, `max_z`-descending cell order, and a
+  `large` overflow list for spanning facets. For each ring sample at `(p, z, need)`,
+  each candidate triangle is clipped above `z + SHADOW_EPS` on the stack,
+  rounded through the same 1 nm `SCALE = 1e6` convex hull as `Loop::convex_hull`,
+  and tested directly by point-in-convex-polygon and segment distance.
+- `IndexedSection` (`crates/motion/src/machining2d/contour_section_index.rs`):
+  caches each sliced cross-section as flat segments (for `<= 64` edges) or a
+  2D uniform segment grid (`dist2_seg`) paired with 64 1D Y-slabs for exact
+  half-open even-odd ray-crossing containment (`Loop::contains_xy`).
+- `Sections::clear` still calls `self.at(z)` (`material_above_of`) before
+  `self.shadow.clear`, preserving `#3518` fail-closed unread-section semantics.
+
+**Why.** On dense filleted or curved STEP meshes with hundreds of distinct Z
+vertex heights, whole-model 2D Contour depth probing previously rebuilt a full
+Clipper2 polygon union of every down-facing triangle above each probed height
+(`O(H * F log F)`) and then brute-force scanned every edge of every dense
+section loop (`O(H * P * E)`). Profiling showed >80% of generation time in
+`shadow_above` and most of the remainder in `clear_of`.
+
+- Direct clipped-triangle testing avoids Clipper2 polygon boolean unions
+  entirely: a point is clear of the union of convex triangles iff it is clear of
+  every individual triangle. Because the old path decided on a Clipper2-rounded
+  union while `ShadowIndex` tests exact hull distances, `ShadowIndex` agrees
+  with `slice::shadow_above` except within about 1 um of `need` (well inside
+  `LEGAL_SLACK`, 0.008 mm), and keeps sub-grid sliver tips that the Clipper2
+  union drops (stricter, never gouges). At `need == 0`, each clipped hull is
+  treated as closed (conservatively vetoing hull-boundary points rather than
+  using half-open ray parity).
+- The 1 nm `SCALE = 1e6` convex hull matches `Loop::convex_hull`'s sub-micron
+  sliver rejection per triangle, and `SHADOW_EPS = 1e-6` bounds padding covers
+  0.5 nm rounding conservatively so no gouge false positive can occur.
+- `IndexedSection` keeps exact `clear_of` semantics while cutting dense-section
+  checks from linear edge scans to `O(1)` local cells and Y-slab crossings.
+
+**Dropped.**
+
+- Approximating shadows with a 2D heightfield / Z-buffer raster: introduces grid
+  quantization error that could miss thin overhang lips or shift legal depths on
+  existing catalog parts.
+- Caching or coarsening the `vertex_heights` flank probe schedule: would risk
+  skipping a real overhang step between probed Z planes.
+- Changing `camcraft_sim::slice::shadow_above` itself: other callers need an
+  explicit 2D `Region` polygon; `contour_depth` only asks a boolean clearance
+  predicate.
+
+**Cost to change later.** Low. `ShadowIndex` and `IndexedSection` are private
+to `crates/motion/src/machining2d/` (`contour_depth.rs`); `slice::shadow_above`
+is unchanged and remains the reference oracle in unit tests.
+
+## #6459 - Honor `approach.plunge_height` on 2D Contour ring-to-ring links in `FeedStart::Auto`
+
+**Decided.** Add `plunge_contour_auto(b, p, xy, z, hop_z, feed)` in
+`crates/motion/src/machining2d/axial_entry.rs` (calling
+`a.feed_start.rapid_stop(a.plunge_height, p.entry_top(), hop_z)`) and use it in
+`contour_link::ring_link` (`crates/motion/src/machining2d/contour_link.rs`).
+When `Link::Clearance` is active with a positive Auto `plunge_height`, skip the
+redundant intermediate rapid to `hop_z` so the tool drops once from clearance to
+the rapid stop (matching ring 1 and stated `feed_start` behavior).
+
+**Why.** On ring 1 of a 2D Contour (`contour_step::graze` ->
+`descent_dive::feed_down_over`), `FeedStart::Auto` rapids down to
+`(entry_top() + plunge_height).min(hop_z.max(entry_top()))` before plunging at
+`plunge_feed`. On ring 2+, `ring_link` previously called `plunge_contour`,
+which hardcoded `0.0` for `plunge_height` so `FeedStart::Auto` plunged through
+air at crawl `plunge_feed` all the way from `hop_z` (e.g. `15 mm`) down to cut
+depth.
+
+**Dropped.**
+
+- Changing `plunge_contour` itself to pass `a.plunge_height` for all callers:
+  `contour_chain::plunge_open_chain` has a pinned test asserting open chains in
+  Auto feed from the lift plane (`feed_start_open_contour_zero_offset_feeds_from_the_material_top`),
+  `contour_peck::push_pecks` already emits its own Auto rapid down to
+  `last + plunge_height`, and changing `tab_window_dive` would alter committed
+  catalog golden `examples/catalog/2d/contour-tabs/contour-tabs.nc`.
+
+**Cost to change later.** Low. `plunge_contour_auto` is a 15-line sibling
+helper in `axial_entry.rs` with zero public API or save-format impact.
+
+## #6461 - Rotary Guided (1/5): the motion kernel
+
+**What was decided**
+
+1. **Stacked on #6299.** The kernel reads the #6288 cut-sense law
+   (`rotary_flow_sense.rs`), which exists only on PR #6299. This branch
+   starts from that PR's head (`d71414eeb`) with `origin/main` merged
+   in (**Overlapping issues stack**), and it merges after #6299. PR
+   #6356 (#6323) and PR #6335 (#6324) also change
+   `rotary_flow_emit.rs`, but this slice needs neither: their lines and
+   this branch's emitter lines do not touch, and each trial-merges
+   cleanly with this branch. So this PR does not wait for them.
+2. **The kind name is passed in, and Rotary Flow keeps its words.** The
+   shared checks get `*_as(kind, ...)` forms, and the plain forms keep
+   the Rotary Flow words, so their calls in `rotary_flow.rs` do not
+   change. The emitter gets `named(kind)`, the chord walk a `kind`
+   field, and `prove_path` a `kind` argument (one changed line in
+   `rotary_flow.rs`). Every Rotary Flow string stays byte
+   for byte, and the Rotary Flow suite and its Lift digest pass
+   unchanged.
+3. **The largest ball-centre radius is read before the passes.** The
+   lead limit and the agreement limit are stated at `rho_max`. The
+   kernel reads it as the largest mesh radius of the facets over the
+   area plus the ball radius. A ball at that radius clears every facet,
+   and the push-out reaches it over the outermost vertex. So the value is
+   the largest pushed-out centre radius within the chord margin, and a
+   steep or disagreeing guide is refused before any pass is planned. The
+   notes state the measured largest centre radius too.
+4. **The default limits.** The steepness limit is the lead of an
+   80-degree helix at `rho_max` (`2 pi rho_max / tan 80`). The agreement
+   limit is 2 degrees of helix angle at `rho_max`, read over windows of
+   one ball diameter. The pass cap is 4096. Each one can be stated
+   (`min_lead`, `agree_deg`, `max_passes`).
+5. **The stepover is measured on the pushed-out ball centres.** At each
+   grid station (every half ball radius along the axis), the distance
+   between neighbouring passes is measured normal to each of the two
+   passes, and the larger value counts. Two translates in theta are not
+   parallel on a twisted flank, so one tangent can under-read the gap.
+   The next offset is the largest one before which EVERY offset holds
+   the stepover to the pass before it, at every station. The search
+   scans out from the pass in spans. A span is taken only when no
+   centre moves more than a quarter of the stepover across it, and
+   every centre at its midpoint stands within the chord margin of the
+   chord between its ends; a span that fails is halved, down to the
+   chord margin's arc at the outermost radius (where a jump in the
+   ground is sampled as it is). Distance to a pass is convex along a
+   chord, so no offset inside a taken span stands farther from the pass
+   than its farther end plus about that margin. The scan stops at the
+   first sample whose gap exceeds the stepover, and a safeguarded
+   secant refines inside that bracket only. So a groove or a rise
+   between two passes is visited, not stepped over (the chord on the
+   far side of the turn never reads as "near" either). The family
+   closes when the scan reaches the end of the turn.
+5a. **Where the ground folds concavely across the passes, the gap is
+   read on the part (the ridge read).** The #6462 and #6464 workers
+   found that verify blocks the steep screw bar (0.24 rad/mm, a lead
+   of about 26 mm) with a rest of 0.72 mm at stepover 2 and 0.56 mm at
+   the cusp default. Root cause, for the spacing's share: the gap of
+   item 5 is the distance between the two passes' ball CENTRES, and
+   the default stepover comes from the scallop law
+   `step = sqrt(8 r h)`, which is flat ground's. That holds the cusp
+   only where the ground between two passes is flat or convex under
+   the ball. A twisted flat is a saddle: across the passes (normal to
+   the helix the passes follow) it is concave, about 2.4 mm across at
+   mid-flat on the screw (`k^2 a` and the twist term `k` of the ruled
+   twist, `a` the flat's distance from the axis). There the valley
+   between two balls stands below their chord, and two centres one
+   stepover apart leave several times the cusp: the centre gap reads
+   within the stepover while the part reads 0.25 mm of rest (4 mm
+   ball, tolerance 0.05, default stepover 0.894 mm). The fix
+   (`rotary_guided_ridge.rs`): at each grid station, from each pass's
+   centre `c` to the other pass's nearest point `o` (a quadratic
+   through its centres at three grid stations - on a steep twist the
+   nearest point stands well off `c`'s station), the part point `s`
+   nearest their midpoint is the valley. The nearer ball leaves
+   `min(|s - c|, |s - o|) - r` there, said as the flat-ground gap that
+   leaves the same, `g = 2 sqrt(min(|s - c|, |s - o|)^2 - (r + margin)^2)`.
+   The station's gap is the larger of the centre gap and `g`, and `g`
+   counts only where it stands past `|o - c|` (by 1e-6 mm), so flat
+   and convex ground keep the centre gap bit for bit. So the spacing
+   of each neighbouring pair is set by its worst station, read on the
+   part. The pin `screw::the_steep_screw_keeps_the_cusp_on_its_twisted_flanks`
+   (the #6462 screw's twist and corner radius, rows every 0.25 mm and
+   eight strips across each flat, 4 mm ball, cusp default) reads the
+   rest on the part by plain point-to-polyline distance: 0.250 mm and
+   33 passes on `195b0f1a7`, 0.082 mm and 37 passes after, against the
+   cusp plus the tolerance (0.10). One earlier pin moves: the lobed
+   rotor (`spacing::a_lobed_rotor_is_proved_and_holds_the_stepover_on_its_flanks`)
+   takes 45 passes instead of 44, its valleys folding concavely across
+   the passes; its assertions hold unchanged. Every other Rotary
+   Guided program in the suite keeps its pass count (flat or convex
+   ground, where the read does not count).
+   Two shares of the reported rest are NOT spacing, and this fix does
+   not remove them:
+   - The 6 mm ball (BN-0600) is wider than the saddle's 2.4 mm fold.
+     Its centres then crease along mid-flat, the valley there is not
+     the part point nearest the midpoint, and the rest grows with the
+     distance of the nearest pass from the crease. On the fine mesh it
+     reads 0.48 mm before and 0.39 mm after (29 to 31 passes). That
+     ground is named in the notes (item 5b).
+   - The #6462 fixture's bar is one quad per flat and per 0.5 mm row.
+     Each warped quad (0.56 mm of warp) folds 77 degrees concave along
+     its diagonal, and the walk's grid (every half ball radius) meets
+     those folds at one phase: the chord walk's midpoint test sees no
+     deviation and the passes ride over every fold. On that mesh the
+     4 mm ball reads 0.35 mm before and 0.21 mm after, the 6 mm ball
+     0.62 and 0.54. This is the test part, not the kernel, and the
+     chord walk does not skip the folds. A cover read was tried: it
+     checked each chord against the part every tenth of a ball radius
+     and split the span where the ball would not reach. On this mesh it
+     never split one, so the chords ride within reach of the part. The
+     rest stands ACROSS the passes, in the folds' oblique valleys, and
+     the fold note (5b) names it (a 0.94 mm fold for the 4 mm ball).
+     Every chord's swept ball is checked against all facets and
+     `prove_path` covers every move, so a coarse mesh cannot hide a
+     gouge. The #6462 fixture needs 8 strips per flat and 0.25 mm
+     rows.
+5b. **A fold tighter than the ball is named in the notes, not refused.**
+   Where the ground folds concavely across the passes tighter than the
+   ball, no spacing finishes it. The ball rests on both sides and the
+   floor between stays. After the family is planned,
+   `rotary_guided_fold.rs` reads every neighbouring pair at every grid
+   station on the part. It samples the part between the two balls'
+   contacts (the part point nearest each of 7 points of the contacts'
+   chord) and measures the rest that the nearer ball leaves there.
+   Where that rest exceeds the flat-ground promise of the stepover
+   plus the tolerance, the deepest sample lies beyond the chord from
+   the balls (concave), and the circle through the two contacts and
+   that sample is narrower than the ball, one note names it: the
+   stations and azimuths, the tightest fold radius, the largest rest,
+   and "use a ball of radius at most <fold radius> mm there, or leave
+   the floor to rest machining". On the screw with the 6 mm ball it
+   names a 2.52 mm fold (the analytic 2.4 mm) and 0.48 mm of rest.
+   The program still plans, because the rule is "never gouge": the
+   program is proved, and rest belongs to the finish verdict (the
+   post's verify refuses a rest above the tolerance) and to rest
+   machining. Rotary Guided already names ground that it leaves in a
+   note (the lone stations it leaves uncut). A refusal would leave the
+   user with nothing to finish the rest of the part. The note makes
+   the refusal at the post explicable. The pin is
+   `screw::a_ball_wider_than_the_screws_fold_is_named_in_the_notes`.
+   It is red with the note removed, and red with the fold radius test
+   at half the ball radius. The 4 mm screw pin asserts no such note,
+   and no other program in the suite gets one.
+6. **Uniform where it holds.** After the greedy family gives `N`, the
+   uniform division `2 pi / N` (then `2 pi / (N + 1)`) is kept when it
+   holds the stepover at every station, between each pass and every
+   offset up to the next (the same scan). On a body of revolution it
+   always holds (exactly so on a true revolution, and with `N + 1` on a
+   faceted one). Otherwise the greedy, uneven offsets stay. The notes say
+   which. On a cylinder the spacing where the passes run along the axis
+   (a helix's 0-degree station) is therefore the uniform chord
+   `2 R sin(pi / N)` at the ball-centre radius `R`, with `N` the least
+   count that holds the stepover: the stepover rounded down to a whole
+   division of the turn, not the stepover itself. The hand-change test
+   pins that value within the chord tolerance, and that `N - 1` passes
+   would stand wider than the stepover.
+7. **A radius jump is refused, not split.** The issue allows a refusal
+   or a Lift split. A jump means that the guide does not follow the
+   flutes. A split program cuts the lands and the roots and leaves every
+   wall, which looks like a finish and is not one. The law is that no two
+   stations within half a ball radius of axial travel differ in radius by
+   more than the ball radius. It is read on the grid row when the family
+   takes it, and again on the walked centres. Air (a radial that meets no
+   facet) still splits a pass with a Lift link, as the issue says.
+   The walked read is the only one that sees a jump between two grid
+   stations: on a two-lobed cam under a 2 mm lead the grid stations
+   stand half a turn apart, at one height, while the pass climbs a lobe
+   between them. The pin
+   `guards::a_radius_jump_between_grid_stations_is_refused_by_the_walk`
+   is red with the walked read removed (the program plans, 159309
+   moves; its ball is proved, but it climbs 3 mm in a quarter turn) and asserts
+   that the refusal stands off the grid. A NaN height fails both reads
+   closed (refused), as `prove_path` treats a NaN clearance; so does a
+   NaN gap in the family's scan (read as a crossing).
+8. **The equator contact reads a touch band.** After the push-out, every
+   centre stands one chord margin past the ball radius. So the guard
+   reads each face within the ball radius plus TWO margins, and refuses
+   when any of those faces stands at or above the equator about the
+   station radial (cosine from the tip below 1e-3). A single nearest
+   point does not work: the push-out always leaves the floor nearest by
+   float dust. Each radial wall that the family steps toward lands in
+   that band, so a radial flank is refused by name there. A wall across
+   the passes that the band does not catch is refused as "a wall the
+   radial ball cannot finish" when the next offset cannot advance past
+   the chord margin.
+   The guard reads its faces from the field's axial station bins, so
+   the bins keep the same touch band past their ends. Both come from
+   one function (`touch_reach` in `rotary_guided_pass.rs`). The bins first kept only the push-out's
+   one margin. A face between one and two margins past the window's end
+   was then missed beside the last station's ball. The refusal test
+   `a_contact_past_the_window_end_inside_the_touch_band_is_refused`
+   pins that face. No other pinned output moved.
+9. **The exit feeds out.** The last pass leaves along its radial at feed
+   to the clearance cylinder (#6323's law). The last centre stands under
+   stock that was never cut there.
+10. **Held ends.** The passes always stop at the model's end planes (the
+    area is the model's own axial extent). When stated stock goes on past
+    an end by more than a tool diameter plus the tolerance (Rotary
+    Parallel's #2343 reach), the notes name that end as held. The entry
+    plunge at each end is at plunge feed.
+11. **The final proof is the only read of the links, plunges and exit.**
+    The chord walk proves the cut chords; nothing else reads the moves
+    between passes. The reach check (`validate_reach_as`, shared with
+    Rotary Flow) keeps the retract cylinder one chord budget past the
+    work plus the ball, which covers the index chords' sagitta but not
+    the drift of the interpolated pose across a chord
+    (`r (1 - cos(theta / 2))`, about 0.0016 mm for a 2 mm ball at a
+    12 mm hop). A retract cylinder just past that check therefore
+    sweeps the ball inside its radius over a ridge, and only the final
+    `prove_path` refuses it. The pin
+    `guards::a_link_the_retract_cylinder_barely_clears_is_refused_by_the_final_proof`
+    is red with that proof removed (the program plans, 1168 moves); with
+    the retract 0.02 mm higher it plans and is checked by the suite's
+    own swept-ball read. Rotary Flow ends with the same `prove_path`
+    over its own links, so the shared reach check is left as it is
+    (it errs toward a refusal, never toward a posted gouge).
+12. **The station grid is capped.** The grid (every half ball radius)
+    is refused by name above `CHORD_CAP` (16384) stations, the chord
+    cap of one pass, so a tiny ball on a long part never allocates
+    without bound (pin
+    `refusals::a_station_grid_past_the_chord_cap_is_refused`).
+
+**Why**
+
+- Stacked on #6299 (1): the cut-sense law is the issue's own rule for
+  the pass sense, and copying it would leave two laws to keep in step.
+- The kind name passed in (2): one set of shared checks, emitter, walk
+  and proof serves both kinds, and Rotary Flow's pinned words cannot
+  drift.
+- `rho_max` before the passes (3): the steepness and agreement limits
+  must refuse before any pass is planned, and the bound read from the
+  mesh never under-reads the pushed-out radius.
+- The default limits (4): an 80-degree helix is where a radial ball
+  pass stops being a finish and Rotary Contour's job starts; 2 degrees
+  of helix angle is below what a picked edge's facet noise shows.
+- The ridge read (5a): the cusp is what the tolerance promises, and it
+  stands on the part, not between the centres; the centre gap stays
+  the measure wherever it already holds the cusp, so no earlier
+  program changes.
+- Spacing on the centres with a first-crossing scan (5): the issue's
+  review finding is that a developed-cylinder step spreads on a flank.
+  A search that may step past a crossing can skip a groove or a rise
+  between passes and leave it uncut, while every measured pass pair
+  still reads within the stepover.
+- Uniform where it holds (6): a body of revolution must space evenly
+  (the issue pins it), and the same scan keeps the uniform family
+  honest between its passes.
+- The jump refused (7), the touch band (8): the radial pose proves only
+  the ball centre; a pass that feeds down a wall, or a flank cut by the
+  ball's side, is not proved and must not be posted (Prime Directive).
+- The feed exit (9) and held ends (10): #6323's law and #2343's reach,
+  so the kinds behave alike at their ends.
+- The two pins of 7 and 11: a safety check that no test turns red
+  when it is removed is not pinned; each pin is a part only that check
+  refuses.
+
+**Considered and dropped**
+
+- Stacking on all three open PRs (one parent only), or waiting for them:
+  the kernel needs only #6299.
+- A wrapper that rewrote "Rotary Flow" into "Rotary Guided" in the
+  returned errors: the kind name is passed in instead.
+- A uniform `dtheta` from the developed cylinder at `rho_max`: on a
+  steep flank it spreads the stepover by `1/cos(slope)` (the issue's own
+  finding). The lobed-rotor test shows offsets tighter than that step.
+- Splitting a jumping pass with Lift links (item 7).
+- Growing the offset step by up to 2x while the gap stays under the
+  stepover (the first search): it can step past a crossing and skip a
+  groove between two passes. A test pins the groove case (red on that
+  search, green on the scan).
+- A scan at a fixed angle (a quarter stepover of arc at the outermost
+  centre), or one that only bounds how far a centre moves between
+  samples: a groove the ball wedges into has a sharp bottom in the
+  centres, and two samples on its opposite walls can stand close
+  together while the bottom between them is deeper than the stepover
+  from the pass. Both stepped over the groove's bottom in the groove
+  test. The midpoint's bend off the chord is what bounds the gap
+  between samples.
+- A looser bend than the chord margin: it would let the gap between
+  samples exceed the stepover by that much. A tighter one costs rows
+  on every pass. The suite's planning time rose by about a third.
+- For the ridge read (5a):
+  - The valley read along a line under the midpoint (the bisector in
+    the pass's section, or the balls' mean contact direction). It
+    finds a crease the balls straddle, but on a faceted flank each
+    ball touches two facet folds and the line reads the fold between
+    them at any gap, so the family could not advance and refused a
+    "wall" on the screw (fine and coarse mesh alike).
+  - The ridge read counted wherever it stood past the centre gap. On
+    the faceted bodies of revolution it stood past it by float dust,
+    the uniform division no longer held, and two uniform pins went
+    red. At the rows' ends the nearest point of the other pass is cut
+    off at the end station and stood too far: that read added passes
+    for no part reason (51 instead of 37 on the screw).
+  - For 5b, a refusal by name when the ball is wider than a fold. The
+    program is safe, and the rest of the part is finished. The note
+    and the post's verify together say what stays and why.
+  - A cover read before the chord walk (each chord read against the
+    part every tenth of a ball radius). It never split a span on the
+    #6462 coarse mesh, so the walk does not skip folds (5a).
+  - The other pass's centre at the SAME station as the valley's other
+    end: on a steep twist it stands mostly along the pass, and the
+    read was wrong in both directions.
+
+**Line counts**
+
+- New: `rotary_guided.rs` 373, `rotary_guided_twist.rs` 337,
+  `rotary_guided_family.rs` 369, `rotary_guided_pass.rs` 227,
+  `rotary_guided_fold.rs` 118 (the fold note of 5b),
+  `rotary_guided_ridge.rs` 170 (the ridge read of 5a, with the centre
+  gap's `gap`, `tangent` and `normal` moved out of the family, which
+  stood at 395 before the read).
+- `rotary_flow.rs` stays 513 lines (one line changed: the `prove_path`
+  kind argument).
+- `rotary_flow_pass.rs` (404 on main) and `rotary_flow_guard.rs` (471 on
+  main) were over the 400-line law before this change and grew by the
+  walk's `kind` field and the `prove_path` argument. They are split so
+  both end under 400 lines, by a pure move with no behaviour change.
+  The facet reach screen (`boxes_of`, `near`, `mesh_dist`) moved from
+  `rotary_flow_pass.rs` to the new `rotary_flow_screen.rs`, and the
+  pose and arc helpers (`center`, `axis_drift`, `arc_dev`, `pose_at`,
+  `what`) moved from `rotary_flow_guard.rs` to the new
+  `rotary_flow_guard_sweep.rs`. `rotary_flow_pass.rs` re-exports
+  `boxes_of`, so every caller keeps its path. Line counts after the
+  split: `rotary_flow_pass.rs` 364, `rotary_flow_screen.rs` 61,
+  `rotary_flow_guard.rs` 393, `rotary_flow_guard_sweep.rs` 95.
+- `rotary_flow_emit.rs` goes from 375 to 399 lines (the kind's name in
+  its refusals, in rustfmt's shape).
+- The tests are a sub-directory of the Rotary Flow suite,
+  `crates/motion/tests/rotary_flow/rotary_guided/` (`mod
+  rotary_guided;` in its `main.rs`), not a `#[path]` to a directory
+  beside it (testing.md **New tests join a directory suite**).
+
+**Cost to change later**
+
+The limits are parameters with defaults, so a different default is a
+change of one constant. The jump law and the touch band are one function
+each in `rotary_guided_pass.rs`, and the band's reach is
+`touch_reach` there. The kind's #6462 slice adds the operation and its MCP and CLI on top of `rotary_guided`, and does not touch these
+laws.
+
+## #6462 - Rotary Guided (2/5): the operation kind
+
+**What was decided**
+
+1. **Stacked on #6461 and #6091.** The branch starts from the #6461
+   kernel head (`3343fa8c6`, itself on #6299) and merges
+   `issue/6076-side-chains` (PR #6091) for the multi-edge chain
+   grouping (`side_chains.rs`). The one conflict, the module list of
+   `crates/motion/src/multiaxis/mod.rs`, keeps both sides. The PR is
+   stacked on PR #6576 (the #6461 kernel, which holds #6299) and PR
+   #6091; its diff holds their commits.
+2. **The kind appends.** `OpType::RotaryGuided` is ordinal and digest
+   tag 51, after Center Punch: stored kind ids never move. The params
+   are Rotary Flow's (tolerance, stepover or scallop, feed, plunge
+   feed, climb, clearance and retract radii, lateral shift, lead, lag,
+   max tilt, stated axis) plus `axial_window`, with no link style: the
+   kernel links with Lift only. The seed is a ball nose, climb on, no
+   window.
+3. **No project version step.** The file arm `rotary_guided`
+   (`RotaryGuidedDto`) is a new variant, as the laser profile and the
+   center punch were: an older reader fails on the unknown variant by
+   name (the v43 note in `file.rs`), and no older file names the arm,
+   so nothing migrates. Optional keys ride the file only when stated.
+4. **The axial window's frame.** `[from, to]` is in mm along the axis
+   from the work offset origin, with the axis's dominant component read
+   positive, so an X axis reads WCS X whichever way the judged line
+   points (`rotary_guided_arm::kernel_window`). The kernel's own window
+   is measured from the axis origin; the arm converts. An inverted or
+   non-finite window is refused by the sane door (the loader and the
+   command), and a window that misses the model by the kernel, by name.
+5. **Guides are the op's chain picks, joined end to end.** The arm
+   reads the selection through Rotary Flow's slot (`drive_chains_of`)
+   and #6091's grouping: picks that share a corner join into one guide.
+   Faces and points are refused at the pick (`mcp::pick::kind_door`)
+   and at generate. DXF sketch chains are refused, as for Rotary Flow:
+   a 2D drawing on the stock top has no azimuth about the rotary axis
+   that means what the user drew. 3D curves of the model (on or off its
+   surface) are taken.
+6. **The same gates as the Rotary Flow arm.** In order: the ball-nose
+   refusal; the stated axis through `axis_stated::judged_any_scoped`
+   (#2772), else the fit; a lateral shift refused on a fitted axis;
+   `rotary_gate::letter_gate`; the kernel; `plunge_solid::audit_posed`;
+   `rotary_gate::stamp_spindle_c` with `Unwind::Radial` (the kernel
+   links on the retract cylinder with the same emitter as Rotary Flow,
+   #2828); `rotary_traverse::judge_about` for the turret's first rapid
+   (pinned on a mill-turn's spindle C by a fixed steady on the station
+   line, `refusals::a_steady_on_the_turret_station_line_...`).
+   Lead and lag stay refused by the kernel (radial pose until #6467).
+7. **The kind is on every list Rotary Flow is on** (verify's rest
+   scan, the leave law, the rotary lift of the field eye, the material
+   region and source, the fidelity and rotary laws, radial heights,
+   heights, the setup sheet, posting's heights, WCS rotation and flip
+   refusals, section mode, cutting feeds, the recipe and pick-kind
+   tables, `rotary_stated`, `fixture::rotary_axis_of`). Picks are
+   `NotTaken(PICK_OWED)`: user start and exit picks are #3330.
+8. **The glyph and the property page land here, not in #6463.** The UI
+   suite holds every kind to its own SVG-mastered glyph
+   (`op_icon_table`) and to tab guards that agree with the fields drawn
+   (`every_registry_kind_gets_its_tab_bar`), so a kind without them is
+   red. The page (`rotary_guided_page.rs`) draws no tilt row and draws
+   the lead and lag rows only when a project or MCP has stated them
+   non-zero, so the desktop can set back to 0 what generate refuses:
+   the pose is radial. The ribbon lists the kind by table order,
+   beside Rotary Flow. The site reference section and picture also land
+   here (`test_operation_reference` covers every OpType).
+
+9. **The test bar follows its true flats (after #6461 `486509c8d`).**
+   The merge of the kernel's fold note took no conflict. The suite's
+   `common::twisted_bar` built each flat as one quad per 0.5 mm row;
+   at the screw's twist each quad warped 0.56 mm and its two triangles
+   folded 77 degrees along the diagonal, a sawtooth the true ruled flat
+   does not have. Each flat is now 8 strips across with rows every
+   0.25 mm (the #6461 pin's density; warp per quad about 0.03 mm). What
+   moved, and why:
+   - The golden `rotary_guided_microarc4.nc` (hand-change bar): the
+     same 29 passes, the same links and A turns; 1388 cut lines, not
+     1827. The passes over the old folds walked 70 to 82 points to
+     follow the sawtooth; on the smooth flats every pass walks 46 to
+     52. Pass and A words moved by thousandths (A-56.580 is A-56.588).
+   - The hand-change note now reads station `-0.000` (the turn found
+     between two samples rounds to signed zero). The pin reads the
+     station as a number within 0.001 mm of the middle instead of
+     matching the text.
+   - The standing-screw refusals (C unwind) and the MCP and process-
+     lane tests keep their words and counts.
+   - New pins (`rotary_guided/screw.rs`), the screw laid on X on the
+     microARC 4 at the scallop law's stepover: the BN-0600 (R3) gets
+     the kernel's fold note ("tighter than the 3.000 mm ball radius",
+     "use a ball of radius at most") and verify's scallop names the
+     rest; the BN-0300 (R1.5, set to the mill's 10000 rpm) gets no
+     fold note, verify holds nothing and the program posts. The BN-0300
+     post is in the heavy lane (~60 s debug: 31 passes on the fine
+     mesh). At the suite's own 2 mm stepover the BN-0300 is held by
+     verify's ridge rest (0.22 mm), as it should be: 2 mm is wider than
+     an R1.5 ball finishes a flat in.
+
+**Found and not fixed here**
+
+- **The C unwind and a limited C travel (#6703, corrected).** The
+  guided links already count as clear: the kernel's last move feeds
+  out to the clearance cylinder, and #6356's rule reads that last feed
+  as at rest (measured on the standing screw bar: cut reach 6.010,
+  rapid cylinder 22.0, a clear link start before every pass). A rewind
+  shifts C by whole turns only, so a pass of C span S fits at any start
+  angle only on a travel of at least S + 360. The screw bar's passes
+  span 440.03 degrees: a 720-degree travel (-360..360) holds only the
+  passes whose start lands in a 280-degree window, and refuses the
+  first that does not by name (the pass from move 1386, -741.5..-301.5,
+  needs k >= 2 turns to clear -360 and k <= 1 to stay under 360). The
+  control pin `an_840_degree_c_unwinds_each_guided_pass_at_its_links`
+  states -420..420 (800.03 rounded up) and passes with no kernel change;
+  `a_720_degree_c_refuses_the_guided_pass_its_window_cannot_hold` pins
+  the refusal, and the unwind law's own unit pin
+  `a_pass_fits_every_start_angle_only_on_a_travel_of_its_span_plus_a_turn`
+  states the rule. The earlier reading here (the exit feed counted as
+  cut reach until the kernel took #6356's exit) was wrong. Dropped from
+  #6703, possible follow-ups: splitting a pass with an extra Lift link
+  so a travel under S + 360 can hold it (new motion behaviour), and
+  taking Rotary Flow's stock-aware exit (feed to stock + 2r, then
+  rapid) for the guided exit, which does not change the unwind.
+- **A retract radius below clearance on a C machine.** The unwind law
+  takes only the path's largest radius as clear, so Lift links on a
+  retract cylinder under the clearance are not rewind points (Rotary
+  Flow's law too). Refused by name.
+
+- **Verify does not hold the BN-0600 on the fine screw.** The
+  rest it leaves on the twisted flats' floor (0.35 mm at the scallop
+  law's stepover) is a `Scallop` finding, which does not hold the
+  post; the kernel's note names the fold and the ball that fits
+  (#6461 decision 5b: a note, not a refusal). It is material left on,
+  never a gouge.
+
+**Considered and dropped**
+
+- A project version step: the additive-variant precedent (laser,
+  punch) refuses older readers by name already.
+- Refusing lead and lag in the sane door: the door is a yes/no with no
+  words; the kernel's refusal names the reason in the panel.
+
+**Cost to change later**
+
+The window frame is one function (`kernel_window`). The arm is one file
+(`rotary_guided_arm.rs`, with the seed); `generate.rs` holds a 20-line
+call.
+
+**Review fixes (pre-review)**
+
+10. **Whole blocks out of files past 400 lines.** The seed moved from
+    `kinds.rs` to `rotary_guided_arm.rs` (as `punch_op` holds its
+    seed); the file conversion to `RotaryGuidedDto::from_op` (as
+    `punch_dto`); the sane door to `types/sane_rotary_guided.rs` with
+    a one-line dispatch; the CLI test to `tests/cli/rotary_guided.rs`.
+    Only the exhaustive match arms stay in the big files. No behaviour
+    moved: the round trip stays byte-identical (pinned).
+11. **An inverted window is refused by its key.** The field refusal
+    (`field_refusal.rs`) now names `axial_window` ("From must come
+    before To") instead of only the kind (pinned over MCP).
+12. **The stepover words follow the kernel**: the largest distance
+    between neighbouring passes' ball centres, at every station, the
+    passes spaced unevenly (page hint and reference table).
+
+## #6463 - Rotary Guided (3/5): page, icon, guide and catalog case
+
+**What was decided**
+
+0. **The glyph and the page moved to #6462.** The UI suite holds every
+   kind to its own glyph and to tab guards that match its fields, so
+   #6462 could not be green without them (see its decision 8). Items 1
+   to 4 and 7 describe them as they stand; this PR adds the guide
+   chips' wording on the page and the Geometry tab, the page test, the
+   guide and the catalog case.
+1. **The page has its own module.** `multiaxis_page.rs` is at 404
+   lines, so the kind's fields live in `rotary_guided_page.rs` (81
+   lines), dispatched from `params_page.rs` next to the rotary page. The
+   resolved-axis readback that Rotary Flow shows on the Passes tab is
+   shown for this kind too.
+2. **The page says the guides steer.** The Passes tab carries the hint
+   "the guides steer, they do not bound: ..." under Cusp height, where
+   Rotary Flow's guide hint sits, and the Axial window group is the only
+   control that limits the area along the axis.
+3. **No lead, lag or tilt rows on a radial op.** The kernel refuses lead
+   and lag until #6467, so the page draws no rows that can only refuse; a
+   hint says the tool stands on the radial. When a project or MCP has
+   stated a non-zero lead or lag (refused at generate), the two rows show,
+   so the desktop can set them back to 0 (#6462). Max tilt has no effect
+   on a radial pose and is not drawn. The numbers stay in the file and
+   the DTO.
+4. **The axial window group seeds -10 to 10 mm** when armed: a band about
+   the work offset origin, the usual place of the part's middle on an A
+   axis. From and To are numbers in the document unit.
+5. **The chips name the guides.** `side_chains::rotary_guided_guides`
+   reads the same grouping walk as generation (the Rotary Flow chips'
+   door, refactored into `group_names`), so the Geometry tab reads
+   "Guide 1 ·", "Guide 2 ·" - the kernel's own guide numbers.
+6. **The ribbon needs no change.** A section lists its kinds in table
+   order and Rotary Flow was the last Multi-axis kind, so the appended
+   Rotary Guided already stands next to it.
+7. **The glyph** (`op-rotary-guided`) is the Rotary Flow bar and tool
+   with two passes running the bar's length, both bent the same way:
+   drawn original on the 24-unit grid, rasterised by `cargo xtask icons`,
+   listed in `assets/ui/LICENSES.md` (and its site copy).
+8. **The catalog case `multiaxis/guided`** is a hexagonal bar whose twist
+   changes hand at X0 (generated by `model/gen_guided_obj.py`), two
+   opposite corners picked as guides from `list_features` in the script,
+   on the microARC through the PathPilot post. It regenerates in about
+   6 s in debug, so its two case tests run in the quick lane.
+   Rebuilt on #6461 `486509c8d` (via #6462 `798ef43b4`): the same 37
+   passes, the narrowest spacing 4.787 degrees (was 4.701: the kernel's
+   steep-twist ridge spacing), no fold note (a 3 mm ball fits this
+   mild twist's folds), and 2473 NC lines (was 2470). The model keeps
+   its one quad per flat per 0.5 mm row: at this twist (at most
+   0.08 rad/mm) the warp is a third of the screw's and the case
+   verifies clean, so the embedded mesh stays small.
+
+9. **Review fixes (pre-review).** The guide's step 3 no longer says to
+   pick a second flute "if the twist differs round the part": the kernel
+   has one twist for the whole circumference and refuses overlapping
+   guides that disagree. A second guide is for where the first does not
+   reach along the axis. Step 5 names the PathPilot post, the one this
+   kind's golden and this case pin (no Haas program is pinned for the
+   kind). The README names the hand change at X0 and the note's printed
+   -0.000. The case was re-verified on the refreshed stack (#6577 with
+   #6576 `0839080d7`): `regenerates` and `rebuilds` compare the committed
+   program byte for byte and stay green, so the numbers above hold.
+10. **Screenshots** are rendered by the opt-in evidence generator
+   `render_rotary_guided_evidence_6463` (`CAMCRAFT_6463_SHOTS_OUT`,
+   `CAMCRAFT_6463_SHOTS_TAG`), the properties panel at 620 x 900 px,
+   headless on lavapipe: "before" on #6577's head (the test file copied
+   there, never committed), "after" on this branch.
+
+**Considered and dropped**
+
+- Drawing the pose trio as Rotary Flow does: every non-zero lead or lag
+  would refuse at generate.
+- A display-order override in `Section::kinds`: table order already puts
+  the kind beside Rotary Flow, and the ribbon test pins table order.
+
+**Cost to change later**
+
+When #6467 lifts the radial pose, the page adds `rotary_axis_editor` in
+one line. The glyph is one SVG master and its PNG.
+
+## #6464 - Rotary Guided (4/5): link options - both ways and the in-cut spiral link
+
+**What was decided**
+
+1. **Stacked on the kernel PR #6576.** The branch started from the
+   #6461 kernel (`84e77f3e4`) and has merged the kernel PR #6576 up to
+   its head `0839080d7`; #6576 is itself stacked on #6299. This PR
+   merges after #6576 and #6299. The containment PR #6580 (#6466) is
+   restacked on this one and merges after it.
+2. **A new enum, not `RotaryLinkStyle`.** `RotaryGuidedParams` gets one
+   field, `links: RotaryGuidedLinks`, with `OneWay` (the default),
+   `BothWays` and `Spiral`. The app adds the option with a one-line
+   change after #6462 (the issue's own note).
+3. **Both ways is the cut-sense law, applied per pass.** Pass `k` (from
+   1) is oriented for the stated sense when `k` is odd and for the other
+   sense when `k` is even, by the same #6288 reading that orients the
+   one-way passes (`rotary_guided_pass::orient`). The passes advance
+   `+theta`, so the other sense is the other axial direction: the
+   passes alternate along the axis. The kernel never decides "up" or
+   "down" itself. The link is the existing Lift (feed retract to the
+   hop cylinder, index, plunge), which is short because both ends stand
+   at one end of the part. The notes state the sense of the odd and the
+   even passes, and that the axial travel changes sign each pass.
+4. **Spiral is both ways with in-cut end links.** The link from the end
+   of pass `k` to the start of pass `k + 1` is the straight blend in
+   `(axial station, offset)` between the two ends. Each station is the
+   same pushed-out ball centre that the passes stand on
+   (`Field::ball`), read against the equator touch band
+   (`rotary_guided_pass::contact`). The shared chord walk
+   (`rotary_flow_pass::Walk`) flattens it to the chord tolerance and
+   the swept-ball law. The kernel's jump law is read along the link's
+   own travel: no two centres within half a ball radius of travel
+   across the radial (the axial and the azimuth parts, as the pass law
+   reads axial travel) may differ in radius by more than the ball
+   radius. Then every chord is proved by the law `prove_path` reads over
+   the posted moves: the ball radius (less `TOUCH`) plus the drift of the
+   radial pose between the two ends of the chord (`prove_link`). Only a
+   link that passes all of these is emitted, as feed moves in the cut.
+5. **A blocked end takes the Lift hop and says so.** Air on the blend,
+   a refused push-out, a face at or above the ball's equator (the
+   contact guard, the link's only guard for the ball's side and the
+   shank: the proof reads the ball alone), a walk refusal, the jump law
+   or a failed proof: each falls back to the Lift hop, and its first
+   move is the feed retract out of the cut. The note names the two passes, the axial station and
+   the reason. A summary note gives the count of end links that stay in
+   the cut. `prove_path` still proves the whole program at the end.
+6. **Air splits keep their Lift links** in every option. Only the link
+   between two passes (the first run of the next pass) rides the end.
+7. **The default is byte-identical.** The emission loop moved from
+   `rotary_guided.rs` to `rotary_guided_link.rs` without a change for
+   `OneWay`: the same calls in the same order, and the same note words.
+   Three digests (the hand-change cylinder, the tapered root with held
+   ends and the conventional sense, the parted bar with air splits) were
+   read off `84e77f3e4` before the change and are pinned
+   (`one_way::the_default_links_are_the_program_the_kernel_rode_before_the_options`).
+
+8. **The proof is a backstop, kept.** On ground that is locally convex
+   about the axis the walk's own swept-ball test (`r + tol / 2`)
+   implies the `prove_path` law, so removing the call turns no test
+   red. It binds on concave ground between stations and on the walk's
+   depth-cap branch (which accepts down to the bare ball with no drift
+   term). There it turns a whole-program refusal into a hop for one
+   link.
+
+9. **An end link that leaves a containment band hops.** With the
+   radial band of #6466, an end link that blends and proves can still
+   ride the ground the band leaves uncut (1.91 mm outside the band on
+   the screw section). The containment PR (#6580, restacked on this
+   one) carries `Band::holds` in `end_ramp` and its test; this PR has
+   no band.
+
+**Why**
+
+- The new enum (2): `RotaryLinkStyle::Spiral` means the continuous
+  spiral of a full Rotary Flow band (#5584), and `SpiralLap` has no
+  meaning for this kind. Neither says anything about the direction of
+  the passes, which is the main part of this option. One field with
+  three values is also the one-line app change the issue promises.
+- The sense law per pass (3): it is the issue's own rule ("the cut
+  sense alternates because the axial travel changes sign"). It keeps
+  one law for the direction of every pass, so a zigzag pass cannot be
+  reversed against the law by a separate "flip every second pass" rule.
+- The proof before the emit (4): a link that the whole-program proof
+  refuses would refuse the whole program. The Prime Directive is kept
+  either way, but the issue asks for the hop with a note. So each link
+  is proved on its own with the same law, before it is emitted.
+- The jump law on the link (4): a link that feeds up or down a wall is
+  not proved by the radial pose, the same as a pass (#6461 item 7). The
+  same law, read the same way, keeps one definition of a wall for the
+  kind.
+
+**Kernel merge (#6461 at `486509c8d`)**
+
+The kernel's ridge spacing (`rotary_guided_ridge`), its touch band
+(`touch_reach`, now sizing the station bins) and its fold note were
+merged in. The pass loop in `rotary_guided_link.rs` walks the family
+rows that `family` spaces, so the ridge spacing reaches every link
+option unchanged, and the fold note is read after `link_passes`. The
+three one-way default digests were re-derived on the bare kernel at
+`486509c8d` (the digest test run in a detached worktree of that
+commit): `0x73db8c652dddecae`, `0xca2cf75a7471b567`,
+`0xcca20d81ac3315ba`, the pins as they stood. No pin moves: the
+hand-change cylinder, the tapered root and the parted bar fold no
+ground concavely across their passes, so the ridge read leaves their
+spacing bit for bit (the kernel's own record: only the steep screw and
+the lobed rotor gained passes).
+
+**Considered and dropped**
+
+- Reusing `RotaryLinkStyle` with a separate `both_ways: bool`: two
+  fields for one choice, and `Spiral` without both ways has no end link
+  to make (a one-way pass ends at the other end of the part).
+- Flipping every second pass by position (reversing the walked run):
+  it would not read the sense law, and an air split or a twist change
+  could give a pass the wrong sense with no check.
+- A limit on the axial distance between the two ends of a link (one
+  ball diameter): tried first. On the fork test it gave the same hops
+  as the air read, so it was a second, invented rule for one case. The
+  blend's own reads (air, contact, jump, proof) decide instead.
+- A limit on the whole link's change in radius (one ball radius): tried
+  first. On `spacing`'s two-lobe rotor with a stepover above the ball
+  radius it sent 13 of 42 end links to the hop, each a slope the passes
+  themselves ride (the program proved with every link in the cut once
+  the pass law was used). It was stricter than the kernel's own law for
+  no stated reason.
+- A separate "the pass before holds no cut" hop for a link across an
+  empty pass: no accepted part makes one (the kernel refuses a part
+  that leaves a whole pass in air), and such a link would meet the
+  air on its own blend and hop by that read.
+- A whole-program test for the contact guard: a face the link's band
+  reads while every pass misses it needs a feature between two passes
+  that no pass reaches, and the stepover is under a ball diameter.
+  Before #6461 `195b0f1a7` the kernel's station bins (`Field::new`)
+  kept facets within the ball radius plus ONE margin while the band
+  reads two; the kernel now sizes the bins by the guard's own
+  `touch_reach` (merged here), so every facet the link's `contact`
+  read reaches is in its bin. The link stations go through the same
+  `Field::ball` and `contact` and have no margin of their own. The
+  guard stays pinned on the link read itself (`end_ramp` over a
+  hand-built field).
+- A link as a plain blend of the two end centres in cylinder
+  coordinates (not pushed out): it would float over or cut into the
+  ground between the passes. The proof would catch a cut, but a link
+  that floats is not in the cut.
+
+**Cost to change later**
+
+The option is one enum in `rotary_guided_link.rs`, and the default is
+pinned by digests. A new link style is one arm in `link_passes`. The
+app (#6462) maps its option field to `links` in
+`rotary_guided_arm.rs`. A spindle C with limited travel unwinds at the
+Lift links (#6462): a spiral program has no Lift link between passes,
+so such a machine can only take Spiral where the whole program fits in
+its travel; otherwise the arm's existing unwind refusal names it (read
+on a trial merge with the #6462 branch: the standing screw bar on a
+C of +/-200 and +/-360 degrees is refused by name for every option, and
+plans on +/-3600 degrees).
+
+## #6466 - Rotary Guided (containment): an angular and a radial band
+
+**What was decided**
+
+1. **Two optional fields on `RotaryGuidedParams`.** `angular_band:
+   Option<(f64, f64)>` (start and end, degrees) and `radial_band:
+   Option<(f64, f64)>` (inner and outer ball-centre radius, mm). Both
+   `None` by default. The kind slice (#6462) exposes them.
+2. **The angular band is stated as angles, not as a `k` range.** The
+   offsets are measured from the twist curve `phi(v)`: offset 0 is the
+   pass that rides the guides (pass 1 of the default family). The pass
+   count depends on the stepover and the part, so a `k` range would
+   change meaning whenever the stepover changes; an angle picks the
+   same place in the profile every time.
+3. **The band runs the same family search, open instead of closed.**
+   The first pass is the band's start, the stepover search of #6461
+   runs to the band's end, and the end is always a pass, so both edges
+   of the band are cut. The uniform division is tried over the band
+   (`n` divisions, `n + 1` passes). The band's end pass is taken and
+   guarded by the same lines as every other row the search takes, so
+   no guard is special to the band. The whole turn is the same code
+   with `Span::TURN` (from 0 to 2 pi, closed), and its arithmetic is
+   unchanged bit for bit (`0.0 + x`, `(2 pi - 0) / n`).
+4. **The radial band trims what is emitted; it does not re-plan.** The
+   family, the jump and equator guards and the chord walk are those of
+   the unbanded program. After the cut sense is set, each walked run is
+   cut where its chords cross `r_lo` or `r_hi`, and each stretch inside
+   is its own run. The band is read along each chord, not only at its
+   ends: the centre radius is convex along a chord, so the chord is
+   split at its least radius (golden-section search) and each edge is
+   found by bisection on the two monotone halves. A chord that sags
+   below `r_lo` between two kept ends is cut there too. The emitter already
+   links runs of one pass with a Lift link, so a re-entry takes one. The
+   swept-ball proof still covers every emitted move.
+5. **Refusals.** An empty band (end not after start, a non-finite
+   value, a negative inner radius) and an angular band of a whole turn
+   or more are refused before any work. A radial band that starts more
+   than two chord margins above the largest ball-centre radius `R` is
+   refused before the family (the push-out leaves every centre one
+   margin past the ball radius, so centres stand up to `R` plus that
+   margin). A radial band that no walked centre enters is refused after
+   the walk, naming the radii the passes met. An angular band whose
+   every pass stands in air gets its own words in place of the plain
+   air refusal.
+6. **The notes say what is left.** The angular band names its offsets
+   and the degrees of the turn left uncut. The radial band names how
+   many of the planned passes keep a stretch inside it (the pass-count
+   note counts every planned pass), the stretches above and below it
+   that are left uncut and the radii met,
+   the re-entries that take a Lift link, and any stretch no longer than
+   the tolerance at its edge that was dropped.
+7. **The offset scan moved to its own file.** `rotary_guided_family.rs`
+   was 393 lines. The scan (`scan`, `advance`, `holds`, `reach_of`,
+   `SCAN`) moved unchanged to `rotary_guided_scan.rs` in its own commit,
+   so the family file takes the band and ends at 269 lines.
+8. **The #6461 kernel at `486509c8d` merged in (ridge spacing, touch
+   band, fold note).** The kernel's spacing measure now also reads the
+   cusp on the part where the ground folds concavely across the passes
+   (`rotary_guided_ridge::gap(f, a, b)`). The scan moved here carries
+   it: both of its `gap` calls take the kernel's form, so an angular
+   band's family is spaced by the same measure as the whole turn's.
+   Pinned by `containment::an_angular_band_on_the_steep_screw_keeps_
+   the_cusp_on_its_saddle`: one flat of the kernel's steep screw (0 to
+   60 degrees) takes 8 passes and leaves 0.066 mm; with the ridge read
+   off it takes 7 and leaves 0.091 (red against the 1.5 x tolerance
+   pin and the pass count). The kernel's fold note pairs each pass with
+   the next round the turn (`(k + 1) % n`); for an open angular band the
+   last and first passes stand across the uncut sector, so the band
+   passes `span.closed` and the note reads `n - 1` pairs there (a
+   closed turn reads all `n`, as the kernel does). No pinned output of
+   this branch moved: the existing band fixtures fold no ground
+   concavely across their passes.
+
+9. **Restacked on the links PR #6579 (#6464); the band reaches the
+   links.** This branch merged #6579 (itself on the kernel PR #6576,
+   on #6299) and merges after it. #6579 moved the pass loop into
+   `rotary_guided_link::link_passes`; the clip moved with it, in the
+   same place (after `orient`, before the link), so `j == 0` there is
+   the first KEPT stretch of a pass. Air splits are still counted
+   before the clip.
+10. **An in-cut end link is held to the radial band (`Band::holds`).**
+   `end_ramp` reads the link's chain of centres with the clip itself,
+   after the jump law and before the proof; a chain that leaves the
+   band anywhere along a chord takes the Lift hop, named "the link
+   leaves the radial band ... mm". Without it a Spiral end link from
+   one band edge to the next rode the land: 1.91 mm outside a root
+   band of 8.9 to 9.1 mm on the screw section, at feed. The other link
+   kinds need no read: a Lift link (one way, both ways, an air split,
+   a re-entry, a hop) leaves the band only by the radial feed retract
+   and re-enters by the radial plunge after a rapid on the hop
+   cylinder; the opening plunges on its radial, and the exit retracts
+   on its radial. Under an angular band a Spiral link blends between
+   two in-band offsets and the loop never links the last pass to the
+   first, so it cannot leave the band. Pinned by `containment_links`
+   (every option, both bands; the hop by name).
+11. **The note counts passes, not stretches.** "cutting N of the M
+   passes" counted every walked run that kept a stretch, so a pass
+   split by air counted twice. It now counts each pass once.
+
+**Why**
+
+- Angles from `phi` (2): the passes are translates of `phi`, so an
+  offset names one place in the profile along the whole part; that is
+  what a programmer means by "the flank".
+- Both band ends cut (3): a flank finish that stops a stepover short of
+  its edge leaves a step the next operation must find.
+- Trim, not re-plan (4): the issue defines the radial band on the walked
+  passes ("a pass that leaves the band ends there"). Relaxing the guards
+  or the spacing outside the band would plan passes whose unbanded form
+  was never proved, for a gain only #6467 (flank-normal axis) can use.
+- Refuse early where it is certain (5): a band above `R` can be known
+  before any pass; a band below every centre cannot be known until the
+  centres are pushed out.
+
+**Considered and dropped**
+
+- Porting only the clip into `link_passes` (no `holds`): every move
+  is still proved, but a Spiral end link cuts the ground the band
+  leaves uncut, which breaks "a pass that leaves the band ends".
+- Clipping the end link to the band instead of hopping: the link is a
+  single blend between two pass ends; a clipped link would need its
+  own Lift links inside it, which is the hop with extra moves.
+
+- A `k` range for the angular band (2).
+- Reading the band only at the walked centres: a kept chord could sag
+  below `r_lo` by up to the chord's sagitta (a pre-review finding).
+- Masking out-of-band grid stations as air before the walk: the cut
+  would end at a grid station up to half a ball radius from the band's
+  edge, and the walk refuses air inside a span.
+- Skipping the jump and equator guards and the wall refusal outside the
+  radial band, so a screw with radial flank walls could have its root
+  cut: those flanks need #6467's flank-normal axis anyway; the guards
+  stay on the full rows (the stricter reading).
+- A new entry function (`rotary_guided_banded`) to keep the params
+  struct untouched for the parallel #6464 branch: two entry points for
+  one kind; the fields conflict with #6464 only as two adjacent added
+  fields.
+
+**Cost to change later**
+
+A `k` range or a step-count form of the angular band is a conversion in
+`Band::read`. Relaxing the guards outside the radial band means passing
+the band into `guard_row` and `gap`, and a new spacing argument for the
+band's edge. Both bands are off by default, so neither change moves a
+pinned program.
+
+## #6482 - Check the XY stock footprint before refusing a non-centre-cutting dive as solid
+
+**What was decided:** Pass the known XY stock footprint into `machining2d::Motion` (`stock_footprint: Option<Region>`) and check `plunge_law::Solid::under` before refusing a non-centre-cutting axial descent or second dive as a plunge into solid. Populate `StartSide.stock` in `pass_start_stock::pocket` for all `PassStart` modes (`Auto`, `Inside`, `Outside`), and pass it to `pocket_avoid_entered_started_on` in `crates/app/src/operation/generate.rs`. When `stock_footprint` is `None` or empty, or when `xy` is non-finite, `Motion::over_stock` returns `true` so unknown stock stays solid.
+
+**Why:** When a 2D Pocket or 2D Adaptive operation starts at `Outside`, an entry or second dive whose full tool disc sits outside the stock outline in XY plunges through air, not into solid material. Previously `pass_start_stock::pocket` populated `StartSide.stock` only for `PassStart::Auto`, `pocket_avoid_entered_started` took only `PassStart`, and `machining2d` descent and second-dive checks treated every axial plunge as over solid.
+
+**Considered and dropped:**
+- Checking only the tool axis (`region.contains(xy)`) instead of the full tool disc: dropped because a plunge whose axis is just outside the stock can still catch the stock edge with its cutting rim. `plunge_law::Solid::under` tests the full tool disc (`disc_overlaps`).
+- Exempting `PassStart::Outside` from `plunge_law::guard`: dropped because interior pass restarts and second dives over stock still require a centre-cutting tool or a ramp/helix entry.
+- Changing the signature of `pocket_avoid_entered_started`: kept `pocket_avoid_entered_started` as a forwarding wrapper to `pocket_avoid_entered_started_on` so existing callers need no signature update.
+
+**Cost to change later:** Confined to `pass_start_stock::pocket`, `generate.rs`, `pocket_avoid_entered_started_on`, `pocket_emit`, `Motion`, `descent`, `descent_dive`, `ladder_links`, and `entry_warn`. No schema or public parameter changes.
+
+## #6509 - Trace edge follow: the path slice
+
+The reporter asked for this slice in chat: Trace follows a 3D model edge
+with a control point and can cut part of a loop. Form mills stay refused
+(#3369) until the gouge check and the stock simulation read the tool
+outline (#3370, #3371).
+
+**What was decided**
+
+- **A record on Trace, not a new kind.** `OpParams::Trace` gets an optional
+  `edge` record: `radial` and `depth` (the control point's distance from the
+  tool axis and its height above the tip, mm), `side` (`on`, `left`,
+  `right`, `outside`, `inside`) and an optional `keep` (two plan points).
+  Absent, the Trace is the planar trace, byte for byte.
+- **The path law.** The tool stays vertical. In plan view the axis is the
+  edge offset by `radial` to the stated side (`camcraft-geometry`'s region
+  offset for a closed loop, its side offset for an open chain). Each path
+  point takes the height of its nearest foot on the edge (the higher foot
+  of a tie), less `depth`. Points are at most 0.5 mm apart.
+- **Climb sense.** The material is on the right of the travel (clockwise
+  spindle): outside a closed loop the travel is clockwise, inside it is
+  counter-clockwise; left of an open chain it follows the drawn direction,
+  right of it the travel runs back.
+- **Depth passes.** `depth` is reached in steps of the Trace's `stepdown`.
+  A stepdown that needs more than `MAX_PASSES` (100 000) passes, and a path
+  of more than `MAX_EDGE_MOVES` (5 000 000) moves, are refused by name
+  before the path is built (review of PR #6661).
+- **Sample bounds.** All picked edges together may take at most
+  `MAX_EDGE_SAMPLES` (1 000 000) height samples, that is 500 m of edge
+  at 0.5 mm, and `MAX_EDGE_FOOT_TESTS` (500 000 000) tests of a sample
+  against an edge segment. Both bounds are read over all picked edges,
+  with checked arithmetic, before any edge is lifted. A longer or finer
+  pick is refused by name (second review of PR #6661). One merged
+  straight move skips at most `MAX_RUN` (1024) samples, 512 mm of edge:
+  each step of a run checks every sample that the run skips, so a run
+  with no cap costs the square of its length. A longer straight run
+  posts as more than one move on the same line.
+- **The kept run.** `keep` holds two plan points. A closed loop is cut from
+  the foot of the first point forward (in the travel sense) to the foot of
+  the second; an open chain keeps the stretch between the two feet in its
+  drawn direction. One kept run is for one picked edge. A kept run of a
+  closed loop is offset as an open chain in the loop's travel sense, so
+  the side sign turns with that sense: outside is the left of a clockwise
+  travel and the right of a counter-clockwise one.
+- **The gouge law.** An edge-follow Trace is not a mark: `is_mark_kind` is
+  false for it and its depth law is `Keep` (the solid law, nothing
+  excused). A cut into the part blocks the post unless the model shows the
+  cut. The planar Trace keeps the mark law. The keep law holds for an
+  edge follow on each source that is the part: the pocket family's
+  "no stock region, nothing to keep" reading does not apply, because the
+  picked edges are the part's own.
+- **The hop plane.** The planner checks the hop plane only against the
+  highest point of the picked edges. A rapid at that plane over a taller
+  part feature is judged by the same solid law as each other move, and it
+  blocks the post (`a_hop_through_a_taller_feature_is_judged_and_blocks_the_post`).
+- **The stamp.** The whole edge-follow record (radius, height, side and
+  kept run) is part of the operation's generation stamp, after a tag. A
+  planar Trace keeps the stamp bytes that it had.
+- **The plunge.** Each pass rapids down to `plunge_height` over the higher
+  of Top Z and the pass start, then plunges at the plunge feed. Bottom Z is
+  a floor: a tip under it is refused by name.
+- **Refused by name in this slice:** a 3+2 tilt, a sketch (DXF) source, a
+  start or exit pick, 'Do not touch' items, a vertical edge stretch, a side
+  that does not fit the chain, an inside offset wider than the loop, a
+  retract plane under the edge, and a kept run with more than one edge.
+- **File step v100.** A file whose Trace states the record writes v100,
+  above every other conditional step (v99 is #6132's document work
+  offset, v98 is #4718's floor stock step), so an older reader refuses it
+  instead of posting a planar trace that the author did not see. The
+  step was v99 until #6132 took v99 on main.
+- **Old planner only.** The record is planned by the old Trace planner.
+  The path kernel's Trace recipe (#4891) does not plan it yet.
+
+**Why**
+
+- A record on Trace keeps the operation that users and other CAM products
+  call a trace; a new kind would repeat the registry, UI and file rows.
+- The nearest-foot height is the edge height under the control point,
+  which is what the control point follows. The higher foot of a tie keeps
+  the tip off the lower of two near stretches.
+- The keep law is the strict one. A mark budget is for an engraved line,
+  not for a cut whose depth and offset the user types.
+
+**Considered and dropped**
+
+- A mark budget from the control point: dropped. The budget would excuse
+  a cut that the model does not show.
+- A start and exit pick for the partial loop (#3325): dropped for this
+  slice. A pick only moves the start; the kept run needs two ends.
+- A viewport pick for the kept run: left for a later slice. This slice sets
+  it through MCP `edit_operation` and the UI shows whether one is set.
+
+- One budget for each edge: dropped. The reviewer asked for the bound
+  over all picked edges, and a pick of many edges would otherwise pass
+  each test alone.
+- A Douglas-Peucker merge of the samples: dropped. Its worst case is
+  also the square of the run length; the capped greedy merge keeps the
+  posted moves of the first review and has a known worst case.
+
+**The 400-line law (second review of PR #6661)**
+
+- No file over 400 lines grows against the PR base `a8eca284b`. The
+  PR's additions to such files move out with the concern that they
+  touch: the depth law of each kind (`operation/generate/depth_law.rs`),
+  the edge-follow door (`operation/generate/edge_trace_op.rs`), the
+  typed points that the WCS yaw turns (`operation/wcs_yaw_params.rs`),
+  the Trace seed (`operation/kinds_trace.rs`), the 3D drive-chain reader
+  (`operation/selection_chains.rs`), the per-chain override doors
+  (`operation/types/params_chains.rs`), the tilt record
+  (`project/tilt_dto.rs`), the corner-relief conversions (into
+  `project/corner_relief_dto.rs`) and the conditional version steps
+  (into `project/edge_follow_dto.rs`, which also chains #6132's v99 step). The UI row module is a child of
+  the page that draws it. The moved code is not changed.
+- In test files, the new `edge: None` field shares a line with the
+  field before it, as `tilt: None` already does in
+  `operation/tests.rs`.
+
+**Cost to change later**
+
+- The record is additive. A later slice can add the kept-run pick, the
+  tilt, the start and exit picks and the form mill without a file step
+  other than its own.
+
+## #6520 - the Waterjet Profile's Feeds tab shows the recipe's cut data
+
+**Decided.** With "Use the nozzle's recipe" on, the Feeds tab of the
+Waterjet Profile shows one read-only row, "Cuts at (recipe)": the feed,
+the kerf, the pierce time and the abrasive delay that the toolpath and the
+post use. When the recipe cannot be read (no workpiece material, no row
+for the material and the sheet thickness), the tab shows the refusal of
+generation word for word. The row comes from
+`operation::waterjet_recipe::in_use`, which runs the same lookup as the
+generation (`apply`), so the page never guesses. The stated numbers stay
+editable and stored; they apply again when the option is off.
+
+The line wraps in its column: the pane is narrow, and one long line hid
+the kerf and both delays and moved the next group's controls out of view.
+
+The sheet job report (`app::sheet_report`) reads the pierce delay through
+the same reader. It counted the stated pierce time and abrasive delay for
+each pierce, so its cycle time did not agree with a job that cuts at the
+recipe. If the recipe cannot be read, the operation generates no path and
+the row keeps the stated delay.
+
+**Why.** The posted program was already correct (#3047). The wrong number
+was on the screen: the Feeds tab showed the stated "Cut feed" (for example
+250) while the job cut at the recipe's feed (for example 180).
+
+**Considered and dropped.**
+- *The setup sheet.* It has no feed column. Its cycle times come from the
+  generated toolpath, so they already follow the recipe. Nothing to change.
+- *The feed readers of `operation/kinds.rs` (`feed_of`, `plunge_of`).*
+  They fill `Carried`, the numbers that a type change carries to the new
+  kind. They take only the parameters, with no world, tool or stock
+  material, and a type change leaves the recipe option behind. Carrying the
+  stored feed is correct there. Changing them would need a world in
+  `retype_params` and would write a recipe number into the stored
+  parameters of the new kind.
+- *Overwriting the stated fields with the recipe's numbers.* That would
+  lose the user's numbers for the option off, which #3047 keeps.
+- *An MCP reader.* Not added: the readout changes no state. An MCP client
+  reads the cut feed from the generated toolpath.
+
+**Cost to change later.** Small: one app reader and one UI row. A setup
+sheet feed column, if one is added, can call the same reader.
+
+## #6525 - A Tormach or LinuxCNC probe stops its spindle before the G53 Z lift
+
+**What was decided.** A touch-probe section (a stated speed of 0) on the
+Tormach (`assets/posts/tormach.cps`) and LinuxCNC
+(`assets/posts/linuxcnc.cps`) mill posts writes its `M5` (#574) right
+after `T<n> M6`. When the probe is already loaded and the post writes no
+tool change, the `M5` comes before `G43 H<n>`. In both cases it comes
+before the Z lift that follows the length offset (#1596: `G53 G0 Z..` on
+Tormach; on LinuxCNC `G53 G0 Z..` or `G91 G28/G30 Z0` by its retract
+choice). Before, the `M5` came after that lift,
+so the section's first axis move ran before its stated stop.
+
+The spindle-stop pin (`script_probe/probe_spindle_stop.rs`) no longer
+skips `G53` blocks: the first block with an axis word after the tool
+change is the first move, whatever its frame. It now also checks the
+LinuxCNC post, and a new case checks a second probe section that keeps
+the tool.
+
+**Why.** #574 says that a probe states its spindle stopped before its
+first move, whatever the tool change did. The `G53` lift is an axis move.
+PathPilot's `M6` stops the spindle, but a same-tool section writes no
+`M6`, and the program must not depend on the control for the stop. The
+LinuxCNC post has the same preamble (PathPilot runs on LinuxCNC), so it
+had the same order and gets the same fix.
+
+**Dropped.**
+- Keeping the `G53` exception in the pin. A lift straight up is the
+  least dangerous move, but it is still a move before the stated stop.
+- Moving the lift after the `M5` at the end of the preamble. The lift
+  must stay right after `G43` (#1596: before any X/Y move), and a cutting
+  section writes its `S.. M3` after the lift.
+
+**Not changed.** The part-in-spindle station preamble (Tormach, #4486)
+already writes `M5` before its `M0`, `G43` and lift. The Mach3 post writes
+no probe `M5` in its preamble and is not in the pin's post list; that is
+a separate question, not part of this change.
+
+**Cost.** One more conditional block in each preamble. The probe goldens
+of Tormach (seven app goldens and one recorded golden) move one line.
+
+## #6528 - Cone finish fixture: the flute reaches the full stock depth
+
+**Decided:** `cone_rest_hits_the_scallop_budget_not_past_it` (motion
+`finish3d`, heavy lane) verifies with a fixture tool whose flute is 25 mm
+(new helper `verify_finish_flute`), and pins that the shared 10 mm fixture
+tool is still convicted on the stock only (`ShankHit { part: false }`).
+The verifier (kerf law (c4), `kerf_reach`) is not changed.
+
+**Why:** two independent hand-geometry checks on #6528 agree that the
+hits are real. With `stock: None` and `stock_top_z` 20 the declared stock
+is the r 20 x h 20 silhouette prism. A finishing waterline cuts only the
+annulus of its own level, so at a level z0 < 10 the outer part of the
+shank disc stands in columns that are still at 20 > z0 + 10. The shank is
+at least 10 mm clear of the cone itself. A flute of 20 mm or more has no
+such level; 25 gives margin.
+
+**Dropped:** a rest stock equal to the part (a finish after a rough):
+it changes what the test measures (laws (c)/(d) against remaining
+material) more than the tool does. A 25 mm flute in the shared
+`verify_finish` fixture: it would weaken the shank check of the 15 other
+tests that use it.
+
+**Cost to change later:** one test file; no production code.
+
+## #6534 - Whole-model 2D Contour depth ladder
+
+**Decided.**
+
+- Use the indexed section and overhead clearance from #6452. Keep the plane cache and
+  budget in `contour_depth_planes.rs`. Unproven rings must clear both the section and
+  the overhead shadow. `dense_filleted_overhang_ladder_is_fast_and_stops_at_overhang_floor`
+  exercises this path.
+- A whole-model ring that clears the part's XY hull still reads each tip and samples
+  flank heights across each window, including its ends. The hull proof supplies
+  clearance. The sample and unproven limit are set by `PROVEN_FLANK_READS` and
+  `MAX_FLANK_PROBES`, and pinned by
+  `flank_samples_cover_the_window_ends_and_unproven_rings_keep_the_lowest`.
+- Use the shared `MAX_PLANE_WORK` budget for a whole-model generate. A tip or clearance
+  read charges the full facet count. A proven flank read charges the fraction set by
+  `READ_ONLY_DIVISOR`. A later full read of that plane reuses its cached section and
+  charges only the difference. See
+  `flank_to_tip_reuses_the_section_and_charges_only_the_full_allowance` and
+  `the_radial_bands_of_a_finish_sequence_share_one_plane_budget`.
+- Refuse with the reason when a visited plane exceeds the budget, cannot be sectioned,
+  or cannot be read by the shadow index. Carry the error through tip, sampled flank
+  and floor probes. The shadow failure and budget tests in `contour_depth_budget_tests.rs`
+  pin these outcomes. A shadow that contains material can still stop the depth walk
+  at its floor.
+
+**Why.** The plate exposed repeated section and shadow work at dense vertex heights.
+`whole_model_outside_ring_clear_of_a_dense_mesh_reads_a_bounded_number_of_planes` pins
+the bound on fresh reads. The whole-model plate test also checks that the operation
+finishes within its time bound and produces a feed move.
+
+**Dropped.**
+
+- A per-plane shadow union. The indexed reader validates the facet range and checks
+  the shadow directly.
+- A second section read when a sampled flank becomes a tip. The cache keeps the
+  section and any refusal for that plane.
+- Reading every flank height of a hull-clear ring. An unreadable flank outside the
+  sample is unexercised. The whole-ring proof supplies clearance at those heights.
+- A wall-clock cutoff or a budget reset between radial bands. The shared budget
+  counts plane work across the whole-model generate.
+
+**Cost to change.** The cap and charge weights are in `contour_depth_planes.rs`.
+Changing the sampling or shadow reader requires rechecking the contour safety tests.
+
+## #6535 - Detect holes reads the counterbore ring for a Bore op
+
+**Decided.** Recognition still folds a Z-stepped hole into one hole at its
+narrow bore (a Drill op and every saved job read as before). A new read,
+`recognize_counterbores`, returns the wide ring the fold drops: its axis,
+radius, top, floor and whether it opens at the hole's mouth. Detect holes on
+a Bore op swaps each stepped hole whose ring opens at the mouth for that ring
+as its own blind hole, and names each ring taken in a new `counterbores`
+answer. A stepped hole whose ring is not at the mouth (a back counterbore, a
+thread relief) leaves the Bore list and is named in `skipped`. The refusal
+"counterbore fold" at Generate now says what to do.
+
+**Cause.** The bug was not specific to a flip. The fold dropped the ring in
+every orientation. The flip only decides which side the ring opens on: on the
+plate as modelled the D9 rings are at the underside (a Bore from the top
+cannot reach them), on the flipped setup they are at the mouth.
+
+**Why.** The Bore op can bore a ring it can see. Keeping the fold for the
+Drill op leaves toolpaths byte-identical for jobs that already worked.
+
+**Dropped.** Adding ring fields to `Hole` (about 200 lines with `Hole {` in `crates`:
+`git grep -n -w Hole -- crates | grep -c 'Hole {'`, and every Drill record
+would change). Listing rings for a Drill op (a drill cannot cut a
+D9 ring). Pocket recognition of the ring (a ring is a bore step, not a
+cavity; not changed here).
+
+**Cost to change.** Low: one new read and one list filter.
+
+## #6536 - Snap floating-point Z scatter onto the slice plane in `slice_with`
+
+**What was decided.** Inside `slice::slice_with` (`crates/geometry/src/geometry/slice.rs`), snap each vertex's Z coordinate through a pure vertex-only function before the half-open edge straddle test (`lo_z < z && hi_z >= z`): `z_snap = (z.abs() * 1e-12).clamp(1e-10, 1e-8)` (mm), mapping `vz` to `z` whenever `(vz - z).abs() <= z_snap`, and emitting `Point2::new(hi.x, hi.y)` directly when `hi_z == z`.
+
+**Why.** Rigid quaternion alignments (`setup_align`) and STEP tessellations scatter the coplanar corners of a flat horizontal face at a non-dyadic Z (such as `10.1 mm`) by `±1 ULP` (`~1e-15..1e-12 mm`) across both sides of `z`. On raw `f64` Z values, the half-open straddle rule splits the horizontal face across the plane: horizontal face triangles straddling `z - 1 ULP` to `z + 1 ULP` emit phantom diagonal chords across the face interior, while side-wall edges whose top corner rounded below `z` are dropped, closing into a silently truncated sub-polygon (for `[0, 10.1] × [0, 12.3] × [0, 17.3]` rotated by `[-0.5, -0.5, -0.5, 0.5]`, a 3-edge right triangle with one quarter of the true area). Because `slice_of` returns `Ok(non_empty)`, `material::section`'s `z - SLICE_NUDGE` retry (#241) never triggers; `2D Chamfer` refuses the sharp box as partly bevelled, and 2D milling operations silently receive the truncated region. Because `snap_z` depends only on each vertex's Z and constant `z`, shared corners snap identically across every incident triangle, preserving closed manifold topology while staying at least `100×` below `material_above`'s `1e-6 mm` probe and the `1e-6 mm` chord-welding grid (`WELD = 1e6`), and `100,000×` below `SLICE_NUDGE` (`1e-3 mm`).
+
+**Dropped.**
+- *Retrying in `material::section` only:* leaves `slice::slice`, `slice::slice_of`, and `slice::project` returning silently truncated sub-polygons to direct callers, and cannot tell a valid small island at `z` apart from a torn top face without re-slicing every call.
+- *Dropping near-horizontal triangles by normal or Z-span:* breaks closed-manifold edge pairing whenever adjacent side walls still have corners split on opposite sides of `z`, producing dangling chord errors instead of the exact top outline.
+- *Unbounded relative tolerance `z.abs() * 1e-12`:* would grow into `material_above`'s `1e-6 mm` probe at large coordinates; clamping to `[1e-10, 1e-8] mm` guarantees at least `100×` scale separation across the entire workspace.
+
+**Cost to change.** Trivial — localized to 15 lines in `crates/geometry/src/geometry/slice.rs` (`slice_with`) with direct pins in `crates/geometry/tests/slice.rs` and `crates/app/tests/setup_align_chamfer.rs`.
+
+## #6537 - A catalog speed is held to the machine's spindle limit at the add
+
+**Decided.** `add_tool` with a `catalog` name, and the tool library's
+Catalog Add button (`CommandKind::AddCatalogTool`), hold the tool's running rpm
+to the active machine's spindle maximum (rounded down) when the catalog
+speed is above it. The feed scales by the same ratio, so the chip load
+stays. The reply says so in `clamp`; `warning` is then empty. A tool that
+the user defines (`definition`) is never clamped: it keeps its speed, the
+reply warns, and the machine check holds the post, as before. A catalog
+tool inside the limit, a tool with no machine mounted, a turning tool and
+a torch or wire are not touched. The feeds suggestion already holds its
+speed to the machine (#6000), so it needed no change.
+
+**Why.** The catalog speed is a value that CamCraft chooses. Holding the
+post for it makes the user correct each tool by hand for no safety gain.
+A typed speed is the user's word and stays a hold.
+
+A clamp that would round the feed to nothing, or that makes the tool
+fail its sanity check, is no clamp: the tool stays as stated and the
+machine check holds the post.
+
+**Dropped.** Clamping inside `AddTool` for every add (it cannot tell a
+catalog tool from a typed one). Clamping before the add (the material seed
+in `AddTool::new` would raise the speed again). Raising a speed below the machine minimum
+(not in the issue; the warning stays). Rewriting the cutting rows of a
+tool (a later material change reads the running numbers).
+
+**Cost to change.** Small: one function in `commands/tool_clamp.rs` and one
+call in `mcp/edit.rs`.
+
+## #6538 - Face keeps the Lift default over holes; the refusal names the one setting
+
+**Decided.** The Face holes law stays `Lift` by default. The narrow-strip
+refusal now says what to do for holes that no earlier operation has cut
+yet: set the holes law to `through` (UI: Holes, "Cut straight through").
+The path is unchanged for every input, so no stamp moves.
+
+**Why.** `Lift` is documented as safe for a bore and a boss alike. A hole
+loop in the face region cannot tell an uncut bore from a boss that must
+stay, so a default of `Through` could cut a boss down. The user knows if
+the holes are uncut; the refusal now tells them the exact action.
+
+**Dropped.** Flipping the default to `Through` when material stands in the
+holes (unsafe for a boss; also changes saved jobs). A structured one-click
+fix in the UI (needs a new action channel for generate errors; larger than
+this issue). Not exercised: Face does not read the in-process stock; a hole
+drilled by an earlier operation is still seen as a model hole.
+
+**Cost to change.** Small: the default is `FaceHoles::default()`; a
+one-click button needs a fix-action field on the refusal.
+
+## #6539 - The machine table and face-count readouts say what they hold
+
+**Decided.** The MCP table readout (`load_machine`, `get_fixture_findings`)
+gives `null` for the table's Z minimum and adds `"underside": "not stated"`.
+The table box itself is unchanged: it keeps its deep slab, which the
+collision law needs. `list_features` keeps `faces_total` and adds
+`facets_total` (the triangle count) and `faces_basis` (what a face is in
+that count).
+
+**Why.** The Z minimum was the table top minus `MAX_FIXTURE_DIM`, a
+collision slab and no travel limit. The face count counts planar clusters
+of the mesh, so a curved face is one entry for each facet. A STEP import
+holds no model face ids, so the real face count is not available.
+
+**Dropped.** Changing `faces_total` to a model face count (no data for it
+on a mesh). Removing the `min` key (it breaks callers that index it). A
+number for the underside (it would be a made-up limit).
+
+**Cost to change.** Small: one helper (`table_view`) and one output key.
+
+## #6542 - a machine that names its post selects it for the setup
+
+**Decided.**
+- `post_source` (`default`, `machine`, `user`) records who chose the post of the document and of each setup that owns a post. It is a new data slice in this PR: it was not on main. `SetupDef::post_source` and the `PostSource` singleton hold it; the project file stores it under the key `post_source`.
+- A mount (`LoadMachine`, `SetSetupMachine`, so the UI and MCP `load_machine`) of a machine whose controller names a post selects that post, marked `machine`, in the same undo step as the mount. A post the user picked (`SelectPost`, `SetSetupPost`) is `user` and is never overwritten. The #2374 banner and MCP `post_offer` stay for that case.
+- A machine that names no post leaves the post as it is. If a machine chose that post before, it is marked `default`, because no machine states it any more.
+- A setup that follows the document's post stays a follower, unless the document's post is not the user's: then the setup gets its own post marked `machine`.
+- Picking the post that a machine chose is still a pick: it becomes `user` (the same-post refusal applies only to a post that is already `user`).
+- A machine that names a post that is not installed, or one that does not serve its kind, is refused by name when it is mounted.
+- MCP shows the source as `post_source`: in `load_machine`, `select_post`, `set_setup_post` and `get_job` (setups).
+- Files: the key is written only when it differs from what a file without it reads as. A file without the key reads a post other than the built-in default as `user`, and the built-in default as `default`. Older files therefore load with their post kept, post byte for byte as before, and save as they were. No project version step: an older reader ignores the key and keeps the post.
+
+- An unknown `post_source` word (for example from a newer build) reads as the inferred source and keeps the post. The file is never refused for an optional field.
+- An old file whose user chose the built-in Fanuc by hand reads as `default`, because the file cannot tell that pick from no pick. A later mount of a machine that names a post can then replace it. This is accepted: only the built-in default is affected, no other post is ever overwritten, and a new build writes `user` for a Fanuc pick, so the gap closes at the next save.
+
+**Why.** The owner's decisions on #6570 and #6571: the machine owns its post by default, a hand pick wins, and the project stores where the post came from. A wrong post is a wrong program, so a hand pick is never replaced and a missing post is refused.
+
+**Dropped.**
+- "A machine that names no post takes the default post, marked as such" (owner, #6570): the issue and the brief keep the setup's post as it is. The `default` mark is stored, so the later manager can show it.
+- A project version step: it would block older readers for no safety gain, since the post itself is stored as before.
+- Re-pointing a setup that follows the document machine when the document machine changes: the setup's own post keeps its record. A later manager issue can do it.
+
+**Cost to change.** The rule is in `post_source::after_mount` and the two mount commands. A different default order changes only that function and its pins in `crates/app/tests/post_source.rs`.
+
+**Posted output.** A mount of a machine that names a post now posts with that post when no post was picked. Old project files load with their post kept (pinned), so a saved job posts as before. No generator cache is involved: the post is applied at post time, so no stamp moves.
+
+## #6544 - Klartext post: a turned or flipped setup posts as an upright one, with a clamp note
+
+**Decided.** The Klartext post (`assets/posts/heidenhain-klartext.cps`)
+accepts the stream's `PartTurn` and `PartShift` instead of refusing them as
+unknown parameters. It reads them only to check them: `PartTurn` must be nine
+finite numbers that make a rotation (orthonormal rows, determinant +1, within
+1e-6), `PartShift` three finite numbers, and a setup must state both or
+neither. Then it writes the same words as for an upright part, plus one
+comment before the operator's checks: `PART TURNED IN THIS SETUP - CLAMP IT
+AS THE SETUP STATES`. The turn joins the setup signature, so one program
+still holds one setup: a turned and an upright setup in one program refuse as
+before. The preset is the setup's own, through cycle 247 `Q339`.
+`turnNumbers`, `turnIsRotation` and `writeSetup` define these checks.
+The tests in `crates/post/tests/klartext/turned_setup_tests.rs` pin the
+refusals, the preset and the clamp note.
+
+**Why.** The stream's X, Y and Z are already in the turned frame (the Haas
+trunnion post relies on the same fact and finds its A and B from the turn).
+The Picomax has a fixed table, so the operator clamps the part in its turned
+position. The clamp note tells the operator how to set up the part. The post
+refuses unreadable or invalid turn metadata because it cannot confirm the
+setup described by the stream.
+
+**Review refresh.** The app fixture uses `floor_stock: 0.0`, matching the
+facing fixture in `crates/app/tests/klartext_builtin.rs`. This preserves the
+fixture's cut depth. The turned golden is generated from the merged post so
+the pin compares current output.
+
+**Dropped.**
+- Baking the turn into X, Y, Z in the post: the points are already turned,
+  so a second turn would cut in the wrong place.
+- A `PLANE SPATIAL` or `CYCL DEF 19` tilt: the machine is 3-axis and the
+  setup turn is a clamping, not a tilt of the working plane.
+- Refusing with a hint: the issue asks that the job posts.
+- Also reading `WcsYaw` or `WcsFlip` here: other parameters, other issue.
+
+**Cost to change.** Low. One post script and its tests. If a later machine
+indexes a table to the turn, it reads the same two parameters, as the Haas
+post does.
+
+## #6545 - The program gouge names its operations; a counterbore break-through is not a gouge
+
+**Decided.** The issue guessed that a through drill into a bottom-side
+counterbore reads as a false gouge. It does not. On the public plate
+(`interface_plate_y.step`, MCP run, drill Ø5.5 on the 8 counterbored
+holes, alone) the program gate is clean: the column model stores one top
+per cell, so a bottom cavity cannot make a top-side gouge. The refusal in
+the plate run comes from the M8 tapped holes: the model carries a thread
+with a minor of Ø6.779, a Ø6.8 drill reads 5 cells at 16.00 mm there, and
+the tap core is judged against the same wall. That is the thread case that
+#6374 and #6242 work on, so this PR does not touch the gouge law.
+
+What this PR changes: the program-level gouge clause now adds
+` - reached by <ops>`. It lists, in program order, each op that has a feed or
+plunge move within the tool radius of the worst cell with its tip at or
+below that cell. It reads the plan that the sim walked. A program whose ops are not all in one setup
+stays unnamed (its cached moves are not in
+the frame of the cell). The clause blocks exactly as before.
+
+**Why.** The Done-means of the issue: "a real gouge names its operation and
+position". The position was there; the operation was not. Naming adds words
+to a refusal that already blocks. It cannot loosen a gouge check.
+
+**Dropped.**
+- Widening or relaxing `wall_slack` or the tolerance for holes that break
+  into a cavity: the plate run shows it is not needed, and it would loosen a
+  safety floor check.
+- Naming by re-running the sim per op: costs a full sim for each op on a
+  path that already refuses.
+
+**Cost to change.** One module (`posting_sim_named.rs`) and one line in
+`posting_sim.rs`. Remove both to go back to the unnamed clause.
+
+## #6546 - 2D Chamfer on a reduced-fidelity STEP: keep the refusal, name the right action
+
+**Decided.** The refusal stays. Only its advice changes. When the coarse
+chord was set by the tolerance that the STEP file states (`file_tolerance`,
+general cause), the refusal names one action: export the file again with a
+tighter tolerance. It says that a larger facet budget does not raise a
+tolerance that the file states. Other causes keep their own advice.
+
+**Where it is decided.** `operation::fidelity_law::excess_aware` returns false
+for the cone rides (2D Chamfer, Deburr) and the engrave rides.
+`model_fidelity::op_problem` turns that into the refusal. The promise cap is
+0.005 mm (`step::CHORD_CAP`); a model is refused for these kinds above it.
+
+**The plate, measured.** The public plate STEP imports with chord 0.02 mm and
+`file_tolerance` true: it states a 0.010 mm tolerance and its edges sit up to
+0.016 mm off their surfaces, so the importer reads it at twice the stated
+tolerance, capped at 0.02 mm (`loose_chord_mm`). The refusal shows the 0.020 mm chord. The 0.025 mm of the run report is the
+true-surface bound that the program header states (chord plus the 0.005 mm
+mesh allowance). So the facet budget is no lever for the plate.
+The named target is a chord of 0.005 mm or less, which is the cap. This was
+not shown end to end: no tighter plate export was imported.
+
+**Why not verify the chamfer within the model tolerance.** The chamfer ride
+is the mesh edge by construction. No verify law holds it to a tolerance
+against the model, so the cut can stand off the true edge by the mesh chord
+error, which no reading of that mesh can bound. A depth and width above the
+tolerance does not change that. Deburr also finds its edges by facet bend,
+which a coarse mesh makes false. To post such a cut, the project needs a
+stated ride accuracy: a new promise of the maintainer (#1053), not a
+tightened one. A silent pass would be a verification-floor breach.
+
+**Dropped.** A "post with a note" arm for large chamfers (new promise, safety
+floor). A new `CoarseCause` variant for the file tolerance (changes the saved
+project; the existing `file_tolerance` flag is enough). Changing `TOO_COARSE`
+(the non-ride kinds) and the vouch text: left on purpose, they are shared
+constants with many pins; the model note (MCP facts) does use the new rule.
+
+**Cost to change.** Low for the text. A ride accuracy promise would need its
+own issue, a law and a gate.
+
+## #6547 - Klartext plate review: cycle 200, Q204, same-tool call, final retract
+
+**What was decided**
+
+1. Cause of "a drill is written as plain L moves": the drill was a PECK. The
+   Auto cycle law picks PECK for a hole up to four diameters deep, and the Auto
+   peck is three diameters, which is more than the travel of the plate hole.
+   The chain is then one plunge, but the post wrote every PECK and DEEP as L
+   blocks (#4224). A PECK or DEEP whose peck is at least the travel from R to
+   the depth is one plunge: its chain is the chain of DRILL, and the post now
+   writes cycle 200 with Q202 = the whole depth. A peck with several plunges
+   stays a chain: cycle 200 re-approaches by an advance stop distance that the
+   control decides, and the post cannot prove that this is the chain (#4224).
+   Cycle 205 was considered and dropped for the same reason.
+2. Q204 is the Z where the chain leaves the hole. The engine gives a cycle a
+   `HopZ` property (the first rapid above R in the hole's own column). The
+   post writes Q204 = HopZ - entry and no move for that lift: the control does
+   it, so the moves between holes stay at the second set-up clearance. When
+   there is no `HopZ`, Q204 is R as before. The motion is the same as before,
+   so the collision and gouge checks read the same chain.
+3. A call of the tool that is running writes no stop. M9 and M5 now wait for
+   the next operation: with the same tool, speed and coolant the post writes
+   only the retract `L M140 MB MAX` (kept, because the clearance planes of two
+   operations can differ). With the same tool and a new speed or coolant it
+   writes M9, M5, TOOL CALL, `L M140 MB MAX`, M3 and M8 or M9, with no
+   tip-height stop: the tool did not change. The end of the program writes the
+   held M9 and M5 first. A note record between sections refuses the program
+   (failOnWarning), so the held stop needs no flush there.
+4. The tip-height stop of a NEW tool is the post option `tipHeightStop`
+   (default on, so the output of a tool change does not change). Off: no
+   tip-height comments and no M0 after the TOOL CALL. The stop for the manual
+   quill change is not this option and stays.
+5. The program ends with `L M140 MB MAX` before M2 (after M9 and M5).
+6. A rapid to the point where the tool stands is not written (the repeated
+   position of every operation start). Two positions are the same when their
+   text on the control grid is the same.
+7. The header note is wrapped at 72 characters of comment text, not 64, so
+   that the usual accuracy note (67 characters) is one block. Source: a
+   programming-station test of the control: a comment of 72 characters or
+   fewer stays on one line; from 73 characters the control re-wraps it with
+   continuation lines; far above 500 characters it truncates silently. The
+   manuals state no limit for `;` comments. A longer note still wraps at a
+   word, within 72.
+
+8. (#6563 review) `HopZ` is only a lift that is the first thing the chain does
+   above R, as a rapid: a cutting move above R, a non-finite Z, an arc or a
+   move in another column ends the search (no `HopZ`, old output). The post
+   refuses a hole whose Q204 retract the chain does not make. A section with
+   cycle 207 (rigid tap) is never continued without M5 and M3, because the
+   cycle runs the spindle itself.
+
+**Why:** the machinist's review of the posted plate program (issue #6547).
+
+**Changes posted output on purpose** (safety floor: posted Klartext). The
+Klartext goldens are updated; the PR body lists every changed line. Other
+posts are byte-identical.
+
+**Cost to change later:** the option and the cycle rule live in
+`assets/posts/heidenhain-klartext.cps`; `HopZ` is a new cycle property
+(`chain_props` in `crates/post/src/post/fine_bore.rs`, `docs/CNC-INTERMEDIATE.md`).
+
+## #6548 - 2D Contour level link `Auto`: closed rings step down in place
+
+**Decided.**
+- A new level-link value `Auto` is the default for a new 2D Contour. A single closed ring stays down between levels where `contour_link::plan_links` proves the descent. Where the proof fails, it lifts to the clearance plane. The motion tests `a_closed_ring_steps_down_in_place_between_levels` and `an_op_that_does_not_ask_keeps_the_clearance_retract` pin both schedules.
+- Tabs, overlap and control-side or wear compensation keep the original link. A picked exit keeps the original link on all bands. Multiple rings keep the level-by-level schedule. A ring-by-ring schedule can put the shank or holder deep beside uncut stock. The motion tests `a_stated_retract_link_tabs_and_an_overlap_keep_their_own_links` and `two_rings_keep_the_level_by_level_clearance_order` pin the link and ring choices. The picked-exit and compensation predicates are in `contour_stay_default::promote`.
+- `contour_stay_default::promote` checks flute reach from the highest of cut top, stock top and carried material top to the bottom of the cut. The app supplies the cutter's flute length after selecting the tool. A cut beyond the flute reach keeps its clearance links. The motion test `auto_requires_flutes_to_reach_from_every_material_ceiling` pins the guards.
+- The file word is `auto` in the `level` field of `links`. An explicit `Clearance` keeps the retract. A file with no stated link still reads as `Clearance`. New Contours write `"level": "auto"`. The app test `the_contour_level_link_auto_is_the_new_default_and_the_file_says_so` pins these choices.
+- The generators never see `Auto`: `generation_links` reads it as `Clearance` plus the runtime flag `Approach::stay_down_closed`. `Auto` is refused on any kind but 2D Contour and in the pass-link slot (`Links::validate`, `links_sane`).
+- The UI offers `Auto` in the Contour's "Between levels" list. The "Between passes" list keeps its existing choices. The UI test `contour_between_levels_offers_auto_and_between_passes_does_not` pins both lists. The app test `the_contour_level_link_words_are_accepted_through_the_patch` pins MCP input. `an_auto_contour_patch_refuses_an_invalid_ramp_angle` pins named refusals and a return to the default angle.
+- The scoped salt in `stamp_6548::write` changes the digest for eligible `Auto` output. Eligibility for cache invalidation includes a picked exit because an earlier build could promote other bands of that operation. The salt leaves non-`Auto` links unchanged. The stamp tests are in `stamp_6548::tests`.
+
+**Why.** The owner chose option B. A closed ring ends at its seam, where a proved descent can avoid the clearance travel between levels. An explicit `Clearance` keeps the travel the user chose. [Owner decision](https://github.com/NeoTech/Camcraft/issues/6548#issuecomment-7629985211)
+
+**What the first level does.** On the reported plate, the stock rim outside the faced footprint stands at the raw top, so the first lap cuts that rim. The full plate run remains unexercised in this fix round. Where the Face covers the whole reach, `remaining_top!` lowers the first level as pinned by `contour_after_facing_uses_one_depth_ladder`. [Plate diagnosis](https://github.com/NeoTech/Camcraft/issues/6548#issuecomment-7629985211)
+
+**Dropped.**
+- A flag with no new link value (the first version): it could not tell a stated `Clearance` from the default.
+- Making `Auto` the default for old files with no stated link would change their posted program. Those files retain `Clearance`.
+- Extending `Auto` to other operations would require a proof for their own ladder paths.
+- Automatic helix stay-down with the default pitch could attempt the whole drop in one lap. Reusing the clearance sequence preserves the entry law. `unproved_helix_and_non_center_arc_keep_clearance` pins the fallback.
+
+**Cost to change.** Making `Auto` the file default needs a file-version and cache review. Extending automatic stay-down to more entry types needs a descent proof, a review of the affected cache scope and hostile-case tests.
+
+**Safety.** The change posts different G-code for a new Contour and meets the safety floor. `Links::validate` requires a finite ramp angle within its strict bounds for `Auto`. Promotion checks the prospective keep-down links. `contour_link::ramp_laps` checks the same angle bounds before trigonometry. The tests `auto_link_validation_refuses_invalid_ramp_angles`, `invalid_runtime_auto_ramp_angles_keep_clearance` and `ring_ramp_laps_rejects_an_invalid_angle_before_tangent_math` exercise these checks. An automatic descent for a non-centre-cutting tool uses a ring ramp capped at the existing default angle or keeps clearance if the descent cannot be proved. The motion test `non_center_auto_ramps_use_at_most_the_default_angle` pins the cap. A helix transition keeps clearance. An arc transition with a non-centre-cutting tool also keeps clearance.
+
+## #6551 - A delete ahead in the program makes a later op stale only when the op ahead cut
+
+**Decided.** The rest digest (`rest::prior_digest`, `rest/ahead.rs`
+`digest_of`) now contains only the operations ahead that cut. An operation
+ahead that never generated, failed, has an empty path or uses a probe,
+torch, electrode or wire tool contributes nothing. When no operation ahead
+cut, the digest is `None`, which is the same as for the first operation.
+A cutting operation ahead writes the same bytes as before. Thus a stamp
+whose chain has only cutting operations does not change.
+
+**Why.** Every reader of the chain ahead (the rest mask, the drill laws,
+the pilot and turned credits, the carried body, `prior_stale`) filters on
+`cut`. The name and kind of an operation that cut nothing were inert
+data in the stamp. Deleting such an operation made every later unposed
+operation read Stale, and the post refused it, although nothing that it
+reads had changed. A delete of an operation ahead that cut is a real
+input (verify's prior acquittal, the drill's R plane and reach, the rest
+mask) and still makes the later operation stale. The post gate is not
+changed.
+
+**Dropped.**
+- Remove the whole `b'R'` term for ops that are not Pocket3D or Drill:
+  verify's prior acquittal and the turned credits read the program ahead
+  for each unposed op (`drill_prior::reads_prior`). The term would then be
+  too narrow, and a stale verdict could post. That is a gouge risk.
+- Record at generation whether the verdict read the program ahead, and
+  digest the chain only then: more state, more cases, and a larger change
+  than this issue.
+
+**Not changed.** In a chain across setups, an operation that cut nothing
+still makes a segment for its setup (`rest/across.rs` `chain_of`). A delete
+of the only such operation of a carried setup can still move the carry
+term. That is the safe side (stale, never a silent post).
+
+**Cost to change.** A saved job with an operation ahead that cut nothing
+(for example a probe ahead of milling ops) has a different stamp for the
+later unposed ops. Those ops read Stale one time after the update and
+need one regeneration. That is the safe direction. Two shipped catalog
+projects had such a chain and are restamped in this PR (the stamp line
+only): `edm/sinker` "Side burn +X" (behind the electrode's "Rough burn")
+and `probing/probe-face` "Face1" (behind "Probe1"). A probe load of every
+shipped project on main and on this branch found no other op whose status
+changed. To go back, restore the two removed branches in `digest_of` and
+`prior_digest`, and the two stamps.
+
+## #6552 - The probe spindle-stop pin reads every mill post off its manifest
+
+**What was decided.** The #574 pin
+(`crates/post/tests/script_probe/probe_spindle_stop.rs`) no longer has a
+hand list of seven mill posts. It reads `assets/posts/*.cps` and keeps
+each script whose manifest declares the mill kind, by the rule that the
+app uses for a script it cannot name (`posting_serves.rs`):
+
+1. A stated `serves` decides: a mill post names `mill`.
+2. Else `wireEdm = true` is a wire EDM post.
+3. Else the `capabilities` mask decides: the turning bit is a lathe post,
+   the milling bit a mill post. A script that states none of these fails
+   the pin by name.
+
+The Tormach plasma post is the one shipped post that states no kind and
+whose `capabilities = 1` mask would read it as a mill post; the app
+judges a shipped post by its registry name (`PLASMA_POSTS`). The pin
+keeps it out of the mill list by name and kind, in a pinned list
+(`KIND_BY_NAME`): the only way out of the mill list is a stated non-mill
+kind there. An entry whose post later states `serves`, or names no
+shipped post, fails the pin; a post that states no kind at all still
+fails by name. The plasma post itself is not changed.
+
+The derived list has 18 mill posts. Two refuse a touch-probe section and
+are pinned by name with their refusal words: Heidenhain Klartext
+("unsupported tool kind touch probe") and RichAuto ("invalid spindle
+rpm"). The other 16 must write `M5` after the probe's tool change and
+before the first axis move, and a second probe section that keeps the
+tool must write `M5` before its first move. Before this change seven
+posts failed: Mach3, Carvera, grblHAL, Sinumerik 810M and TinyG wrote no
+`M5` after `T<n> M6`; Grbl and FluidNC wrote no `M5` at all.
+
+The fix is the #6510 / #6525 order:
+
+- Mach3, Carvera, grblHAL, Sinumerik 810M, TinyG: `M5` right after the
+  tool-change block, before `G43` / `D<n>` / the `M0` pause and any
+  move.
+- grblHAL and TinyG, when the tool stays loaded (#3445, no `M6`): `M5`
+  before the Z lift.
+- Grbl and FluidNC write no tool-change word (a manual change is an `M0`
+  pause, or a note before the start): `M5` right after the section's
+  safe-start block, before the Z lift and before the operator loads the
+  probe. The pin opens such a section at its work-offset block.
+
+**Why.** #574 says that every mill post states a probe's spindle stopped
+before its first move. The hand list missed doosan-dnm (#1035), LinuxCNC
+(#6525) and the posts above. A list read off the manifests cannot miss a
+new post. Mach3 M6 macros are written by the user and often do not stop
+the spindle.
+
+**Dropped.**
+- Reading the kind from the registry (`post_serves` in the app crate):
+  the pin is in the post crate, which does not depend on the app.
+- Adding `serves = ["plasma"]` to the plasma post (the first draft of
+  this PR). Posting output did not change, but `simview check` reads
+  `serves` from the file and would then refuse that post on a mill
+  machine, where today it passes that gate. That refusal is arguably
+  right, but it is a behaviour change outside #6552; it belongs in its
+  own issue.
+- Holding every probing post to a stop in a probe section that has no
+  `TOOL` record (a hand-written or saved stream; the app always writes
+  one). Only the Sinumerik 810M's stop is pinned for it: the 810M keeps
+  no loaded-tool memory, so any section with a `TOOL` record changes the
+  tool again and stops after `T<n> M6`; its `else if (touchProbe)` runs
+  exactly when a 0-rpm section arrives with no `TOOL` record. Mach3 writes no `M5` in such a section, and
+  Fanuc, Doosan and Mazak write their `G91 G28 Z0` before the `M5`; each
+  closes the section before it with an `M5`, so the spindle is already
+  stopped.
+- Fixing Mach4's refusal of a plain `G01` in a touch-probe section (its
+  `probeSection` is set but its feed guard does not read it). It is not
+  the stop law. The pin's probe section now only rapids; Mach4's `M5` is
+  already in the correct place.
+
+**Reach.** None of the seven posts defines `onProbeMove`, so the engine
+refuses a probing move on them by name (`crates/post/src/post/engine.rs`).
+The new `M5` therefore reaches only a 0-rpm touch-probe section with
+only plain rapids and feeds, no probing move. It is a defensive,
+stated stop: it does not make these posts able to probe.
+
+**Cost.** One conditional `M5` block in each of seven preambles. A probe
+program on these posts is one line longer. No shipped golden changed.
+
+## #6555 - Reuse the stock prefix behind the existing reads
+
+**Decision.** Use a per-world computation cache for the left-standing and sure column grids. `prior_plan` and `stage_prior` select the longest cached prefix at the cell the existing radius rule chooses. A staged job holds that base through eviction and runs the rest of the sweep on the job thread. The sure grid stays lazy. Carried setups, the Field engine, and a predecessor with a nose use their existing paths. A setup that substitutes carried stock already crosses a boundary in the same `chain_of` walk, so `collect_job` can continue to call the existing APIs.
+
+**Why.** The same predecessor prefix at the same lattice represents the same input to a column sweep. Caching that computation avoids repeating it as the program advances. Each grid keeps its existing consumers and meaning. The centre grid can still inform existing carry, pilot, Pocket3D, drill, and thread decisions. The traverse-law re-read in `prior_reread` still uses the sure grid for dives, plunges, and undercuts. Each consumer still makes its own yawed copy. S1b through S4 retain the planned work on the stock input type, level laws, staleness, and the kernel adapter.
+
+**Changes from the plan.** The existing path signature rounds move coordinates and omits the axis and rotary fields. The stock stamp's mesh signature can also survive a retessellation. The computation key uses exact bits from borrowed moves and exact mesh facet bytes in order, in addition to the existing signatures. The trade-off is a scan of the prefix moves and, for mesh stock, a scan of the facets during staging. Staging copies the uncached sweep suffix and, for verification of an analytic box, the strip candidates needed by the existing full-box proof. Several predecessors can together prove the cap. The rest mask reads the uncapped grid.
+
+The current analytic stock retains dormant history before its first cut. The plain sweep keeps both the provenance and the dormant cut receipts. The old API returns a Dexel that a caller can pass to a body, which can later read those receipts. Retaining them requires accounting for the receipt vector and shared payloads. Cloning the vector can add work on a long prefix. Malformed or posed operations use the existing grouped validation so that the refusal keeps its original order and operation index. The cache retains that diagnostic for the exact prefix. A cancellation commits no pending entries. The document reset detaches the cache, and each staged job owns its own reference. A Flecs destruction hook releases the attached store even when an embedding caller replaces the world context. The 256 MiB budget charges resident tile and dormant receipt allocations, as pinned by `stock_chain_uses_production_budget_and_finishes_after_staged_base_is_evicted` and `prior_cache_charge_includes_retained_cut_receipts`. Eviction prefers the latest tail per lattice and grid kind while it fits. The bitwise parity test `stock_chain_prefixes_match_batch_bit_for_bit` enumerates 32 fixed path cases and reads each cutting prefix.
+
+Storing an exact move signature on the toolpath would avoid the scan during staging. That would require a change where the toolpath cache is written. Sharing active carried histories would require its own parity and memory bounds.
+
+**Merge order and overlap.** S1a does not wait for #4600 or #6486. Whichever lands first, the other adapts at the boundary, per the maintainer's 13 December answer. PR #6486 changes the pilot re-export to add `milled_ahead` and `MilledAhead`. PR #4600 changes `prior_digest` to include a spindle transfer. This slice changes `PriorPlan` and `prior_plan` in that file and uses the existing setup boundaries. Merge #6626 first. Review this slice at the stock simulation safety floor and merge it alone.
+
+## #6558 - read-back `coverage` matches each step of a stepped plunge to its own read feed
+
+**Decided.** The walk of rule `coverage` (`crates/gcode/src/readback/coverage.rs`) tries the first point of a
+planned cut at each later place where the read path passes it, inside the same window and in order, until
+the rest of the planned cut follows on a continuous read path. Before, it took only the first place. In a
+stepped plunge (feed to Z4, rapid up, rapid down to Z6, feed to Z2, ...) the start Z6 of the second step
+also lies on the feed to Z4 of the first step, so the walk anchored there, found Z2 only on the next read
+feed with rapids between, and reported the step as not cut.
+
+**Why.** It is the smallest change that keeps the rule as strict as before: every point of a planned cut
+still lies on a read cutting move, at or after the cursor, inside the window, and the points after the
+first still follow on a read path with no other move between. A program that skips a step, or does it at
+rapid, still fails by name (`stepped_plunge` tests). A cut that was covered before is covered at the same
+place (the first place is tried first). Only a false miss can turn into a match, and only at a later read
+position, so the planned order is kept.
+
+**Dropped.**
+- A change in `matcher.rs` (`plan-match`): that walk goes program to plan and does not check continuity;
+  it passes the stepped plunge already. The false finding is in `coverage` only.
+- Skipping read moves that are already matched: the read feeds of a finishing pass can rightly cover more
+  than one planned cut, so "used once" would be a new rule and could fail correct programs.
+- A full read of the catalog program `2d/contour-tabs` in a `camcraft-gcode` test: its plan needs the CL
+  path that only `camcraft-app` makes, and no app test runs the read-back on `main`. The pinning test uses
+  the same move sequence (lines 70 to 77 of that program) at one XY.
+
+**Cost to change later.** Local to `cover_cut` / `follow` in `coverage.rs`; the work counter still bounds
+the retries (one retry per place of the first point inside the window of 64 read moves).
+
+## #6559 - A DXF unit conflict refuses by name on the fixture, holder and tool-profile paths
+
+**Decided.** A fixture, holder or tool-profile DXF whose file states a unit
+(`$INSUNITS` is a known code) while the call gives a different explicit unit
+is refused by name: the text starts with "DXF unit conflict" and names both
+units and the file's `$INSUNITS` code. The call's unit stays what #4711 made
+it: a fallback for a file that states none. So:
+
+| File states | Call gives | Result |
+|---|---|---|
+| a unit | a different unit | refused (new) |
+| a unit | the same unit | unchanged, byte-identical |
+| a unit | nothing | the file unit stands (#4711, unchanged) |
+| nothing | a unit | the call unit scales it (#4711, unchanged) |
+| nothing | nothing | refused (#4711, unchanged) |
+
+One predicate, `Units::conflict_with`, serves both readers: `dxf_scale`
+(`crates/geometry/src/dxf_profile_units.rs`, which the spun and extruded
+fixture imports use) and `dxf_to_spun_with_unit`
+(`crates/tools/src/tool_profile_dxf.rs`, which the holder and tool-profile
+imports use). A holder and a tool profile are the same reader.
+
+**The #4711 pin that changed.** One #4711 assertion said that a file in mm
+with a call in inches reads in mm ("the file unit wins"). That is the
+behaviour this issue calls a bug, so the pin now asserts the refusal. The
+file-wins rule remains for a call that gives no unit.
+
+**What counts as "explicit".** The MCP tools `import_dxf_fixture` and
+`import_tool_holder_dxf` pass the optional `units` argument; an absent
+argument is `None`. The UI has no DXF unit entry for fixtures or holders and
+passes `None`; it never fills in a default "mm". So only a caller that
+typed a unit can conflict. A default is never treated as an explicit unit.
+
+**Why.** The measured case: a 20 x 10 rectangle with `$INSUNITS=6` and a call
+with units "mm" came out 20000 x 10000, and the fixture check passed it. A
+fixture 1000 times too large makes the collision check prove the wrong
+thing. The sketch path already lets the caller win, so one file gave two
+sizes. A refusal is the safe form: neither side is guessed.
+
+**Dropped.** (1) Let the call win, as the sketch path does: it hides a wrong
+unit that the file states, and the file is the better witness. (2) A warning
+instead of a refusal: a warning can pass in a headless run, and the Prime
+Directive asks for a visible refusal. (3) The neutral unit rule of #5143 and
+#5144 (`resolve_units`): it comes later and keeps this refusal.
+
+**Cost to change.** Low: one predicate and two call sites. Loosening it
+means a file that states a unit and a differing call unit read in one of
+them again, which is the bug.
+
+## #6566 - the Settings window's cadmpeg parts are desktop only
+
+**Decided:** the three cadmpeg steps of the Settings window (write the held
+path at Apply/OK, keep a typed draft, write the old path back at Cancel)
+move into small `State` helpers in `crates/ui/src/state_settings.rs`. The
+native helpers keep the code that was there, line for line. On wasm32 the
+helpers hold and write nothing: the held path and the draft are dropped,
+and `commit_cadmpeg_draft` returns `Ok(())`. The `PrefsHold` methods
+`hold_cadmpeg` and `cadmpeg` get the same native-only gate as their only
+callers in `state_prefs.rs`.
+
+**Why:** the cadmpeg setters (`cadmpeg_path`, `set_cadmpeg_path`,
+`write_cadmpeg_path`) are native-only (`state_prefs.rs`: a browser cannot
+start a program), and the cadmpeg row of the window (`settings_cadmpeg.rs`)
+is native-only too. The browser shell therefore never sets a held path or a
+draft, so the wasm32 helpers have nothing to do. The ungated calls broke the
+wasm32 build of the browser shell (E0599) in the v0.31.0 release run.
+
+**Dropped:** wasm32 no-op versions of the three setters in `state_prefs.rs`
+(the issue's second option). They would make the setters look callable in a
+browser, where a path to a program has no meaning. Gating each call with a
+statement-level `#[cfg]` was also dropped: whole `impl` blocks per target
+keep the two bodies side by side and easy to read.
+
+**Cost to change later:** small. If the browser shell gets a cadmpeg
+service, the wasm32 helpers are the one place to fill in.
+
+# 6567 Klartext thread milling and probing
+
+- Chosen: the Klartext post accepts the `thread mill` tool kind. The IR has no
+  thread-mill cycle: a thread-milled hole is a helix, which the post already
+  writes as `CC` + `CP IPA IZ DR` (#4095).
+- Chosen: `touch probe` stays refused by name, now with a message that says the
+  post writes no TCH PROBE cycles. The probe cycle numbers and parameters need
+  the control's manual and a read-back reader, which are not in this tree.
+- Dropped: writing TCH PROBE 41x cycles from memory (clean-room and safety floor).
+- Left: probing cycles; the #6565 sweep pins (REFUSED table, thread mill drop)
+  are on PR #6565 and must be updated after it merges.
+
+## #6572 - Outside containment never floods a part that touches the stock edge
+
+**What was decided.** The Outside containment's reach past the stock edge
+(`boundary::reach_past_edge`) now takes the part material that the island
+law does not take out again (a whole-part or stock source,
+`AreaCtx::blocked` with `islands == false`). Where a piece of that part
+lies outside both the area and its holes, it joins the holes, so the grown
+shell and the stock reach (`stock + 2r`) never cover it. A piece thinner
+than 10 um (the two slicings of one wall) does not count, so every area
+whose part is a true hole keeps its old answer byte for byte.
+
+**Why.** With the stock flush with the part (fig8's round +Y end tangent
+to the stock box) or short of it, the stock minus the part has the part as
+a notch of its outer loop, not as a hole. `holes` came out empty, the grown
+shell and the stock reach covered the part, and the 2D Adaptive (Offset
+rings fallback, and the Auto plan too) cut rows straight across it. The
+verifier convicted every one ("move N cuts past the finish surface"), so
+the post was held: the gouge was real, the verdict was right, and the
+generator was wrong.
+
+**Considered and dropped.**
+- Turning `islands` on for whole-part sources: it would also re-subtract
+  the part after a deliberate offset into it, which the keep law
+  (DepthLaw::Keep) is meant to judge (boundary_ctx comment).
+- A morphological closing of the outer shells: it fixes a point contact
+  but not a stock that is short of the part.
+- Weakening the verifier: never (Prime Directive).
+
+**Cost to change later.** One function and its one caller in
+`crates/app/src/operation/boundary.rs`; the pin is
+`adaptive_pass_start::fig8_stock_flush_with_the_part_never_floods_it`
+(heavy lane: 80 s in debug, over the 60 s budget).
+
+## #6575 - SolidCraft designs in units other than mm
+
+**Decided.** The SolidCraft reader accepts the five design units of SolidCraft (mm, cm, m, in, ft). It reads the final body as stored, in millimetres. It refuses any other unit by name. The import note gives the design unit when it is not mm. The import does not change the project units.
+
+**Where it is decided.** `crates/kernel/src/solidcraft/mod.rs` (`DESIGN_UNITS` and the check), `crates/geometry/src/solidcraft.rs` (the note).
+
+**Why.** SolidCraft keeps body coordinates in millimetres for each design unit. Its `docs/native-brep.md` ("Units and numbers") says so, and the help of its `document.units` command says "values keep their meaning". Four designs made for the test with solidcraft-cli 0.50.0, one in each unit other than mm, hold the same 1 x 2 x 3 in box. Each one imports at 25.4 x 50.8 x 76.2 mm. The reader takes no other length from `document.json` or from the cache manifest. Only the body record has lengths.
+
+**Dropped.**
+- Accept each unit name. A new unit in a later SolidCraft would then pass with no check.
+- Scale the body by the design unit. The body is in millimetres already, so a scale would make it wrong.
+- Set the project units from the design unit (option B of question 3 in #6575). The note gives the unit, and the user decides.
+
+**Cost to change.** One constant and one note. The four fixtures pin the reading for each unit.
+
+## #6582 - a tangent edge between two source faces is a feature edge
+
+**Decided:** when the import knows each facet's source face, the pick graph
+and the viewport wire treat the boundary between two different source faces
+as a feature edge, also where the faces are tangent (a fillet meeting its
+wall). Inside one source face the 40-degree crease rule of #692 stays, so a
+faceted cylinder wall still shows no seam. A mesh with no record (STL, OBJ, a
+reopened STEP project) gets exactly today's graph and wire.
+
+- **One partition, one helper.** `pick::SourcePartition` is facet -> source
+  face, read from the runs of facets the records already hold
+  (`face_ranges::FacetRange`). `pick::source_partition(world, &entity)` is the
+  one place that picks the record: the STEP B-rep face table (#6594) first,
+  then the SolidCraft face record (#3915). Each is handed out only while
+  fresh for the facets that stand (their own `of` laws). A partition is
+  read only over facets it tiles; over others it is no partition.
+- **The rule.** In `feature_graph::is_feature_edge`, a two-facet crease whose
+  facets lie in different source faces is a feature edge (after the sliver
+  test, before the in-patch crease test). The topology (`Features`), the
+  chains, the runs and every id are unchanged: the rule only adds edges to
+  `FeatureGraph::edges`, so feature points, arcs, names and the pickable
+  chains follow from it.
+- **Welded faces unchanged.** `WeldedFace` and face/patch selection do not
+  read the partition: a click on a face picks what it picked before. The
+  welding already splits a flat from its fillets (#5890), and changing it
+  would change stored `Face`/`Patch` picks.
+- **Caches.** The content cache key is `(facets digest, partition digest)`;
+  the allocation cache matches the facet allocation and the partition record
+  (by `Arc` identity, held while the entry stands). The same facets with and
+  without a record never share a graph.
+- **Viewport.** `GpuPart` carries the partition of a model part;
+  `geometry::feature::feature_edges_split` draws a smooth seam when the
+  partition says it joins two source faces. The scene gate holds the record
+  (identity) and digests its runs (content).
+
+**Call sites.** With the entity, they pass the partition: `pick::graph_of`
+(selection, `check_pickable`, circle centre, the UI's tangent band),
+`pick_bodies_of` (hover and click, box pick, `all_pickable`),
+`feature_names_of`, MCP `list_features`, the `.sc` chain follow of
+`UpdateModel` (#4215: it builds the partition from the record it already
+has), and the viewport's model parts. With triangles only, they keep today's
+rule: `feature_graph`, `feature_graph_cached`, `feature_graph_shared`,
+`PickBody::new` and `feature_edges_of` (tests and callers without an entity),
+and the wire of stock, fills, the machined stock and the tool.
+
+**An edge pick falls back to the next narrower unit that is all feature
+edges (review of #6725).** On a fillet whose tessellation ends in fans (the
+sloped fillet of `filleted_block` at X +20), the fan's own seams meet the
+tangent boundary at the apex inside one smooth band. The band rule of
+`feature::chains` joins them into the boundary's tangent chain, and on one
+seam even its run. A pick there would store a chain that runs along the
+mesh's triangles, which `check_pickable` refuses but the viewport click did
+not check, so a Contour could follow seams inside the fillet. Now
+`feature_sel::edge_selection` stores the unit asked for when it is a feature
+chain (`is_feature_chain`), else the next narrower one that is: Chain, then
+Run, then the single Segment. The hover highlight reads the same function,
+so it shows what is stored.
+- Why: the chain law (`feature::chains`, its ids) is not changed. A unit that
+  was already a feature chain keeps its id, so no stored pick moves (pinned:
+  every feature edge, every unit, with and without a record). Only picks that
+  `check_pickable` would refuse change, and they become ones it accepts.
+- Dropped: changing the band rule to stop at a source-face boundary (it
+  would move chain ids that documents store); refusing the pick (the user
+  sees an edge and cannot take it).
+
+**Coplanar source faces meet on no edge.** The wire and the pick graph skip
+the source-face split where the two facets are coplanar (unit normals
+within `geometry::feature::SOURCE_SPLIT_MAX_COS`, 1 - 1e-9). The topology
+has no edge between two coplanar facets, so the wire would otherwise draw a
+line (a Split Face of a flat) that no click can land on. Both sides use the
+float normal test, so the pose of the part does not change the answer.
+
+**Not done:** a boundary between two coplanar source faces is neither drawn
+nor pickable (above). The B-rep table is not saved in the project file yet (#6594 S1b),
+so a reopened STEP project shows today's edges until it is imported again.
+Exact centres and edge rides stay with #6594's later slices.
+
+**Dropped:** a per-facet `Vec<u32>` copy of the partition (a walk of every
+facet per frame for the hover pick; the runs are already there); building
+the graph's features uncached for a partitioned mesh (the graph already
+assumes the cached features' facet order is the mesh's); splitting welded
+faces by source face (changes face picks).
+
+**Cost to change later:** the partition is one type and one helper; a saved
+B-rep table (#6594 S1b) needs no change here.
+
+## #6594 - The B-rep face table in the project file (slice S1b)
+
+Source: the plan of #6594, the maintainer's order on the issue that takes
+the recommendations M1 to M7 with its conditions (a) to (d), and the owner's
+decision O4. S1a (`6594-brep-faces.md`) recorded M1 to M7 for the import.
+This file records what S1b does under each of them, the owner questions
+that are still open, and the choices of this slice. This slice changes no
+facet, stamp, toolpath or posted G-code.
+
+### M1 to M7 in this slice
+
+- **M1 (`tri_face` is a contract):** not touched. The stored ranges are the
+  ranges that S1a built from `tri_face`; the load trusts them only when they
+  tile the facets that load with them.
+- **M2 (read-only `kernel::brep_view`):** not touched. The load reads no
+  kernel code.
+- **M3 (arc angles from the vertices):** not touched. An edge is stored as
+  S1a read it, `Unread` included, and loads as it was stored (unit test
+  `every_variant_the_key_writes_reads_back_equal` in
+  `project/brep_faces_dto_tests.rs`).
+- **M4 (store the table, optional field):** done here. See "The key" below.
+- **M5 (which tolerance an edge carries):** not touched. The stored
+  `tolerance` is the stated one, as in S1a. O4 (the measured gap) belongs
+  to the slice that adds it.
+- **M6 (sheets and partial meshes):** the body kind is stored and loads
+  back (`solid`, `sheet`, `partial`; same unit test).
+- **M7 (`forward`):** stored and loads back (same unit test).
+
+### The key
+
+- **Chosen:** the optional key `EntityDto.brep_faces`
+  (`project/brep_faces_dto.rs`): serde default, not written when there is
+  no table, read leniently, and no `PROJECT_VERSION` step. Condition (a)
+  holds: `EntityDto` has no `deny_unknown_fields` (the same as
+  `source_faces`), so an older build ignores the key and opens the file
+  (pin `an_older_reader_ignores_the_key`). Only a table that
+  `brep_faces::of` gives (one that stands for the facets now) is saved.
+- **Why:** re-reading the STEP file at each open is slow, needs a new mesh,
+  and depends on the pinned kernel version (M4).
+- **Dropped:** a version step (it makes an older build refuse the file,
+  which condition (a) does not allow).
+- **Cost to change:** low. A later build can drop the key; older files then
+  open without a table.
+
+### The load check
+
+- **Chosen:** a table lands only when all of these hold, in this order: the
+  key reads; the ranges tile the facets and every id is inside the table
+  (`BrepFaces::tiles`); every body span is inside the facets, faces and
+  edges; the lists hold together (`BrepFaces::list_check`, see below); the
+  table's chord is not coarser than its model's (see below); every vertex
+  of a plane, cylinder or cone face is within the table's chord plus
+  `VERTEX_SLACK_MM` of its surface (`BrepFaces::vertex_check`,
+  `geometry/src/brep_faces_check.rs`). Else the model opens without the
+  table, and the load gives one note:
+  `model '<name>': its B-rep face table <why>; it is dropped, and the model
+  opens without it` (pins `a_key_that_does_not_read_is_dropped_and_the_file_opens`,
+  `a_table_that_does_not_tile_or_fit_the_facets_is_dropped_at_load`,
+  `a_table_for_other_facets_is_dropped_at_load`).
+- **Why:** the Prime Directive asks for a visible diagnostic. A load note
+  reaches the user; a log line alone does not.
+- **Dropped:** a log line only (the `source_faces` precedent); refusing the
+  file (condition (a)).
+- **Cost to change:** low.
+
+### The vertex check refuses a broken frame
+
+- **Chosen:** `vertex_check` now fails a plane, cylinder or cone whose
+  direction is zero or not finite, and a chord that is not a finite length
+  of zero or more. Before, such a face was skipped as if it were a spline
+  (pins `vertex_check_refuses_a_degenerate_frame_instead_of_skipping_it`,
+  `vertex_check_refuses_a_chord_that_is_not_a_length`).
+- **Why:** a table read from a file must not pass the check by a broken
+  frame. The import does not run the check. The `model_brep` readout of
+  the plate still reads `ok` (test
+  `the_interface_plate_tiles_its_facets_and_keeps_its_cylinders`), and so
+  does the geometry test of `step::faces` that runs the check.
+- **Dropped:** a second check only in the loader (two checks of one law).
+- **Cost to change:** low.
+
+### The chord of the check is held to the model's chord
+
+- **Chosen:** the vertex check allows the chord that the table states, but
+  the load first drops a table whose chord is coarser than the chord its
+  model was meshed at: the model's recorded coarse chord
+  (`model_fidelity::chord_of`), else the importer's chord cap
+  (`geometry::import::step::CHORD_CAP`), plus 1e-9 mm of round-off. A model
+  of unknown fidelity lands no table. Pins: the cases "a huge chord on a
+  plane half a millimetre off" and "a chord coarser than the model was
+  meshed at" in `a_table_that_does_not_tile_or_fit_the_facets_is_dropped_at_load`.
+- **Why:** a file must not widen the check by a chord of its own. To raise
+  the model's chord, a file must also mark the model as reduced fidelity
+  (`model_fidelity`), which is then visible and which the fidelity law
+  reads.
+- **Dropped:** a limit from the bounding box (no source for a ratio); a
+  fixed maximum (no source for a number).
+- **Cost to change:** low.
+
+### The lists of the table must hold together
+
+- **Chosen:** `BrepFaces::list_check` (new, `brep_faces_check.rs`): each
+  face's edges and each edge's faces rise (sorted, no repeats, as
+  `faces_between` needs for `binary_search`); a face lists an edge exactly
+  when the edge lists the face; each face is in its body's face span and
+  each edge in its body's edge span; the body spans run in order without
+  overlap; every surface, curve, end point and tolerance is finite; every
+  direction is not zero; every cylinder and circle radius is above zero;
+  and a cone's radius and angle are finite, with the angle less than a
+  right angle (a cone of radius 0 at its origin is legal STEP, and the
+  vertex check holds every cone face to its facets). Pins:
+  `list_check_refuses_each_fault_by_name` (body facet, face and edge spans
+  each have their own case) and the list cases of the load test above.
+- **Why:** S3a will look up edges between faces. A list that is out of
+  order gives a silent miss there, and a corrupt number gives a wrong ride.
+- **Dropped:** checking this only in S3a (the table would be trusted at
+  load and wrong later).
+- **Cost to change:** low. The import builds lists that pass (the box and
+  plate round-trip pins load their tables with no note).
+
+### Left for S2 (before a slice reads `bodies` or trusts an imported table)
+
+- **A facet range is not tied to the body of its face.** `tiles` and
+  `list_check` accept a range whose face belongs to another body than the
+  one whose facet span holds the range. No slice reads `bodies` yet. S2
+  adds the check (`bodies[face.body].facets` holds the range) with a pin,
+  before it reads `bodies`.
+- **An edge that no face uses is not tied to a body edge span.** S2 adds
+  this check with a pin, in the same change.
+- **Only a loaded table runs `list_check`.** An imported table does not.
+  The kernel sorts and dedups both lists, but it does not check that they
+  agree both ways. S2 runs `list_check` on the import path too (in
+  `step::faces::build` or `brep_faces::set`), so that one law holds on
+  both paths.
+
+### A `null` key is no key
+
+- **Chosen:** `"brep_faces": null` opens like a file without the key: no
+  table and no note (pin `a_null_key_opens_like_no_key`).
+- **Why:** this build never writes `null`; a hand-edited `null` says "no
+  table", not "a broken table".
+- **Cost to change:** none.
+
+### A model group row with the key is refused
+
+- **Chosen:** the key is one of the model keys that a model group row must
+  not carry, as `source_faces` is (`project/model_group_dto.rs`). Such a
+  file is refused by the group's name (pin
+  `a_model_group_row_with_the_key_is_refused_by_name`).
+- **Why:** a group holds no facets, so a table on it is a corrupt row.
+- **Cost to change:** low.
+
+### A face id past `u32`
+
+- **Chosen:** the ranges are read as `(usize, usize, u32)`; a face past
+  `u32` does not read, and the table is dropped with the note.
+- **Why:** no cast in the loader.
+- **Cost to change:** none; the file form is the same JSON array.
+
+### Open owner questions (taken without asking)
+
+The owner has not answered these. Each takes the plan's recommended
+option. None of them changes this slice.
+
+- **O1:** a hole on a modelled thread takes the minor diameter, and the
+  readout gives both values. Applies to S2.
+- **O2:** a targeted stamp salt plus the table digest, not a version bump.
+  Applies to S2, S3a and S3b.
+- **O3:** the hole source stays out of `Hole`. Applies to S2.
+- **O5:** a post header note on an exact ride. Applies to S3a.
+- **O6:** sub-issues S1a to S4; #6550 closes with S2 and #6546 with S3a.
+  This PR only refers to #6594; it opens no sub-issue.
+
+## #6594 - The B-rep face table of a STEP import (slice S1a)
+
+Source: the plan of #6594 and the maintainer's order that takes the
+recommendations M1 to M7 (recorded on the issue). This slice carries the
+face data into the app and changes no output: the mesher, the facets, the
+stamps and the posted G-code stay as they were.
+
+### M1 - `tri_face` is a contract
+
+- **Chosen:** one entry per welded triangle, an index into the same body's
+  `record.faces`; a triangle leaves the mesh only together with its entry
+  (the weld); `turn_outward` changes the winding only. A doc line on
+  `MachiningMesh::tri_face` says so, and a kernel test pins it
+  (`tri_face_is_one_record_face_per_triangle_and_covers_every_face`).
+- **Why:** every later slice (holes, edge rides, deburr) depends on it. It
+  already holds; the pin makes a change visible.
+- **Dropped:** a change in the mesher to carry the face in a second way.
+  The maintainer ruled the mesher out of scope.
+
+### M2 - a read-only `kernel::brep_view`
+
+- **Chosen:** `FaceKind`, `face_kind` and `faces_of` moved out of
+  `thread_detect` (which re-exports them) into `brep_view`. New there:
+  `edge_kind`, `edges_of` and `record_view`. The module only reads the
+  record; it never changes, meshes or loads one.
+- **Why:** the thread detector and the face table read the same record, so
+  one adapter keeps the two readings equal.
+- **Dropped:** a second adapter in `geometry` (it would need the record
+  type, so a new dependency), and a copy of the detector's code.
+
+### M3 - `Edge.nurbs`, arc angles from the vertices
+
+- **Chosen:** a circle's start angle and sweep come from the angles of the
+  two edge vertices about the circle's frame. The edge's `interval` is
+  cross-checked against them only when the edge has no NURBS form (with one,
+  the interval is in the NURBS parameter). A vertex that is off the curve by
+  more than the edge's and the vertices' tolerances, or an interval that
+  disagrees, gives `Unread`, which no later slice may use as exact.
+- **Why:** it needs no assumption about which STEP edges carry a NURBS
+  form, and a wrong reading becomes a refusal, not a wrong ride.
+- **Dropped:** trusting `interval` alone; evaluating the NURBS form (more
+  code and no gain for a line or a circle).
+
+### M4 - store the table, as an optional project field (S1b)
+
+- **Chosen:** the table is stored with the project as an optional field that
+  an older build ignores, and checked at load (it must tile the facets, and
+  every vertex must lie on its face within chord + 1 um). S1a keeps it in
+  memory and in the world only and adds no project key. Condition (a) of the
+  order holds: if the key would make an older build refuse a file, S1b stops
+  and the maintainer is told.
+- **Why:** re-reading the STEP file at each open is slow (seconds), needs a
+  new mesh, and depends on the pinned kernel version.
+- **Dropped:** re-reading as the main path. It stays an optional repair on a
+  byte-identical file.
+
+### M5 - which tolerance an edge carries
+
+- **Chosen:** S1a stores `Edge.tolerance` as the file states it, and says so
+  in the field's doc. `model_brep` reports its range on the plate. A measured
+  gap per edge (from `step_edge_gap`) is added only if the readout shows that
+  the stated value is too small for the 0.01 mm ride budget.
+- **Why:** the stated value needs no new measurement and is already in the
+  record. The slice that needs the budget (S3a) can then decide with data.
+- **Dropped:** a new measurement pass in this slice (it would touch the
+  import path that must not change).
+
+### M6 - sheets and partial meshes are included
+
+- **Chosen:** each body of the file has a `BodySpan` with a kind: `Solid`,
+  `Sheet` or `Partial` (a solid whose mesh leaves faces out). A body whose
+  record and mesh do not fit drops the whole table with a note and the
+  import goes on without it.
+- **Why:** the table must tile all facets of the mesh, so a file with a
+  sheet needs its faces too; the kind lets later slices refuse them by name.
+- **Dropped:** tables for solids only (a file with one sheet would have no
+  table at all).
+
+### M7 - `OrientedFace.forward` is carried
+
+- **Chosen:** `BrepFace.forward` takes the flag of the first shell that
+  lists the face; a face that no shell lists reads `true`.
+- **Why:** the exact normal of a face is its natural normal or the reverse;
+  later slices need it to tell material from air.
+- **Dropped:** one flag for each shell (a face is in one shell in a valid
+  closed solid).
+
+### Choices of this slice outside M1 to M7
+
+- **No error from the build.** `faces::build` runs at the end of the import,
+  on the final meshes, so a budget retry or an edge-gap loosening never
+  leaves a table of an earlier pass. Any mismatch drops the table with the
+  note `STEP: the B-rep face table was dropped (reason)`. The import is
+  never refused for it.
+- **`FaceRanges` is a module of slice functions** (`geometry::face_ranges`)
+  that `source_faces` and `brep_faces` share, not a struct. `SourceFaces`
+  keeps its public fields and methods and calls the shared functions.
+- **Not in S1a:** `BrepFaces::moved` and `digest` (the pose and the stamp
+  salt belong to S2 and S3a, which need them) and the project key (S1b).
+- **`step.rs` split:** the syntax locator (`locate`, `scan`) moved to
+  `step/locate.rs` unchanged, to keep `step.rs` under the 400-line law.
+
+## #6595 - An axis stroke reads as its stroke
+
+**Decided.**
+- One wording (`AxisLimits::readout`) shows an axis as "stroke N mm". The `-L..L` band is shown only as an explained detail.
+- The readout follows the check. A stroke is shown only for a linear axis named X, Y or Z, the axes that `check_span` judges. `check_span` reads `stroke` itself and is not changed.
+- The library sheet keeps the old "travel lo .. hi" wording for an inch file, because it shows the file's own unit and the wording names mm.
+- The machine editor keeps the editable travel min and max fields. They are the file form. The stroke is shown beside them.
+
+**Why.** The travel check must not change (issue Safety). A readout that follows the check cannot show a limit that nothing enforces.
+
+**Dropped.**
+- Refusing a rotary stroke on the project and MCP paths. That would change what loads.
+- Showing the stroke of U, V and W. No check judges them.
+
+**Cost to change.** Small: one function and two call sites. The grammar, the derived window and the machine-frame range are later slices of #6595.
+
+## #6600 - Rotary Flow: no station below the radial drop's touch; the overhang refusal moves from the plunge to the chord
+
+**Decided.** `ball_center` (`rotary_flow_pass.rs`) floors every station at
+the radial drop's own touch at that station (`contact`): a radius below the
+touch is never a station, even where the unsigned distance clears it. The
+march corridor runs to the higher of the seed and the touch plus `PUSH_CAP`
+radii, so a buried seed can march out. The chord depth-cap refusal tells a
+station JUMP (two neighbouring stations more than a ball radius apart) from
+a narrow band: a jump names "material stands over the flow line (an
+overhang, or a lobe the guides' blend crosses)" and no longer says "use a
+smaller ball".
+
+**Why.** The drop's touch is the outermost touch on the radial. A centre
+below it is buried in the solid, or under material that the radial shank
+passes through. On a twisted part the guides' blend carried a radius about
+2 mm inside a lobe; the unsigned distance read it as clear, the next station
+was pushed out through the lobe, and the chord was refused as "use a smaller
+ball" - the wrong cause and the wrong advice. On a band that the blend never
+buries, each radius that the oracle clears already stands at or above the
+touch, so those programs do not change.
+
+**The two overhang pins.** `sweep::a_radial_plunge_through_an_overhang_is_refused_by_name`
+and `shift::the_guard_still_refuses_a_plunge_through_an_overhang_with_a_shift`
+put one floating facet over the first flow station. On main the station
+stood under the facet and the plunge through it was refused. Now the first
+station rides over the facet, and the chord from it down to the next
+station under the facet's edge is refused at the depth cap. The safety
+outcome is the same: refused by name, nothing posted. Each pin keeps each
+of its checks:
+
+- it still fails if a path is posted;
+- it still asserts "sweeps the ball", and now asserts the overhang words
+  ("material stands over the flow line") in place of "plunge", and that the
+  text does NOT say "use a smaller ball";
+- its location stays under the facet: `8 < x < 13.5` is unchanged. The
+  lateral bound goes from `|y| < 1` to `|y| < 0.5 + 1` (the facet's
+  half-width plus the ball radius). The refusal now stands at the low
+  station of the jump, at the edge of the facet's shadow: measured
+  `y = 1.04` (sweep) and `y = 1.09` (shift), `x = 10.95`. The plunge stood
+  on the station's own line at `y = 0`. The new bound still says "the
+  ball reaches under the facet"; it is the one place where a pin's number
+  moves, and this is why.
+
+The new text names the cause (material over the flow line that the radial
+tool cannot reach under), where the old text named only the move. The old
+plunge refusal caught the overhang only because it stood over the FIRST
+station. Over a station inside the pass, main accepted the station under
+the overhang, and the kernel's guard judges the ball only, not the radial
+shank above it. `sweep::a_mid_pass_overhang_is_refused_not_posted_under_the_shank`
+shows it: the same facet turned half a turn and raised by the groove's lead.
+On main 035dd9b73 the program is POSTED (2180 moves), and the shank of 8
+cut moves runs within a ball radius of the facet - a shank-through-overhang
+collision. With the floor the band is refused at the jump, by name. This
+was a live safety bug on main, not a latent one.
+
+**The plunge pin moved.** With the floor no station stands under an
+overhang, so no kernel test reaches `prove_path`'s plunge refusal any more.
+That refusal is now pinned on its own:
+`rotary_flow_guard_tests::a_radial_plunge_through_an_overhang_is_refused_as_a_plunge`
+judges a radial plunge through the facet and asserts "(a plunge)" at a spot
+under it. The kernel pins now pin the floor.
+
+**Known wording gap.** `cap_words` tells a jump from a narrow band by
+`jump > r`. An overhang that stands only about half a millimetre over the
+ball centre gives a jump of at most `r`, and keeps main's text ("use a
+smaller ball"), though a smaller ball is floored over it too. The text is
+the same as main's there, so this is not a regression.
+
+**Dropped.**
+
+- Narrow the floor to centres that read inside the solid, by the sign of
+  `(q - closest) . normal` over the nearest facets. Tried: the groove
+  fixture's floor facets face the axis (the suite's meshes are open
+  soups by design: "the kernel reads facets as the gouge oracle ... never
+  as a wrap"), so the station under the overhang read inside and the two
+  pins changed the same way. The kernel does not trust facet orientation,
+  and this fix should not start to.
+- Ray parity as the inside test: the open floating facet gives one crossing
+  and reads inside, the same misread.
+- Edit only the assertions and keep "use a smaller ball": the advice is
+  false for a jump.
+- A signed `prove_path`: a larger change to the guard of each Rotary Flow
+  move, beyond this issue.
+
+**Not shown.** With lead/lag tilt the floor can be conservative (a tilted
+tool could reach under a shallow overhang). The latent risk of #6600 (a
+whole pass buried deeper than `r + tol`) is closed where the drop's touch
+exists at each station; no real part was found that shows the risk.
+
+**Cost to change.** Low: one condition in `ball_center`, the corridor
+length, and the depth-cap words (`cap_words`).
+
+## #6623 - solarized-light passes the contrast floor through a CamCraft colour correction
+
+**What was decided.** CamCraft corrects two colours of the SolidCraft
+built-in theme `solarized-light` before it reads the theme: body `text`
+`#536970` becomes `#4c5f66`, and `accent` `#268bd2` becomes `#1f6fa8`. The
+table `KIT_COLOUR_FIXES` in `crates/ui/src/egui_app/theme_files/kit.rs`
+holds the correction by theme id, next to the existing `icon_palette`
+rewrite. The test `every_kit_built_in_theme_is_listed_and_resolves_by_its_id`
+now asserts that every built-in kit theme passes `contrast::readable` and
+is listed.
+
+**Why.** As shipped, the theme fails two pairs of CamCraft's floor: text on
+its panel header `#e3ddc9` reads 4.27:1 (floor 4.5), and the accent (the
+selection stroke) reads 2.71:1 there (floor 3.0). A fix of the text only
+still refuses the theme. The new colours keep the Solarized hues and read
+about 4.9:1 and 4.0:1. The theme data lives in the SolidCraft git
+dependency; a fix there needs a SolidCraft change and a new rev in
+`Cargo.toml`, a dependency change that waits for the maintainer. The local
+correction removes the ERROR line at each start and lists the theme now.
+
+**Dropped.** A SolidCraft fix and rev bump (outside this repository, and a
+dependency change). Lowering the floor for built-ins (it would ship an
+unreadable theme, against the readability rule). Leaving the theme out
+without the log line (it hides a defect).
+
+**Cost to change later.** When SolidCraft ships passing colours, delete the
+`solarized-light` entry of `KIT_COLOUR_FIXES`; the test keeps each built-in
+at the floor either way. A finding for SolidCraft: its `solarized-light`
+text and accent read under 4.5:1 and 3.0:1 on `panel_header`.
+
+## #6629 - The new mesh memos leave with their document
+
+**Decided.** The selection Z span memo (`operation/heights_sel_memo.rs`)
+moved from a thread-local store to one process store with a thread id
+per entry, the same shape as the setup bounds memo of #5933. A new
+`camcraft_app::world::forget_closed_document` drops every kept answer of
+both stores, on every thread, that names a released mesh. `new_world`
+calls it, and the UI calls it in `NewDocument` (the tab's close) and in
+`reset_for_open`, after the old world and history are gone. The UI stale
+reason memo (`issues_card/stale_reason_cache.rs`) is cleared in full at
+the same two places. Pins: `a_closed_document_frees_its_kept_selection_spans`,
+`a_new_document_frees_the_kept_selection_spans`,
+`a_closed_document_frees_its_kept_entity_bounds` (app) and
+`closing_a_document_frees_both_kept_meshes`,
+`replacing_a_document_frees_both_kept_meshes` (UI).
+
+**Why.** A `Weak<[Triangle]>` keeps the inline triangle allocation of a
+dropped mesh until the entry goes. Before this, the two new memos pruned
+only on their own next lookup, so a closed document's meshes stayed
+allocated until another lookup. `new_world` alone was not enough: the
+open path builds the new world before it drops the old one.
+
+**Dropped.** A full clear of the two app stores: it is cheaper to reason
+about, but the stores are shared by every thread of a process, so a clear
+from one test thread would make the walk counter pins of other threads
+flaky. Pruning dead entries frees the same memory once the owners are
+released. A full clear stays right for the UI memo, which is the UI
+thread's own and whose key holds the document version anyway.
+
+**Cost to change.** Small: one function in `world.rs` and two calls in
+`state.rs`. A new mesh memo hooks into `forget_closed_document`.
+
+### Rework 2
+
+**Decided.** The UI stale reason memo moved off its thread-local store
+onto `State` (`checks_cache.stale_reasons`, next to `stale_lines`). A
+dropped `State` drops it, and `State::new` starts empty, so no entry of
+an old document can match a new one at the same `doc_version` (also for
+a stock-only document, whose entry names no mesh). The clear lives in
+`state_closed_document.rs`, not in `state.rs`. `cam.load` (MCP
+`open_project`) calls `world::forget_closed_document` after the old world
+and history are dropped. The stock part of the reason key is the stock's
+name, mesh pointer and length and its pose bits, not its world box, so a
+still frame walks no stock triangles. The stamp test builds its world
+through `new_world`, and a source scan pins that rule (#379). Pins:
+`a_dropped_state_leaves_no_kept_reason` (UI),
+`loading_a_project_frees_the_replaced_documents_kept_meshes` and
+`only_new_world_builds_a_world` (app).
+
+**Why.** A per-thread store outlives the `State` that filled it; the
+load verb built the new world first, so `new_world`'s prune ran while the
+old meshes were still alive.
+
+**Dropped.** Routing the stock through `setup_align::entity_aabb_in`: it
+keeps a second process-wide answer for the UI's sake, where the pointer
+and pose key needs no store at all.
+
+## #6632 - The Feeds tab's Suggested, Spindle and Feed read-outs wrap
+
+**Decided.** The three read-outs of the suggestion on the Feeds tab
+("Suggested", "Spindle", "Feed") use the seam's wrapping read-out
+(`list_row_wrapped`) in place of `list_row`. A read-out that is wider than
+the control column of its row now breaks onto a second line, and the kit row
+grows to hold it. At 1366 px the Suggested line of the seeded part
+("Vc 185 m/min · fz 0.030 mm") ran to x 1379 while its row clips at 1344;
+it is now painted whole.
+
+**Why.** Apply writes these numbers, so each one must be readable in full
+(the issue's Done means). Wrapping keeps every number on the screen without
+a hover, and it needs no new widget: the seam already has the helper.
+
+**Dropped.**
+- A truncated read-out with the full text in a hover: the user would still
+  not see what Apply writes without a hover on each row.
+- A wider control column or a smaller font for these rows: it changes the
+  layout of every seam row, or of only this page, for one long line.
+
+**Cost to change.** Three call sites in `feeds_page.rs` and the
+`layout_page_feeds_suggestion_at_1366` test. Put `list_row` back to undo it.
+
+## #6647 - Pin the proved edge-gap reading of #6319
+
+**Decided.** Two kernel tests and one geometry test pin `proved_raised_edge_gap`. The reading is never under the true gap, on four fixtures whose gap is known by construction. An edge with its own pcurves, over the 0.02 mm cap, is refused by the machining mesh at the chord and at the looser chord, and at import by face. The doc comment says what the bound is on these fixtures and what the reading decides. No code line changes.
+
+**Where it is decided.** `crates/kernel/tests/step_edge_gap.rs`, `crates/geometry/tests/step_edge_gap.rs`, the doc comment of `proved_raised_edge_gap` in `crates/kernel/src/step_edge_gap.rs`, and the fixture `testdata/models/edge_gap/rim_0p030_far_side.step`.
+
+**Why.** The review of #6319 asked for a test with a raised edge over the cap that still refuses, and for a test with an edge that stores no trim. The reading refuses nothing itself. It decides only if a model that the fine pass refuses gets one try at the looser chord, and the mesher measures that mesh again. A mutation that gives a reading under the gap (return `floor`) turns three kernel tests red. A mutation that gives a reading over the gap (return 1 mm) turns two kernel tests, one geometry test and one app test red.
+
+**Dropped.**
+- The test with an edge that stores no trim, as the review asked. A record cannot hold an edge use without a pcurve (`OrientedEdge::pcurve` is not optional). The trims pass (`solidcore_trims::cover_gaps`) measures the edge of each bare use against the face's surface and refuses it over the cap. The two box fixtures with no PCURVE in the file pin that the bound gives their true gap, not 0.
+- A rim 0.030 mm inside the wall all round. The vertex check refuses it first, so it does not reach the reading.
+- The review's optional note that a bound over the tolerance is "the larger, more careful number". A larger reading allows the looser try, so the doc comment says what each direction does.
+- A change to the code. The tests found no defect.
+
+**Cost to change.** Tests and a comment only.
+
+## #6648 - Probe gets its own Probing section
+
+**Decided:** a new `Section::Probing` (label "Probing", ribbon tab word
+"Probe", tab id `probe`, door glyph the probe operation's own icon) holds
+the Probe operation. It sits right after Drilling in `Section::ORDER`, so a
+mill and a mill-turn show it between Drill and Multi-axis. A lathe and the
+cutting tables show no Probing tab: `kinds_for` keeps the machine filter.
+
+**Why:** Probe cuts nothing and is no hole cycle; a user who looks for a
+probe finds it in its own group, and later probing cycles (#5594) have a
+home. The name says what the stylus does - it measures - and never implies
+a spinning tool (maintainer word of 2026-12-11, rule of #6552). Placing it
+next to Drilling keeps it beside the hole list it shares.
+
+**Kept the same:** `OpType` tag 38 and every stored id. The first-traverse
+reading (`first_traverse::answers`), the upright clearance plane
+(`clearance_stock::upright_plane`) and the excess-aware fidelity law give
+Probe the answers they gave under Drilling, so no post, toolpath or
+simulation result moves.
+
+**Dropped:** placing Probing at the end of the mill sections (after
+Multi-axis) - it would split the probe from the hole kinds it works with.
+A label like "Probe cycles" was dropped as longer with no gain.
+
+**Cost to change later:** the label, the tab word and the position are
+one line each in `kinds.rs` and `ribbon_tabs.rs`, plus the tab lists in
+three UI tests. The pixel goldens are made new at the cut.
+
+## #6655 - Each STEP solid keeps the vertex gap limit of its own context
+
+**Decided.** The vertex gap limit of an imported STEP solid (#5119,
+`VertexGapLimit`) now starts from the distance uncertainty that the solid's
+own representation contexts state: the contexts of every representation
+that lists the item, and the least of them when there is more than one
+(`LengthUnits::contexts`, `crates/kernel/src/step_length_units.rs`). A
+solid that is also listed in a looser context keeps the finer limit. When
+none of its contexts states an uncertainty, or no representation gives the
+item a context, the limit starts from the least uncertainty that any
+context of the file states, as before. The bounds do not change: never
+under 0.001 mm (`HEAL_GAP_LIMIT`), never over 0.01 mm
+(`VERTEX_GAP_CAP_MM`). The rule is `VertexGapLimit::for_item` in
+`crates/kernel/src/step_vertex_gap.rs`; the read loop of
+`crates/kernel/src/solidcore_step.rs` calls it for each solid.
+
+The length unit keeps its own rule and map (`context_of`, the first
+representation by entity id). The limit reads a separate map of every
+context (`contexts_of`), so the unit behaviour does not change.
+
+**Why.** The reporter's file could not be attached, so the cause is read
+from the refusal and from the public SolidCraft STEP writer. SolidCraft
+writes the loosest accuracy of its bodies in the file's context, and gives
+each body whose accuracy is finer a context of its own that states it
+("a reader takes each body as good as it is and not as good as the loosest
+body beside it"). A body's accuracy there is the loosest tolerance of its
+record, edges and vertices, so a body with a vertex 0.0022 mm off its edges
+sits in a context that states at least that. CamCraft took the least
+uncertainty of all contexts for every solid: 1e-5 mm, the fine bodies'.
+That held the loose bodies to 0.001 mm and refused them: "5 of 17 solid
+item(s) refused ... the file states a tolerance of 1e-5 mm". The 12 fine
+bodies imported. With this rule each body is held to what the file states
+for it. The least was chosen for the edge gap cap because "a face's own
+context is not known where the cap is used"; at the vertex check the item
+is known.
+
+Scope of the evidence. SolidCraft writes contexts for each body from
+commit 3126b7a132 (#18354, 2026-11-18). Before that commit it wrote one
+context that stated the loosest accuracy, and that file would not be refused
+this way. The issue's message (1e-5 mm stated, 5 of 17 solids refused) fits
+this explanation only for a SolidCraft build from 2026-11-18 or later. It
+also assumes that SolidCraft's vertex and edge tolerances cover the real
+vertex-to-edge distance (at least 0.0022 mm). That is likely, but the file
+has not shown it. If they do not, the body is still refused by name.
+
+What it does not loosen. No bound moves, so no solid can keep a gap over
+0.01 mm, and no file that states 0.001 mm or less for a solid's context can
+give it more than 0.001 mm. A fine body beside a loose one keeps its own
+limit (pinned). A solid whose context states nothing keeps the old rule
+(pinned), and a solid's limit is never under the old one, so no file that
+imported before is refused now.
+
+**Reproduction.** No attachment; the fixture is our own two-body form of
+`testdata/models/box.step` (`two_body_box` in
+`crates/kernel/tests/step_short_edge/two_contexts.rs`): the box in the file's context and
+a copy 2 mm off in a second context that states 1e-5 mm, as SolidCraft
+writes them. With a 0.0022 mm gap in the loose body and 0.003 mm stated for
+it, main refuses it with the issue's message ("1 of 2 solid item(s)
+refused; first #16 at check: a vertex sits 2.200e-3 mm off its edges (limit
+0.001 mm; the file states a tolerance of 1e-5 mm, under the least limit of
+0.001 mm)").
+
+**Dropped.**
+- The context of the first representation that lists the item (the
+  length unit's rule), or of the last one. Either could take a looser
+  context that lists a fine body too (for example a `SHAPE_REPRESENTATION`
+  in the file's context). The least over all of them is never looser than
+  any context the item is stated in. Both mutations turn
+  `a_body_listed_twice_keeps_the_finer_of_its_contexts` red.
+- Heal by moving the vertex onto its edge ends. The vertex is not the
+  defect here: the writer states the accuracy that covers it, and moving a
+  vertex 2 µm needs a new rule with its own bound. Not needed for this file.
+- Raise the 0.001 mm floor. It would loosen every file, the ones that state
+  nothing included.
+- The loosest uncertainty of the file for every solid. A fine body would
+  take a loose body's tolerance (a mutation of this form turns
+  `a_fine_body_keeps_its_own_limit_beside_a_loose_one` red).
+- A solid whose context states nothing is held to 0.001 mm. Stricter, but
+  it could refuse files that import now (a writer that puts the uncertainty
+  on another context); kept as before and pinned.
+- The edge gap cap (`EdgeGapCap`, #2976) by context too. It is applied
+  inside the reader, where the face's context is not known; it stays the
+  file's least. The refusal of #6655 is at the vertex check only.
+- New wording in the refusal ("its context states"). The text "the file
+  states a tolerance of X mm" stays true and keeps the strings that other
+  tests and readers match.
+
+**Cost to change.** One function (`VertexGapLimit::for_item`), the map
+`contexts_of` and the call in `solidcore_step.rs`. The pins are the tests
+in `crates/kernel/tests/step_short_edge/two_contexts.rs` and the unit test
+`an_item_takes_its_own_contexts_tolerance_before_the_files_least`.
+
+## #6663 - FluidNC post: a "Tool change" option that writes T M6
+
+**Decided.** `assets/posts/fluidnc.cps` declares one enum option,
+`toolChange`, with two choices:
+
+- `m0` ("M0 stop", the default): the output does not change. The first
+  tool is named before the start, and each later tool change is a lift, a
+  `LOAD T<n> - SET Z ZERO` note and `M0`.
+- `m6` ("T M6"): each tool change, the first tool included, is the tool
+  note, the lift, then `T<n> M6`. No `M0` and no "set Z zero" note.
+
+**Why.** FluidNC's `M6` acts on a manual ATC (`atc_manual:`), a tool
+changer, a spindle `m6_macro:`, and on several spindles chosen by
+tool number (`tool_num`). Sources: wiki.fluidnc.com "Supported G-Codes"
+(M6 Tool Change, T Tool Number), "A Manual ATC Feature", and the spindle
+configuration page. The post cannot see the machine's YAML, so the user
+chooses. A plain router without any of these keeps the M0 stop. That is
+the default, so no existing program changes.
+
+- The lift stays before `M6`: the manual ATC page tells the user to
+  retract from the material before `M6`.
+- The first tool gets `M6` too: on a manual ATC, `M6 T<n>` from T0 moves
+  to the change position for the first tool. On a multi-spindle machine
+  it selects the spindle before the first cut.
+- No new Z zero is asked for: the manual ATC sets the tool length offset
+  with its tool setter.
+- The #3445 rule stays: a tool that is still loaded gets no second `M6`.
+  After an operation's M0/M1 stop, the post writes `T<n> M6` again for
+  the same tool. FluidNC's manual ATC does nothing for `M6` to the
+  current tool, so this is safe.
+- Word order is `T<n> M6`, as the grblHAL post writes it. FluidNC reads
+  the T word anywhere on the line or before it.
+- With `m6`, a `TOOL 0` is refused by name (a counted warning) and no
+  `T0 M6` is written. The manual ATC page says that `T0` unloads the
+  tool and clears the length offset, so it is not a cutting tool. The
+  `m0` choice writes no T word, so it keeps its behaviour. (Found in
+  the second review of the PR.)
+
+**Dropped.** `G43.1` from the post (FluidNC has no tool table; the ATC
+sets the offset). `M61 Q<n>` at the start (the user sets the first tool
+by hand, per the manual ATC workflow). A third choice for an `M6` with a
+stop after it: no FluidNC page asks for it.
+
+**Cost to change later.** One option in one post, pinned by five tests in
+`crates/post/tests/script_goldens/script_fluidnc.rs`. The default goldens
+do not depend on it.
+
+## #6702 - the probe pin: the home at the end, not the first G91 G28
+
+**Decided (unattended, on the maintainer session's order):** the failing pin
+`ab_probe_armed::armed_every_move_of_a_probe_operation_is_a_g31_that_alarms_on_a_touch`
+was stale, not the post. It read the first `G91 G28` of the program as "the home". Since
+#6625 (and #4372) each later operation lifts with `G91 G28 Z0` before it cancels G49, so the
+first `G91 G28` is the lift between the first and second operation, with the probe still on.
+The probe is switched off (`G65 P9833`) before the home at the end, as #5629 asks.
+
+**What the test now says:**
+- the probe-off comes before the LAST `G91 G28` (the home at the end), as before in intent;
+- every earlier `G91 G28` is exactly `G91 G28 Z0`: a lift away from the part, no X or Y;
+- no block starts the spindle (`M3`, `M4`, an `S` word) anywhere in the probe program: a probe never moves with the spindle turning (new; the old test only implied it).
+
+**Why not the post:** the probe program posts with `M5` before every lift, and no spindle word
+at all, so the rule holds. The lift before G49 is #6625's intent for every program. No shipped
+post, asset or golden changes.
+
+**Dropped:** moving the lift after the probe-off (it would undo #6625); only changing the
+index to the last home (open PR #6705 does that; it drops the check of what the earlier lifts
+are and does not pin the spindle rule).
+
+## #6702 - red main after the 2026-12-12 batch: test fixtures follow the merged laws
+
+**What was decided.** The fix changes tests only. No product code changes.
+
+- `first_4axis_part_right_side` states the rotary pivot (`CreateSetup`,
+  then `SetSetupWcsFromPivot` at `[0, 0, 0]`). This is the same step that
+  #5455 added to the sibling fixtures. The fixture has its WCS origin on the
+  A line. The suite merged without it, so the #5455 refusal stopped its post.
+  (`operations/rotary_flow_no_arc_on_a` got the same fix in #6690, and the
+  probe pin of `script_rotary/ab_probe_armed` got its fix in #6708. The
+  merge of main takes those versions.)
+- `turning/haas_lathe_dry_run::dry_run_axial_drill_peck_drill_and_tap`
+  generates the two drills again after the tap is created. #6125 pairs a tap
+  drill with the tap on its axis, and the stamp of the drill records that
+  pairing (`operation/stamp.rs`, `tap_pair::stamp_into`). Thus the drills
+  read Stale until they are generated again. This is the designed behaviour:
+  the post refuses a stale drill.
+- The test `klartext_readback::contour_tabs_reads_back_as_klartext` loses
+  its known-fail marker and becomes a normal regression test. #6558 is
+  closed and the test passes (release run: 1 passed), so the marker made the
+  heavy known-fail step red ("Tests that start red use the known-fail
+  marker"). An earlier head moved the test to the binary root; that move is
+  dropped, because a passing test needs no known-fail check.
+
+**Why.** Each failure is a fixture or a pin that does not match a law that
+merged in the same batch. The laws are safe: they refuse a post or they lift
+Z. Therefore the tests change and the laws stay.
+
+**Dropped.** A change to the `xtask` known-fail scan (so that it reads the
+submodules of a test binary) was dropped. `xtask/` is a process file, and the
+test now passes, so no known-fail check is needed. The
+`site_step::INPUTS` failure (the site test names
+`crates/app/tests/first_4axis_part_right_side.rs`) needs a line in
+`xtask/src/site_step.rs`. That file is a process file, so the maintainer gets
+an ASK on #6702. If the site test did not name the path, the input rule would
+stop the check, so that change was also dropped.
+
+**Cost to change later.** Low. All the changes are in tests.
+
+## #6702 - last red xtask steps: plain cargo output for the gate logs, and one site input
+
+**What was decided.** Three changes in `xtask/`. No product code changes.
+
+- `direct::cargo` starts each gate cargo call with `CARGO_TERM_COLOR=never`.
+  The gate reads the step log as plain text (`select::log_failed` looks for a
+  line that starts with `error:`; the tests look for `Finished`). The
+  post-merge job sets `CARGO_TERM_COLOR: always`, so cargo put ANSI codes in
+  front of these words. The build was correct, but the text did not match.
+- The fixture helper `seed_tests::cargo` sets `CARGO_TERM_COLOR=never` on its
+  own cargo call, for the same reason (`Fresh seeddep`).
+- `site_step::INPUTS` gets `crates/app/tests/first_4axis_part_right_side.rs`.
+  `site/tests/test_first_4axis_part.py` names that path.
+
+**Why.** The order of the maintainer session asked for the colour setting on
+the nested cargo of the xtask fixtures. The direct-run and build-stop fixtures
+do not start cargo themselves: they run the gate (`exec::Run`), and
+`direct::cargo` starts the cargo. A test cannot change the environment of that
+child without a change of the process environment, and a change of the
+process environment in a test that runs in parallel with other tests is not
+safe. So the setting is in `direct::cargo`, the one place where a gate step
+starts cargo. It also makes `--failed` find a red build step on a runner that
+forces colour.
+
+**Dropped.** A change of `post-merge.yml` (remove `CARGO_TERM_COLOR: always`)
+was dropped: it is a CI change, and it would leave the gate open to the same
+fault on each other caller that forces colour. Assertions that strip ANSI
+codes were dropped: `select::log_failed` is gate code, not a test, and would
+still miss a coloured `error:` line.
+
+**Cost to change later.** Low. One environment variable on one command, one
+line in a fixture, one list entry.
+
+## #6707 - SolidCraft: refuse a body in a component by name
+
+**Decided.** The SolidCraft reader reads the final body's model body in `cache/model.json`. If its `component` is not 0, the reader refuses the import by name: "the final body '<name>' is in a component (an assembly, a linked design or a placed copy): its placement is not imported yet". A model body with no `component`, or with a value that is not a count, is refused as "the final body names no component". A body of the design's root (component 0) imports as before. This PR covers the `.sc` case of #6707 only. The STEP case stays open.
+
+**Where it is decided.** `crates/kernel/src/solidcraft/cache.rs` (`final_body`, beside the placed-copy refusal).
+
+**Why.** SolidCraft keeps the body of a component once, in the component's own frame. It keeps the placements in `document.json` `occurrences`. The reader reads only the cache, so before this PR it imported such a body at the component's origin, one time, with no note. Three designs from solidcraft-cli 0.62.0 and 0.50.0 show it:
+- A part linked at z 20: SolidCraft puts it at z 20..30, and CamCraft imported it at z 0..10.
+- A part linked two times, at x 0 and x 60: SolidCraft has two copies (x 0..40 and x 60..100), and CamCraft imported one copy at x 0..40.
+- An in-design component moved by z 20: SolidCraft puts it at z 20..30, and CamCraft imported it at z 0..10.
+
+The old placed-copy check (a body table entry with more than one record) does not see these designs. Each tracked `.sc` fixture (SolidCraft 0.40.0-rc.2 to 0.59.0) has `component` 0 on its final body, so the rule does not change them.
+
+**Dropped.**
+- Apply the occurrence transforms from `document.json`. This is the full fix, and it is part of #6574 (option A of questions 3 and 4). It needs the occurrence tree, nested components and a rigid transform of the B-rep, with its own tests. It does not belong in a refusal fix that should be in the next release.
+- Import a component body when its one occurrence is at identity. This needs the same occurrence tree. An error in that tree would place a body in the wrong place again, with no note.
+- Treat a missing `component` as the root. Every cache that CamCraft reads (formats 8 and 10) writes the field, so a missing field is a damaged or unknown cache.
+
+**Cost of this rule.** A body in a component at identity imported in the right place before this PR, and it is refused now. Measured: a SolidCraft 0.50.0 design with the box moved into a component and not moved (`component` 2) imports in CamCraft 0.31.0 at z 0..10, as SolidCraft has it. A user can move the body to the root in SolidCraft.
+
+**Cost to change.** One match in `final_body`. When the reader applies placements (#6574), the refusal becomes that code path, and the three component fixtures become its pins.
+
+## #6707 - STEP: refuse a body that the file's assembly moves or repeats
+
+**Decided.** The STEP reader reads the file's product structure (`solidcore_record::step::product::read`) and expands it into body placements (`solidcore_ops::placed_bodies`). Each solid or sheet item that it reads must be placed one time at the identity, or not be placed by the structure. Otherwise it refuses that item by name, so the import refuses the file:
+- one placement that is not the identity: "body #<id> '<name>' is placed by the file's assembly at another place (moved by x, y, z mm[, and turned]): assembly placements are not imported yet".
+- two or more placements: "body #<id> '<name>' is placed <n> times by the file's assembly: placed copies are not imported yet".
+- a structure that cannot be read or expanded: "the file's assembly structure cannot be read (<why>), so the place of body #<id> '<name>' is not proved".
+
+The identity holds to 1e-9 in each entry of the turn rows and 1e-6 mm in the translation. An entry that is not a number is not the identity. This PR covers the STEP case of #6707. The `.sc` case is #6710.
+
+**Where it is decided.** `crates/kernel/src/step_placement.rs`, with a hook in `crates/kernel/src/solidcore_step.rs` (`read_guarded`, beside the angle-unit refusal). Both importers use it: the model import of the app and `camcraft_tools::mesh_body::MeshBody::from_step` (tool and holder bodies).
+
+**Why.** An assembly STEP file keeps a part's solid one time, in the part's own frame, and places it by its occurrences. The topology reader builds each solid item in its own frame. Before this PR, a part placed at z 20 imported at z 0, and a part placed at x 0 and x 60 imported one time, with no note. Measured on our own files from solidcraft-cli 0.62.0, on CamCraft `main` and on 0.31.0. A probe read the product structure of all 46 tracked STEP files, the CheckStand STEP copy and our test files. Each tracked file places each body one time at the identity, or has no product structure. The structure reader returned no error on any of them. The structure's body ids equal the reader's solid and sheet item ids in every file. So no tracked file changes.
+
+**Dropped.**
+- Apply the placements. solidcore has the parts: `placed_bodies` gives each placed copy with its world matrix, and `solidcore_ops::Body::transform` moves a kernel body. That needs a transformed record for the mesh, one solid for each copy (today an item id names one solid), the names of #4127, and the answer to question 3 of #6574. A refusal is also the safe fallback for an exporter that writes a placement backwards.
+- Test for assembly entities by name (`NEXT_ASSEMBLY_USAGE_OCCURRENCE`, `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION`). A file can have them at the identity, as `identity.step` (one link at (0, 0, 0)) has, and it imports in the right place. The rule keys on the computed placement.
+- Read a file whose structure cannot be read as before. Then no placement is proved, and the body can stand at another place.
+
+**Cost.** A vendor STEP assembly (a vise, a holder, a fixture plate) with placed parts is refused now. Before this PR it imported with its parts at the wrong place. The user guide (`docs/user-guide/vendor-fixtures.md`) says what to ask for.
+
+**Cost to change.** One module and one call. When the reader applies placements, `Placements` gives the matrices, and the four refused fixtures become its pins.
+
+## #6721 - Regenerate toolpaths when a linked model changes (opt-in)
+
+**What was decided.**
+
+- A per-user preference, **Regenerate toolpaths when a linked model
+  changes**, is in `ViewPrefs` (`prefs.json` key `regenerateLinkedModels`).
+  It is written only when on. An absent key reads as off, and an older
+  build ignores the key. The row is on the Settings window's **Tools and
+  import** page. **Restore page defaults** turns it off. It is not a
+  document setting and is not on the undo history (#877).
+- With the preference off, the link check works as before, byte for byte:
+  the file is imported at the first check that sees it change, and the
+  operations only go Stale.
+- With the preference on:
+  - A changed file is imported only when the next check (one interval
+    later) finds the same size and time. A CAD program that writes one save
+    in several steps gives one import and one regeneration.
+  - The link check marks the import that it queues (`LinkWatch::queued`,
+    the path and the model). The mark is taken when the next import lands
+    or is dropped (Cancel, another document). So a manual import is never
+    taken for the link's import, and no inference from the status or the
+    path alone is needed.
+  - As that import lands, the operations that are Stale before the update
+    are noted. After the update, the batch of **Regenerate all stale** runs
+    with those operations spared (`RegenerateBatch::sparing`,
+    `RegenerateAll::sparing`). A spared operation is never staged and is
+    not named as skipped. An operation that goes Stale in a round (a later
+    operation whose program ahead moved) is still regenerated, as in
+    **Regenerate all stale**.
+  - Skip on fail, the rounds and the one undo unit do not change. A failed
+    operation keeps its old path and its Stale tag, and the status line
+    names it.
+  - The update and the regeneration are two undo steps. One undo takes back
+    the regeneration, and a second undo takes back the model change.
+  - While a generation or a regeneration batch runs, the link check imports
+    nothing. The running batch ends whole, and then the change is imported
+    and regenerated. The regeneration starts as the update lands, unless a
+    generation runs (the user can start one while a STEP file imports);
+    then it waits. An undo of the update (or another update of the model)
+    before it starts drops it, and the operations stay Stale for the user,
+    as with the preference off. Turning the preference off also drops it.
+  - The status line says "<model>: its file changed - imported again,
+    regenerating its Stale operations", then the result of the batch
+    (regenerated N, and skipped by name). The lead gives no count: a round
+    can add an operation, so only the result counts.
+  - Cancel of the import, an import worker that stops without a result,
+    and a new or opened document clear both the import mark and a waiting
+    regeneration. The revision compare alone is not identity: a model of
+    the same name and revision in another document must not match.
+  - Known limits, kept on purpose:
+    - A linked STEP file that states no length unit asks for one at the
+      re-import. That import is then the user's, after the answer, and it
+      does not regenerate.
+    - The spared list is taken as the update lands. An operation that the
+      user edits while the regeneration waits for a running generation is
+      not in it, and is regenerated too.
+    - A spared operation is left Stale. An operation after it whose program
+      ahead reads it is regenerated against its old path, as a manual
+      Generate of that operation would be.
+  - Nothing is posted or saved. The MCP and the CLI do not change: the
+    preference belongs to the window, and an agent already has
+    `regenerate_all`.
+
+**Why.** The main use is SolidCraft and CamCraft side by side: a saved
+change in the CAD program updates the toolpaths with no click. Sparing the
+operations that were already Stale keeps a cause that the user has not
+acted on (a deleted tool, an edited stock) for the user, as the issue asks.
+The spared list is the clean seam: it does not change any safety rule of
+`RegenerateAll`. The settle check and the wait for a running batch keep the
+history at one update and one regeneration for each settled save, and they
+never cancel a batch halfway.
+
+**Dropped.**
+
+- A live link to a running SolidCraft (a socket or an MCP push). The file
+  check needs nothing from SolidCraft beyond its save. A push can come
+  later and use the same regeneration step.
+- Posting after the regeneration. A post is the user's step after review.
+- Regenerating every Stale operation (plain **Regenerate all stale**). This
+  would also run operations that are Stale for another cause.
+- An include list (only the operations that the update made Stale). An
+  operation that goes Stale in a round, behind a regenerated operation,
+  would then stay Stale and be named at the cap. The spared list keeps the
+  rounds of **Regenerate all stale**.
+- The settle check with the preference off. It would change today's
+  timing for everyone.
+
+**Cost to change later.** Low. The preference is one key. The spared list
+is an addition to `RegenerateBatch` that a caller can leave empty.
+
+## #6729 - 2D Contour on picked sketch chains: the closed chains on the shared thread pool
+
+Date: 2026-12-12. Taken by marcbritten (Claude Code session).
+
+### Context
+
+A 2D Contour on picked sketch chains with an explicit side (`can_group_natural` false) ran its closed chains one after another in `contour_sketch::generate_plan`. Each chain took 275 to 420 ms on a 9-hole test sheet (35 mm and 50 mm holes, 4 depths, the default lead). The other cores did nothing.
+
+### Decision
+
+1. The per-chain branch of `generate_plan` runs in two phases.
+   - Phase 1: `camcraft_motion::machining2d::closed_first_passes` (`crates/motion/src/machining2d/contour_parts.rs`) runs each chain's region build, area controls and first contour pass as one part of `camcraft_motion::parallel::map_parts` (#4444 part 2). App gives it each chain's points, side and climb, and the area controls as a `Sync` closure.
+   - Phase 2: one serial fold in chain order runs the code that was in the loop before, unchanged: the carried top and its re-run, `check_closed_path`, the stitch, the notes, the Do-not-touch skips and the refusal.
+2. A part always returns `Ok`. The chain's outcome is a value in its slot, so `map_parts` never skips a later part. A refusal is such a value. A panic is caught in the part and is also a value: the refusal `PART_PANICKED`.
+3. The grouped branch, the open-chain loop and the chain order (the stable sort that puts holes first) do not change.
+4. The domain work is in the motion crate, beside `contour_avoid`. App keeps a thin adapter in `contour_sketch.rs`: it resolves each chain's side, builds the area closure from `apply_area_controls`, and runs the fold. No new file is in `crates/app/src`, and no new crate edge is needed (motion already uses `camcraft_sim::verify::AvoidSpec`).
+5. A part that starts after a cancel returns `GenError::Cancelled` at once (`cancel::requested`, which counts no step). The 2D contour path has no cancel point of its own, so without this check each later chain would run its whole first pass after a cancel.
+
+### Why
+
+- The first pass of a chain reads only that chain, the area context, the operation's parameters and the Do-not-touch spec. It does not read the other chains or the path built so far.
+- Each step that carries state stays in the serial fold, in the old order. So the path, its notes and the refusal are the same for any thread count. The 1-thread against N-thread tests pin this, and an order test pins the chain order.
+- A refusal as a value keeps the serial rule "the first chain that fails in the fold decides". Without it, a first-pass refusal of a later chain could win over a fold refusal of an earlier chain (for example from `check_closed_path`).
+- A panic as a value keeps the same rule. One change is intended: before, a panic in a chain with no earlier refusal left `generate_plan` as a panic. Now it is the clean refusal `PART_PANICKED`, the law of `map_parts` (#4444 part 2).
+
+### Dropped
+
+- Running the whole loop body as a part. The carried top is a `&mut dyn FnMut`, and the stitch, the skips and the first refusal carry state from one chain to the next.
+- A child module of `contour_sketch.rs` for the helper (the first head of PR #6733). Its `use` lines named no world, project file, command, MCP or CLI, so it broke `docs/process/code.md` "`app` holds the document, nothing else" (review https://github.com/NeoTech/Camcraft/pull/6733#pullrequestreview-6314665846).
+- Area controls computed in app before the parts. A closure keeps them inside the part, so they run on the threads and inside the panic catch.
+- A new thread pool or a new limit. `map_parts` uses rayon's global pool and the process limit `set_part_threads`, the same as the batch generation.
+- Computing the contour start (`contour_start::seat`) once per ring. Most of the default-lead time is the repeated `lead_fit::reseat` search, which runs once per depth with the same inputs. That is a separate change with its own review.
+
+### Cost to change later
+
+- Low. The fold is the old loop body, so a future change to the per-chain steps edits one place.
+- A part does more work than before when an earlier chain refuses: the later chains still run their first pass, and the fold then drops the results. The output does not change. On N threads the extra wait is at most one group of parts, which is one chain when there are no more chains than threads. On 1 thread (the browser build) it is the sum of the later chains' first passes.
+
+## #6732 - the rotary return to zero stays inside the stated travel
+
+**What was decided.** The Fanuc and Doosan DNM posts (`rotariesToZero`,
+used after a tilt and at the program end) and the Haas post (`aHome`, at
+the program end and at a home) judge the whole sweep of the return, from
+the held word to 0, against the travel that the machine file states for
+that rotary. A sweep that leaves the travel is refused by name with a
+counted warning, and no return word is written. In the app a counted
+warning blocks the post. A rotary that states no travel is unchanged:
+the machine file says that it turns continuously, so the return goes
+back to 0 through each turn the program counted on.
+
+**Why.** The return is one rapid. The posts did not check it against
+anything, so a machine whose stated travel does not hold 0 got an A0 or
+B0 that overtravels, without a diagnostic (reproduced on `main`: B travel
+5..120 on the tilt head, `G00 B0.` written with no warning; Haas A travel
+-400..-10, `G0 A0.` written with no warning). The Prime Directive asks
+for a visible refusal, not an overtravel alarm on the control. Both ends
+of the sweep are checked, so a held word outside the travel is caught
+too.
+
+**The largest return (pinned).**
+- Fanuc and Doosan DNM: the held A and B words come from the pose law
+  (A in (-90, 90), B in (-180, 180]), so the return turns at most 180
+  degrees, and never past a stated travel
+  (`crates/post/tests/script_rotary/upright_after_tilt/zero_sweep.rs`).
+- Haas on a table with no stated travel (HRT210): the return is the
+  program's own count of turns, for example 361 degrees after a wrapped
+  operation that ended at A-361
+  (`crates/app/tests/machine/haas_footer_return.rs`).
+
+**Considered and dropped.**
+- *Return the short way to the nearest whole turn* (A-360 in place of
+  A0 on a continuous table). Dropped: the position register would then
+  read -360, and the next program's first `G0 A0.` turns the full turn
+  anyway, at its start, where the operator expects it less. The #3540
+  purpose (the operator unloads at zero, and the next program starts at
+  zero) needs the register at 0.
+- *A comment or a warning on a return of more than one turn.* Dropped
+  for now: a continuous table has no limit to protect, a warning would
+  block a legal program, and a comment changes each golden that ends
+  wrapped. The machine file's `rollover` field is mirrored to the script
+  but no post reads it; a post that reads it can choose the controller's
+  short-way return later.
+- *Refuse every return on a table with no stated travel.* Dropped: it
+  refuses each legal 4th-axis job on the HRT210.
+
+**Cost to change later.** Low: one function in each post. A short-way
+or rollover return changes the Haas goldens that end wrapped.
+
+## #6762 - Rotary Flow: the tangential lead-in and lead-out (part 1, the shared lead module)
+
+**What was decided**
+
+1. **One lead option, named like the 2D lead.** `RotaryLead { None,
+   Tangential { radius } }` (motion `multiaxis::rotary_lead`), the field
+   `pass_lead` on Rotary Flow. `None` is the default. The name and the radius
+   law are the 2D Contour's `Lead::Tangential`: a HALF circle of `radius`,
+   tangent to the pass at the join. The tool comes down to `2 * radius` off
+   the pass start, moves parallel to the pass (backwards), curves over and
+   meets the start moving along it; the lead-out mirrors it at the pass end.
+   The field is `pass_lead`, not `lead`, because Rotary Flow already has the
+   lean `lead_deg`.
+2. **The plane and the pose.** The half circle lies in the plane of the pass
+   travel at the join and the station radial (the tool axis) there; its
+   centre is `radius` off the join on the side of the tool axis, normal to
+   the travel. The tool holds one pose through each lead: the pass's start
+   pose (the lean law at the start along the pass travel) for a lead-in, the
+   pose the pass ends on for a lead-out. The approach to a lead-in is one
+   plunge from the index (or the opening) on the hop (or clearance)
+   cylinder over the pass start, straight to the top of the circle, under
+   that same pose; the lead-out's top is left by today's retract or exit
+   move to the cylinder over the pass end. With no lean, that pose is the
+   radial at the join, the same pose as the index station over it, so the
+   rotary axis does not turn from the index to the pass start.
+3. **Where a lead applies.** Every place a Lift hop joins a pass: the
+   opening onto the first pass, every index-and-plunge onto a pass (inside a
+   band, between bands, and a Spiral / SpiralLap seam that falls back to the
+   Lift hop), every retract and exit off a pass, and the continuous spiral's
+   entry and exit. A seam ramp that stays in the cut takes none.
+4. **Not proven, not written.** Every lead is read before it is posted:
+   the circle stays at or under the hop cylinder (radial component of each
+   chord point), and the whole chain - approach, chords, and the first pass
+   chord (lead-in) or the rise off the top (lead-out) - is read by the
+   swept-ball law `prove_path` uses (ball radius less `TOUCH`, plus the pose
+   drift between chord ends). A lead that fails is not written: the pass
+   keeps today's plunge or lift, and a note names the pass and the reason
+   ("Rotary Flow: pass 1 of band 1 keeps its plunge - the tangential lead-in
+   is not written: ..."). A last note counts the leads written. The
+   whole-program proof still reads every move afterwards.
+5. **Door.** The kernel (`validate_numbers_as`), the command door and the
+   file loader (`OpParams::stored_refusal`) refuse a radius that is not
+   finite or not above 0 by name ("the tangential lead radius must be a
+   finite number above 0 mm").
+6. **Off is bit for bit.** With the lead off every driver call is exactly
+   the emitter call it replaces (`open`, `link`, `retract`, `exit`, `pass`,
+   `pass_helix`); `open` and `link` are split into `open_above` / `index`
+   plus the old plunge, which compose to the same moves. The file key is
+   written only when a lead is on (`Option<RotaryLeadDto>`, absent = off, no
+   version step), and the edit stamp adds bytes only when a lead is on. The
+   Lift digest and the whole rotary_flow suite are unchanged.
+7. **Shared for Rotary Guided.** The lead law (`rotary_lead`), the emitter's
+   planner and poster (`rotary_flow_emit/lead.rs`, on the emitter both kinds
+   use) and the driver (`rotary_lead_drive::Leads`: open / link / retract /
+   exit / pass, with band-less pass names) take no Rotary Flow type. Part 2
+   wires Guided's `OneWay` / `BothWays` links and its Spiral end fallback to
+   the same driver and adds the field to its params, file, MCP and page.
+   Guided passes `RotaryLead::None` until then.
+
+8. **Delivered in two PRs (the 1000-line limit).** This PR is the motion
+   kernel: the lead law, the emitter's planner, the driver, the Rotary Flow
+   wiring, the kernel door and their tests; the operation passes
+   `RotaryLead::None`, so no program changes. The next PR plumbs the field
+   through the operation (`OpParams::RotaryFlow::pass_lead`), the file key,
+   the edit stamp, the command and loader doors, MCP, the page row and the
+   user guide, as items 5 and 6 say. Rotary Guided (part 2) follows.
+
+**Why**
+
+The issue asks for the 2D names and radius semantics; the 2D tangential lead
+is the half circle, and its "start moving parallel to the path" law gives a
+clean rotary approach: the plunge to the circle's top runs nearly along the
+radial over the pass start, so the index and the plunge keep today's shape.
+Proving each lead before it is posted keeps the Prime Directive: a lead can
+fall back, but it can never turn a good program into a refused one.
+
+**Dropped**
+
+- A quarter circle (the 2D `Arc` law): it starts moving into the part,
+  and its start stands only `radius` off the pass - it does not match the
+  `Tangential` name.
+- Posting the circle as one G2/G3: its plane is the pass's own, not XY/XZ/YZ,
+  so it is chorded at the pass's chord budget, like the passes.
+- Index to the radial over the circle's top and plunge along it: the pose
+  would turn on the first chord of the lead.
+- Refusing the program when a lead fails its proof: the issue asks for the
+  fallback with a note.
+
+**Cost of a change later**
+
+A quarter-circle or linear kind is one more `RotaryLead` arm, one more
+`half_circle`-like law and one more file tag (additive). Changing the plane
+or the pose law changes only lead-on programs; lead-off programs never read
+the module.
+
+## #6771 - Warn and annotate NC headers when a Z-turned WCS posts in Bake mode
+
+**What was decided**
+
+When a setup's work offset is rotated about Z (`OffsetFrame::Yaw`) and posts in
+the default `WcsRotationOutput::Bake` mode, keep emitting Setup/table XY
+coordinates in the G-code stream (`Bake` semantics from #760 / #2359 / #2501 /
+#5603) and make the coordinate basis explicit at every surface:
+
+1. Show a non-blocking warning on the WCS page (`crates/ui/src/egui_app/wcs_footer.rs`,
+   called from `wcs_page.rs`) naming the active offset word (`G54`, etc.),
+   yaw angle, and that posted XY coordinates use machine table axes rather than
+   WCS axes (suggesting `Control (G68 / ROT)` when supported, or naming why `Control`
+   is unavailable — e.g. `Grbl 1.1` lacking `wcsRotation = true`).
+2. Show the same non-blocking warning inside the desktop Post dialog
+   (`crates/ui/src/egui_app/post_dialog.rs`) above the tab body before posting.
+3. Add a short NC header comment via `ProgramId.notes`
+   (`Bake: <offset> turned <deg> deg Z - table XY, not WCS axes`, `<= 70` chars
+   with no inner parentheses so 79-char controllers like Grbl 1.1 never
+   truncate it) and include the warning in `Posted.warnings` / `ScriptPreview.warnings`
+   across single-file, multi-mount, per-operation, and preview posting.
+4. Clarify the setup sheet yaw line (`crates/app/src/setup_sheet/sections.rs`)
+   with `- program uses table axes, not WCS axes` while preserving the
+   `(baked into XY)` substring.
+
+**Why**
+
+On controllers without `G68` / `ROT` (such as Grbl 1.1 / grblHAL) or when
+`Bake` is left at default, users see a rotated G54 triad in the 3D viewport
+while the posted XY moves run in unrotated table axes. Prior to this fix,
+neither the WCS page, Post dialog, post warnings, nor the posted NC header said
+so, making a 90° workpiece misalignment easy to miss before cutting.
+
+**What was considered and dropped**
+
+- **Rotating posted XY coordinates around G54 in `Bake` mode without `G68`**:
+  Dropped because `Bake` is defined and pinned across existing suites (#760,
+  #2359, #5603) as keeping the machine/table origin orientation while baking
+  toolpaths in table axes.
+- **Refusing `Bake` posts whenever a WCS is turned on a non-G68 post**: Dropped
+  because users intentionally clamp parts squarely on the table or use angled
+  WCS directions (e.g. facing/pocketing direction) while still posting in table XY.
+- **Parsing `.cps` via Boa JS on every UI render frame**: Dropped to preserve
+  the #2238 frame-cost rule; `voices_wcs_rotation` is cached in
+  `posting_wcs_rotation_bake.rs` by text hash and file stamp (`1s` restat).
+
+**What it would cost to change later**
+
+Low and localized: `bake_yaw_setup_warning`, `bake_yaw_warnings_for_setups`, and
+`bake_yaw_header_notes` live in `crates/app/src/posting_wcs_rotation_bake.rs`.
+Adjusting wording or switching a controller family to a post-processor block
+refusal is a single-function change with pinned tests in
+`crates/app/tests/wcs_rotation_carry/grbl_bake_warning.rs` and
+`crates/ui/src/egui_app/tests/wcs_bake_warning.rs`.
+
+## #6780 - A closed drill point is read from the surface, not from the mesh
+
+**What was decided.** The end of a bore is closed by a floor that leaves
+the end plane (a drill point, a dome, a frustum) when a probe along the
+axis, from inside the bore, meets past that end a facet that lies wholly
+inside the bore's own cylinder and within four radii of the end
+(rework 4 removes that limit). Four
+probes are used, each half a radius off the axis, on the 3-4-5 bearing
+and its quarter turns. One probe that hits is enough.
+
+**Why.** The first rule of PR #6789 asked for one triangle with two rim
+vertices and a third vertex more than the fit tolerance inside the bore.
+A finer triangulation of the same cone has no such triangle, and the
+bore then read as a top-entry through hole: the drill cut the solid
+above it (Prime Directive). The new rule reads where the surface is. It
+does not read how the surface is cut into facets or which facets touch
+the rim.
+
+**The uncertain case.** A cap that only some probes meet reads closed.
+Closed is the safe side: a closed inner end is never a through hole from
+the far side.
+
+**Considered and dropped.**
+- A patch connected to the rim by shared edges, like the planar floor
+  rule. A mesh with T-junctions breaks the connection, and the bore then
+  reads open, which is the unsafe side.
+- Any facet that a probe meets past the end, without the limit to the
+  bore's cylinder. That makes a through hole above a second wall read
+  blind, which changes holes that are correct today.
+- Probes at more than one distance from the axis. The planar floor rule
+  probes at half a radius, and a stepped hole with a pilot wider than
+  that reads through. The same distance keeps a flat step and a conical
+  step on one verdict.
+
+**Cost to change later.** One function, `point_closes` in
+`crates/motion/src/drilling/mouth.rs`, and the pins in
+`crates/motion/src/drilling/tests_bottom_bore.rs`.
+
+### Rework 3 - a part that leans by less than the wall fit accepts
+
+**What was decided.**
+- The cap of `point_closes` can start behind the wall end by `FIT_TOL`
+  plus the axial spread of the end's own rim (`rim_spread` in
+  `mouth.rs`). The limit was `FIT_TOL` before.
+- The bottom-face test of `bottom_opening_note` reads the height of the
+  face on the triangle under each probe. It read the triangle's
+  vertices before. The code moved to
+  `crates/motion/src/drilling/bottom_note.rs`.
+
+**Why.** The wall fit accepts a lean of `sin <= 2 * FIT_TOL / H` over a
+wall of length `H`. The rim of a bore of radius `R` then spreads `s = 2
+* R * sin` along the axis. On a bore wider than it is deep, `s` is more
+than `FIT_TOL`. The facets of the point start that far behind the wall
+end, the old limit excluded them, and the bore read as a top-entry
+hole: the drill cut the solid above it (Prime Directive). The same lean
+moves the far corners of a large bottom face more than `FIT_TOL` off
+the mouth height, and the note was lost.
+
+The spread follows from the fit. The measured span is `H + s`, thus `s
+* (span - s) <= 4 * FIT_TOL * R`. Then `s` is below the low root, or
+the wall is thin and `s` is above the high root. The leaning rim is an
+ellipse, and the same fit holds it to `s <= e = 4 * sqrt(FIT_TOL * R)`.
+The high root is below `e` only while `span <= 1.25 * e`. There the
+spread is the full span. For each longer wall it is the low root. A
+D10 bore 10 mm deep gets 0.04 mm.
+
+**Considered and dropped.**
+- The form of the review, `FIT_TOL + 4 * FIT_TOL * R / span`, with a
+  limit of `0.45 * span`. It closes each case of the review. It uses
+  the span as `H` and is thus below the true spread on a thin wall,
+  where a triangulation with a rim vertex on the low side of the lean
+  can still read open. The chosen limit is never below it.
+- The full span for each bore. It is simple, but it changes the facets
+  that an ordinary deep bore admits, without a need.
+- A filter of the bottom-face triangles by their vertex heights with a
+  larger tolerance. No tolerance fits each plate size.
+
+**The uncertain case.** A radial hole in a curved bar that a setup turn
+points down stays without the note: the wall falls away from the mouth
+plane around the rim, and fewer than 6 of the 8 probes agree. On a bar
+whose radius is much larger than the hole (the fall is below `FIT_TOL`
+at the probes) the note can appear. The note takes the hole out of the
+radial list. That is a refusal with a text, the safe side, and no
+toolpath comes from it. The pins of #3555 keep their result.
+
+**Cost to change later.** `rim_spread` and one line of `point_closes`;
+`z_under` in `bottom_note.rs`; the pins in
+`crates/motion/src/drilling/tests_bottom_bore_tilt.rs`.
+
+### Rework 4 - no axial limit on the cap
+
+**What was decided.** `point_closes` has no axial limit. A facet past
+the end that lies wholly inside the bore's cylinder, and that a probe
+meets, closes the end at any distance. The limit of four radii is gone.
+
+**Why.** A probe half a radius off the axis meets a cone of half angle
+`a` at `0.5 * R / tan(a)` past the rim, and the tip is at `R / tan(a)`.
+Under about 28° included, the fan facets reach past four radii. The
+limit excluded them, and a closed 20° point read as a top-entry through
+hole: the drill cut the solid above it (Prime Directive). Each fixed
+limit fails for a point that is narrow enough. A search bound must not
+make an end that it did not examine into an open end.
+
+**The uncertain case.** A through hole whose exit looks onto a part of
+the same body, far away, that is meshed in facets small enough to lie
+inside the bore's cylinder, now reads blind at that end. The drill then
+stops at the wall end without the break-through. That leaves stock; it
+does not cut where it must not. Without the limit the same facet was
+in the drill's line all the time.
+
+**Considered and dropped.**
+- A larger limit, or one from the narrowest point that a drill has.
+  Each limit leaves a narrower point that reads open.
+- A facet that starts inside the limit and goes past it. A point cut
+  in rings has facets wholly past each limit.
+- A refusal when only facets past the limit are hit. It refuses the
+  same bores that this rule reads closed, with no gain.
+
+**Cost to change later.** One line of `point_closes`, and the pin
+`a_long_narrow_bottom_point_is_not_a_through_hole` in
+`crates/motion/src/drilling/tests_bottom_bore_tilt.rs`.
+
+## #6797 - a Circular level linked at depth that cannot stay down feeds up from a ring with no room
+
+**Decided.** When a flat Circular with a perpendicular lead-out leaves a
+ring that has no room for the lead, and the level link is `KeepDown`,
+`circular_exit::leave` no longer drops the fed lift. It returns it (the
+switch height and the plunge feed), the walk state carries it
+(`LinkState::feed_up`), and `level_link` takes it on the next level change.
+If that link stays down, nothing is posted. If it lifts (the stay-down
+limit, a failed link proof, no certified room), it first feeds straight up
+to the held height, capped at the lift's target (`fed_retract::feed_up`),
+and then lifts as before. A rapid never climbs out of the cut.
+
+**Why.** Only `level_link` knows if the link stays down: the decision
+reads the planned descent's start, the link proof against the level's cuts
+and the stay-down limit. Carrying the held lift to that one place makes the
+two decisions agree by construction.
+
+**Dropped.** A predicate in `circular_flat` that copies the link proof
+before the link runs. It must reproduce `prev_z`, the descent plan and the
+level's cuts, and it can drift from `level_link` when the proof changes.
+Also dropped: always feeding up from a ring with no room. That breaks the
+stay-down link that does succeed (the link at depth must start at depth).
+
+**Cost to change.** Small: one field on `LinkState`, one call in the
+`lift` closure of `level_link`, and a return value of `leave`. Other
+operations never set the field, so their paths do not change.
+
+### Review fix: a link that stays down but whose descent climbs
+
+**Decided.** A link at depth that is proved still posts a climb when the
+descent starts above the level just cut (a ramp to depth starts over the
+top of the cut, for the asked ramp and for a helix that falls back to it).
+`start_plane::push_held` posts that descent: it first probes the descent on
+a copy of the path, takes the top of the straight-up moves at the tool's
+place, feeds the held lift up to that height (`fed_retract::feed_up`), and
+then posts the descent. When the descent does not climb, nothing more is
+posted.
+
+**Why.** The probe reads the moves that each descent kind really posts
+(ramp, zig, helix with its hop, vertical arc, air entry, and their named
+and horizontal-arc wrappers). Thus one rule covers the whole class, and it
+cannot drift when a descent kind changes how it climbs.
+
+**Dropped.** A `start_z` helper that reads the start plane of each
+`Descent` variant: it must copy the climbs that `descent::push` makes (the
+helix hop to the retract plane, the arc's rapid to its top), and it can
+drift from them. Also dropped: passing the held lift into each upward lift
+in `descent::push`, which touches every arm for one caller.
+
+## #6822 - Restore omitted `links` and `level_link` defaults in MCP patch checks
+
+**What was decided:** When `mcp::edit::patched` validates a `params` patch on any `links`-bearing operation (and on `Contour`'s legacy `level_link` / `ramp_angle` encoding), `edit_params::prepare_links_patch` refuses contradictory dual-key `Contour` patches and expands `base`'s `links` into `fields["links"]` before merging a `links` patch (when `level_link` is not also patched). After merge, `edit_params::finalize_links_fields` unshadows `Contour`'s `fields["links"]` when top-level `ramp_angle` or `level_link` is patched without the corresponding nested `links` key, and refuses `links.approach` patches where both `control_comp` and `wear_comp` would be `true`. Finally, `edit_params::restore_override_defaults` populates `back["links"]` via `project::links_full_dto` / `project::approach_full_dto` and restores `Contour`'s `ramp_angle` / `level_link` on `back` only when `next.links` matches them.
+
+**Why:** `contour_links_dto` omits `links` (`None`) and writes `level_link: "stay_down_ramp"` whenever a 2D Contour's `Links` matches `Entry3D::Ramp` + `Link::KeepDown`, and `links_to_dto` / `approach_to_dto` omit fields equal to defaults so `.camproj` saves stay minimal and backward-compatible. Restoring listed fields only on `back` in `mcp::edit` fixes `add_operation` and `edit_operation` without changing `.camproj` serialization or hiding unknown keys from `nested_keys::lost`.
+
+**Considered and dropped:** Changing `contour_links_dto` to always write `links` on save. Dropped because it would change `.camproj` serialization for existing stay-down ramp contours and break backward compatibility with older builds. Also dropped special-casing only `Contour`'s stay-down ramp in `edit.rs`, because `links_to_dto` / `approach_to_dto` omit defaults across all 10 `links`-bearing operation kinds.
+
+**Cost to change later:** Low. Isolated to `crates/app/src/mcp/edit.rs`, `edit_params.rs`, and the additive `links_full_dto` / `approach_full_dto` helpers in `crates/app/src/project/`.
+
+## #6827 - Regenerate toolpaths from the ribbon
+
+**Decided.** Start `Regenerate all` immediately. Show progress and Cancel
+in the Issues card, as for `Regenerate stale`.
+
+**Why.** The user can stop a long job even when the program has few
+operations. The number of operations alone gives no reliable time estimate.
+
+**Dropped.** A confirmation dialog for large programs would need a threshold.
+Users would still need Cancel during the job.
+
+**Cost to change.** Add a prompt before the ribbon starts the batch and
+test both answers. The worker can keep its progress and cancel controls.
+
+### MCP
+
+**Decided.** Track `MCP: Regenerate all` separately. Make regeneration of
+current operations an explicit choice for a whole program.
+
+**Why.** The synchronous `generate` handler and the background request
+parser must accept the same choice. See `crates/app/src/mcp/tools.rs`
+(`generate`) and `crates/app/src/mcp/background.rs` (`generate_call`).
+
+**Dropped.** Changing the meaning of `generate` without arguments would
+make existing scripts rebuild current operations.
+
+**Cost to change.** Update both paths and their tests together. Regenerate
+the tool reference and update the guide.
+
+### Currency of a program batch
+
+**Decided.** `ProgramBatch::still_current` checks every landed round, in
+landing order, before it applies that round to the check. It compares what
+the round read when staged: the operation, its failure record and the stamp
+of its inputs. The round in flight gets the same check. A missing
+operation is stale. The check inverts only the applied, verified part, so
+the world is the same after the call.
+
+**Why.** A deleted operation with incomplete inputs read as current. An
+earlier failure record could be written over a newer state. Changed inputs
+of an earlier round passed. One uniform check closes all three.
+
+**Dropped.** Checking only the round in flight (the old way). A flag on the
+operation entity (a second source of truth). Treating delete then undo as
+stale: undo restores the same operation, so the write is safe.
+
+**Cost to change.** The `Seen` snapshot in `regenerate_program.rs` is the
+one place to widen or narrow what counts as the same world.
+
+### Regenerate all goes through the actions layer
+
+**Decided.** The ribbon, the menu and the status bar queue
+`CommandKind::RegenerateAll` or `CommandKind::RegenerateProgram` through
+`crate::actions`. Nothing runs mid-frame.
+
+**Why.** The single entry rule of `actions.rs`. A queued command also
+retires an old refusal banner and cannot change the document after the
+frame counts were read.
+
+**Dropped.** Calling `State::regenerate_program` from the pane.
+
+**Cost to change.** One match arm in `State::run_action`.
+
+## #6853 - Drill refuses a stored hole with part solid over its mouth
+
+**Decided.** `generate` for a mill Drill now checks each stored Z hole
+against the model before the cycle is made
+(`camcraft_motion::drilling::stored_holes_in_air`,
+`crates/motion/src/drilling/stored_solid.rs`, called from the Drill Z arm of
+`crates/app/src/operation/generate.rs`). A vertical probe on the hole
+axis counts facet crossings (parity). If there is a run of part solid longer
+than 0.05 mm above the hole's stored entry Z, the operation is refused. The
+message names the hole (its index, XY and diameter), its entry Z and the Z
+span of the solid, and tells the user to detect the holes again. It does not
+tell the user to raise the R plane. The check runs before the R-plane law,
+so R 6 and R 14 get the same refusal.
+
+- The solid is the part. That is the source model when it is a part
+  (`part_solid`), with each body of a multi-model selection read on its own.
+  When the source is the stock, it is the kept parts. A stock source with
+  no kept part has nothing to judge.
+- Three probe lines stand 1 µm off the axis at odd angles. The axis can
+  pass exactly through a facet vertex (a cone tip), where one crossing
+  count is not defined. How a probe line is read is in the section
+  "Boundary rule" below (it replaced the first two-of-three vote).
+- A probe that reads an odd crossing count (an open mesh) gives no verdict
+  for its line, so a leaky mesh does not refuse a good hole. The other
+  laws (R plane, reach, verify) still apply.
+- Lathe axial holes and cross (radial) holes are not changed. They have
+  their own doors (`axial_doors`, `cross_drill`).
+
+**Why.** The stored list is kept on purpose, so that a model edit cannot
+silently redefine a hole (`HoleDto` doc). Until now nothing checked that the
+list still fits the model. A stale or hand-typed hole drilled from R through
+the solid over its stored mouth with status ok, and only the break-through
+notes showed. The R-plane refusal at R 6 gave advice that led straight to
+that gouge. The stored entry Z is the list's own claim of where material
+starts on the hole; part solid above it means the list is wrong for this
+model.
+
+**Dropped.**
+- Refuse any part solid on the axis above the hole floor (the first draft).
+  The quick gate showed that it refuses a pinned workflow: a hole entered by
+  hand on a blank model (the model is the plate, the hole is not modelled),
+  in `bore_cycle`, `drill_prior`, `drill_prior_kinds`, `drill_reach` and
+  `drilling_cross`. Whether a hand-entered hole may drill a model that has
+  no hole is a separate product question. This PR keeps that behaviour and
+  closes the case of the issue, where the solid stands over the stored
+  mouth.
+- Run hole recognition again in `generate` and match the stored list
+  against it. Recognition reads the whole mesh, folds counterbores, and has
+  its own tolerances. A match by XY and radius would refuse holes that the
+  user moved or typed by hand on purpose, and it costs one full recognition
+  for each generate.
+- Sample points along the axis with a skew ray for each point. One vertical
+  line gives all crossings in one pass over the facets.
+
+**Cost to change later.** Small: one module and one call in the Drill Z arm
+of `generate.rs`. To refuse solid below the mouth as well (a hand-entered
+hole in a blank model), change the start of the probe from `entry_z` to
+`floor_z` in `judge_axis` and update the five suites above.
+
+## Kept parts of a stock source are judged one part at a time (review of #6870)
+
+**Chosen.** `keep_law::parts_in_stock` returns the facet range of each kept
+part beside the concatenated facets, and the job carries the ranges
+(`GenJob::keep_bodies`). The stock-source arm of the Drill passes them to
+`stored_holes_in_air`, as the part-source arm passes `Material::bodies`.
+Why: crossing parity reads one closed body. Two kept parts in one place
+doubled each crossing, and the pairs became zero-length runs, so the hole
+passed (the review probe at `d368f0c`).
+
+**Dropped.**
+- Signed crossings (a winding number) over the concatenated mesh. That
+  needs a consistent facet winding, and an imported mesh does not promise
+  one; parity does not.
+- Split the concatenated mesh into connected parts by shared vertices. Two
+  copies of one part in one place share every vertex and would merge again.
+
+**Cost to change later.** Small: one more field on the job; each other
+reader of `keep_parts` ignores the ranges.
+
+## Boundary rule: a probe line is read only when it is clear of every edge (review 6323157415 of #6870)
+
+**Chosen.** A probe line gives a reading only when, in XY, it passes at
+least `PROBE_CLEAR` (1e-6 mm) from every edge and every vertex of every
+facet. A clear line meets each facet strictly inside or misses it, so each
+surface counts once and the crossing parity is exact. A line nearer than
+that to an edge or a vertex (a fan of facets meeting on it), or a facet with
+a non-finite vertex, reads "unsure" and gives no count. For each body:
+the first clear line that reads solid over the mouth refuses the hole by
+name; when no line is clear, the hole is refused as not judged ("facet edges
+of the model meet on the hole axis, so the solid over its entry Z cannot be
+judged"). A clear line that reads air or an open mesh lets the hole pass, as
+before. The `FLAT_AREA` skip of vertical facets is safe under this rule: a
+facet that holds a disc of radius `PROBE_CLEAR` has more XY area than
+`FLAT_AREA`.
+
+**Why.** The reviewer's mesh cut the top face and the bore ceiling on a grid
+that held all three probe points. Each probe met six facets at one vertex on
+each face; the inclusive barycentric test reported all six, and the parity
+pairing turned twelve hits into zero-length runs, so a drill through 6 mm of
+solid generated. The whole class (edge and vertex hits, for any offsets) is
+closed by never counting a line that touches an edge or a vertex, and the
+Prime Directive is kept by a visible refusal when no line can be counted.
+
+**Dropped.**
+- More fixed ray offsets: the review refused it, and any fixed set can be
+  put on a grid again.
+- Deduplicate coincident crossings by Z within a tolerance: it fixes a fan
+  at a vertex, but not an edge between a facet and a near-vertical facet,
+  and it merges real thin walls under the tolerance.
+- Simulation of simplicity (a symbolic perturbation with a half-open edge
+  rule on canonical edges): exact only with exact orientation predicates.
+  In floating point the signs around a vertex can still disagree, and
+  exact predicates would need a new dependency.
+- Two of three probes must agree (the first vote): with a clear-line
+  reading one clear line is exact, and an unsure line no longer counts as
+  a vote.
+
+**Moved.** The helper and its unit tests moved from `camcraft-app`
+(`operation/drill_solid.rs`) to `camcraft-motion` (`drilling/stored_solid.rs`,
+`drilling/tests_stored_solid.rs`): they use only `Hole`, geometry and
+`GenError`, and app holds the document only (`docs/process/code.md`). The
+world and operation tests stay in `crates/app/tests/drill_prior/stored_solid.rs`.
+No new crate dependency.
+
+**Cost to change later.** Small: the rule is `near_edge` and `judge_axis` in
+one module. A finer `PROBE_CLEAR` refuses fewer meshes as not judged; a
+coarser one is safer against rounding on very large coordinates.
+
+## #6876 - A refused generation is recorded on each surface, through one app helper
+
+**Decided:** `commands::record_refusal(world, history, name, err, read)` is
+the one landing of a refused generation. The GUI landing (`gen_worker/land.rs`),
+the MCP background lane (`mcp/background.rs`) and `script::generate::v_generate`
+(the script verb `cam.generate`, the synchronous MCP `generate` tool and the
+CLI `process` lane) call it. It writes `RecordGenerationFailure` as one undo
+step. `GenRead::Now` records against the live inputs (a synchronous run, or a
+refusal at staging). `GenRead::At(stamp)` records against the inputs that a
+staged worker read, so an edit while the worker ran gets no record, as in the
+GUI.
+
+**Why:** the post refuses `OpStatus::Failed` (#4480). Before this change only
+the GUI wrote the record. A refusal through MCP, the CLI or a script left the
+old cache with its success stamp. The operation then read `Stale` or `Ok`
+instead of `Failed`, and the post gave a different reason.
+
+**Dropped:**
+- A new `Command` that generates or records in one step. The success and the
+  failure are separate undo steps today in the GUI. One helper keeps that.
+- Recording in `RegenerateBatch` (the GUI "regenerate all"). It tries only
+  `Stale` operations, and a refused one stays `Stale`, so the post refuses it.
+  The record would change the status text only. Left for its own issue.
+
+**Cost to change later:** low. One function and its four callers.
+
+## #6880 - The blank document is one app function, and MCP gets `new_document`
+
+**What was decided.**
+
+- `world::blank_document(prev)` makes the blank document. It builds a
+  fresh `world::new_world()` and copies only the user's preferences (the
+  theme and the colour-vision remap, `world::carry_preferences`) from the
+  document that it replaces.
+- File > New in the window calls it, then retires the window's own state
+  through the same `reset_for_open` that Open uses.
+- MCP `new_document` calls it in a headless session and clears undo
+  history, the file path, the read-only flag and the disk stamp, the same
+  way `open_project` does.
+- The old in-place reset (`clear_named` plus one setter for each singleton)
+  is gone.
+
+**Why.**
+
+- A fresh world holds every document singleton at its default by
+  construction. No hand-kept list can miss one.
+- The old list had already missed six that the project file saves:
+  `PostOptions`, `PostScriptOptions`, `ProgramInfo`, `ActiveSetup`,
+  `WorkMaterialDef` and `RibbonPins`. A blank document kept them from the
+  last document.
+- Open already swaps in a fresh world (`new_world` + load), so the window
+  copes with a world swap.
+- Theme and colour vision are the user's preferences (#877). The project
+  file neither saves nor loads them, so they carry over, as on Open.
+
+**Unsaved changes (convention followed).**
+
+- The window's New keeps its prompt (`hold_if_unsaved`), which runs before
+  the command.
+- A live MCP session refuses `new_document` (`LIVE_REFUSED`), as it
+  refuses `open_project`: the tool would replace the user's document
+  without that prompt. The refusal names File > New.
+- A headless session does not check for unsaved changes, as
+  `open_project` does not. Its tool description says that unsaved changes
+  are not kept.
+- While a background `generate` runs, `new_document` is refused, as
+  `open_project` is, because it replaces the world where the worker's
+  result lands.
+
+**Considered and dropped.**
+
+- A `reset_document(world)` that resets each singleton in place, in the
+  existing world. It keeps the hand list that the issue names as the
+  defect.
+- A `Session::new_document`. The Session type is WP13 of #6875 and is not
+  built here. `blank_document` is the function that WP13 can call.
+- A `discard` or `force` flag for headless MCP. No headless tool has one
+  today. A flag would be a new convention, not this package's.
+
+**Side effects of the change.**
+
+- File > New now also resets the hole scan and frames the (empty) view,
+  as Open does.
+
+**Cost to change later.** Low. One function, with two callers.
+
+**Review fix: the 400-line files.** The new tool grew two MCP files that
+were already over 400 lines (`mcp/tools.rs` 441, `mcp/mod.rs` 416).
+
+- Chosen: split each along a domain seam. The tool library export and
+  import handlers and their schemas go to `mcp/tool_library_tools.rs`;
+  their two rows stay in the tool table, in the same place, so the tool
+  list and its order do not change. The JSON-RPC envelope (error codes,
+  `initialize`, the tool answer and error shapes) goes to `mcp/rpc.rs`,
+  and `mod.rs` imports it, so each `super::` path of the siblings stays.
+- Dropped: joining lines or statements to hide one line, which the rule
+  does not allow; moving the module declarations into a sibling module,
+  which changes every `super::<module>` path of the MCP tree.
+
+## #6883 - MCP-only checks move into the command constructors
+
+**Decided.**
+
+- The params patch (JSON merge patch, typed round trip, the unknown-key
+  refusal, the 2D Pocket `rest` group, the Contour links fields) and the
+  unread-stepover law (#5619) moved from `crates/app/src/mcp/` into
+  `crates/app/src/commands/operation/params_patch/`. Two new doors build
+  from a patch: `CreateOperation::with_params_patch` and
+  `EditOperationParams::with_params_patch`. MCP `add_operation` and
+  `edit_operation` call them and keep only argument parsing and the
+  wrapped-kind suggestion (#5802), which names an MCP call.
+- The unchanged-origin refusal is in `SetWcsOrigin::moved_for_setup`. MCP
+  `place_setup_origin` and the UI's Place origin both build it, so the UI
+  now refuses a second Place that changes nothing ("origin not placed:
+  setup '...' already holds that origin") in place of an empty undo step.
+- The finite-margin check already lived in the fit's door
+  (`stock_fit::check_kind`); MCP drops its `is_finite` copy and keeps the
+  number parse. A JSON number is never NaN or infinite, so no MCP reading
+  changes.
+- Refusals keep their text: a patch refusal is `CommandError::Needs`,
+  shown with no "invalid parameters:" prefix.
+- `nested_keys` moved with the patch; MCP's schema check (`unlisted`) and
+  the tool edit reach it through a `use` in `mcp/mod.rs`.
+
+**Why.** The issue's "Done means": each check is in an app constructor, the
+MCP tool gives the same refusal through it, no front end has its own copy.
+
+**Dropped.** Putting the origin check into `SetWcsOrigin::for_setup`: its
+other callers (the sheet job, the setup tools) never refused an unchanged
+placement, and a refusal there would change those paths. A new `CommandError`
+variant: `Needs` already prints the text as is, and `commands/mod.rs` is
+over 400 lines.
+
+**Cost to change.** Low: the doors are thin; a different front end calls
+them by name.
+
+## #6906 - A plan past the kernel facet cap: the doc and the refusal say so
+
+**Decided.**
+
+1. Route 1 of the issue is taken: the module doc of
+   `crates/geometry/src/step.rs` now says that the coarser re-mesh covers a
+   model that meshes and together passes the facet budget, and that a plan
+   already past the kernel's own facet cap (`MAX_MACHINING_TRIANGLES`) is
+   refused by name at the chord the cap allows and is never coarsened. The
+   doc of `crates/app/src/geometry/import/step.rs` says the same.
+2. The refusal itself is corrected, because the doc was not the only defect.
+   `MeshRefusal::TooLarge` fell into the catch-all `_ => ADVICE` arm of
+   `step/refusal.rs`, so a mesher limit was reported to the user as
+   "re-export the model": advice for a file that was read fine. It now has
+   its own arm, `FACET_CAP`, which says the bound is the mesher's and not a
+   fault in the file.
+3. `FACET_CAP` names no triangle count and offers no chord. The refusal text
+   already carries both counts (the plan and the cap) from the kernel's own
+   `Display`, and the importer has no user-facing chord to raise - the chord
+   cap is a fixed promise (`CHORD_CAP`, #689/#864). The way past the cap that
+   actually exists is fewer triangles, so the advice is to split the model
+   into bodies or to import an STL.
+4. One test pins it: `a_plan_past_the_facet_cap_is_said_as_a_limit_of_the_mesher`
+   in `step/refusal.rs`, on the reading of #4200 (a 31M-triangle plan against
+   the 30M cap). It is red without the arm. No fixture is needed, so the test
+   runs in milliseconds.
+
+**Why.**
+
+The refusal is safe today - it is named, not silent (Prime Directive), and
+this change keeps it named; it gates nothing differently. What was wrong is
+that a user with a heavy model was told their file was at fault and sent to
+re-export it, and the module doc promised a re-mesh that cannot run on this
+path. Both are fixed with words, no behaviour change, no kernel change.
+
+**Considered and dropped.**
+
+- Route 2 of the issue (retry a `TooLarge` refusal at a coarser chord) is
+  **not** taken. It hands out reduced fidelity by rule, which is the
+  fidelity-law family of #864/#2976/#689, and the issue states that it is
+  not a worker's call. It is also expensive on this path: each retry
+  re-plans the solid and is charged the 235-254 s of #4200, up to
+  `COARSEN_TRIES`, with the multi-gigabyte plan materialised each pass - and
+  `TooLarge` is raised only after `redivide`, so the cost is paid before the
+  refusal is seen. That work needs a maintainer decision and its own issue.
+- Lowering `MAX_MACHINING_TRIANGLES` in a test to reach the cap end to end
+  was dropped: the constant is used directly at its one refusal site, there
+  is no seam, and no STEP fixture in `testdata/models/` plans past 30M
+  triangles.
+- Rewording the sibling app-side `ADVICE` users (`mesh_open.rs`,
+  `model_fidelity.rs`) was dropped as out of scope: those refusals are not
+  cap refusals and their advice is accurate for their own cause.
+
+**Cost to change later.** Small: the wording lives in one constant and one
+match arm. If route 2 is later approved, the arm stays correct (the plan is
+still past the cap at the chord tried) and the doc sentence is the line to
+revisit, together with the decision that a cap refusal may coarsen.
+
+## #6920 - Regenerate the rough-finish and five-axis catalog pins after the #6860 determinism change
+
+**What was decided.** The two drifted golden cases (`3d/rough-finish`,
+`multiaxis/five-axis`) are regenerated to what current main builds. No code
+change. The change is attributed to PR #6860 (merge c330e9609, issue #4604),
+which made the shallow-edge support sampling in
+`crates/motion/src/finishing3d/scan.rs` host-independent by replacing
+platform libm `asin`/`sin`/`cos`/`hypot` with pure-IEEE polynomial series.
+
+**Why.** The pins were last realigned at 49bec0ae6 (PR #6748) and were green
+on the camcraft-local host there (10/10 heavy `example_catalog` tests). The
+same lane run at each flagged merge in between, oldest first, shows 9f934aa70
+(#6626) green and c330e9609 (#6860) red on exactly the four failing tests,
+with 9f934aa70 the merge immediately before c330e9609. The regenerated output
+at c330e9609 and e27a66b51 is byte-identical for both cases, so #6860 is the
+single cause and no later merge changed these programs further. The
+determinism fix is wanted: the new output is the host-independent one. The
+two cases' regen tests are heavy-lane `#[ignore]`, and #6860 regenerated only
+its own cases (`multiaxis/wrapped`, `first-continuous-4axis`), so the drift
+landed unnoticed.
+
+**What was considered and dropped.**
+- Reverting or patching #6860: dropped - it would re-admit host-dependent
+  output, the bug class #4604 fixed. The drift (arc endpoints at the 3rd
+  decimal, about 0.1 deg on tool-axis angles, about 1 % on composite feeds)
+  is small, in the deterministic direction, and #6860 passed its own gates.
+- Treating it as host drift (pins not reproducible on this host): dropped -
+  all 10 heavy tests are green at the regen point on camcraft-local, so the
+  pins were reproducible here before #6860.
+- #6798, #6757, #6626, #6828 as causes: dropped by measurement - each is
+  green in the chain, and the output does not move after #6860.
+
+**What it would cost to change later.** If a future determinism change moves
+these programs again, the same flow applies: name the merge, regenerate the
+pins, verify the heavy lane. The pins move by a few hundred bytes per event.
+
+# 6927: red main after train #6922
+
+## Update the two tests, revert no rider
+
+Chosen: change the two test pins. No product code changes.
+
+- #6605 (#2628) gave the bull nose an f32 twin on purpose, so the
+  program in `a_program_with_no_twin_op_keeps_the_layer_mode_off` had an
+  op for the layer. The test now runs one drill cycle, which has no
+  twin. It asserts the same things, and that the reason names the op.
+  A dovetail face is refused at create, so it could not be the fixture.
+- #6686 (#2220) made the tool table function `all(headless)` and chained
+  `nc_sim_tools::TOOL`. The drift walker looked for `fn all()` and for
+  `TOOLS` / `all` only. It now reads `fn all(`, follows a single `TOOL`
+  row too, and the Gate map names `app::mcp::nc_sim_tools`.
+
+Dropped: revert of #6605 or #6686 (neither behaviour is wrong).
+
+# 6934: undo after a Models click in an open operation
+
+Chosen: the Models click stays a selection. Selection is not on the undo
+timeline (`History::execute_ephemeral`). A one-step selection memory, kept
+only while an operation is open, lets the next Undo restore the old
+selection first. History is not touched, so a second Undo still undoes the
+real step.
+
+Dropped: making the click a history step (it would put selection on the
+timeline for every click); making Undo skip the operation step (it would
+skip a real step); a status line only (does not stop the deletion).
+
+Notes: a second Models click replaces the memory, so one Undo reverts only
+the last click. Redo does not re-apply a selection undo: the click was never a
+history step, so Ctrl+Z then Ctrl+Y does not round-trip a selection. The
+memory is dropped when another operation is open, when the selection is no
+longer the one that the click set, or when a history step came after it.
+
+## #6955 - Browser row progress and Cancel; Regenerate batch cancel and progress
+
+**Decided.**
+- An operation row in the Browser shows the generation words of that
+  operation in its state column: "42 %" when the generator announced a step
+  count, "busy" when it did not, and "wait" while it waits in the queue. The
+  words are short on purpose: the longer "Generating 42 %" cut the operation
+  name to one letter at the 248 pt Browser width (seen in the screenshots).
+  The Cancel glyph shows on hover or on the selected row. The kit reserves
+  the slot of an action whether it is drawn or not, so a row in work gives up
+  that width to its name. An idle row has no Cancel and keeps its width. To
+  return the slot would need a kit change; this PR accepts the reserved slot. The operation page, the
+  overlay and the Jobs tab keep their longer words. The row gets a Cancel
+  action ("Cancel generation of <name>") while it is in work.
+- Cancel of one row does what the Jobs tab does. A queued operation leaves the queue. The
+  running operation stops at its next cancel point and the queue goes on.
+  An operation of a Regenerate batch cancels the whole batch and keeps the
+  single operations that wait behind it (the overlay Cancel still clears
+  the queue, as before).
+- A Regenerate stale / all batch has one cancel flag for the whole batch and
+  one progress sink for each operation of the running round. Each parallel
+  task installs both on its own thread (`RegenerateRound::finish_watched`).
+  Cancel sets the flag. The batch is dropped, so no later round starts, and
+  the batch writes no path and no history entry. A completed batch still
+  lands as one undo unit.
+- Batch progress shows the round, the count of finished operations and the
+  elapsed time. A percentage shows only when the round has one operation and
+  its generator announced a total (owner decision O3 of the #4444 plan).
+- Cancel keeps no finished round (all-or-nothing, owner decision O4). A
+  result that comes after Cancel has no listener.
+- The Browser pass builds one snapshot of the generation words
+  (`State::generation_rows`), not one read for each row. It builds nothing
+  while no generation is in work. The snapshot is a map by operation name and
+  reads the sinks of a round in hand, so its cost grows with the operations in
+  work and not with rows times operations. The Cancel texts of a row are made
+  only for a row in work. The pass is named `ui/browser_live_rows` for the
+  frame-cost probe.
+
+**Why.** Owner decisions O1, O3 and O4 of the #4444 plan (slices S3 and
+S4): Regenerate All gets live progress and a real cancel, with no partial
+batch. The existing API is used as it is (`generation_progress_of`,
+`generation_word`, `generation_queued`, the cancel flag); no generator and no
+path kernel changes.
+
+**Dropped.**
+- A cache of the row words keyed on the program: the readings change on each
+  frame, so a cache has no useful key. One snapshot for each pass is the cost
+  bound instead.
+- A second Cancel flag for the program batch (`ProgramBatch`): the issue names
+  Regenerate stale / all only. The program batch keeps its overlay text.
+- A per-operation Cancel inside a batch: the batch is one undo unit, so
+  stopping one operation would change what the batch writes (O4).
+- Owner decision O5 (invalidate a landing result by input stamp, target
+  identity, previous state and run ownership) is slice S2 of #4444, not this
+  PR. This PR keeps the existing `still_current` check.
+
+**Cost to change.** Small. The words are in `gen_worker/rows.rs`; the Cancel
+action is in `browser_live.rs`; the batch handles are in `gen_batch/watch.rs`.
+
+## #6990 - red main: an Undo of a Delete and a staged Regenerate All round
+
+Date: 2026-12-14. Taken by `maint-fix-6990` while fixing the red post-merge gate.
+
+### Decided
+
+- The test `a_deleted_staged_path_operation_makes_the_batch_stale` now expects the batch to
+  stay stale after the Undo of a Delete. #6980 decided that the restored operation is a new
+  target (`docs/decisions/4444-result-ownership.md`). No product code changes.
+
+### Why
+
+The test still expected the value-only rule from before #6980. The stricter rule discards a
+result that the user can generate again.
+
+### Dropped
+
+- A change of `RegenerateBatch::still_current` so that the old round lands again. It would
+  weaken the target identity check.
+
+### Cost to change
+
+Low: one assertion in one test.

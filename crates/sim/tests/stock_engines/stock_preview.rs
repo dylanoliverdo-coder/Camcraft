@@ -319,9 +319,10 @@ fn grazing_frame(stock: &Stock, deg: f64) -> Grazing {
                 continue;
             }
             // A sure hit: the ray crosses the box shrunk by a cell in
-            // X and Y (clear of the rounded edges) for at least two
-            // cells, so it meets the floor or a wall well inside.
-            let inner = slab(o, d, [m, m, 0.0], [10.0 - m, 10.0 - m, FACE_Z]);
+            // X, Y, and below the faced floor in Z (clear of the rounded
+            // edges) for at least two cells, so it meets the floor or a
+            // wall well inside.
+            let inner = slab(o, d, [m, m, 0.0], [10.0 - m, 10.0 - m, FACE_Z - m]);
             if inner.is_some_and(|(t0, t1)| t1 - t0 >= 2.0 * m) {
                 g.sure_hits += 1;
                 if !depth.is_finite() {

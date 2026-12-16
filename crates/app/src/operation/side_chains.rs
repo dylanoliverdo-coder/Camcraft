@@ -160,7 +160,7 @@ pub(super) fn side_chains(
     items: &[GeoSel],
     kind: &str,
 ) -> Result<Vec<Vec<Point3>>, GenError> {
-    let pts = super::selection::drive_chains(world, setup, items, kind)?;
+    let pts = super::selection::drive_chains(world, setup, items, kind, false)?;
     let labels: Vec<String> = items.iter().map(|g| crate::pick::geo_label(world, g)).collect();
     let (chains, _) = join_sides(&pts, &labels)?;
     Ok(chains)
@@ -188,7 +188,7 @@ pub fn rotary_guided_guides(world: &World, items: &[GeoSel]) -> Vec<Option<Strin
 fn group_names(world: &World, items: &[GeoSel], kind: &str, name: fn(usize) -> String) -> Vec<Option<String>> {
     let setup = crate::setup::active(world);
     let mut out: Vec<Option<String>> = vec![None; items.len()];
-    let pts = match super::selection::drive_chains(world, setup.as_deref(), items, kind) {
+    let pts = match super::selection::drive_chains(world, setup.as_deref(), items, kind, false) {
         Ok(pts) => pts,
         Err(_) => return out,
     };

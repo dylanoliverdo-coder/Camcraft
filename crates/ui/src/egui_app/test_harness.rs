@@ -43,7 +43,14 @@ impl<S> DerefMut for Harness<'_, S> {
 
 impl<S> Default for HarnessBuilder<S> {
     fn default() -> Self {
-        Self { inner: egui_kittest::Harness::<S>::builder().with_accessibility_check(false), check: true }
+        // #5962: bind the kit's weight families before the first pass, as
+        // the app does, so that a bare page draws the kit's own section
+        // and not the fallback heading. An app that sets its own fonts
+        // replaces these.
+        let inner = egui_kittest::Harness::<S>::builder()
+            .with_accessibility_check(false)
+            .with_context_setup(solidcraft_ui_kit::type_face::install_weight_families);
+        Self { inner, check: true }
     }
 }
 

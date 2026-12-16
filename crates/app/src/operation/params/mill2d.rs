@@ -186,7 +186,8 @@ impl OpParams {
                 feed,
                 plunge_feed,
                 climb,
-                tilt, picks: _
+                tilt, picks: _,
+                edge,
             } => {
                 wh(h, *clearance_z);
                 wh(h, *top_z);
@@ -197,6 +198,23 @@ impl OpParams {
                 h.write_u8(u8::from(*climb));
                 wh_opt(h, *retract_z);
                 wt(h, *tilt);
+                // #6509: an edge-follow record adds its whole self after a
+                // tag; a planar Trace (no record) keeps its earlier bytes.
+                if let Some(e) = edge {
+                    h.write_u8(0xE6);
+                    w(h, e.radial);
+                    w(h, e.depth);
+                    h.write_u8(e.side as u8);
+                    match e.keep {
+                        Some([a, b]) => {
+                            h.write_u8(1);
+                            for v in [a[0], a[1], b[0], b[1]] {
+                                w(h, v);
+                            }
+                        }
+                        None => h.write_u8(0),
+                    }
+                }
             }
             // The engrave twin (M2.4 B): the trace's bytes, the tag
             // at the head saying which name authored them.

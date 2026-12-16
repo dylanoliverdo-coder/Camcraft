@@ -83,6 +83,13 @@ impl<'a> Interpreter<'a> {
         matches!(self.comp.mode, Mode::Active(_))
     }
 
+    pub(crate) fn held_move_count(&self) -> usize {
+        match &self.comp.mode {
+            Mode::Active(held) => held.body.len() + 1,
+            _ => 0,
+        }
+    }
+
     /// True when `G40` has been read on a block without XY motion and awaits the cancel move or program end (#4785).
     fn comp_has_pending_cancel(&self) -> bool {
         matches!(&self.comp.mode, Mode::Active(h) if h.cancel.is_some())

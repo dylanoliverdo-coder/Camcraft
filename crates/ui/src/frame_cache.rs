@@ -11,6 +11,10 @@ use camcraft_app::geometry::Triangle;
 
 #[path = "rotary_axis_cache.rs"]
 mod rotary_axis_cache;
+#[path = "rest_sources_cache.rs"]
+mod rest_sources_cache;
+#[path = "drill_tip_cache.rs"]
+pub(crate) mod drill_tip_cache;
 
 const WORLD_VERTS_CAP: usize = 32;
 
@@ -56,6 +60,10 @@ pub(crate) struct FrameCache {
     /// The ground shadow mesh and the occlusion values (#2834).
     pub(crate) shade: crate::shade_cache::ShadeCache,
     pub(crate) rotary_axis: rotary_axis_cache::RotaryAxisCache,
+    /// The earlier operations a rest reading takes its stock from (#6386).
+    pub(crate) rest_sources: rest_sources_cache::RestSourcesCache,
+    /// #6370: the Drill page's depth summary lines.
+    pub(crate) drill_tip: drill_tip_cache::DrillTipCache,
     /// Each body's world bounds, for the triad and the floor (#5933).
     pub(crate) extents: crate::body_extent::BodyExtents,
 }

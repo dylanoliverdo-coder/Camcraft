@@ -11,11 +11,19 @@ use super::fields::*;
 use super::pass_start_row::{SLOT_NO_PASS_ORDER, no_pass_order_row};
 use camcraft_app::finishing3d::UnreachableEdges;
 
+// #6509: the Trace's edge-follow rows.
+#[path = "trace_edge_row.rs"]
+mod trace_edge_row;
+
 pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut Cx<'_>) {
     let (u, tab, op_ctx) = (cx.u, cx.tab, cx.op_ctx);
     let _ = (u, tab, op_ctx);
     #[allow(unused_variables)]
     let (side_note, auto_note, cycle_note, engrave) = (cx.side_note, cx.auto_note, cx.cycle_note, cx.engrave);
+    // #6509: a Trace may follow its picked 3D edges with a control point.
+    if tab == SEC_GEO && let OpParams::Trace { edge, .. } = params {
+        trace_edge_row::show(ui, u, edge);
+    }
     match params {
         OpParams::Slot {
             links,
@@ -107,6 +115,7 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
             plunge_feed,
             climb,
             tilt, picks: _,
+            edge: _,
         }
         | OpParams::Engrave {
             clearance_z,

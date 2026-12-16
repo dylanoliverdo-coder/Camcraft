@@ -142,6 +142,12 @@ fn run(ctx: &egui::Context, state: &mut State, leaves: &[Leaf], act: Act) {
         }
         // #5887: opens the Issues card at the row of its operation (and
         // selects the operation, as a click on the row does).
+        // #6955: stops the generation of that operation (the Jobs tab's rule).
+        Act::CancelGeneration(ix) => {
+            if let Some(Leaf::Op(name)) = leaf(ix) {
+                state.cancel_generation_of(&name);
+            }
+        }
         Act::ShowIssues(ix) => {
             if let Some(Leaf::Op(name)) = leaf(ix) {
                 click(state, Leaf::Op(name.clone()));

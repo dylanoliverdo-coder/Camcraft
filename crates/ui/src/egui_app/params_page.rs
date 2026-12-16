@@ -35,9 +35,13 @@ pub(super) struct Cx<'a> {
     pub slot_fit: &'a Option<Result<String, String>>,
     /// #1815: diameter of the currently selected tool for seeding rest params.
     pub tool_diameter: Option<f64>,
+    /// #6386: the earlier operations that supply a previous-operations rest.
+    pub rest_sources: Option<std::sync::Arc<str>>,
     /// #2528: the selected tool itself - Drill's Break-through from asks
     /// the generator's rule (`drilling::through_tip_run`) if it adds a point.
     pub tool: Option<&'a camcraft_app::tools::Tool>,
+    /// #6370: the Drill depth summary lines (cached on the draft's inputs).
+    pub drill_tip: Option<std::sync::Arc<crate::frame_cache::drill_tip_cache::TipLines>>,
     /// #6520: the selected tool's name, for a refusal that names it.
     pub tool_name: &'a str,
     /// #1864: current operation source for per-chain sketch overrides.
@@ -218,6 +222,7 @@ pub(super) fn params_fields(ui: &mut Ui, state: &mut State, tab: usize) {
         coolant: Default::default(),
         after: Default::default(),
         suppressed: false,
+        spindle_rpm: None,
     };
     // #1504: the Slot's picks, through the same law generation runs.
     let slot_fit = if matches!(&state.op_ui.params, OpParams::Slot { .. }) {
@@ -236,6 +241,7 @@ pub(super) fn params_fields(ui: &mut Ui, state: &mut State, tab: usize) {
             coolant: Default::default(),
             after: Default::default(),
             suppressed: false,
+            spindle_rpm: None,
         };
         operation::circular_fit_of(&state.world, &draft)
     } else {
@@ -246,6 +252,18 @@ pub(super) fn params_fields(ui: &mut Ui, state: &mut State, tab: usize) {
         .and_then(|t| model::tool_of(&state.world, t));
     let tool_diameter = tool.as_ref().map(|t| t.diameter);
     let tool_name = state.op_ui.tool.clone();
+    // #6386: the generator's own chain, only for a saved pocket that rests
+    // from the previous operations; a draft that does not exist has none.
+    let rest_sources = match &state.op_ui.params {
+        OpParams::Pocket { rest: Some(r), .. }
+            if tab == SEC_PASSES
+                && r.source == camcraft_app::machining2d::RestSource::PreviousOperations
+                && model::find_by_name(&state.world, &nm).is_some() =>
+        {
+            Some(state.frame_cache.rest_sources.read(&state.world, state.doc_version, &nm, op_ctx.as_deref()))
+        }
+        _ => None,
+    };
     let draft_src = state.op_ui.src();
     if tab == SEC_PASSES
         && matches!(
@@ -266,6 +284,7 @@ pub(super) fn params_fields(ui: &mut Ui, state: &mut State, tab: usize) {
         super::rotary_page::axis_readback(ui, u, axis);
     }
     let picks = if matches!(state.op_ui.params, OpParams::Deburr { .. } | OpParams::MultiAxisDeburr { .. }) { state.op_ui.geo.clone() } else { Vec::new() };
+    let drill_tip = super::holes_page::summary::cached(state, tab, op_ctx.as_deref(), tool.as_ref(), u);
     let mut cx = Cx {
         u,
         tab,
@@ -281,7 +300,9 @@ pub(super) fn params_fields(ui: &mut Ui, state: &mut State, tab: usize) {
         circle_fit: &circle_fit,
         slot_fit: &slot_fit,
         tool_diameter,
+        rest_sources,
         tool: tool.as_ref(),
+        drill_tip,
         tool_name: &tool_name,
         op_src: &draft_src,
         picks: &picks,

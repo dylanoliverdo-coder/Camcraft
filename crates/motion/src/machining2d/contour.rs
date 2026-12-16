@@ -39,6 +39,8 @@ pub(super) struct PreparedBand {
     /// The lead room's region when it is not `center`: `center` with the
     /// rings that another band cuts on a shared level fenced off (#2677).
     pub room: Option<Region>,
+    /// #2562: the tab cores of the bands below, which this band's cuts keep off (`tab_band`).
+    pub below: Vec<Vec<Point2>>,
 }
 
 pub(super) fn prepare_band(region: &Region, p: &ContourParams) -> Result<PreparedBand, GenError> {
@@ -79,7 +81,7 @@ pub(super) fn prepare_band(region: &Region, p: &ContourParams) -> Result<Prepare
             v
         })
         .collect();
-    Ok(PreparedBand { center, prog, loops, plan, room: None })
+    Ok(PreparedBand { center, prog, loops, plan, room: None, below: Vec::new() })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -94,6 +96,7 @@ pub(super) fn emit_band(
     lead_notes: &mut Vec<String>,
     tally: &mut FilletTally,
 ) -> Result<(), GenError> {
+    let promoted = super::contour_stay_default::promote(p, exit.is_some(), band.loops.len()); let p = promoted.as_ref().unwrap_or(p); // #6548
     let inside = p.side == Side::Inside;
     // The shared motion envelope: dive_link and substituted_dive read
     // their lifts and feeds through it, so the contour's arms speak
@@ -121,12 +124,9 @@ pub(super) fn emit_band(
     // and the next ring's, cut paths too (#1555: climb's leads cross it).
     let mut last_leads: Vec<Vec<Point2>> = Vec::new();
     let is_tabbed = |z: f64| p.tab_count > 0 && z < p.bottom_z + p.tab_height;
-    // #2480 / #2561: each ring's tab windows, fitted once (tab_bridge) and
-    // held against every other cut of the tabbed levels (tab_clear).
-    // Only a level that a ring is cut at holds its tabs against it.
-    let tab_levels: Vec<Vec<u64>> =
-        (0..band.loops.len()).map(|li| lad.ring(li).iter().filter(|&&z| is_tabbed(z)).map(|z| z.to_bits()).collect()).collect();
-    let mut fits = super::tab_clear::fit_loops(&band.loops, &tab_levels, pick, p, &legal);
+    // #2480 / #2561 / #2562: each ring's tab windows, fitted once (tab_bridge), held against every
+    // other cut of its tabbed levels (tab_clear) and kept off the tabs of the bands below (tab_band).
+    let (tab_levels, mut fits) = super::tab_band::band_fits(band, lad, pick, p, &legal);
     // The cut order, and where the stay-down link joins it (contour_link).
     let (sched, stay) = plan_links(p, lad, &band.plan, lead_notes);
     for (si, &(z, li)) in sched.iter().enumerate() {

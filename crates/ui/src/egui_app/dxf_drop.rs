@@ -32,8 +32,8 @@ pub(super) fn take(state: &mut State, file: &std::sync::Arc<dyn egui::DroppedFil
     let active = setup::active(&state.world);
     if sketch::face_frame(&state.world, active.as_deref()).is_none() {
         let a = if kind == "SVG" { "an" } else { "a" };
-        state.refuse_drop(format!(
-            "drop refused: {name} is {a} {kind} profile - make a stock first (Setup > Stock), then drop it to place it on the stock top"
+        state.fail("Drop", "drop refused", format!(
+            "{name} is {a} {kind} profile - make a stock first (Setup > Stock), then drop it to place it on the stock top"
         ));
         return;
     }
@@ -45,12 +45,12 @@ pub(super) fn take(state: &mut State, file: &std::sync::Arc<dyn egui::DroppedFil
         }
         match file.bytes() {
             Ok(data) => state.import_dxf(DxfSource::Bytes { name, data: data.into() }, None),
-            Err(why) => state.refuse_drop(format!("drop refused: {name} is not a readable file ({why})")),
+            Err(why) => state.fail("Drop", "drop refused", format!("{name} is not a readable file ({why})")),
         }
     }
     #[cfg(target_arch = "wasm32")]
-    state.refuse_drop(format!(
-        "drop refused: {name} - placing a dropped {kind} profile is not supported in the browser yet; use Setup > Stock > Add DXF profile in the desktop app"
+    state.fail("Drop", "drop refused", format!(
+        "{name} - placing a dropped {kind} profile is not supported in the browser yet; use Setup > Stock > Add DXF profile in the desktop app"
     ));
 }
 

@@ -3,10 +3,7 @@
 
 use egui::{Rect, RichText, Sense, Ui};
 
-use camcraft_app::model;
-use camcraft_app::operation;
-
-use crate::state::{CommandKind, State};
+use crate::state::State;
 
 use crate::egui_app::icons::IconSet;
 use crate::egui_app::theme::Tokens;
@@ -21,16 +18,7 @@ pub fn status(ui: &mut Ui, state: &mut State, pal: &Tokens, icons: Option<&IconS
     // its top edge, not on the lighter header ground of the ribbon.
     ui.painter().rect_filled(rect, 0.0, pal.ink);
     ui.painter().hline(rect.x_range(), rect.top() + 0.5, egui::Stroke::new(1.0, pal.border));
-    // M3.1 C: the batch fix rides the bar whenever a revision has left
-    // operations Stale - the tree marks them, the page says why, this is
-    // the one click that brings the job current.
-    let stale = model::named_entities(&state.world)
-        .into_iter()
-        .filter(|(_, e)| {
-            model::is_operation(&state.world, e)
-                && operation::status_of(&state.world, e) == operation::OpStatus::Stale
-        })
-        .count();
+    let stale = state.gen_jobs.counts.stale;
     ui.horizontal(|ui| {
         // The widgets stand at the strip's right end (#157: the Debug info
         // door must stay reachable).
@@ -57,7 +45,7 @@ pub fn status(ui: &mut Ui, state: &mut State, pal: &Tokens, icons: Option<&IconS
             if stale > 0 {
                 let button = ui.button(format!("Regenerate all stale ({stale})"));
                 if button.clicked() {
-                    state.pending.push_back(CommandKind::RegenerateAll);
+                    crate::regenerate_actions::regenerate_stale(state);
                 }
             }
         });

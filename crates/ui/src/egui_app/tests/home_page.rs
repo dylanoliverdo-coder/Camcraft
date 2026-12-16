@@ -186,7 +186,7 @@ fn a_click_on_a_missing_recent_is_refused_by_name_and_opens_nothing() {
     h.get_by_label("gone.camproj").click();
     h.run_steps(3);
     let st = &h.state().state;
-    assert!(st.status.contains("gone.camproj") && st.status.contains("missing"), "refused by name: {}", st.status);
+    assert!(st.reason_only_in_card("gone.camproj") && st.reason_only_in_card("missing"), "refused by name: {}", st.issues_view.reasons.text());
     assert!(st.unsaved_prompt.is_none(), "no prompt: nothing was opened");
     assert_eq!(st.project_path, None, "no project opened");
     assert_eq!(st.doc_version, before, "the document did not change");

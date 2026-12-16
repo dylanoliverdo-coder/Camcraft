@@ -35,6 +35,8 @@ pub(in crate::egui_app) fn enabled(c: Cmd, state: &State) -> bool {
         Cmd::Undo => state.history.can_undo(),
         Cmd::Redo => state.history.can_redo(),
         Cmd::Run => state.selected_operation().is_some(),
+        Cmd::RegenerateStale => state.gen_jobs.counts.stale != 0,
+        Cmd::RegenerateAll => state.gen_jobs.counts.any,
         Cmd::Delete => state.has_selection(),
         // The family gate by pairing (M3.2 E, M5.2 A) is the command
         // door's law; since M6.2 the ribbon's plan already hides
@@ -77,6 +79,8 @@ pub(in crate::egui_app) fn disabled_reason(c: Cmd, state: &State) -> Option<&'st
         Cmd::Undo => Some("Nothing to undo"),
         Cmd::Redo => Some("Nothing to redo"),
         Cmd::Run | Cmd::Copy => Some("Select an operation first"),
+        Cmd::RegenerateStale => Some("No stale operations"),
+        Cmd::RegenerateAll => Some("No operations to regenerate"),
         Cmd::Delete => Some("Select something first"),
         Cmd::Simulate | Cmd::Deviate => Some("Generate a toolpath first"),
         Cmd::Paste => Some("Copy an operation first"),
@@ -291,6 +295,8 @@ pub(in crate::egui_app) fn icon_of(c: Cmd) -> Option<Icon> {
         Cmd::Undo => Some(Icon::Undo),
         Cmd::Redo => Some(Icon::Redo),
         Cmd::Run => Some(Icon::Generate),
+        Cmd::RegenerateStale => Some(Icon::BadgeStale),
+        Cmd::RegenerateAll => Some(Icon::OpGroup),
         Cmd::Delete => Some(Icon::Delete),
         Cmd::Frame => Some(Icon::FrameAll),
         Cmd::Paths => Some(Icon::Toolpaths),

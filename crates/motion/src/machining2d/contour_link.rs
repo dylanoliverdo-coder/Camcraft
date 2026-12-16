@@ -49,6 +49,9 @@ pub(super) enum Stay {
 /// Laps the ramp needs to descend `dz` along a ring of length `len` at
 /// no more than `angle_deg`; `None` when the ring cannot hold it.
 pub(super) fn ramp_laps(len: f64, dz: f64, angle_deg: f64) -> Option<usize> {
+    if !crate::links::valid_ramp_angle(angle_deg) {
+        return None;
+    }
     let tan = angle_deg.to_radians().tan();
     if !(len.is_finite() && len > 1e-6 && dz.is_finite() && dz >= 0.0 && tan.is_finite() && tan > 0.0) {
         return None;
@@ -363,5 +366,18 @@ fn keep_down_proof(
         Ok(())
     } else {
         Err(crate::links::NOT_PROVED)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ramp_laps;
+
+    #[test]
+    fn ring_ramp_laps_rejects_an_invalid_angle_before_tangent_math() {
+        assert_eq!(ramp_laps(20.0, 10.0, 45.0), Some(1));
+        for angle in [0.0, 90.0, 269.0, f64::NAN] {
+            assert_eq!(ramp_laps(20.0, 10.0, angle), None, "{angle}");
+        }
     }
 }

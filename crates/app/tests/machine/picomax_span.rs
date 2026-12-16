@@ -9,6 +9,7 @@
 //! Provenance: our own reading of slide geometry; the Picomax manual strokes
 //! in `assets/machines/fehlmann-picomax55.mch`.
 
+use camcraft_app::machine::library::{MachineEntry, MachineSource};
 use camcraft_app::{
     commands::{AddTool, CreateOperation, GenerateOperation, History, ImportModel, LoadMachine, SetStock},
     geometry::{IDENTITY_Q, Point3, cube},
@@ -145,4 +146,61 @@ fn a_stroke_on_a_rotary_axis_refuses_the_file_by_axis_name() {
     assert!(give_stroke(&mut file["kinematics"]["default"], "A"), "the A axis part is in the file");
     let e = machine::parse_mch(&file.to_string()).expect_err("a rotary stroke is refused");
     assert!(e.contains("axis A") && e.contains("rotary"), "{e}");
+}
+
+#[test]
+fn the_picomax_shows_the_stroke_the_span_check_judges_and_keeps_its_band() {
+    // #6595: the readout and the check read one value. No readout shows -147..147 as the travel.
+    let world = new_world();
+    History::default().execute(&world, LoadMachine::builtin(&world, NAME).expect("the built-in Picomax"));
+    let (_, m) = machine::of(&world);
+    let m = m.expect("mounted");
+    let ax = |n: &str| m.axes.iter().find(|a| a.name == n).expect("axis").clone();
+    assert_eq!(ax("Z").readout(), "stroke 147 mm");
+    assert_eq!(ax("X").readout(), "stroke 500 mm");
+    assert!(ax("Z").readout_detail().contains("up to 147 mm either way"));
+    // The check result is unchanged: the band is still -L..L about the work origin.
+    assert_eq!(ax("Z").travel, Some((-147.0, 147.0)));
+    assert_eq!(ax("X").travel, Some((-500.0, 500.0)));
+    // The span check judges the number that the readout shows.
+    let c = checked(&face_on_the_picomax(600.0));
+    let shown = ax("X").shown_stroke().expect("stroke");
+    assert!(
+        c.problems.iter().any(|p| p.contains(&format!("the slide is {shown:.3} mm long"))),
+        "{:?}",
+        c.problems
+    );
+}
+
+// #6595: the machine library sheet reads an axis stroke as "stroke N mm" with the
+// derived band explained, only where a check judges it and only for a mm file.
+const PICOMAX: &str = include_str!("../../../../assets/machines/fehlmann-picomax55.mch");
+
+fn row(text: &str, axis: &str) -> String {
+    let e = MachineEntry::from_text("t", MachineSource::File("t.mch".into()), text);
+    let g = e.groups.iter().find(|g| g.title == "Axes").expect("an Axes group");
+    g.rows.iter().find(|(n, _)| n == axis).map(|(_, v)| v.clone()).unwrap_or_else(|| panic!("no {axis} row: {:?}", g.rows))
+}
+
+#[test]
+fn the_sheet_shows_the_picomax_z_as_its_stroke_not_as_minus_to_plus() {
+    let z = row(PICOMAX, "Z");
+    assert!(z.starts_with("linear, stroke 147 mm (from the work origin: up to 147 mm either way; one program spans at most 147 mm)"), "{z}");
+    assert!(!z.contains("-147"), "{z}");
+}
+
+#[test]
+fn an_inch_file_keeps_the_old_travel_wording() {
+    // The sheet shows the file's own unit; the wording names mm, so it is not used.
+    let z = row(&PICOMAX.replace(r#""length": "mm""#, r#""length": "inch""#), "Z");
+    assert!(z.starts_with("linear, travel -147 .. 147 in"), "{z}");
+    assert!(!z.contains("stroke"), "{z}");
+}
+
+#[test]
+fn a_linear_axis_that_no_check_judges_shows_no_stroke() {
+    // A stroke on W is parsed, but check_span judges X, Y and Z only.
+    let w = row(&PICOMAX.replace(r#""id": "z", "name": "Z""#, r#""id": "z", "name": "W""#), "W");
+    assert!(w.starts_with("linear, travel -147 .. 147"), "{w}");
+    assert!(!w.contains("stroke"), "{w}");
 }

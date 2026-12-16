@@ -938,6 +938,18 @@ function onProbeGuard() {
   compRefuse("a protected probe move");
   if (!xyFirst(properties.StartX, properties.StartY, properties.StartZ, true)) return;  // #1633: refused - the move is not written
   var p = properties;
+  // #6755 (as #6704 for Mazak): no axis moves - the tool already stands
+  // at the target, so there is nothing to protect. A measuring move of
+  // no length (MEAS=1) and its contact check guard nothing; neither is
+  // written.
+  var to = [p.X, p.Y, p.Z], from = [p.StartX, p.StartY, p.StartZ], moves = false;
+  for (var ai = 0; ai < 3; ai++) {
+    if (!(has(from[ai]) && Math.abs(to[ai] - from[ai]) < 1e-6)) moves = true;  // not an axis that holds still
+  }
+  if (!moves) {
+    note("PROTECTED PROBE MOVE OF NO LENGTH - NOT WRITTEN");
+    return;
+  }
   block(["MEAS=1", "G1", wo("X", p.X, orgX), wo("Y", p.Y, orgY), wo("Z", p.Z, orgZ), fw(p.Feed)]);
   stopAlarm("$AC_MEA[1]==1", 65002, "PROBE HIT ON POSITIONING");
 }

@@ -168,7 +168,7 @@ fn a_boss_is_an_island_and_is_lifted_over_even_under_cut_air() {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     let region = camcraft_app::operation::region_of(&world, &op).expect("the top face's region");
     assert_eq!(region.loops().len(), 2, "the plate's top around the boss: an outer and the boss's hole");
@@ -252,7 +252,7 @@ fn an_open_mesh_rim_pick_faces_the_whole_top_with_no_phantom_holes() {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     let region = camcraft_app::operation::region_of(&world, &op).expect("the rim's region");
     let areas: Vec<f64> = region.loops().iter().map(|l| l.area()).collect();

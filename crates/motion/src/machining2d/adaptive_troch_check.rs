@@ -9,7 +9,7 @@ use crate::cl::{MoveKind, PathBuilder, Toolpath, lattice};
 use crate::geo2d::{Point2, Region};
 use crate::geometry::Point3;
 
-use super::adaptive_troch::AdaptiveTrochParams;
+use super::adaptive_troch::{AdaptiveTrochParams, CONFINE_TOL};
 use super::adaptive_troch_clean::{CleanChain, emit_cleanup, plan_cleanup_step};
 use super::face::GenError;
 use super::pocket::PocketParams;
@@ -110,12 +110,74 @@ fn nearest_feed(path: &Toolpath, q: Point3) -> Option<usize> {
     best.map(|(i, _)| i)
 }
 
-/// XY distance from `q` to the segment `a`-`b`.
-pub(super) fn seg_dist(q: Point3, a: Point3, b: Point3) -> f64 {
+/// XY distance and parameter `t` in `[0, 1]` of `q` projected onto `a`-`b`.
+fn proj(q: Point2, a: Point3, b: Point3) -> (f64, f64) {
     let (dx, dy) = (b.x - a.x, b.y - a.y);
     let len2 = dx * dx + dy * dy;
     let t = if len2 > 1e-18 { (((q.x - a.x) * dx + (q.y - a.y) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
-    (q.x - (a.x + t * dx)).hypot(q.y - (a.y + t * dy))
+    ((q.x - (a.x + t * dx)).hypot(q.y - (a.y + t * dy)), t)
+}
+
+/// XY distance from `q` to the segment `a`-`b`.
+pub(super) fn seg_dist(q: Point3, a: Point3, b: Point3) -> f64 {
+    proj(Point2::new(q.x, q.y), a, b).0
+}
+
+fn point3_at(pts: &[Point3], q: Point2) -> Point3 {
+    let mut best = (f64::INFINITY, pts[0].z);
+    for w in pts.windows(2) {
+        let (d, t) = proj(q, w[0], w[1]);
+        if d < best.0 {
+            best = (d, w[0].z + t * (w[1].z - w[0].z));
+        }
+    }
+    Point3::new(q.x, q.y, best.1)
+}
+
+fn chain_outside(pts: &[Point3], grown: &Region) -> Result<Option<Point3>, GenError> {
+    if pts.is_empty() {
+        return Ok(None);
+    }
+    for &q in pts {
+        if !grown.contains(Point2::new(q.x, q.y)) {
+            return Ok(Some(q));
+        }
+    }
+    if pts.len() >= 2 {
+        let xy: Vec<Point2> = pts.iter().map(|q| Point2::new(q.x, q.y)).collect();
+        if let Some(s) = grown.clip_polyline(&xy, false)?.into_iter().find(|s| s.len() >= 2) {
+            let mid = Point2::new(0.5 * (s[0].x + s[1].x), 0.5 * (s[0].y + s[1].y));
+            return Ok(Some(point3_at(pts, mid)));
+        }
+    }
+    Ok(None)
+}
+
+/// The first cutter-centre point of a cutting move of `path` outside
+/// `center` (grown by [`CONFINE_TOL`]), if any.
+pub(super) fn confined(path: &Toolpath, center: &Region) -> Result<Option<Point3>, GenError> {
+    let grown = center.offset(CONFINE_TOL)?;
+    let mut chain: Vec<Point3> = Vec::new();
+    for m in &path.moves {
+        if m.kind == MoveKind::Rapid {
+            if let Some(at) = chain_outside(&chain, &grown)? {
+                return Ok(Some(at));
+            }
+            chain.clear();
+            continue;
+        }
+        for (a, b) in m.segments3(0.01) {
+            if chain.last() != Some(&a) {
+                if let Some(at) = chain_outside(&chain, &grown)? {
+                    return Ok(Some(at));
+                }
+                chain.clear();
+                chain.push(a);
+            }
+            chain.push(b);
+        }
+    }
+    chain_outside(&chain, &grown)
 }
 
 /// Plan clean-up passes and measure their radial engagement against a single-level

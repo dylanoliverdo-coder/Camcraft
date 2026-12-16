@@ -114,9 +114,9 @@ impl OpParams {
         if let Some(why) = self.pick_refusal() {
             return Some(why);
         }
-        // #3745 / #4720 / #5098 / #4719: the approach distance, the plunge's
-        // feed-start height and the vertical retract feed, by name.
-        if let Some(why) = self.approach_or_feed_start_refusal().or_else(|| {
+        // #3745 / #4720 / #5098 / #4719 / #6548: name invalid approach distances,
+        // feed-start heights, vertical retract feeds and Auto link parameters.
+        if let Some(why) = self.link_param_refusal().or_else(|| {
             self.links()
                 .and_then(|l| camcraft_motion::fed_retract::retract_feed_refusal(l.approach.retract_feed))
                 .map(str::to_owned)

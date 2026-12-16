@@ -101,6 +101,7 @@ fn op_full(env: &Env, key: &str, e: &flecs_ecs::prelude::Entity, status: operati
         "tool": op.as_ref().map(|o| o.tool.clone()),
         "source": op.as_ref().map(|o| src_view(&o.src)),
         "coolant": op.as_ref().and_then(|o| serde_json::to_value(o.coolant).ok()),
+        "spindle_rpm": op.as_ref().and_then(|o| o.spindle_rpm),
         "after": op.as_ref().map(|o| o.after),
         "status": api::st_str(status),
         "warnings": warnings,

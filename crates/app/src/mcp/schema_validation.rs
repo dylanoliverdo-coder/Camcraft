@@ -5,7 +5,7 @@ use super::tools;
 use serde_json::Value;
 
 pub(super) fn arguments(name: &str, args: &Value) -> Result<(), String> {
-    let tool = tools::list()
+    let tool = tools::list(false)
         .into_iter()
         .find(|t| t["name"].as_str() == Some(name))
         .ok_or_else(|| format!("unknown tool '{name}'"))?;

@@ -175,7 +175,7 @@ fn a_pick_on_a_setup_row_activates_that_setup() {
 fn a_kit_menu_near_the_right_edge_stays_inside_the_window() {
     use solidcraft_ui_kit::browser::BrowserState;
     let rows = vec![tree_rows::Row {
-        label: "Contour1".into(), suffix: String::new(), kind: tree_rows::Kind::Op, icon: None, state: None, selected: false, hidden: false, depth: 1,
+        label: "Contour1".into(), suffix: String::new(), kind: tree_rows::Kind::Op, icon: None, state: None, live: None, selected: false, hidden: false, depth: 1,
     }];
     let leaves = vec![Leaf::Op("Contour1".into())];
     let menus = |_: usize| {

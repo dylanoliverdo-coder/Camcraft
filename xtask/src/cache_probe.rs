@@ -5,7 +5,9 @@
 //! (`RUSTC_WRAPPER`; an empty value means no wrapper) and the sccache README (each client call talks to
 //! the one local server).
 
-use std::path::Path;
+use std::fs::File;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -122,3 +124,161 @@ pub fn gate_env() -> Vec<(&'static str, String)> {
     }
     env
 }
+
+/// Phrases in sccache stderr that identify a server/transport failure rather than a compiler or Clippy error.
+const TRANSPORT_SIGNS: [&str; 10] = [
+    "Failed to read response header",
+    "Failed to send data to or receive data from server",
+    "The server looks like it shut down unexpectedly",
+    "Connection reset by peer",
+    "Connection refused",
+    "Broken pipe",
+    "unexpected end of file",
+    "early eof",
+    "An existing connection was forcibly closed by the remote host",
+    "The pipe is being closed",
+];
+
+/// Returns the matching sccache transport phrase when `log` shows a real sccache client failure: a line
+/// starting `sccache: error:` and a transport phrase on a line starting `sccache: ` (the client prints
+/// `sccache: error: ...` then `sccache: caused by: ...`). Returns `None` when the log shows that a test
+/// harness ran ([`test_harness_ran`]; cargo builds every target before it runs a test, so a wrapper
+/// failure stops before any test) or carries a rustc/Clippy diagnostic ([`has_diagnostic`]), even when
+/// that output quotes the client lines. Cargo's own `error: could not compile` does not count: cargo
+/// prints it after a wrapper failure too.
+pub fn transport_reason(log: &str) -> Option<&'static str> {
+    let client: Vec<&str> = log.lines().map(str::trim).filter(|l| l.starts_with("sccache: ")).collect();
+    if !client.iter().any(|l| l.starts_with("sccache: error:")) || test_harness_ran(log) || has_diagnostic(log) {
+        return None;
+    }
+    TRANSPORT_SIGNS.into_iter().find(|sign| client.iter().any(|l| l.contains(sign)))
+}
+
+/// True when `log` has output of a test harness: `running N tests`, `test result:`, cargo's
+/// `Running unittests ...`/`Running tests/...` (not a verbose ``Running `rustc ...` `` line),
+/// `Doc-tests `, nextest's `Starting N tests`, or a `test <name> ... ok|FAILED|ignored` line.
+fn test_harness_ran(log: &str) -> bool {
+    let counted = |rest: Option<&str>| {
+        rest.is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()) && r.contains(" test"))
+    };
+    log.lines().map(str::trim).any(|l| {
+        counted(l.strip_prefix("running "))
+            || counted(l.strip_prefix("Starting "))
+            || l.starts_with("test result:")
+            || l.starts_with("Doc-tests ")
+            || l.strip_prefix("Running ").is_some_and(|r| !r.starts_with('`'))
+            || (l.starts_with("test ")
+                && [" ... ok", " ... FAILED", " ... ignored"].iter().any(|s| l.contains(s)))
+    })
+}
+
+/// True when `log` has a rustc or Clippy diagnostic: an `error[E....]` code line or a `--> file:line:col`
+/// span line (rustc and Clippy diagnostics carry spans; sccache client errors do not).
+fn has_diagnostic(log: &str) -> bool {
+    log.lines().map(str::trim).any(|l| l.starts_with("error[E") || l.starts_with("--> "))
+}
+
+/// True when `env` (plus `inherited` `RUSTC_WRAPPER` when `env` does not set `RUSTC_WRAPPER`) runs rustc
+/// through sccache. Returns `false` when `env` cleared `RUSTC_WRAPPER` (for example `off()`).
+pub fn uses_sccache(env: &[(&str, String)], inherited: Option<&str>) -> bool {
+    match env.iter().rev().find(|(k, _)| *k == "RUSTC_WRAPPER") {
+        Some((_, v)) => !v.is_empty() && is_sccache(v),
+        None => inherited.is_some_and(is_sccache),
+    }
+}
+
+/// Marks sccache broken for the rest of this gate run, so later steps build without it and probe no more.
+pub fn mark_broken() {
+    BROKEN.store(true, Ordering::Relaxed);
+}
+
+/// Parameters of one gate `cargo` call for [`run_cargo_with_retry`].
+pub struct CargoCall<'a> {
+    pub cargo_bin: &'a str,
+    pub env: Vec<(&'static str, String)>,
+    pub sccache_active: bool,
+    pub expect_fail: bool,
+    pub args: &'a [String],
+    pub dir: &'a Path,
+    pub log_path: &'a Path,
+    pub capture: Option<&'a Path>,
+    pub limit: Duration,
+}
+
+/// Output of one gate `cargo` step (with any single sccache-failure retry already resolved).
+pub struct CargoOutcome {
+    pub code: i32,
+    pub json: Option<Result<String, String>>,
+    pub stalled: bool,
+    pub log: String,
+}
+
+/// Path where a step's failed sccache log is preserved before retrying without `RUSTC_WRAPPER`.
+/// The suffix does not end in `.log`, so `--failed` (`select::failed_in_dir`) reads only the retry's log.
+pub fn failed_log_path(log: &Path) -> PathBuf {
+    let mut os = log.as_os_str().to_os_string();
+    os.push(".sccache-failed");
+    PathBuf::from(os)
+}
+
+/// Runs `direct::cargo`, and if sccache was active and failed with a transport error (not stalled, not
+/// `expect_fail`), calls `on_retry(reason)`, preserves `log_path` at [`failed_log_path`], and retries
+/// the exact same command once with [`off()`] (`RUSTC_WRAPPER=""`).
+pub fn run_cargo_with_retry(
+    call: CargoCall<'_>,
+    on_retry: impl FnOnce(&str),
+) -> Result<CargoOutcome, String> {
+    let create = |p: &Path| File::create(p).map_err(|e| format!("create {}: {e}", p.display()));
+    let (code, json, stalled) = crate::direct::cargo(
+        call.cargo_bin,
+        call.env,
+        call.args,
+        call.dir,
+        create(call.log_path)?,
+        call.capture,
+        call.limit,
+    )?;
+    let log = std::fs::read_to_string(call.log_path).unwrap_or_default();
+    let Some(reason) = (code != 0 && !stalled && !call.expect_fail && call.sccache_active)
+        .then(|| transport_reason(&log))
+        .flatten()
+    else {
+        return Ok(CargoOutcome { code, json, stalled, log });
+    };
+    on_retry(reason);
+    let _ = std::fs::rename(call.log_path, failed_log_path(call.log_path));
+    let mut retry_file = create(call.log_path)?;
+    let _ = writeln!(
+        retry_file,
+        "gate: retried without RUSTC_WRAPPER after sccache transport failure ({reason}) (#1690)"
+    );
+    let (code, json, stalled) = crate::direct::cargo(
+        call.cargo_bin,
+        off(),
+        call.args,
+        call.dir,
+        retry_file,
+        call.capture,
+        call.limit,
+    )?;
+    let log = std::fs::read_to_string(call.log_path).unwrap_or_default();
+    Ok(CargoOutcome { code, json, stalled, log })
+}
+
+/// Runs one gate `cargo` step with [`run_cargo_with_retry`], disabling sccache for the rest of this run
+/// if a transport failure triggers the single retry.
+pub fn run_gate_cargo(step_name: &str, mut call: CargoCall<'_>) -> Result<CargoOutcome, String> {
+    let inherited = std::env::var("RUSTC_WRAPPER").ok();
+    call.sccache_active = uses_sccache(&call.env, inherited.as_deref());
+    run_cargo_with_retry(call, |reason| {
+        mark_broken();
+        println!(
+            "     compile cache: sccache failed during `{step_name}` ({reason}); retrying without it and disabling it for this run (#1690)"
+        );
+    })
+}
+
+// The retry tests are their own file: `main.rs` is at its line budget (400-line files).
+#[cfg(test)]
+#[path = "cache_retry_tests.rs"]
+mod cache_retry_tests;

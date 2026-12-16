@@ -10,6 +10,10 @@ use camcraft_app::{model, operation, project, world::new_world};
 use serde_json::json;
 use std::path::Path;
 
+// #5370: a Slot's authored line is judged as a Trace's is.
+#[path = "slot.rs"]
+mod slot;
+
 fn top_face_id(c: &mut Client, model: &str) -> String {
     let feats = c.ok("list_features", json!({ "model": model, "kinds": ["faces"] }));
     feats["faces"]

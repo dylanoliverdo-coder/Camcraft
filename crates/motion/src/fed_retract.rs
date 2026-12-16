@@ -83,6 +83,22 @@ pub fn lift_approach(b: &mut PathBuilder, target_z: f64, mat_top: f64, hop_z: f6
     lift_up(b, target_z, hz, a.retract_feed);
 }
 
+/// A fed lift held back for the next link (`up`: the height and the feed),
+/// posted before that link lifts to `target_z`: straight up from `b.at()`,
+/// to the held height or `target_z`, whichever is lower (#6797: a Circular
+/// ring with no room for its lead is left at feed, never by a rapid). No
+/// move when nothing was held or the tool stands at or over that height.
+pub fn feed_up(b: &mut PathBuilder, up: Option<(f64, f64)>, target_z: f64) {
+    let cur = b.at();
+    let Some((hz, feed)) = up else {
+        return;
+    };
+    let z = hz.min(target_z);
+    if z.is_finite() && feed.is_finite() && feed > 0.0 && z > cur.z + 1e-9 {
+        b.push(MoveKind::Feed, Point3::new(cur.x, cur.y, z), Some(feed));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,6 +112,23 @@ mod tests {
         assert_eq!(b.moves().len(), 1);
         assert_eq!(b.moves()[0].kind, MoveKind::Rapid);
         assert_eq!(b.moves()[0].to, Point3::new(10.0, 20.0, 5.0));
+    }
+
+    #[test]
+    fn a_held_fed_lift_feeds_straight_up_never_past_the_link_target() {
+        let mut b = PathBuilder::new(Point3::new(1.0, 2.0, -4.0));
+        feed_up(&mut b, None, 5.0);
+        assert!(b.moves().is_empty(), "nothing held: no move");
+        feed_up(&mut b, Some((1.0, 150.0)), 5.0);
+        assert_eq!(b.moves().len(), 1);
+        assert_eq!(b.moves()[0].kind, MoveKind::Feed);
+        assert_eq!(b.moves()[0].feed, Some(150.0));
+        assert_eq!(b.moves()[0].to, Point3::new(1.0, 2.0, 1.0));
+        feed_up(&mut b, Some((1.0, 150.0)), 5.0);
+        assert_eq!(b.moves().len(), 1, "already at the held height: no move");
+        let mut b = PathBuilder::new(Point3::new(1.0, 2.0, -4.0));
+        feed_up(&mut b, Some((9.0, 150.0)), 5.0);
+        assert_eq!(b.moves()[0].to.z, 5.0, "capped at the link's target");
     }
 
     #[test]

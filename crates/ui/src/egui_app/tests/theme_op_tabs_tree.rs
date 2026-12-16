@@ -241,7 +241,7 @@ fn browser_tree_and_pane_follow_theme_tokens() {
         suffix: suffix.into(),
         kind,
         icon,
-        state: None,
+        state: None, live: None,
         selected: false,
         hidden: false,
         depth,

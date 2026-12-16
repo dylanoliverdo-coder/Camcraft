@@ -21,6 +21,8 @@ use camcraft_app::units::Unit;
 use solidcraft_ui_kit::Action;
 
 use super::{fields, pages};
+#[path = "machine_stroke_row.rs"]
+pub(crate) mod machine_stroke_row;
 use crate::state::{CommandKind, State};
 use super::layout::{button, checkbox, list_row, text_field};
 
@@ -206,6 +208,8 @@ fn draw_axes(ui: &mut Ui, u: Unit, m: &mut Machine) {
                 list_row(ui, "..");
                 fields::num_named(ui, u, hi, &format!("Axis {ax} travel max"));
             }
+            // #6595: the stroke, not the derived band, is the axis travel.
+            machine_stroke_row::stroke_row(ui, a, i, u);
             list_row(ui, "res");
             opt(ui, &format!("Axis {ax} resolution"), |ui, v, n| fields::num_named(ui, u, v, n), &mut a.resolution);
             if !a.rotary {

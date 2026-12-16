@@ -185,7 +185,7 @@ fn the_settings_graphics_section_offers_the_line_widths_and_the_antialiasing() {
 fn the_graphics_choices_read_lightest_first() {
     let h = open_menu_kept(&temp_dir("order").join(FILE_NAME), &[1, 4]);
     for row in [&["1 pt", "1.5 pt", "2 pt", "3 pt"][..], &["Off", "2x", "4x"], &["Performance", "Quality"]] {
-        let x: Vec<f32> = row.iter().map(|l| h.get_by_role_and_label(egui::accesskit::Role::RadioButton, l).rect().min.x).collect();
+        let x: Vec<f32> = row.iter().map(|l| h.get_by_role_and_label(egui::accesskit::Role::Button, l).rect().min.x).collect();
         assert!(x.windows(2).all(|w| w[0] < w[1]), "{row:?} reads left to right: {x:?}");
     }
 }
@@ -221,6 +221,21 @@ fn an_offered_antialias_pick_is_kept_and_an_unoffered_one_is_disabled() {
     let mut h = open_menu_kept(&file, &[1, 4]);
     assert!(disabled(&h, "2x"), "2x is not offered on WebGPU's guaranteed counts");
     assert!(!disabled(&h, "Off") && !disabled(&h, "4x"));
+    // The reason of the unoffered count shows on hover (the kit's
+    // `disabled_reasons`); an offered count shows none.
+    h.ctx.all_styles_mut(|s| {
+        s.interaction.tooltip_delay = 0.0;
+        s.interaction.show_tooltips_only_when_still = false;
+    });
+    let why = settings::antialias_refusal(&h.state().state, Antialias::X2).expect("2x is refused here");
+    let pos = h.get_by_label("2x").rect().center();
+    h.hover_at(pos);
+    h.run_steps(3);
+    assert!(h.query_by_label(&why).is_some(), "2x names why it cannot be picked: {why}");
+    let pos = h.get_by_label("4x").rect().center();
+    h.hover_at(pos);
+    h.run_steps(3);
+    assert!(h.query_by_label(&why).is_none(), "an offered count shows no reason");
     h.get_by_label("Off").click();
     h.run_steps(2);
     assert_eq!(h.state().state.antialias, Antialias::Off);
@@ -244,4 +259,27 @@ fn a_pick_of_an_unoffered_count_is_refused_by_name_and_not_kept() {
     state.select_antialias(Antialias::X2);
     assert_eq!(state.antialias, Antialias::X2, "an offered count is kept");
     assert_eq!(view::load(&file).0.antialias, Antialias::X2);
+}
+
+/// The line width segments say what `line_label` says.
+#[test]
+fn the_line_width_segments_are_the_line_labels() {
+    let words: Vec<String> = LineWidth::ALL.iter().map(|&w| settings::line_label(w)).collect();
+    assert_eq!(words, crate::egui_app::settings_graphics::LINE_NAMES);
+}
+
+/// A click on the segment that is already chosen runs no pick: the status
+/// line stays and nothing is written.
+#[test]
+fn a_click_on_the_chosen_segment_runs_no_pick() {
+    let file = temp_dir("reclick").join(FILE_NAME);
+    let mut h = open_menu_kept(&file, &[1, 4]);
+    *h.state_mut().state.status = "sentinel status".to_owned();
+    for label in ["1.5 pt", "4x", "Performance"] {
+        h.get_by_label(label).click();
+        h.run_steps(2);
+        assert!(h.state().state.status.contains("sentinel status"), "{label}: the status line is kept");
+    }
+    super::settings_window::apply(&mut h);
+    assert!(!file.exists(), "nothing changed: nothing is written");
 }

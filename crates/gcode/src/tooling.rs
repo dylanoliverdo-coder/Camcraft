@@ -24,7 +24,7 @@ impl<'a> Interpreter<'a> {
                 line,
                 message: "M6 tool change requires a T tool number".to_string(),
             })?;
-            if !self.tools.contains(&new_tool) {
+            if self.seen_tools.insert(new_tool) {
                 self.tools.push(new_tool);
             }
             self.active_cycle = None;
@@ -99,6 +99,7 @@ impl<'a> Interpreter<'a> {
         next.work_origin = origin;
         (next.index_a, next.a_reversed) = (self.index_a, reversed);
         let prev = std::mem::replace(&mut self.current, next);
+        self.closed_section_moves = self.closed_section_moves.saturating_add(prev.move_lines.len());
         self.sections.push(prev.finish());
     }
 

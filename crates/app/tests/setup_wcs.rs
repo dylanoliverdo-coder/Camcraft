@@ -10,8 +10,8 @@
 //!
 //! Gate map (#196): covers app::posting (wcs_context, verification_report,
 //! post_setup, post_per_op), app::commands (SetSetupWorkOffset,
-//! CreateSetup), app::project (save, load, open), app::setup_sheet,
-//! app::setup_origin.
+//! CreateSetup, SetWcsOrigin), app::project (save, load, open),
+//! app::setup_sheet, app::setup_origin, app::mcp (align_tools).
 //! Lane shape (M4.4): all tests here run in seconds.
 
 use flecs_ecs::prelude::World;
@@ -309,4 +309,33 @@ fn the_setup_sheet_says_where_the_origin_is_in_words() {
     );
     // #2501: plain words, no coordinate notation.
     assert!(!sheet.contains("X0 Y0 Z0"), "{sheet}");
+}
+
+/// #6883: an origin the setup already holds is refused by the command's
+/// own door, so MCP and the Setups page give the same words.
+#[test]
+fn placing_the_origin_a_setup_already_holds_is_refused_by_the_command() {
+    let (world, mut h) = faced_block();
+    let at = Location { pos: Point3::new(5.0, 6.0, 7.0), rot: IDENTITY_Q };
+    h.execute(&world, SetWcsOrigin::moved_for_setup(&world, "Setup1", at).expect("a move"));
+    let door = SetWcsOrigin::moved_for_setup(&world, "Setup1", at).err().expect("refused");
+    assert_eq!(door.to_string(), "setup 'Setup1' already holds that origin");
+    let next = Location { pos: Point3::new(5.0, 6.0, 8.0), rot: IDENTITY_Q };
+    assert!(SetWcsOrigin::moved_for_setup(&world, "Setup1", next).is_ok(), "a real move is taken");
+
+    let mut s = camcraft_app::mcp::Server::new();
+    let mut call = |id: i64, name: &str, args: serde_json::Value| {
+        let msg = serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": args } });
+        let reply = s.handle(&msg).expect("a response");
+        let result = &reply["result"];
+        (result["isError"] == serde_json::json!(true), result["content"][0]["text"].as_str().unwrap_or_default().to_owned())
+    };
+    assert!(!call(1, "set_stock", serde_json::json!({ "box": { "dx": 60.0, "dy": 60.0, "dz": 20.0 } })).0);
+    assert!(!call(2, "add_setup", serde_json::json!({})).0);
+    let place = serde_json::json!({ "source": "stock_box", "point": "corner" });
+    let (err, text) = call(3, "place_setup_origin", place.clone());
+    assert!(!err, "{text}");
+    let (refused, text) = call(4, "place_setup_origin", place);
+    assert!(refused, "{text}");
+    assert_eq!(text, format!("place_setup_origin: {door}"), "MCP gives the door's words");
 }

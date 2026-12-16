@@ -127,12 +127,7 @@ fn place_setup_origin(env: &mut Env, a: &Map<String, Value>) -> Result<Value, St
         other => return Err(format!("\"source\" must be model_box, stock_box or vertex, got \"{other}\"")),
     };
     let location = crate::commands::place_setup_origin(&env.world, &setup, &at).map_err(cmd_err)?;
-    let previous = crate::setup::wcs_entity(&env.world, Some(&setup))
-        .and_then(|e| crate::model::transform_of(&env.world, &e));
-    if previous == Some(location) {
-        return Err(format!("setup '{setup}' already holds that origin"));
-    }
-    let cmd = SetWcsOrigin::for_setup(&env.world, Some(&setup), location).map_err(cmd_err)?;
+    let cmd = SetWcsOrigin::moved_for_setup(&env.world, &setup, location).map_err(cmd_err)?;
     env.history.execute(&env.world, cmd);
     let mut out = loc_view(&location);
     out["setup"] = json!(setup);

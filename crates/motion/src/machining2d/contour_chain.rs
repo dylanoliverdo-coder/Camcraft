@@ -134,7 +134,7 @@ fn walk_open_chain(
     }
     let hop = p.retract_z.min(p.clearance_z);
     let lift_z = match p.links.level {
-        Link::Clearance => p.clearance_z,
+        Link::Clearance | Link::Auto => p.clearance_z,
         Link::Retract => hop,
         Link::KeepDown => {
             if zs.len() > 1 {

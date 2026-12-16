@@ -206,11 +206,7 @@ pub(crate) fn bounds(points: impl Iterator<Item = Point3>) -> Option<Aabb> {
 /// One entity's bounds in a setup's frame.
 #[must_use]
 pub fn entity_aabb_in(world: &World, entity: &Entity, declared: Option<&str>) -> Option<Aabb> {
-    if alignment(world, declared).is_none() {
-        return model::entity_world_aabb(world, entity);
-    }
-    let tris = facets_in(world, entity, declared)?;
-    bounds(tris.iter().flat_map(|t| [t.a, t.b, t.c]))
+    memo::entity_aabb_in(world, entity, declared)
 }
 
 /// [`model::solid_world_aabb`] in a setup's frame: the same entity set
@@ -233,7 +229,7 @@ pub fn part_aabb_in(world: &World, declared: Option<&str>) -> Option<Aabb> {
 }
 
 use memo::{Kept, models_aabb_in};
-pub(crate) use memo::prune as prune_bounds_memo;
+pub(crate) use memo::{holds as bounds_memo_holds, prune as prune_bounds_memo};
 
 #[path = "setup_align_memo.rs"]
 mod memo;

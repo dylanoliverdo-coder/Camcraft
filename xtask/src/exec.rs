@@ -259,17 +259,22 @@ impl Run {
             }
         }
         let t0 = Instant::now();
-        let file = File::create(&log).map_err(|e| format!("create {}: {e}", log.display()))?;
         let records = crate::direct::records(s);
         let limit = crate::watchdog::limit_for(&args, crate::watchdog::from_env().0);
-        let (code, json, stalled) = match &direct {
+        let (code, json, stalled, text) = match &direct {
             Some(d) => {
+                let file = File::create(&log).map_err(|e| format!("create {}: {e}", log.display()))?;
                 let (code, stalled) = crate::direct::run(d, root, file, limit)?;
-                (code, None, stalled)
+                let text = std::fs::read_to_string(&log).unwrap_or_default();
+                (code, None, stalled, text)
             }
             None => {
                 let json = records.is_some().then(|| crate::direct::json_path(&log));
-                crate::direct::cargo(&cargo(), cache, &args, &dir, file, json.as_deref(), limit)?
+                let out = crate::cache_probe::run_gate_cargo(&s.name, crate::cache_probe::CargoCall {
+                    cargo_bin: &cargo(), env: cache, sccache_active: false, expect_fail: s.expect_fail.is_some(),
+                    args: &args, dir: &dir, log_path: &log, capture: json.as_deref(), limit,
+                })?;
+                (out.code, out.json, out.stalled, out.log)
             }
         };
         let mut recorded = None;
@@ -283,7 +288,6 @@ impl Run {
             }
         }
         let secs = t0.elapsed().as_secs();
-        let text = std::fs::read_to_string(&log).unwrap_or_default();
         let mut note = read_log(&text, code)?;
         let stall = stalled.then(|| crate::watchdog::report(&s.name, &text));
         let ok = match &s.expect_fail {

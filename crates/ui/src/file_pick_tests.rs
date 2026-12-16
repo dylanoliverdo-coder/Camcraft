@@ -63,10 +63,8 @@ fn a_picked_model_reserves_group_labels_but_still_updates_models() {
 
     file_pick::deliver(picked(PickFor::Model, "Assembly.stl", Ok(bytes)));
     state.drain_actions();
-    assert_eq!(
-        state.status,
-        "import refused: 'Assembly' is reserved by a model group"
-    );
+    assert_eq!(*state.status, "import refused - see Issues");
+    assert!(import_cause(&state).contains("'Assembly' is reserved by a model group"), "{}", import_cause(&state));
     assert!(model::find_by_name(&state.world, "Assembly").is_none());
 }
 
@@ -75,16 +73,19 @@ fn a_picked_file_that_cannot_be_used_is_refused_by_name() {
     let mut state = State::new();
     file_pick::deliver(picked(PickFor::Model, "big.stl", Err("over the limit".into())));
     state.drain_actions();
-    assert_eq!(state.status, "import refused: big.stl could not be read: over the limit");
+    assert_eq!(*state.status, "import refused - see Issues");
+    assert_eq!(state.issues_view.reasons.get("Import"), Some("big.stl could not be read: over the limit"));
     file_pick::deliver(picked(PickFor::Model, "part.igs", Ok(b"anything".to_vec())));
     state.drain_actions();
-    assert!(state.status.starts_with("import refused:") && state.status.contains("IGS"), "{}", state.status);
+    assert!(state.status.starts_with("import refused"), "{}", *state.status);
+    assert!(import_cause(&state).contains("IGS"), "{}", import_cause(&state));
     file_pick::deliver(picked(PickFor::Model, "bad.stl", Ok(vec![0xff; 97])));
     state.drain_actions();
-    assert!(state.status.starts_with("import refused:"), "{}", state.status);
+    assert!(state.status.starts_with("import refused"), "{}", *state.status);
     file_pick::deliver(picked(PickFor::Project, "p.camproj", Err("the browser could not read it".into())));
     state.drain_actions();
-    assert_eq!(state.status, "open failed: p.camproj could not be read: the browser could not read it");
+    assert_eq!(*state.status, "open failed - see Issues");
+    assert_eq!(state.issues_view.reasons.get("Open"), Some("p.camproj could not be read: the browser could not read it"));
     assert!(model::find_by_name(&state.world, "big").is_none());
     assert!(!state.history.is_dirty(), "nothing reached the history");
 }
@@ -121,11 +122,13 @@ fn a_picked_project_opens_in_place_of_the_document() {
     // Not text, and text that is no project: refused by name.
     file_pick::deliver(picked(PickFor::Project, "x.camproj", Ok(vec![0xff, 0xfe, 0x00])));
     state.drain_actions();
-    assert_eq!(state.status, "open failed: x.camproj is not a CamCraft project (not text)");
+    assert_eq!(*state.status, "open failed - see Issues");
+    assert_eq!(state.issues_view.reasons.get("Open"), Some("x.camproj is not a CamCraft project (not text)"));
     assert!(has_model(&state, "cube"), "a non-text file changes nothing");
     file_pick::deliver(picked(PickFor::Project, "y.camproj", Ok(b"{ not json".to_vec())));
     state.drain_actions();
-    assert!(state.status.starts_with("open failed: y.camproj:"), "{}", state.status);
+    assert!(state.status.starts_with("open failed"), "{}", *state.status);
+    assert!(state.issues_view.reasons.get("Open").is_some_and(|r| r.starts_with("y.camproj:")), "{:?}", state.issues_view.reasons);
 }
 
 #[test]
@@ -269,7 +272,8 @@ fn refused_project_keeps_document(from_disk: bool) {
         }
 
         assert_eq!(project::save_text(&state.world).expect("document after refusal"), before);
-        assert!(state.status.starts_with("open failed:") && state.status.contains(&name), "{}", state.status);
+        assert!(state.status.starts_with("open failed"), "{}", *state.status);
+        assert!(state.issues_view.reasons.get("Open").is_some_and(|r| r.contains(&name)), "{:?}", state.issues_view.reasons);
         assert_eq!(state.project_path, Some(PathBuf::from("original.camproj")));
         assert_eq!(state.window_title(), title);
         assert_eq!(state.doc_version, version);
@@ -369,4 +373,9 @@ fn ui_step_reimport_saves_new_source_and_undo_redo_restores_each_source() {
     state.run(CommandKind::Redo);
     assert_eq!(saved_source(&state), updated);
     std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+/// The reason of the last failed import: the Issues card's row, not the bar.
+fn import_cause(state: &State) -> String {
+    state.import_failure.as_ref().map(|f| f.cause()).unwrap_or_default()
 }

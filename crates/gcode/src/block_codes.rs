@@ -95,6 +95,20 @@ pub fn apply_g(
         (81, None) => set_group(line, "Group 1 (motion)", &mut b.group1, Group1G::Cycle(CycleType::Drill)),
         (82, None) => set_group(line, "Group 1 (motion)", &mut b.group1, Group1G::Cycle(CycleType::DwellDrill)),
         (83, None) => set_group(line, "Group 1 (motion)", &mut b.group1, Group1G::Cycle(CycleType::DeepPeck)),
+        (74, None) if dialect.g74_left_tap => {
+            set_group(line, "Group 1 (motion)", &mut b.group1, Group1G::Cycle(CycleType::TapLeft))
+        }
+        // #5365: a dialect whose manual does not give G74 as a tapping cycle refuses the word by
+        // name. On a lathe control G74 is a different cycle (a centre-line peck drill), so reading
+        // it as a tap would be a guess; the reader never falls back to G84 either.
+        (74, None) => Err(GcodeError::UnsupportedCode {
+            line,
+            code: name,
+            reason: format!(
+                "the {} profile does not give G74 as a tapping cycle, so a left-hand tap is refused rather than read as G84 (on a lathe control G74 is a different cycle)",
+                dialect.name
+            ),
+        }),
         (84, None) => set_group(line, "Group 1 (motion)", &mut b.group1, Group1G::Cycle(CycleType::Tap)),
         (85, None) => set_group(line, "Group 1 (motion)", &mut b.group1, Group1G::Cycle(CycleType::Ream)),
         (86, None) => set_group(line, "Group 1 (motion)", &mut b.group1, Group1G::Cycle(CycleType::Bore)),

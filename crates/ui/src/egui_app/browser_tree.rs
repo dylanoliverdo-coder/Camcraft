@@ -87,7 +87,7 @@ pub(super) fn push_row(
     depth: usize,
     leaf: Leaf,
 ) {
-    rows.push(tree_rows::Row { label, suffix, kind, icon, state: None, selected, hidden, depth });
+    rows.push(tree_rows::Row { label, suffix, kind, icon, state: None, live: None, selected, hidden, depth });
     leaves.push(leaf);
 }
 
@@ -203,6 +203,7 @@ pub(crate) fn browser_rows(state: &State) -> (Vec<tree_rows::Row>, Vec<Leaf>) {
             push_row(&mut rows, &mut leaves, name.clone(), suffix, tree_rows::Kind::Tool, Some(tool_icon(tool.kind)), selected, false, 1, Leaf::Tool(name));
         }
     }
+    super::browser_live::mark_live(state, &mut rows, &leaves);
     (rows, leaves)
 }
 

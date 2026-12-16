@@ -97,7 +97,7 @@ fn generate(world: &World, src: SrcRef, params: OpParams) -> Toolpath {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     match operation::generate(world, &op, "") {
         Ok((t, w)) => {

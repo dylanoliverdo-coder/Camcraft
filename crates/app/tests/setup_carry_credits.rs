@@ -42,6 +42,7 @@ fn params(kind: OpType) -> OpParams {
             top_z: Height::fixed(16.0), bottom_z: Height::fixed(15.7),
             stepdown: 1.0, feed: 800.0, plunge_feed: 200.0, climb: true, tilt: None,
             picks: Default::default(),
+            edge: None,
         },
         _ => operation::retype_params(&face(16.0), kind.ordinal()),
     }

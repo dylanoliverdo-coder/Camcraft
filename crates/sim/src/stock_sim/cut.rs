@@ -268,6 +268,46 @@ pub(crate) fn check_ops(ops: &[SimOp]) -> Result<(), StockError> {
     Ok(())
 }
 
+impl SimOp<'_> {
+    /// An exceptional operation needs the original batch to preserve its
+    /// diagnostic order and operation index.
+    #[must_use]
+    pub fn needs_column_batch_validation(&self) -> bool {
+        check_ops(std::slice::from_ref(self)).is_err() || first_posed(self.moves).is_some()
+    }
+}
+
+impl Dexel {
+    /// True for a lattice whose prior sweeps do not affect the next cut's
+    /// validation or geometry through a carried body.
+    #[must_use]
+    pub fn has_plain_column_history(&self) -> bool {
+        self.history.as_ref().is_none_or(|h| !h.active && h.entry.is_none() && h.mesh.is_none() && h.clips.is_empty())
+    }
+
+    /// Resident allocation for a plain column used by the prior cache.
+    /// Charge the full payload of each receipt even if it shares an Arc.
+    #[must_use]
+    pub fn prior_cache_bytes(&self) -> usize {
+        use super::tiles::{TILE, Tile};
+        use std::mem::size_of;
+
+        let slots = self.tiles.capacity().saturating_mul(size_of::<Option<Tile>>());
+        let cut_tiles = self.tiles.iter().filter(|t| matches!(t, Some(Tile::Cut(_)))).count();
+        let columns = cut_tiles.saturating_mul(size_of::<[f64; TILE * TILE]>());
+        let history = self.history.as_ref().map_or(0, |h| {
+            use super::carry_history::{Cut, History};
+            use super::carry_profile::Profile;
+            use super::field_sweep::Sweep;
+
+            let records = h.cuts.capacity().saturating_mul(size_of::<Cut>());
+            let payload = h.cuts.len().saturating_mul(size_of::<Profile>() + size_of::<Sweep>() + 4 * size_of::<usize>());
+            (size_of::<History>() + 2 * size_of::<usize>()).saturating_add(records).saturating_add(payload)
+        });
+        size_of::<Self>().saturating_add(slots).saturating_add(columns).saturating_add(history)
+    }
+}
+
 #[cfg(test)]
 #[path = "cut_history_tests.rs"]
 mod history_tests;

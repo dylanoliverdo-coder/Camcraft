@@ -258,13 +258,21 @@ fn grooved(n: usize) -> Vec<Triangle> {
     t
 }
 
-/// #4967: the groove's levels are too narrow for the 6 mm tool, and the note names Rotary Offset.
+/// #4967: the groove's levels are too narrow for the 6 mm tool, and the
+/// words name Rotary Offset. #6168: the stock cylinder stands beside the
+/// groove and no level beside the model cuts, so the run is refused by
+/// name (the law of #6124), not read ok with a note.
 #[test]
 fn the_skipped_levels_note_names_rotary_offset() {
     let mut p = params();
     p.stock_to_leave = 0.0;
-    let path = rotary_offset_in(&grooved(48), Some(&cylinder(STOCK, 48)), &p, &AxisControl::default())
-        .expect("the level over the skin cuts");
-    let got: Vec<&String> = path.notes.iter().filter(|n| n.contains("skipped levels")).collect();
-    assert!(got.len() == 1 && got[0].starts_with("Rotary Offset skipped levels that are too narrow for the 6 mm tool"), "{:?}", path.notes);
+    let err = rotary_offset_in(&grooved(48), Some(&cylinder(STOCK, 48)), &p, &AxisControl::default())
+        .expect_err("stock stands beside the groove and no level beside it cuts");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("Rotary Offset cut no level beside the model")
+            && msg.contains("too narrow for the 6 mm tool")
+            && !msg.contains("3D Pocket"),
+        "{msg}"
+    );
 }

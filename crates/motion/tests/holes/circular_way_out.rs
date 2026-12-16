@@ -175,3 +175,47 @@ fn a_lead_out_circular_cannot_ride_is_refused_by_name() {
     let e = circular(&region(), &params(20.0, Some(Lead::Perpendicular { length: 0.0 }))).expect_err("a length");
     assert!(format!("{e:?}").contains("positive length"), "{e:?}");
 }
+
+#[test]
+fn levels_linked_at_depth_that_cannot_stay_down_still_feed_up_from_a_ring_with_no_room() {
+    // #6797: the level link asks to stay down, but the stay-down limit is too short, so it lifts after each
+    // level. From a ring with no room for the lead that lift is fed straight up, never a rapid out of the cut.
+    let mut p = params(12.6, Some(Lead::Perpendicular { length: 1.0 }));
+    p.links.level = Link::KeepDown;
+    p.links.max_stay_down = 0.05;
+    let t = path(&p);
+    assert!(lifts(&t, 0.3).is_empty(), "no rapid climbs from inside the hole: {:?}", lifts(&t, 0.3));
+    let ups: Vec<_> = t.moves.iter().filter(|m| m.kind == MoveKind::Feed && m.to.z > m.from.z + 1e-9).collect();
+    assert_eq!(ups.len(), 3, "one fed lift a level: two before the links that lift, one after the last level");
+    for m in &ups {
+        assert!((m.from.x - m.to.x).abs() < 1e-12 && (m.from.y - m.to.y).abs() < 1e-12, "straight up: {m:?}");
+        assert!((off_centre(m.from.x, m.from.y) - 0.3).abs() < 1e-6, "from the last ring: {m:?}");
+        assert_eq!(m.feed, Some(150.0), "at the plunge feed");
+        assert!(m.to.z >= -1e-9, "out of the cut: {}", m.to.z);
+    }
+}
+
+#[test]
+fn levels_linked_at_depth_that_ramp_to_depth_feed_up_from_a_ring_with_no_room_first() {
+    // #6797 review: the link stays down, but a ramp to depth starts over the top of the cut, so the descent
+    // itself climbs out of the ring first. That climb is the held fed lift too - for the asked ramp and for the
+    // helix that has no room and falls back to the ramp.
+    for entry in [Entry3D::Ramp, Entry3D::Helix] {
+        let mut p = params(12.6, Some(Lead::Perpendicular { length: 1.0 }));
+        p.entry = entry;
+        p.links.level = Link::KeepDown;
+        p.links.approach.ramp_to_depth = true;
+        let t = path(&p);
+        assert!(lifts(&t, 0.3).is_empty(), "{entry:?}: no rapid climbs from inside the hole: {:?}", lifts(&t, 0.3));
+        let ups: Vec<_> =
+            t.moves.iter().filter(|m| m.kind == MoveKind::Feed && m.to.z > m.from.z + 1e-9 && m.from.z < -1e-9).collect();
+        // Each climb out of a level is fed (a link that descends without a climb has none), the last level's too.
+        assert!(ups.len() >= 2 && ups.iter().any(|m| (m.from.z + 12.0).abs() < 1e-9), "{entry:?}: fed lifts: {ups:?}");
+        for m in &ups {
+            assert!((m.from.x - m.to.x).abs() < 1e-12 && (m.from.y - m.to.y).abs() < 1e-12, "straight up: {m:?}");
+            assert!((off_centre(m.from.x, m.from.y) - 0.3).abs() < 1e-6, "from the last ring: {m:?}");
+            assert_eq!(m.feed, Some(150.0), "at the plunge feed");
+            assert!(m.to.z >= -1e-9, "out of the cut: {}", m.to.z);
+        }
+    }
+}

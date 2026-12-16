@@ -15,7 +15,7 @@ mod pocket_support;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use camcraft_app::commands::{AddTool, CreateOperation, GenerateOperation, GenerationProgress, History, ImportModel, SetStock, StagedGeneration};
+use camcraft_app::commands::{AddTool, CreateOperation, EditOperationParams, GenerateOperation, GenerationProgress, History, ImportModel, RegenerateBatch, SetStock, StagedGeneration};
 use camcraft_app::links::Links;
 use camcraft_app::machining2d::{AdaptiveMethod, PocketStrategy};
 use camcraft_app::machining3d::Entry3D;
@@ -31,6 +31,11 @@ const TOOL: &str = "EM-0600-4FL";
 /// A 60 x 40 x 20 block with a 34 x 16 pocket to z 14, roughed by a 3D
 /// Adaptive "R1" in two 3 mm levels with the 6 mm end mill.
 fn job() -> World {
+    job_with(3.0)
+}
+
+/// The same job with a `stepdown` of its own.
+fn job_with(stepdown: f64) -> World {
     let world = new_world();
     let mut h = History::default();
     let part = block_with_pocket(30.0, 20.0, &rounded_rect(17.0, 8.0, 0.0, 1), 14.0, 20.0);
@@ -38,7 +43,13 @@ fn job() -> World {
     h.execute(&world, SetStock::new(&world, StockShape::Box { dx: 60.0, dy: 40.0, dz: 20.0 }, Default::default()).expect("stock"));
     let t = catalog().into_iter().find(|(n, _)| *n == TOOL).map(|(_, t)| t).expect("catalog");
     h.execute(&world, AddTool::new(&world, TOOL, t).expect("tool"));
-    let params = OpParams::Pocket3D {
+    let params = pocket_params(stepdown);
+    h.execute(&world, CreateOperation::new(&world, "R1", TOOL, SrcRef::Entity("part".into()), params).expect("create"));
+    world
+}
+
+fn pocket_params(stepdown: f64) -> OpParams {
+    OpParams::Pocket3D {
         pass_start: Default::default(),
         links: Links::ROUGH3D,
         stepover: 2.0,
@@ -47,7 +58,7 @@ fn job() -> World {
         retract_z: Some(Height::fixed(25.0)),
         top_z: Height::fixed(20.0),
         bottom_z: Height::fixed(14.0),
-        stepdown: 3.0,
+        stepdown,
         feed: 800.0,
         plunge_feed: 200.0,
         climb: true,
@@ -60,9 +71,7 @@ fn job() -> World {
         shell: false,
         method: AdaptiveMethod::Spiral,
         picks: Default::default(),
-    };
-    h.execute(&world, CreateOperation::new(&world, "R1", TOOL, SrcRef::Entity("part".into()), params).expect("create"));
-    world
+    }
 }
 
 #[test]
@@ -104,4 +113,45 @@ fn a_cancelled_generation_refuses_with_no_path_and_never_reads_complete() {
     assert_eq!(r.steps, 1, "it stopped at its first cancel point: {r:?}");
     // Stopped before the generator announced a count: no percentage at all.
     assert!(r.percent.is_none_or(|p| p < 100), "{r:?}");
+}
+
+/// #6955: a cancel that comes while a batch round runs. The job of the
+/// round starts with one 3 mm level; the test sets the batch flag once the
+/// job counted its first level, so the flag is set during the work. The job
+/// stops at its next cancel point with a refusal, its sink never reads
+/// complete and counts at most one more step, and the batch lands nothing.
+/// The job takes tens of seconds, so no sleep decides the order.
+#[test]
+fn a_cancel_during_a_batch_round_stops_the_running_job_and_lands_nothing() {
+    let world = job_with(20.0);
+    let mut h = History::default();
+    h.execute(&world, GenerateOperation::new(&world, "R1").expect("one level generates"));
+    h.execute(&world, EditOperationParams::new(&world, "R1", pocket_params(3.0)).expect("edit"));
+    let before = camcraft_app::model::find_by_name(&world, "R1")
+        .and_then(|e| camcraft_app::model::toolpath_of(&world, &e))
+        .expect("the old path");
+    let mut batch = RegenerateBatch::new(&world);
+    let round = batch.next_round(&world).expect("R1 is Stale");
+    let sink = Arc::new(GenerationProgress::new());
+    let flag = Arc::new(AtomicBool::new(false));
+    let worker = {
+        let (flag, sink) = (Arc::clone(&flag), Arc::clone(&sink));
+        std::thread::spawn(move || round.finish_watched(flag, vec![sink]))
+    };
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    while sink.reading().steps <= sink.reading().job {
+        assert!(std::time::Instant::now() < end, "the job counted no level in 300 s");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    let at_cancel = sink.reading().steps;
+    batch.land(worker.join().expect("the round thread"));
+    let after = sink.reading();
+    assert!(!after.complete, "a cancelled job never reads complete: {after:?}");
+    assert!(after.steps <= at_cancel + 1, "no progress after the cancel: {at_cancel} then {after:?}");
+    assert_eq!(batch.finish(&world).regenerated(), 0, "the cancelled job lands no path");
+    let kept = camcraft_app::model::find_by_name(&world, "R1")
+        .and_then(|e| camcraft_app::model::toolpath_of(&world, &e))
+        .expect("the old path");
+    assert_eq!(kept, before, "the old path stays");
 }

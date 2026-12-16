@@ -67,6 +67,42 @@ fn push_support_dir(
     }
 }
 
+/// Pure IEEE-754 `asin(x)` on `|x| <= 1` without platform `libm`, so
+/// shallow-edge sample positions are bit-identical across hosts (#4604).
+fn det_asin(x: f64) -> f64 {
+    let x = x.clamp(-1.0, 1.0);
+    let c = (1.0 - x * x).max(0.0).sqrt();
+    let mut u = x / (1.0 + c);
+    for _ in 0..4 {
+        u /= 1.0 + (1.0 + u * u).sqrt();
+    }
+    let u2 = u * u;
+    let at = u
+        * (1.0
+            - u2 * (1.0 / 3.0
+                - u2 * (1.0 / 5.0 - u2 * (1.0 / 7.0 - u2 * (1.0 / 9.0 - u2 / 11.0)))));
+    32.0 * at
+}
+
+/// Pure IEEE-754 `(sin(theta), cos(theta))` on `|theta| <= pi/2` without
+/// platform `libm` (#4604).
+fn det_sin_cos(theta: f64) -> (f64, f64) {
+    let y = theta / 16.0;
+    let y2 = y * y;
+    let mut s = y
+        * (1.0
+            - y2 * (1.0 / 6.0
+                - y2 * (1.0 / 120.0
+                    - y2 * (1.0 / 5040.0 - y2 * (1.0 / 362880.0 - y2 / 39916800.0)))));
+    let mut c = 1.0
+        - y2 * (0.5
+            - y2 * (1.0 / 24.0 - y2 * (1.0 / 720.0 - y2 * (1.0 / 40320.0 - y2 / 3628800.0))));
+    for _ in 0..4 {
+        (s, c) = (2.0 * s * c, c * c - s * s);
+    }
+    (s, c)
+}
+
 /// Sample extra tangency points along shallow Z-sloped edges where the XY
 /// ellipse chord between adjacent angles of `ds` would exceed `MAX_CHORD`.
 fn push_shallow_edge_supports(
@@ -78,11 +114,13 @@ fn push_shallow_edge_supports(
     pts: &mut Vec<Point2>,
 ) {
     const MAX_CHORD: f64 = 0.006;
+    let (_, cos_half) = det_sin_cos(0.5 * dtheta_ds);
+    let sag_factor = 1.0 - cos_half;
     for e in 0..3 {
         let (q0, q1) = (v[e], v[(e + 1) % 3]);
         let ez = q1.z - q0.z;
         let (dx, dy) = (q1.x - q0.x, q1.y - q0.y);
-        let l_xy = dx.hypot(dy);
+        let l_xy = (dx * dx + dy * dy).sqrt();
         if ez == 0.0 || l_xy <= 1e-9 || ez.abs() >= l_xy {
             continue;
         }
@@ -91,23 +129,25 @@ fn push_shallow_edge_supports(
         if z_lo >= z_hi {
             continue;
         }
-        let theta_lo = ((cz - z_hi) / r).clamp(-1.0, 1.0).asin();
-        let theta_hi = ((cz - z_lo) / r).clamp(-1.0, 1.0).asin();
+        let s_lo = ((cz - z_hi) / r).clamp(-1.0, 1.0);
+        let s_hi = ((cz - z_lo) / r).clamp(-1.0, 1.0);
+        let theta_lo = det_asin(s_lo);
+        let theta_hi = det_asin(s_hi);
         let span = theta_hi - theta_lo;
         if span <= 1e-9 {
             continue;
         }
         // Maximum XY radius of curvature of the edge-swept ball ellipse on
         // [theta_lo, theta_hi]: R_curv(theta) = r * (L^2 / ez^2) * cos^3(theta).
-        let theta_min = if theta_lo <= 0.0 && 0.0 <= theta_hi {
+        let s_min = if s_lo <= 0.0 && 0.0 <= s_hi {
             0.0
         } else {
-            theta_lo.abs().min(theta_hi.abs())
+            s_lo.abs().min(s_hi.abs())
         };
-        let cos_min = theta_min.cos();
+        let cos_min = (1.0 - s_min * s_min).max(0.0).sqrt();
         let len2 = l_xy * l_xy + ez * ez;
         let r_curv_max = r * (len2 / (ez * ez)) * cos_min * cos_min * cos_min;
-        let sag_est = r_curv_max * (1.0 - (0.5 * dtheta_ds).cos());
+        let sag_est = r_curv_max * sag_factor;
         if sag_est <= MAX_CHORD {
             continue;
         }
@@ -118,11 +158,14 @@ fn push_shallow_edge_supports(
             if theta.abs() >= std::f64::consts::FRAC_PI_2 - 1e-6 {
                 return;
             }
-            let u_e = (-ez / l_xy) * theta.tan();
+            let (sin_t, cos_t) = det_sin_cos(theta);
+            if cos_t <= 1e-9 {
+                return;
+            }
+            let u_e = (-ez / l_xy) * (sin_t / cos_t);
             if u_e.abs() >= 1.0 - 1e-9 {
                 return;
             }
-            let (sin_t, cos_t) = theta.sin_cos();
             let t = (cz - q0.z - r * sin_t) / ez;
             if t <= 0.0 || t >= 1.0 {
                 return;

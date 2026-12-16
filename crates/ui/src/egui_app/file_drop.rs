@@ -60,6 +60,7 @@ pub(super) fn take_drop(ui: &Ui, state: &mut State) {
     if files.is_empty() {
         return;
     }
+    state.clear_reason("Drop");
     // #1863, #5148: one `.dxf` or `.svg` is a profile for the active setup's stock.
     if let [file] = files.as_slice()
         && super::dxf_drop::is_drawing(file.path())
@@ -72,13 +73,13 @@ pub(super) fn take_drop(ui: &Ui, state: &mut State) {
         let paths: Vec<PathBuf> = files.iter().map(|f| f.path().to_path_buf()).collect();
         match classify(&paths) {
             Ok(path) => state.pending.push_back(CommandKind::ImportFile(path)),
-            Err(msg) => state.refuse_drop(msg),
+            Err(msg) => state.fail("Drop", "drop refused", msg.trim_start_matches("drop refused: ")),
         }
         return;
     }
     let [file] = files.as_slice() else {
-        state.refuse_drop(format!(
-            "drop refused: {} files were dropped; drop one model file at a time",
+        state.fail("Drop", "drop refused", format!(
+            "{} files were dropped; drop one model file at a time",
             files.len()
         ));
         return;
@@ -89,13 +90,13 @@ pub(super) fn take_drop(ui: &Ui, state: &mut State) {
     // refused with the way out, not as "not a model file".
     #[cfg(target_arch = "wasm32")]
     if let Some(why) = camcraft_app::geometry::import::native::browser_refusal(&path) {
-        state.refuse_drop(format!("drop refused: {why}"));
+        state.fail("Drop", "drop refused", why.to_string());
         return;
     }
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if !model_files::accepts(&ext) {
-        state.refuse_drop(format!(
-            "drop refused: {name} is not a model file (read: .{})",
+        state.fail("Drop", "drop refused", format!(
+            "{name} is not a model file (read: .{})",
             model_files::extensions().join(", .")
         ));
         return;
@@ -104,16 +105,16 @@ pub(super) fn take_drop(ui: &Ui, state: &mut State) {
     match file.bytes() {
         Ok(bytes) => match check_drop_bytes(&name, Ok(bytes)) {
             Ok(data) => deliver_model_bytes(ui.ctx(), name, Ok(data)),
-            Err(why) => state.refuse_drop(format!("drop refused: {why}")),
+            Err(why) => state.fail("Drop", "drop refused", why.to_string()),
         },
-        Err(why) => state.refuse_drop(format!("drop refused: {name} is not a readable file ({why})")),
+        Err(why) => state.fail("Drop", "drop refused", format!("{name} is not a readable file ({why})")),
     }
     #[cfg(target_arch = "wasm32")]
     {
         if let Some(wf) = file.web_file()
             && let Some(why) = crate::file_pick::too_big(&name, wf.size())
         {
-            state.refuse_drop(format!("drop refused: {why}"));
+            state.fail("Drop", "drop refused", why.to_string());
             return;
         }
         *state.status = format!("reading {name}…");

@@ -197,12 +197,15 @@ fn fig8_offset_2d_readings_of_the_old_planner_light() {
     sided("2D Offset", OpType::Offset2D, FIG8_OFFSET_2D_READINGS_OF_THE_OLD_PLANNER, 1);
 }
 
+// Since #5446 the top face of the part is a band level: it cuts over that
+// face only, so its feeds count as `leave` and each band has its own entry
+// (#7057, docs/decisions/7057-fig8-gate-goldens.md).
 const FIG8_POCKET_3D: &[Row] = &[
     ("fig8 Inside",
-     "lifts 98 named 0 re 98 | cross 0 leave 68 | entry air 0 hole 0 col 2 solid 98 (plunge 0 ramp 7 helix 91 rapid 0) | over 123 worst 180 full 5 | fallback 1",
+     "lifts 151 named 0 re 151 | cross 0 leave 2225 | entry air 0 hole 0 col 1 solid 152 (plunge 0 ramp 7 helix 145 rapid 0) | over 274 worst 180 full 5 | fallback 1",
      "link L6"),
     ("fig8 Outside",
-     "lifts 98 named 0 re 98 | cross 0 leave 68 | entry air 0 hole 0 col 2 solid 98 (plunge 0 ramp 7 helix 91 rapid 0) | over 123 worst 180 full 5 | fallback 1",
+     "lifts 151 named 0 re 151 | cross 0 leave 2225 | entry air 0 hole 0 col 1 solid 152 (plunge 0 ramp 7 helix 145 rapid 0) | over 274 worst 180 full 5 | fallback 1",
      "link L6"),
 ];
 

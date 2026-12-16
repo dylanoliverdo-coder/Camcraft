@@ -31,6 +31,9 @@ mod closed_chamfer;
 // #5441: a profile in a 3+2 setup lies on the setup top plane.
 #[path = "contour_dxf_sketch/sketch_3plus2.rs"]
 mod sketch_3plus2;
+// #6729: closed sketch chains cut the same on 1 and N part threads.
+#[path = "contour_dxf_sketch/sketch_threads.rs"]
+mod sketch_threads;
 
 use flecs_ecs::prelude::World;
 use serde_json::{Value, json};
@@ -403,6 +406,45 @@ fn open_chain_safety_refuses_side_compensation_and_g41_by_name() {
     let (f0, f1) = first_feed_x(f_moves);
     let (r0, r1) = first_feed_x(r_moves);
     assert!((f0 - r1).abs() < 0.01 && (f1 - r0).abs() < 0.01, "reverse should swap open cut endpoints: ({f0}->{f1}) vs ({r0}->{r1})");
+}
+
+#[test]
+fn per_chain_reverse_flips_cut_direction_of_closed_chain() {
+    let (_dir, world, mut history) = sheet_world("per_chain_reverse");
+    let ids = plate_ids(&world);
+    let picks = vec![
+        GeoSel { entity: "plate".into(), feature: FeatureSel::SketchChain(ids.big_circle) },
+        GeoSel { entity: "plate".into(), feature: FeatureSel::SketchChain(ids.small_circle) },
+    ];
+    let mut params = stock_contour_params();
+    if let OpParams::Contour { chain_overrides, .. } = &mut params {
+        *chain_overrides = vec![
+            ChainOverride {
+                entity: "plate".into(),
+                chain: ids.big_circle,
+                side: Some(ChainSide::Outside),
+                reverse: false,
+            },
+            ChainOverride {
+                entity: "plate".into(),
+                chain: ids.small_circle,
+                side: Some(ChainSide::Inside),
+                reverse: true,
+            },
+        ];
+    }
+    run(&world, &mut history, CreateOperation::new(&world, "Cut", TOOL, SrcRef::Selection(picks), params), "create");
+    run(&world, &mut history, GenerateOperation::new(&world, "Cut"), "gen");
+    let op_e = model::find_by_name(&world, "Cut").expect("op");
+    let cache = model::toolpath_of(&world, &op_e).expect("cache");
+    let big_ccw = cache.path.moves.iter().find_map(|m| {
+        m.arc.filter(|a| a.center.x < 40.0).map(|a| a.ccw)
+    }).expect("big_circle arc");
+    let small_ccw = cache.path.moves.iter().find_map(|m| {
+        m.arc.filter(|a| a.center.x > 40.0).map(|a| a.ccw)
+    }).expect("small_circle arc");
+    assert!(!big_ccw, "Outside climb closed circle without reverse must cut CW");
+    assert!(!small_ccw, "Inside climb closed circle with reverse=true must flip to CW");
 }
 
 #[path = "contour_dxf_sketch/open_chain_side.rs"]

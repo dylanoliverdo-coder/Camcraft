@@ -495,7 +495,7 @@ fn ribbon_labels_whole_and_captions_painted() {
         ),
         (
             WorkTab::Ops(camcraft_app::operation::Section::Mill2D),
-            &["Face", "Contour", "Pocket", "Generate", "Delete", "Frame", "Paths"],
+            &["Face", "Contour", "Pocket", "Generate", "Regenerate stale", "Regenerate all", "Delete", "Frame", "Paths"],
             &["Create", "Toolpath", "Inspect", "Output"],
         ),
     ];
@@ -514,7 +514,7 @@ fn ribbon_labels_whole_and_captions_painted() {
         }
         // Every button is identifiable: each cell word once.
         for w in words {
-            let n = ribbon.iter().filter(|(t, _, _)| t == w).count();
+            let n = ribbon.iter().filter(|(t, _, _)| t.replace('\n', " ") == *w).count();
             assert_eq!(n, 1, "{tab:?}: ribbon button {w:?} must be painted exactly once, found {n}");
         }
         // The group names stand under the cells, left to right.

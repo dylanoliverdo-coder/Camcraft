@@ -49,15 +49,17 @@
 //!   bit-for-bit what it was before stage D, and an operation type
 //!   that reads no mask digests none - a `Face` op is no more affected
 //!   by an earlier pocket than it was yesterday.
-//! - **Never-generated predecessors cut nothing** and contribute only
-//!   their marker; the moment one generates, the dependent's digest
-//!   moves and it goes Stale - the same one-way ratchet the whole
+//! - **Never-generated predecessors cut nothing** and contribute nothing
+//!   (#6551: deleting one is no input); once one generates, the digest
+//!   moves and the dependent goes Stale - the one-way ratchet the whole
 //!   associativity chain runs on.
 
 mod across;
 mod ahead;
 mod carried_cache;
 mod pilots;
+mod sources;
+pub use sources::{rest_source_walks, rest_sources};
 mod staged;
 mod resolution;
 
@@ -73,9 +75,14 @@ fn layer_hint(world: &World, name: &str, min_radius: f64) -> f64 {
     }
 }
 
+#[path = "stock_state/mod.rs"]
+mod stock_state;
+pub use stock_state::{chain_misses, op_sweeps};
+pub(crate) use stock_state::reset as reset_stock_chain;
+#[cfg(test)]
+pub(crate) use stock_state::tests as stock_chain_test_fixtures;
 pub use pilots::{drills_ahead, turned_ahead, DrillAhead, TurnedAhead};
 pub use staged::{prior_simulations, stage as stage_prior, StagedPrior};
-
 pub use across::{REST_CARRY_REFUSAL, carried_digest, carried_stock_block, carried_stock_body, entered_body};
 pub use carried_cache::{CAP as CARRIED_CACHE_CAP, clear as clear_carried_cache, computes as carried_body_computes};
 use across::{carried_grid, chain_of};
@@ -85,12 +92,11 @@ use crate::machining2d::GenError;
 use crate::stock_sim::carry::Held;
 use crate::stock_sim::{self, Dexel, SimOp};
 use flecs_ecs::prelude::World;
-
 /// What the program in front of one operation contributes: the grid it
 /// leaves standing (`None` when nothing before it has cut, so no mask
 /// is needed) and the digest of everything the mask depends on
-/// (`None` when there are no predecessors at all - the first-operation
-/// case, whose stamp must not churn).
+/// (`None` when no predecessor has cut - the first-operation case and
+/// #6551's uncut ones ahead, whose stamps must not churn).
 pub struct PriorState {
     pub grid: Option<Dexel>,
     pub digest: Option<u64>,
@@ -114,7 +120,7 @@ pub fn thicker_leave_ahead(world: &World, name: &str, params: &crate::operation:
 
 
 /// The cheap half of the story, for the stamp: `Some(digest)` exactly
-/// when this operation has predecessors whose work it may consume.
+/// when this operation has predecessors that cut (or a carry crosses).
 /// Reads names, stamps and tool diameters - no grid, no mesh, so
 /// `status_of` can ask every frame (M3.1 C's live-questions law).
 #[must_use]
@@ -133,7 +139,7 @@ pub fn prior_digest(world: &World, name: &str, setup: Option<&str>) -> Option<u6
     };
     if !chain.crosses() {
         let ahead = chain.into_ops();
-        return (!ahead.is_empty()).then(|| digest_of(&ahead));
+        return ahead.iter().any(|a| a.cut).then(|| digest_of(&ahead));
     }
     let mut h = std::hash::DefaultHasher::new();
     chain.term(world, &mut h);
@@ -197,20 +203,12 @@ pub fn prior_state(
     staged::stage(world, name, setup, tool_r)?.simulate()
 }
 
-/// The program ahead of one operation, collected but not yet cut
-/// (issue #96 review): the stock grid and the predecessors' cached
-/// moves with their atoms. Verify's vertical-rapid law needs the rest
-/// surface only when it has convicted a dive, so the simulation - the
-/// costly half of [`prior_state`] - runs on the job thread, and only
-/// then ([`PriorPlan::simulate`]).
+/// Stage the program ahead for the job thread. Its stock remains lazy
+/// until a generator or the verify traverse law reads it.
 pub struct PriorPlan {
-    /// #637: the stock on the engine the plan was built with - plain for
-    /// a same-setup plan, two-sided carried stock for a crossing one.
-    held: Held,
+    source: stock_state::Source,
     ahead: Vec<Ahead>,
-    /// #318: the setups the body is carried through after `ahead` is
-    /// cut - each turn and the cut operations of that setup. Empty for a
-    /// same-setup plan.
+    /// #318: each setup turn and the operations following that turn.
     carried: Vec<(crate::stock_sim::CarryTurn, Vec<Ahead>)>,
     /// Original analytic box XY footprint before any turn (`None` otherwise).
     box_xy: Option<(f64, f64, f64, f64)>,
@@ -240,7 +238,10 @@ impl PriorPlan {
     /// posed predecessor the column grid cannot cut) is the caller's
     /// "prior unknown" - the raw stock, never an acquittal.
     pub fn simulate(&self) -> Result<Dexel, String> {
-        let mut held = self.held.clone();
+        let mut held = match &self.source {
+            stock_state::Source::Chain(plan) => return plan.simulate(stock_state::Kind::Left, true),
+            stock_state::Source::Batch(held) => held.as_ref().clone(),
+        };
         sweep(&mut held, &self.ahead)?;
         for (turn, ops) in &self.carried {
             held = match held {
@@ -263,7 +264,10 @@ impl PriorPlan {
     pub(crate) fn indexed_plunge_grid(&self) -> Option<Dexel> {
         use crate::geometry::Point3;
         use crate::operation::OpType;
-        let Held::Carried(stock_sim::CarriedStock::Column(raw)) = &self.held else {
+        let stock_state::Source::Batch(held) = &self.source else {
+            return None;
+        };
+        let Held::Carried(stock_sim::CarriedStock::Column(raw)) = held.as_ref() else {
             return None;
         };
         let (_, here) = self.carried.last()?;
@@ -310,14 +314,15 @@ impl PriorPlan {
         Some(dex)
     }
 
-    /// #6224: the grid the plan's operations SURELY cut, each column an
-    /// upper bound of its whole cell ([`stock_sim::simulate_sure`]) - what
-    /// Verify's traverse law reads. Only a same-setup plan on the column
-    /// engine has one: a carried body read on a turned lattice bounds
-    /// nothing between its centres, so it is refused (the raw stock).
+    /// #6224: the sure grid bounds the material in every whole cell.
+    /// The traverse law reads it, and refuses a carried or non-column grid.
     pub fn simulate_sure(&self) -> Result<Dexel, String> {
-        let Held::Plain(stock_sim::Stock::Column(block)) = &self.held else {
-            return Err("only a same-setup column stock has a sure grid".into());
+        let block = match &self.source {
+            stock_state::Source::Chain(plan) => return plan.simulate(stock_state::Kind::Sure, true),
+            stock_state::Source::Batch(held) => match held.as_ref() {
+                Held::Plain(stock_sim::Stock::Column(block)) => block,
+                _ => return Err("only a same-setup column stock has a sure grid".into()),
+            },
         };
         if !self.carried.is_empty() {
             return Err("a carried prior stock has no sure grid".into());
@@ -393,12 +398,14 @@ fn simulate_ahead(held: &mut Held, ops: &[(SimOp, bool)]) -> Result<(), String> 
 /// IS the prior), an error when the stock grid cannot be built (the
 /// caller treats that as an unknown prior - raw stock).
 pub fn prior_plan(world: &World, name: &str, setup: Option<&str>, tool_r: f64) -> Result<Option<PriorPlan>, String> {
-    let chain = chain_of(world, name, setup, true)?;
+    let chain = chain_of(world, name, setup, false)?;
     let crosses = chain.crosses();
     let origin = crate::setup::effective(world, chain.origin());
     let mut segs = chain.segments.into_iter();
-    let first: Vec<Ahead> = segs.next().map(|s| s.ops).unwrap_or_default().into_iter().filter(|a| a.cut).collect();
-    let carried: Vec<(crate::stock_sim::CarryTurn, Vec<Ahead>)> = segs
+    let mut first = segs.next().map(|s| s.ops).unwrap_or_default();
+    let nose_ahead = first.iter().any(|a| a.nose.is_some());
+    first.retain(|a| a.cut);
+    let mut carried: Vec<(crate::stock_sim::CarryTurn, Vec<Ahead>)> = segs
         .filter_map(|s| s.turn.map(|t| (t, s.ops.into_iter().filter(|a| a.cut).collect())))
         .collect();
     let every = || first.iter().chain(carried.iter().flat_map(|(_, o)| o.iter()));
@@ -408,31 +415,25 @@ pub fn prior_plan(world: &World, name: &str, setup: Option<&str>, tool_r: f64) -
         return Ok(None);
     }
     let ahead: Vec<&Ahead> = every().collect();
-    // #89 review (B1/B2): on a lathe the column grid credits a turning
-    // move under standing material (a parting kerf, an ID groove behind
-    // a lip) with everything above it, and a bar or blade cut as a full
-    // disc would be revolved round the bar. Only the Facing kind, cut
-    // with its nose, never undercuts: any other kind ahead is unknown.
-    // The same holds for a turning kind on a mill-turn: the column grid
-    // reads its undercuts the same way, so outside a lathe every turning
-    // kind but nose-cut Facing ahead is unknown too.
-    let lathe = crate::machine::kind_of_setup(world, setup) == crate::machine::Kind::Lathe;
-    let facing = |a: &Ahead| a.kind == crate::operation::OpType::Facing && a.nose.is_some();
-    let turning = |a: &Ahead| a.kind.info().family() == crate::operation::Family::Turn;
-    if let Some(a) = ahead.iter().find(|a| !facing(a) && (lathe || turning(a))) {
-        return Err(format!(
-            "operation '{}' ahead is a turning pass other than facing - the column grid cannot read its removal",
-            a.name
-        ));
+    if let Some(why) = sources::turning_refusal(world, setup, ahead.iter().copied()) {
+        return Err(why);
     }
     let min_r = ahead.iter().map(|a| a.nose.unwrap_or(a.radius)).filter(|r| *r > 0.0).fold(tool_r, f64::min);
-    if !crosses {
-        let held = stock_sim::carry::first_held(world, setup, min_r)?;
-        return Ok(Some(PriorPlan { held, ahead: first, carried, box_xy: stock_sim::stock_box_xy(world, setup) }));
-    }
-    let held = Held::Carried(stock_sim::carry::first_carried(world, origin.as_deref(), min_r)?);
-    let box_xy = stock_sim::stock_box_xy(world, origin.as_deref());
-    Ok(Some(PriorPlan { held, ahead: first, carried, box_xy }))
+    // A crossing plan keeps its origin's box: the indexed plunge grid
+    // reads it (`cap_proved_box` reads a box only without a crossing).
+    let box_xy = stock_sim::stock_box_xy(world, if crosses { origin.as_deref() } else { setup });
+    let source = if let Some(plan) = (!crosses && !nose_ahead)
+        .then(|| stock_state::stage(world, setup, min_r, &first)).transpose()?.flatten()
+    {
+        stock_state::Source::Chain(Box::new(plan))
+    } else {
+        stock_state::load_moves(world, &mut first);
+        for (_, ops) in &mut carried { stock_state::load_moves(world, ops); }
+        let held = if crosses { Held::Carried(stock_sim::carry::first_carried(world, origin.as_deref(), min_r)?) }
+            else { stock_sim::carry::first_held(world, setup, min_r)? };
+        stock_state::Source::Batch(Box::new(held))
+    };
+    Ok(Some(PriorPlan { source, ahead: first, carried, box_xy }))
 }
 
 /// The staleness story re-machining adds to `stale_reason`'s list of
@@ -440,7 +441,7 @@ pub fn prior_plan(world: &World, name: &str, setup: Option<&str>, tool_r: f64) -
 /// answer about its own inputs. If the dependent still reads Stale
 /// with all of those clean, its rest digest moved, and the only terms
 /// that can move are a cutting predecessor's path or atom: a never
-/// generated predecessor contributes a constant. So naming the first
+/// generated predecessor contributes nothing (#6551). So naming the first
 /// cutting predecessor IS the honest attribution, whether that
 /// operation itself reads Ok (it was generated after the dependent
 /// was) or Stale (something ahead moved it, or the batch simply has

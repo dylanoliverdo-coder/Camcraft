@@ -14,9 +14,10 @@ use camcraft_app::view::{Antialias, LineWidth};
 use egui::Ui;
 
 use super::layout;
-use super::settings_rows::{block, row};
+use super::settings_rows::block;
+use solidcraft_ui_kit::{Segments, checkbox, segmented as segments_kit};
 use super::settings_window::{
-    ADAPTER, ANTIALIAS, BACKEND, LINE_WIDTH, SAMPLES, antialias_refusal, device_of, line_label, samples_line,
+    ADAPTER, ANTIALIAS, BACKEND, LINE_WIDTH, SAMPLES, antialias_refusal, device_of, samples_line,
 };
 use crate::display_quality::QualityPreset;
 use crate::state::State;
@@ -25,37 +26,38 @@ pub(crate) const GROUND_SHADOW: &str = "Ground shadow";
 pub(crate) const AMBIENT_OCCLUSION: &str = "Ambient occlusion";
 pub(crate) const PRESET: &str = "Preset";
 
+/// The line width segments, as `line_label` words them (a test pins it).
+pub(crate) const LINE_NAMES: [&str; 4] = ["1 pt", "1.5 pt", "2 pt", "3 pt"];
+
 pub(crate) const NOT_IN_WIREFRAME: &str = "The wireframe modes do not draw this. Select a shaded mode.";
 
 /// #2958: the overlay line width and the anti-aliasing. Each pick goes
 /// through its `State` method (which also refuses an unoffered count).
+/// #5957: the choices are the kit's segments on the kit's block.
 pub(crate) fn page(ui: &mut Ui, state: &mut State) {
     let help = "The width of toolpaths, height planes, outlines and axes.";
-    row(ui, LINE_WIDTH, Some(help), |ui| {
-        layout::prop_row_hint(ui, LINE_WIDTH, help, |ui| {
-            for w in LineWidth::ALL {
-                if ui.radio(state.line_width == w, line_label(w)).clicked() && state.line_width != w {
-                    state.select_line_width(w);
-                }
-            }
-        });
-    });
+    let mut at = LineWidth::ALL.iter().position(|&w| w == state.line_width).unwrap_or(usize::MAX);
+    let before = at;
+    if block(ui, LINE_WIDTH, Some(help), |ui| segments(ui, &mut at, &LINE_NAMES, Segments::default()))
+        && at != before
+        && let Some(&w) = LineWidth::ALL.get(at)
+    {
+        state.select_line_width(w);
+    }
     let help = "Smooths the edges of models and stock. 4x uses the most graphics memory.";
-    row(ui, ANTIALIAS, Some(help), |ui| {
-        layout::prop_row_hint(ui, ANTIALIAS, help, |ui| {
-            for a in Antialias::ALL {
-                let why = antialias_refusal(state, a);
-                let r = ui.add_enabled(why.is_none(), egui::RadioButton::new(state.antialias == a, a.word()));
-                let r = match &why {
-                    Some(why) => r.on_disabled_hover_text(why),
-                    None => r,
-                };
-                if r.clicked() && state.antialias != a {
-                    state.select_antialias(a);
-                }
-            }
-        });
-    });
+    let words = Antialias::ALL.map(|a| a.word());
+    let why = Antialias::ALL.map(|a| antialias_refusal(state, a));
+    let why_ref = why.each_ref().map(Option::as_deref);
+    let enabled = why.each_ref().map(Option::is_none);
+    let mut at = Antialias::ALL.iter().position(|&a| a == state.antialias).unwrap_or(usize::MAX);
+    let before = at;
+    let config = Segments { enabled: &enabled, disabled_reasons: &why_ref, ..Segments::default() };
+    if block(ui, ANTIALIAS, Some(help), |ui| segments(ui, &mut at, &words, config))
+        && at != before
+        && let Some(&a) = Antialias::ALL.get(at)
+    {
+        state.select_antialias(a);
+    }
     rows(ui, state);
     super::settings_moved::origin_names_row(ui, state);
 }
@@ -104,48 +106,42 @@ fn named(label: &str, ui: &mut Ui, value: &str) {
     solidcraft_ui_kit::named_control(ui, label, |ui| solidcraft_ui_kit::value_row(ui, "", value));
 }
 
-/// The preset radios and the two shading switches. Each change is kept
+/// The preset segments and the two shading switches. Each change is kept
 /// as the menu kept it (`persist_view`; held while the window is open).
 pub(crate) fn rows(ui: &mut Ui, state: &mut State) {
     let mut kept = false;
-    let help = "Performance draws fastest. Quality turns on the ground shadow and the ambient occlusion. One switch changed by hand leaves no preset chosen.";
-    row(ui, PRESET, Some(help), |ui| {
-        layout::prop_row_hint(ui, PRESET, help, |ui| {
-            let active = QualityPreset::active(state.effects());
-            // The row lays out left to right (#5962): Performance first.
-            for preset in QualityPreset::ALL {
-                if ui.radio(active == Some(preset), preset.label()).on_hover_text(preset.tooltip()).clicked() {
-                    preset.apply(state);
-                    kept = true;
-                }
-            }
-        });
-    });
+    let help = "Performance draws fastest. Quality turns on the ground shadow and the ambient occlusion. A large model can draw more slowly with Quality. One switch changed by hand leaves no preset chosen.";
+    let names = QualityPreset::ALL.map(|p| p.label());
+    let active = QualityPreset::active(state.effects());
+    let mut at = QualityPreset::ALL.iter().position(|&p| Some(p) == active).unwrap_or(usize::MAX);
+    let before = at;
+    if block(ui, PRESET, Some(help), |ui| segments(ui, &mut at, &names, Segments::default()))
+        && at != before
+        && let Some(&preset) = QualityPreset::ALL.get(at)
+    {
+        preset.apply(state);
+        kept = true;
+    }
     // The switches keep their values for the next shaded mode.
     let shaded = !state.display.is_wireframe();
     ui.add_enabled_ui(shaded, |ui| {
-        // The reason hangs on each row, caption and box: a disabled group's
-        // own response is enabled (it is the parent's), so it would never show.
         let help = "Draw a soft shadow of the model on the floor.";
-        kept |= row(ui, GROUND_SHADOW, Some(help), |ui| switch_row(ui, GROUND_SHADOW, &mut state.ground_shadow, help));
+        kept |= switch_row(ui, GROUND_SHADOW, &mut state.ground_shadow, help);
         let help = "Make the faces of the model darker in their corners.";
-        kept |= row(ui, AMBIENT_OCCLUSION, Some(help), |ui| {
-            switch_row(ui, AMBIENT_OCCLUSION, &mut state.ambient_occlusion, help)
-        });
+        kept |= switch_row(ui, AMBIENT_OCCLUSION, &mut state.ambient_occlusion, help);
     });
     if kept {
         state.persist_view();
     }
 }
 
-/// One check row. `help` is the hover of the box; a disabled row says
-/// `NOT_IN_WIREFRAME` on the box and on its caption. Returns whether the value changed.
+/// One kit check box. `help` is the hover of the box; a
+/// disabled row says `NOT_IN_WIREFRAME`. Returns whether the value changed.
 fn switch_row(ui: &mut Ui, label: &str, value: &mut bool, help: &str) -> bool {
-    let top = ui.cursor().min;
-    let r = layout::check_row(ui, label, value).on_hover_text(help).on_disabled_hover_text(NOT_IN_WIREFRAME);
-    let caption = egui::Rect::from_min_max(top, egui::pos2(r.rect.left(), r.rect.bottom()));
-    if !ui.is_enabled() && caption.is_positive() {
-        ui.interact(caption, r.id.with("caption-why"), egui::Sense::hover()).on_disabled_hover_text(NOT_IN_WIREFRAME);
-    }
-    r.changed()
+    checkbox(ui, label, value).on_hover_text(help).on_disabled_hover_text(NOT_IN_WIREFRAME).changed()
+}
+
+/// The kit's segments; true when a segment was picked.
+fn segments(ui: &mut Ui, at: &mut usize, names: &[&str], config: Segments<'_>) -> bool {
+    segments_kit(ui, at, names, Segments { intrinsic: true, compact: true, ..config })
 }

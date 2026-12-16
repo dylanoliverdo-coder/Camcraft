@@ -45,7 +45,7 @@ impl State {
         match camcraft_app::project::refuse_read_only_save(opened, self.project_read_only, path) {
             Ok(()) => false,
             Err(why) => {
-                *self.status = format!("save refused: {why} (File > Save As)");
+                self.fail("Save", "save refused", format!("{why} (File > Save As)"));
                 true
             }
         }

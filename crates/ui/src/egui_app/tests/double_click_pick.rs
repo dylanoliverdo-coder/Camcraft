@@ -253,3 +253,138 @@ fn a_double_click_whose_first_click_made_no_step_undoes_nothing_of_another_opera
     assert!(matches!(op3.as_slice(), [GeoSel { feature: FeatureSel::Patch(_), .. }]), "Op3 holds the band: {op3:?}");
     assert_eq!(picks(&h, &op2), op2_before, "Op2's newest pick step was left alone");
 }
+
+// #6366: cancel, replace and undo of a pick each clear the highlight, and a
+// click with the start point armed goes to the start point, not to the
+// geometry list.
+
+fn lit(h: &Harness<'static, ShellUi>) -> Option<FeatureSel> {
+    h.state().state.hover.as_ref().and_then(|hit| hit.feature.clone())
+}
+
+fn draft_start(h: &Harness<'static, ShellUi>) -> Option<camcraft_app::geo2d::Point2> {
+    h.state().state.op_ui.params.path_picks().first(camcraft_app::path_picks::PickRole::Start).map(|k| k.xy)
+}
+
+/// The Face editor on its start-point tab, the start point armed.
+fn arm_start(h: &mut Harness<'static, ShellUi>) {
+    {
+        let st = &mut h.state_mut().state;
+        st.op_tab = crate::start_exit_pick::pick_tab(&st.op_ui.params).expect("a Face has a start-point tab");
+    }
+    h.run();
+    let st = &mut h.state_mut().state;
+    crate::start_exit_pick::arm(st, crate::start_exit_pick::StartExitRole::Start);
+    assert!(crate::start_exit_pick::collecting(st), "the start point collects the next click");
+}
+
+#[test]
+fn undo_and_redo_of_a_pick_clear_its_highlight() {
+    let (mut h, name) = harness();
+    let before = picks(&h, &name);
+    click(&mut h, top(), Mods::default());
+    assert!(matches!(lit(&h), Some(FeatureSel::Face(_))), "the click lights its face");
+    undo(&mut h);
+    assert_eq!(picks(&h, &name), before, "undo restores the list");
+    assert!(h.state().state.hover.is_none(), "undo leaves no highlight of the undone pick");
+    click(&mut h, top(), Mods::default());
+    undo(&mut h);
+    let st = &mut h.state_mut().state;
+    st.hover = Some(crate::state::HoverHit { entity: "plate".into(), facet: 0, feature: None });
+    st.pending.push_back(CommandKind::Redo);
+    st.drain_actions();
+    assert!(matches!(picks(&h, &name).as_slice(), [GeoSel { feature: FeatureSel::Face(_), .. }]), "redo restores the face");
+    assert!(h.state().state.hover.is_none(), "redo leaves no stale highlight");
+}
+
+#[test]
+fn a_double_click_replaces_the_highlight_with_the_band() {
+    let (mut h, name) = harness();
+    click(&mut h, top(), Mods::default());
+    click(&mut h, top(), dbl());
+    assert!(matches!(lit(&h), Some(FeatureSel::Patch(_))), "the band is lit, not the face it replaced");
+    assert!(matches!(picks(&h, &name).as_slice(), [GeoSel { feature: FeatureSel::Patch(_), .. }]), "the band alone");
+}
+
+#[test]
+fn a_click_with_the_start_point_armed_takes_the_start_point_not_the_geometry() {
+    let (mut h, name) = harness();
+    arm_start(&mut h);
+    let before = picks(&h, &name);
+    click(&mut h, top(), Mods::default());
+    let start = draft_start(&h).expect("the click set the draft start point");
+    assert!((start.x - (X0 + 20.0)).abs() < 0.5 && (start.y - 20.0).abs() < 0.5, "start at the click: {start:?}");
+    assert_eq!(picks(&h, &name), before, "the geometry list is not changed");
+    // Cancel: the same button again.
+    crate::start_exit_pick::toggle(&mut h.state_mut().state, crate::start_exit_pick::StartExitRole::Start);
+    assert!(h.state().state.op_ui.start_exit_pick.is_none(), "cancel disarms the start point");
+    assert!(h.state().state.hover.is_none(), "cancel leaves no highlight");
+    click(&mut h, top(), Mods::default());
+    assert!(matches!(picks(&h, &name).as_slice(), [GeoSel { feature: FeatureSel::Face(_), .. }]), "now the click picks the face");
+    assert_eq!(draft_start(&h), Some(start), "the face pick does not move the start point");
+}
+
+#[test]
+fn a_cancelled_start_point_pick_keeps_the_draft() {
+    let (mut h, _) = harness();
+    let before = h.state().state.op_ui.params.clone();
+    arm_start(&mut h);
+    crate::start_exit_pick::toggle(&mut h.state_mut().state, crate::start_exit_pick::StartExitRole::Start);
+    assert_eq!(h.state().state.op_ui.params, before, "an arm and a cancel change nothing in the draft");
+}
+
+/// `disarm` runs every frame off the pick tab: unarmed, it must keep the
+/// live pointer highlight.
+#[test]
+fn a_disarm_while_unarmed_keeps_the_live_hover() {
+    let (mut h, _) = harness();
+    click(&mut h, top(), Mods::default());
+    let st = &mut h.state_mut().state;
+    assert!(st.op_ui.start_exit_pick.is_none() && st.hover.is_some(), "unarmed, with the click lit");
+    crate::start_exit_pick::disarm(st);
+    assert!(st.hover.is_some(), "a disarm with nothing armed keeps the hover");
+}
+
+/// The click's no-feature arm: no real facet of a fixture lacks a name
+/// (only a degenerate one does, and no ray hits it), so the arm is called
+/// with the `None` that such a hit gives.
+#[test]
+fn a_body_only_pick_says_so_and_offers_the_face_pick() {
+    let (mut h, name) = harness();
+    click(&mut h, top(), Mods::default());
+    let before = picks(&h, &name);
+    let face = before.first().map(|g| g.feature.clone()).expect("the top face");
+    let st = &mut h.state_mut().state;
+    assert!(crate::feature_click::named_or_body_only(st, "plate", None, "edge").is_none(), "no feature to pick");
+    assert_eq!(st.status.as_str(), crate::pick_words::body_only("plate", "edge"), "the body-only words, at once");
+    *st.status = "before".into();
+    let named = crate::feature_click::named_or_body_only(st, "plate", Some(face.clone()), "face");
+    assert_eq!(named, Some(face), "a named pick passes");
+    assert_eq!(st.status.as_str(), "before", "a named pick leaves the status alone");
+    assert_eq!(picks(&h, &name), before, "the arm adds nothing to the list");
+    let face = crate::pick_words::body_only("plate", "face");
+    assert!(face.contains("only the body of 'plate'") && face.contains("click on a face of 'plate'"), "{face}");
+    let edge = crate::pick_words::body_only("plate", "edge");
+    assert!(edge.contains("no edge") && edge.contains("switch the pick to Faces"), "{edge}");
+}
+
+/// PR #6901 review: through the real viewport click and the real Ctrl+Z key,
+/// one undo after a face pick removes that pick and keeps the operation.
+#[test]
+fn one_ctrl_z_after_a_face_pick_removes_only_the_pick() {
+    let (mut h, name) = harness();
+    let before = picks(&h, &name);
+    let p = px_of(h.state(), top());
+    click_viewport(&mut h, egui::pos2(p[0], p[1]));
+    assert!(matches!(picks(&h, &name).as_slice(), [GeoSel { feature: FeatureSel::Face(_), .. }]), "the click picked the face");
+    let ctrl = egui::Modifiers::COMMAND;
+    h.input_mut().events.push(egui::Event::ModifiersChanged(ctrl));
+    h.input_mut().events.push(egui::Event::Key { key: egui::Key::Z, physical_key: None, pressed: true, repeat: false, modifiers: ctrl });
+    h.run_steps(2);
+    h.state_mut().state.drain_actions();
+    h.run();
+    assert!(model::find_by_name(&h.state().state.world, &name).is_some(), "one Ctrl+Z keeps the operation");
+    assert_eq!(picks(&h, &name), before, "one Ctrl+Z removes the pick");
+}
+
+mod models_click_undo;

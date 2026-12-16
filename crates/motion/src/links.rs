@@ -35,6 +35,12 @@ pub enum Link {
     /// [`Links::max_stay_down`]); anywhere else it lifts to the retract
     /// plane, and the path's notes say how often and why.
     KeepDown,
+    /// 2D Contour only (#6548): between the levels of a closed ring stay
+    /// down where the keep-down law proves the descent, else lift to the
+    /// clearance plane as [`Link::Clearance`]. The application reads it
+    /// before generation (`Approach::stay_down_closed`); every generator
+    /// below sees `Clearance`.
+    Auto,
 }
 
 /// The descent and link choices of a level-ladder operation. One
@@ -106,20 +112,20 @@ impl Links {
     }
 
     /// Does the ramp angle get read? A ramp transition reads it; so does
-    /// a keep-down level link (the contour's stay-down ramp along its
-    /// ring is the keep-down descent).
+    /// a Keep down or Auto level link, which can ramp along a contour ring.
     #[must_use]
     pub fn reads_ramp_angle(&self) -> bool {
-        self.transition == Some(Entry3D::Ramp) || self.level == Link::KeepDown
+        self.transition == Some(Entry3D::Ramp) || matches!(self.level, Link::KeepDown | Link::Auto)
     }
 
     /// Door sanity, shared by every generator's `validate` and the
     /// operation layer: `Err` names the field.
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.reads_ramp_angle()
-            && !(self.ramp_angle.is_finite() && self.ramp_angle > 0.0 && self.ramp_angle < 90.0)
-        {
+        if self.reads_ramp_angle() && !valid_ramp_angle(self.ramp_angle) {
             return Err("the ramp angle must be between 0 and 90 degrees");
+        }
+        if self.pass == Link::Auto {
+            return Err("the link between passes cannot be Auto: Auto is a level link of 2D Contour only");
         }
         if !(self.helix_pitch.is_finite() && self.helix_pitch >= 0.0) {
             return Err("the helix pitch must be zero (the entry's law) or positive");
@@ -135,6 +141,10 @@ impl Links {
     pub fn within_stay_down(&self, len: f64) -> bool {
         len.is_finite() && (self.max_stay_down <= 0.0 || len <= self.max_stay_down + 1e-9)
     }
+}
+
+pub(crate) fn valid_ramp_angle(angle: f64) -> bool {
+    angle > 0.0 && angle < 90.0
 }
 
 /// Why a keep-down link lifted, tallied per ladder so a pocket with a

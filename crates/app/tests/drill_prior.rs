@@ -10,9 +10,11 @@
 //! vendor material.
 //!
 //! Gate map (#89, #122): covers app::operation (drill_reach, drill_top, drill_prior,
-//! the Drill arm of generate, the Drill stamp, kept_rejudge, tap_pair, tap_core), app::rest
-//! (PriorPlan), app::posting (the gate), camcraft_motion::machining2d (thread_step, #6125).
-//! Lane shape (M4.4): all tests here run in seconds.
+//! the Drill arm of generate, the Drill stamp, kept_rejudge, tap_pair, tap_core,
+//! keep_law), app::rest (PriorPlan), app::posting (the gate), camcraft_motion::machining2d
+//! (thread_step, #6125), camcraft_motion::drilling (stored_solid, #6853).
+//! Lane shape (M4.4): all tests here run in seconds, but for one release heavy sweep
+//! (stored_solid, #6853).
 
 mod common;
 // #2443: Auto reads the depth in material over the stock the program
@@ -25,8 +27,8 @@ mod flat_bottom_drill_3902;
 // #5766: a drill's hole-to-hole rapid at R over a faced top is air.
 #[path = "drill_prior/r_plane_after_face.rs"]
 mod r_plane_after_face;
-#[path = "drill_prior/reamer_counterbore_ops.rs"]
-mod reamer_counterbore_ops;
+#[path = "drill_prior/delete_ahead_6551.rs"] mod delete_ahead_6551;
+#[path = "drill_prior/reamer_counterbore_ops.rs"] mod reamer_counterbore_ops;
 // #5180: a tap into a hole the program ahead has not drilled is refused.
 #[path = "drill_prior/tap_entry.rs"]
 mod tap_entry;
@@ -34,6 +36,9 @@ mod tap_entry;
 // kept-path re-judge of its grant.
 #[path = "drill_prior/thread_step.rs"]
 mod thread_step;
+// #6853: a stored hole with part solid over its mouth is refused.
+#[path = "drill_prior/stored_solid.rs"]
+mod stored_solid;
 #[path = "drill_prior/tap_drill_pair.rs"] mod tap_drill_pair;
 mod thread_support;
 

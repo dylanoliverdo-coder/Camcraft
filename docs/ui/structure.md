@@ -32,7 +32,7 @@ file.
 | Setup pages | `setup_pages.rs`, `setup_*_page.rs`, `stock_page.rs`, `wcs_page.rs`, `machine_page.rs`, `fixtures_page.rs` | The controls that act on ONE setup ([#1104]) | That setup's fields | Controls of another setup; the setup list's controls |
 | Viewport | `shell.rs` (view body), `view_pass.rs` | The 3D view | The model, the stock, the paths and the pick highlights | Text messages |
 | Viewport HUD | `viewport_hud.rs`, `viewport_bar.rs`, `viewport_toolbar.rs`, `viewport_hint.rs`, `compass_caption.rs` | The view compass, the bottom control bar, the toolbar, the one-line mouse hint | View controls; the hint line names controls or the live drag mode | A result, a warning or a reason |
-| Playback card | `playback_card.rs` | The Simulate transport at the bottom of the view ([#5506]) | Play, the timeline, the time, the speed, Stop | Check results (they go to the Checks tab) |
+| Playback card | `playback_card.rs` | The Simulate transport at the bottom of the view ([#5506]) | Play, the timeline, the time, the speed, Stop; a readout line of the program Z at the tip, the work offset, the deepest cut Z of the operation and the one-word Fixture verdict ([#6372]) | Any other check result or a reason text (they go to the Checks tab and the Issues card) |
 | Issues card | `issues_card.rs`, `issues_card/` (rows, jobs, checks) | The one home of every reason text | Issues tab: one row per open issue (level, cause, one fix button). Jobs tab: running and waiting generations with Cancel. Checks tab: each check as passed, failed or did not run | A softened refusal: a refused post stays "failed" until the gate lifts it |
 | Issues pill | `workspace/issues_fold.rs` | The folded Issues card ([#5953]) | The counts ("1 failed · 1 stale · 1 note"); a click unfolds the card; on hover, a tooltip with the same explanation text that the Issues card shows ([#6176 decisions]) | Nothing hides it: the counts never leave the screen |
 | Toasts | `view_notices` (arrives with [#6153]) | A short notice over the view ([#5955]) | One sentence that times out | A reason that has no row in the Issues card; a refusal toast that times out |
@@ -207,6 +207,7 @@ does not fix code.
 [#6176 owner comment]: https://github.com/NeoTech/Camcraft/issues/6176#issuecomment-7513185766
 [#6176 decisions]: https://github.com/NeoTech/Camcraft/issues/6176#issuecomment-7513967657
 [#6185]: https://github.com/NeoTech/Camcraft/issues/6185
+[#6372]: https://github.com/NeoTech/Camcraft/issues/6372
 [5953-kit-issues-card]: https://github.com/NeoTech/Camcraft/blob/c5aa918fb/docs/decisions/5953-kit-issues-card.md
 [5958-kit-dialogs]: https://github.com/NeoTech/Camcraft/blob/c5aa918fb/docs/decisions/5958-kit-dialogs.md
 [5958-kit-dialogs-2]: https://github.com/NeoTech/Camcraft/blob/c5aa918fb/docs/decisions/5958-kit-dialogs-2.md

@@ -116,7 +116,9 @@ fn a_file_that_cannot_be_opened_is_refused_by_name() {
         let err = command(&args).err().unwrap_or_default();
         assert!(err.contains(want), "{args:?}: {err}");
         let state = started(&args);
-        assert!(state.status.contains(want), "{args:?}: {}", state.status);
+        let reason = state.issues_view.reasons.get("Open").unwrap_or_default();
+        assert!(reason.contains(want.trim_start_matches("open refused: ")), "{args:?}: {reason}");
+        assert_eq!(*state.status, "open refused - see Issues", "{args:?}");
         assert!(state.pending.is_empty(), "{args:?}");
         assert!(model::model_entities(&state.world).is_empty(), "{args:?}");
         assert!(!state.history.is_dirty(), "{args:?}: nothing reached the history");
@@ -143,8 +145,8 @@ fn a_read_only_project_refuses_a_save_over_its_file_and_save_as_ends_read_only()
     assert!(state.history.is_dirty(), "{}", state.status);
     assert_eq!(state.window_title(), "*CamCraft - job.camproj (read-only)");
     state.run(CommandKind::SaveProjectFile(file.clone()));
-    assert!(state.status.starts_with("save refused: "), "{}", state.status);
-    assert!(state.status.contains("is open read-only"), "{}", state.status);
+    assert!(state.status.starts_with("save refused"), "{}", *state.status);
+    assert!(state.issues_view.reasons.get("Save").is_some_and(|r| r.contains("is open read-only")), "{:?}", state.issues_view.reasons);
     assert_eq!(std::fs::read(&file).expect("read the project"), before, "the file is unchanged");
     assert!(state.history.is_dirty(), "nothing was saved");
 

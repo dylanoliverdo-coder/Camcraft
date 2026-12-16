@@ -22,6 +22,12 @@ impl Client {
     }
 
     fn ok(&mut self, name: &str, args: Value) -> Value {
+        let result = self.call(name, args);
+        assert_ne!(result["isError"], json!(true), "{name} refused: {result}");
+        result["structuredContent"].clone()
+    }
+
+    fn call(&mut self, name: &str, args: Value) -> Value {
         let id = self.next;
         self.next += 1;
         let msg = json!({
@@ -31,10 +37,9 @@ impl Client {
             "params": { "name": name, "arguments": args }
         });
         let reply = self.server.handle(&msg).expect("a request gets a response");
-        let result = &reply["result"];
+        let result = reply["result"].clone();
         assert!(result.is_object(), "tools/call answers with a result: {reply}");
-        assert_ne!(result["isError"], json!(true), "{name} refused: {result}");
-        result["structuredContent"].clone()
+        result
     }
 }
 
@@ -81,7 +86,7 @@ fn setup_arc_ramp_job() -> Client {
             "stepdown": 4.575,
             "entry": "ramp",
             "lead": { "linear": null, "arc": { "radius": 20.0 } },
-            "links": { "approach": { "ramp_angle": 3.0 } },
+            "links": { "level": "clearance", "approach": { "ramp_angle": 3.0 } },
             "tolerance": 0.01
         }
     }));
@@ -156,4 +161,41 @@ fn arc_lead_ramp_posts_helical_arcs_in_fanuc_and_grbl_without_tiny_g1_chords() {
     }
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #6548: the 2D Contour's level link takes `auto` (the new default of a new operation) and
+/// a stated `clearance` (the file default, kept as stated) through the MCP patch.
+#[test]
+fn the_contour_level_link_words_are_accepted_through_the_patch() {
+    let mut c = setup_arc_ramp_job();
+    for word in ["auto", "clearance", "retract", "keep_down"] {
+        c.ok("edit_operation", json!({ "name": "C1", "params": { "links": { "level": word } } }));
+    }
+}
+
+#[test]
+fn an_auto_contour_patch_refuses_an_invalid_ramp_angle() {
+    let mut c = setup_arc_ramp_job();
+    let edit = |angle| json!({
+        "name": "C1",
+        "params": { "links": { "level": "auto", "ramp_angle": angle } }
+    });
+    let updated = c.ok("edit_operation", edit(4.0));
+    let links = &updated["params"]["contour"]["links"];
+    assert_eq!(links["level"], json!("auto"), "{updated}");
+    assert_eq!(links["ramp_angle"], json!(4.0), "{updated}");
+
+    for angle in [269.0, 0.0] {
+        let result = c.call("edit_operation", edit(angle));
+        assert_eq!(result["isError"], json!(true), "Auto must refuse {angle}: {result}");
+        assert!(
+            result["content"][0]["text"].as_str().is_some_and(|text| text.contains("ramp angle")),
+            "Auto must name the ramp angle refusal: {result}"
+        );
+    }
+
+    let restored = c.ok("edit_operation", edit(3.0));
+    let links = &restored["params"]["contour"]["links"];
+    assert_eq!(links["level"], json!("auto"), "{restored}");
+    assert!(links["ramp_angle"].is_null(), "the file omits the restored default: {restored}");
 }

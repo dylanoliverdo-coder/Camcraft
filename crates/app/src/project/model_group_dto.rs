@@ -61,6 +61,7 @@ fn has_foreign_payload(dto: &EntityDto) -> bool {
         || dto.step_source.is_some()
         || dto.source.is_some()
         || dto.source_faces.is_some()
+        || dto.brep_faces.is_some()
         || dto.stock.is_some()
         || dto.raw_stock_only
         || dto.raw_stock_print.is_some()

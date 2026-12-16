@@ -153,6 +153,52 @@ pub(super) fn summary_z(world: &World, setup: Option<&str>, src: Option<&SrcRef>
     }
 }
 
+/// The cut span of a pocket, as its draft holds it (#6369).
+#[derive(Clone, Copy)]
+pub(super) struct Levels<'a> {
+    pub top: &'a Height,
+    pub floor: &'a Height,
+    pub floor_stock: f64,
+    pub stepdown: f64,
+}
+
+/// One line for a pocket's cut span (#6369): the top, the floor and the
+/// largest depth of one pass, side by side, each as the readout of its row
+/// (`summary_z`). A step that is not a positive finite number reads "not
+/// set": the generator refuses it by name on Apply, the line never hides it.
+#[must_use]
+pub(super) fn levels_line(world: &World, setup: Option<&str>, src: Option<&SrcRef>, tilt: Option<Tilt>, levels: &Levels<'_>) -> String {
+    let Levels { top, floor, floor_stock, stepdown } = *levels;
+    let u = units::of(world);
+    let (t, rt) = summary_z(world, setup, src, tilt, top);
+    let (f, rf) = summary_z(world, setup, src, tilt, floor);
+    let step = if stepdown.is_finite() && stepdown > 0.0 { units::len(stepdown, u, 3) } else { "not set".to_owned() };
+    // The path cuts to the floor plus the floor allowance (`floor_stock`),
+    // so the allowance is named beside the floor, never folded away.
+    let allow = if floor_stock.is_finite() && floor_stock != 0.0 {
+        format!(" ({} floor stock)", units::len_signed(floor_stock, u, 3))
+    } else if floor_stock.is_finite() {
+        String::new()
+    } else {
+        " (floor stock not finite)".to_owned()
+    };
+    let tail = if rt == Reading::World || rf == Reading::World {
+        " (world Z)"
+    } else if rt == Reading::Axis || rf == Reading::Axis {
+        " (tool axis)"
+    } else {
+        ""
+    };
+    format!("Top {t} \u{b7} Floor {f}{allow} \u{b7} Max depth per pass {step}{tail}")
+}
+
+/// [`levels_line`] as a row of the open page: reads the edited source and
+/// tilt as the height rows do.
+pub(super) fn levels_readout(ui: &mut Ui, world: &World, setup: Option<&str>, levels: &Levels<'_>) {
+    let text = levels_line(world, setup, op_src(ui).as_ref(), op_tilt(ui), levels);
+    ui.add(egui::Label::new(text).wrap().selectable(false));
+}
+
 #[cfg(test)]
 #[path = "heights_row_tests.rs"]
 mod tests;

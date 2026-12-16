@@ -62,7 +62,7 @@ fn tree_click(label: &str) -> Vec<Act> {
         suffix: String::new(),
         kind: tree_rows::Kind::ModelGroup(false),
         icon: None,
-        state: None,
+        state: None, live: None,
         selected: false,
         hidden: false,
         depth: 1,

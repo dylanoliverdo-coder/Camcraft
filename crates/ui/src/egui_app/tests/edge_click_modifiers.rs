@@ -190,7 +190,7 @@ fn an_armed_boundary_row_takes_edges_in_faces_mode() {
     h.set_size(egui::vec2(1440.0, 1250.0));
     h.run_steps(2);
     let boundary = h.get_by_label("Boundary").rect();
-    click(&mut h, egui::pos2(boundary.left() - 10.0, boundary.center().y), Modifiers::NONE);
+    click(&mut h, boundary.center(), Modifiers::NONE);
     h.run_steps(2);
     let (near, far) = (side(h.state(), 0), side(h.state(), 3));
     let st = &mut h.state_mut().state;

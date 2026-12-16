@@ -34,13 +34,13 @@ issues = [4555, 4615, 4636, 4556, 4557, 4629, 4648, 4652, 4800, 4619, 4679, 4745
 id = "pathkernel-2d-m2"
 name = "2D safety defects"
 goal = "No open 2D defect can post a gouge, a plunge into solid or a wrong depth."
-issues = [5640, 5730, 5784, 5821, 3323, 5619, 5613, 3926, 2032, 4559, 4570, 4272, 4300, 3292, 1929, 2269, 6233, 6234, 6382, 6780]
+issues = [5640, 5730, 5784, 5821, 3323, 5619, 5613, 3926, 2032, 4559, 4570, 4272, 4300, 3292, 1929, 2269, 6233, 6234, 6382, 6780, 6853]
 
 [[area.milestone]]
 id = "pathkernel-2d-m3"
 name = "2D jobs a user cannot finish"
 goal = "Legal 2D jobs that are refused today generate and post."
-issues = [5811, 4324, 2734, 5621, 2108, 3702, 2884, 2912, 987]
+issues = [5811, 4324, 2734, 5621, 2108, 3702, 2884, 2912, 987, 6869]
 
 [[area.milestone]]
 id = "pathkernel-2d-m4"
@@ -167,7 +167,7 @@ issues = [5645, 5622, 5766, 5798, 5695, 5637, 4784, 4785, 5082, 5365, 1041, 3919
 id = "sim-verify-m4"
 name = "Clearer verdicts and speed"
 goal = "Messages name the operation and cause; playback and slicing stop stalling."
-issues = [5690, 4812, 5760, 2193, 3593, 3600, 3722, 808, 5859]
+issues = [5690, 4812, 5760, 2193, 3593, 3600, 3722, 808, 5859, 6716]
 
 [[area.milestone]]
 id = "sim-verify-m5"
@@ -217,7 +217,7 @@ issues = [5176, 5502, 5504, 5506, 5545, 5547, 5706, 5707, 5553, 4255, 4256, 1511
 id = "workflow-ui-m2"
 name = "Dead ends and unsafe UI"
 goal = "No UI path loses the post, the file or the command a user needs."
-issues = [5489, 2909, 2903, 5493, 3252, 3659, 5792, 4200, 1437, 4274, 5787, 5866, 6077, 5886, 6366]
+issues = [5489, 2909, 2903, 5493, 3252, 3659, 5792, 4200, 1437, 4274, 5787, 5866, 6077, 5886, 6366, 6629, 6520, 6877, 6878, 6880, 6881, 6882, 6884, 6885, 6887, 6888, 6889, 6890, 6891, 6892, 6893, 6894, 6896, 6897, 6875]
 
 [[area.milestone]]
 id = "workflow-ui-m3"
@@ -533,7 +533,7 @@ issues = [5409, 5772]
 id = "mcp-agents-m2"
 name = "MCP parity with shipped commands"
 goal = "Agents can do what the UI does."
-issues = [1877, 1887, 3484, 3817, 5234, 5802, 5224, 5302, 3164]
+issues = [1877, 1887, 3484, 3817, 5234, 5802, 5224, 5302, 3164, 6876, 6879, 6883, 6898]
 
 [[area.milestone]]
 id = "mcp-agents-m3"
@@ -599,7 +599,7 @@ issues = [2908, 3557, 3320, 3427, 3429, 5263, 3430, 3432, 3493, 900, 3191, 3190,
 id = "release-process-m4"
 name = "Cut and process rules"
 goal = "Cuts reuse gate results; the review and merge rules match the skills."
-issues = [5345, 5347, 5133, 3835, 3836, 3764, 3400, 5249, 5207, 5416, 5280, 5282, 5276, 5277, 5278, 1414, 3461, 4678, 5303, 5630, 5740, 5744, 5780, 3436, 3437, 4660, 5835, 5839, 5851]
+issues = [5345, 5347, 5133, 3835, 3836, 3764, 3400, 5249, 5207, 5416, 5280, 5282, 5276, 5277, 5278, 1414, 3461, 4678, 5303, 5630, 5740, 5744, 5780, 3436, 3437, 4660, 5835, 5839, 5851, 6886, 6895]
 
 [[area.parked]]
 issues = [72, 2582, 2590, 2605, 3049, 3415, 3416, 3417, 3418, 3419, 3420, 4304, 4305, 4306, 4307, 5433]

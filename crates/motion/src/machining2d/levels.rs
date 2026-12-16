@@ -349,7 +349,7 @@ pub(super) struct WalkState {
     first: bool,
     pub(super) last_cut_z: Option<f64>,
     above: f64,
-    st: LinkState,
+    pub(super) st: LinkState,
 }
 
 impl WalkState {

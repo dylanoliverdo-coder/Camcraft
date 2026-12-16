@@ -26,8 +26,11 @@ impl State {
         }
         let (text, count) = self.setup_sheet_text();
         match browser_files::offer(SHEET_NAME, text.as_bytes(), "text/plain") {
-            Ok(()) => *self.status = format!("{count} setup sheet(s) saved as {SHEET_NAME} (downloaded)"),
-            Err(err) => *self.status = format!("sheet download failed: {err}"),
+            Ok(()) => {
+                self.clear_reason("Export");
+                *self.status = format!("{count} setup sheet(s) saved as {SHEET_NAME} (downloaded)");
+            }
+            Err(err) => self.fail("Export", "sheet download failed", err.to_string()),
         }
     }
 
@@ -43,13 +46,16 @@ impl State {
         let (bytes, n) = match self.stock_stl_bytes() {
             Ok(b) => b,
             Err(err) => {
-                *self.status = format!("stock export refused: {err}");
+                self.fail("Export", "stock export refused", err.to_string());
                 return;
             }
         };
         match browser_files::offer(STOCK_NAME, &bytes, "application/octet-stream") {
-            Ok(()) => *self.status = format!("machined stock: {n} facets saved as {STOCK_NAME} (downloaded)"),
-            Err(err) => *self.status = format!("stock download failed: {err}"),
+            Ok(()) => {
+                self.clear_reason("Export");
+                *self.status = format!("machined stock: {n} facets saved as {STOCK_NAME} (downloaded)");
+            }
+            Err(err) => self.fail("Export", "stock download failed", err.to_string()),
         }
     }
 
@@ -73,13 +79,16 @@ impl State {
         let (bytes, n) = match self.stock_stl_bytes() {
             Ok(b) => b,
             Err(err) => {
-                *self.status = format!("stock export refused: {err}");
+                self.fail("Export", "stock export refused", err.to_string());
                 return;
             }
         };
         match std::fs::write(&path, bytes) {
-            Ok(()) => *self.status = format!("machined stock: {n} facets written to {}", path.display()),
-            Err(err) => *self.status = format!("stock export write failed: {err}"),
+            Ok(()) => {
+                self.clear_reason("Export");
+                *self.status = format!("machined stock: {n} facets written to {}", path.display());
+            }
+            Err(err) => self.fail("Export", "stock export write failed", err.to_string()),
         }
     }
 
@@ -106,8 +115,11 @@ impl State {
     pub(super) fn setup_sheet_path(&mut self, path: PathBuf) {
         let (out, count) = self.setup_sheet_text();
         match std::fs::write(&path, out) {
-            Ok(()) => *self.status = format!("{count} setup sheet(s) written to {}", path.display()),
-            Err(err) => *self.status = format!("sheet write failed: {err}"),
+            Ok(()) => {
+                self.clear_reason("Export");
+                *self.status = format!("{count} setup sheet(s) written to {}", path.display());
+            }
+            Err(err) => self.fail("Export", "sheet write failed", err.to_string()),
         }
     }
 }

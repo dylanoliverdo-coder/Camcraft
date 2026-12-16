@@ -23,6 +23,10 @@ use flecs_ecs::prelude::World;
 
 use super::{OpParams, OpStatus};
 
+/// #5857: the group as a typed edit, shared by the page and MCP.
+#[path = "rest_edit.rs"]
+pub mod edit;
+
 /// Previous-operations rest mode on a tilted plane (#2033): the stock
 /// grid is read along the setup's Z only, so the plane's own depths are
 /// not proved by it.

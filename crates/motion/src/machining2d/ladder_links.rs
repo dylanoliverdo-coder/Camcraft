@@ -16,7 +16,7 @@ use crate::links::{CLEARANCE_PLANE, Link, LinkTally, Links, NOT_PROVED, TOO_LONG
 use super::arcs::Seg;
 use super::descent::{Cuts, Descent, Lvl, entry_restart, feed_down, plan, push, restart, start};
 use super::descent_dive::moves_clear;
-use super::start_plane::{feed_to_floor, lifted_from, rapids_under};
+use super::start_plane::{feed_to_floor, lifted_from, push_held, rapids_under};
 use crate::plunge_law;
 use super::levels::{Cert, Motion};
 use super::slots::chord_clears;
@@ -45,6 +45,8 @@ pub(super) struct LevelWalk<'a> {
 pub(super) struct LinkState {
     pub tally: LinkTally,
     level: Vec<Vec<Point2>>,
+    /// A fed lift the level just left held back (#6797): fed first if the next level link lifts.
+    pub feed_up: Option<(f64, f64)>,
 }
 
 impl LinkState {
@@ -181,11 +183,13 @@ pub(super) fn level_link(
 ) {
     let cur = b.at();
     let at = Point2::new(cur.x, cur.y);
+    let up = st.feed_up.take();
     let lift = |b: &mut PathBuilder, to: f64| {
+        crate::fed_retract::feed_up(b, up, to);
         crate::fed_retract::lift_approach(b, to, lv.lift_mat_top, m.hop_z, &m.links.approach);
     };
     let dove = match (m.links.level, cert) {
-        (Link::Clearance, _) => {
+        (Link::Clearance | Link::Auto, _) => {
             lift(b, m.clearance_z);
             descend(b, arm, zig, cert, lv, m.clearance_z, m)
         }
@@ -211,7 +215,7 @@ pub(super) fn level_link(
                 }) {
                 Ok(()) => {
                     b.push(MoveKind::Feed, Point3::new(s.x, s.y, lv.prev_z), Some(m.feed));
-                    push(b, &d, &l, lv.z, lv.prev_z, m)
+                    push_held(b, up, &d, &l, lv.z, lv.prev_z, m)
                 }
                 Err(why) => {
                     st.tally.lift(why, at, lv.prev_z);
@@ -374,13 +378,7 @@ fn through_cut(b: &PathBuilder, a: Point2, s: Point2, z: f64, tool_r: f64) -> bo
 /// the certified area, crossing none of `cut` (the level's planned
 /// passes and dive links - the verifier's Crossing law). `Err` is the
 /// reason the tally names.
-fn link_proof(
-    cen: &Cert<'_>,
-    cut: &[&[Vec<Point2>]],
-    a: Point2,
-    s: Point2,
-    links: &Links,
-) -> Result<(), &'static str> {
+fn link_proof(cen: &Cert<'_>, cut: &[&[Vec<Point2>]], a: Point2, s: Point2, links: &Links) -> Result<(), &'static str> {
     if !links.within_stay_down((s.x - a.x).hypot(s.y - a.y)) {
         return Err(TOO_LONG);
     }

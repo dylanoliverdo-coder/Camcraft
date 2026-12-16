@@ -75,20 +75,36 @@ impl Run {
         let mut args = budget::scale(&s.args, self.budget);
         args.push("--list".into());
         let log = self.log_dir.join(log_name(n, &format!("{} list", s.name)));
-        let file = File::create(&log).map_err(|e| format!("create {}: {e}", log.display()))?;
         let limit = watchdog::limit_for(&args, watchdog::from_env().0);
-        let (code, stalled) = match direct::chosen(s, &args, &self.built, &cargo()) {
-            Some(d) if d.exes.len() == 1 => direct::run(&d, &self.root, file, limit)?,
+        let (code, stalled, text) = match direct::chosen(s, &args, &self.built, &cargo()) {
+            Some(d) if d.exes.len() == 1 => {
+                let file = File::create(&log).map_err(|e| format!("create {}: {e}", log.display()))?;
+                let (code, stalled) = direct::run(&d, &self.root, file, limit)?;
+                let text = std::fs::read_to_string(&log).unwrap_or_default();
+                (code, stalled, text)
+            }
             Some(d) => return Err(format!("it has {} test executables, not one", d.exes.len())),
             None => {
-                let (code, _, stalled) = direct::cargo(&cargo(), gate_cache_env(), &args, &self.root, file, None, limit)?;
-                (code, stalled)
+                let out = crate::cache_probe::run_gate_cargo(
+                    &format!("{} list", s.name),
+                    crate::cache_probe::CargoCall {
+                        cargo_bin: &cargo(),
+                        env: gate_cache_env(),
+                        sccache_active: false,
+                        expect_fail: false,
+                        args: &args,
+                        dir: &self.root,
+                        log_path: &log,
+                        capture: None,
+                        limit,
+                    },
+                )?;
+                (out.code, out.stalled, out.log)
             }
         };
         if stalled || code != 0 {
             return Err(format!("its `--list` call ended with code {code} (log {})", log.display()));
         }
-        let text = std::fs::read_to_string(&log).map_err(|e| format!("read {}: {e}", log.display()))?;
         shard::parse_list(&text)
     }
 }

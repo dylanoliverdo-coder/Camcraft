@@ -444,4 +444,15 @@ pub const ROWS: &[Row] = &[
         import: "solidcore refuses: #117 at check: a vertex sits",
         mesh: "no exact solid to judge against",
     },
+    // #4200: the synthetic twisted rotor that stands in for the reporter's
+    // 3.7 MB file (our own fixture): 8 degree-3 B-spline side faces with
+    // radial camber, top cap rotated 25 deg, R 100 mm, H 80 mm. Pinned by
+    // crates/kernel/tests/twisted_rotor.rs.
+    Row {
+        file: "twisted_rotor.step",
+        mm_per_unit: 1.0,
+        truck: Truck::NotRecorded,
+        import: "no truck reading; unit agrees",
+        mesh: "watertight, within tolerance",
+    },
 ];

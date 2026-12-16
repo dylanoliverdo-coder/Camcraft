@@ -17,10 +17,11 @@ mod adapter;
 pub mod binning;
 #[cfg(not(target_arch = "wasm32"))]
 mod binning_gpu;
-// #2627: the stock removal kernel (ball and flat, linear moves).
+// #2627, #2628: the stock removal kernel (upright kernel tools, linear moves).
 pub mod cut;
 #[cfg(not(target_arch = "wasm32"))]
 mod cut_buf;
+mod cut_dist;
 #[cfg(not(target_arch = "wasm32"))]
 mod cut_gpu;
 #[cfg(not(target_arch = "wasm32"))]
@@ -36,7 +37,10 @@ pub use adapter::{device, device_for_test};
 pub use binning::{bin_twin, pad_boxes, plan, CellLists, GridSpec, PaddedBoxes, Plan};
 #[cfg(not(target_arch = "wasm32"))]
 pub use binning_gpu::{bin_facets, bin_on};
-pub use cut::{cut_cpu, cut_cpu_onto, CutGrid, CutInput, CutItem, CUT_BRICK, MAX_CUT_TEXELS};
+pub use cut::{
+    cut_cpu, cut_cpu_onto, CutGrid, CutInput, CutItem, CUT_BRICK, KIND_BALL, KIND_BULL, KIND_DRILL, KIND_FLAT, KIND_SHANKED,
+    KIND_TAPER, MAX_CUT_TEXELS,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use cut_gpu::{CutError, CutErrorKind, CutKernel, CUT_WAIT, ITEMS_PER_DISPATCH};
 #[cfg(not(target_arch = "wasm32"))]

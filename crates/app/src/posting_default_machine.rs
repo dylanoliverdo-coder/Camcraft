@@ -178,8 +178,11 @@ pub(super) fn default_limit_check(world: &World, m: &Machine, ops: &[(String, En
         let tool = model::find_by_name(world, &op.tool)
             .and_then(|t| model::tool_of(world, &t))
             .ok_or_else(|| format!("{name}: tool {} is not in the library", op.tool))?;
-        let rpm = super::posted_rpm(&tool);
+        let rpm = super::posted_rpm_for(&op, &tool);
         if rpm > 0.0 {
+            if let Some(msg) = crate::machine::turning_max_rpm_problem(name, &op, &tool, rpm) {
+                say(msg);
+            }
             if let Some(hi) = m.spindle_max
                 && rpm > hi
             {

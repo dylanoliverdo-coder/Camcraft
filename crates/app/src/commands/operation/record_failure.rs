@@ -3,9 +3,9 @@
 //! Provenance: our own domain model (design note of #4480), following the
 //! same command pattern as the generate/clear siblings.
 
-use flecs_ecs::prelude::{ComponentId, World};
+use flecs_ecs::prelude::{ComponentId, Entity, World};
 
-use crate::commands::{Command, CommandError};
+use crate::commands::{Command, CommandError, History};
 use crate::model;
 use crate::operation::{self, GenFailure, GenStamp};
 
@@ -19,6 +19,8 @@ use crate::operation::{self, GenFailure, GenStamp};
 /// none) and the earlier success stamp back.
 pub struct RecordGenerationFailure {
     name: String,
+    /// #4444 S2: the operation's entity when the record was made.
+    entity: Entity,
     prev: Option<GenFailure>,
     /// The success stamp of the old cache before this record.
     prev_stamp: Option<GenStamp>,
@@ -64,9 +66,19 @@ impl RecordGenerationFailure {
     /// gone) get no record either: nothing could tell later whether it
     /// still applies. The refusal itself is still shown by the caller.
     pub fn for_inputs(world: &World, name: &str, err: &CommandError, read: Option<GenStamp>) -> Result<Self, CommandError> {
+        Self::for_target(world, name, err, read, None)
+    }
+
+    /// #4444 S2: as [`for_inputs`](Self::for_inputs), also refused when
+    /// `staged` is not the operation's live entity (it was deleted and
+    /// re-created with the same name while the run was out).
+    fn for_target(world: &World, name: &str, err: &CommandError, read: Option<GenStamp>, staged: Option<Entity>) -> Result<Self, CommandError> {
         let Some(entity) = model::find_by_name(world, name) else {
             return Err(CommandError::NotFound(name.to_string()));
         };
+        if staged.is_some_and(|s| s != entity) {
+            return Err(CommandError::Invalid(format!("'{name}' was re-created while it generated: no failure recorded for the new operation")));
+        }
         let op = model::operation_of(world, &entity)
             .ok_or_else(|| CommandError::Invalid(format!("'{name}' is not an operation")))?;
         let live = operation::op_stamp(world, &op, name);
@@ -88,7 +100,59 @@ impl RecordGenerationFailure {
         if prev.as_ref() == Some(&next) && op.stamp.is_none() {
             return Err(CommandError::Invalid(format!("'{name}' already records this failure")));
         }
-        Ok(Self { name: name.to_string(), prev, prev_stamp: op.stamp, next })
+        Ok(Self { name: name.to_string(), entity, prev, prev_stamp: op.stamp, next })
+    }
+}
+
+/// The inputs that a refused generation read (#6876).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GenRead {
+    /// The run read the operation's live inputs, here and now.
+    Now,
+    /// A staged run: the stamp taken when it staged, before its worker ran.
+    At(Option<GenStamp>),
+    /// #4444 S2: a staged run with its target: the stamp and the entity
+    /// that staged (`StagedGeneration::read`).
+    Staged { stamp: Option<GenStamp>, entity: Entity },
+}
+
+/// #6876: the one landing of a refused generation for each surface (the
+/// GUI, MCP, the CLI and scripts). The refusal goes on the operation as
+/// one undo step, so the operation reads `Failed` and the post refuses
+/// its old cache (#4480). No record is written when the operation is
+/// gone, already records this failure, or its inputs changed since `read`
+/// (those new inputs are not tried). The caller still shows the refusal.
+/// Returns true when a record was written.
+pub fn record_refusal(world: &World, history: &mut History, name: &str, err: &CommandError, read: GenRead) -> bool {
+    let record = match read {
+        GenRead::Now => RecordGenerationFailure::new(world, name, err),
+        GenRead::At(stamp) => RecordGenerationFailure::for_inputs(world, name, err, stamp),
+        GenRead::Staged { stamp, entity } => RecordGenerationFailure::for_target(world, name, err, stamp, Some(entity)),
+    };
+    match record {
+        Ok(record) => {
+            history.execute(world, record);
+            true
+        }
+        Err(why) => {
+            tracing::debug!(op = %name, "no failure record: {why}");
+            false
+        }
+    }
+}
+
+impl RecordGenerationFailure {
+    /// The operation is still what it was when this record was made: it
+    /// exists, and its success stamp and failure record are the ones the
+    /// record replaces. A record that lands after a regenerate or an edit
+    /// would write an old failure over newer state.
+    #[must_use]
+    pub fn still_current(&self, world: &World) -> bool {
+        model::find_by_name(world, &self.name).is_some_and(|e| {
+            e == self.entity
+                && model::operation_of(world, &e).is_some_and(|op| op.stamp == self.prev_stamp)
+                && operation::failure_of(world, &e) == self.prev
+        })
     }
 }
 

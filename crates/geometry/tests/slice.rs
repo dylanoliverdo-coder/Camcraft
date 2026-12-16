@@ -287,26 +287,45 @@ fn rotated_box_coplanar_top_face_ulp_scatter_returns_full_outline() {
     assert!(close(just_inside.area(), 12.3 * 17.3), "1e-6 mm above bottom must stay full area");
 }
 
-/// #6536: a horizontal wall seam whose shared vertices scatter by +/-1 ULP across
-/// an interior slice plane still produces a single closed outline (no dangling or
-/// 3-way crossing).
+/// #6536: a stepped solid whose horizontal shoulder seam at `z = 10.1` scatters
+/// its coplanar outer corners by +/-1 ULP across the slice plane still slices
+/// to the full lower shoulder outline at `z = 10.1` (and the narrower upper boss
+/// 1e-6 mm above it), without tearing the shoulder face or dropping side walls.
 #[test]
-fn interior_horizontal_seam_with_ulp_scatter_slices_closed() {
+fn interior_stepped_seam_with_ulp_scatter_returns_full_shoulder_outline() {
     let rot = [-0.5, -0.5, -0.5, 0.5];
     let turn = |p: Point3| transform_point(p, Point3::ZERO, rot);
-    let low = cube(Point3::ZERO, Point3::new(10.1, 12.3, 17.3));
-    let high = cube(Point3::new(10.1, 0.0, 0.0), Point3::new(20.2, 12.3, 17.3));
-    // Two stacked prisms sharing the plane x = 10.1 (rotated to z = 10.1), using outer walls only.
-    let mut facets: Vec<Triangle> = Vec::new();
-    for m in [&low, &high] {
-        for t in m.facets.iter() {
-            let is_shared_cap = [t.a.x, t.b.x, t.c.x].iter().all(|&x| (x - 10.1).abs() < 1e-9);
-            if !is_shared_cap {
-                facets.push(Triangle::new(turn(t.a), turn(t.b), turn(t.c)));
-            }
-        }
+    let o = [(0.0, 0.0), (12.3, 0.0), (12.3, 17.3), (0.0, 17.3)];
+    let i = [(2.0, 2.0), (10.0, 2.0), (10.0, 15.0), (2.0, 15.0)];
+    let pt = |x: f64, (y, z): (f64, f64)| turn(Point3::new(x, y, z));
+    let mut facets: Vec<Triangle> = Vec::with_capacity(28);
+    let mut quad = |a: Point3, b: Point3, c: Point3, d: Point3| {
+        facets.push(Triangle::new(a, b, c));
+        facets.push(Triangle::new(a, c, d));
+    };
+    // Bottom cap at x = 0 (-X normal) and upper boss cap at x = 20.2 (+X normal).
+    quad(pt(0.0, o[0]), pt(0.0, o[3]), pt(0.0, o[2]), pt(0.0, o[1]));
+    quad(pt(20.2, i[0]), pt(20.2, i[1]), pt(20.2, i[2]), pt(20.2, i[3]));
+    for k in 0..4 {
+        let n = (k + 1) % 4;
+        // Lower outer walls (x: 0 -> 10.1), shoulder ring (x = 10.1), upper boss walls (x: 10.1 -> 20.2).
+        quad(pt(0.0, o[k]), pt(0.0, o[n]), pt(10.1, o[n]), pt(10.1, o[k]));
+        quad(pt(10.1, o[k]), pt(10.1, o[n]), pt(10.1, i[n]), pt(10.1, i[k]));
+        quad(pt(10.1, i[k]), pt(10.1, i[n]), pt(20.2, i[n]), pt(20.2, i[k]));
     }
-    let mid = slice::slice(&facets, 10.1).expect("interior scattered seam slices closed");
+    let seam_zs: Vec<f64> = facets
+        .iter()
+        .flat_map(|t| [t.a.z, t.b.z, t.c.z])
+        .filter(|z| (*z - 10.1).abs() < 1e-6)
+        .collect();
+    assert!(seam_zs.iter().any(|&z| z < 10.1) && seam_zs.iter().any(|&z| z > 10.1), "expected +/-ULP scatter: {seam_zs:?}");
+
+    let mid = slice::slice(&facets, 10.1).expect("scattered shoulder seam slices cleanly");
     assert_eq!(mid.loops().len(), 1);
-    assert!(close(mid.area(), 12.3 * 17.3), "expected 212.79, got {}", mid.area());
+    assert!(close(mid.area(), 12.3 * 17.3), "expected full shoulder area 212.79, got {}", mid.area());
+    assert!(mid.contains(Point2::new(12.0, 17.0)), "outer shoulder corner must stay inside outline");
+
+    let boss = slice::slice(&facets, 10.1 + 1e-6).expect("upper boss 1e-6 mm above seam slices cleanly");
+    assert_eq!(boss.loops().len(), 1);
+    assert!(close(boss.area(), 8.0 * 13.0), "expected upper boss area 104.0, got {}", boss.area());
 }

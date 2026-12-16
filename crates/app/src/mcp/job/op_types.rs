@@ -110,9 +110,15 @@ pub(in crate::mcp) fn list_operation_types(_env: &mut Env, a: &Map<String, Value
                 }));
                 fields.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
             }
+            // #5172: the per-operation spindle speed override of each kind
+            // that spins a spindle; skipped in the saved form when blank.
+            if k.mounts_tool() && k.tool_kinds.iter().any(|t| crate::posting::spins_spindle(*t)) {
+                push_missing_fields(&mut fields, &[("spindle_rpm", "number", Value::Null)]);
+            }
             // #3449: every accepted field, optional ones and enum values too.
             let traced = crate::mcp::kind_fields::complete(&key, &defaults, &mut fields);
             crate::mcp::kind_ranges::annotate(&key, &mut fields); // #5639
+            crate::mcp::edit::rest_patch::annotate(&key, &mut fields); // #5857
             if key == "sinker_side_burn" {
                 fields.retain(|f| f["name"] != "cavity_outline");
             }

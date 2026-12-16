@@ -78,3 +78,7 @@ fn regenerating_the_old_cache_judges_it_under_the_new_law() {
     let err = posting::post_setup_unwritten(&world).expect_err("the convicted program must not post");
     assert!(err.contains(OP) && err.contains("under the stock top at Z10.000") && err.contains("raise the clearance height above Z10.000"), "{err}");
 }
+
+// #6387: the edit state of an operation agrees with the freshness gate.
+#[path = "stale_rapid_law/edit_state.rs"]
+mod edit_state;

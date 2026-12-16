@@ -175,7 +175,7 @@ These points explain the numbers:
   the way round the bar. A Bottom Z
   above the axis keeps the cut to the upper arc of the bar.
 - **The tolerance and the stepover are coarse.** They keep the program
-  short (2867 lines) for a first run. They do not give a good surface.
+  short (2871 lines) for a first run. They do not give a good surface.
 
 These points distinguish the other continuous operations:
 
@@ -339,7 +339,7 @@ G1 X0.0625 Y0 Z-0.0322 A183.75 F154.109
 G94
 G1 A182.334 F360
 G1 A180 F360
-G1 A178.581 F360
+G1 A178.582 F360
 G1 A176.25 F360
 G93 G1 X0.0625 Y0 Z-0.0321 A174.829 F253.342
 G1 X0.0625 Y0 Z-0.032 A172.5 F154.572
@@ -356,7 +356,7 @@ G1 X0.0625 Y0 Z-0.032 A172.5 F154.572
 
 ### A counts on
 
-The same excerpt goes through 180 degrees: A182.334, A180, A178.581. The
+The same excerpt goes through 180 degrees: A182.334, A180, A178.582. The
 post does not write A-177.666 for the angle before 180. In the simulator,
 from A350 the move `G1 A10 F360` turned A back through 340 degrees and
 stopped at 10 (Hub reading 1): PathPilot reads A as a plain number of
@@ -364,9 +364,9 @@ degrees. It does not roll over at 360 and it does not take the short way.
 So each A word is the angle nearest to the last one, and the count goes on
 past 180 and past 360.
 
-![The A word of each line of the program: it stays between -85.708 and 265.687 degrees; the chart scale is not a machine limit, and the lines in G93 are marked below.](../../../guide-pictures/first-continuous-4axis-a-count.svg)
+![The A word of each line of the program: it stays between -85.741 and 265.687 degrees; the chart scale is not a machine limit, and the lines in G93 are marked below.](../../../guide-pictures/first-continuous-4axis-a-count.svg)
 
-In this program A stays between -85.708 and 265.687 degrees. A program
+In this program A stays between -85.741 and 265.687 degrees. A program
 that turns past a limit in a custom machine file is refused. The shipped
 file has no such A limit. The post does not write an unwind inside an
 operation.
@@ -374,8 +374,8 @@ operation.
 ### The end of the operation
 
 ```gcode
-G1 X0 Y0 Z0.3399 A265.687 F2603.14
-G1 X0.0031 Y0 Z0.3399 A265.686 F2444.083
+G1 X0 Y0 Z0.3399 F8
+G93 G1 X0.0031 Y0 Z0.3399 A265.686 F2444.083
 G94
 G0 X0.0031 Y0 Z0.875
 M9
@@ -432,9 +432,9 @@ and PathPilot versions, the program used, and what you observed:
 - The program loads with no error on a `G93` or `G94` line, and runs to
   `M30`.
 - At line 2686 the A position is 180. On the lines before it, A is
-  183.75 and 182.334. On the next lines it goes down to 178.581 and
+  183.75 and 182.334. On the next lines it goes down to 178.582 and
   176.25. It does not go through 0.
-- The A position stays between -85.708 and 265.687.
+- The A position stays between -85.741 and 265.687.
 - Line 255, `G93 G1 X-0.0005 Y0 Z0.3399 A8.194 F7.347`, takes about 8
   seconds.
 - After the program, the control is in `G94`.

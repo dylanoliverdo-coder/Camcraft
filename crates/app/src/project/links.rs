@@ -16,6 +16,8 @@ pub enum LinkDto {
     Clearance,
     Retract,
     KeepDown,
+    /// 2D Contour only (#6548).
+    Auto,
 }
 
 /// The changed fields of an op's [`Links`]; every field absent is the
@@ -44,6 +46,7 @@ fn link_dto(l: Link) -> LinkDto {
         Link::Clearance => LinkDto::Clearance,
         Link::Retract => LinkDto::Retract,
         Link::KeepDown => LinkDto::KeepDown,
+        Link::Auto => LinkDto::Auto,
     }
 }
 
@@ -52,6 +55,7 @@ fn link_of(d: LinkDto) -> Link {
         LinkDto::Clearance => Link::Clearance,
         LinkDto::Retract => Link::Retract,
         LinkDto::KeepDown => Link::KeepDown,
+        LinkDto::Auto => Link::Auto,
     }
 }
 

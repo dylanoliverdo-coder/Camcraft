@@ -57,22 +57,31 @@ fn switch_z(m: &Motion) -> f64 {
 /// ring has no room for it (`lift`: false keeps a level that is linked to
 /// the next at depth in its plane). `rc` is the wall ring's radius: a tool
 /// already further off it than the lead would take it stays where it is.
-pub(super) fn leave(b: &mut PathBuilder, p: &CircularParams, length: f64, rc: f64, z: f64, m: &Motion, lift: bool) {
+///
+/// Returns the fed lift held back by `lift: false` in a ring with no room
+/// (the height and the feed): the level link that cannot stay down after
+/// all feeds it before it lifts (`fed_retract::feed_up`, #6797).
+pub(super) fn leave(b: &mut PathBuilder, p: &CircularParams, length: f64, rc: f64, z: f64, m: &Motion, lift: bool) -> Option<(f64, f64)> {
     let at = b.at();
     let (dx, dy) = (at.x - p.center.x, at.y - p.center.y);
     let rho = dx.hypot(dy);
     if rc - rho >= length - TOL {
-        return;
+        return None;
     }
     if length > rho + TOL || rho <= TOL {
         b.note_once(&format!(
             "Circular: no room to lead out of the ring of radius {rho:.3} (the lead-out is {length:.3} long) - the tool feeds straight up out of its cut"
         ));
         let hz = switch_z(m);
-        if lift && hz.is_finite() && hz > at.z + TOL {
-            b.push(MoveKind::Feed, Point3::new(at.x, at.y, hz), Some(m.links.approach.plunge(m.plunge_feed)));
+        let up = (hz.is_finite() && hz > at.z + TOL).then(|| (hz, m.links.approach.plunge(m.plunge_feed)));
+        if !lift {
+            return up;
         }
-        return;
+        if let Some((hz, feed)) = up {
+            b.push(MoveKind::Feed, Point3::new(at.x, at.y, hz), Some(feed));
+        }
+        return None;
     }
     b.push(MoveKind::Feed, Point3::new(at.x - dx / rho * length, at.y - dy / rho * length, z), Some(m.feed));
+    None
 }

@@ -125,6 +125,10 @@ fn the_mcp_tools_move_chains_and_split_a_profile_and_a_dependent_operation_reads
     assert_eq!(c.status("Cut"), "stale");
     let why = c.refused("generate", json!({ "name": "Cut" }));
     assert!(why.contains("is no longer in DXF profile 'sheet' - re-pick it"), "{why}");
+    // #6876: as in the app, the refusal is recorded as one undo step.
+    assert_eq!(c.status("Cut"), "failed");
+    c.ok("undo", json!({}));
+    assert_eq!(c.status("Cut"), "stale", "the first undo removes the record");
     c.ok("undo", json!({}));
     assert_eq!(c.status("Cut"), "ok", "undo gives the first ids, so the pick is live again");
     c.ok("redo", json!({}));

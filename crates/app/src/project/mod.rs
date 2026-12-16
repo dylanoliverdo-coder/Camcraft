@@ -113,6 +113,9 @@ mod floor_stock_version;
 pub use floor_stock_version::FLOOR_STOCK_PROJECT_VERSION;
 mod corner_relief_dto;
 pub use corner_relief_dto::*;
+// #5172: the per-operation spindle speed step (v101).
+mod op_spindle_version;
+pub use op_spindle_version::OP_SPINDLE_RPM_PROJECT_VERSION;
 mod pick_dto;
 mod post_source_dto;
 mod wcs_flip_dto;
@@ -131,6 +134,8 @@ mod source_dto;
 pub use source_dto::SourceDto;
 // #3915: a `.sc` model's source face record (no version step).
 mod source_faces_dto;
+// #6594: a STEP model's B-rep face table (no version step).
+mod brep_faces_dto;
 // #1339: who vouched for a mesh of unknown fidelity.
 mod vouch_dto;
 pub use vouch_dto::VouchDto;
@@ -157,6 +162,9 @@ pub use thread_dto::{PassScheduleDto, ThreadCycleDto, ThreadHandDto, ThreadPasse
 mod touch_dto;
 pub use touch_dto::ProbeTouchDto;
 mod params_impl;
+// #6509: the Trace's edge-follow record and its v98 step.
+mod edge_follow_dto;
+pub use edge_follow_dto::EDGE_FOLLOW_PROJECT_VERSION;
 // #108: the Probe operation's file mirror.
 mod probe_dto;
 pub use probe_dto::*;
@@ -242,6 +250,10 @@ mod swing_note;
 mod units_migrate;
 mod validate;
 use validate::*;
+// #5172: load checks of the per-operation spindle speed override.
+mod validate_spindle;
+// The cross-entity load checks, before any world write.
+mod cross_checks;
 // #4779: placement and unique names, over all rows.
 mod row_checks;
 mod wcs_migrate;

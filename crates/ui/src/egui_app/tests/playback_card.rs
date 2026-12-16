@@ -27,6 +27,7 @@ use crate::state::Sim;
 
 mod bare;
 mod keys;
+mod readout;
 mod reveal_order;
 
 const OPS: [&str; 3] = ["Face1", "Contour2", "Pocket3"];

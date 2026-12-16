@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 
 use super::{tool_err, tool_ok, Server, MAX_LINE_BYTES};
-use crate::commands::{CommandError, GenerateOperation, StagedGeneration};
+use crate::commands::{record_refusal, CommandError, GenRead, GenerateOperation, StagedGeneration};
 use crate::model;
 use crate::operation::OpStatus;
 use crate::script::api;
@@ -57,6 +57,8 @@ struct Running {
     id: Value,
     ticket: u64,
     current: String,
+    /// #6876: the inputs that the current operation's run read.
+    read: GenRead,
     queue: VecDeque<String>,
     unnamed: bool,
     done: Vec<Value>,
@@ -92,12 +94,15 @@ impl Server {
         if let Some((id, names)) = generate_call(&msg) {
             return self.start(id, names).map(|v| v.to_string());
         }
-        // `open_project` replaces the world that the worker's result lands in.
-        if let Some(id) = tool_call_id(&msg, "open_project")
-            && let Some(name) = self.running_name()
-        {
-            let why = format!("open_project: refused while generate runs ({name}) - wait for its worker to finish");
-            return Some(answer(&id, tool_err(&why)).to_string());
+        // `open_project` and `new_document` (#6880) replace the world that the
+        // worker's result lands in.
+        for tool in ["open_project", "new_document"] {
+            if let Some(id) = tool_call_id(&msg, tool)
+                && let Some(name) = self.running_name()
+            {
+                let why = format!("{tool}: refused while generate runs ({name}) - wait for its worker to finish");
+                return Some(answer(&id, tool_err(&why)).to_string());
+            }
         }
         self.handle_line(line)
     }
@@ -128,7 +133,7 @@ impl Server {
             Err(e) => return Some(answer(&id, tool_err(&format!("generate: {e}")))),
         };
         let unnamed = names.is_empty();
-        self.advance(Running { id, ticket: 0, current: String::new(), queue, unnamed, done: Vec::new(), refused: Vec::new(), cancelled: false, stop: Arc::new(AtomicBool::new(false)) })
+        self.advance(Running { id, ticket: 0, current: String::new(), read: GenRead::Now, queue, unnamed, done: Vec::new(), refused: Vec::new(), cancelled: false, stop: Arc::new(AtomicBool::new(false)) })
     }
 
     /// Stage the next operation and hand it to a worker; `None` while a
@@ -154,10 +159,12 @@ impl Server {
             let staged = match StagedGeneration::new(&self.env.world, &name) {
                 Ok(s) => s,
                 Err(e) => {
+                    record_refusal(&self.env.world, &mut self.env.history, &name, &e, GenRead::Now);
                     run.refused.push(api::refusal_text(&name, &e));
                     continue;
                 }
             };
+            run.read = staged.read();
             run.current = name;
             let Some(bg) = self.bg.as_mut() else {
                 return Some(answer(&run.id, tool_err("generate: the session has no background lane")));
@@ -200,14 +207,16 @@ impl Server {
         }
     }
 
-    /// Write one finished generation through the History, or note its
-    /// refusal (#6127), or the answer that ends the call. A background result
+    /// Write one finished generation through the History, or record and
+    /// note its refusal (#6127, #6876), or the answer that ends the call. A background result
     /// whose operation changed while it ran is discarded by name (#2257).
     fn land(&mut self, run: &mut Running, result: Result<GenerateOperation, CommandError>, background: bool) -> Result<(), Value> {
         let name = run.current.clone();
         let cmd = match result {
             Ok(cmd) => cmd,
             Err(e) => {
+                // #6876: as in the app, the refusal goes on the operation.
+                record_refusal(&self.env.world, &mut self.env.history, &name, &e, run.read);
                 run.refused.push(api::refusal_text(&name, &e));
                 return Ok(());
             }
@@ -364,6 +373,7 @@ mod tests {
             id: json!(10),
             ticket: 1,
             current: "First".into(),
+            read: GenRead::Now,
             queue: VecDeque::new(),
             unnamed: false,
             done: Vec::new(),

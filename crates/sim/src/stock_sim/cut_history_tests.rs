@@ -48,3 +48,28 @@ fn a_shared_history_is_copied_before_it_grows() {
     assert_ne!(a, b, "the two stocks still share one history");
     assert!(top(&kept) > top(&cut), "the pass did not cut, or it cut the clone too");
 }
+
+#[test]
+fn prior_cache_charge_includes_retained_cut_receipts() {
+    use super::super::carry_history::Shape;
+    use std::mem::{size_of, size_of_val};
+
+    let mut dex = Dexel::block(0.0, 0.0, 4.0, 4.0, 1.0, 0.1).unwrap();
+    simulate(&mut dex, &op(&[pass(1.0), pass(2.0)])).unwrap();
+    let with_history = dex.prior_cache_bytes();
+    let history = dex.history.take().unwrap();
+    let without_history = dex.prior_cache_bytes();
+    assert_eq!(history.cuts.len(), 2, "each straight pass has one receipt");
+
+    // Measure the allocations removed from this very grid. Every Arc
+    // allocation carries a strong and a weak counter in addition to its value.
+    let arc_header = size_of::<[usize; 2]>();
+    let receipt_buffer = size_of_val(history.cuts.as_slice())
+        + (history.cuts.capacity() - history.cuts.len()) * size_of_val(&history.cuts[0]);
+    let receipt_allocations: usize = history.cuts.iter().map(|receipt| {
+        let Shape::Sweep(sweep) = &receipt.shape else { panic!("expected a flat sweep") };
+        size_of_val(sweep.as_ref()) + size_of_val(receipt.profile.as_ref()) + 2 * arc_header
+    }).sum();
+    let removed = size_of_val(history.as_ref()) + arc_header + receipt_buffer + receipt_allocations;
+    assert_eq!(with_history, without_history + removed);
+}

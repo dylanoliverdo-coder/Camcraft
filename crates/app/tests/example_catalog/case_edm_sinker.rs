@@ -63,3 +63,26 @@ fn sinker_case_posts_the_burn_and_the_side_burn() {
         assert!(near(word(block, 'Z'), FLOOR + FINISH_GAP), "the move keeps the burn depth: {block}");
     }
 }
+
+/// #6551: both burns of the shipped project load with their saved cache
+/// (status Ok). The rough burn cuts nothing in the rest chain (an
+/// electrode), so it is no input of the side burn's stamp. A stamp law
+/// that moves a saved stamp shows here, and the case is restamped.
+#[test]
+fn sinker_case_loads_both_burns_with_their_saved_cache() {
+    use camcraft_app::{model, operation, project, setup, world};
+    let dir = repo("examples/catalog/edm/sinker");
+    let w = world::new_world();
+    project::load_noted(&w, &dir.join("sinker.camproj")).expect("sinker project");
+    let ops = setup::operation_order(&w);
+    assert_eq!(ops.len(), 2, "the rough burn and the side burn");
+    for (name, entity) in &ops {
+        let op = model::operation_of(&w, entity).expect("burn operation");
+        assert_eq!(
+            operation::status_of(&w, entity),
+            operation::OpStatus::Ok,
+            "{name} saved cache; the stamp now is {:?}",
+            operation::op_stamp(&w, &op, name)
+        );
+    }
+}

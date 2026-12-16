@@ -15,6 +15,7 @@ mod probe_dialects;
 mod probe_diameter;
 mod probe_g10_l20;
 mod probe_guard;
+mod probe_guard_no_length;
 mod probe_rect; // #6144: the rectangular boss / pocket centre and size
 mod probe_report;
 mod probe_rotated_wcs;

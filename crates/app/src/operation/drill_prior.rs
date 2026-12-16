@@ -16,6 +16,9 @@ use crate::geo2d::Point2;
 use crate::rest::PriorPlan;
 use crate::stock_sim::{Columns, Dexel};
 
+#[cfg(test)]
+mod stock_chain_tests;
+
 /// Whether an operation's verdict reads the program ahead, so its stamp
 /// must digest it (issue #109): Pocket3D's rest and the Drill laws, and
 /// every unposed op - verify's prior acquittal and the turned family's

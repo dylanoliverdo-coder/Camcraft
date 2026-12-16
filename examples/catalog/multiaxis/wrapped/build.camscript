@@ -14,12 +14,14 @@ cam.call("add_tool", { catalog: "BN-0600", holder: "none" });
 
 // On this laid bar, fixed Top and Bottom would limit the axial stations.
 // Leave those bounds at their model-based defaults and set the clearance radius.
+// #6168: the 0.25 mm stepdown and 0.1 mm leave put one level (9.85 mm) in the
+// groove. With no level there, the stock in the groove stands and the run refuses.
 cam.call("add_operation", {
   kind: "Rotary Offset", name: "Wrap rough", tool: "BN-0600", source: "wrapped",
   params: {
-    tolerance: 0.05, stepover: 2.0, stock_to_leave: 0.3,
+    tolerance: 0.05, stepover: 2.0, stock_to_leave: 0.1,
     clearance_r: { source: "absolute", offset: 20.0 },
-    stepdown: 1.0, feed: 600.0, plunge_feed: 150.0, climb: true
+    stepdown: 0.25, feed: 600.0, plunge_feed: 150.0, climb: true
   }
 });
 cam.call("add_operation", {

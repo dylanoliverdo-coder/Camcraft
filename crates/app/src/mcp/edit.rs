@@ -6,15 +6,15 @@
 //!
 //! Provenance: our own tool surface over this repo's command layer.
 
-#[path = "edit_params.rs"]
-mod params;
-use params::{fields_of, merged_key_context};
+#[path = "rest_patch.rs"]
+pub(super) mod rest_patch;
 
-use super::nested_keys::lost;
+pub(super) use crate::commands::operation::params_patch::merge;
 use super::tools::{opt_str, req_str};
 use crate::commands::{AddTool, CommandError, CreateOperation, DeleteOperation, EditOperationLinks, HolderPick};
 use crate::model;
 use crate::operation::{self, KindInfo, OpParams, SrcRef};
+use crate::commands::operation::params_patch;
 use crate::project;
 use crate::script::{inventory, Env};
 
@@ -51,161 +51,11 @@ pub(super) fn find_op(env: &Env, name: &str) -> Result<String, String> {
         .ok_or_else(|| format!("no operation named '{name}'"))
 }
 
-/// Apply a params patch (JSON merge patch, RFC 7386, over the kind's
-/// field object) and read the result back as domain params. A key the
-/// kind does not have is refused by name - serde would drop it, and a
-/// silently dropped edit reads as "done as asked".
+/// Apply a params patch and read the result back as domain params; a
+/// 2D Pocket's `rest` group is a typed edit (#5857). The reader is the
+/// operation commands' own (`params_patch`, #6883).
 pub(super) fn patched(base: &OpParams, patch: &Value) -> Result<OpParams, String> {
-    let Value::Object(patch) = patch else {
-        return Err("\"params\" must be an object of fields".into());
-    };
-    let Value::Object(tagged) = project::params_to_json(base) else {
-        return Err("the operation's parameters could not be read".into());
-    };
-    let Some((key, Value::Object(mut fields))) = tagged.into_iter().next() else {
-        return Err("the operation's parameters could not be read".into());
-    };
-    let mut patch_owned = patch.clone();
-    project::migrate_legacy_patch(&key, &mut patch_owned);
-    let patch = &patch_owned;
-    params::prepare_links_patch(base, patch, &mut fields)?;
-    if patch.contains_key("pass_start") {
-        let reason = match base {
-            OpParams::Face { .. } => Some("Face has no pass order: its rows run edge to edge across the face, so there is no inside or outside to start from"),
-            OpParams::Slot { .. } => Some("Slot has no pass order. Each depth has one continuous pass. A tool-width cut follows the centerline. A wider cut connects rows."),
-            OpParams::TrochoidalSlot { .. } => Some(operation::TROCHOIDAL_SLOT_NO_PASS_ORDER),
-            _ => None,
-        };
-        if let Some(reason) = reason {
-            return Err(format!("bad params patch: pass_start - {reason}"));
-        }
-    }
-    for (k, v) in patch {
-        merge(fields.entry(k.clone()).or_insert(Value::Null), v);
-        if v.is_null() {
-            fields.remove(k);
-        }
-    }
-    params::finalize_links_fields(base, patch, &mut fields)?;
-    let mut tagged = Map::new();
-    tagged.insert(key.clone(), Value::Object(fields));
-    let tagged = Value::Object(tagged);
-    let next = project::params_from_json(&tagged).map_err(|e| {
-        let mut context = Vec::new();
-        if e.contains("expected map with a single key") {
-            merged_key_context(&Value::Object(fields_of(base)), &tagged[&key], "", &mut context);
-        }
-        let detail = if context.is_empty() { String::new() } else {
-            format!("; merged object keys: {}; use null to remove unwanted keys before changing shape", context.join("; "))
-        };
-        format!("bad params patch: {e}{detail}")
-    })?;
-    let Value::Object(back) = project::params_to_json(&next) else {
-        return Err("the patched parameters could not be read back".into());
-    };
-    let mut back = back.get(&key).and_then(Value::as_object).cloned().unwrap_or_default();
-    // The project DTO omits a zero wire taper. Use the typed value when
-    // checking the patch so an explicit return to vertical is accepted.
-    if let OpParams::WireContour(wire) = &next {
-        back.insert("taper_deg".into(), json!(wire.taper_deg));
-    }
-    // #6144: so is a probe's zero size - the command door names it.
-    if let OpParams::Probe { size, .. } = &next {
-        back.insert("size".into(), json!(size));
-    }
-    params::restore_override_defaults(&next, &mut back);
-    // Opt-in fields (`blend_turns`, `minimum_cone_radius`) are omitted at
-    // their false/zero default, but a literal patch of that default is
-    // still a known field: it is kept when a true/positive probe would
-    // have come back.
-    for (k, v) in patch {
-        let opt_in = (*v == Value::Bool(false) || v.as_f64() == Some(0.0))
-            && opt_in_kept(&key, &fields_of(base), k, v.is_boolean());
-        let corner_relief =
-            k == "corner_relief" && corner_relief_kept(&key, &fields_of(base));
-        if !back.contains_key(k) && (opt_in || corner_relief) {
-            back.insert(k.clone(), v.clone());
-        } else if k == "pass_start" && *v == json!("auto") && !back.contains_key(k) && pass_start_kept(&key, &fields_of(base)) {
-            // #3316: `auto` is never written, so it never comes back.
-            back.insert(k.clone(), v.clone());
-        } else if k == "picks" && base.kind() != operation::OpType::Probe && let Some(req) = v.as_object() {
-            // #3339: empty `picks` / empty role lists are skipped on save.
-            let mut bp = back.get("picks").and_then(Value::as_object).cloned().unwrap_or_default();
-            for role in ["start", "exit"] {
-                if req.get(role) == Some(&json!([])) && !bp.contains_key(role) {
-                    bp.insert(role.into(), json!([]));
-                }
-            }
-            back.insert("picks".into(), Value::Object(bp));
-        }
-    }
-    if let Some(path) = lost(patch, &back, "") {
-        return Err(format!("bad params patch: unknown field {path} - a {key} operation has no field \"{path}\"; see list_operation_types"));
-    }
-    // #4783: `lost` does not see into a list; a key there is probed.
-    let reads = |probe: &Map<String, Value>| {
-        let mut fields = Value::Object(fields_of(base));
-        merge(&mut fields, &Value::Object(probe.clone()));
-        project::params_from_json(&json!({ key.as_str(): fields })).is_ok()
-    };
-    if let Some(path) = super::nested_keys::in_lists(patch, &back, &reads) {
-        return Err(format!("bad params patch: unknown field {path} - a {key} operation has no field \"{path}\"; see list_operation_types"));
-    }
-    Ok(next)
-}
-
-fn probe_kept(key: &str, fields: &Map<String, Value>, k: &str, val: Value) -> bool {
-    let mut probe = fields.clone();
-    probe.insert(k.to_owned(), val);
-    project::params_from_json(&json!({ key: probe }))
-        .map(|p| fields_of(&p).contains_key(k))
-        .unwrap_or(false)
-}
-
-/// True when `key` has an opt-in field `k`: a true (boolean) or positive
-/// (number) probe survives the typed round-trip. A boolean flag must come
-/// back `true`. A misspelled key never does.
-fn opt_in_kept(key: &str, fields: &Map<String, Value>, k: &str, boolean: bool) -> bool {
-    let mut probe = fields.clone();
-    probe.insert(
-        k.to_owned(),
-        if boolean { Value::Bool(true) } else { Value::from(1.0) },
-    );
-    project::params_from_json(&json!({ key: probe }))
-        .map(|p| {
-            let back = fields_of(&p);
-            if boolean {
-                back.get(k) == Some(&Value::Bool(true))
-            } else {
-                back.contains_key(k)
-            }
-        })
-        .unwrap_or(false)
-}
-
-fn corner_relief_kept(key: &str, fields: &Map<String, Value>) -> bool {
-    probe_kept(key, fields, "corner_relief", json!({ "kind": "dogbone" }))
-}
-
-/// True when the kind `key` has the `pass_start` field (#3316): a value
-/// off `auto` survives the typed round-trip.
-fn pass_start_kept(key: &str, fields: &Map<String, Value>) -> bool {
-    probe_kept(key, fields, "pass_start", json!("outside"))
-}
-
-pub(super) fn merge(target: &mut Value, patch: &Value) {
-    match (target, patch) {
-        (Value::Object(t), Value::Object(p)) => {
-            for (k, v) in p {
-                if v.is_null() {
-                    t.remove(k);
-                } else {
-                    merge(t.entry(k.clone()).or_insert(Value::Null), v);
-                }
-            }
-        }
-        (t, p) => *t = p.clone(),
-    }
+    params_patch::patched_with(base, patch, None)
 }
 
 pub(super) fn add_tool(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> {
@@ -294,15 +144,15 @@ pub(super) fn add_operation(env: &mut Env, a: &Map<String, Value>) -> Result<Val
         // an explicit params patch below still wins.
         crate::cutting_rows::seed_feed_for_tool(&env.world, &mut params, &t);
     }
-    let named_entry = a.get("params").and_then(Value::as_object).is_some_and(|p| p.contains_key("entry"));
-    if let Some(patch) = a.get("params") {
-        params = patched(&params, patch)?;
-        super::stepover_unread::refuse_unread(&params, patch)?;
-    }
-    let cmd = CreateOperation::with_named_entry(&env.world, &name, tool, src, params, named_entry).map_err(cmd_err)?;
+    // #6883: the patch is read and checked by the command's own door.
+    let cmd = CreateOperation::with_params_patch(&env.world, &name, tool, src, params, a.get("params")).map_err(cmd_err)?;
     let after = opt_str(a, "after")?.map(super::program_entry_tools::parse_after).transpose()?;
     super::program_entry_tools::apply_add(env, cmd, &name, after)?;
     let mut out = json!({ "operation": name, "kind": label, "status": "never" });
+    // #5172: the command took the override; report it back.
+    if let Some(rpm) = a.get("params").and_then(|p| p.get("spindle_rpm")).and_then(Value::as_f64) {
+        out["spindle_rpm"] = json!(rpm);
+    }
     if let Some(act) = after {
         out["after"] = json!(act);
     }
@@ -326,9 +176,11 @@ pub(super) fn edit_operation(env: &mut Env, a: &Map<String, Value>) -> Result<Va
     super::program_entry_tools::apply_edit(env, pcmd, &key, after)?;
     let updated = model::operation_of(&env.world, &e);
     let params = updated.as_ref().map(|o| project::params_to_json(&o.params));
+    let status = crate::operation::status_of(&env.world, &e);
     let mut out = json!({
         "operation": key,
-        "status": "stale",
+        "status": crate::script::api::st_str(status),
+        "spindle_rpm": updated.as_ref().and_then(|o| o.spindle_rpm),
         "params": params,
         "after": updated.as_ref().map(|o| o.after),
     });

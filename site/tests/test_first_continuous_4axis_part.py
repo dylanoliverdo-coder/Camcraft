@@ -297,11 +297,11 @@ class FirstContinuousFourAxisProgram(unittest.TestCase):
         self.assertEqual(lines[2686 - 1], "G1 A180 F360")
         self.assertEqual(lines[2683 - 1:2688], ["G1 X0.0625 Y0 Z-0.0322 A183.75 F154.109", "G94",
                                                 "G1 A182.334 F360", "G1 A180 F360",
-                                                "G1 A178.581 F360", "G1 A176.25 F360"])
+                                                "G1 A178.582 F360", "G1 A176.25 F360"])
         self.assertIn("At line 2686 the A position is 180", text)
         words = a_words()
-        self.assertEqual((min(words), max(words)), (-85.708, 265.687))
-        self.assertEqual(text.count("between -85.708 and 265.687"), 3)
+        self.assertEqual((min(words), max(words)), (-85.741, 265.687))
+        self.assertEqual(text.count("between -85.741 and 265.687"), 3)
         self.assertEqual(words[0], 44.604)
         self.assertEqual(words[-1], 265.686)
         self.assertIn("A at its last angle, 265.686", text)

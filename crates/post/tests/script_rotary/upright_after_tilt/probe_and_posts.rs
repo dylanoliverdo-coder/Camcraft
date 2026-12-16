@@ -83,6 +83,19 @@ fn grblhal_states_upright_after_an_indexed_section() {
     assert_returns("grblhal", &out, 'A', "tool 1");
 }
 
+/// #6743: the LinuxCNC post on its 4-axis machine file returns A to 0 at
+/// the safe Z before an upright section's first X/Y traverse.
+#[test]
+fn linuxcnc_states_upright_after_an_indexed_section() {
+    let m = parse_machine("assets/machines/linuxcnc-4axis.mch");
+    let mut r = dump_of(&tilted_a_path(), "Lean1", 1);
+    let mut flat = dump_of(&upright_path(), "Flat2", 1);
+    post::set_section_mode(&mut flat, post::SectionMode::ThreeAxis);
+    r.extend(flat);
+    let out = engine::run(&read("assets/posts/linuxcnc.cps"), &m, &cnc::serialize(&r)).expect("linuxcnc posts");
+    assert_returns("linuxcnc", &out, 'A', "tool 1");
+}
+
 /// The upright section of `dump_of(&upright_path(), ..)` with its moves
 /// replaced by a drill cycle (it states no rotary angle) and then `rest`.
 /// `at` is the stream-global move index the cycle anchors at (the

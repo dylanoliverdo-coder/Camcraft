@@ -113,10 +113,20 @@ pub struct NcSection {
     pub first_line: usize,
 }
 
+/// The simulated stock lattice and its highest sampled surface after the program.
+#[derive(Clone, Debug)]
+pub struct NcStockSummary {
+    pub cells_x: usize,
+    pub cells_y: usize,
+    pub cell_mm: f64,
+    pub max_top_z_mm: Option<f64>,
+}
+
 /// The simulation result.
 #[derive(Clone, Debug)]
 pub struct NcSimReport {
     pub sections: Vec<NcSection>,
+    pub stock: NcStockSummary,
     /// The cut stock against the target model; `None` with no target.
     pub deviation: Option<Deviation>,
     pub tol: f64,
@@ -359,7 +369,14 @@ pub fn simulate_nc(world: &World, program: &ParsedProgram, opts: &NcSimOptions) 
             first_line: first_line(s.src),
         })
         .collect();
-    Ok(NcSimReport { sections, deviation, tol, findings, program_problems, notes })
+    let (max_top, _) = dex.rect_top(0, dex.nx, 0, dex.ny);
+    let stock = NcStockSummary {
+        cells_x: dex.nx,
+        cells_y: dex.ny,
+        cell_mm: dex.cell,
+        max_top_z_mm: max_top.is_finite().then_some(max_top),
+    };
+    Ok(NcSimReport { sections, stock, deviation, tol, findings, program_problems, notes })
 }
 
 /// The playback seed of the program's sections at a display budget of

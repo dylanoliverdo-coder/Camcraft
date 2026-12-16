@@ -183,6 +183,7 @@ pub(super) fn carried_dive_in(
         coolant: Default::default(),
         after: Default::default(),
         suppressed: false,
+        spindle_rpm: None,
     };
     operation::generate(&world, &op, "contour")
         .map(|(path, warnings)| (path, warnings.iter().map(ToString::to_string).collect()))
