@@ -18,6 +18,10 @@ pub const CLAIM: &str = "/api/time/session/claim";
 pub const SETUP_SHEET: &str = "/api/nc/setup-sheet";
 /// Releasing a post to its job's cart (the sheet's gates, then one record on the cart).
 pub const CART: &str = "/api/nc/cart";
+/// A setup post: one commit on the job's setup branch, gates as warnings only.
+pub const SETUP_POST: &str = "/api/nc/setup/post";
+/// The setup's release review (the squash happens on the Hub, never here).
+pub const SETUP_RELEASE: &str = "/api/nc/setup/release";
 /// The setup timer of a part's sheet.
 pub const TIMER: &str = "/api/part/setup-timer";
 /// Ending a timer by hand.
@@ -133,6 +137,91 @@ pub fn cart_request(sheet: &Value, job: &str) -> Result<Value, String> {
     Ok(body)
 }
 
+/// A cart answer is a sheet answer for these bytes that carries its `cart`
+/// block for the job sent, with `kept` and `released` said outright.
+pub fn cart_ok(sent: &Value, doc: &Value) -> Result<(), String> {
+    answer_ok(sent, doc)?;
+    let cart = doc.get("cart").filter(|c| c.is_object());
+    let flags = cart.and_then(|c| Some((c.get("kept")?.as_bool()?, c.get("released")?.as_bool()?)));
+    match (cart, flags) {
+        (Some(c), Some((kept, released))) if s(c, "job") == s(sent, "job") && (kept || !released) => Ok(()),
+        _ => Err("Shop Hub did not say what it kept on the job's cart. Nothing is known released; release again.".to_owned()),
+    }
+}
+
+/// A checklist value: trimmed, 1-`max` characters, no control characters.
+fn checklist_ok(v: &str, max: usize) -> bool {
+    !v.is_empty() && v == v.trim() && v.chars().count() <= max && !v.chars().any(char::is_control)
+}
+
+/// A fresh post id: 32 lower-case hex digits, from the post's bytes, the clock,
+/// the process and a counter (an identifier for retries, not a secret).
+pub fn post_id(bytes: &[u8]) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let mut h = Sha256::new();
+    h.update(bytes);
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    h.update(t.to_le_bytes());
+    h.update(std::process::id().to_le_bytes());
+    h.update(N.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+    hex(&h.finalize()[..16])
+}
+
+/// The setup post request: the sheet request plus the four-field checklist
+/// (job, operation, machine, what you are doing) and the post's id.
+pub fn setup_request(
+    sheet: &Value,
+    job: &str,
+    operation: &str,
+    machine: &str,
+    intent: &str,
+    id: &str,
+) -> Result<Value, String> {
+    let mut body = cart_request(sheet, job)?;
+    let (operation, intent) = (operation.trim(), intent.trim());
+    if !checklist_ok(operation, 200) {
+        return Err("Say the operation you are setting up.".to_owned());
+    }
+    if machine.is_empty() {
+        return Err("Choose the machine (Check post loads the Hub's machines).".to_owned());
+    }
+    if !checklist_ok(intent, 180) {
+        return Err("Say what you are doing, in up to 180 characters.".to_owned());
+    }
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Err("The post id is not 32 hex digits.".to_owned());
+    }
+    body["operation"] = json!(operation);
+    body["machine"] = json!(machine);
+    body["intent"] = json!(intent);
+    body["post_id"] = json!(id);
+    Ok(body)
+}
+
+/// A setup post answer is a sheet answer for these bytes with its `setup`
+/// block; a kept post names its commit.
+pub fn setup_ok(sent: &Value, doc: &Value) -> Result<(), String> {
+    answer_ok(sent, doc)?;
+    let setup = doc.get("setup").filter(|c| c.is_object());
+    match setup.and_then(|c| c.get("kept")?.as_bool().map(|k| (c, k))) {
+        Some((c, true)) if !s(c, "commit").is_empty() => Ok(()),
+        Some((_, false)) => Ok(()),
+        _ => Err("Shop Hub did not say whether it kept this setup post. Post it again (the same post is kept once).".to_owned()),
+    }
+}
+
+/// A release review answer: its schema, for the job asked.
+pub fn release_ok(job: &str, doc: &Value) -> Result<(), String> {
+    if s(doc, "schema") != "nc-setup-release/1" || s(doc, "job") != job {
+        return Err("Shop Hub's release review answered for something else. Ask again.".to_owned());
+    }
+    if doc.get("released").and_then(Value::as_bool).is_none() {
+        return Err("Shop Hub did not say whether the setup is released. Ask again.".to_owned());
+    }
+    Ok(())
+}
+
 /// The setup-sheet answer is for the bytes sent: its schema, and its `nc.sha256`
 /// equal to the request's.
 pub fn answer_ok(sent: &Value, doc: &Value) -> Result<(), String> {
@@ -211,6 +300,18 @@ impl Hub {
     pub fn cart(&mut self, body: &Value) -> Result<Value, HubError> {
         let req = self.client.post(format!("{}{CART}", self.origin)).json(body);
         self.send(req.timeout(Duration::from_secs(SHEET_SECONDS)), true)
+    }
+
+    /// Keep a setup post (one commit on the job's setup branch).
+    pub fn setup_post(&mut self, body: &Value) -> Result<Value, HubError> {
+        let req = self.client.post(format!("{}{SETUP_POST}", self.origin)).json(body);
+        self.send(req.timeout(Duration::from_secs(SHEET_SECONDS)), true)
+    }
+
+    /// Ask for the job's setup release review.
+    pub fn setup_release(&mut self, job: &str) -> Result<Value, HubError> {
+        let req = self.client.post(format!("{}{SETUP_RELEASE}", self.origin)).json(&json!({"job": job}));
+        self.send(req.timeout(Duration::from_secs(SHEET_SECONDS * 2)), true)
     }
 
     /// The timer block of a part's sheet.
@@ -342,6 +443,54 @@ mod tests {
         for bad in ["", "J 1", "J;1", &"x".repeat(41)] {
             assert!(cart_request(&sheet, bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_cart_answer_must_say_what_it_kept() {
+        let sheet = sheet_request("a.nc", b"G21\nM30\n", None, None, None).unwrap();
+        let sent = cart_request(&sheet, "J-TEST-1").unwrap();
+        let mut doc = json!({"schema": "nc-setup-sheet/1", "verdict": "hold", "nc": {"sha256": s(&sent, "sha256")}});
+        assert!(cart_ok(&sent, &doc).is_err(), "no cart block");
+        doc["cart"] = json!({"kept": true, "released": false, "job": "J-TEST-1"});
+        assert!(cart_ok(&sent, &doc).is_ok());
+        doc["cart"] = json!({"kept": false, "released": true, "job": "J-TEST-1"});
+        assert!(cart_ok(&sent, &doc).is_err(), "released but not kept");
+        doc["cart"] = json!({"kept": true, "released": true, "job": "J-OTHER"});
+        assert!(cart_ok(&sent, &doc).is_err(), "another job");
+    }
+
+    #[test]
+    fn a_setup_post_carries_the_whole_checklist() {
+        let sheet = sheet_request("a.nc", b"G21\nM30\n", None, None, None).unwrap();
+        let id = post_id(b"G21\nM30\n");
+        assert_eq!(id.len(), 32);
+        assert_ne!(id, post_id(b"G21\nM30\n"), "each post gets its own id");
+        let b = setup_request(&sheet, "J-TEST-1", " OP1 ", "umc-500", "Lower Z by 0.002 after first part", &id).unwrap();
+        for (k, v) in [("job", "J-TEST-1"), ("operation", "OP1"), ("machine", "umc-500"), ("post_id", id.as_str())] {
+            assert_eq!(s(&b, k), v);
+        }
+        assert!(setup_request(&sheet, "J-TEST-1", "", "m", "x", &id).is_err(), "no operation");
+        assert!(setup_request(&sheet, "J-TEST-1", "OP1", "", "x", &id).is_err(), "no machine");
+        assert!(setup_request(&sheet, "J-TEST-1", "OP1", "m", "", &id).is_err(), "no intent");
+        assert!(setup_request(&sheet, "J-TEST-1", "OP1", "m", &"x".repeat(181), &id).is_err());
+        assert!(setup_request(&sheet, "J-TEST-1", "OP1", "m", "x", "XYZ").is_err());
+        assert!(setup_request(&sheet, "", "OP1", "m", "x", &id).is_err(), "no job");
+    }
+
+    #[test]
+    fn setup_and_release_answers_are_checked() {
+        let sheet = sheet_request("a.nc", b"G21\nM30\n", None, None, None).unwrap();
+        let base = json!({"schema": "nc-setup-sheet/1", "verdict": "hold", "nc": {"sha256": s(&sheet, "sha256")}});
+        let mut kept = base.clone();
+        kept["setup"] = json!({"kept": true, "commit": "abc", "posts": 3});
+        assert!(setup_ok(&sheet, &kept).is_ok());
+        kept["setup"] = json!({"kept": true});
+        assert!(setup_ok(&sheet, &kept).is_err(), "kept with no commit");
+        assert!(setup_ok(&sheet, &base).is_err(), "no setup block");
+        let r = json!({"schema": "nc-setup-release/1", "job": "J-TEST-1", "released": false, "reasons": []});
+        assert!(release_ok("J-TEST-1", &r).is_ok());
+        assert!(release_ok("J-OTHER", &r).is_err());
+        assert!(release_ok("J-TEST-1", &json!({"schema": "nc-setup-release/1", "job": "J-TEST-1"})).is_err());
     }
 
     #[test]

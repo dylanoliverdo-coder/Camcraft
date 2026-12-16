@@ -1,17 +1,29 @@
 //! The Shop Hub side of the editor window: sign in by code, check the post
-//! (its setup sheet and gates), and the sheet's setup timer. Every Hub call runs
-//! on one worker thread; the window only reads answers.
+//! (its setup sheet and gates), release it to the job's cart, post setup changes
+//! (each a commit, gates as warnings) and ask for the setup's release review, and
+//! the sheet's setup timer. Every Hub call runs on one worker thread; the window
+//! only reads answers.
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use camcraft_nc_editor::hub::{Hub, HubError, answer_ok, cart_request, s};
+use camcraft_nc_editor::hub::{
+    Hub, HubError, answer_ok, cart_ok, cart_request, post_id, release_ok, s, setup_ok, setup_request,
+};
 use serde_json::Value;
+
+/// Which door a post went to; its answer is checked for that door.
+#[derive(Clone, Copy, PartialEq)]
+enum Door {
+    Check,
+    Cart,
+    Setup,
+}
 
 enum Ask {
     Claim(String),
-    Sheet(Value),
-    Cart(Value),
+    Post(Door, Value),
+    Release(String),
     Timer { part: String, revision: String, group: String },
     Start { part: String, revision: String, group: String, machine: String, program: String },
     End { part: String, id: String, why: String },
@@ -19,7 +31,8 @@ enum Ask {
 
 enum Got {
     Claimed(Result<Value, HubError>),
-    Sheet(Value, Result<Value, HubError>),
+    Post(Door, Value, Result<Value, HubError>),
+    Release(String, Result<Value, HubError>),
     Timer(Result<Value, HubError>),
 }
 
@@ -49,6 +62,14 @@ pub struct HubPane {
     why: String,
     /// The job a release goes to (Mastercam's `--job`, or typed).
     pub job: String,
+    /// The setup checklist: the operation (Mastercam's `--group`, or typed) and
+    /// what the programmer is doing.
+    pub operation: String,
+    intent: String,
+    /// A setup post sent but not answered: its bytes' hash and id, so a retry is
+    /// the same post.
+    pending: Option<(String, String)>,
+    release: Option<Value>,
 }
 
 impl HubPane {
@@ -62,13 +83,17 @@ impl HubPane {
                 for ask in worker_rx {
                     let got = match ask {
                         Ask::Claim(c) => Got::Claimed(hub.claim(&c)),
-                        Ask::Sheet(body) => {
-                            let r = hub.setup_sheet(&body);
-                            Got::Sheet(body, r)
+                        Ask::Post(door, body) => {
+                            let r = match door {
+                                Door::Check => hub.setup_sheet(&body),
+                                Door::Cart => hub.cart(&body),
+                                Door::Setup => hub.setup_post(&body),
+                            };
+                            Got::Post(door, body, r)
                         }
-                        Ask::Cart(body) => {
-                            let r = hub.cart(&body);
-                            Got::Sheet(body, r)
+                        Ask::Release(job) => {
+                            let r = hub.setup_release(&job);
+                            Got::Release(job, r)
                         }
                         Ask::Timer { part, revision, group } => Got::Timer(hub.timer(&part, &revision, &group)),
                         Ask::Start { part, revision, group, machine, program } => {
@@ -98,6 +123,10 @@ impl HubPane {
             machine: String::new(),
             why: String::new(),
             job: String::new(),
+            operation: String::new(),
+            intent: String::new(),
+            pending: None,
+            release: None,
         })
     }
 
@@ -117,6 +146,7 @@ impl HubPane {
                 self.sheet = None;
                 self.timer = None;
                 self.timer_ref = None;
+                self.release = None;
                 self.note = HubError::SignIn.to_string();
                 None
             }
@@ -138,9 +168,33 @@ impl HubPane {
                         self.note = "Signed in.".to_owned();
                     }
                 }
-                Got::Sheet(sent, r) => {
+                Got::Release(job, r) => {
                     if let Some(doc) = self.take(r) {
-                        if let Err(e) = answer_ok(&sent, &doc) {
+                        match release_ok(&job, &doc) {
+                            Ok(()) => {
+                                self.note.clear();
+                                self.release = Some(doc);
+                            }
+                            Err(e) => {
+                                self.note = e;
+                                self.release = None;
+                            }
+                        }
+                    }
+                }
+                Got::Post(door, sent, r) => {
+                    let answered = r.is_ok();
+                    if let Some(doc) = self.take(r) {
+                        let checked = match door {
+                            Door::Check => answer_ok(&sent, &doc),
+                            Door::Cart => cart_ok(&sent, &doc),
+                            Door::Setup => setup_ok(&sent, &doc),
+                        };
+                        if door == Door::Setup && answered && checked.is_ok() {
+                            // Answered: the next setup post is a new one.
+                            self.pending = None;
+                        }
+                        if let Err(e) = checked {
                             self.note = e;
                             self.sheet = None;
                             self.timer = None;
@@ -219,10 +273,10 @@ impl HubPane {
                 }
             });
         } else {
-            let mut want: Option<bool> = None;
+            let mut want: Option<Door> = None;
             ui.horizontal(|ui| {
                 if ui.add_enabled(!self.busy, egui::Button::new("Check post")).clicked() {
-                    want = Some(false);
+                    want = Some(Door::Check);
                 }
                 ui.add(egui::TextEdit::singleline(&mut self.job).char_limit(40).desired_width(90.0).hint_text("job"));
                 let can = !self.busy && !self.job.trim().is_empty();
@@ -231,13 +285,57 @@ impl HubPane {
                     .on_hover_text("Runs the same gates; a pass becomes the job's cart list, a hold is kept as not released.")
                     .clicked()
                 {
-                    want = Some(true);
+                    want = Some(Door::Cart);
                 }
             });
-            if let Some(release) = want {
-                match post().and_then(|b| if release { cart_request(&b, &self.job) } else { Ok(b) }) {
-                    Ok(body) if release => self.ask(Ask::Cart(body)),
-                    Ok(body) => self.ask(Ask::Sheet(body)),
+            ui.collapsing("Setup at the machine", |ui| {
+                ui.label(
+                    egui::RichText::new(
+                        "Each setup post is kept as one commit on the job's setup history. The gates are warnings \
+                         here; the release review is where they hold.",
+                    )
+                    .weak(),
+                );
+                ui.add(egui::TextEdit::singleline(&mut self.operation).char_limit(200).hint_text("operation (group)"));
+                self.machine_pick(ui);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.intent)
+                        .char_limit(180)
+                        .hint_text("what you are doing (e.g. lower Z 0.002 after first part)"),
+                );
+                ui.horizontal(|ui| {
+                    let ready = !self.busy
+                        && !self.job.trim().is_empty()
+                        && !self.operation.trim().is_empty()
+                        && !self.machine.is_empty()
+                        && !self.intent.trim().is_empty();
+                    if ui.add_enabled(ready, egui::Button::new("Setup post")).clicked() {
+                        want = Some(Door::Setup);
+                    }
+                    let can = !self.busy && !self.job.trim().is_empty();
+                    if ui.add_enabled(can, egui::Button::new("Release review")).clicked() {
+                        let job = self.job.trim().to_owned();
+                        self.ask(Ask::Release(job));
+                    }
+                });
+            });
+            if let Some(door) = want {
+                let body = post().and_then(|b| match door {
+                    Door::Check => Ok(b),
+                    Door::Cart => cart_request(&b, &self.job),
+                    Door::Setup => {
+                        // A retry of an unanswered post of the same bytes keeps its id.
+                        let sha = s(&b, "sha256").to_owned();
+                        let id = match &self.pending {
+                            Some((h, id)) if *h == sha => id.clone(),
+                            _ => post_id(sha.as_bytes()),
+                        };
+                        self.pending = Some((sha, id.clone()));
+                        setup_request(&b, &self.job, &self.operation, &self.machine, &self.intent, &id)
+                    }
+                });
+                match body {
+                    Ok(body) => self.ask(Ask::Post(door, body)),
                     Err(e) => self.note = e,
                 }
             }
@@ -248,6 +346,10 @@ impl HubPane {
         if !self.note.is_empty() {
             ui.label(self.note.as_str());
         }
+        if let Some(doc) = self.release.clone() {
+            ui.separator();
+            release_ui(ui, &doc);
+        }
         if let Some(doc) = self.sheet.clone() {
             ui.separator();
             sheet_ui(ui, &doc, &self.origin);
@@ -256,6 +358,27 @@ impl HubPane {
             ui.separator();
             self.timer_ui(ui);
         }
+    }
+
+    /// The machine, from the Hub's machines (the timer block's list).
+    fn machine_pick(&mut self, ui: &mut egui::Ui) {
+        let machines: Vec<(String, String)> = self
+            .timer
+            .as_ref()
+            .and_then(|t| t.get("machines"))
+            .and_then(Value::as_array)
+            .map(|m| m.iter().map(|m| (s(m, "id").to_owned(), s(m, "label").to_owned())).collect())
+            .unwrap_or_default();
+        if machines.is_empty() {
+            ui.label(egui::RichText::new("Check post first: the machines come from Shop Hub.").weak());
+            return;
+        }
+        let shown = machines.iter().find(|(id, _)| *id == self.machine).map(|(_, l)| l.clone()).unwrap_or_default();
+        egui::ComboBox::from_id_salt("setup_machine").selected_text(shown).show_ui(ui, |ui| {
+            for (id, label) in &machines {
+                ui.selectable_value(&mut self.machine, id.clone(), label);
+            }
+        });
     }
 
     fn timer_ui(&mut self, ui: &mut egui::Ui) {
@@ -325,6 +448,41 @@ impl HubPane {
     }
 }
 
+fn release_ui(ui: &mut egui::Ui, doc: &Value) {
+    let released = doc.get("released").and_then(Value::as_bool) == Some(true);
+    ui.strong(if released { "Setup released" } else { "Setup release: held" });
+    ui.label(s(doc, "said"));
+    for r in doc.get("reasons").and_then(Value::as_array).into_iter().flatten() {
+        ui.label(format!("· {}", r.as_str().unwrap_or_default()));
+    }
+    for op in doc.get("operations").and_then(Value::as_array).into_iter().flatten() {
+        let proven = op.get("proven").and_then(Value::as_bool) == Some(true);
+        // Only an operation's newest post must be proven; an older one was replaced.
+        let newest = op.get("newest").and_then(Value::as_bool) != Some(false);
+        let mark = match (newest, proven) {
+            (false, _) => "replaced by a newer post",
+            (true, true) => "proven by running",
+            (true, false) => "not proven by running",
+        };
+        let nc = s(op, "nc_sha256");
+        ui.label(format!("{} · NC {} · {mark}", s(op, "operation"), nc.get(..12).unwrap_or(nc)));
+        if !s(op, "said").is_empty() {
+            ui.label(egui::RichText::new(s(op, "said")).weak().small());
+        }
+    }
+}
+
+fn setup_post_ui(ui: &mut egui::Ui, setup: &Value) {
+    let kept = setup.get("kept").and_then(Value::as_bool) == Some(true);
+    ui.strong(if kept { "Setup post kept (not released)" } else { "Setup post not kept" });
+    ui.label(s(setup, "said"));
+    let warnings: Vec<&str> =
+        setup.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+    if !warnings.is_empty() {
+        ui.label(format!("Warnings (not holds on a setup post): {}", warnings.join(", ")));
+    }
+}
+
 fn cart_ui(ui: &mut egui::Ui, cart: &Value, origin: &str) {
     let state = match (cart.get("kept").and_then(Value::as_bool), cart.get("released").and_then(Value::as_bool)) {
         (Some(true), Some(true)) => "Released to the job's cart",
@@ -342,6 +500,11 @@ fn cart_ui(ui: &mut egui::Ui, cart: &Value, origin: &str) {
 fn sheet_ui(ui: &mut egui::Ui, doc: &Value, origin: &str) {
     if let Some(cart) = doc.get("cart").filter(|c| c.is_object()) {
         cart_ui(ui, cart, origin);
+        ui.separator();
+    }
+    let setup = doc.get("setup").filter(|c| c.is_object());
+    if let Some(setup) = setup {
+        setup_post_ui(ui, setup);
         ui.separator();
     }
     let verdict = s(doc, "verdict");

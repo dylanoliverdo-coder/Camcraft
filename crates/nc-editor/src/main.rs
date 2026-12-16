@@ -65,6 +65,8 @@ struct Editor {
     /// The text changed since the summary was read; when it last changed.
     stale: Option<std::time::Instant>,
     jump: Option<usize>,
+    /// A close was refused because the draft could not be kept; the next close goes through.
+    close_refused: bool,
 }
 
 /// The summary is read again once typing pauses this long.
@@ -103,6 +105,7 @@ impl Editor {
             drafts,
             summary: None,
             stale: None,
+            close_refused: false,
             jump: None,
         }
     }
@@ -154,8 +157,11 @@ impl eframe::App for Editor {
             ui.ctx().request_repaint_after(SUMMARY_PAUSE.saturating_sub(t.elapsed()));
         }
         // Closing with unsaved edits keeps them as a draft first.
-        if ui.ctx().input(|i| i.viewport().close_requested()) && modified && !self.save_draft() {
-            // The edits could not be kept: the window stays open with the reason shown.
+        // If the draft cannot be kept, the first close is refused with the reason shown;
+        // closing again closes without keeping them (never a window that cannot close).
+        if ui.ctx().input(|i| i.viewport().close_requested()) && modified && !self.close_refused && !self.save_draft() {
+            self.close_refused = true;
+            self.note = format!("{} Close again to close without keeping these edits.", self.note);
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         let mut save_clicked = false;
