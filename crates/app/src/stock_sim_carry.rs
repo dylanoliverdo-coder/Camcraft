@@ -241,6 +241,9 @@ pub(crate) struct Walked {
     pub origin: Option<String>,
     /// The gouges of blocks left behind for a new block (#320), folded.
     pub left: Option<Deviation>,
+    /// The first planned op cut on the body the walk ends on: every op
+    /// before it cut a block left behind.
+    pub since: usize,
 }
 
 /// Walk the program through the stock, carrying or clipping at every
@@ -273,6 +276,7 @@ pub(super) fn walk_at(
     let mut origin = first_eff;
     let mut left: Option<Deviation> = None;
     let mut spanned = false;
+    let mut since = 0;
     for (index, eff) in steps.into_iter().enumerate() {
         // The ops already cut when this step is reached (none, for a
         // program that cuts nothing).
@@ -294,20 +298,21 @@ pub(super) fn walk_at(
                 Entry::Carry(turn) => {
                     // #874: the side-on read can hide a gouge cut so far.
                     if turn.side_on() {
-                        keep_gouges(&mut left, judge(world, &held, &frame, cut)?);
+                        keep_gouges(&mut left, judge(world, &held, &frame, cut, since)?);
                     }
                     held = Held::Carried(held.into_carried(world, origin.as_deref())?.carry_through(&turn)?);
                 }
                 Entry::NewBlock => {
-                    keep_gouges(&mut left, judge(world, &held, &frame, cut)?);
+                    keep_gouges(&mut left, judge(world, &held, &frame, cut, since)?);
                     held = first_held(world, eff.as_deref(), min_r)?;
                     origin = eff.clone();
+                    since = cut.len();
                 }
             }
             frame = eff;
         }
         if until.is_some() && frame.as_deref() == until {
-            return Ok(Walked { held, frame, spanned, origin, left });
+            return Ok(Walked { held, frame, spanned, origin, left, since });
         }
         let Some(p) = planned.get(index) else { continue };
         // #541: a sinker electrode burns its box atom; #1152: a body
@@ -331,7 +336,7 @@ pub(super) fn walk_at(
     if let Some(u) = until {
         return Err(format!("the program never enters setup '{u}'"));
     }
-    Ok(Walked { held, frame, spanned, origin, left })
+    Ok(Walked { held, frame, spanned, origin, left, since })
 }
 
 /// The setup of each step the walk takes, in program order: each cutting
@@ -372,6 +377,7 @@ fn judge(
     held: &Held,
     frame: &Option<String>,
     cut: &[Planned],
+    since: usize,
 ) -> Result<Deviation, String> {
     let facets = crate::setup_align::parts_facets_in(world, frame.as_deref());
     // #864: the same tightened tolerance the final verdict is read at.
@@ -379,13 +385,20 @@ fn judge(
     let breaks = super::breaks::program_breaks(world, cut, true, frame, &facets, tol);
     let marks = super::marks::program_marks(world, cut, true, frame);
     let reliefs = super::program_corner_reliefs(world, cut, true, frame);
-    let inserts = super::program_insert_bores(world, cut, true, frame);
-    held.verdict_snapshot(&facets, tol, |dev, tops| {
-        super::credit_breaks(dev, tops, &facets, &breaks);
-        super::credit_marks(dev, tops, &facets, &marks);
-        super::credit_corner_reliefs(dev, tops, &facets, &reliefs);
-        super::credit_insert_bores(dev, tops, &facets, &inserts);
-    })
+    let (inserts, under) = super::insert_bores_in(world, cut.get(since..).unwrap_or_default(), frame);
+    held.verdict_snapshot(
+        &facets,
+        tol,
+        |dev, tops| {
+            super::credit_breaks(dev, tops, &facets, &breaks);
+            super::credit_marks(dev, tops, &facets, &marks);
+            super::credit_corner_reliefs(dev, tops, &facets, &reliefs);
+            super::credit_insert_bores(dev, tops, &facets, &inserts);
+        },
+        |dev, floors, flipped| {
+            super::credit_insert_bores(dev, floors, flipped, &under);
+        },
+    )
 }
 
 /// The stock setup `setup` starts from when the program reaches it: the

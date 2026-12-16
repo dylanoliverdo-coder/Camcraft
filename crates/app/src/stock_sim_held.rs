@@ -274,6 +274,7 @@ impl Held {
         facets: &[Triangle],
         tol: f64,
         credit: impl FnOnce(&mut Deviation, &Dexel),
+        under: impl FnOnce(&mut Deviation, &Dexel, &[Triangle]),
     ) -> Result<Deviation, String> {
         let body = match self {
             Held::Plain(Stock::Column(d)) => {
@@ -285,12 +286,24 @@ impl Held {
             Held::Carried(CarriedStock::Column(b)) => std::borrow::Cow::Borrowed(b),
             Held::Carried(CarriedStock::Field(f)) => std::borrow::Cow::Owned(f.body()?),
         };
-        body.deviate_with_top_credit(facets, tol, credit).map_err(|e| e.to_string())
+        body.deviate_with_credits(facets, tol, credit, under).map_err(|e| e.to_string())
     }
 
     /// The verdict and the tops the viewer draws (a carried body's
     /// `display`: a column cut through is air, not a sheet).
     pub(crate) fn verdict(self, facets: &[Triangle], tol: f64) -> Result<(Deviation, Dexel), String> {
+        self.verdict_crediting_under(facets, tol, |_, _, _| {})
+    }
+
+    /// [`Self::verdict`], with the underside's declared cuts credited on
+    /// its own mirrored verdict (`Body::deviate_with_credits`). A plain
+    /// grid has no underside verdict.
+    pub(crate) fn verdict_crediting_under(
+        self,
+        facets: &[Triangle],
+        tol: f64,
+        under: impl FnOnce(&mut Deviation, &Dexel, &[Triangle]),
+    ) -> Result<(Deviation, Dexel), String> {
         match self {
             Held::Plain(Stock::Column(d)) => {
                 let dev = crate::stock_sim::deviate(&d, facets, tol).map_err(|e| e.to_string())?;
@@ -299,7 +312,7 @@ impl Held {
             Held::Plain(Stock::Field(_)) => Err(PLAIN_FIELD_REFUSAL.into()),
             Held::Carried(c) => {
                 let body = c.into_body()?;
-                let dev = body.deviate(facets, tol).map_err(|e| e.to_string())?;
+                let dev = body.deviate_with_credits(facets, tol, |_, _| {}, under).map_err(|e| e.to_string())?;
                 Ok((dev, body.display()))
             }
         }

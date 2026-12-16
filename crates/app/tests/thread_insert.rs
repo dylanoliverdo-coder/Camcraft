@@ -18,9 +18,14 @@
 mod thread_support;
 
 use camcraft_app::cl::ThreadHand;
-use camcraft_app::commands::CreateOperation;
+use camcraft_app::commands::{AlignPartToSetup, CreateOperation, CreateSetup, GenerateOperation, History, SetStock};
 use camcraft_app::geo2d::Point2;
+use camcraft_app::geometry::{Mesh, Point3, Triangle};
 use camcraft_app::operation::{OpParams, SrcRef, ThreadInsert};
+use camcraft_app::posting;
+use camcraft_app::schema::Location;
+use camcraft_app::setup_align::AlignPreset;
+use camcraft_app::stock::StockShape;
 use camcraft_app::stock_sim::simulate_document;
 use camcraft_app::tools::Tool;
 
@@ -94,4 +99,78 @@ fn an_insert_at_another_pitch_is_refused_by_name() {
         Err(e) => e.to_string(),
     };
     assert!(err.contains("insert's pitch"), "{err}");
+}
+
+/// The disc with a THROUGH hole drawn at `radius`, walls in 96 flats.
+fn disc_through(radius: f64) -> Mesh {
+    let n = 96;
+    let at = |r: f64, k: usize, z: f64| {
+        let a = std::f64::consts::TAU * (k % n) as f64 / n as f64;
+        Point3::new(r * a.cos(), r * a.sin(), z)
+    };
+    let quad = |a: Point3, b: Point3, c: Point3, d: Point3, f: &mut Vec<Triangle>| {
+        f.push(Triangle::new(a, b, c));
+        f.push(Triangle::new(a, c, d));
+    };
+    let mut f = Vec::new();
+    for k in 0..n {
+        let (o, i) = (18.0, radius);
+        quad(at(o, k, BOTTOM), at(o, k + 1, BOTTOM), at(o, k + 1, TOP), at(o, k, TOP), &mut f);
+        quad(at(o, k, TOP), at(o, k + 1, TOP), at(i, k + 1, TOP), at(i, k, TOP), &mut f);
+        quad(at(i, k + 1, BOTTOM), at(i, k, BOTTOM), at(i, k, TOP), at(i, k + 1, TOP), &mut f);
+        quad(at(o, k + 1, BOTTOM), at(o, k, BOTTOM), at(i, k, BOTTOM), at(i, k + 1, BOTTOM), &mut f);
+    }
+    Mesh::from_facets(f)
+}
+
+/// The through STI hole cut in Setup1 (tap drill and thread both break
+/// through), then Setup2 holding the part turned over (FlipX) and a
+/// drill in the stock's waste corner: the program spans the two setups.
+fn flipped_through(insert: Option<ThreadInsert>) -> (flecs_ecs::prelude::World, History) {
+    // A mill long enough to reach through the 20 mm disc.
+    let long = Tool { material_group: "steel".into(), ..camcraft_app::thread_mill::thread_mill(2.4, 0.5, 0.0, 25.0) };
+    let (world, mut h) = bare_world_of(disc_through(NOMINAL), &[(MILL, long)]);
+    h.execute(&world, CreateSetup::new(&world, None, None).expect("materialize Setup1"));
+    h.execute(&world, camcraft_app::commands::AddTool::new(&world, DRILL, tap_drill(3.15)).expect("drill"));
+    let mut through = drill(3.15 * 0.5, BOTTOM);
+    if let OpParams::Drill { holes, break_through, .. } = &mut through {
+        holes[0].through = true;
+        *break_through = Some(1.0);
+    }
+    h.execute(&world, CreateOperation::new(&world, "Drill1", DRILL, SrcRef::Entity("disc".into()), through).expect("drill op"));
+    h.execute(&world, GenerateOperation::new(&world, "Drill1").expect("generate drill"));
+    let mut p = sti(0.0, insert);
+    if let OpParams::Thread { holes, break_through, .. } = &mut p {
+        holes[0].floor_z = BOTTOM;
+        holes[0].through = true;
+        *break_through = Some(0.5);
+    }
+    make(&world, &mut h, MILL, p);
+    h.execute(&world, CreateSetup::new(&world, None, Some("Setup1")).expect("Setup2"));
+    h.execute(&world, AlignPartToSetup::preset(&world, "Setup2", AlignPreset::FlipX).expect("flip"));
+    let at = Location { pos: Point3::new(0.0, 0.0, BOTTOM), ..Location::default() };
+    h.execute(&world, SetStock::new(&world, StockShape::Box { dx: 40.0, dy: 40.0, dz: TOP - BOTTOM }, at).expect("stock"));
+    let mut waste = drill(1.0, TOP - 5.0);
+    if let OpParams::Drill { holes, .. } = &mut waste {
+        holes[0].xy = Point2::new(19.0, 19.0);
+    }
+    h.execute(&world, CreateOperation::new(&world, "Waste2", DRILL, SrcRef::Stock, waste).expect("waste op"));
+    h.execute(&world, GenerateOperation::new(&world, "Waste2").expect("generate waste"));
+    (world, h)
+}
+
+#[test]
+fn a_through_insert_bore_is_held_by_its_declaration_once_the_part_is_turned_over() {
+    // Setup2 reads the part turned over: Setup1's bores open in the
+    // floor, and the floor's verdict credits them as the top's did.
+    let (world, _h) = flipped_through(Some(M3));
+    assert_eq!(blocking(&world), Vec::<String>::new(), "the thread's own verdict");
+    let sim = simulate_document(&world).expect("the program simulates");
+    assert_eq!(sim.dev.gouge_cells, 0, "worst {} at {:?}", sim.dev.max_gouge, sim.dev.max_gouge_at);
+    let gate = posting::verification_gate(&world);
+    assert!(!gate.iter().any(|w| w.contains("gouge")), "{gate:?}");
+    // Without the declaration the same through cut convicts from there.
+    let (world, _h) = flipped_through(None);
+    let sim = simulate_document(&world).expect("the program simulates");
+    assert!(sim.dev.gouge_cells > 0, "the turned-over verdict sees the cut past the drawn wall");
 }

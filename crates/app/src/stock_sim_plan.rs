@@ -117,6 +117,8 @@ fn plan_ops(world: &flecs_ecs::prelude::World, ops: &[(String, flecs_ecs::prelud
     // and a tap sweeps the disc of its thread's core (#266,
     // `tool_law::cutting_radius`).
     let mut planned: Vec<Planned> = Vec::with_capacity(ops.len());
+    // (op, bore) of every declared insert bore its thread cuts through.
+    let mut through_bores: Vec<(usize, usize)> = Vec::new();
     for (name, e) in ops {
         let op = model::operation_of(world, e)
             .ok_or_else(|| format!("{name}: lost its operation"))?;
@@ -243,6 +245,11 @@ fn plan_ops(world: &flecs_ecs::prelude::World, ops: &[(String, flecs_ecs::prelud
         let moves = if undercut.is_some() { Vec::new() } else { moves };
         let corner_reliefs = crate::operation::corner_relief::zones_for_op(world, &op, name);
         let insert_bores = crate::operation::thread_op::insert_bores(&tool, &op.params);
+        if let crate::operation::OpParams::Thread { holes, .. } = &op.params
+            && holes.len() == insert_bores.len()
+        {
+            through_bores.extend(holes.iter().enumerate().filter(|(_, h)| h.through).map(|(j, _)| (planned.len(), j)));
+        }
         planned.push(Planned {
             name: name.clone(),
             moves,
@@ -266,7 +273,30 @@ fn plan_ops(world: &flecs_ecs::prelude::World, ops: &[(String, flecs_ecs::prelud
             insert_bores,
         });
     }
+    reach_through_bores(world, &mut planned, &through_bores);
     Ok(planned)
+}
+
+/// A through insert bore's tap drill breaks out past the thread's own
+/// run-out: beyond the part's exit that reach is the same open bore, so
+/// the bore's far end is the deepest a drill inside its declared major
+/// goes on its axis in its setup. A blind bore keeps the thread's floor.
+fn reach_through_bores(world: &flecs_ecs::prelude::World, planned: &mut [Planned], through: &[(usize, usize)]) {
+    for &(i, j) in through {
+        let b = planned[i].insert_bores[j];
+        let setup = crate::setup::effective(world, planned[i].setup.as_deref());
+        let deepest = planned
+            .iter()
+            .filter(|p| p.drill && p.radius <= b.major && crate::setup::effective(world, p.setup.as_deref()) == setup)
+            .flat_map(|p| p.moves.iter())
+            .flat_map(|m| [m.from, m.to])
+            .filter(|q| (q.x - b.x).hypot(q.y - b.y) <= 1e-6)
+            .map(|q| q.z)
+            .fold(f64::INFINITY, f64::min);
+        if deepest < b.floor {
+            planned[i].insert_bores[j].floor = deepest;
+        }
+    }
 }
 
 /// Only a one-to-one match to the upright solid at the same size and

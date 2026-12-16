@@ -114,12 +114,16 @@ pub(crate) fn simulate_program(
     } else {
         part_facets(world)?
     };
-    let (mut dev, display) = walked.held.verdict(&model_facets, tol)?;
     // A declared wire thread insert's prep bore: the cut between the drawn
     // nominal wall and the declared major circle is the STI hole. Read
     // before the tap-drill pair's band, which judges a drill only when
     // its band holds every gouge left - the insert's thread cut is not one.
-    let inserts = program_insert_bores(world, &planned, walked.spanned, &walked.frame);
+    // A bore cut from a setup that holds the part turned over opens in
+    // the floor here: the floor's own verdict credits it.
+    let (inserts, under) = insert_bores_in(world, planned.get(walked.since..).unwrap_or_default(), &walked.frame);
+    let (mut dev, display) = walked.held.verdict_crediting_under(&model_facets, tol, |dev, floors, flipped| {
+        credit_insert_bores(dev, floors, flipped, &under);
+    })?;
     credit_insert_bores(&mut dev, &display, &model_facets, &inserts);
     if !walked.spanned && dev.gouge_cells > 0 {
         pilot_band::judge(world, &model_facets, &display, &mut dev, |guard, grid| {
@@ -202,21 +206,51 @@ pub(super) fn program_corner_reliefs(
         .collect()
 }
 
-/// The wire-insert bores the program declares, in the frame the verdict
-/// is read in: every op's when one frame holds the whole program, only
-/// the final frame's ops' when it spans setups (the rule
-/// `program_breaks` keeps).
-pub(super) fn program_insert_bores(
+/// The wire-insert bores `planned` declares (the ops cut on the body
+/// being judged), read in `frame` for the top verdict and, mirrored as it
+/// reads the part (Z negated), for the floor's. A bore cut from another
+/// setup is carried through the two setups' part alignments; one turned
+/// across the frame's Z is in neither list and keeps the model's verdict.
+///
+/// Each verdict reads the bore from its own face: its entry is the end
+/// nearer that face, its floor the far end. A bore's mouth is the entry
+/// on the face it was cut from. Its far end is an entry only where the
+/// cut reaches through the part: the credit law holds a column only
+/// where the model's face there stands no higher than the entry, so a
+/// blind bore's far end, under the part's other face, credits nothing.
+pub(super) fn insert_bores_in(
     world: &flecs_ecs::prelude::World,
     planned: &[Planned],
-    spanned: bool,
     frame: &Option<String>,
-) -> Vec<InsertBore> {
-    planned
-        .iter()
-        .filter(|p| !spanned || crate::setup::effective(world, p.setup.as_deref()) == *frame)
-        .flat_map(|p| p.insert_bores.iter().copied())
-        .collect()
+) -> (Vec<InsertBore>, Vec<InsertBore>) {
+    let (mut up, mut under) = (Vec::new(), Vec::new());
+    let to = crate::setup_align::alignment(world, frame.as_deref());
+    for p in planned {
+        let from = crate::setup::effective(world, p.setup.as_deref());
+        let back = (from != *frame)
+            .then(|| (crate::setup_align::alignment(world, from.as_deref()).map(crate::setup_align::inverse), to));
+        let read = |q: crate::geometry::Point3| match back {
+            None => q,
+            Some((back, to)) => {
+                let q = back.map_or(q, |a| crate::geometry::transform_point(q, a.pos, a.rot));
+                to.map_or(q, |a| crate::geometry::transform_point(q, a.pos, a.rot))
+            }
+        };
+        for b in &p.insert_bores {
+            let mouth = read(crate::geometry::Point3::new(b.x, b.y, b.top));
+            let deep = read(crate::geometry::Point3::new(b.x, b.y, b.floor));
+            let length = (b.top - b.floor).abs();
+            // Up or down this frame's Z to the bore's own length; a bore
+            // turned across it keeps the model's verdict.
+            if !(length > 0.0) || (mouth.x - deep.x).hypot(mouth.y - deep.y) > 1e-6 * length.max(1.0) {
+                continue;
+            }
+            let (high, low) = (mouth.z.max(deep.z), mouth.z.min(deep.z));
+            up.push(InsertBore { x: mouth.x, y: mouth.y, top: high, floor: low, ..*b });
+            under.push(InsertBore { x: mouth.x, y: mouth.y, top: -low, floor: -high, ..*b });
+        }
+    }
+    (up, under)
 }
 
 /// The field eye's refusal of a sinker electrode (#541), said once.
