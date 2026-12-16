@@ -240,3 +240,26 @@ impl From<ThreadPassesDto> for ThreadPasses {
         }
     }
 }
+
+/// A wire thread insert declared on a Thread operation, in the file
+/// (`operation::ThreadInsert`): `{"nominal_diameter": 3.0, "pitch": 0.5}`
+/// for an M3 x 0.5 insert. Additive (no version step): absent - every
+/// older file - declares none, and none is written.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadInsertDto {
+    pub nominal_diameter: f64,
+    pub pitch: f64,
+}
+
+impl From<crate::operation::ThreadInsert> for ThreadInsertDto {
+    fn from(i: crate::operation::ThreadInsert) -> Self {
+        Self { nominal_diameter: i.nominal_diameter, pitch: i.pitch }
+    }
+}
+
+impl From<ThreadInsertDto> for crate::operation::ThreadInsert {
+    fn from(i: ThreadInsertDto) -> Self {
+        Self { nominal_diameter: i.nominal_diameter, pitch: i.pitch }
+    }
+}

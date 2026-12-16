@@ -157,6 +157,7 @@ fn thread(holes: Vec<Hole>) -> OpParams {
         hand: camcraft_app::cl::ThreadHand::Right,
         external: false,
         passes: camcraft_app::machining2d::ThreadPasses::default(),
+        insert: None,
         picks: Default::default(),
     }
 }

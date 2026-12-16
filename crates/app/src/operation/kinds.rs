@@ -1105,6 +1105,7 @@ fn seed_thread_mill(c: &Carried) -> OpParams {
         // #988: the #894 ride - equal passes, M3, right-hand-cut mill.
         passes: crate::machining2d::ThreadPasses::default(),
         break_through: None,
+        insert: None,
         picks: crate::path_picks::PathPicks::default(),
     }
 }

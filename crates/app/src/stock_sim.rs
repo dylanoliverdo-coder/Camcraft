@@ -123,6 +123,9 @@ fn simulate_program(
     // #2400: declared pocket/slot corner reliefs, bounded by cutter radius and cut floor.
     let reliefs = program_corner_reliefs(world, &planned, walked.spanned, &walked.frame);
     credit_corner_reliefs(&mut dev, &display, &model_facets, &reliefs);
+    // A declared wire thread insert's prep bore: the cut between the drawn
+    // nominal wall and the declared major circle is the STI hole.
+    credit_insert_bores(&mut dev, &display, &model_facets, &program_insert_bores(world, &planned, walked.spanned, &walked.frame));
     // #7091: a column in a through bore's chord band is air, though the
     // mesh's chord of the bore's wall stands in it - named, not judged.
     let credited = if dev.gouge_cells > 0 {
@@ -186,6 +189,23 @@ pub(super) fn program_corner_reliefs(
         .iter()
         .filter(|p| !spanned || crate::setup::effective(world, p.setup.as_deref()) == *frame)
         .flat_map(|p| p.corner_reliefs.iter().copied())
+        .collect()
+}
+
+/// The wire-insert bores the program declares, in the frame the verdict
+/// is read in: every op's when one frame holds the whole program, only
+/// the final frame's ops' when it spans setups (the rule
+/// `program_breaks` keeps).
+pub(super) fn program_insert_bores(
+    world: &flecs_ecs::prelude::World,
+    planned: &[Planned],
+    spanned: bool,
+    frame: &Option<String>,
+) -> Vec<InsertBore> {
+    planned
+        .iter()
+        .filter(|p| !spanned || crate::setup::effective(world, p.setup.as_deref()) == *frame)
+        .flat_map(|p| p.insert_bores.iter().copied())
         .collect()
 }
 

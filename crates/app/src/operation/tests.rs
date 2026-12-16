@@ -202,6 +202,7 @@ fn stamp_follows_every_input() {
         hand: crate::cl::ThreadHand::Right,
         external,
         passes: crate::machining2d::ThreadPasses::default(),
+        insert: None,
         picks: Default::default(),
     };
     let mut hi = std::hash::DefaultHasher::new();

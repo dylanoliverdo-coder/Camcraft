@@ -20,7 +20,15 @@ use super::*;
 /// held to the model's major circle, not its own. On a reduced-fidelity model the rim
 /// moves by exactly `depth` with no excess term: the containment solid law
 /// (whose allowance reads the excess) is the backstop there.
-pub(super) fn major_rims(region: Region, holes: &[Hole], depth: f64) -> Result<Region, GenError> {
+///
+/// A declared wire thread insert (`insert`, its nominal radius;
+/// `verify::thread_bore`'s module doc) adds one reading: a loop that is
+/// the hole's rim on the insert's NOMINAL circle - every vertex on that
+/// circle's band (`rim_is`) and its nearest point too - is the insert's
+/// prep bore, and gives way to the DECLARED major circle without
+/// shrinking it. Any other loop keeps the reading above, so a nominal
+/// that is not the model's wall grants nothing more.
+pub(super) fn major_rims(region: Region, holes: &[Hole], depth: f64, insert: Option<f64>) -> Result<Region, GenError> {
     if holes.is_empty() {
         return Ok(region);
     }
@@ -29,9 +37,18 @@ pub(super) fn major_rims(region: Region, holes: &[Hole], depth: f64) -> Result<R
     }
     let mut minor: Vec<f64> = holes.iter().map(|h| h.radius).collect();
     let mut loops: Vec<Loop> = Vec::new();
+    let nominal = insert.filter(|n| n.is_finite() && *n > 0.0);
     for l in region.loops() {
         let mut theirs = false;
         for (k, h) in holes.iter().enumerate() {
+            if let Some(n) = nominal.filter(|n| *n <= h.radius)
+                && rim_is(l, Hole { radius: n, ..*h })
+                && (loop_nearest(l, h.xy).0 - n).abs() <= (0.02 * n).max(0.1)
+            {
+                // The insert's prep bore: the declared major stands.
+                theirs = true;
+                continue;
+            }
             if rim_is(l, *h) {
                 theirs = true;
                 // The loop's nearest point (a chord's middle), credited
@@ -85,7 +102,7 @@ fn loop_nearest(l: &Loop, c: Point2) -> (f64, f64) {
 /// circle stands the internal depth of the mill's `form` out (#987): the
 /// depth the ride cuts to, so the grant is never wider than the cut.
 pub(super) fn thread_bores(params: &OpParams, pitch: f64, form: crate::machining2d::ThreadForm) -> Vec<crate::verify::ThreadBore> {
-    let OpParams::Thread { holes, passes, .. } = params else { return Vec::new() };
+    let OpParams::Thread { holes, passes, insert, .. } = params else { return Vec::new() };
     if !(pitch.is_finite() && pitch > 0.0) {
         return Vec::new();
     }
@@ -99,6 +116,8 @@ pub(super) fn thread_bores(params: &OpParams, pitch: f64, form: crate::machining
             top: h.entry_z,
             exit: h.through.then_some(h.floor_z),
             opening_floor: (!h.through).then_some(h.floor_z),
+            // The door bounded the declaration (`ThreadInsert::refusal`).
+            insert: insert.map(|i| i.nominal_radius()),
         })
         .collect()
 }
