@@ -115,8 +115,16 @@ pub(crate) fn simulate_program(
         part_facets(world)?
     };
     let (mut dev, display) = walked.held.verdict(&model_facets, tol)?;
+    // A declared wire thread insert's prep bore: the cut between the drawn
+    // nominal wall and the declared major circle is the STI hole. Read
+    // before the tap-drill pair's band, which judges a drill only when
+    // its band holds every gouge left - the insert's thread cut is not one.
+    let inserts = program_insert_bores(world, &planned, walked.spanned, &walked.frame);
+    credit_insert_bores(&mut dev, &display, &model_facets, &inserts);
     if !walked.spanned && dev.gouge_cells > 0 {
-        pilot_band::judge(world, &model_facets, &display, &mut dev)?;
+        pilot_band::judge(world, &model_facets, &display, &mut dev, |guard, grid| {
+            credit_insert_bores(guard, grid, &model_facets, &inserts);
+        })?;
     }
     // #303: the op owns its break - a chamfer's or deburr's declared
     // bevel is part of the finished part, judged by its own depth.
@@ -128,9 +136,6 @@ pub(crate) fn simulate_program(
     // #2400: declared pocket/slot corner reliefs, bounded by cutter radius and cut floor.
     let reliefs = program_corner_reliefs(world, &planned, walked.spanned, &walked.frame);
     credit_corner_reliefs(&mut dev, &display, &model_facets, &reliefs);
-    // A declared wire thread insert's prep bore: the cut between the drawn
-    // nominal wall and the declared major circle is the STI hole.
-    credit_insert_bores(&mut dev, &display, &model_facets, &program_insert_bores(world, &planned, walked.spanned, &walked.frame));
     // #7091: a column in a through bore's chord band is air, though the
     // mesh's chord of the bore's wall stands in it - named, not judged.
     let credited = if dev.gouge_cells > 0 {

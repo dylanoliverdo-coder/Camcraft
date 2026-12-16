@@ -140,8 +140,10 @@ fn setup_threads(world: &World, op_name: &str, setup: Option<&str>) -> Vec<Threa
 }
 
 /// A stock verdict can only apply the basic-minor modelling convention to
-/// a wall at D1. An explicitly sized pilot keeps its own diameter, even
-/// when a larger drill would still meet the generic thread class.
+/// a wall drawn where the thread puts it: D1, or a declared wire insert's
+/// nominal (`Thread::wall`). An explicitly sized pilot keeps its own
+/// diameter, even when a larger drill would still meet the generic thread
+/// class.
 pub(crate) fn basic_minor_walls(
     world: &World,
     name: &str,
@@ -159,7 +161,7 @@ pub(crate) fn basic_minor_walls(
         }
         let mut on_axis = threads.iter().filter(|t| same(t.xy)).peekable();
         // D1 is tabulated to three places in mm.
-        on_axis.peek().is_some() && on_axis.all(|t| (t.minor() - 2. * wall.radius).abs() <= 0.000501)
+        on_axis.peek().is_some() && on_axis.all(|t| (t.wall() - 2. * wall.radius).abs() <= 0.000501)
     })
 }
 

@@ -13,6 +13,9 @@ pub(super) fn judge(
     facets: &[Triangle],
     actual: &Dexel,
     dev: &mut Deviation,
+    // The verdict's own credits that ran before this band (a declared
+    // insert's bore), applied to the replay the same way.
+    credit: impl Fn(&mut Deviation, &Dexel),
 ) -> Result<(), String> {
     let mut comparison = plan_program(world)?;
     let resolution = comparison
@@ -86,7 +89,8 @@ pub(super) fn judge(
     if trial.spanned || trial.left.is_some() {
         return Ok(());
     }
-    let (guard, grid) = trial.held.verdict(facets, dev.tol)?;
+    let (mut guard, grid) = trial.held.verdict(facets, dev.tol)?;
+    credit(&mut guard, &grid);
     if (grid.x0, grid.y0, grid.cell, grid.nx, grid.ny)
         != (actual.x0, actual.y0, actual.cell, actual.nx, actual.ny)
         || guard.gouge_cells != 0
