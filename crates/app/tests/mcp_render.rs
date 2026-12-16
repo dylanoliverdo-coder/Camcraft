@@ -280,3 +280,48 @@ fn render_stock_is_listed() {
     assert_eq!(t["inputSchema"]["type"], json!("object"));
     assert!(t["inputSchema"]["properties"]["view"].is_object());
 }
+
+/// #7379: a job faced to z 15 in S1, then flipped over X into S2, which
+/// takes what S1 leaves: the stock S2 declares is the flipped blank
+/// (z -20..0), the body that reaches it is z -15..0. The render draws the
+/// body down to its own bottom whichever setup is active (S1's box once
+/// refused it outright), and get_setup_incoming_stock reads the body's
+/// box and volume where get_job's stock_bounds reads the declared box.
+#[test]
+fn a_flipped_setup_renders_its_carried_body_and_reads_its_incoming_stock() {
+    let dir = tmp_dir("flip");
+    let stl = dir.join("block.stl");
+    write_box_stl(&stl);
+    let mut s = Server::new();
+    ok(&mut s, "import_model", json!({ "path": stl.display().to_string() }));
+    ok(&mut s, "add_setup", json!({ "name": "S1" }));
+    ok(&mut s, "set_stock", json!({ "box": { "dx": 60.0, "dy": 60.0, "dz": 20.0 } }));
+    ok(&mut s, "add_tool", json!({ "catalog": "EM-0400-2FL" }));
+    ok(&mut s, "add_operation", json!({ "kind": "Face", "tool": "EM-0400-2FL", "params": { "cut_z": 15.0 } }));
+    ok(&mut s, "add_setup", json!({ "name": "S2", "datum_from": "S1" }));
+    ok(&mut s, "turn_part", json!({ "setup": "S2", "deg": [180.0, 0.0, 0.0] }));
+    ok(&mut s, "add_operation", json!({ "kind": "Face", "tool": "EM-0400-2FL" }));
+    ok(&mut s, "generate", json!({}));
+    let job = ok(&mut s, "get_job", json!({}));
+    let declared = &job["structuredContent"]["setups"][1];
+    assert_eq!(declared["stock_bounds"], json!({ "min": [-30.0, -30.0, -20.0], "max": [30.0, 30.0, 0.0] }), "{declared}");
+
+    let body = json!({ "min": [-30.0, -30.0, -15.0], "max": [30.0, 30.0, 0.0] });
+    let r = ok(&mut s, "render_stock", json!({ "width": 160, "height": 120 }));
+    assert_eq!(r["structuredContent"]["stock_bounds"], body, "S2 active: the walls stop at the body");
+    ok(&mut s, "activate_setup", json!({ "name": "S1" }));
+    let again = ok(&mut s, "render_stock", json!({ "width": 160, "height": 120 }));
+    assert_eq!(again["structuredContent"]["stock_bounds"], body, "S1 active: the same body, not refused");
+    assert_eq!(decode(&again).3, decode(&r).3, "the active setup does not change the picture");
+
+    let inc = ok(&mut s, "get_setup_incoming_stock", json!({ "setup": "S2" }));
+    let sc = &inc["structuredContent"];
+    assert_eq!((&sc["min"], &sc["max"]), (&body["min"], &body["max"]), "{sc}");
+    assert!(sc["volume_mm3"].as_f64().is_some_and(|v| (v - 54_000.0).abs() < 1.0), "{sc}");
+    assert_eq!((&sc["setup"], &sc["stock_source"]), (&json!("S2"), &json!("from_previous")), "{sc}");
+    let first = ok(&mut s, "get_setup_incoming_stock", json!({}));
+    let sc = &first["structuredContent"];
+    assert_eq!((&sc["setup"], &sc["min"], &sc["max"]), (&json!("S1"), &json!([-30.0, -30.0, 0.0]), &json!([30.0, 30.0, 20.0])), "{sc}");
+    let why = refused(&mut s, "get_setup_incoming_stock", json!({ "setup": "S9" }));
+    assert!(why.contains("no setup named 'S9'"), "{why}");
+}

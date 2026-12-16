@@ -72,7 +72,7 @@ pub(super) fn run(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String
     }
     // The program simulation, rather than an independent back-only rest read,
     // walks through CarriedStock and preserves front-side findings.
-    let (d, grid, _, _) = stock_sim::simulate_program(&env.world, false)?;
+    let (d, grid, _, _, _) = stock_sim::simulate_program(&env.world, false)?;
     // Signed differences at cell centres in the final setup. Preserve
     // the simulator's counts even if a pair of sides share a column.
     let mut rest = d

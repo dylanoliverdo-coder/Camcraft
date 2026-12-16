@@ -89,7 +89,7 @@ pub(super) fn judge(
     if trial.spanned || trial.left.is_some() {
         return Ok(());
     }
-    let (mut guard, grid) = trial.held.verdict(facets, dev.tol)?;
+    let (mut guard, grid, _) = trial.held.verdict(facets, dev.tol)?;
     credit(&mut guard, &grid);
     if (grid.x0, grid.y0, grid.cell, grid.nx, grid.ny)
         != (actual.x0, actual.y0, actual.cell, actual.nx, actual.ny)

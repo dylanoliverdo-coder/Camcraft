@@ -1,23 +1,49 @@
 //! MCP tool for `SetSetupStockSource` (#320, #5772): choose whether a declared
 //! setup (other than the first) starts from its own stock or from what the
-//! preceding setup leaves behind.
+//! preceding setup leaves behind; and (#7379) read what reaches a setup,
+//! measured, as JSON - the numbers the setup sheet prints.
 //!
-//! Provenance: our own tool surface over `commands::SetSetupStockSource`.
+//! Provenance: our own tool surface over `commands::SetSetupStockSource`
+//! and `setup_stock::incoming`.
 
 use serde_json::{json, Map, Value};
 
-use super::setup_tools::{cmd_err, obj};
+use super::setup_tools::{cmd_err, obj, setup_or_active};
 use super::tools::{req_str, Tool};
 use crate::commands::SetSetupStockSource;
-use crate::script::Env;
+use crate::script::{fnum, Env};
 use crate::setup_stock::{self, StockSource};
 
-pub(super) const TOOLS: &[Tool] = &[Tool {
-    name: "set_setup_stock_source",
-    description: "Pick whether a declared setup (not the first) starts from its own stock (\"own\") or from what the preceding setup leaves behind (\"from_previous\"). One undo step. Refused by name on the first setup, an uncarryable setup transition, or when already using that source.",
-    schema: s_set_setup_stock_source,
-    run: set_setup_stock_source,
-}];
+pub(super) const TOOLS: &[Tool] = &[
+    Tool {
+        name: "set_setup_stock_source",
+        description: "Pick whether a declared setup (not the first) starts from its own stock (\"own\") or from what the preceding setup leaves behind (\"from_previous\"). One undo step. Refused by name on the first setup, an uncarryable setup transition, or when already using that source.",
+        schema: s_set_setup_stock_source,
+        run: set_setup_stock_source,
+    },
+    Tool {
+        name: "get_setup_incoming_stock",
+        description: "Read what a setup starts from, measured by the program sim run up to it: the box the incoming body fills (\"min\", \"max\", mm, in the setup's frame - where the part sits as that setup holds it) and its \"volume_mm3\", with the setup's \"stock_source\" - the numbers the setup sheet prints as its incoming stock. Unlike get_job's stock_bounds (the stock box the setup declares), this is the material that reaches it. Defaults to the active setup. Refused by name: an unknown setup, every refusal of the program sim, a setup the program never enters, and a body with no material left.",
+        schema: s_get_setup_incoming_stock,
+        run: get_setup_incoming_stock,
+    },
+];
+
+fn s_get_setup_incoming_stock() -> Value {
+    obj(json!({ "setup": { "type": "string", "description": "A declared setup; defaults to the active one." } }), &[])
+}
+
+fn get_setup_incoming_stock(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> {
+    let name = setup_or_active(env, a)?.ok_or("no setup is declared - add_setup first")?;
+    let i = setup_stock::incoming(&env.world, &name)?;
+    Ok(json!({
+        "setup": name,
+        "stock_source": setup_stock::effective(&env.world, &name).map(StockSource::word),
+        "min": i.min.map(fnum),
+        "max": i.max.map(fnum),
+        "volume_mm3": fnum(i.volume),
+    }))
+}
 
 fn s_set_setup_stock_source() -> Value {
     obj(
