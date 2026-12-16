@@ -207,18 +207,27 @@ impl ThreadBore {
         self.holds(self.minor, p, q, rho, allow)
     }
 
+    /// The circle the model draws this bore's wall on: a declared wire
+    /// insert's nominal (module doc), else the minor circle.
+    pub(super) fn wall_circle(&self) -> f64 {
+        self.insert.filter(|n| n.is_finite() && *n > 0.0 && *n <= self.minor).unwrap_or(self.minor)
+    }
+
     /// The mouth grant (#5260) for a facet the caller has already proved
-    /// faces up and is edge-linked to this bore's rim
-    /// ([`super::thread_opening::mouth_facets`]): the facet lies in the
-    /// entry plane, between the minor and major circles in plan, and the
-    /// sweep stays inside the declared major circle. The top face can
-    /// carry such triangles in the crest's path with no vertex on the rim.
+    /// is a plane the bore opens through and is edge-linked to this bore's
+    /// rim ([`super::thread_opening::mouth_facets`]): the facet lies in the
+    /// entry plane - or a through bore's exit plane - between the drawn
+    /// wall circle ([`Self::wall_circle`]) and the major circle in plan,
+    /// and the sweep stays inside the declared major circle. The face can
+    /// carry such triangles in the crest's path with no vertex on the rim
+    /// (a cosmetic thread circle imprinted on it, say).
     pub(super) fn holds_mouth(&self, t: &Triangle, p: Point3, q: Point3, rho: f64, allow: f64) -> bool {
         let plan = self.plan_nearest(t);
+        let in_plane = |z: f64| [t.a, t.b, t.c].iter().all(|v| (v.z - z).abs() <= MOUTH_PLANE_TOL);
         self.valid()
-            && plan >= self.minor
+            && plan >= self.wall_circle()
             && plan <= self.major
-            && [t.a, t.b, t.c].iter().all(|v| (v.z - self.top).abs() <= MOUTH_PLANE_TOL)
+            && (in_plane(self.top) || self.exit.is_some_and(in_plane))
             && self.holds(self.minor, p, q, rho, allow)
     }
 }

@@ -182,11 +182,13 @@ pub(super) fn opening_facets(facets: &[Triangle], bores: &[ThreadBore]) -> HashM
 
 /// Sparse mapping from finish facets to the threaded bores whose mouth
 /// they are (#5260, #5267 review finding 1): planar facets of the entry
-/// plane that face up, reached across coplanar manifold edges from a
-/// facet sewn to the bore's own rim wall, and standing within the major
-/// circle in plan. A face at the same height that is not joined to that
-/// rim, or that faces down, is never in it. The grant itself is
-/// [`ThreadBore::holds_mouth`], for the cutting edge only.
+/// plane that face up - and of a through bore's exit plane that face
+/// down - reached across coplanar manifold edges from a facet sewn to the
+/// bore's own rim wall (drawn on [`ThreadBore::wall_circle`]: the minor
+/// circle, or a declared wire insert's nominal), and standing within the
+/// major circle in plan. A face at the same height that is not joined to
+/// that rim, or that faces the other way, is never in it. The grant
+/// itself is [`ThreadBore::holds_mouth`], for the cutting edge only.
 pub(super) fn mouth_facets(facets: &[Triangle], bores: &[ThreadBore]) -> HashMap<usize, Vec<usize>> {
     let mut result: HashMap<usize, Vec<usize>> = HashMap::new();
     if !bores.iter().any(ThreadBore::valid) {
@@ -198,23 +200,30 @@ pub(super) fn mouth_facets(facets: &[Triangle], bores: &[ThreadBore]) -> HashMap
         if !bore.valid() {
             continue;
         }
-        let up = |i: usize| faces[i].is_some_and(|f| {
-            f.normal.z >= 1.0 - PLANE_TOL && (f.lo - bore.top).abs() <= PLANE_TOL && (f.hi - bore.top).abs() <= PLANE_TOL
-        });
-        let rim = |i: usize| {
-            let t = &facets[i];
-            faces[i].is_some_and(|f| f.normal.z.abs() <= 0.1 && (f.hi - bore.top).abs() <= PLANE_TOL)
-                && [t.a, t.b, t.c].iter().all(|&v| (bore.rho(v) - bore.minor).abs() <= CHORD_CREDIT)
-        };
-        let seeds: Vec<_> = (0..facets.len()).filter(|&i| up(i) && links[i].iter().any(|&k| rim(k))).collect();
-        if seeds.is_empty() {
-            continue;
-        }
-        let mut seen = vec![false; facets.len()];
-        for i in flood(seeds, &links, &mut seen, |_, k| up(k)) {
-            let plan = bore.plan_nearest(&facets[i]);
-            if plan >= bore.minor - CHORD_CREDIT && plan <= bore.major + CHORD_CREDIT {
-                result.entry(i).or_default().push(hole);
+        let wall = bore.wall_circle();
+        // The entry plane, facing up, the rim wall reaching it from below;
+        // a through bore's exit plane, facing down, the wall reaching it
+        // from above.
+        for (z, facing) in [(Some(bore.top), 1.0), (bore.exit, -1.0)] {
+            let Some(z) = z.filter(|z| z.is_finite()) else { continue };
+            let flat = |i: usize| faces[i].is_some_and(|f| {
+                facing * f.normal.z >= 1.0 - PLANE_TOL && (f.lo - z).abs() <= PLANE_TOL && (f.hi - z).abs() <= PLANE_TOL
+            });
+            let rim = |i: usize| {
+                let t = &facets[i];
+                faces[i].is_some_and(|f| f.normal.z.abs() <= 0.1 && (if facing > 0.0 { f.hi } else { f.lo } - z).abs() <= PLANE_TOL)
+                    && [t.a, t.b, t.c].iter().all(|&v| (bore.rho(v) - wall).abs() <= CHORD_CREDIT)
+            };
+            let seeds: Vec<_> = (0..facets.len()).filter(|&i| flat(i) && links[i].iter().any(|&k| rim(k))).collect();
+            if seeds.is_empty() {
+                continue;
+            }
+            let mut seen = vec![false; facets.len()];
+            for i in flood(seeds, &links, &mut seen, |_, k| flat(k)) {
+                let plan = bore.plan_nearest(&facets[i]);
+                if plan >= wall - CHORD_CREDIT && plan <= bore.major + CHORD_CREDIT {
+                    result.entry(i).or_default().push(hole);
+                }
             }
         }
     }
@@ -365,6 +374,39 @@ mod tests {
         let (faces, _) = mouth_plate();
         assert!(mouth_facets(&faces, &[ThreadBore { top: 19.5, ..b }]).is_empty());
         assert!(mouth_facets(&faces, &[ThreadBore { xy: Point2::new(40.0, 0.0), ..b }]).is_empty());
+    }
+
+    /// A declared wire insert's bore is drawn at the insert's nominal: its
+    /// mouth is the face sewn to the nominal rim, cut out to the declared
+    /// major. Undeclared, the same rim is no thread's rim.
+    #[test]
+    fn an_insert_bores_mouth_is_sewn_to_its_nominal_rim() {
+        let (faces, rimless) = mouth_plate();
+        let sti = ThreadBore { minor: RIM + 0.0648, major: RIM + 0.3354, insert: Some(RIM), ..mouth_bore() };
+        assert_eq!(mouth_facets(&faces, &[sti]).get(&rimless), Some(&vec![0]));
+        assert!(mouth_facets(&faces, &[ThreadBore { insert: None, ..sti }]).is_empty());
+        // The grant reads the nominal: a ring facet past it, the cut inside
+        // the major circle (tip 3.0 + edge 2.3 = 5.3); past the major convicts.
+        let (inside, past) = (Point3::new(3.0, 0.0, 19.0), Point3::new(3.1, 0.0, 19.0));
+        assert!(sti.holds_mouth(&faces[rimless], inside, inside, 2.3, 0.01));
+        assert!(!sti.holds_mouth(&faces[rimless], past, past, 2.3, 0.01));
+    }
+
+    /// The same plate turned over (Z' = 20 - Z): its bore now exits
+    /// downward through the Z' 0 face, and that face's ring is the exit's
+    /// mouth for a through bore - facing down, sewn to the rim wall's foot.
+    #[test]
+    fn a_through_bores_exit_face_joined_to_its_rim_is_proved() {
+        let (faces, rimless) = mouth_plate();
+        let flip = |v: Point3| Point3::new(v.x, v.y, 20.0 - v.z);
+        let faces: Vec<_> = faces.iter().map(|t| Triangle::new(flip(t.a), flip(t.c), flip(t.b))).collect();
+        let through = ThreadBore { top: 10.0, exit: Some(0.0), opening_floor: None, ..mouth_bore() };
+        assert_eq!(mouth_facets(&faces, &[through]).get(&rimless), Some(&vec![0]));
+        // Blind (no exit), the face below is no mouth.
+        assert!(!mouth_facets(&faces, &[ThreadBore { exit: None, ..through }]).contains_key(&rimless));
+        let (inside, past) = (Point3::new(3.0, 0.0, -0.3), Point3::new(3.4, 0.0, -0.3));
+        assert!(through.holds_mouth(&faces[rimless], inside, inside, 2.3, 0.01));
+        assert!(!through.holds_mouth(&faces[rimless], past, past, 2.3, 0.01));
     }
 
     /// #5267 review finding 2: the mouth grant is the cutting edge's on a
