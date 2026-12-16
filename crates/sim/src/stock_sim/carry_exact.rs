@@ -173,14 +173,14 @@ impl History {
             for ix in 0..nx {
                 let (x, y) = (x0 + (ix as f64 + 0.5) * self.cell, y0 + (iy as f64 + 0.5) * self.cell);
                 let ids = &tiles[(iy / TILE) * tx + ix / TILE];
-                let spans = self.spans_among(x, y, Some((ids, &reach)))?;
+                let spans = self.spans_among(x, y, Some((ids, &reach)), None)?;
                 let entry = if spans.is_empty() {
                     // Cuts are only ever appended, so the entry's cuts are
                     // this history's first ones: its tile list is a prefix.
                     self.entry
                         .as_ref()
                         .filter(|h| h.cuts.len() != self.cuts.len() || h.clips.len() != self.clips.len())
-                        .map(|h| h.spans_among(x, y, Some((&ids[..ids.partition_point(|&i| i < h.cuts.len())], &reach))))
+                        .map(|h| h.spans_among(x, y, Some((&ids[..ids.partition_point(|&i| i < h.cuts.len())], &reach)), None))
                         .transpose()?
                         .unwrap_or_default()
                 } else {
@@ -301,7 +301,7 @@ impl Dexel {
                 return Err(READ_BUDGET.into());
             }
             let c = self.center(ix, iy);
-            let spans = h.spans_among(c.x, c.y, Some((&ids, &reach)))?;
+            let spans = h.spans_among(c.x, c.y, Some((&ids, &reach)), None)?;
             let mut z = f64::NEG_INFINITY;
             for (a, b) in spans {
                 if !(a.is_finite() && b.is_finite()) {
