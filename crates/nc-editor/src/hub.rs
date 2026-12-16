@@ -16,6 +16,8 @@ use sha2::{Digest, Sha256};
 pub const CLAIM: &str = "/api/time/session/claim";
 /// The posted program's setup sheet and its gates.
 pub const SETUP_SHEET: &str = "/api/nc/setup-sheet";
+/// Releasing a post to its job's cart (the sheet's gates, then one record on the cart).
+pub const CART: &str = "/api/nc/cart";
 /// The setup timer of a part's sheet.
 pub const TIMER: &str = "/api/part/setup-timer";
 /// Ending a timer by hand.
@@ -115,6 +117,22 @@ pub fn sheet_request(
     Ok(body)
 }
 
+/// A job as the cart door takes it: letters, digits and the usual job marks, at most 40.
+pub fn job_ok(job: &str) -> bool {
+    !job.is_empty() && job.len() <= 40 && job.chars().all(|c| c.is_ascii_alphanumeric() || "-_./#".contains(c))
+}
+
+/// The cart request: the sheet request for that job.
+pub fn cart_request(sheet: &Value, job: &str) -> Result<Value, String> {
+    let job = job.trim();
+    if !job_ok(job) {
+        return Err("Say the job this program is posted for.".to_owned());
+    }
+    let mut body = sheet.clone();
+    body["job"] = json!(job);
+    Ok(body)
+}
+
 /// The setup-sheet answer is for the bytes sent: its schema, and its `nc.sha256`
 /// equal to the request's.
 pub fn answer_ok(sent: &Value, doc: &Value) -> Result<(), String> {
@@ -186,6 +204,12 @@ impl Hub {
     /// The setup sheet and gates of a posted program.
     pub fn setup_sheet(&mut self, body: &Value) -> Result<Value, HubError> {
         let req = self.client.post(format!("{}{SETUP_SHEET}", self.origin)).json(body);
+        self.send(req.timeout(Duration::from_secs(SHEET_SECONDS)), true)
+    }
+
+    /// Release the post to its job's cart: the sheet answer plus its `cart` block.
+    pub fn cart(&mut self, body: &Value) -> Result<Value, HubError> {
+        let req = self.client.post(format!("{}{CART}", self.origin)).json(body);
         self.send(req.timeout(Duration::from_secs(SHEET_SECONDS)), true)
     }
 
@@ -307,6 +331,17 @@ mod tests {
         let none = json!({"schema": "nc-setup-sheet/1", "verdict": "no_sheet", "nc": {"sha256": "00"}});
         assert!(answer_ok(&sent, &none).is_err(), "no_sheet echoes the bytes too");
         assert!(answer_ok(&sent, &json!({"verdict": "pass"})).is_err(), "no schema");
+    }
+
+    #[test]
+    fn the_cart_request_is_the_sheet_request_for_a_job() {
+        let sheet = sheet_request("a.nc", b"G21\nM30\n", None, None, None).unwrap();
+        let cart = cart_request(&sheet, " J-TEST-1 ").unwrap();
+        assert_eq!(s(&cart, "job"), "J-TEST-1");
+        assert_eq!(s(&cart, "sha256"), s(&sheet, "sha256"));
+        for bad in ["", "J 1", "J;1", &"x".repeat(41)] {
+            assert!(cart_request(&sheet, bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

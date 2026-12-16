@@ -5,12 +5,13 @@
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use camcraft_nc_editor::hub::{Hub, HubError, answer_ok, s};
+use camcraft_nc_editor::hub::{Hub, HubError, answer_ok, cart_request, s};
 use serde_json::Value;
 
 enum Ask {
     Claim(String),
     Sheet(Value),
+    Cart(Value),
     Timer { part: String, revision: String, group: String },
     Start { part: String, revision: String, group: String, machine: String, program: String },
     End { part: String, id: String, why: String },
@@ -46,6 +47,8 @@ pub struct HubPane {
     timer_asked: Option<Instant>,
     machine: String,
     why: String,
+    /// The job a release goes to (Mastercam's `--job`, or typed).
+    pub job: String,
 }
 
 impl HubPane {
@@ -61,6 +64,10 @@ impl HubPane {
                         Ask::Claim(c) => Got::Claimed(hub.claim(&c)),
                         Ask::Sheet(body) => {
                             let r = hub.setup_sheet(&body);
+                            Got::Sheet(body, r)
+                        }
+                        Ask::Cart(body) => {
+                            let r = hub.cart(&body);
                             Got::Sheet(body, r)
                         }
                         Ask::Timer { part, revision, group } => Got::Timer(hub.timer(&part, &revision, &group)),
@@ -90,6 +97,7 @@ impl HubPane {
             timer_asked: None,
             machine: String::new(),
             why: String::new(),
+            job: String::new(),
         })
     }
 
@@ -210,10 +218,28 @@ impl HubPane {
                     self.ask(Ask::Claim(c));
                 }
             });
-        } else if ui.add_enabled(!self.busy, egui::Button::new("Check post")).clicked() {
-            match post() {
-                Ok(body) => self.ask(Ask::Sheet(body)),
-                Err(e) => self.note = e,
+        } else {
+            let mut want: Option<bool> = None;
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!self.busy, egui::Button::new("Check post")).clicked() {
+                    want = Some(false);
+                }
+                ui.add(egui::TextEdit::singleline(&mut self.job).char_limit(40).desired_width(90.0).hint_text("job"));
+                let can = !self.busy && !self.job.trim().is_empty();
+                if ui
+                    .add_enabled(can, egui::Button::new("Release to job"))
+                    .on_hover_text("Runs the same gates; a pass becomes the job's cart list, a hold is kept as not released.")
+                    .clicked()
+                {
+                    want = Some(true);
+                }
+            });
+            if let Some(release) = want {
+                match post().and_then(|b| if release { cart_request(&b, &self.job) } else { Ok(b) }) {
+                    Ok(body) if release => self.ask(Ask::Cart(body)),
+                    Ok(body) => self.ask(Ask::Sheet(body)),
+                    Err(e) => self.note = e,
+                }
             }
         }
         if self.busy {
@@ -299,7 +325,25 @@ impl HubPane {
     }
 }
 
+fn cart_ui(ui: &mut egui::Ui, cart: &Value, origin: &str) {
+    let state = match (cart.get("kept").and_then(Value::as_bool), cart.get("released").and_then(Value::as_bool)) {
+        (Some(true), Some(true)) => "Released to the job's cart",
+        (Some(true), _) => "Kept on the job's cart as NOT RELEASED",
+        _ => "Nothing kept on the cart",
+    };
+    ui.strong(format!("{state} (job {})", s(cart, "job")));
+    ui.label(s(cart, "said"));
+    let url = s(cart, "url");
+    if url.starts_with("/api/job/cart") {
+        ui.hyperlink_to("Open the job's cart", format!("{origin}{url}"));
+    }
+}
+
 fn sheet_ui(ui: &mut egui::Ui, doc: &Value, origin: &str) {
+    if let Some(cart) = doc.get("cart").filter(|c| c.is_object()) {
+        cart_ui(ui, cart, origin);
+        ui.separator();
+    }
     let verdict = s(doc, "verdict");
     ui.strong(match verdict {
         "pass" => "Setup sheet: pass",

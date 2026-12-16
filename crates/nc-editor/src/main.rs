@@ -76,7 +76,10 @@ impl Editor {
         let (url, ca) = hub_from(a.hub.as_deref());
         let mut note = String::new();
         let hub = url.and_then(|u| match hub_pane::HubPane::start(u, ca, ctx.clone()) {
-            Ok(h) => Some(h),
+            Ok(mut h) => {
+                h.job = a.job.clone().unwrap_or_default();
+                Some(h)
+            }
             Err(e) => {
                 note = e.to_string();
                 None

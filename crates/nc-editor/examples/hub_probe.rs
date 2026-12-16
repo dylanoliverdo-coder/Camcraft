@@ -1,12 +1,13 @@
 //! Walk the editor's Hub calls from a terminal, with the same code the window
 //! runs: claim a six-digit code, check a posted program, read its sheet's timer.
-//! It never starts or ends a timer. Lab use:
+//! It never starts or ends a timer. `--release` (needs `--job`) sends the post to
+//! the job's cart instead of only checking it. Lab use:
 //! `cargo run -p camcraft-nc-editor --example hub_probe -- --hub http://127.0.0.1:PORT --code 123456 C:\path\O21.nc`
 
 use std::path::PathBuf;
 
 use camcraft_nc_editor::Posted;
-use camcraft_nc_editor::hub::{Hub, answer_ok, origin, s, sheet_request};
+use camcraft_nc_editor::hub::{Hub, answer_ok, cart_request, origin, s, sheet_request};
 use serde_json::Value;
 
 fn main() {
@@ -14,12 +15,14 @@ fn main() {
     let mut code = None;
     let mut path = None;
     let mut job = None;
+    let mut release = false;
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
             "--hub" => hub_url = it.next(),
             "--code" => code = it.next(),
             "--job" => job = it.next(),
+            "--release" => release = true,
             _ => path = Some(PathBuf::from(a)),
         }
     }
@@ -43,7 +46,16 @@ fn main() {
         std::process::exit(2)
     });
     let t0 = std::time::Instant::now();
-    let doc = hub.setup_sheet(&body).unwrap_or_else(|e| {
+    let body = if release {
+        cart_request(&body, job.as_deref().unwrap_or("")).unwrap_or_else(|e| {
+            eprintln!("release: {e}");
+            std::process::exit(2)
+        })
+    } else {
+        body
+    };
+    let answer = if release { hub.cart(&body) } else { hub.setup_sheet(&body) };
+    let doc = answer.unwrap_or_else(|e| {
         eprintln!("setup sheet: {e}");
         std::process::exit(1)
     });
@@ -52,6 +64,16 @@ fn main() {
         std::process::exit(1)
     }
     println!("setup sheet: {} in {:.1} s: {}", s(&doc, "verdict"), t0.elapsed().as_secs_f64(), s(&doc, "said"));
+    if let Some(c) = doc.get("cart").filter(|c| c.is_object()) {
+        println!(
+            "cart: kept {} released {} job {} record {}: {}",
+            c.get("kept").unwrap_or(&Value::Null),
+            c.get("released").unwrap_or(&Value::Null),
+            s(c, "job"),
+            s(c, "record"),
+            s(c, "said")
+        );
+    }
     for g in doc.get("gates").and_then(Value::as_array).into_iter().flatten() {
         println!("  gate {}: {}", s(g, "id"), s(g, "state"));
     }
