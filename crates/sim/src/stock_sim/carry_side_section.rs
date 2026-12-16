@@ -1,4 +1,4 @@
-//! A level flat cut read side-on (#7325): with the tool axis level in
+//! A level flat cut read side-on (#7363): with the tool axis level in
 //! the carried frame, every ray of a side-on read runs at one height of
 //! the cut's own frame. Between the floor and the flank top the cut's
 //! solid has one section, the path swept by the tool disc, so a ray's
@@ -21,11 +21,11 @@ use crate::geometry::Point3;
 
 /// A level flat end mill's arc section: the arc swept by the tool disc
 /// of radius `r`, from the floor up to the flank top.
-pub(crate) struct LevelFlatArc {
-    pub(crate) sweep: ArcSweep,
-    pub(crate) r: f64,
-    pub(crate) floor: f64,
-    pub(crate) flank: f64,
+pub(super) struct LevelFlatArc {
+    pub(super) sweep: ArcSweep,
+    pub(super) r: f64,
+    pub(super) floor: f64,
+    pub(super) flank: f64,
 }
 
 impl LevelFlatArc {
@@ -33,7 +33,7 @@ impl LevelFlatArc {
     /// arc's own frame): the two end discs and the ring. On the floor or
     /// the flank top nothing is removed: the tie is material, as
     /// `flat_tie` keeps it.
-    pub(crate) fn chord(&self, p: Point3, d: [f64; 3]) -> Vec<Span> {
+    pub(super) fn chord(&self, p: Point3, d: [f64; 3]) -> Vec<Span> {
         if !self.between(p.z) {
             return Vec::new();
         }

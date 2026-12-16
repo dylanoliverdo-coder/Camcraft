@@ -215,7 +215,7 @@ impl ArcPiece {
     /// A level flat piece's section for its side-on reads
     /// (`carry_side_section`): its own arc, the tool disc, the floor and
     /// the flank top. `None` for a helical piece or another tool.
-    pub(crate) fn level_flat(&self) -> Option<LevelFlatArc> {
+    pub(super) fn level_flat(&self) -> Option<LevelFlatArc> {
         let ArcKind::Rev(RevKind::Flat { r, flank }) = &self.kind else { return None };
         if !self.level() || !(*r > 0.0 && r.is_finite() && flank.is_finite()) {
             return None;
