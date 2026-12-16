@@ -186,9 +186,15 @@ impl HubPane {
                 }
                 Got::Release(job, r) => {
                     if let Err(HubError::Refused(409, said)) = &r {
-                        self.note = format!("{said} Reading the release review again.");
-                        self.ask(Ask::ReleaseGet(job));
-                        self.release_asked = Some(Instant::now());
+                        // A stale read or a review already running: read it again, at most
+                        // once every 5 s, so a Hub that keeps answering 409 cannot loop us.
+                        if self.release_asked.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
+                            self.note = format!("{said} Reading the release review again.");
+                            self.ask(Ask::ReleaseGet(job));
+                            self.release_asked = Some(Instant::now());
+                        } else {
+                            self.note = format!("{said} Ask for the release review again in a moment.");
+                        }
                         continue;
                     }
                     if let Some(doc) = self.take(r) {
