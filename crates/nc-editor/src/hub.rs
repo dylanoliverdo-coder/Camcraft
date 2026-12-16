@@ -22,6 +22,10 @@ pub const CART: &str = "/api/nc/cart";
 pub const SETUP_POST: &str = "/api/nc/setup/post";
 /// The setup's release review (the squash happens on the Hub, never here).
 pub const SETUP_RELEASE: &str = "/api/nc/setup/release";
+/// The release read's answers (contract section 13.3).
+pub const HAND_EDIT: &str = "/api/nc/setup/hand-edit";
+pub const ANSWER: &str = "/api/nc/setup/answer";
+pub const NOTE: &str = "/api/nc/setup/note";
 /// The setup timer of a part's sheet.
 pub const TIMER: &str = "/api/part/setup-timer";
 /// Ending a timer by hand.
@@ -211,15 +215,78 @@ pub fn setup_ok(sent: &Value, doc: &Value) -> Result<(), String> {
     }
 }
 
-/// A release review answer: its schema, for the job asked.
+/// The read's states (contract 13.2).
+const READ_STATES: [&str; 5] = ["waiting", "reading", "asking", "ready", "failed"];
+
+/// A release review answer: its schema, for the job asked. A release is never
+/// shown as released without a finished read of the .mcam and no open hand edit.
 pub fn release_ok(job: &str, doc: &Value) -> Result<(), String> {
     if s(doc, "schema") != "nc-setup-release/1" || s(doc, "job") != job {
         return Err("Shop Hub's release review answered for something else. Ask again.".to_owned());
     }
-    if doc.get("released").and_then(Value::as_bool).is_none() {
+    let Some(released) = doc.get("released").and_then(Value::as_bool) else {
         return Err("Shop Hub did not say whether the setup is released. Ask again.".to_owned());
+    };
+    let read = doc.get("read").filter(|r| r.is_object());
+    if let Some(r) = read
+        && !READ_STATES.contains(&s(r, "state"))
+    {
+        return Err("Shop Hub's read of the .mcam is in a state the editor does not know. Ask again.".to_owned());
+    }
+    if released {
+        let ready = read.is_some_and(|r| s(r, "state") == "ready");
+        if !ready || !open_hand_edits(doc).is_empty() {
+            return Err("Shop Hub said released without a finished read of the .mcam. Nothing is known released; ask again.".to_owned());
+        }
     }
     Ok(())
+}
+
+/// The hand edits still open (each holds the release).
+pub fn open_hand_edits(doc: &Value) -> Vec<&Value> {
+    doc.get("read")
+        .and_then(|r| r.get("hand_edits"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|e| s(e, "state") == "open")
+        .collect()
+}
+
+/// The read is still going: ask again about every 5 s.
+pub fn read_busy(doc: &Value) -> bool {
+    doc.get("read").is_some_and(|r| matches!(s(r, "state"), "waiting" | "reading" | "asking"))
+}
+
+/// A programmer's answer to the read (13.3): `kind` is hand-edit, answer or note.
+pub fn read_request(doc: &Value, kind: &str, item: &str, text: &str, accept: bool) -> Result<(&'static str, Value), String> {
+    let job = s(doc, "job");
+    let read = doc.get("read").map(|r| s(r, "id")).unwrap_or_default();
+    if job.is_empty() || read.is_empty() || item.is_empty() {
+        return Err("Ask for the release review again first.".to_owned());
+    }
+    let text = text.trim();
+    let free = |max: usize| text.chars().count() <= max && !text.chars().any(|c| c.is_control() && c != '\n');
+    match kind {
+        "hand-edit" if !text.is_empty() && free(300) => Ok((
+            HAND_EDIT,
+            json!({"job": job, "read": read, "hand_edit": item, "keep": true, "why": text}),
+        )),
+        "hand-edit" => Err("Say why the hand edit is kept, in up to 300 characters.".to_owned()),
+        "answer" if !text.is_empty() && free(1000) => {
+            Ok((ANSWER, json!({"job": job, "read": read, "question": item, "answer": text})))
+        }
+        "answer" => Err("Type the answer, in up to 1000 characters.".to_owned()),
+        "note" if free(300) => {
+            let mut b = json!({"job": job, "read": read, "note": item, "accept": accept});
+            if !text.is_empty() {
+                b["why"] = json!(text);
+            }
+            Ok((NOTE, b))
+        }
+        "note" => Err("Keep the why under 300 characters.".to_owned()),
+        _ => Err("Unknown answer.".to_owned()),
+    }
 }
 
 /// The setup-sheet answer is for the bytes sent: its schema, and its `nc.sha256`
@@ -312,6 +379,18 @@ impl Hub {
     pub fn setup_release(&mut self, job: &str) -> Result<Value, HubError> {
         let req = self.client.post(format!("{}{SETUP_RELEASE}", self.origin)).json(&json!({"job": job}));
         self.send(req.timeout(Duration::from_secs(SHEET_SECONDS * 2)), true)
+    }
+
+    /// The release review as it now stands (the read goes on in the background).
+    pub fn release_status(&mut self, job: &str) -> Result<Value, HubError> {
+        let url = format!("{}{SETUP_RELEASE}?job={}", self.origin, q(job));
+        self.send(self.client.get(url).timeout(Duration::from_secs(CALL_SECONDS)), true)
+    }
+
+    /// One of the programmer's answers to the read (13.3).
+    pub fn read_answer(&mut self, route: &str, body: &Value) -> Result<Value, HubError> {
+        let req = self.client.post(format!("{}{route}", self.origin)).json(body);
+        self.send(req.timeout(Duration::from_secs(CALL_SECONDS)), true)
     }
 
     /// The timer block of a part's sheet.
@@ -491,6 +570,43 @@ mod tests {
         assert!(release_ok("J-TEST-1", &r).is_ok());
         assert!(release_ok("J-OTHER", &r).is_err());
         assert!(release_ok("J-TEST-1", &json!({"schema": "nc-setup-release/1", "job": "J-TEST-1"})).is_err());
+    }
+
+    #[test]
+    fn released_needs_a_finished_read_and_no_open_hand_edit() {
+        let mut r = json!({"schema": "nc-setup-release/1", "job": "J-TEST-1", "released": true,
+                           "read": {"id": "r1", "state": "ready", "hand_edits": []}});
+        assert!(release_ok("J-TEST-1", &r).is_ok());
+        r["read"]["hand_edits"] = json!([{"id": "h1", "state": "open"}]);
+        assert!(release_ok("J-TEST-1", &r).is_err(), "open hand edit");
+        r["read"]["hand_edits"] = json!([{"id": "h1", "state": "kept"}]);
+        assert!(release_ok("J-TEST-1", &r).is_ok());
+        r["read"]["state"] = json!("asking");
+        assert!(release_ok("J-TEST-1", &r).is_err(), "read not finished");
+        r["released"] = json!(false);
+        assert!(release_ok("J-TEST-1", &r).is_ok());
+        assert!(read_busy(&r));
+        r["read"]["state"] = json!("lost");
+        assert!(release_ok("J-TEST-1", &r).is_err(), "unknown state");
+        let none = json!({"schema": "nc-setup-release/1", "job": "J-TEST-1", "released": true});
+        assert!(release_ok("J-TEST-1", &none).is_err(), "released with no read");
+    }
+
+    #[test]
+    fn read_answers_are_shaped_and_bounded() {
+        let doc = json!({"job": "J-TEST-1", "read": {"id": "r1"}});
+        let (route, b) = read_request(&doc, "hand-edit", "h1", " kept: feed tuned at the machine ", false).unwrap();
+        assert_eq!(route, HAND_EDIT);
+        assert_eq!(s(&b, "why"), "kept: feed tuned at the machine");
+        assert!(read_request(&doc, "hand-edit", "h1", "  ", false).is_err(), "why required");
+        let (route, b) = read_request(&doc, "answer", "q1", "Yes, the 0.250 bore is reamed", false).unwrap();
+        assert_eq!((route, s(&b, "answer")), (ANSWER, "Yes, the 0.250 bore is reamed"));
+        assert!(read_request(&doc, "answer", "q1", &"x".repeat(1001), false).is_err());
+        let (route, b) = read_request(&doc, "note", "n1", "", true).unwrap();
+        assert_eq!(route, NOTE);
+        assert_eq!(b["accept"], json!(true));
+        assert!(b.get("why").is_none());
+        assert!(read_request(&json!({"job": "J-TEST-1"}), "answer", "q1", "x", false).is_err(), "no read id");
     }
 
     #[test]

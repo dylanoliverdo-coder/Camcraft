@@ -8,7 +8,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use camcraft_nc_editor::hub::{
-    Hub, HubError, answer_ok, cart_ok, cart_request, post_id, release_ok, s, setup_ok, setup_request,
+    Hub, HubError, answer_ok, cart_ok, cart_request, open_hand_edits, post_id, read_busy, read_request, release_ok, s,
+    setup_ok, setup_request,
 };
 use serde_json::Value;
 
@@ -24,6 +25,8 @@ enum Ask {
     Claim(String),
     Post(Door, Value),
     Release(String),
+    ReleaseGet(String),
+    ReadAnswer(String, &'static str, Value),
     Timer { part: String, revision: String, group: String },
     Start { part: String, revision: String, group: String, machine: String, program: String },
     End { part: String, id: String, why: String },
@@ -70,6 +73,9 @@ pub struct HubPane {
     /// the same post.
     pending: Option<(String, String)>,
     release: Option<Value>,
+    release_asked: Option<Instant>,
+    /// Typed answers and whys, by the read item's id.
+    typed: std::collections::HashMap<String, String>,
 }
 
 impl HubPane {
@@ -93,6 +99,14 @@ impl HubPane {
                         }
                         Ask::Release(job) => {
                             let r = hub.setup_release(&job);
+                            Got::Release(job, r)
+                        }
+                        Ask::ReleaseGet(job) => {
+                            let r = hub.release_status(&job);
+                            Got::Release(job, r)
+                        }
+                        Ask::ReadAnswer(job, route, body) => {
+                            let r = hub.read_answer(route, &body);
                             Got::Release(job, r)
                         }
                         Ask::Timer { part, revision, group } => Got::Timer(hub.timer(&part, &revision, &group)),
@@ -127,6 +141,8 @@ impl HubPane {
             intent: String::new(),
             pending: None,
             release: None,
+            release_asked: None,
+            typed: std::collections::HashMap::new(),
         })
     }
 
@@ -169,6 +185,12 @@ impl HubPane {
                     }
                 }
                 Got::Release(job, r) => {
+                    if let Err(HubError::Refused(409, said)) = &r {
+                        self.note = format!("{said} Reading the release review again.");
+                        self.ask(Ask::ReleaseGet(job));
+                        self.release_asked = Some(Instant::now());
+                        continue;
+                    }
                     if let Some(doc) = self.take(r) {
                         match release_ok(&job, &doc) {
                             Ok(()) => {
@@ -261,6 +283,15 @@ impl HubPane {
         if self.running().is_some() {
             ui.ctx().request_repaint_after(Duration::from_secs(5));
         }
+        // The release's read of the .mcam goes on in the background: ask again about every 5 s.
+        if let Some(doc) = self.release.as_ref().filter(|d| read_busy(d)) {
+            let job = s(doc, "job").to_owned();
+            if !self.busy && self.release_asked.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)) {
+                self.ask(Ask::ReleaseGet(job));
+                self.release_asked = Some(Instant::now());
+            }
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+        }
         ui.heading("Shop Hub");
         ui.label(egui::RichText::new(&self.origin).weak());
         if !self.signed_in {
@@ -316,6 +347,7 @@ impl HubPane {
                     if ui.add_enabled(can, egui::Button::new("Release review")).clicked() {
                         let job = self.job.trim().to_owned();
                         self.ask(Ask::Release(job));
+                        self.release_asked = Some(Instant::now());
                     }
                 });
             });
@@ -357,6 +389,10 @@ impl HubPane {
         if let Some(doc) = self.release.clone() {
             ui.separator();
             release_ui(ui, &doc);
+            if let Some(r) = doc.get("read").filter(|r| r.is_object()) {
+                ui.separator();
+                self.read_ui(ui, &doc, r);
+            }
         }
         if let Some(doc) = self.sheet.clone() {
             ui.separator();
@@ -365,6 +401,139 @@ impl HubPane {
         if self.timer_ref.is_some() && self.timer.is_some() {
             ui.separator();
             self.timer_ui(ui);
+        }
+    }
+
+    /// The release's read of the .mcam (contract 13.4): hand edits, questions, notes.
+    fn read_ui(&mut self, ui: &mut egui::Ui, doc: &Value, read: &Value) {
+        let mut send: Option<(String, String, bool)> = None;
+        ui.strong(match s(read, "state") {
+            "waiting" => "Release read: waiting",
+            "reading" => "Release read: reading the .mcam",
+            "asking" => "Release read: Journeyman is writing questions",
+            "ready" => "Release read: done",
+            _ => "Release read: failed (the release waits)",
+        });
+        ui.label(s(read, "said"));
+        if let Some(m) = read.get("mcam").filter(|m| m.is_object()) {
+            let sha = s(m, "sha256");
+            ui.label(format!("{} · saved {} · {}", s(m, "name"), s(m, "saved_utc"), sha.get(..12).unwrap_or(sha)));
+            if m.get("unsaved_in_mastercam").and_then(Value::as_bool) == Some(true) {
+                ui.label("Mastercam has unsaved changes: the read is of the saved file.");
+            }
+        }
+        let unsaved: Vec<&str> =
+            read.get("unsaved_operations").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+        if !unsaved.is_empty() {
+            ui.label(format!("Not saved in Mastercam: {}. Save, and the release reads the saved file.", unsaved.join(", ")));
+        }
+        match read.get("matches").and_then(Value::as_bool) {
+            Some(true) => {
+                ui.label("The released NC is this .mcam's post.");
+            }
+            Some(false) => {
+                ui.label("The released NC differs from this .mcam's post (hand edits below).");
+            }
+            None => {}
+        }
+        let open = open_hand_edits(doc).len();
+        for e in read.get("hand_edits").and_then(Value::as_array).into_iter().flatten() {
+            let id = s(e, "id").to_owned();
+            ui.group(|ui| {
+                let state = match s(e, "state") {
+                    "open" => "open: holds the release",
+                    "kept" => "kept as a recorded hand edit",
+                    "back_in_mastercam" => "put back in Mastercam",
+                    other => other,
+                };
+                ui.label(format!("Hand edit in {} · {state}", s(e, "operation")));
+                if !s(e, "why").is_empty() {
+                    ui.label(egui::RichText::new(format!("Why kept: {}", s(e, "why"))).weak());
+                }
+                for l in e.get("lines").and_then(Value::as_array).into_iter().flatten() {
+                    let n = l.get("line").and_then(Value::as_u64).unwrap_or(0);
+                    ui.monospace(format!("{n:>5} released: {}", s(l, "released")));
+                    ui.monospace(format!("{:>5} from mcam: {}", "", s(l, "from_mcam")));
+                }
+                if let Some(more) = e.get("more").and_then(Value::as_u64).filter(|m| *m > 0) {
+                    ui.label(format!("… and {more} more differing lines"));
+                }
+                if s(e, "state") == "open" {
+                    ui.label(
+                        egui::RichText::new("Put it back in Mastercam, save, post and ask again, or keep it:").weak(),
+                    );
+                    let why = self.typed.entry(format!("h:{id}")).or_default();
+                    ui.add(egui::TextEdit::singleline(why).char_limit(300).hint_text("why it is kept"));
+                    if ui.add_enabled(!self.busy, egui::Button::new("Keep as hand edit")).clicked() {
+                        send = Some(("hand-edit".to_owned(), id.clone(), false));
+                    }
+                }
+            });
+        }
+        if open > 0 {
+            ui.label(format!("{open} open hand edit(s) hold the release."));
+        }
+        for q in read.get("questions").and_then(Value::as_array).into_iter().flatten() {
+            let id = s(q, "id").to_owned();
+            ui.group(|ui| {
+                let at = match (s(q, "operation"), q.get("line").and_then(Value::as_u64)) {
+                    ("", None) => String::new(),
+                    (op, Some(n)) => format!(" ({op} line {n})"),
+                    (op, None) => format!(" ({op})"),
+                };
+                ui.label(format!("Journeyman asks{at}: {}", s(q, "text")));
+                if !s(q, "answer").is_empty() {
+                    ui.label(egui::RichText::new(format!("You answered: {}", s(q, "answer"))).weak());
+                } else {
+                    let a = self.typed.entry(format!("q:{id}")).or_default();
+                    ui.add(egui::TextEdit::multiline(a).char_limit(1000).desired_rows(2).hint_text("your answer (never needed to release)"));
+                    if ui.add_enabled(!self.busy, egui::Button::new("Answer")).clicked() {
+                        send = Some(("answer".to_owned(), id.clone(), false));
+                    }
+                }
+            });
+        }
+        for n in read.get("notes").and_then(Value::as_array).into_iter().flatten() {
+            let id = s(n, "id").to_owned();
+            ui.group(|ui| {
+                ui.label(format!("Suggested note for {}: {}", s(n, "operation"), s(n, "text")));
+                match s(n, "state") {
+                    "accepted" => {
+                        ui.label(egui::RichText::new("Accepted: it is in the operation's comment in Mastercam, unsaved. Save, post and ask again.").weak());
+                    }
+                    "declined" => {
+                        ui.label(egui::RichText::new("Declined").weak());
+                    }
+                    _ => {
+                        let why = self.typed.entry(format!("n:{id}")).or_default();
+                        ui.add(egui::TextEdit::singleline(why).char_limit(300).hint_text("why (optional)"));
+                        ui.horizontal(|ui| {
+                            if ui.add_enabled(!self.busy, egui::Button::new("Accept into Mastercam")).clicked() {
+                                send = Some(("note".to_owned(), id.clone(), true));
+                            }
+                            if ui.add_enabled(!self.busy, egui::Button::new("Decline")).clicked() {
+                                send = Some(("note".to_owned(), id.clone(), false));
+                            }
+                        });
+                    }
+                }
+            });
+        }
+        if let Some((kind, item, accept)) = send {
+            let prefix = match kind.as_str() {
+                "hand-edit" => "h",
+                "answer" => "q",
+                _ => "n",
+            };
+            let key = format!("{prefix}:{item}");
+            let text = self.typed.get(&key).cloned().unwrap_or_default();
+            match read_request(doc, &kind, &item, &text, accept) {
+                Ok((route, body)) => {
+                    // The typed text stays until the answered item leaves the list.
+                    self.ask(Ask::ReadAnswer(s(doc, "job").to_owned(), route, body));
+                }
+                Err(e) => self.note = e,
+            }
         }
     }
 

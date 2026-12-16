@@ -92,6 +92,19 @@ fn main() {
     for why in r.get("reasons").and_then(Value::as_array).into_iter().flatten() {
         println!("  reason: {}", why.as_str().unwrap_or_default());
     }
+    if let Some(read) = r.get("read").filter(|x| x.is_object()) {
+        let n = |k: &str| read.get(k).and_then(Value::as_array).map_or(0, Vec::len);
+        println!(
+            "  read {} state {}: {} · matches {} · hand edits {} · questions {} · notes {}",
+            s(read, "id"),
+            s(read, "state"),
+            s(read, "said"),
+            read.get("matches").unwrap_or(&Value::Null),
+            n("hand_edits"),
+            n("questions"),
+            n("notes")
+        );
+    }
     for o in r.get("operations").and_then(Value::as_array).into_iter().flatten() {
         println!(
             "  op {} nc {} proven {} newest {}",
