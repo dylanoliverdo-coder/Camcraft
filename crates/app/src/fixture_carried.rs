@@ -170,7 +170,36 @@ impl<'a> Columns<'a> {
     fn within(body: &'a Body, b: &FixtureBox) -> Self {
         let (z0, z1) = (b.min.z.min(b.max.z), b.max.z.max(b.min.z));
         let window = (z0.is_finite() && z1.is_finite()).then_some((z0 - WINDOW_PAD, z1 + WINDOW_PAD));
-        Self { window, ..Self::new(body) }
+        let mut columns = Self { window, ..Self::new(body) };
+        columns.read_ahead(b);
+        columns
+    }
+
+    /// Read every exact column the box proof will ask for (its footprint's
+    /// occupied columns, the ones [`scan`] judges) at once, across the
+    /// cores, into the shared spans: each ray reads alone, so the spans
+    /// are the ones the proof would read one by one, in any order.
+    fn read_ahead(&mut self, b: &FixtureBox) {
+        use rayon::prelude::*;
+        let body = self.body;
+        let mut wanted = Vec::new();
+        scan(body, b, |k, _, inside, _| {
+            if inside && body.needs_continuous_column(k) {
+                wanted.push(k);
+            }
+            None
+        });
+        let window = self.window;
+        let read: Vec<(usize, Vec<(f64, f64)>)> =
+            wanted.into_par_iter().map(|k| (k, material(body, k, window))).collect();
+        for (k, spans) in read {
+            let cost = 1 + spans.len();
+            if cost > self.remaining {
+                break;
+            }
+            self.remaining -= cost;
+            self.saved.insert(k, spans.into_boxed_slice());
+        }
     }
 
     fn at(&mut self, k: usize) -> std::borrow::Cow<'_, [(f64, f64)]> {

@@ -606,9 +606,30 @@ impl Cut {
             }
             if d - residual > half || hi - lo <= RAY_EPS || mid == lo || mid == hi {
                 out.push((lo, hi));
+                continue;
+            }
+            // Look ahead, as a controller does: the same read that judges
+            // the whole interval proves the ball round `mid` - out of the
+            // tool by `d - residual`, in it by `-d` (the two laws above,
+            // read at the ball's own radius). That piece is settled now;
+            // only the two ends left still straddle the tool's surface.
+            let (left, right) = if no_trim() {
+                (mid, mid)
+            } else if d - residual > 0.0 {
+                let r = d - residual;
+                out.push((mid - r, mid + r));
+                (mid - r, mid + r)
+            } else if -d - 1e-9 > 0.0 {
+                let r = -d - 1e-9;
+                (mid - r, mid + r)
             } else {
-                pending.push((mid, hi));
-                pending.push((lo, mid));
+                (mid, mid)
+            };
+            if right < hi {
+                pending.push((right, hi));
+            }
+            if lo < left {
+                pending.push((lo, left));
             }
         }
         Ok(())
@@ -657,6 +678,25 @@ fn no_ahead() -> bool {
 
 #[cfg(not(test))]
 const fn no_ahead() -> bool {
+    false
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Tests read the bisection without its ball trim, to compare.
+    pub(super) static NO_TRIM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Distance reads the bisection took, for tests.
+    pub(super) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn no_trim() -> bool {
+    READS.with(|r| r.set(r.get() + 1));
+    NO_TRIM.with(std::cell::Cell::get)
+}
+
+#[cfg(not(test))]
+const fn no_trim() -> bool {
     false
 }
 

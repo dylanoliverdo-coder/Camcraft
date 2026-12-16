@@ -254,6 +254,67 @@ fn the_bisection_look_ahead_reads_every_side_on_ray_as_the_plain_bisection() {
 }
 
 #[test]
+fn the_ball_trim_reads_every_side_on_ray_as_the_plain_bisection_within_its_step() {
+    // The same history as above, with a second helix pass the rays meet
+    // at a slant: the ball trim settles the piece a distance read proves
+    // and leaves the same material, edge for edge within one ray step
+    // (each reading keeps only what it cannot prove cut), in far fewer
+    // reads.
+    let mut h = History::block(-10., -10., 10., 10., 2., 0.05);
+    h.lo.z = -8.;
+    let mut helix = Vec::new();
+    for k in 0..300 {
+        let (a, b) = (k as f64 * 0.13, (k + 1) as f64 * 0.13);
+        let z = |t: f64| -6.0 + t * 0.02;
+        helix.push(Move::new(MoveKind::Feed, Point3::new(3.0 + 1.1 * a.cos(), 2.0 + 1.1 * a.sin(), z(a)),
+                             Point3::new(3.0 + 1.1 * b.cos(), 2.0 + 1.1 * b.sin(), z(b)), Some(50.)));
+    }
+    let drill = [Move::new(MoveKind::Feed, Point3::new(-4., 3., 2.5), Point3::new(-4., 3., -5.), Some(80.))];
+    let ball = [Move::new(MoveKind::Feed, Point3::new(-8., -6., -1.), Point3::new(6., -5., -2.5), Some(200.))];
+    let slant = [Move::new(MoveKind::Feed, Point3::new(-7., 7., 1.0), Point3::new(7., 6., -3.0), Some(200.))];
+    h.add_ops(&[SimOp { moves: &helix, radius: 0.6, ball: false, cone: None, corner: None }]).unwrap();
+    h.add_ops(&[SimOp { moves: &drill, radius: 1.2, ball: false, cone: Some(0.6), corner: None }]).unwrap();
+    h.add_ops(&[SimOp { moves: &ball, radius: 2.0, ball: true, cone: None, corner: None }]).unwrap();
+    h.add_ops(&[SimOp { moves: &slant, radius: 1.5, ball: false, cone: None, corner: Some(0.5) }]).unwrap();
+    let length = |s: &[Span]| s.iter().map(|(a, b)| b - a).sum::<f64>();
+    let apart = |a: &[Span], b: &[Span]| {
+        // Length of the symmetric difference of two sorted, joined span lists.
+        let mut cuts: Vec<f64> = a.iter().chain(b).flat_map(|&(p, q)| [p, q]).collect();
+        cuts.sort_by(f64::total_cmp);
+        let inside = |s: &[Span], t: f64| s.iter().any(|&(p, q)| p <= t && t <= q);
+        cuts.windows(2).filter(|w| inside(a, (w[0] + w[1]) * 0.5) != inside(b, (w[0] + w[1]) * 0.5))
+            .map(|w| w[1] - w[0]).sum::<f64>()
+    };
+    let (mut plain_reads, mut trim_reads) = (0, 0);
+    for h in [h.clone(), h.turned(side_frame())] {
+        let (lo, hi) = h.bounds();
+        let mut changed = 0;
+        for i in 0..=48 {
+            for j in 0..=48 {
+                let x = lo.x + (hi.x - lo.x) * (i as f64 + 0.37) / 49.0;
+                let y = lo.y + (hi.y - lo.y) * (j as f64 + 0.61) / 49.0;
+                super::NO_TRIM.with(|f| f.set(true));
+                super::READS.with(|r| r.set(0));
+                let plain = h.spans(x, y).expect("plain");
+                plain_reads += super::READS.with(std::cell::Cell::get);
+                super::NO_TRIM.with(|f| f.set(false));
+                super::READS.with(|r| r.set(0));
+                let trimmed = h.spans(x, y).expect("trimmed");
+                trim_reads += super::READS.with(std::cell::Cell::get);
+                // Every edge is read to one ray step; a ray crosses the
+                // tools' surfaces a few times at most.
+                let gap = apart(&plain, &trimmed);
+                assert!(gap <= 8.0 * RAY_EPS, "ray ({x}, {y}): {plain:?} vs {trimmed:?} apart {gap}");
+                assert!((length(&plain) - length(&trimmed)).abs() <= 8.0 * RAY_EPS, "ray ({x}, {y})");
+                changed += usize::from(plain != vec![(lo.z, hi.z)]);
+            }
+        }
+        assert!(changed > 50, "the cuts reach the rays read ({changed})");
+    }
+    assert!(trim_reads * 2 < plain_reads, "the trim reads less: {trim_reads} vs {plain_reads}");
+}
+
+#[test]
 fn a_window_read_is_the_whole_column_inside_the_window() {
     // A fixture's proof reads only its own height: on a side-on history
     // of drill, ball, flat and helix cuts, the window's material is the
