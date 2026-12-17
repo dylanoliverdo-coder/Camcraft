@@ -67,6 +67,7 @@ mod carried_boundary_scan;
 mod carried_read;
 mod carry;
 mod carry_boundary;
+mod carry_bounds;
 mod carry_boundary_prune;
 mod carry_verdict;
 mod carry_exact;

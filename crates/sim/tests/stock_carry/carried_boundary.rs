@@ -180,3 +180,28 @@ fn a_side_on_ray_reads_the_deepest_floor_as_material_and_the_corner_ring_exactly
         "the corners at X' 24: {got:?}"
     );
 }
+
+#[test]
+fn a_side_face_between_column_centres_stays_inside_the_holding_box() {
+    // #7396: full-height walls at X -+15.3 and the top faced to Z -0.7 on a
+    // 1 mm lattice, turned on its side (X' = X, Y' = -Z, Z' = Y). Each face
+    // stands between a cell edge and the empty centre beyond it, so the
+    // centre-read box stops 0.3 mm inside the material; the holding box
+    // reaches each face (outward only, within the bisection's 1e-6).
+    let mut stock = CarriedStock::Column(Body::on_floor(Dexel::block(-25.0, -15.0, 25.0, 15.0, 0.0, 1.0).expect("block"), -40.0));
+    let line = |a: Point3, b: Point3| Move::new(MoveKind::Feed, a, b, Some(800.0));
+    let walls = [line(p(20.3, -20.0, -41.0), p(20.3, 20.0, -41.0)), line(p(-20.3, -20.0, -41.0), p(-20.3, 20.0, -41.0))];
+    stock.simulate(&[SimOp { moves: &walls, radius: 5.0, ball: false, cone: None, corner: None }]).expect("walls");
+    let face: Vec<Move> = [-20.0, -10.0, 0.0, 10.0, 20.0].iter().map(|&y| line(p(-30.0, y, -0.7), p(30.0, y, -0.7))).collect();
+    stock.simulate(&[SimOp { moves: &face, radius: 6.0, ball: false, cone: None, corner: None }]).expect("face");
+    let side = CarryTurn::from_matrix([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]], [0.0; 3]).expect("side turn");
+    let body = stock.carry_through(&side).expect("carry").into_body().expect("body");
+    assert!(body.has_continuous_history());
+    let (blo, bhi) = body.bounds().expect("material");
+    assert!(blo.x > -15.3 && bhi.x < 15.3 && blo.y > 0.7, "the centre-read box stops inside: {blo:?} {bhi:?}");
+    let (lo, hi) = body.holding_bounds().expect("material");
+    let out = |got: f64, face: f64, sign: f64| (got - face) * sign >= 0.0 && (got - face).abs() < 1e-6;
+    assert!(out(lo.x, -15.3, -1.0) && out(hi.x, 15.3, 1.0) && out(lo.y, 0.7, -1.0), "the holding box: {lo:?} {hi:?}");
+    // The lattice's own edge (the blank's face at Y' 40) and the heights stay.
+    assert_eq!((hi.y, lo.z, hi.z), (bhi.y, blo.z, bhi.z));
+}

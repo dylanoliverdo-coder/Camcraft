@@ -19,6 +19,7 @@ use camcraft_app::commands::{
     AddTool, AlignPartToSetup, CreateOperation, CreateSetup, GenerateOperation, History, ImportModel, SetStock,
 };
 use camcraft_app::geometry::{Point3, cube};
+use camcraft_app::machining2d::{Lead, Side};
 use camcraft_app::operation::{Height, OpParams, SrcRef};
 use camcraft_app::schema::Location;
 use camcraft_app::setup_align::{AlignPreset, parts_facets_in};
@@ -140,4 +141,75 @@ fn the_field_engine_refuses_the_side_on_carry_by_name() {
     add_face(&world, &mut h, "Face2", SrcRef::Entity("part".into()), part_top(&world));
     let err = with_carry_engine(Backend::Field { band: FIELD_BAND }, || simulate_document(&world)).expect_err("refused");
     assert!(err.contains(FIELD_SIDE_CARRY_REFUSAL), "{err}");
+}
+
+/// #7396: a part whose contoured walls stand off the stock lattice,
+/// carried side-on. Setup1 contours the 30.6 x 20.6 outline (X -+15.3,
+/// Y -+10.3) through the whole 44 x 30 x 16 stock with a 10 mm end mill (the
+/// blank's corners within its reach); Setup2 stands
+/// it on its edge. What reaches Setup2 holds the part, so its incoming box
+/// holds the finished part's box on every face - never inside one (the
+/// centre-read box stopped at X -+15.25 on the 0.5 mm lattice).
+#[test]
+fn a_contoured_part_carried_side_on_reads_an_incoming_box_that_holds_it() {
+    const MILL: &str = "EM-1000-4FL";
+    let world = new_world();
+    let mut h = History::default();
+    h.execute(&world, ImportModel::from_mesh("part", cube(Point3::new(-15.3, -10.3, 0.0), Point3::new(15.3, 10.3, 16.0))));
+    let at = Location { pos: Point3::new(0.0, 0.0, 0.0), ..Default::default() };
+    h.execute(&world, SetStock::new(&world, StockShape::Box { dx: 44.0, dy: 30.0, dz: 16.0 }, at).expect("stock"));
+    let tool = catalog().into_iter().find(|(n, _)| *n == MILL).map(|(_, t)| t).expect("tool");
+    h.execute(&world, AddTool::new(&world, MILL, tool).expect("add tool"));
+    let face_tool = catalog().into_iter().find(|(n, _)| *n == TOOL).map(|(_, t)| t).expect("tool");
+    h.execute(&world, AddTool::new(&world, TOOL, face_tool).expect("add tool"));
+    h.execute(&world, CreateSetup::new(&world, None, None).expect("materialize Setup1"));
+    let wall = OpParams::Contour {
+        floor_stock: 0.0,
+        tilt: None,
+        stock_to_leave: 0.0,
+        clearance_z: Height::fixed(40.0),
+        retract_z: Height::fixed(30.0),
+        top_z: Height::fixed(16.0),
+        bottom_z: Height::fixed(0.0),
+        stepdown: 8.0,
+        feed: 800.0,
+        plunge_feed: 200.0,
+        climb: true,
+        side: Side::Auto,
+        lead: Lead::None,
+        tolerance: 0.01,
+        tab_count: 0,
+        tab_width: 0.0,
+        tab_height: 0.0,
+        entry: camcraft_app::machining3d::Entry3D::Plunge,
+        helix_radius: 1.0,
+        blend_turns: false, blend_radius: None,
+        links: camcraft_app::links::Links::PLANAR,
+        chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
+        picks: Default::default(),
+    };
+    h.execute(&world, CreateOperation::new(&world, "Wall", MILL, SrcRef::Entity("part".into()), wall).expect("contour"));
+    h.execute(&world, GenerateOperation::new(&world, "Wall").expect("generate"));
+    h.execute(&world, CreateSetup::new(&world, None, Some("Setup1")).expect("Setup2"));
+    h.execute(&world, side_on(&world));
+    add_face(&world, &mut h, "Face2", SrcRef::Entity("part".into()), part_top(&world));
+    let inc = setup_stock::incoming(&world, "Setup2").expect("the carried body");
+    let tris = parts_facets_in(&world, Some("Setup2"));
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for q in tris.iter().flat_map(|t| [t.a, t.b, t.c]) {
+        for (i, v) in [q.x, q.y, q.z].into_iter().enumerate() {
+            lo[i] = lo[i].min(v);
+            hi[i] = hi[i].max(v);
+        }
+    }
+    for i in 0..3 {
+        assert!(
+            inc.min[i] <= lo[i] + 1e-6 && inc.max[i] >= hi[i] - 1e-6,
+            "axis {i}: incoming {:?}..{:?} must hold the part {lo:?}..{hi:?}",
+            inc.min,
+            inc.max
+        );
+    }
 }
