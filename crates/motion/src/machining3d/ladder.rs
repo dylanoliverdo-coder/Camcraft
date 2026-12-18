@@ -302,6 +302,8 @@ pub(super) fn ladder(
             kept: false,
             settle: std::cell::Cell::new(0.0),
             arcs: lp.arcs.as_deref(),
+            feed_scales: &lp.feed_scales,
+            active_feed_scale: std::cell::Cell::new(1.0),
         };
         // The level link (M11.2 D). Before the first cut, and always on
         // a rest pass (its planes sit inside floors the coarse run owns,

@@ -235,6 +235,8 @@ mod tests {
             kept: false,
             settle: std::cell::Cell::new(0.0),
             arcs: None,
+            feed_scales: &[],
+            active_feed_scale: std::cell::Cell::new(1.0),
         };
         let a = Ask {
             arm: Entry3D::Plunge,

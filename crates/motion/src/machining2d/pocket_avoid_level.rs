@@ -269,6 +269,7 @@ pub(super) fn emit_rest_avoid_guarded(
             passes,
             room: None,
             joins: Vec::new(),
+            feed_scales: Vec::new(),
             hold_crossings: true,
             holes: &[],
             corner_reliefs: &corner_reliefs,

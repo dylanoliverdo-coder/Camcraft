@@ -33,7 +33,7 @@ use crate::geo2d::{Point2, Region};
 use crate::geometry::Point3;
 use crate::entry::Entry3D;
 use crate::machining2d::{
-    ARC_FIT_TOL, GenError, PassStart, PocketParams, PocketStrategy, ProofTally, Return, Seg, adaptive_passes, choose_entry,
+    ARC_FIT_TOL, GenError, PassStart, PocketParams, PocketStrategy, ProofTally, Return, Seg, adaptive_passes_with_feeds, choose_entry,
     crossing_free, in_air, fit_proved, microlift_link, plan_passes, push_segs, zigzag_ringed_passes,
     SeamWrap,
 };
@@ -92,6 +92,7 @@ impl Seam {
 pub(super) struct LevelPlan {
     pub passes: Vec<Vec<Point2>>,
     pub joins: Vec<Option<Return>>,
+    pub feed_scales: Vec<f64>,
     pub arcs: Option<Vec<Vec<Seg>>>,
     pub helix_r: f64,
     /// The HSM plan planned this level: a pass it reached by no microlift
@@ -107,7 +108,7 @@ pub(super) struct LevelPlan {
 
 impl LevelPlan {
     pub(super) fn rings(passes: Vec<Vec<Point2>>, helix_r: f64) -> Self {
-        Self { passes, joins: Vec::new(), arcs: None, helix_r, hsm: false, air_entry: false }
+        Self { passes, joins: Vec::new(), feed_scales: Vec::new(), arcs: None, helix_r, hsm: false, air_entry: false }
     }
 
     /// The level's params: the entry's helix narrowed to the bore the
@@ -197,10 +198,16 @@ pub(super) fn plan_level(
     {
         return rings_named(b, center, p, &format!("adaptive: {why}"), &what);
     }
+    // Total wall height of the operation (`top_z - bottom_z`, at least one
+    // stepdown) so tall thin ribs/webs plan thin-wall-aware at every Z level.
+    let wall_height_mm = (p.top_z - p.bottom_z).max(p.stepdown).max(0.0);
     // On the wrap a hard planner refusal (no room for an entry, ...)
     // costs the level, not the op: rings cut it, said by name - the
     // planar ladder keeps the refusal it always had.
-    let (passes, notes, s, room, joins) = match (adaptive_passes(center, &pp, &what, false, if seam.is_some() { None } else { stock }), seam) {
+    let ((passes, notes, s, room, joins), feed_scales) = match (
+        adaptive_passes_with_feeds(center, &pp, &what, false, if seam.is_some() { None } else { stock }, Some(wall_height_mm)),
+        seam,
+    ) {
         (Ok(planned), _) => planned,
         (Err(e), Some(_)) => return rings_named(b, center, p, &format!("adaptive: the HSM planner refused ({e})"), &what),
         (Err(e), None) => return Err(e),
@@ -240,7 +247,8 @@ pub(super) fn plan_level(
                     bb.push(MoveKind::Plunge, Point3::new(e.x, e.y, z), Some(p.plunge_feed));
                 }
             }
-            push_segs(bb, segs, z, p.feed);
+            let pass_feed = p.feed * feed_scales.get(pi).copied().unwrap_or(1.0).clamp(0.1, 1.0);
+            push_segs(bb, segs, z, pass_feed);
         }
     });
     if let Some(n) = proof.note() {
@@ -250,7 +258,7 @@ pub(super) fn plan_level(
         }
     }
     let air_entry = air_start(stock, seam, &passes, p.tool_diameter * 0.5);
-    Ok(LevelPlan { passes, joins, arcs: Some(runs), helix_r, hsm: true, air_entry })
+    Ok(LevelPlan { passes, joins, feed_scales, arcs: Some(runs), helix_r, hsm: true, air_entry })
 }
 
 /// Issue #1950: an air plan's first pass starts outside the stock; the

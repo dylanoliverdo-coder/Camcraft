@@ -35,8 +35,8 @@ use super::equal_steps::cut_levels_for;
 use super::face::GenError;
 use super::pass_start::{PassStart, StartSide};
 use super::pocket::{PocketParams, PocketStrategy};
-use super::pocket_hsm::{EntryRoom, HELIX_SHARE, Planned, adaptive_ordered, triangle_about};
-use super::pocket_hsm_start::adaptive_passes_from;
+use super::pocket_hsm::{EntryRoom, FeedScales, HELIX_SHARE, Planned, adaptive_ordered_with_feeds, triangle_about};
+use super::pocket_hsm_start::adaptive_passes_from_with_feeds;
 use super::predrilled::PreHole;
 
 /// The least distance (mm) from the hole centre to the wall of the
@@ -91,17 +91,18 @@ pub(super) fn passes_from<'h>(
     what: &str,
     side: &StartSide,
     holes: &'h [PreHole],
-) -> Result<(Planned, &'h [PreHole]), GenError> {
+) -> Result<(Planned, FeedScales, &'h [PreHole]), GenError> {
     if !(p.links.approach.predrilled && holes.iter().any(PreHole::usable)) {
-        return Ok((adaptive_passes_from(region, center, p, what, side)?, &[]));
+        let (pl, fs) = adaptive_passes_from_with_feeds(region, center, p, what, side)?;
+        return Ok((pl, fs, &[]));
     }
     let why = match seat(center, p, holes, side.start)? {
         Ok(room) => {
             let at = room.seed;
             // No trochoid or ring fallback is taken from the hole: a plan
             // that cannot grow from it gives way to the asked plan below.
-            let (passes, notes, s, room, joins) =
-                adaptive_ordered(None, center, p, what, false, None, side.start, side.around_part, Some(room))?;
+            let ((passes, notes, s, room, joins), feed_scales) =
+                adaptive_ordered_with_feeds(None, center, p, what, false, None, None, side.start, side.around_part, Some(room), None)?;
             match room {
                 Some(r) if s == PocketStrategy::Adaptive && r.seed == at => {
                     // The ladder's own entries elsewhere (a separate
@@ -111,16 +112,16 @@ pub(super) fn passes_from<'h>(
                     } else {
                         0.0
                     };
-                    return Ok(((passes, notes, s, Some(EntryRoom { helix_r, ..r }), joins), holes));
+                    return Ok(((passes, notes, s, Some(EntryRoom { helix_r, ..r }), joins), feed_scales, holes));
                 }
                 _ => "the adaptive plan cannot grow from the proved hole".to_owned(),
             }
         }
         Err(why) => why,
     };
-    let (passes, mut notes, s, room, joins) = adaptive_passes_from(region, center, p, what, side)?;
+    let ((passes, mut notes, s, room, joins), feed_scales) = adaptive_passes_from_with_feeds(region, center, p, what, side)?;
     notes.insert(0, format!("entry: pre-drilled entry not used here - {why}; the asked entry stands"));
-    Ok(((passes, notes, s, room, joins), &[]))
+    Ok(((passes, notes, s, room, joins), feed_scales, &[]))
 }
 
 #[cfg(test)]

@@ -35,6 +35,7 @@ pub(super) struct PocketWalks<'a> {
     pub(super) passes: Vec<Vec<Point2>>,
     pub(super) room: Option<EntryRoom>,
     pub(super) joins: Vec<Option<Return>>,
+    pub(super) feed_scales: Vec<f64>,
     pub(super) hold_crossings: bool,
     pub(super) holes: &'a [PreHole],
     pub(super) corner_reliefs: &'a [ResolvedRelief],
@@ -66,6 +67,7 @@ pub(super) fn emit_pocket_passes(
         passes,
         room,
         joins,
+        feed_scales,
         hold_crossings,
         holes,
         corner_reliefs,
@@ -115,6 +117,7 @@ pub(super) fn emit_pocket_passes(
         .with_top(p.links.approach.entry_top(p.top_z))
         .with_xy_arc(p.links.approach.arc_xy)
         .with_microlift(joins)
+        .with_feed_scales(feed_scales)
         .with_holes(holes)
         .with_solid_restart()
         .with_cleared_links(cleared_links)
@@ -306,6 +309,7 @@ mod tests {
                 passes: vec![vec![Point2::new(23.0, 23.0), Point2::new(27.0, 23.0)]],
                 room: None,
                 joins: Vec::new(),
+                feed_scales: Vec::new(),
                 hold_crossings: false,
                 holes: &[],
                 corner_reliefs: &reliefs,
@@ -389,6 +393,7 @@ mod tests {
                 passes: vec![pass],
                 room: None,
                 joins: Vec::new(),
+                feed_scales: Vec::new(),
                 hold_crossings: false,
                 holes: &[],
                 corner_reliefs: &[],
