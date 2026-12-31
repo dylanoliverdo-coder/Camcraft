@@ -12,7 +12,10 @@
 //!
 //! Both kinds ride the cutter's centre ON a line of the part, so they
 //! enter the part by design and the tangency law stands down
-//! (`Mode::Engrave`). What they may remove is a MARK: under the cutter,
+//! (`Mode::Engrave`; with no stock to read, and on a drawn sketch,
+//! `Mode::Mark`). The raw stock that stands over the part is not this
+//! law's: the reach laws judge the neck, the shank and the holder there
+//! (#9814, #9822). What they may remove is a MARK: under the cutter,
 //! the part's own surface lowered by at most the mark budget:
 //!
 //! `budget = min(Top - Bottom, cutter radius)`
@@ -99,7 +102,8 @@ pub fn cutter_depth_limit(params: &OpParams, tool: &Tool) -> f64 {
 #[must_use]
 pub fn is_mark_kind(params: &OpParams) -> bool {
     // #1443: a V-carve marks the part as an engrave does.
-    matches!(params, OpParams::Engrave { .. } | OpParams::Trace { .. } | OpParams::VCarve { .. })
+    // #6509: an edge-follow Trace is no mark; the keep law judges it.
+    matches!(params, OpParams::Engrave { .. } | OpParams::Trace { edge: None, .. } | OpParams::VCarve { .. })
 }
 
 /// The mark an operation declares for the program sim (#1595, #1627):
@@ -219,11 +223,14 @@ pub(super) fn mark_into(
     excess: f64,
     file_tolerance: bool,
 ) -> Marked {
-    mark_surface_into(warns, path, facets, cutter, budget, excess, file_tolerance, true)
+    mark_surface_into(warns, path, facets, cutter, budget, excess, file_tolerance, true, &mut |_| {})
 }
 
 /// Run the same physical checks on the marked part or stock. The stack warning
 /// identifies the solid it struck, including when both solids are present.
+/// #7112: `reread_deep` may drop depth convictions that the surface the mark
+/// is cut into (the stock the program ahead left) acquits; it is called only
+/// when there is one, before the count.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn mark_surface_into(
     warns: &mut Vec<Warning>,
@@ -234,6 +241,7 @@ pub(super) fn mark_surface_into(
     excess: f64,
     file_tolerance: bool,
     part: bool,
+    reread_deep: &mut dyn FnMut(&mut Vec<Warning>),
 ) -> Marked {
     let law = verify::SolidLaw {
         step: STEP,
@@ -245,7 +253,10 @@ pub(super) fn mark_surface_into(
     let is_gouge = |w: &Warning| matches!(w, Warning::Gouge { .. });
     // The edge against the part lowered by the budget. The stack's
     // findings there are dropped: it is judged below, unlowered.
-    let deep: Vec<Warning> = verify::solid_hits(path, &lowered(facets, budget), cutter, &law).into_iter().filter(is_gouge).collect();
+    let mut deep: Vec<Warning> = verify::solid_hits(path, &lowered(facets, budget), cutter, &law).into_iter().filter(is_gouge).collect();
+    if !deep.is_empty() {
+        reread_deep(&mut deep);
+    }
     // The edge against the floor the mark must leave on every underside.
     // A mesh whose undersides cannot be read fails closed in the reading
     // above (the same vertices), so nothing is lost by an empty skin.

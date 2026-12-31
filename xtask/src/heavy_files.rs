@@ -128,10 +128,19 @@ fn mod_name(line: &str) -> Option<&str> {
 }
 
 /// True when the crate manifest sets a target `path` (`[lib]`, `[[bin]]`, ...) or cannot be read: then
-/// `src/lib.rs` and `src/main.rs` are not proven to be the target roots.
+/// `src/lib.rs` and `src/main.rs` are not proven to be the target roots. The `path` of a `[[test]]` (a test
+/// root, #7004) names no file under `src/` as a target.
 fn custom_target_paths(root: &Path, d: &str) -> bool {
     let manifest = root.join("crates").join(d).join("Cargo.toml");
-    std::fs::read_to_string(manifest).map_or(true, |t| t.lines().any(|l| l.trim_start().starts_with("path")))
+    std::fs::read_to_string(manifest).map_or(true, |t| {
+        let mut test = false;
+        t.lines().map(str::trim_start).any(|l| {
+            if l.starts_with('[') {
+                test = l.starts_with("[[test]]");
+            }
+            l.starts_with("path") && (!test || l.contains("src/"))
+        })
+    })
 }
 
 /// Every `.rs` file under the crate directory, or `None` when a directory or entry cannot be read.

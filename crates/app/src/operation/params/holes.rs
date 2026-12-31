@@ -32,7 +32,7 @@ impl OpParams {
                 holes,
                 cross,
                 break_through,
-                break_through_from, picks: _
+                break_through_from, picks: _, deep_peck
             } => {
                 // #1557: the break-through, written only when stated,
                 // so every older op keeps the digest it was cached under.
@@ -63,12 +63,30 @@ impl OpParams {
                     CycleChoice::BackBore => 6,
                     CycleChoice::Ream => 8,
                     CycleChoice::FineBore { .. } => 9,
+                    CycleChoice::Deep => 10,
+                    CycleChoice::SpotTo { .. } => 11,
+                    CycleChoice::ChipBreakTap => 12,
                 });
+                // #897: the stated mouth is params data; only a spot to a
+                // diameter writes it, so every other op keeps its digest.
+                if let CycleChoice::SpotTo { mouth_um } = cycle {
+                    h.write_u32(*mouth_um);
+                }
                 // #1445: the fine-bore shift is params data; only a fine
                 // bore writes it, so every other op keeps its digest.
                 if let CycleChoice::FineBore { shift_x_um, shift_y_um } = cycle {
                     h.write_i32(*shift_x_um);
                     h.write_i32(*shift_y_um);
+                }
+                // #4095: the deep-hole pecking group digests only when on, so every
+                // older op keeps the digest it was cached under.
+                if let Some(d) = deep_peck {
+                    h.write_u8(0xB9);
+                    for v in [d.decrement, d.min_peck, d.chip_break_depth, d.chip_break_retract, d.advance_stop, d.start_depth] {
+                        w(h, v);
+                    }
+                    h.write_u8(u8::from(d.preposition_feed.is_some()));
+                    w(h, d.preposition_feed.unwrap_or(0.0));
                 }
                 // The hole list is params data, so it digests: recognition
                 // output, a typed edit, or a moved model (whose re-
@@ -106,13 +124,29 @@ impl OpParams {
                 tolerance,
                 holes,
                 break_through,
-                pass_start, picks: _
+                strategy,
+                pass_start,
+                entry,
+                picks: _,
             } => {
+                // Written only off Plunge, so every older op keeps its digest.
+                match entry {
+                    Entry3D::Plunge => {}
+                    Entry3D::Ramp => h.write_u8(0xE1),
+                    Entry3D::Helix => h.write_u8(0xE2),
+                    Entry3D::Arc => h.write_u8(0xE3),
+                }
                 // #1557: the break-through, written only when stated,
                 // so every older op keeps the digest it was cached under.
                 if let Some(b) = break_through {
                     h.write_u8(0xB7);
                     w(h, *b);
+                }
+                // #2830: the helix, written only when chosen - a ring
+                // ladder keeps the digest it was cached under.
+                if let crate::machining2d::BoreStrategy::Helical { spring_pass } = strategy {
+                    h.write_u8(0xB8);
+                    h.write_u8(u8::from(*spring_pass));
                 }
                 // #3360: written only off Auto, the #3316 bytes.
                 match pass_start {
@@ -144,6 +178,7 @@ impl OpParams {
                 dir_y,
                 target,
                 radius,
+                size,
                 approach,
                 overtravel,
                 backoff,
@@ -164,6 +199,12 @@ impl OpParams {
                 ] {
                     w(h, v);
                 }
+                // #6144: only a rectangle reads its size, so only a
+                // rectangle digests it - the older modes keep their digest.
+                if mode.is_rect() {
+                    w(h, size[0]);
+                    w(h, size[1]);
+                }
                 h.write_u8(set_wcs.unwrap_or(0xff));
             }
             OpParams::Thread {
@@ -180,7 +221,7 @@ impl OpParams {
                 hand,
                 external,
                 passes,
-                break_through, picks: _
+                break_through, insert, picks: _
             } => {
                 // #1557: the break-through, written only when stated,
                 // so every older op keeps the digest it was cached under.
@@ -193,6 +234,14 @@ impl OpParams {
                 // thread keeps the digest it was cached under.
                 if *external {
                     h.write_u8(0xE7);
+                }
+                // A declared wire thread insert changes what the verdicts
+                // grant (not the ride): written only when declared, so no
+                // thread made before it goes Stale.
+                if let Some(i) = insert {
+                    h.write_u8(0xEA);
+                    w(h, i.nominal_diameter);
+                    w(h, i.pitch);
                 }
                 // #988: the pass control, written only when it differs
                 // from the #894 ride, so no older thread goes Stale.
@@ -207,6 +256,13 @@ impl OpParams {
                     w(h, passes.allowance);
                     h.write_u8(u8::from(passes.spindle_reverse));
                     h.write_u8(u8::from(passes.cutter_left));
+                    // #4740: the start count sets the lead - bytes only
+                    // for a multi-start thread, so every earlier pass
+                    // control keeps its digest.
+                    if passes.starts != 1 {
+                        h.write_u8(0xE9);
+                        h.write_u8(passes.starts);
+                    }
                 }
                 wh(h, *clearance_z);
                 wh(h, *top_z);

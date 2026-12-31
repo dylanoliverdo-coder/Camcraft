@@ -6,13 +6,16 @@ use std::path::{Path, PathBuf};
 use crate::braces::{self, Lex};
 use crate::scan::{self, TestFn, re};
 
+/// The suite file for `binary`: `tests/<binary>.rs`, else `tests/roots/<binary>.rs`, else
+/// `tests/<binary>/main.rs`. A flat file wins, so a member of a root keeps its own path.
 pub fn entry(root: &Path, dir: &str, binary: &str) -> PathBuf {
     let tests = root.join("crates").join(dir).join("tests");
     let flat = tests.join(format!("{binary}.rs"));
     if flat.is_file() {
         flat
     } else {
-        tests.join(binary).join("main.rs")
+        let rooted = tests.join("roots").join(format!("{binary}.rs"));
+        if rooted.is_file() { rooted } else { tests.join(binary).join("main.rs") }
     }
 }
 
@@ -30,14 +33,15 @@ struct Module {
 }
 
 /// Inline module prefixes for each line, out-of-line module declarations, and `true` when the code holds
-/// a `mod` token the line scan did not read as a declaration (`mod a; mod b;` on one line,
+/// a `mod` token the line scan did not read as a declaration (`mod a { mod b; }` on one line,
 /// `#[cfg(test)] mod b;`, a declaration split over lines). A caller that must not miss a module file
 /// (`sources_and_missing`, #3706) then counts the file as unknown.
 fn modules(text: &str) -> Result<(Vec<String>, Vec<Module>, bool), String> {
     let declaration = re(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*([;{])")?;
     let token = re(r"\bmod\b")?;
     let mut unsure = false;
-    let path_attr = re(r#"^\s*#\[path\s*=\s*"([^"]+)"\s*\]"#)?;
+    let path_attr = re(r#"^\s*#\[\s*path\s*=\s*"([^"]+)"\s*\]"#)?;
+    let any_path_attr = re(r"#\s*!?\s*\[\s*path\b")?;
     let mut stack: Vec<(String, i64)> = Vec::new();
     let (mut depth, mut lex) = (0, Lex::default());
     let mut prefixes = Vec::new();
@@ -46,33 +50,58 @@ fn modules(text: &str) -> Result<(Vec<String>, Vec<Module>, bool), String> {
     for line in text.lines() {
         let parents: Vec<String> = stack.iter().map(|(n, _)| n.clone()).collect();
         prefixes.push(parents.join("::"));
-        let mut read = false;
+        let mut read = 0usize;
+        let mut matched_path = 0usize;
         if lex == Lex::Code {
-            if let Some(c) = path_attr.captures(line) {
-                path = Some(c[1].to_string());
-            } else if let Some(c) = declaration.captures(line) {
-                read = true;
-                let name = c[1].to_string();
-                if &c[2] == ";" {
-                    external.push(Module {
-                        name,
-                        parents,
-                        path: path.take(),
-                    });
-                } else {
-                    stack.push((name, depth + 1));
-                    path = None;
+            let mut rest = line;
+            loop {
+                let mut progressed = false;
+                if let Some(c) = path_attr.captures(rest) {
+                    if path.is_some() {
+                        unsure = true;
+                    }
+                    path = Some(c[1].to_string());
+                    matched_path += 1;
+                    rest = &rest[c.get(0).map_or(0, |m| m.end())..];
+                    progressed = true;
                 }
-            } else if !line.trim().is_empty()
-                && !line.trim_start().starts_with('#')
-                && !line.trim_start().starts_with("//")
-                && !line.trim_start().starts_with("/*")
-            {
-                path = None;
+                if let Some(c) = declaration.captures(rest) {
+                    read += 1;
+                    let name = c[1].to_string();
+                    if &c[2] == ";" {
+                        external.push(Module {
+                            name,
+                            parents: parents.clone(),
+                            path: path.take(),
+                        });
+                        rest = &rest[c.get(0).map_or(0, |m| m.end())..];
+                        progressed = true;
+                    } else {
+                        stack.push((name, depth + 1));
+                        if path.take().is_some() {
+                            unsure = true;
+                        }
+                        break;
+                    }
+                } else if !rest.trim().is_empty()
+                    && !rest.trim_start().starts_with('#')
+                    && !rest.trim_start().starts_with("//")
+                    && !rest.trim_start().starts_with("/*")
+                    && path.take().is_some()
+                {
+                    unsure = true;
+                    break;
+                }
+                if !progressed {
+                    break;
+                }
             }
         }
         let code = braces::code(line, &mut lex);
-        if token.find_iter(&code).count() != usize::from(read) {
+        if any_path_attr.find_iter(&code).count() != matched_path {
+            unsure = true;
+        }
+        if token.find_iter(&code).count() != read {
             unsure = true;
         }
         let open = code.chars().filter(|&c| c == '{').count() as i64;
@@ -81,6 +110,9 @@ fn modules(text: &str) -> Result<(Vec<String>, Vec<Module>, bool), String> {
         while stack.last().is_some_and(|(_, level)| *level > depth) {
             stack.pop();
         }
+    }
+    if path.is_some() {
+        unsure = true;
     }
     Ok((prefixes, external, unsure))
 }

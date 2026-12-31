@@ -100,7 +100,7 @@ fn refuse(world: &World, tool_name: &str, params: OpParams) -> String {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     match operation::generate(world, &op, "") {
         Ok((path, _)) => panic!("a door was meant to refuse, got {} moves", path.moves.len()),
@@ -121,8 +121,10 @@ fn hole(x: f64, y: f64, radius: f64, floor_z: f64, through: bool) -> Hole {
 
 fn bore(holes: Vec<Hole>) -> OpParams {
     OpParams::Bore {
+        entry: camcraft_app::machining3d::Entry3D::Plunge,
         pass_start: camcraft_app::machining2d::PassStart::Auto,
         break_through: None,
+        strategy: Default::default(),
         links: camcraft_app::links::Links::PLANAR,
         clearance_z: Height::fixed(25.0),
         retract_z: None,
@@ -155,6 +157,7 @@ fn thread(holes: Vec<Hole>) -> OpParams {
         hand: camcraft_app::cl::ThreadHand::Right,
         external: false,
         passes: camcraft_app::machining2d::ThreadPasses::default(),
+        insert: None,
         picks: Default::default(),
     }
 }
@@ -180,10 +183,9 @@ fn registry_rows_seat_the_pair_in_their_runs() {
     // the thread mill at its tail.
     let drilling = camcraft_app::operation::Section::Drilling.kinds();
     assert_eq!(KindInfo::ALL[drilling[0]].ty, OpType::Drill);
-    // #108 seats the probe behind the boring ride: Probe closes the
-    // run now, Bore stands just before it.
-    assert_eq!(KindInfo::ALL[*drilling.last().unwrap()].ty, OpType::Probe);
-    assert_eq!(KindInfo::ALL[drilling[drilling.len() - 2]].ty, OpType::Bore);
+    // #6648 moved the probe (#108) to its own section: the boring
+    // ride closes the run again.
+    assert_eq!(drilling.iter().map(|i| KindInfo::ALL[*i].ty).next_back(), Some(OpType::Bore));
 }
 
 #[test]
@@ -259,7 +261,7 @@ fn thread_helices_are_timed_by_the_tools_pitch() {
     let holes_dr = vec![hole(15.0, 15.0, big, 0.0, false)];
     let dr = OpParams::Drill { break_through: None, break_through_from: Default::default(), clearance_z, retract_z: None, top_z, bottom_z: None, cycle: camcraft_app::drilling::CycleChoice::Drill,
             picks: Default::default(),
-        peck: 0.0, dwell: 0.0, feed: 100.0, plunge_feed: 80.0, holes: holes_dr, cross: vec![] };
+        peck: 0.0, dwell: 0.0, feed: 100.0, plunge_feed: 80.0, holes: holes_dr, cross: vec![], deep_peck: None };
     let (_w, _h, path) = job_tool("THD", thread_mill(6.0, pitch), "TM-0600", thread(holes.clone()), &[("DR", ("DR-20", Some(drill)), dr)]);
     assert!(path.all_finite());
     let feeds: Vec<_> = path.moves.iter().filter(|m| m.kind == MoveKind::Feed).collect();

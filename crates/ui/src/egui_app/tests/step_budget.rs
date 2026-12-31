@@ -20,11 +20,20 @@ fn flags(st: &State) -> (Option<u64>, Option<f64>) {
     (camcraft_app::model_fidelity::budget_of(&st.world, &e), camcraft_app::model_fidelity::chord_of(&st.world, &e))
 }
 
+/// The row is behind "Import detail".
+fn open_detail(h: &mut Harness<'static, ShellUi>) {
+    h.run();
+    if h.query_by_label("STEP facet budget (next import)").is_none() {
+        menu_acts::scrolled(h, "Import detail").click();
+        h.run_steps(3);
+    }
+}
+
 #[test]
 fn the_model_page_sets_the_budget_the_next_step_import_runs_under() {
     let mut h = shell_harness();
     h.state_mut().state.ui_target = UiTarget::Model("Block".into());
-    h.run();
+    open_detail(&mut h);
     assert!(h.query_by_label("STEP facet budget (next import)").is_some(), "the setting is on the model page");
     assert!(h.query_by_label("Imported under a STEP facet budget of 30000000 facets").is_some());
 
@@ -39,7 +48,8 @@ fn the_model_page_sets_the_budget_the_next_step_import_runs_under() {
     }
     h.run();
     let said = h.query_all_by_label_contains("STEP facet budget 60000001 is outside").count();
-    assert!(said >= 2, "the refusal is on the row and the status line ({said})");
+    assert!(said >= 1, "the refusal is on the row ({said})");
+    assert!(h.state().state.issues_view.reasons.get("STEP import").is_some_and(|r| r.contains("STEP facet budget 60000001 is outside")), "the Issues card has the reason");
 
     // Lowered: the import lands flagged and records the budget.
     {
@@ -61,7 +71,7 @@ fn the_model_page_sets_the_budget_the_next_step_import_runs_under() {
         assert!(flags(st).1.is_some());
         st.ui_target = UiTarget::Model("Milling-test".into());
     }
-    h.run();
+    open_detail(&mut h);
     assert!(h.query_by_label("Imported under a STEP facet budget of 2000 facets").is_some());
     assert!(h.query_all_by_label_contains("Reduced fidelity").next().is_some(), "the undone model is flagged again");
 }

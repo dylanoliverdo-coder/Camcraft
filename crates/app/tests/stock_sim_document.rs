@@ -12,12 +12,12 @@
 //! that is clean, 20 an undercut (gouge), 16 a standing layer (rest),
 //! each 2 mm exactly, located.
 //!
-//! Gate map (M4.4): covers app::commands, app::geometry, motion::machining2d, app::model, app::operation, app::posting, app::schema, geometry::geometry::stock, app::stock_sim, sim::stock_sim, tools::tools, app::world.
+//! Gate map (M4.4): covers app::commands, app::geometry, motion::machining2d, app::model, app::operation, app::posting, app::schema, geometry::geometry::stock, app::stock_sim, sim::stock_sim, tools::tools, app::world, app::nc_sim, gcode::comp, gcode::comp_offset, app::stock_play (PlaySeed::of_planned).
 
 use flecs_ecs::prelude::World;
 
 use camcraft_app::commands::{
-    AddTool, CreateOperation, GenerateOperation, History, ImportModel, SetStock,
+    AddTool, CreateOperation, GenerateOperation, History, ImportModel, SetStock, TagFixture,
 };
 use camcraft_app::geometry::{IDENTITY_Q, Point3, cube, quat_from_yaw};
 use camcraft_app::machining2d::{Lead, Side};
@@ -30,6 +30,29 @@ use camcraft_app::stock_sim::{DEV_TOL, simulate_document};
 use camcraft_app::tools::catalog;
 use camcraft_app::world::new_world;
 
+// #2218: external NC programs simulated against the setup.
+#[path = "stock_sim_document/nc_program.rs"]
+mod nc_program;
+// #2223: a G41 program expanded to the cutter centre.
+#[path = "stock_sim_document/nc_cutter_comp.rs"]
+mod nc_cutter_comp;
+
+// #5854: the NC simulation judges the installed holder body and neck.
+#[path = "stock_sim_document/nc_holder_body.rs"]
+mod nc_holder_body;
+
+// #5883: the NC target-model body law judges the installed body and neck.
+#[path = "stock_sim_document/nc_body_law.rs"]
+mod nc_body_law;
+
+// #7052: material where the model has no surface (an uncut outer ring).
+#[path = "stock_sim_document/off_part.rs"]
+mod off_part;
+
+// #7966: a cut with the spindle stopped.
+#[path = "stock_sim_document/nc_spindle.rs"]
+mod nc_spindle;
+
 fn catalog_tool(name: &str) -> camcraft_app::tools::Tool {
     catalog()
         .into_iter()
@@ -39,7 +62,7 @@ fn catalog_tool(name: &str) -> camcraft_app::tools::Tool {
 }
 
 fn face_params(cut_z: f64) -> OpParams {
-    OpParams::Face { holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
+    OpParams::Face { floor_stock: 0.0, holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
         stepover: 3.0,
         clearance_z: Height::fixed(25.0),
         cut_z: Height::fixed(cut_z),
@@ -196,7 +219,7 @@ fn missing_pieces_refuse_by_name() {
     );
     let cmd = AddTool::new(&world, "EM-0600-4FL", catalog_tool("EM-0600-4FL"));
     history.execute(&world, cmd.expect("tool"));
-    let params = OpParams::Contour { tilt: None,
+    let params = OpParams::Contour { floor_stock: 0.0, tilt: None,
         stock_to_leave: 0.0,
         clearance_z: Height::fixed(10.0),
         retract_z: Height::fixed(8.0),
@@ -217,6 +240,8 @@ fn missing_pieces_refuse_by_name() {
         blend_turns: false, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: Default::default(),
     };
     let cmd = CreateOperation::new(&world, "Contour1", "EM-0600-4FL", SrcRef::Entity("part".into()), params);
@@ -284,10 +309,12 @@ fn from_model_stock_judges_like_the_analytic_twin() {
 #[test]
 fn a_bull_nose_face_leaves_its_corner_scallops() {
     // M13.1: the document sim sweeps a bull nose as itself. A 10 mm
-    // tool faces to the model top at a 9.5 mm stepover: the square
-    // end mill's disc overlaps pass to pass (clean), while the bull's
-    // flat disc is only 8 mm wide - the 1 mm corners leave a ridge
-    // between passes that the disc atom used to erase silently.
+    // tool faces to the model top beside a jaw 0.4 mm off the +Y edge,
+    // which holds the last row tangent to that edge (#7115): the square
+    // end mill's disc cuts to the edge (clean), while the bull's flat
+    // ends 1 mm short of it - the corner leaves a ridge along the edge
+    // that the disc atom used to erase silently. (Rows wider apart than
+    // the 8 mm flat are refused, #8127.)
     let judged = |tool: &str| {
         let world = new_world();
         let mut history = History::default();
@@ -298,8 +325,13 @@ fn a_bull_nose_face_leaves_its_corner_scallops() {
         history.execute(&world, ImportModel::from_mesh("part", cube(lo, hi)));
         let mut params = face_params(18.0);
         if let OpParams::Face { stepover, .. } = &mut params {
-            *stepover = 9.5;
+            *stepover = 8.0;
         }
+        let jaw = model::spawn(&world, "Jaw");
+        let mesh = cube(Point3::new(-20.0, 30.4, 0.0), Point3::new(20.0, 36.0, 19.0));
+        model::set_facets(&world, &jaw, mesh.facets.to_vec().into());
+        model::set_rev(&world, &jaw, 1);
+        history.execute(&world, TagFixture::new(&world, "Jaw", None).expect("tagged"));
         let cmd = CreateOperation::new(&world, "Face1", tool, SrcRef::Stock, params);
         history.execute(&world, cmd.expect("create face"));
         history.execute(&world, GenerateOperation::new(&world, "Face1").expect("generate face"));
@@ -308,7 +340,7 @@ fn a_bull_nose_face_leaves_its_corner_scallops() {
     let flat = judged("EM-1000-4FL");
     let bull = judged("BB-1000-R1");
     assert_eq!(flat.dev.rest_cells, 0, "the square disc overlaps: clean");
-    assert!(bull.dev.rest_cells > 0, "the bull's corners leave ridges between passes");
+    assert!(bull.dev.rest_cells > 0, "the bull's corners leave a ridge along the held edge");
     // The ridge is the corner's own arc: never higher than the corner.
     assert!(bull.dev.max_rest > DEV_TOL && bull.dev.max_rest <= 1.0 + 1e-9, "ridge {}", bull.dev.max_rest);
     assert_eq!(bull.dev.gouge_cells, 0, "a corner never cuts deeper than the floor");

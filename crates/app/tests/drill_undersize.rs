@@ -108,9 +108,13 @@ fn temp_dir(tag: &str) -> PathBuf {
 }
 
 fn write_stl(dir: &std::path::Path, radii: &[f64]) -> PathBuf {
+    write_tris(dir, plate(radii))
+}
+
+fn write_tris(dir: &std::path::Path, tris: Vec<[P; 3]>) -> PathBuf {
     let path = dir.join("plate.stl");
     let mut s = String::from("solid plate\n");
-    for t in plate(radii) {
+    for t in tris {
         s.push_str(" facet normal 0 0 0\n  outer loop\n");
         for p in t {
             s.push_str(&format!("   vertex {} {} {}\n", p[0], p[1], p[2]));
@@ -125,7 +129,10 @@ fn write_stl(dir: &std::path::Path, radii: &[f64]) -> PathBuf {
 /// The plate imported, its own stock, the 6 mm catalog drill and a Drill
 /// op with the holes detected: the issue's MCP sequence.
 fn setup(dir: &std::path::Path, radii: &[f64]) -> (Client, Value) {
-    let stl = write_stl(dir, radii);
+    detect_on(write_stl(dir, radii))
+}
+
+fn detect_on(stl: PathBuf) -> (Client, Value) {
     let mut c = Client::new();
     c.ok("import_model", json!({ "path": stl.display().to_string(), "name": "plate" }));
     c.ok("set_stock", json!({ "from_model": "plate" }));
@@ -189,4 +196,27 @@ fn a_hole_narrower_than_the_drill_is_held_as_a_gouge_not_named_undersize() {
     assert_eq!(v["ok"], json!(false), "a D6 drill in a D5 hole cuts the wall - the post is held: {v}");
     assert!(findings(&mut c, "gouge").iter().any(|f| f["blocks_post"] == json!(true)), "a blocking gouge: {v}");
     assert!(findings(&mut c, "drill_undersize").is_empty());
+}
+
+/// #7012: a hole wall that misses the 0.02 mm fit (the second cell's
+/// D6 hole made 3 % oval) is named in `skipped` with its position and
+/// residual; the round hole stays in the list.
+#[test]
+fn an_oval_hole_that_misses_its_fit_is_named_in_skipped() {
+    let dir = temp_dir("oval");
+    let tris: Vec<[P; 3]> = plate(&[3.0, 3.0])
+        .into_iter()
+        .map(|t| {
+            t.map(|p| {
+                let on_wall = ((p[0] - H).hypot(p[1]) - 3.0).abs() < 1e-6;
+                if on_wall { [p[0], p[1] * 1.03, p[2]] } else { p }
+            })
+        })
+        .collect();
+    let (_c, got) = detect_on(write_tris(&dir, tris));
+    assert_eq!(got["holes"], json!(1), "only the round hole is stored: {got}");
+    let skipped = got["skipped"].as_array().expect("skipped list");
+    assert_eq!(skipped.len(), 1, "{got}");
+    let note = skipped[0].as_str().unwrap_or_default();
+    assert!(note.starts_with("hole at X") && note.contains("not fitted: wall residual"), "{note}");
 }

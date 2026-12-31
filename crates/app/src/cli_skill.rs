@@ -11,6 +11,7 @@
 //! public Agent Skills `SKILL.md` layout of Claude Code and the GitHub
 //! Copilot repository custom instructions docs. Clean-room.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 pub const SKILL_USAGE: &str = "\
@@ -163,15 +164,46 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-/// Write the target's file under `base`. Refuses, and writes nothing,
-/// when the file is there and `force` is off.
+/// Write the target's file under `base`. Refuse symbolic links at or below
+/// the base and require `force` to replace an existing regular file.
 pub fn install(target: Target, base: &Path, force: bool) -> Result<PathBuf, String> {
-    let path = base.join(target.file());
-    if !force && (path.exists() || path.is_symlink()) {
-        return Err(format!(
-            "{} is already there; nothing was written (use --force to replace it)",
-            path.display()
-        ));
+    // Creating a missing directory before `..` could make an unchecked
+    // path reachable. Verify each parent component before creating anything.
+    for entry in base.ancestors().filter(|entry| entry.ends_with("..")) {
+        std::fs::symlink_metadata(entry)
+            .map_err(|e| format!("cannot inspect {}: {e}", entry.display()))?;
+    }
+
+    let target_file = target.file();
+    let path = base.join(&target_file);
+    // The target components plus one include the base itself. Check each
+    // entry before reading metadata through it.
+    let entries: Vec<_> = path
+        .ancestors()
+        .take(target_file.components().count() + 1)
+        .filter(|entry| !entry.as_os_str().is_empty())
+        .collect();
+    for entry in entries.into_iter().rev() {
+        match std::fs::symlink_metadata(entry) {
+            Ok(metadata) if metadata.is_symlink() => {
+                return Err(format!("{} is a symbolic link; nothing was written", entry.display()));
+            }
+            Ok(_) if entry == path && !force => {
+                return Err(format!(
+                    "{} is already there; nothing was written (use --force to replace it)",
+                    path.display()
+                ));
+            }
+            Ok(metadata) if entry == path && !metadata.is_file() => {
+                return Err(format!(
+                    "cannot replace {}: only regular files can be replaced",
+                    path.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot inspect {}: {e}", entry.display())),
+        }
     }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("cannot make {}: {e}", parent.display()))?;

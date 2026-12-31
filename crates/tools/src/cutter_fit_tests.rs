@@ -50,6 +50,22 @@ fn a_drawn_cutter_follows_every_shape_number_and_keeps_agreeing() {
 }
 
 #[test]
+fn refitting_a_t_slot_keeps_its_wider_drawn_neck() {
+    let old = crate::undercut::cutter(ToolKind::TSlot, 29.0, 8.0, 8.0, 33.0, 0.0);
+    let profile = check(&old, vec![
+        p(0.0, 0.0), p(0.0, 14.5), p(8.0, 14.5), p(8.0, 5.5),
+        p(19.0, 5.5), p(19.0, 4.0), p(41.0, 4.0), p(41.0, 0.0),
+    ]).expect("drawn T-slot neck");
+    let new = Tool { flute_len: 9.0, shank_len: 43.0, shank_d: 9.0, ..old.clone() };
+    let fitted = check(&new, refit(&old, &new, profile.points())).expect("refitted T-slot neck");
+    assert!(fitted.points().windows(2).any(|edge| edge == [p(20.0, 5.5), p(20.0, 4.5)]));
+    assert_eq!(crate::neck::neck_bands(&new, &fitted), vec![
+        crate::holder_profile::HolderBand { above: 9.0, len: 11.0, r: 5.5 },
+        crate::holder_profile::HolderBand { above: 20.0, len: 32.0, r: 4.5 },
+    ]);
+}
+
+#[test]
 fn unchanged_numbers_leave_the_drawing_alone_and_a_narrower_shank_clamps_it() {
     let t = em10();
     assert_eq!(refit(&t, &Tool { rpm: 1.0, feed: 2.0, ..t.clone() }, &necked_by_hand()), necked_by_hand());

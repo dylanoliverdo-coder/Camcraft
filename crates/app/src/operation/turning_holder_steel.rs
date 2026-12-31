@@ -57,7 +57,7 @@ type Span = (f64, f64);
 
 /// One fixture read in the meridian frame.
 #[derive(Clone, Copy, Debug)]
-enum Steel {
+pub(super) enum Steel {
     /// Turns with the part: stations `s`, radii `r` of its revolved
     /// envelope.
     Revolved { s: Span, r: Span },
@@ -154,7 +154,7 @@ pub(crate) fn lathe_steel_hits(
 /// A fixture box in the meridian frame on the holder's `side` (its
 /// radial along the holder's +x), grown by `m`; `None` when it holds a
 /// non-finite number.
-fn read(sm: &SignedMeridian, b: &FixtureBox, turns: bool, m: f64, side: f64) -> Option<Steel> {
+pub(super) fn read(sm: &SignedMeridian, b: &FixtureBox, turns: bool, m: f64, side: f64) -> Option<Steel> {
     let (lo, hi) = (b.min, b.max);
     let mut s = (f64::INFINITY, f64::NEG_INFINITY);
     let (mut u, mut v) = (s, s);
@@ -184,7 +184,7 @@ fn read(sm: &SignedMeridian, b: &FixtureBox, turns: bool, m: f64, side: f64) -> 
 /// Does the body band `[z0, z1]` (tip-relative stations) with spans
 /// `reach` meet `steel` while the tip runs straight from `p` to `q`
 /// (station, signed radius)?
-fn meets(p: (f64, f64), q: (f64, f64), z0: f64, z1: f64, reach: &Reach, steel: &Steel) -> bool {
+pub(super) fn meets(p: (f64, f64), q: (f64, f64), z0: f64, z1: f64, reach: &Reach, steel: &Steel) -> bool {
     let (ds, dx) = (q.0 - p.0, q.1 - p.1);
     // The tip's radius X with X + x_lo < hi and X + x_hi > lo.
     let radial = |lo: f64, hi: f64| along(p.1, dx, lo - reach.x_hi, hi - reach.x_lo);

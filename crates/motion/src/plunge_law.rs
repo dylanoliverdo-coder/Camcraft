@@ -80,6 +80,102 @@ pub fn into_solid_at(moves: &[Move], xy: Point2, z: f64, mat_top: f64, tool_r: f
     z < mat_top - Z_EPS && !column_cleared(moves, xy, z, tool_r)
 }
 
+/// Has this path cleared the FULL tool disc of radius `tool_r` at `xy`
+/// down to `z` - not only the core of [`column_cleared`]? (#1449: "pre-
+/// drilled only" lets no part of the cutter feed axially into stock.)
+///
+/// A sufficient proof, never an estimate. Exact: a straight cut at depth
+/// whose centre line holds `xy` swept this disc. Else the disc is covered
+/// by grid points `DISC_STEP * tool_r` apart (each point of the disc lies
+/// within `delta = DISC_STEP * tool_r / sqrt 2` of a grid point within
+/// `tool_r + delta` of `xy`, and still within `delta` of that grid point
+/// moved onto the rim when it lies past it), and each such point must lie within
+/// `tool_r - delta - CHORD_TOL` of a chord of one earlier cutting move
+/// wholly at or below `z`. A chord lies within `CHORD_TOL` of the true
+/// move, so every point of the disc is within `tool_r` of a cut at depth:
+/// under the swept disc of that cut. A miss costs a refusal, never a
+/// plunge into stock. A non-positive or non-finite input clears nothing.
+#[must_use]
+pub fn disc_cleared(moves: &[Move], xy: Point2, z: f64, tool_r: f64) -> bool {
+    /// Grid pitch as a fraction of the tool radius.
+    const DISC_STEP: f64 = 0.1;
+    if !([xy.x, xy.y, z, tool_r].iter().all(|v| v.is_finite()) && tool_r > 0.0) {
+        return false;
+    }
+    let step = DISC_STEP * tool_r;
+    let delta = step * std::f64::consts::FRAC_1_SQRT_2;
+    let reach = tool_r - delta - CHORD_TOL;
+    if reach <= 0.0 {
+        return false;
+    }
+    let at_depth = |m: &&Move| m.kind != MoveKind::Rapid && m.from.z.max(m.to.z) <= z + Z_EPS;
+    // Exact: a straight cut at depth whose centre line holds the axis
+    // swept this very disc (no slack is needed, none is taken).
+    if moves.iter().filter(at_depth).any(|m| m.arc.is_none() && on_line(xy, m)) {
+        return true;
+    }
+    let chords: Vec<(Point2, Point2)> = moves
+        .iter()
+        .filter(|m| m.kind != MoveKind::Rapid && m.from.z.min(m.to.z) <= z + Z_EPS)
+        .flat_map(|m| m.segments3(CHORD_TOL))
+        .filter(|(a, b)| a.z.max(b.z) <= z + Z_EPS)
+        .map(|(a, b)| (Point2::new(a.x, a.y), Point2::new(b.x, b.y)))
+        .filter(|(a, b)| seg_dist(xy, *a, *b) <= reach + tool_r)
+        .collect();
+    if chords.is_empty() {
+        return false;
+    }
+    let n = ((tool_r + delta) / step).ceil();
+    if !(n.is_finite() && n <= 64.0) {
+        return false;
+    }
+    #[allow(clippy::cast_possible_truncation)] // 0 <= n <= 64, checked above
+    let n = n as i32;
+    let mut last = 0usize;
+    for i in -n..=n {
+        for j in -n..=n {
+            let (dx, dy) = (f64::from(i) * step, f64::from(j) * step);
+            let d = dx.hypot(dy);
+            if d > tool_r + delta {
+                continue;
+            }
+            // A grid point past the rim stands on the rim: the nearest-
+            // point map onto the disc moves no two points further apart.
+            let s = if d > tool_r { tool_r / d } else { 1.0 };
+            let p = Point2::new(xy.x + dx * s, xy.y + dy * s);
+            let hit = |c: &(Point2, Point2)| seg_dist(p, c.0, c.1) <= reach;
+            if chords.get(last).is_some_and(hit) {
+                continue;
+            }
+            match chords.iter().position(hit) {
+                Some(k) => last = k,
+                None => return false,
+            }
+        }
+    }
+    true
+}
+
+/// Does the axis `xy` lie on the XY centre line of the straight `m`
+/// (an end point, or between them on the line)?
+fn on_line(xy: Point2, m: &Move) -> bool {
+    let (ax, ay) = (xy.x - m.from.x, xy.y - m.from.y);
+    let (dx, dy) = (m.to.x - m.from.x, m.to.y - m.from.y);
+    let len2 = dx * dx + dy * dy;
+    let along = ax * dx + ay * dy;
+    (xy.x == m.from.x && xy.y == m.from.y)
+        || (xy.x == m.to.x && xy.y == m.to.y)
+        || (len2.is_finite() && len2 > 0.0 && along >= 0.0 && along <= len2 && ax * dy == ay * dx)
+}
+
+/// Would an axial descent at `xy` down to `z` feed any part of the tool
+/// disc into stock - below `mat_top`, with the full disc not proved
+/// cleared ([`disc_cleared`])? The stricter twin of [`into_solid`].
+#[must_use]
+pub fn disc_into_solid(b: &PathBuilder, xy: Point2, z: f64, mat_top: f64, tool_r: f64) -> bool {
+    z < mat_top - Z_EPS && !disc_cleared(b.moves(), xy, z, tool_r)
+}
+
 /// The check every axial descent posts through: for a tool that is not
 /// centre-cutting, a plunge into solid refuses the operation by name (the
 /// [`CENTER_CUT_REFUSAL`] note, said once per path - the generator turns

@@ -114,6 +114,8 @@ fn contour_disc_hole_matches_golden() {
         blend_turns: false, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         picks: Default::default(),
+        stock_footprint: None,
+        stock_solid: None,
     };
     let t = contour(&region, &p).unwrap();
     assert!(t.has_arcs(), "a fine polygon bore rim must fit to arcs");
@@ -152,6 +154,8 @@ fn contour_tangential_lead_matches_golden() {
         blend_turns: false, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         picks: Default::default(),
+        stock_footprint: None,
+        stock_solid: None,
     };
     let t = contour(&region, &p).unwrap();
     assert!(t.has_arcs());
@@ -164,6 +168,7 @@ fn face_square_40x40_matches_golden() {
     // default parameters: five rows, rapids only at the ends.
     let p = FaceParams { holes: Default::default(),
         tool_diameter: 10.0,
+        edge_over: [0.0; 2],
         stepover: 8.0,
         clearance_z: 5.0,
         cut_z: -2.0,
@@ -189,6 +194,7 @@ fn face_square_40x40_blended_matches_golden() {
     // blends are opt-in.
     let p = FaceParams { holes: Default::default(),
         tool_diameter: 10.0,
+        edge_over: [0.0; 2],
         stepover: 8.0,
         clearance_z: 5.0,
         cut_z: -2.0,
@@ -214,6 +220,7 @@ fn face_square_40x40_stepped_matches_golden() {
     // clearance and re-enters above the first row's start.
     let p = FaceParams { holes: Default::default(),
         tool_diameter: 10.0,
+        edge_over: [0.0; 2],
         stepover: 8.0,
         clearance_z: 5.0,
         cut_z: -2.0,
@@ -261,6 +268,8 @@ fn contour_plate_with_hole_matches_golden() {
         blend_turns: false, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         picks: Default::default(),
+        stock_footprint: None,
+        stock_solid: None,
     };
     let t = contour(&plate_with_hole(), &p).unwrap();
     write_golden("contour_plate_with_hole.cl", &gen_to_cltext(&t));
@@ -324,6 +333,8 @@ fn contour_plate_with_hole_blended_matches_golden() {
         blend_turns: true, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         picks: Default::default(),
+        stock_footprint: None,
+        stock_solid: None,
     };
     let t = contour(&plate_with_hole(), &p).unwrap();
     let sharp = contour(&plate_with_hole(), &ContourParams { blend_turns: false, ..p }).unwrap();
@@ -472,6 +483,7 @@ fn cycle_tool(kind: ToolKind, diameter: f64, tip_angle: f64, pitch: f64) -> Tool
         diameter,
         corner_r: 0.0,
         tip_angle,
+        thread_form: Default::default(),
         pitch,
         nose_radius: 0.0,
         width: 0.0,
@@ -488,6 +500,7 @@ fn cycle_tool(kind: ToolKind, diameter: f64, tip_angle: f64, pitch: f64) -> Tool
         orientation: None,
         pitch_min: 0.0,
         thread_hand: Default::default(),
+        cutter_hand: Default::default(),
         catalog: camcraft_tools::catalog_fields::ToolCatalog::default(),
         cutting: Vec::new(),
         outline: Vec::new(),
@@ -495,6 +508,9 @@ fn cycle_tool(kind: ToolKind, diameter: f64, tip_angle: f64, pitch: f64) -> Tool
         tip_form: Default::default(),
         tip_diameter: 0.0,
         form: None,
+        indexable: None,
+        manual_load: false,
+        max_chip_load: None,
     }
 }
 
@@ -524,6 +540,7 @@ fn drill_plate_matches_golden() {
         },
     ];
     let p = CycleParams {
+        material_top: &[],
         through_clear: camcraft_app::drilling::THROUGH_CLEAR,
         break_through_from: BreakThroughFrom::Tip,
         clearance_z: 5.0,
@@ -536,7 +553,7 @@ fn drill_plate_matches_golden() {
         feed: 200.0,
         plunge_feed: 60.0,
         tool: &tool,
-        holes: &holes,
+        holes: &holes, deep: None,
     };
     let t = drill(&p).unwrap();
     assert_eq!(t.cycles.len(), 2);
@@ -562,6 +579,7 @@ fn drill_peck_matches_golden() {
         stepped: false,
     }];
     let p = CycleParams {
+        material_top: &[],
         through_clear: camcraft_app::drilling::THROUGH_CLEAR,
         break_through_from: BreakThroughFrom::Tip,
         clearance_z: 6.0,
@@ -574,7 +592,7 @@ fn drill_peck_matches_golden() {
         feed: 200.0,
         plunge_feed: 60.0,
         tool: &tool,
-        holes: &holes,
+        holes: &holes, deep: None,
     };
     let t = drill(&p).unwrap();
     assert_eq!(t.cycles.len(), 1);
@@ -598,6 +616,7 @@ fn tap_plate_matches_golden() {
         stepped: false,
     }];
     let p = CycleParams {
+        material_top: &[],
         through_clear: camcraft_app::drilling::THROUGH_CLEAR,
         break_through_from: BreakThroughFrom::Tip,
         clearance_z: 5.0,
@@ -610,7 +629,7 @@ fn tap_plate_matches_golden() {
         feed: 200.0,
         plunge_feed: 60.0,
         tool: &tool,
-        holes: &holes,
+        holes: &holes, deep: None,
     };
     let t = drill(&p).unwrap();
     assert_eq!(t.cycles.len(), 1);
@@ -653,6 +672,7 @@ fn finish3d_waterline_cone() {
             stepover: None,
             tool_diameter: 6.0,
             tolerance: 0.1,
+            chord_tolerance: None,
             clearance_z: 25.0,
             retract_z: None,
             top_z: 16.0,
@@ -710,6 +730,7 @@ fn finish3d_scallop_plateau() {
             stepover: None,
             tool_diameter: 6.0,
             tolerance: 0.1,
+            chord_tolerance: None,
             clearance_z: 25.0,
             retract_z: None,
             top_z: 10.0,
@@ -763,6 +784,7 @@ fn finish3d_ramp_parallel_plateau() {
         stepover: None,
         tool_diameter: 6.0,
         tolerance: 0.1,
+        chord_tolerance: None,
         clearance_z: 25.0,
         retract_z: None,
         top_z: 10.0,
@@ -836,6 +858,7 @@ fn finish3d_radial_dome() {
             stepover: None,
             tool_diameter: 6.0,
             tolerance: 0.1,
+            chord_tolerance: None,
             clearance_z: 25.0,
             retract_z: None,
             top_z: 12.0,
@@ -885,6 +908,7 @@ fn finish3d_spiral_plateau() {
             stepover: None,
             tool_diameter: 6.0,
             tolerance: 0.1,
+            chord_tolerance: None,
             clearance_z: 25.0,
             retract_z: None,
             top_z: 10.0,
@@ -934,6 +958,7 @@ fn finish3d_contour_plateau() {
             stepover: None,
             tool_diameter: 6.0,
             tolerance: 0.1,
+            chord_tolerance: None,
             clearance_z: 25.0,
             retract_z: None,
             top_z: 10.0,
@@ -1001,6 +1026,7 @@ fn finish3d_project_dome() {
             stepover: None,
             tool_diameter: 6.0,
             tolerance: 0.1,
+            chord_tolerance: None,
             clearance_z: 25.0,
             retract_z: None,
             top_z: 12.0,
@@ -1056,6 +1082,10 @@ fn plasma_plate_with_holes_matches_golden() {
         pierce_delay: Some(0.5),
         model_excess: 0.0,
         file_tolerance: false,
+        rules: Default::default(),
+        tabs: None,
+        leads: Default::default(),
+        finish: Default::default(),
     };
     let path = plasma_profile(&loops, &[], &part, &p).unwrap();
     let text = gen_to_cltext(&path);
@@ -1093,7 +1123,7 @@ fn waterjet_tabbed_plate_with_holes_matches_golden() {
         lead_in: 3.0,
         lead_out: 2.0,
         open_side: OpenSide::Center,
-        tabs: Some(JetTabs { count: 2, width: 2.0, at: vec![Point2::new(60.0, 0.0), Point2::new(60.0, 80.0)] }),
+        tabs: Some(JetTabs { count: 2, width: 2.0, at: vec![Point2::new(60.0, 0.0), Point2::new(60.0, 80.0)], ..Default::default() }),
         pierce_time: 1.5,
         abrasive_delay: 0.5,
         linearize: None,
@@ -1101,12 +1131,82 @@ fn waterjet_tabbed_plate_with_holes_matches_golden() {
         clearance_z: 10.0,
         cut_z: 6.0,
         model_excess: 0.0,
+        voice: camcraft_motion::sheet::Voice::WATERJET,
+        finish: Default::default(),
+        leads: Default::default(),
     };
     let path = waterjet_profile(&loops, &[], &part, &p).unwrap();
     assert!(path.notes.iter().any(|n| n.contains("3 hole(s), 2 tab(s)), 5 pierce(s)")), "{:?}", path.notes);
     let text = gen_to_cltext(&path);
     assert_eq!(camcraft_app::cl::text::to_text(&path).unwrap(), text);
     write_golden("waterjet_tabbed_plate_with_holes.cl", &text);
+}
+
+/// #5318: automatic tabs, pinned as the generator laid them before the
+/// start offset (#5318) existed. A plasma plate holds its outline by four
+/// automatic tabs and its Ø40 hole by two (a contour override); a
+/// waterjet plate by a tab each 90 mm. The goldens were written by the
+/// code before the offset, so an offset of 0 (the default, and every
+/// older file) must post these moves byte for byte.
+#[test]
+fn automatic_tabs_with_no_start_offset_match_the_goldens_of_before() {
+    use camcraft_app::plasma::{plasma_profile, PlasmaParams};
+    use camcraft_app::waterjet::{waterjet_profile, AutoTabs, JetTabs, LeadShape, OpenSide, TabOverride, WaterjetParams};
+    let loops = vec![
+        rect(0.0, 0.0, 120.0, 80.0).loops()[0].clone(),
+        circle(Point2::new(35.0, 40.0), 20.0, 64),
+        rect(70.0, 15.0, 100.0, 25.0).loops()[0].clone(),
+    ];
+    let part = Region::new(loops.clone()).unwrap();
+    let hole = TabOverride { near: Point2::new(15.0, 40.0), auto: Some(AutoTabs::Count(2)) };
+    let tabs = JetTabs { width: 3.0, auto: Some(AutoTabs::Count(4)), overrides: vec![hole], ..Default::default() };
+    let p = PlasmaParams {
+        kerf: 1.5,
+        control_comp: false,
+        reversed: false,
+        lead_in: 4.0,
+        lead_out: 3.0,
+        small_hole_dia: 32.0,
+        small_hole_feed: 0.65,
+        overburn: 1.5,
+        thickness: 6.0,
+        feed: Some(2500.0),
+        clearance_z: 15.0,
+        cut_z: 6.0,
+        pierce_height: Some(3.8),
+        cut_height: None,
+        pierce_delay: Some(0.5),
+        model_excess: 0.0,
+        file_tolerance: false,
+        rules: Default::default(),
+        tabs: Some(tabs),
+        leads: Default::default(),
+        finish: Default::default(),
+    };
+    let path = plasma_profile(&loops, &[], &part, &p).unwrap();
+    write_golden("plasma_auto_tabs_plate.cl", &gen_to_cltext(&path));
+    let w = WaterjetParams {
+        kerf: 0.8,
+        control_comp: false,
+        reversed: false,
+        lead_shape: LeadShape::Arc,
+        lead_in: 3.0,
+        lead_out: 2.0,
+        open_side: OpenSide::Center,
+        tabs: Some(JetTabs { width: 2.0, auto: Some(AutoTabs::Spacing(90.0)), ..Default::default() }),
+        pierce_time: 1.5,
+        abrasive_delay: 0.5,
+        linearize: None,
+        feed: 250.0,
+        clearance_z: 10.0,
+        cut_z: 6.0,
+        model_excess: 0.0,
+        voice: camcraft_motion::sheet::Voice::WATERJET,
+        finish: Default::default(),
+        leads: Default::default(),
+    };
+    let path = waterjet_profile(&loops, &[], &part, &w).unwrap();
+    write_golden("waterjet_auto_tabs_plate.cl", &gen_to_cltext(&path));
 }
 
 #[test]
@@ -1164,6 +1264,7 @@ fn thread_params(
             ThreadHole { xy: Point2::new(40.0, 10.0), radius: 5.0, top_z: 0.0, floor_z: -8.0, stepped: false, through },
         ],
         pitch: 1.5,
+        form: Default::default(),
         tool_diameter: 6.0,
         rows,
         infeed: 0.45,
@@ -1267,6 +1368,7 @@ fn wire_contour_die_and_punch_match_golden() {
             stock: None,
             clearance: 1.0,
             sharp_corners: false,
+            overlap: 0.0,
         };
         let path = wire_contour(std::slice::from_ref(&profile), &[], &p).unwrap();
         assert!(path.is_prismatic() && path.moves.iter().all(|m| m.kind == MoveKind::Feed && m.feed.is_none()));
@@ -1298,6 +1400,7 @@ fn wire_open_cutoff_matches_golden() {
         clearance: 1.0,
         tabs: None,
         sharp_corners: false,
+        overlap: 0.0,
     };
     let line = vec![Point2::new(60.0, 0.0), Point2::new(60.0, 50.0)];
     let path = wire_contour(&[], &[line], &p).unwrap();

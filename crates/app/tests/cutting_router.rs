@@ -52,7 +52,7 @@ fn each_router_material_matches_the_hand_calculation_on_a_6mm_end_mill() {
         (WorkMaterial::Hdpe, 350.0, 0.215),
     ];
     for (m, vc, fz10) in want {
-        let s = cutting::compute("EM", &t, 2, ToolMaterial::Carbide, m, None, None);
+        let s = cutting::compute("EM", &t, 2, ToolMaterial::Carbide, m, None, None).expect("valid tool");
         let fz = fz10 * 0.65;
         assert!((s.vc - vc).abs() < 1e-9, "{m:?}: {s:?}");
         assert!((s.fz - fz).abs() < 1e-9, "{m:?}: {s:?}");
@@ -70,7 +70,7 @@ fn end_mill_v_bit_and_ball_nose_stay_inside_a_router_spindle() {
         let t = catalog_tool(name);
         for mat in ROUTER {
             for tm in ToolMaterial::ALL {
-                let s = cutting::compute(name, &t, 2, tm, mat, None, Some(&m));
+                let s = cutting::compute(name, &t, 2, tm, mat, None, Some(&m)).expect("valid tool");
                 assert!((10_000.0..=24_000.0).contains(&s.rpm), "{name} {mat:?} {tm:?}: {s:?}");
                 assert!(s.feed > 0.0 && s.feed.is_finite(), "{name} {mat:?}: {s:?}");
                 // The feed is the chip load at the rpm that is posted.
@@ -86,10 +86,10 @@ fn a_v_bit_reads_its_chip_load_at_half_its_diameter() {
     // cutter half its diameter. CM-0600-90: 6 mm -> read at 3 mm,
     // router curve 0.30; softwood carbide fz10 mid 0.30 -> 0.09.
     let t = catalog_tool("CM-0600-90");
-    let s = cutting::compute("CM", &t, 2, ToolMaterial::Carbide, WorkMaterial::Softwood, None, None);
+    let s = cutting::compute("CM", &t, 2, ToolMaterial::Carbide, WorkMaterial::Softwood, None, None).expect("valid tool");
     assert!((s.fz - 0.09).abs() < 1e-9, "{s:?}");
     // The metal rows keep their reading at the full diameter.
-    let s = cutting::compute("CM", &t, 2, ToolMaterial::Carbide, WorkMaterial::Aluminium6061, None, None);
+    let s = cutting::compute("CM", &t, 2, ToolMaterial::Carbide, WorkMaterial::Aluminium6061, None, None).expect("valid tool");
     assert!((s.fz - 0.0375).abs() < 1e-12, "{s:?}");
 }
 
@@ -99,14 +99,14 @@ fn a_router_spindle_clamps_both_ways_and_keeps_the_chip_load() {
     // 3 mm carbide in softwood: n = 500000/(pi*3) = 53052 rpm -> held at
     // 24000. fz = 0.30 * 0.30 = 0.09; feed = 0.09*2*24000 = 4320.
     let t = catalog_tool("EM-0300-2FL");
-    let s = cutting::compute("EM", &t, 2, ToolMaterial::Carbide, WorkMaterial::Softwood, None, Some(&m));
+    let s = cutting::compute("EM", &t, 2, ToolMaterial::Carbide, WorkMaterial::Softwood, None, Some(&m)).expect("valid tool");
     assert!((s.fz - 0.09).abs() < 1e-9, "{s:?}");
     assert_eq!((s.rpm, s.feed), (24_000.0, 4_320.0));
     assert_eq!(s.notes, ["53052 rpm held to the machine's 24000"]);
     // 12 mm HSS in acrylic: n = 140000/(pi*12) = 3714 rpm -> raised to
     // 10000. fz = 0.125 * 1.15 = 0.14375; feed = 0.14375*2*10000 = 2875.
     let t = catalog_tool("EM-1200-2FL");
-    let s = cutting::compute("EM", &t, 2, ToolMaterial::Hss, WorkMaterial::Acrylic, None, Some(&m));
+    let s = cutting::compute("EM", &t, 2, ToolMaterial::Hss, WorkMaterial::Acrylic, None, Some(&m)).expect("valid tool");
     assert!((s.fz - 0.14375).abs() < 1e-9, "{s:?}");
     assert_eq!((s.rpm, s.feed), (10_000.0, 2_875.0));
     assert_eq!(s.notes, ["3714 rpm raised to the machine's minimum 10000"]);

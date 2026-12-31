@@ -6,8 +6,18 @@ use super::drill_prior::PriorCell;
 use super::{GenError, Loop, Point2, Region, Triangle, Z_TOL};
 use crate::cl::Toolpath;
 use crate::stock_sim::Columns;
+mod level_stock;
+pub(super) use level_stock::{LevelStock, reads_along};
+pub use level_stock::AIR_PASS_NOTE;
 #[cfg(test)]
 use crate::stock_sim::Dexel;
+
+// #6549: the stock top of a staged Face, read over its final path.
+mod face_top;
+pub(super) use face_top::{face_seed, settle as settle_face_top};
+// #8152: the floors the cuts ahead cleared, read when the grid refuses a staged Face.
+mod face_floor;
+pub(super) use face_floor::Floors;
 
 /// Stored in existing path notes, not a new persisted verifier variant. This is
 /// advisory: the move-level collision laws still decide whether posting is safe.
@@ -31,6 +41,44 @@ pub(super) fn note(
     }
 }
 
+/// #9114: the note of a tilted frame, read along the tool axis. The frame's
+/// stock cap is the stock's own top for the operation's frame; a declared
+/// box stock has no facets to read over the region, and a world-Z top is not
+/// the frame's top. The note says what is measured and what is true of every
+/// kind: the highest corner of the stock and part boxes along the tool axis
+/// (round-4 review SHOULD-FIX C: the reading is the box corner of stock and
+/// part, not what stands in the travel - with the stock box wholly under
+/// Top and the part over it, the corner is the part's, and the note names
+/// both boxes instead of calling the corner the stock's), and the depth the
+/// first level can engage along the tool axis - the upright case's law
+/// ([`carried_note`]) names its engagement, and the tilted frame's first
+/// descent is not stepped by the parameter stepdown (#3679). It claims no
+/// rapid behaviour: an emitter that does not read the cap still travels at
+/// the clearance top, so the move-level rapid law judges each entry instead
+/// (the pre-read of round 3). The upright case keeps [`note`].
+pub(super) fn note_frame(path: &mut Toolpath, top: Option<f64>, stock_top: Option<f64>, stepdown: Option<f64>) {
+    let Some(top) = top.filter(|z| z.is_finite()) else {
+        return;
+    };
+    let Some(remaining) = stock_top.filter(|z| z.is_finite() && *z > top + Z_TOL) else {
+        return;
+    };
+    let engaged = (remaining - top).max(0.0);
+    // The stepdown clause states the true relation: "above" only over the
+    // stepdown (beyond the read tolerance), else "at or below". A note that
+    // said "above" under it named a relation the numbers do not have (the
+    // pre-read of round 3, finding 2a).
+    let bite = match stepdown.filter(|s| s.is_finite() && *s > 0.0) {
+        Some(s) if engaged > s + Z_TOL => format!("the first level can engage up to {engaged:.3} mm, above the stepdown of {s:.3}"),
+        Some(s) => format!("the first level can engage up to {engaged:.3} mm, at or below the stepdown of {s:.3}"),
+        None => format!("the first level can engage up to {engaged:.3} mm"),
+    };
+    path.notes.push(format!(
+        "{TOP_STOCK_WARNING} the operation's top Z{top:.3} is below, up to the box corner of stock and part, Z{remaining:.3} along the tool axis - \
+         {bite}; the move-level rapid law judges each entry; raise Top or face first"
+    ));
+}
+
 /// #1559: the top of the material standing over `region` when it is
 /// above the operation's `top` - the declared stock's highest surface
 /// there, lowered by what the program ahead (`prior`) has cut. `None`
@@ -43,23 +91,32 @@ pub(super) fn carried(
     stock: &[Triangle],
     prior: Option<&mut PriorCell>,
 ) -> Option<f64> {
-    let top = top.filter(|z| z.is_finite())?;
-    let raw = match raw_top(region, stock) {
-        Ok(Some(z)) if z > top + Z_TOL => z,
-        Ok(_) => return None,
-        Err(e) => {
-            tracing::warn!("Top/stock reading could not read the region: {e}");
-            return None;
-        }
-    };
     // Simulate only when the raw comparison finds stock above the top;
     // share the same lazy prior used by reach/rapid laws. Unknown
-    // removal never counts as air.
-    let remaining = prior
-        .and_then(PriorCell::get)
-        .and_then(|dex| prior_top(region, &Columns::of_grid(dex)))
-        .map_or(raw, |z| raw.min(z));
-    (remaining > top + Z_TOL).then_some(remaining)
+    // removal never counts as air (#6555: the law is StockAtStart's).
+    let raw = || regional_top(region, stock);
+    match prior {
+        Some(p) => p.carry_top(top, raw, region),
+        None => crate::stock_sim::first_level_top(top, raw, Z_TOL, |_| None),
+    }
+}
+
+/// #5641: a readable prior surface can lower the stock top used by a 2D
+/// depth ladder, including when it is at or below the operation's Top.
+/// Unknown removal leaves the generator's original stock top unchanged.
+pub(super) fn remaining(region: &Region, stock: &[Triangle], prior: &mut PriorCell) -> Option<f64> {
+    let raw = regional_top(region, stock)?;
+    prior.lowered_top(raw, region)
+}
+
+fn regional_top(region: &Region, stock: &[Triangle]) -> Option<f64> {
+    match raw_top(region, stock) {
+        Ok(z) => z,
+        Err(e) => {
+            tracing::warn!("Top/stock reading could not read the region: {e}");
+            None
+        }
+    }
 }
 
 /// #1559: does any plain entry of `path` (generated with nothing carried)
@@ -97,8 +154,16 @@ pub(super) fn dives_into(
             Some(Ok(None)) => continue,
             _ => m,
         };
+        // #7212: the rapid and plunge laws read the column that holds
+        // each sample of the disc, so a wall or an island whose cells
+        // stand within half a cell diagonal of the disc convicts the
+        // dive. Read the prior over the same reach, never a narrower one.
         let under = prior
-            .and_then(|d| crate::verify::prior_surface(&Columns::of_grid(d), q, tool_r))
+            .and_then(|d| {
+                let cols = Columns::of_grid(d);
+                let reach = tool_r + law_pad(cols.cell());
+                crate::verify::prior_surface(&cols, q, reach)
+            })
             .map_or(raw, |p| p.min(raw));
         if mv.to.z < under - Z_TOL {
             return true;
@@ -107,9 +172,16 @@ pub(super) fn dives_into(
     false
 }
 
+/// #7212: half a cell diagonal of the prior grid - how far past the
+/// tool's disc a column centre can be and still answer for a sample in
+/// the disc. A cell size that no number can read pads by nothing.
+pub(super) fn law_pad(cell: f64) -> f64 {
+    if cell.is_finite() && cell > 0.0 { cell * std::f64::consts::FRAC_1_SQRT_2 } else { 0.0 }
+}
+
 /// The tool's disc at `q` as a region (32 chords, circumscribed so it
 /// never reads less than the disc).
-fn disc(q: Point2, r: f64) -> Option<Region> {
+pub(super) fn disc(q: Point2, r: f64) -> Option<Region> {
     if !(r.is_finite() && r > 0.0) {
         return None;
     }
@@ -147,12 +219,25 @@ pub(super) fn contour_reach(region: &Region, inside: bool, tool_d: f64) -> Regio
 /// first level engages the whole carried depth, which the user sees.
 pub const CARRIED_STOCK_NOTE: &str = "Carried stock:";
 
-pub(super) fn carried_note(path: &mut Toolpath, top: Option<f64>, material_top: Option<f64>) {
+/// The stock over the Top that the ladder carried, and the most its first level
+/// engages. A Circular vault with Pass start Auto starts each ring over that
+/// stock and cuts it in steps (#9237). Each other ladder takes it whole.
+pub(super) fn carried_over(params: &super::OpParams, top: Option<f64>, a: &camcraft_motion::approach::Approach) -> (Option<f64>, f64) {
+    match params {
+        super::OpParams::Circular { vault: true, pass_start: crate::machining2d::PassStart::Auto, stepdown, .. } => {
+            let over = a.stock_top.filter(|&m| top.is_some_and(|t| m > t + Z_TOL));
+            (a.material_top.or(over), *stepdown)
+        }
+        _ => (a.material_top, f64::INFINITY),
+    }
+}
+
+pub(super) fn carried_note(path: &mut Toolpath, top: Option<f64>, (material_top, step): (Option<f64>, f64)) {
     if let (Some(top), Some(m)) = (top, material_top) {
+        let first = step.min(m - top);
         path.notes.push(format!(
             "{CARRIED_STOCK_NOTE} the operation's top Z{top:.3} is below the material over its region (Z{m:.3}) - \
-             the first descent starts over that material and feeds down; the first level engages {:.3} mm",
-            m - top
+             the first descent starts over that material and feeds down; the first level engages {first:.3} mm"
         ));
     }
 }
@@ -160,7 +245,7 @@ pub(super) fn carried_note(path: &mut Toolpath, top: Option<f64>, material_top: 
 /// The declared stock's highest surface over this region, not the global box
 /// top: a tall feature elsewhere must not warn for a low local patch. Vertical
 /// facets have no projected area; the caps meeting them supply the same height.
-fn raw_top(region: &Region, stock: &[Triangle]) -> Result<Option<f64>, GenError> {
+pub(super) fn raw_top(region: &Region, stock: &[Triangle]) -> Result<Option<f64>, GenError> {
     let mut top: Option<f64> = None;
     for t in stock {
         let (u, v) = (t.b - t.a, t.c - t.a);
@@ -186,43 +271,11 @@ fn raw_top(region: &Region, stock: &[Triangle]) -> Result<Option<f64>, GenError>
     Ok(top)
 }
 
-/// Read every prior cell that can meet the region, not just its centre or the
-/// approach point. Padding by a cell diagonal includes boundary cells (and may
-/// conservatively keep a warning at a pocket wall). No sampled cell = unknown.
-fn prior_top(region: &Region, dex: &Columns<'_>) -> Option<f64> {
-    // #586 (M7.3): read through the column seam, a rest grid or a field
-    // stock alike - the same lattice formulas as before.
-    let (cell, o) = (dex.cell(), dex.origin());
-    let padded = region.offset(cell * std::f64::consts::SQRT_2).ok()?;
-    let (lo, hi) = padded.bounds()?;
-    let ix0 = ((lo.x - o.x) / cell).floor().max(0.0) as usize;
-    let iy0 = ((lo.y - o.y) / cell).floor().max(0.0) as usize;
-    let ix1 = ((hi.x - o.x) / cell)
-        .ceil()
-        .clamp(0.0, dex.nx() as f64) as usize;
-    let iy1 = ((hi.y - o.y) / cell)
-        .ceil()
-        .clamp(0.0, dex.ny() as f64) as usize;
-    let mut top: Option<f64> = None;
-    for iy in iy0..iy1 {
-        for ix in ix0..ix1 {
-            if padded.contains(dex.center(ix, iy)) {
-                let z = dex.top_at(ix, iy);
-                if z.is_nan() {
-                    return None;
-                }
-                top = Some(top.map_or(z, |a| a.max(z)));
-            }
-        }
-    }
-    top.filter(|z| z.is_finite())
-}
-
 #[cfg(test)]
 mod tests {
     /// The tests' grids read through the seam, as production does.
     fn prior_top_grid(region: &crate::geo2d::Region, dex: &super::Dexel) -> Option<f64> {
-        super::prior_top(region, &super::Columns::of_grid(dex))
+        crate::stock_sim::region_top(region, &crate::stock_sim::Columns::of_grid(dex))
     }
     use super::*;
     use crate::geometry::{Point3, cube};
@@ -320,6 +373,21 @@ mod tests {
             dex.lower(k, f64::NEG_INFINITY);
         }
         assert_eq!(prior_top_grid(&patch(1.0, 3.0), &dex), None);
+    }
+
+    /// #6555: both tops read the stock at the start through
+    /// `StockAtStart`, lowered by the grid the program ahead leaves.
+    #[test]
+    fn carried_and_remaining_tops_are_lowered_by_the_stock_at_start() {
+        let stock = cube(Point3::ZERO, Point3::new(5.0, 5.0, 10.0)).facets.to_vec();
+        let grid = || Dexel::block(0.0, 0.0, 5.0, 5.0, 7.0, 0.25).expect("grid");
+        let mut cell = PriorCell::of_grids(Some(grid()), None);
+        assert_eq!(carried(Some(5.0), &patch(1.0, 3.0), &stock, Some(&mut cell)), Some(7.0));
+        assert_eq!(carried(Some(5.0), &patch(1.0, 3.0), &stock, None), Some(10.0));
+        assert_eq!(remaining(&patch(1.0, 3.0), &stock, &mut cell), Some(7.0));
+        let mut unknown = PriorCell::of_grids(None, None);
+        assert_eq!(carried(Some(5.0), &patch(1.0, 3.0), &stock, Some(&mut unknown)), Some(10.0));
+        assert_eq!(remaining(&patch(1.0, 3.0), &stock, &mut unknown), None);
     }
 }
 

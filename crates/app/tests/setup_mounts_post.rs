@@ -10,7 +10,8 @@
 //! app::posting (post_mounts, post_mounts_script, post_per_op,
 //! machine_checks, verification_report, post_setup), app::machine, post::machine
 //! (kind_of_setup, check_ops), app::operation (job, spindle_law),
-//! app::commands (family gate per setup), app::script (cam.post files).
+//! app::commands (family gate per setup), app::script (cam.post files),
+//! app::posting_split_note (the split words).
 //! Lane shape (M4.4): all tests here run in seconds.
 
 use flecs_ecs::prelude::World;
@@ -27,6 +28,9 @@ use camcraft_app::stock::StockShape;
 use camcraft_app::tools::catalog;
 use camcraft_app::world::new_world;
 use camcraft_app::{model, posting, project, script};
+
+#[path = "setup_mounts_post/split_note.rs"]
+mod split_note;
 
 const MILL_TOOL: &str = "EM-0400-2FL";
 const LATHE_TOOL: &str = "TN-1600-0R8";
@@ -98,6 +102,7 @@ fn generate(world: &World, h: &mut History, name: &str) {
 
 fn face() -> OpParams {
     OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         blend_turns: false, blend_radius: None,
         tilt: None,
@@ -214,6 +219,8 @@ fn a_mill_and_a_lathe_post_two_files_each_byte_identical_to_posting_it_alone() {
     generate(&world, &mut h, "Face1");
     generate(&world, &mut h, "Facing2");
     let files = post_mounts(&world, "mill-lathe").expect("two mounts post");
+    assert!(posting::post_hold(&world, false).is_ok(), "#7037: the dry hold lets two files through too");
+    assert!(!std::path::Path::new("program_01_Setup1.nc").exists(), "#7037: and writes nothing");
     assert_eq!(files.len(), 2, "one file per mount: {:?}", files.iter().map(|f| &f.0).collect::<Vec<_>>());
     assert!(files[0].0.ends_with("_01_Setup1.nc") && files[1].0.ends_with("_02_Setup2.nc"), "{files:?}");
     assert!(!files[0].1.contains("G18") && files[0].1.contains("G54"), "the mill file is the mill dialect: {}", files[0].1);
@@ -329,6 +336,7 @@ fn unserved_post_is_refused(setup: &str, post: &str, op: &str) {
     let tag = format!("unserved-{setup}");
     let why = post_mounts(&world, &tag).expect_err(&format!("{post} does not serve {setup}'s machine"));
     assert!(why.contains(op), "{post} on {setup}: the refusal names {op}: {why}");
+    assert!(posting::post_hold(&world, false).is_err_and(|h| h.contains(op)), "#7037: the dry hold refuses too");
     let p = tmp(&tag, "nc");
     let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     for f in [p.clone(), p.with_file_name(format!("{stem}_01_Setup1.nc")), p.with_file_name(format!("{stem}_02_Setup2.nc"))] {
@@ -388,4 +396,5 @@ fn a_tool_number_shared_across_machines_posts_but_clashes_within_one() {
         "{why}"
     );
     assert!(!why.contains(LATHE_TOOL), "the lathe's T2 is its own table: {why}");
+    assert!(posting::post_hold(&world, false).is_err_and(|h| h.contains(OTHER) && h.contains(&format!("T{n}"))), "#7037");
 }

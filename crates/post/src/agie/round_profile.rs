@@ -7,7 +7,7 @@ use std::path::Path;
 use camcraft_geometry::wire_round_profile::{RoundProfile, Spine, WireProfile};
 
 use super::contour::{self, Point};
-use super::{AgieJob, AgieSide, ExportedJob, publish, valid_name};
+use super::{AgieJob, AgieSide, AgieWork, ExportedJob, JobFiles};
 use crate::agie_setup::{PunchSetup20, qn2_offsets_um};
 
 const UNITS: f64 = 100_000.0; // Five decimal places in the native ISO geometry file.
@@ -198,25 +198,21 @@ pub fn export_round_with_review(
     program: &str,
     separation_length_mm: f64,
 ) -> Result<ExportedJob, String> {
-    if separation_length_mm != 1.0 {
-        return Err("Set the separation cut length (separationLengthMm) to 1.0 mm for this closed contour. A zero or unspecified separation cannot pass the control formal check".into());
-    }
-    if !valid_name(program) {
-        return Err("The job program name must be a non-reserved 1–8 character DOS name starting with a letter and using uppercase letters or digits".into());
-    }
+    AgieWork::Round(job, shape).export(destination, program, separation_length_mm)
+}
+
+/// The files of one punch with native arcs.
+pub(super) fn files(job: &AgieJob, shape: &WireProfile, program: &str) -> Result<JobFiles, String> {
     let (blocks, setup) = match shape {
         WireProfile::Round(round) => prepare(job, round, program)?,
         WireProfile::Tangent(tangent) => super::tangent_profile::prepare(job, tangent, program)?,
     };
     let setup = setup.encode().map_err(|error| error.to_string())?;
     let iso_name = format!("{program}.ISO");
-    let files = [
+    let files = vec![
         (iso_name.clone(), iso(&iso_name, &blocks)),
         (format!("{program}.SBR"), setup.sbr),
         (format!("{program}.SBL"), setup.sbl),
     ];
-    Ok(ExportedJob {
-        files: publish(destination, &files)?,
-        controller_review: setup.controller_review,
-    })
+    Ok(JobFiles { files, controller_review: setup.controller_review })
 }

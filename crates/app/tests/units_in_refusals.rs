@@ -66,14 +66,14 @@ fn drill_op(src: &str, top: f64, clear: f64, holes: Vec<Hole>, cross: Vec<CrossH
             plunge_feed: 80.0,
             holes,
             cross,
-            picks: Default::default(),
+            picks: Default::default(), deep_peck: None,
         },
         stamp: None,
         setup: None,
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     }
 }
 
@@ -239,12 +239,12 @@ fn params(radius: f64, cycle: CycleChoice) -> OpParams {
         plunge_feed: 80.0,
         holes: vec![hole],
         cross: vec![],
-        picks: Default::default(),
+        picks: Default::default(), deep_peck: None,
     }
 }
 
 fn raw_op(tool_name: &str, p: OpParams) -> Operation {
-    Operation { tool: tool_name.into(), src: SrcRef::Entity("block".into()), params: p, stamp: None, setup: None, area: Default::default(), coolant: Default::default(), after: Default::default(), suppressed: false }
+    Operation { tool: tool_name.into(), src: SrcRef::Entity("block".into()), params: p, stamp: None, setup: None, area: Default::default(), coolant: Default::default(), after: Default::default(), suppressed: false, spindle_rpm: None }
 }
 
 #[test]
@@ -377,7 +377,7 @@ fn floor_face(world: &World, z: f64) -> FeatureSel {
 }
 
 fn disc_op(src: SrcRef, p: OpParams) -> Operation {
-    Operation { tool: DISC_TOOL.into(), src, params: p, stamp: None, setup: None, area: Default::default(), coolant: Default::default(), after: Default::default(), suppressed: false }
+    Operation { tool: DISC_TOOL.into(), src, params: p, stamp: None, setup: None, area: Default::default(), coolant: Default::default(), after: Default::default(), suppressed: false, spindle_rpm: None }
 }
 
 #[test]
@@ -442,7 +442,7 @@ fn boss_world() -> (World, String) {
     let world = new_world();
     let mut h = History::default();
     let import = ImportModel::from_mesh("part", block_with_boss());
-    let name = import.name.clone();
+    let name = import.name().to_string();
     h.execute(&world, import);
     let loc = Location { pos: Point3::new(0.0, 0.0, 0.0), ..Default::default() };
     h.execute(&world, SetStock::new(&world, StockShape::Box { dx: 70.0, dy: 70.0, dz: 20.0 }, loc).expect("stock"));
@@ -494,7 +494,7 @@ fn picks_of(world: &World, name: &str, fits: impl Fn(f64, f64, f64, f64) -> bool
 }
 
 fn pocket(top: f64, bottom: f64) -> OpParams {
-    OpParams::Pocket { pass_start: Default::default(), rest: None,
+    OpParams::Pocket { floor_stock: 0.0, pass_start: Default::default(), rest: None,
         blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         stepover: 4.0,
@@ -534,7 +534,7 @@ fn a_part_fills_the_selection_refusal_speaks_the_document_unit() {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     let e = refusal(&world, &op, "a pick of solid part material must refuse in mm");
     assert!(e.contains("the part fills the whole selection at Z 7.000"), "the mm refusal: {e}");

@@ -44,7 +44,11 @@ pub(crate) fn open(cmd: CommandKind) -> Result<Opened, String> {
         .filter_map(|(_, e)| model::facets_of(&state.world, e))
         .map(|t| t.len())
         .sum();
-    let opened = if project { state.status.starts_with("opened ") } else { facets > 0 };
+    // #5482: the load sets `project_path` only when the project opened.
+    // The link check then runs in the same settle and can replace the
+    // "opened " status with the update line of a changed linked file.
+    // That line is the import, not a failed open.
+    let opened = if project { state.project_path.is_some() } else { facets > 0 };
     if !opened {
         return Err(format!("{name} did not open: {}", state.status));
     }
@@ -53,3 +57,7 @@ pub(crate) fn open(cmd: CommandKind) -> Result<Opened, String> {
     let said = format!("opened {name}: {} model(s), {facets} facets", models.len());
     Ok(Opened { state, has_geometry: facets > 0, said })
 }
+
+#[cfg(test)]
+#[path = "headless_open_tests.rs"]
+mod tests;

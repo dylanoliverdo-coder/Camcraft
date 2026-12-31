@@ -4,7 +4,9 @@
 //! fixture findings read back as data - every step undoable, every bad
 //! input a tool error.
 //!
-//! Gate map (M4.4): covers app::mcp::setup_tools (set_program, #258), app::mcp::fixture_tools,
+//! Gate map (M4.4): covers app::mcp::setup_tools (set_program, #258),
+//! app::mcp::setup_probe_tools (#6645), app::commands::setup_probe (#6645),
+//! app::mcp::fixture_tools,
 //! app::mcp::align_tools (#557, #555), app::commands::stock_source_only
 //! (#1094),
 //! app::posting (fixture_findings).
@@ -143,6 +145,14 @@ fn g54_off_the_stock_corner_a_machine_and_fixture_findings_as_data() {
     let placed = c.ok("move_fixture", json!({ "name": "vise", "position": [0.0, 0.0, 10.0] }));
     assert_eq!(placed["origin"], json!([0.0, 0.0, 10.0]), "{placed}");
 
+    // The vise stood in the block, where the import put it. A tagged body in the
+    // block can be the part, so its move asks for a check (#8952). Until the user
+    // confirms it there is no verdict, and never "clear".
+    let held = c.ok("get_fixture_findings", json!({}));
+    assert_eq!(held["judged"], json!(false), "{held}");
+    assert!(held["skipped"].as_str().is_some_and(|s| s.contains("Face1: needs review before posting")), "{held}");
+    c.ok("mark_operation_reviewed", json!({ "name": "Face1" }));
+
     let hit = c.ok("get_fixture_findings", json!({}));
     assert_eq!(hit["judged"], json!(true), "{hit}");
     assert_eq!(hit["ok"], json!(false), "{hit}");
@@ -163,13 +173,16 @@ fn g54_off_the_stock_corner_a_machine_and_fixture_findings_as_data() {
     let ver = c.ok("verify", json!({}));
     assert_eq!(ver["gate"]["ok"], json!(false), "{ver}");
 
-    // Undo the move: the vise goes back to the origin, z 0..15, below the pass.
+    // Undo the review and the move: the vise goes back to the origin, z 0..15,
+    // below the pass.
+    c.ok("undo", json!({}));
     c.ok("undo", json!({}));
     let back = c.ok("get_fixture_findings", json!({}));
     assert_eq!(back["workholding"][0]["fixtures"][0]["bounds"]["max"][2], json!(15.0), "{back}");
     // Unmarked, it is a plain model again: nothing to strike.
     c.ok("move_fixture", json!({ "name": "vise", "position": [0.0, 0.0, 10.0] }));
     c.ok("remove_fixture", json!({ "name": "vise" }));
+    c.ok("mark_operation_reviewed", json!({ "name": "Face1" }));
     let gone = c.ok("get_fixture_findings", json!({}));
     assert_eq!(gone["findings"], json!([]), "{gone}");
     assert_eq!(gone["workholding"][0]["fixtures"], json!([]), "{gone}");
@@ -183,9 +196,11 @@ fn setups_declare_activate_and_post_their_own_word() {
     let mut c = Client::new();
     c.ok("set_stock", json!({ "box": { "dx": 50.0, "dy": 40.0, "dz": 10.0 } }));
     c.ok("set_wcs", json!({ "origin": [1.0, 2.0, 3.0] }));
-    // No setup declared: the word is not ours to pick yet.
-    let e = c.refused("set_work_offset", json!({ "word": "G55" }));
-    assert!(e.contains("add_setup"), "{e}");
+    // #6132: without a declared setup, set_work_offset sets the document's work offset (undoable).
+    let doc_off = c.ok("set_work_offset", json!({ "word": "G55" }));
+    assert_eq!(doc_off["setup"], Value::Null, "{doc_off}");
+    assert_eq!(doc_off["word"], json!("G55"), "{doc_off}");
+    c.ok("undo", json!({}));
 
     let first = c.ok("add_setup", json!({}));
     assert_eq!(first["setup"], json!("Setup1"));
@@ -470,42 +485,36 @@ fn set_raw_stock_only_marks_the_stock_source_through_the_command() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// #1233: a setup's own post through the undoable command: set, read
-/// back in get_job, undo/redo, clear, and the refusals by name.
+/// #4056: the optional `report_inherited_deficits` through MCP. The reply
+/// carries the key only when the caller gave it; a bad value or a report
+/// without the mark is refused by name.
 #[test]
-fn set_setup_post_sets_clears_undoes_and_refuses() {
+fn set_raw_stock_only_reports_inherited_deficits_only_when_asked() {
+    let dir = tmp_dir("raw-deficits");
+    let casting = dir.join("casting.stl");
+    write_box_stl(&casting, (30.0, 30.0, 20.0));
     let mut c = Client::new();
-    c.ok("set_stock", json!({ "box": { "dx": 50.0, "dy": 40.0, "dz": 10.0 } }));
-    let e = c.refused("set_setup_post", json!({ "post": "Haas" }));
-    assert!(e.contains("add_setup"), "{e}");
-    c.ok("add_setup", json!({}));
-    c.ok("add_setup", json!({}));
-    let own = |c: &mut Client, i: usize| c.ok("get_job", json!({}))["setups"][i]["post"].clone();
-    assert_eq!(own(&mut c, 0), Value::Null);
-
-    let r = c.ok("set_setup_post", json!({ "setup": "Setup1", "post": "Haas" }));
-    assert_eq!(r["own_post"], json!(true), "{r}");
-    assert!(r["post"].as_str().unwrap_or_default().contains("Haas"), "{r}");
-    assert!(own(&mut c, 0).as_str().unwrap_or_default().contains("Haas"));
-    assert_eq!(own(&mut c, 1), Value::Null, "the other setup is untouched");
-
-    c.ok("undo", json!({}));
-    assert_eq!(own(&mut c, 0), Value::Null);
-    c.ok("redo", json!({}));
-    assert!(own(&mut c, 0).as_str().unwrap_or_default().contains("Haas"));
-
-    let cleared = c.ok("set_setup_post", json!({ "setup": "Setup1", "post": null }));
-    assert_eq!(cleared["own_post"], json!(false), "{cleared}");
-    assert_eq!(own(&mut c, 0), Value::Null);
-    c.ok("undo", json!({}));
-    assert!(own(&mut c, 0).as_str().unwrap_or_default().contains("Haas"), "undo restores the cleared post");
-
-    let e = c.refused("set_setup_post", json!({ "setup": "Setup1", "post": "No Such Post" }));
-    assert!(e.contains("No Such Post"), "{e}");
-    let e = c.refused("set_setup_post", json!({ "setup": "Nope", "post": "Haas" }));
-    assert!(e.contains("Nope"), "{e}");
-    let e = c.refused("set_setup_post", json!({ "setup": "Setup1" }));
-    assert!(e.contains("post"), "{e}");
-    let e = c.refused("set_setup_post", json!({ "setup": "Setup1", "post": 3 }));
-    assert!(e.contains("string or null"), "{e}");
+    c.ok("import_model", json!({ "path": casting.display().to_string() }));
+    c.ok("set_stock", json!({ "from_model": "casting" }));
+    let plain = c.ok("set_raw_stock_only", json!({ "on": true }));
+    assert!(plain.get("report_inherited_deficits").is_none(), "{plain}");
+    let asked = c.ok("set_raw_stock_only", json!({ "on": true, "report_inherited_deficits": true }));
+    assert_eq!(asked["raw_stock_only"], json!(true), "{asked}");
+    assert_eq!(asked["report_inherited_deficits"], json!(true), "{asked}");
+    let declined = c.ok("set_raw_stock_only", json!({ "on": true, "report_inherited_deficits": false }));
+    assert_eq!(declined["report_inherited_deficits"], json!(false), "{declined}");
+    let e = c.refused("set_raw_stock_only", json!({ "on": true, "report_inherited_deficits": "yes" }));
+    assert!(e.contains("\"report_inherited_deficits\" must be true or false"), "{e}");
+    let e = c.refused("set_raw_stock_only", json!({ "on": false, "report_inherited_deficits": true }));
+    assert!(e.contains("requires marking the model as incoming stock"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[path = "setups/mcp_setup_post.rs"]
+mod mcp_setup_post;
+
+#[path = "setups/mcp_setup_stock_source.rs"]
+mod mcp_setup_stock_source;
+
+#[path = "setups/mcp_probe_work_offset.rs"]
+mod mcp_probe_work_offset;

@@ -8,9 +8,12 @@
 //! The offset curve is not a new offsetter: it is the chosen side of the
 //! boundary of the disc swept along the chain (`Region::sweep`, the
 //! clipper2 Minkowski buffer) - the locus at exactly the offset from the
-//! chain, so the tool edge never crosses it. A chain that crosses itself,
-//! or whose offset folds onto itself (the buffer grows a hole, or the
-//! chosen side breaks into pieces), is refused by name, never trimmed.
+//! chain, so the tool edge never crosses it. A chain that crosses itself
+//! is refused by name, never trimmed. Where the chain doubles back and
+//! the buffer closes over a mouth narrower than twice the offset (it grows
+//! a hole on the chosen side), the pass bridges the mouth and its note
+//! says the walls past it are left uncut (#2494). Where the chosen side
+//! breaks into pieces or vanishes, the pass is refused by name.
 //! The viewport's fill (`footprint`) is that same run dilated by the
 //! tool radius, so the band and the path cannot disagree.
 //!
@@ -22,7 +25,8 @@
 use super::*;
 use super::boundary::{Family, OpenGeom, pick_side_left};
 use super::boundary_turn::sides_of_chain;
-use crate::machining2d::{ContourParams, contour_along_chain};
+use crate::links::Compensation;
+use crate::machining2d::{ContourParams, contour_along_sided_chain, contour_along_sided_chain_avoid, open_wall_at_leave};
 use crate::units::Unit;
 
 /// Points closer than this (mm) are one point.
@@ -34,18 +38,49 @@ const TOL: f64 = 1e-3;
 /// The open pass: the tool-centre run along the open boundary and the
 /// path riding it. `base` is the operation's own area (what the
 /// selection or source encloses) - it only decides which side is Inside.
-pub(super) fn open_pass(base: &Region, ctx: &AreaCtx, cp: &ContourParams) -> Result<Toolpath, GenError> {
+pub(super) fn open_pass(
+    base: &Region,
+    ctx: &AreaCtx,
+    cp: &ContourParams,
+    avoid: Option<&crate::verify::AvoidSpec>,
+) -> Result<Toolpath, GenError> {
     let Some((_, side)) = &ctx.open else {
         return Err(unreached("contour open boundary"));
     };
     let c = &ctx.controls;
-    let (run, d) = open_run(base, ctx, cp.stock_to_leave)?;
-    let mut path = contour_along_chain(&run, cp)?;
+    let comp = cp.links.approach.compensation;
+    let open = open_run_with_wall(base, ctx, cp.stock_to_leave, comp == Compensation::Control)?;
+    let (run, d, wall, bridges) = (open.ride, open.offset, open.wall, open.bridges);
+    if comp.in_control() && d < TOL {
+        return Err(GenError::Invalid(format!(
+            "{} compensation needs an offset open boundary - this boundary sits on the centerline; choose In computer or Outside containment",
+            comp.label()
+        )));
+    }
+    if let Some(q) = cp.picks.start.first().map(|k| k.xy) {
+        return Err(GenError::Invalid(format!(
+            "start point ({:.3}, {:.3}): the offset or extended open boundary has no proved source endpoint mapping; \
+             clear the start point",
+            q.x, q.y
+        )));
+    }
+    let mut path = match avoid.filter(|s| !s.is_empty()) {
+        Some(spec) => contour_along_sided_chain_avoid(&run, wall.as_deref(), cp, spec)?,
+        None => contour_along_sided_chain(&run, wall.as_deref(), cp)?,
+    };
     path.notes.push(format!(
         "contour: rides the open boundary {d:.3} mm to its {} side (tool centre), {} entering and leaving past its ends",
-        if *side == ChainSide::Inside { "Inside (A)" } else { "Outside (B)" },
+        match side {
+            ChainSide::Inside => "Inside (A)",
+            ChainSide::Outside => "Outside (B)",
+            ChainSide::Left => "invalid Left",
+            ChainSide::Right => "invalid Right",
+        },
         if c.extension > 0.0 { "extended by the Boundary extension," } else { "its leads" },
     ));
+    if bridges {
+        path.notes.push(crate::machining2d::bridged_mouth_note(d));
+    }
     Ok(path)
 }
 
@@ -73,7 +108,25 @@ pub(super) fn open_band(
 /// the chosen side by the containment's placement, the Boundary offset
 /// and the stock to leave, ordered with the material on its right (the
 /// climb order, #1555). Every refusal of the pass is named here.
+struct OpenRun {
+    ride: Vec<Point2>,
+    offset: f64,
+    wall: Option<Vec<Point2>>,
+    /// The offset bridges a mouth of the chain (#2494).
+    bridges: bool,
+}
+
 pub(super) fn open_run(base: &Region, ctx: &AreaCtx, stock_to_leave: f64) -> Result<(Vec<Point2>, f64), GenError> {
+    let open = open_run_with_wall(base, ctx, stock_to_leave, false)?;
+    Ok((open.ride, open.offset))
+}
+
+fn open_run_with_wall(
+    base: &Region,
+    ctx: &AreaCtx,
+    stock_to_leave: f64,
+    want_wall: bool,
+) -> Result<OpenRun, GenError> {
     let Some((geom, side)) = &ctx.open else {
         return Err(unreached("contour open boundary"));
     };
@@ -114,7 +167,14 @@ pub(super) fn open_run(base: &Region, ctx: &AreaCtx, stock_to_leave: f64) -> Res
         None => base.offset_sharp(2.0 * r)?,
     };
     let (left, right, _) = sides_of_chain(&chain, &reach)?;
-    let mut tool_left = (*side == ChainSide::Inside) == pick_side_left(base, &left, &right)?;
+    let inside = match side {
+        ChainSide::Inside => true,
+        ChainSide::Outside => false,
+        ChainSide::Left | ChainSide::Right => return Err(GenError::Invalid(format!(
+            "Boundary {} side needs a sketch Contour pick; use Inside or Outside here", side.word()
+        ))),
+    };
+    let mut tool_left = inside == pick_side_left(base, &left, &right)?;
     // Where the tool centre stands: one radius out (its edge on the
     // chain), on it, or one radius across - plus the Boundary offset and
     // the stock to leave.
@@ -138,11 +198,28 @@ pub(super) fn open_run(base: &Region, ctx: &AreaCtx, stock_to_leave: f64) -> Res
     // offset comes back along the CCW tube, the chain - the material's
     // side - on its left, so it turns round; a run on the chain itself
     // keeps the chain's order when the tool stands left of it.
-    let mut run = if d < TOL { ext } else { offset_run(&ext, d, tool_left, ctx.unit)? };
+    let (mut run, bridges) = if d < TOL {
+        (ext.clone(), false)
+    } else {
+        let side = offset_run(&ext, d, tool_left, ctx.unit)?;
+        (side.ride, side.bridges)
+    };
     if d >= TOL || !tool_left {
         run.reverse();
     }
-    Ok((run, d))
+    let wall = if want_wall && d >= TOL {
+        let diff = d - r;
+        Some(if diff.abs() <= 1e-9 {
+            open_wall_at_leave(&ext, 0.0, tool_left)?
+        } else if diff > 0.0 {
+            open_wall_at_leave(&ext, diff, tool_left)?
+        } else {
+            offset_run(&ext, -diff, !tool_left, ctx.unit)?.ride
+        })
+    } else {
+        None
+    };
+    Ok(OpenRun { ride: run, offset: d, wall, bridges })
 }
 
 /// Repeated points out, oriented from the lexicographically lower end
@@ -247,12 +324,15 @@ fn extended_ends(p: &[Point2], e0: f64, e1: f64) -> Vec<Point2> {
 }
 
 /// The chosen side of the chain's offset at `d`: delegates to
-/// `machining2d::offset_run_side` and formats the boundary refusal.
-fn offset_run(ext: &[Point2], d: f64, left: bool, unit: Unit) -> Result<Vec<Point2>, GenError> {
-    crate::machining2d::offset_run_side(ext, d, left)?.ok_or_else(|| {
+/// `machining2d::offset_run_side_bridging` and formats the boundary
+/// refusal - the side breaks into pieces or vanishes (#2494: a mouth the
+/// offset only bridges is ridden, not refused).
+fn offset_run(ext: &[Point2], d: f64, left: bool, unit: Unit) -> Result<crate::machining2d::SideOffset, GenError> {
+    crate::machining2d::offset_run_side_bridging(ext, d, left)?.ok_or_else(|| {
         GenError::Invalid(format!(
-            "the open boundary's offset of {} {} folds onto itself (the chain comes back within twice \
-             the offset of itself) - pick a gentler chain or a smaller tool / offset",
+            "the open boundary's offset of {} {} leaves no single pass on the chosen side - that side breaks into \
+             pieces or vanishes where the chain lies alongside itself closer than twice the offset; pick a gentler \
+             chain or a smaller tool / offset",
             crate::units::len(d, unit, 3),
             unit.suffix()
         ))
@@ -266,10 +346,10 @@ mod tests {
     #[test]
     fn the_right_side_of_a_straight_chain_runs_with_it() {
         let ext = vec![Point2::new(0.0, 0.0), Point2::new(10.0, 0.0)];
-        let run = offset_run(&ext, 2.0, false, Unit::Millimeters).expect("run");
+        let run = offset_run(&ext, 2.0, false, Unit::Millimeters).expect("run").ride;
         assert!(run.iter().all(|q| (q.y + 2.0).abs() < 1e-3), "{run:?}");
         assert!((run[0].x - 0.0).abs() < 1e-9 && (run[run.len() - 1].x - 10.0).abs() < 1e-9);
-        let run = offset_run(&ext, 2.0, true, Unit::Millimeters).expect("run");
+        let run = offset_run(&ext, 2.0, true, Unit::Millimeters).expect("run").ride;
         assert!(run.iter().all(|q| (q.y - 2.0).abs() < 1e-3), "{run:?}");
         assert!(run[0].x > run[run.len() - 1].x, "the left side runs against the chain");
     }
@@ -281,7 +361,18 @@ mod tests {
         // A hairpin 1 mm wide offset by 2 mm folds.
         let u = vec![Point2::new(0.0, 0.0), Point2::new(20.0, 0.0), Point2::new(20.0, 1.0), Point2::new(0.0, 1.0)];
         assert!(!crosses_itself(&u));
-        assert!(offset_run(&u, 2.0, true, Unit::Millimeters).is_err() || offset_run(&u, 2.0, false, Unit::Millimeters).is_err());
+        // #2494: its inner (left) side vanishes - refused, with that cause.
+        let why = match offset_run(&u, 2.0, true, Unit::Millimeters) {
+            Err(GenError::Invalid(s)) => s,
+            other => panic!("{:?}", other.map(|s| s.ride)),
+        };
+        assert_eq!(
+            why,
+            "the open boundary's offset of 2.000 mm leaves no single pass on the chosen side - that side breaks into \
+             pieces or vanishes where the chain lies alongside itself closer than twice the offset; pick a gentler \
+             chain or a smaller tool / offset"
+        );
+        assert!(offset_run(&u, 2.0, false, Unit::Millimeters).is_ok_and(|s| !s.bridges), "the outer side is one pass");
         assert!(normalized(&[Point2::new(1.0, 1.0), Point2::new(1.0, 1.0)]).is_err());
     }
 }

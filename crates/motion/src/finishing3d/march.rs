@@ -1,5 +1,7 @@
 //! Split from `finishing3d.rs` by M5.0.1; structure only.
 
+use std::collections::BTreeMap;
+
 use crate::cl::{lattice, MoveKind, PathBuilder};
 use crate::geo2d::Point2;
 use crate::geometry::Point3;
@@ -178,8 +180,13 @@ fn march_curve_seek(
         } else {
             // Valid phase: march inside material.
             let mut delta = delta0;
+            let mut end = None; // the run's edge, once a step found it
             loop {
-                let tn = (t + delta * unit(t)).min(t1);
+                if end.is_some_and(|e| t >= e) {
+                    (cz, stride) = (None, seek0); // ground just ended: look close first
+                    break;
+                }
+                let tn = (t + delta * unit(t)).min(end.unwrap_or(t1));
                 // Two ways the parameter stops advancing: the step
                 // clamps onto t1 (the spiral's inner end sits exactly
                 // there, still valid ground), or float stagnation -
@@ -194,24 +201,16 @@ fn march_curve_seek(
                 }
                 match ask(pos(tn)) {
                     None => {
-                        // End of the run: bisect to its edge from
-                        // the last known valid point.
-                        let (mut lo, mut loc, mut hic) = (t, cz.unwrap_or(0.0), tn);
+                        // End of the run: bisect to its edge from the
+                        // last known valid point. The chord to it is a
+                        // step like any other (#8118): the arms below
+                        // test and refine it, then the run is over.
+                        let (mut lo, mut hic) = (t, tn);
                         for _ in 0..MAX_BISECT {
                             let mid = (lo + hic) * 0.5;
-                            match ask(pos(mid)) {
-                                Some(cm) => {
-                                    lo = mid;
-                                    loc = cm;
-                                }
-                                None => hic = mid,
-                            }
+                            if ask(pos(mid)).is_some() { lo = mid } else { hic = mid }
                         }
-                        push_run_pt(&mut line, pos(lo), loc);
-                        t = lo;
-                        cz = None;
-                        stride = seek0; // ground just ended: look close first
-                        break;
+                        end = Some(lo);
                     }
                     Some(c) if (c - cz.unwrap_or(c)).abs() > dist(t, tn) + tol => {
                         // Surface discontinuity: the center leapt
@@ -234,11 +233,8 @@ fn march_curve_seek(
                     }
                     Some(c) if delta > delta_min => {
                         let cur = cz.unwrap_or(c);
-                        let mid = (t + tn) * 0.5;
-                        let dev = match ask(pos(mid)) {
-                            Some(cm) => (cm - (cur + c) * 0.5).abs(),
-                            None => f64::INFINITY, // straddles an edge: refine
-                        };
+                        let (mid, zm) = ((t + tn) * 0.5, (cur + c) * 0.5);
+                        let dev = super::march_chord::off(pos(t), pos(mid), pos(tn), zm, eps_chord, &ask);
                         if dev > eps_chord {
                             // The staircase halts AT the floor, not
                             // below it: a floor of 0.3 means no cut
@@ -296,15 +292,13 @@ pub(super) const RAMP_PROBE_MAX: i64 = 4096;
 /// The ramp law in one question: may the tool feed in a straight line
 /// from where it stands (`from`, tip) to the next run's start (`to`,
 /// tip) without ever cutting deeper than the terrain promises? At
-/// each probe the center height is `z_lin + r`; it must meet
-/// `support_at`'s own floor - resting within `tol` of tangent is the
-/// finish's whole promise - and the support must exist at all (open
-/// air or a flank outside the region ends the diagonal). Endpoints
-/// need no probe: both are run samples, legal by the march's own
-/// construction. A zero-XY diagonal is a vertical feed between two
-/// legal centers - linear z between them can only ride ABOVE a
-/// constant support, so the loop proves it and no special case is
-/// needed. Too long to certify within the probe cap: refused, hop.
+/// each probe the support must exist (open air or a flank outside the
+/// region ends the diagonal), and the center height `z_lin + r` must
+/// stay at or above the support to float epsilon only. After the
+/// probes, [`gaplink::straight_ok`](super::gaplink::straight_ok) checks
+/// the exact segment-triangle distance so a ridge narrower than the
+/// probe spacing can never let the link cut below the model (#8416).
+/// Too long to certify within the probe cap: refused, hop.
 pub(super) fn diagonal_ok(from: Point3, to: Point3, r: f64, p: &Finish3DParams, sups: &SupSet) -> bool {
     let d = (to.x - from.x).hypot(to.y - from.y);
     if !(d.is_finite() && to.x.is_finite() && to.y.is_finite() && to.z.is_finite()) {
@@ -337,11 +331,11 @@ pub(super) fn diagonal_ok(from: Point3, to: Point3, r: f64, p: &Finish3DParams, 
         let qy = from.y + (to.y - from.y) * t;
         let cz = from.z + (to.z - from.z) * t + r;
         match support_at(qx, qy, r, p.bottom_z, sups) {
-            Some(s) if cz >= s - p.tolerance => {}
+            Some(s) if cz >= s - super::params::TOUCH_EPS => {}
             _ => return false,
         }
     }
-    true
+    super::gaplink::straight_ok(from, to, r, sups)
 }
 
 pub(super) fn emit_runs(
@@ -353,38 +347,65 @@ pub(super) fn emit_runs(
     continuing: bool,
 ) {
     let hop = p.retract_z.unwrap_or(p.clearance_z).min(p.clearance_z);
-    let model_top = sups.iter().flat_map(|s| s.tri.iter().map(|v| v.z)).fold(f64::NEG_INFINITY, f64::max);
+    let mut model_top: Option<f64> = None;
+    let mut straight_refusals: BTreeMap<usize, (usize, super::gaplink::StraightRefusal)> = BTreeMap::new();
     for (i, run) in runs.iter().enumerate() {
         let (x0, y0) = (run[0].0.x, run[0].0.y);
         let z0 = run[0].1 - r;
         let cur = b.at();
+        let mut hop_needed = i > 0;
         if i == 0 && !continuing {
             b.push(MoveKind::Rapid, Point3::new(x0, y0, cur.z.max(z0)), None);
+            hop_needed = false;
         } else if i == 0 {
             let trav = p.clearance_z.max(z0);
             b.push(MoveKind::Rapid, Point3::new(cur.x, cur.y, trav), None);
             b.push(MoveKind::Rapid, Point3::new(x0, y0, trav), None);
+            hop_needed = false;
         } else if p.ramp && diagonal_ok(cur, Point3::new(x0, y0, z0), r, p, sups) {
             // One diagonal Feed IS the entry: it lands exactly on the
             // run's first point, so the plunge below collapses to
             // nothing by push's own zero-length law.
             b.push(MoveKind::Feed, Point3::new(x0, y0, z0), Some(p.feed));
-        } else if p.gap_link == GapLink::Straight
-            && super::gaplink::straight_ok(cur, Point3::new(x0, y0, z0), r, sups)
-        {
-            // The smoothest link the facets certify: one straight
-            // move at the run ends' own heights, no hop at all -
-            // and the plunge below collapses to nothing the same
-            // way. Where the sweep refuses, the plain hop below
-            // stands, byte for byte as every older file ran.
-            b.push(MoveKind::Feed, Point3::new(x0, y0, z0), Some(p.feed));
-        } else {
+            hop_needed = false;
+        } else if p.gap_link == GapLink::Straight {
+            let next = Point3::new(x0, y0, z0);
+            match super::gaplink::straight_verdict(cur, next, r, sups) {
+                super::gaplink::StraightVerdict::Refused(Some(refusal)) => {
+                    straight_refusals
+                        .entry(refusal.facet)
+                        .and_modify(|(count, worst)| {
+                            *count += 1;
+                            if refusal.intrusion > worst.intrusion {
+                                *worst = refusal;
+                            }
+                        })
+                        .or_insert((1, refusal));
+                    // The smoothest link is certified or refused. On refusal,
+                    // the plain hop below stands, byte for byte as before.
+                }
+                super::gaplink::StraightVerdict::Clear => {
+                    // The smoothest link the facets certify: one straight
+                    // move at the run ends' own heights, no hop at all -
+                    // and the plunge below collapses to nothing the same way.
+                    b.push(MoveKind::Feed, next, Some(p.feed));
+                    hop_needed = false;
+                }
+                super::gaplink::StraightVerdict::Refused(None) => {}
+            }
+        }
+        if hop_needed {
             // The plain hop (#3627): never below the run end (the tool
             // rests on the part there), and across only at a plane over
             // every facet or one the exact sweep clears - else clearance.
             let trav = hop.max(z0).max(cur.z);
+            let top = *model_top.get_or_insert_with(|| {
+                sups.iter()
+                    .flat_map(|s| s.tri.iter().map(|v| v.z))
+                    .fold(f64::NEG_INFINITY, f64::max)
+            });
             let (a, c) = (Point3::new(cur.x, cur.y, trav), Point3::new(x0, y0, trav));
-            let clear = trav >= model_top || super::gaplink::straight_ok(a, c, r, sups);
+            let clear = trav >= top || super::gaplink::straight_ok(a, c, r, sups);
             let trav = if clear { trav } else { p.clearance_z.max(trav) };
             b.push(MoveKind::Feed, Point3::new(cur.x, cur.y, trav), Some(p.feed));
             b.push(MoveKind::Rapid, Point3::new(x0, y0, trav), None);
@@ -393,5 +414,21 @@ pub(super) fn emit_runs(
         for (q, czz) in run {
             b.push(MoveKind::Feed, Point3::new(q.x, q.y, czz - r), Some(p.feed));
         }
+    }
+    if !straight_refusals.is_empty() {
+        let blockers = straight_refusals
+            .values()
+            .map(|(count, blocker)| {
+                format!(
+                    "support facet {} in region X[{:.3}, {:.3}] Y[{:.3}, {:.3}] ({count} refusal(s), max {:.7} mm intrusion)",
+                    blocker.facet, blocker.xmin, blocker.xmax, blocker.ymin, blocker.ymax, blocker.intrusion
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        b.note(format!(
+            "finish3d: Straight gap link refused {} time(s), {blockers}, plain hop retained",
+            straight_refusals.values().map(|(count, _)| count).sum::<usize>()
+        ));
     }
 }

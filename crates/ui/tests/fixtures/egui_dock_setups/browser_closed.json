@@ -1,0 +1,94 @@
+{
+  "camcraft_pane_folds": 1,
+  "focused_surface": 0,
+  "surfaces": [
+    {
+      "Main": {
+        "collapsed": false,
+        "collapsed_leaf_count": 0,
+        "focused_node": 2,
+        "nodes": [
+          {
+            "Horizontal": {
+              "collapsed_leaf_count": 0,
+              "fraction": 0.7319999933242798,
+              "fully_collapsed": false,
+              "rect": {
+                "max": {
+                  "x": 1358.0,
+                  "y": 760.0
+                },
+                "min": {
+                  "x": 8.0,
+                  "y": 8.0
+                }
+              }
+            }
+          },
+          {
+            "Leaf": {
+              "active": 0,
+              "collapsed": false,
+              "rect": {
+                "max": {
+                  "x": 993.0,
+                  "y": 760.0
+                },
+                "min": {
+                  "x": 8.0,
+                  "y": 8.0
+                }
+              },
+              "scroll": 0.0,
+              "tab_bar_hidden": false,
+              "tabs": [
+                "Viewport"
+              ],
+              "viewport": {
+                "max": {
+                  "x": 993.0,
+                  "y": 760.0
+                },
+                "min": {
+                  "x": 8.0,
+                  "y": 32.0
+                }
+              }
+            }
+          },
+          {
+            "Leaf": {
+              "active": 0,
+              "collapsed": false,
+              "rect": {
+                "max": {
+                  "x": 1358.0,
+                  "y": 760.0
+                },
+                "min": {
+                  "x": 999.0,
+                  "y": 8.0
+                }
+              },
+              "scroll": 0.0,
+              "tab_bar_hidden": false,
+              "tabs": [
+                "Properties"
+              ],
+              "viewport": {
+                "max": {
+                  "x": 1358.0,
+                  "y": 760.0
+                },
+                "min": {
+                  "x": 999.0,
+                  "y": 32.0
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

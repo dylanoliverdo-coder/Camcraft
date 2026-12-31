@@ -52,7 +52,7 @@ pub(super) fn wanted(p: &ContourParams) -> bool {
 }
 
 /// Does `p` ask for the wear variant?
-fn wear(p: &ContourParams) -> bool {
+pub(super) fn wear(p: &ContourParams) -> bool {
     p.links.approach.compensation == Compensation::Wear
 }
 
@@ -139,11 +139,16 @@ pub(super) fn programmed_region(region: &Region, p: &ContourParams) -> Result<Op
     }
     // Wear programs the centre walk: the region only marks the ring as
     // compensated (its seam re-seats mid-run like control's).
-    if wear(p) || p.stock_to_leave <= 0.0 {
+    // #7434: a negative stock to leave programs the undersize wall.
+    if wear(p) || p.stock_to_leave == 0.0 {
         return Ok(Some(region.clone()));
     }
     let d = if p.side == Side::Inside { -p.stock_to_leave } else { p.stock_to_leave };
-    let prog = region.offset(d)?;
+    // #7434: an undersize wall keeps the chain's sharp corners, as at 0 mm;
+    // the control rounds them itself and walks the same centre path. The
+    // mitre runs to 1000 x the leave (every corner over 0.115 deg): one
+    // that sharp needs edges over 1000 tool radii at 0 mm already.
+    let prog = if p.stock_to_leave < 0.0 { region.offset_mitre(d, 1000.0)? } else { region.offset(d)? };
     if prog.is_empty() {
         return Err(refused("found no part contour once the stock to leave was taken off"));
     }
@@ -359,7 +364,7 @@ pub(super) fn push_span(b: &mut PathBuilder, ctx: &SpanCtx, first: usize, last: 
 /// Climb travel keeps the material on the right of the cutter (M3,
 /// #1555), so the centre stands left of the part contour - G41 - in
 /// control and in wear alike; conventional is G42.
-fn side_of(p: &ContourParams) -> CompSide {
+pub(super) fn side_of(p: &ContourParams) -> CompSide {
     if p.climb {
         CompSide::Left
     } else {

@@ -1,0 +1,419 @@
+{
+  "version": 88,
+  "machine": {
+    "path": "built-in: Tormach 1300PL",
+    "machine": {
+      "model": "Tormach 1300PL",
+      "vendor": "Camcraft",
+      "spindle_min": null,
+      "spindle_max": null,
+      "axes": [
+        {
+          "name": "X",
+          "feed": 25400.0,
+          "rapid": null,
+          "travel": [
+            -1231.8999999999999,
+            1231.8999999999999
+          ]
+        },
+        {
+          "name": "Y",
+          "feed": 25400.0,
+          "rapid": null,
+          "travel": [
+            -1270.0,
+            1270.0
+          ]
+        },
+        {
+          "name": "Z",
+          "feed": 3048.0,
+          "rapid": null,
+          "travel": [
+            -99.05999999999999,
+            99.05999999999999
+          ]
+        }
+      ],
+      "max_tool_length": null,
+      "max_tool_diameter": null,
+      "spindle_d": null,
+      "spindle_len": null,
+      "kind": "plasma",
+      "tool_count": 1,
+      "units": "inch",
+      "post": "Tormach PathPilot Plasma"
+    }
+  },
+  "post": {
+    "named": "Tormach PathPilot Plasma"
+  },
+  "entities": [
+    {
+      "name": "Cut",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "kind": "operation",
+      "operation": {
+        "order": 0,
+        "tool": "PT-KERF-150",
+        "src": {
+          "selection": {
+            "items": [
+              {
+                "entity": "plate",
+                "feature": {
+                  "sketch_layer": {
+                    "layer": "holes"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "params": {
+          "plasma_profile": {
+            "clearance_z": {
+              "reference": "top_of_stock",
+              "offset": 20.0
+            },
+            "top_z": {
+              "reference": "top_of_stock",
+              "offset": 0.0
+            },
+            "bottom_z": {
+              "reference": "bottom_of_stock",
+              "offset": 0.0
+            },
+            "comp": "computer",
+            "reversed": false,
+            "lead_in": 4.0,
+            "lead_out": 3.0,
+            "small_hole_dia": 32.0,
+            "small_hole_feed": 0.65,
+            "overburn": 1.0,
+            "feed": 2500.0,
+            "pierce_height": 3.8,
+            "pierce_delay": 0.4
+          }
+        },
+        "stamp": 1579944774750662325,
+        "cache": {
+          "moves": [
+            {
+              "kind": "rapid",
+              "from": [
+                55.91956160872425,
+                22.73295905010836,
+                26.0
+              ],
+              "to": [
+                55.91956160872425,
+                22.73295905010836,
+                6.0
+              ]
+            },
+            {
+              "kind": "feed",
+              "from": [
+                55.91956160872425,
+                22.73295905010836,
+                6.0
+              ],
+              "to": [
+                52.9920875,
+                24.83034,
+                6.0
+              ],
+              "feed": 2500.0,
+              "arc": {
+                "center": [
+                  53.407134,
+                  22.317912
+                ],
+                "ccw": true
+              }
+            },
+            {
+              "kind": "feed",
+              "from": [
+                52.9920875,
+                24.83034,
+                6.0
+              ],
+              "to": [
+                47.220015,
+                51.064778,
+                6.0
+              ],
+              "feed": 2500.0,
+              "arc": {
+                "center": [
+                  50.802205,
+                  38.100726
+                ],
+                "ccw": false
+              }
+            },
+            {
+              "kind": "feed",
+              "from": [
+                47.220015,
+                51.064778,
+                6.0
+              ],
+              "to": [
+                55.623102,
+                25.544545,
+                6.0
+              ],
+              "feed": 2500.0,
+              "arc": {
+                "center": [
+                  50.802205,
+                  38.100726
+                ],
+                "ccw": false
+              }
+            },
+            {
+              "kind": "feed",
+              "from": [
+                55.623102,
+                25.544545,
+                6.0
+              ],
+              "to": [
+                52.9920875,
+                24.83034,
+                6.0
+              ],
+              "feed": 2500.0,
+              "arc": {
+                "center": [
+                  50.814615,
+                  38.055009
+                ],
+                "ccw": false
+              }
+            },
+            {
+              "kind": "feed",
+              "from": [
+                52.9920875,
+                24.83034,
+                6.0
+              ],
+              "to": [
+                51.41905178758124,
+                22.634734418456826,
+                6.0
+              ],
+              "feed": 2500.0,
+              "arc": {
+                "center": [
+                  53.303372,
+                  22.946019
+                ],
+                "ccw": true
+              }
+            },
+            {
+              "kind": "rapid",
+              "from": [
+                51.41905178758124,
+                22.634734418456826,
+                6.0
+              ],
+              "to": [
+                51.41905178758124,
+                22.634734418456826,
+                26.0
+              ]
+            }
+          ],
+          "warnings": [],
+          "notes": [
+            "DXF sketch plasma: 1 outside, 0 inside, 0 open centerline",
+            "plasma: 1 contour(s) cut inner first (0 hole(s), 0 by the small-hole rule), kerf 1.500 mm offset in the computer",
+            "plasma: outer contours clockwise, holes counter-clockwise (the square edge on the part)",
+            "plasma: no part silhouette given - the part is read from the picked contours by nesting, and the leads and the kerf law are judged against it"
+          ],
+          "plasma": {
+            "kerf": 1.5,
+            "control_comp": false,
+            "pierce_height": 3.8,
+            "pierce_delay": 0.4,
+            "auto_feed": false,
+            "reversed": false,
+            "torches": [
+              {
+                "contour": 0,
+                "role": "outer",
+                "on": 1,
+                "off": 5
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "PT-KERF-150",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "kind": "tool",
+      "tool": {
+        "kind": "torch",
+        "diameter": 1.5,
+        "corner_r": 0.0,
+        "tip_angle": 0.0,
+        "pitch": 0.0,
+        "nose_radius": 0.0,
+        "width": 0.0,
+        "flute_len": 10.0,
+        "shank_d": 30.0,
+        "shank_len": 100.0,
+        "holder_d": 0.0,
+        "holder_len": 0.0,
+        "material_group": "mild steel",
+        "rpm": 0.0,
+        "feed": 2500.0,
+        "center_cutting": false,
+        "number": 1
+      }
+    },
+    {
+      "name": "Stock",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rev": 1,
+      "kind": "stock",
+      "stock": {
+        "box": {
+          "dx": 200.0,
+          "dy": 150.0,
+          "dz": 6.0
+        }
+      }
+    },
+    {
+      "name": "plate",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "kind": "sketch",
+      "sketch": {
+        "insunits": 1,
+        "unit": 1,
+        "join_tolerance": 0.01,
+        "layers": [
+          "0",
+          "holes"
+        ],
+        "primitives": [
+          {
+            "line": {
+              "layer": 0,
+              "a": [
+                0.0,
+                0.0
+              ],
+              "b": [
+                101.6,
+                0.0
+              ]
+            }
+          },
+          {
+            "line": {
+              "layer": 0,
+              "a": [
+                101.6,
+                0.0
+              ],
+              "b": [
+                101.6,
+                76.19999999999999
+              ]
+            }
+          },
+          {
+            "line": {
+              "layer": 0,
+              "a": [
+                101.6,
+                76.19999999999999
+              ],
+              "b": [
+                0.0,
+                76.19999999999999
+              ]
+            }
+          },
+          {
+            "line": {
+              "layer": 0,
+              "a": [
+                0.0,
+                76.19999999999999
+              ],
+              "b": [
+                0.0,
+                0.0508
+              ]
+            }
+          },
+          {
+            "circle": {
+              "layer": 1,
+              "c": [
+                50.8,
+                38.099999999999994
+              ],
+              "r": 12.7
+            }
+          }
+        ],
+        "entities": 5,
+        "vertices": 0
+      }
+    }
+  ]
+}

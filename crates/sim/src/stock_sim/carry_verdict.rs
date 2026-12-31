@@ -32,13 +32,29 @@ impl Body {
         tol: f64,
         credit: impl FnOnce(&mut Deviation, &Dexel),
     ) -> Result<Deviation, StockError> {
+        self.deviate_with_credits(facets, tol, credit, |_, _, _| {})
+    }
+
+    /// Credit declared top cuts on the current top face and declared earlier
+    /// cuts on the mirrored underside (`mirror`, `flipped`) before combining
+    /// the two face verdicts.
+    ///
+    /// # Errors
+    /// A non-finite tolerance.
+    pub fn deviate_with_credits(
+        &self,
+        facets: &[Triangle],
+        tol: f64,
+        credit_top: impl FnOnce(&mut Deviation, &Dexel),
+        credit_bot: impl FnOnce(&mut Deviation, &Dexel, &[Triangle]),
+    ) -> Result<Deviation, StockError> {
         if let Some(h) = self.dex.history.as_ref().filter(|h| h.active) {
             let mut current = h.read(self.floor_judged()).map_err(StockError::Invalid)?;
             current.dex.history = None;
-            return current.deviate_with_top_credit(facets, tol, credit);
+            return current.deviate_with_credits(facets, tol, credit_top, credit_bot);
         }
         let mut top = deviate(&self.dex, facets, tol)?;
-        credit(&mut top, &self.dex);
+        credit_top(&mut top, &self.dex);
         if !self.floor_judged() {
             return Ok(top);
         }
@@ -47,6 +63,7 @@ impl Body {
         let mirror = Dexel::from_grid(d.x0, d.y0, d.cell, d.nx, d.ny, -d.stock_z, neg);
         let flipped: Vec<Triangle> = facets.iter().map(mirror_z).collect();
         let mut bot = deviate(&mirror, &flipped, tol)?;
+        credit_bot(&mut bot, &mirror, &flipped);
         let back = |p: Option<Point3>| p.map(|p| Point3::new(p.x, p.y, -p.z));
         bot.max_rest_at = back(bot.max_rest_at);
         bot.max_gouge_at = back(bot.max_gouge_at);

@@ -4,6 +4,8 @@ description: Runs a verification gate (cargo test / clippy / heavy release lanes
 model: sonnet
 ---
 
+Read first: `docs/process/testing.md` (AGENTS.md **Process layers**).
+
 You run test gates for a Rust CAM workspace. You verify; you never change code.
 
 Rules:

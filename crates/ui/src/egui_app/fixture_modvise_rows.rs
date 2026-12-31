@@ -17,7 +17,7 @@ use camcraft_app::{fixture, model, units};
 use crate::state::{CommandKind, State};
 
 use super::fields::num_row;
-use super::layout::prop_row;
+use super::layout::{Look, Seg, kit_segments, prop_row};
 
 /// The "Add mod vise pair…" section of plate `name` (grid `def`).
 pub(super) fn pair_rows(ui: &mut Ui, state: &mut State, name: &str, def: &PlateDef) {
@@ -34,7 +34,7 @@ pub(super) fn pair_rows(ui: &mut Ui, state: &mut State, name: &str, def: &PlateD
                 }
             }
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let l = ui.label("Fixed jaw at row");
             egui::ComboBox::from_id_salt(("mod-vise-row", name)).selected_text(plate::row_letters(draft.row)).show_ui(ui, |ui| {
                 for r in 0..g.rows {
@@ -52,11 +52,9 @@ pub(super) fn pair_rows(ui: &mut Ui, state: &mut State, name: &str, def: &PlateD
             .response
             .labelled_by(l.id);
         });
-        ui.horizontal(|ui| {
-            ui.label("Jaw faces");
-            for (q, label) in ["+Y", "-X", "-Y", "+X"].iter().enumerate() {
-                ui.radio_value(&mut draft.quarter, q as u8, *label);
-            }
+        prop_row(ui, "Jaw faces", |ui| {
+            let opts = [Seg::new(0_u8, "+Y"), Seg::new(1, "-X"), Seg::new(2, "-Y"), Seg::new(3, "+X")];
+            kit_segments(ui, "Jaw faces", &mut draft.quarter, &opts, Look::Fill);
         });
         ui.checkbox(&mut draft.soft, "Soft jaws");
         ui.label(

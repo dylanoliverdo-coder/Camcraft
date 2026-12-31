@@ -6,6 +6,9 @@
 
 use egui::{Button, Color32, Response, Stroke, Ui, Visuals};
 
+use crate::pick_collectors::Collector;
+use crate::pick_home;
+
 /// Fill of a pick button: the selection fill armed, a faint tint idle.
 pub(super) fn pick_fill(v: &Visuals, armed: bool) -> Color32 {
     let base = v.selection.bg_fill;
@@ -16,6 +19,29 @@ pub(super) fn pick_fill(v: &Visuals, armed: bool) -> Color32 {
 pub(super) fn pick_button(ui: &mut Ui, armed: bool, text: impl Into<egui::WidgetText>) -> Response {
     let button = pick_widget(ui, armed, text);
     ui.add(button)
+}
+
+/// The Pick button of `pick`: armed, it says that its page draws it
+/// (`pick_home::drawn`), and so keeps its pick alive.
+pub(super) fn collect_button(ui: &mut Ui, pick: Collector, armed: bool, text: impl Into<egui::WidgetText>) -> Response {
+    if armed {
+        pick_home::drawn(ui, pick);
+    }
+    pick_button(ui, armed, text)
+}
+
+/// The same for a caller that sizes it (`add_sized`).
+pub(super) fn collect_widget<'a>(ui: &Ui, pick: Collector, armed: bool, text: impl Into<egui::WidgetText>) -> Button<'a> {
+    if armed {
+        pick_home::drawn(ui, pick);
+    }
+    pick_widget(ui, armed, text)
+}
+
+/// The line under the armed control of `pick` that has no Pick button.
+pub(super) fn collect_line(ui: &mut Ui, pick: Collector, words: &str) {
+    pick_home::drawn(ui, pick);
+    ui.label(words);
 }
 
 /// The styled button itself, for a caller that sizes it (`add_sized`).
@@ -29,7 +55,7 @@ pub(super) fn pick_widget<'a>(ui: &Ui, armed: bool, text: impl Into<egui::Widget
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::Harness;
+    use crate::egui_app::test_harness::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
 
     #[test]

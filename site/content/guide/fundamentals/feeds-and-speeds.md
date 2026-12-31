@@ -56,16 +56,45 @@ On an operation's **Feeds** tab:
   through the tool's diameter: m/min in a millimetre document, surface
   feet per minute (SFM) in an inch one. The speed lives on the tool.
 - **Feed** and **Plunge feed** are separate numbers on the operation.
+- A new milling operation takes its feed from its tool: the cutting-data row for
+  the material of the stock, else the feed that the tool states, 1200 mm/min at
+  most. The plunge feed is a quarter of the feed, 300 mm/min at most. When the
+  tool or the material changes, the two change too. A feed that you type stays,
+  unless the new tool has a row for the material: then the feed is that of the
+  row. A feed that a row has lowered does not go up again until the tool has a row
+  for the new material. When the tool states no feed, the operation runs 1200 and 300
+  and a warning says it. When the tool (or its row for the material) states less than
+  10 mm/min, the program does not post until you type the feed and the plunge feed of
+  the operation; until then the page shows the start values. A Face runs a feed of less
+  than 10 too. A Slot Undercut runs 1200 at most, also with a row. A Drill and a Thread take
+  the full feed of the tool. One line in **Cutting data** says where the values
+  come from; click it to see the stock, which states the material.
+- When a tool has no values for the material, the operation page and
+  **Issues** say it.
 - **Climb milling** is a check box (see
   [Toolpath strategy](@/guide/fundamentals/toolpath-strategy.md)).
-- The **Cutting data** group holds the document's workpiece material, the
-  tool's edge material (HSS or carbide) and flute count. With all three
-  stated, **Suggest feeds & speeds** shows a starting rpm and feed from
-  the formulas above. Nothing changes until you click **Apply
-  suggestion**, and the apply is one undoable step.
+- The **Cutting data** group shows the tool's edge material (HSS or carbide)
+  and flute count. With these and the material of the stock stated,
+  **Suggested** shows a starting rpm and feed from the formulas above.
+  **Use suggestion** gives them to this operation only. **Save in the tool**
+  writes them in the row of the tool for the material of the stock, as you can
+  do in the tool library: each operation on it in that material that has no
+  speed of its own runs the speed. Each click is one undoable step. A Drill, a
+  Thread and a turning operation have the one button **Apply suggestion**.
+- `camcraft-tools speeds` refuses a tool diameter that is zero, negative,
+  not finite or above 1000 mm, and a diameter so small that the spindle
+  speed or the feed overflows. It prints no figure then. The refusal names
+  the tool material and the diameter. The command takes a diameter above 0
+  and up to 1000 mm. The tool library's **Suggest feeds and speeds** also
+  refuses a diameter that is not above zero.
 - The suggestion's numbers come from a small built-in table of workpiece
-  groups (steel, stainless, cast iron, non-ferrous, plastics) with
+  groups, including metals, plastics and wood-based router materials, with
   conservative starting values. They are a starting point, not a limit.
+  The suggestion keeps to the spindle limit of the setup's machine. With
+  no machine mounted, it keeps to the limit of the default machine file,
+  which is the one the post checks the setup against, so the suggested
+  rpm posts. The notes then say so ("no machine is mounted on this setup:
+  the post checks it against the default machine file").
   The table does not speak for every tool kind: it says so by name when it
   cannot suggest.
 - Chip thinning compensation is applied only where the operation states an
@@ -81,12 +110,14 @@ whose estimated spindle power exceeds the machine's stated power (only when
 the machine, material, flutes and engagement are all stated; CamCraft makes no
 claim from an unstated number).
 
-A lathe setup can also state a **workholding rpm limit** (the chuck or
-collet rating). Under constant surface speed the rpm ceiling becomes the
-lowest of the machine's, the tool's and the workholding's. Under constant
-rpm, an operation over that limit is refused by name, not capped, because
-the cut was planned at that speed. The limit is lathe-only; mill setups
-have no equivalent setting. See [Setups](@/guide/set-up/setups.md) and
+A setup that turns the workpiece can also state a **workholding rpm limit**
+(the chuck or collet rating). Under constant surface speed the rpm ceiling
+becomes the lowest of the machine's, the tool's and the workholding's.
+Under constant rpm, an operation over that limit is refused by name, not
+capped, because the cut was planned at that speed. This includes
+part-in-spindle turning on a mill, which requires the collet rating.
+Ordinary milling does not turn the workpiece. See
+[Setups](@/guide/set-up/setups.md) and
 [Workholding](@/guide/set-up/workholding.md).
 
 CamCraft does not measure sound or chip colour and does not model machine

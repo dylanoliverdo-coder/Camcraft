@@ -8,13 +8,14 @@ use camcraft_app::setup_post_options;
 use egui::accesskit::Role;
 use egui::Vec2;
 use egui_kittest::kittest::Queryable;
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 
-use crate::state::{CommandKind, SetupPage, State, UiTarget};
+use crate::state::{CommandKind, State};
 
 fn frame(ui: &mut egui::Ui, st: &mut State) {
     st.drain_actions();
-    super::pages::properties(ui, st, &super::theme::current());
+    // #6571: the post options live in the Post process window.
+    super::post_process_window::window(ui.ctx(), st);
 }
 
 /// A real click on "Write tool list" of the Setup -> Post page, in a window
@@ -24,7 +25,7 @@ fn setup_post_page_option_checkbox_is_clickable_when_the_page_scrolls() {
     let mut state = State::new();
     state.pending.push_back(CommandKind::CreateSetup { name: None, datum_from: None });
     state.drain_actions();
-    state.ui_target = UiTarget::SetupNode("Setup1".into(), SetupPage::Post);
+    state.open_post_window("Setup1");
     let mut h = Harness::builder().with_size(Vec2::new(500.0, 420.0)).build_ui_state(frame, state);
     h.run();
     h.get_by_label_contains("Post script options").scroll_to_me();

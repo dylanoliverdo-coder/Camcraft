@@ -6,6 +6,8 @@
 //!
 //! Gate map (M4.4): covers cl::cl, app::commands, app::fixture, sim::fixture, geometry::geo2d, app::geometry, app::machine, post::machine, app::model, app::operation, app::posting, app::schema, app::setup, geometry::geometry::stock, tools::tools, sim::verify, app::world.
 
+#[path = "common/moved_fixture.rs"]
+mod moved_fixture;
 use camcraft_app::cl::{Move, MoveKind, Toolpath};
 use camcraft_app::commands::{
     AddTool, CommandError, CreateOperation, CreateSetup, DeleteEntity, DeleteFixture, GenerateOperation,
@@ -56,7 +58,7 @@ fn face_world() -> (flecs_ecs::prelude::World, History) {
             "Face1",
             "EM-0400-2FL",
             SrcRef::Stock,
-            OpParams::Face { holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
+            OpParams::Face { floor_stock: 0.0, holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
                 stepover: 3.0,
                 clearance_z: Height::fixed(25.0),
                 cut_z: Height::fixed(19.5),
@@ -453,12 +455,17 @@ fn cutting_below_the_reachable_z_hits_the_table_and_above_it_is_clean() {
     // shank band [-74, -34] stays wholly above it. The flute itself is
     // in the steel - reported as "flute", never smuggled through the
     // old label that called every band-fallback hit a "shank".
+    // The shank is 74 mm deep in the uncut block there: that is the
+    // stock's own word (#9000), beside the steel's.
     assert_eq!(
         verify(&beyond, &ctx(&region, &tool, &boxes, None)),
-        vec![Warning::FixtureHit {
-            at: 0,
-            fixture_part: FixturePart::Flute,
-        }]
+        vec![
+            Warning::ShankHit { at: 0, part: false, point: None, short_mm: 0.0 },
+            Warning::FixtureHit {
+                at: 0,
+                fixture_part: FixturePart::Flute,
+            },
+        ]
     );
 }
 
@@ -836,13 +843,11 @@ fn a_moved_vise_blocks_the_post_without_staling_anything() {
             "Vise1",
             // Far above the tallest band the tool stack can ever
             // sweep - no z overlap at any move, from any law point.
-            Location {
-                pos: p(0.0, 400.0, 200.0),
-                ..Location::default()
-            },
+            Location { pos: p(0.0, 400.0, 200.0), ..Location::default() },
         )
         .expect("moved clear"),
     );
+    moved_fixture::confirm(&world, &mut history, "Face1");
     assert_eq!(operation::status_of(&world, &op), OpStatus::Ok);
     assert!(
         posting::verification_gate(&world).is_empty(),

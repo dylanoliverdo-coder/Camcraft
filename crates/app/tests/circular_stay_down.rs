@@ -90,7 +90,17 @@ fn circular_world(stepover: f64, climb: bool) -> flecs_ecs::prelude::World {
 #[test]
 fn circular_stay_down_keeps_stock_entry_safe_and_does_not_gouge() {
     for climb in [true, false] {
-        for (stepover, rings) in [(1.0, 1), (0.5, 2)] {
+        // One ring, then two (#3755: the rings of a level link at depth).
+        // The ring law (#7576 review, #3756) re-proves every stay-down
+        // level link: its chord crosses no ring circle of the level
+        // between its ends. At stepover 0.5 the Ramp entry's return to
+        // the next ring is radial and crosses the inner ring circle
+        // between its ends, so the law refuses every level link: four
+        // named lifts plus the final level's retraction (five lifts,
+        // #6797 precedent). At stepover 1.0 the one ring's return stands
+        // on its own ring circle and stays down: one lift. Both turns of
+        // the climb agree; the simulation below proves no gouge either way.
+        for (stepover, expected_lifts) in [(1.0, 1usize), (0.5, 5usize)] {
             let world = circular_world(stepover, climb);
             let entity = model::find_by_name(&world, "Circular").expect("operation entity");
             let cached = model::toolpath_of(&world, &entity).expect("generated path");
@@ -117,8 +127,8 @@ fn circular_stay_down_keeps_stock_entry_safe_and_does_not_gouge() {
                 .collect();
             assert_eq!(
                 lifts.len(),
-                rings,
-                "only a ring's final level retracts: {lifts:?}"
+                expected_lifts,
+                "ring-law lifts at stepover {stepover}, climb {climb}: {lifts:?}"
             );
             let simulation =
                 simulate_document(&world).expect("a verified circular program simulates");

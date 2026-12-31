@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Regenerate rough-finish.obj, the model of the catalog case 3d/rough-finish.
 
-The part is an original CamCraft fixture: a 50 x 50 x 8 mm plate with a
-spherical dome on top. The dome has a 36 mm base diameter and is 10 mm
-high, so the top of the part is at Z18.
+The part is an original CamCraft fixture: a 32 x 32 x 8 mm plate with a
+spherical dome on top. The dome has a 20 mm base diameter and is 6 mm
+high, so the top of the part is at Z14. The model is small so that the
+case fits the slow-runner debug budget (#4514).
 
 Method: the solid is a height field over a regular XY grid. The top is
 z = h(x, y) at each grid node, cut in two triangles per cell. The bottom is
@@ -19,12 +20,12 @@ Usage: python gen_rough_finish_obj.py [output.obj]
 import math
 import sys
 
-HALF = 25.0           # half side of the square plate
+HALF = 16.0           # half side of the square plate
 PLATE = 8.0           # plate thickness
-DOME_A = 18.0         # dome base radius
-DOME_H = 10.0         # dome height
+DOME_A = 10.0         # dome base radius
+DOME_H = 6.0          # dome height
 SPHERE_R = (DOME_A ** 2 + DOME_H ** 2) / (2.0 * DOME_H)
-N = 40                # grid cells per side (1.25 mm)
+N = 32                # grid cells per side (1.0 mm)
 
 
 def height(x, y):
@@ -87,7 +88,7 @@ def write(tris, path):
             face.append(index[p])
         faces.append(face)
     with open(path, "w", newline="\n") as f:
-        f.write("# rough-finish: 50 x 50 x 8 mm plate with a 36 mm x 10 mm spherical dome\n")
+        f.write("# rough-finish: 32 x 32 x 8 mm plate with a 20 mm x 6 mm spherical dome\n")
         for v in verts:
             f.write("v {:g} {:g} {:g}\n".format(*v))
         for face in faces:

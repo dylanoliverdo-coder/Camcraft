@@ -47,6 +47,7 @@ fn opened() -> State {
         hand: ThreadHand::Right,
         external: false,
         passes: camcraft_app::machining2d::ThreadPasses::default(),
+        insert: None,
         picks: Default::default(),
     };
     state.history.execute(
@@ -160,7 +161,7 @@ fn the_pass_control_rows_edit_the_draft_and_apply_undoes() {
     use camcraft_app::machining2d::PassSchedule;
     let mut harness = page(opened());
     harness.run();
-    for label in ["Decreasing", "Equal", "Finishing pass depth", "Spring passes", "Depth allowance"] {
+    for label in ["Decreasing", "Equal", "Finishing pass depth", "Spring passes", "Starts", "Depth allowance"] {
         assert!(harness.query_by_label(label).is_some(), "the Passes tab shows {label}");
     }
     harness.get_by_label("Decreasing").click();
@@ -173,7 +174,7 @@ fn the_pass_control_rows_edit_the_draft_and_apply_undoes() {
     let st = harness.state_mut();
     st.op_tab = super::op_tabs::SEC_FEEDS;
     harness.run();
-    harness.get_by_label("M4 (counter-clockwise)").click();
+    harness.pick_choice("Spindle", "M4 (counter-clockwise)");
     harness.run();
     harness.get_by_label("Left-hand-cut thread mill").click();
     harness.run();
@@ -187,4 +188,41 @@ fn the_pass_control_rows_edit_the_draft_and_apply_undoes() {
     st.drain_actions();
     let got = passes(harness.state());
     assert!(!got.spindle_reverse && !got.cutter_left, "Ctrl+Z restores M3: {got:?}");
+}
+
+/// #4740: the Passes tab shows the start count; a draft of two starts is
+/// committed by Apply as one undo step.
+#[test]
+fn the_starts_row_commits_with_apply_and_undoes() {
+    let mut state = opened();
+    if let OpParams::Thread { passes, .. } = &mut state.op_ui.params {
+        passes.starts = 2;
+    }
+    let mut harness = page(state);
+    harness.run();
+    assert!(harness.query_by_label("Starts").is_some(), "the Passes tab shows the start count");
+    assert_eq!(passes(harness.state()).starts, 1, "the world waits for Apply");
+    harness.get_by_label("Apply").click();
+    harness.run();
+    harness.state_mut().drain_actions();
+    assert_eq!(passes(harness.state()).starts, 2, "Apply committed two starts");
+    let st = harness.state_mut();
+    st.pending.push_back(CommandKind::Undo);
+    st.drain_actions();
+    assert_eq!(passes(harness.state()).starts, 1, "Ctrl+Z restores the single start");
+}
+
+/// #6302: each Hand option of the thread page writes its own hand: the
+/// hand that Apply stores is the hand that was picked.
+#[test]
+fn each_hand_option_of_the_thread_page_writes_its_own_hand() {
+    let mut h = page(opened());
+    h.run();
+    for (label, hand) in [("Left hand", ThreadHand::Left), ("Right hand", ThreadHand::Right)] {
+        h.pick_choice("Hand", label);
+        h.get_by_label("Apply").click();
+        h.run();
+        h.state_mut().drain_actions();
+        assert_eq!(thread(h.state()).1, hand, "{label}");
+    }
 }

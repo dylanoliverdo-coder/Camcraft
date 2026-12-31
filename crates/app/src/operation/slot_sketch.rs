@@ -1,7 +1,8 @@
 //! #1868: the Slot and the Trochoidal Slot read off picked DXF sketch
 //! chains. One closed line-arc slot outline is the room (its ends and
 //! width seed the slot); one open straight chain is the centerline (its
-//! ends seed the slot, the typed width stands). Every other pick is
+//! ends seed the slot, the typed width stands). #2912: one open line-arc
+//! chain is a curved centerline (`slot_sketch_path`). Every other pick is
 //! refused by name - a slot is never guessed from an outline that is
 //! not one.
 //!
@@ -12,7 +13,7 @@
 use flecs_ecs::prelude::World;
 
 use crate::geo2d::{Loop, Point2, Region};
-use crate::machining2d::{GenError, SlotBound};
+use crate::machining2d::{CenterPath, CenterPiece, GenError, SlotBound};
 
 use super::contour_sketch_pick::{transform_chain_pts, visit_src_chains};
 use super::{GeoSel, OpParams, SrcRef};
@@ -50,26 +51,35 @@ fn bare(e: &GenError) -> String {
 }
 
 fn resolve(world: &World, items: &[GeoSel]) -> Result<SlotBound, GenError> {
-    let mut chains: Vec<(String, bool, Vec<Point2>)> = Vec::new();
+    type Chain = (String, bool, Vec<Point2>, Result<Vec<CenterPiece>, GenError>);
+    let mut chains: Vec<Chain> = Vec::new();
     visit_src_chains(world, &SrcRef::Selection(items.to_vec()), |entity, pose, chain, label| {
         let Some(pose) = pose else {
             return Err(GenError::Invalid(format!("DXF profile '{entity}' has no stock to lie on - set up stock first")));
         };
-        chains.push((label, chain.is_closed(), transform_chain_pts(pose, &chain.sample(SAMPLE_TOL))?));
+        let pieces = super::slot_sketch_path::pieces_of(pose, chain);
+        chains.push((label, chain.is_closed(), transform_chain_pts(pose, &chain.sample(SAMPLE_TOL))?, pieces));
         Ok(())
     })?;
-    let [(label, closed, pts)] = chains.as_slice() else {
+    let [(label, closed, pts, pieces)] = chains.as_slice() else {
         return Err(GenError::Invalid(format!(
             "a slot on a DXF profile cuts one chain, and this selection has {} chains - pick one closed slot outline or one open centerline for each operation",
             chains.len()
         )));
     };
     if !*closed {
-        return SlotBound::from_centerline(pts).map_err(|e| GenError::Invalid(format!("{label}: {}", bare(&e))));
+        // A straight chain keeps the #1868 room to the bit; any other
+        // open chain is a curved centerline, or refused by name.
+        return SlotBound::from_centerline(pts)
+            .or_else(|_| match pieces {
+                Ok(p) => CenterPath::new(p.clone()).and_then(SlotBound::from_path),
+                Err(e) => Err(GenError::Invalid(bare(e))),
+            })
+            .map_err(|e| GenError::Invalid(format!("{label}: {}", bare(&e))));
     }
     let not_slot = |why: String| {
         GenError::Invalid(format!(
-            "{label} is not a slot outline: {why} - pick a closed line-arc slot loop (two parallel sides and two half-circle ends) or an open straight centerline"
+            "{label} is not a slot outline: {why} - pick a closed line-arc slot loop (two parallel sides and two half-circle ends) or an open centerline"
         ))
     };
     let ring = Loop::new(pts.clone()).map_err(|e| not_slot(e.to_string()))?;

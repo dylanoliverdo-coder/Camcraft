@@ -26,7 +26,9 @@ pub(super) fn offer_view(world: &World, declared: Option<&str>) -> Value {
         Some(s) => format!(
             "set_setup_post {{\"setup\": \"{s}\", \"post\": \"{name}\"}} takes it as one undo step; until then the setup posts with its own post"
         ),
-        None => format!("post with \"post\": \"{name}\" uses it for one program; add_setup, then set_setup_post, keeps it"),
+        None => format!(
+            "select_post {{\"post\": \"{name}\"}} sets the document post as one undo step. Pass \"post\": \"{name}\" to post for one program."
+        ),
     };
     json!({ "post": name, "why": why, "hint": hint })
 }

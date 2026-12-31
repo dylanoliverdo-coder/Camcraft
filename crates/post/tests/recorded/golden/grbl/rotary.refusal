@@ -1,2 +1,2 @@
 ; grbl.cps refused rotary: 1 warning(s), the program is never released
-warning: tilted move - the Grbl 1.1 post is 3-axis and has no rotary or RTCP output
+warning: operation Index: tilt A30 B0 - TILT-HEAD 5-AXIS has its A axis in the head, so the part does not turn; the Grbl 1.1 post writes the positions of a part that a table turns; select a post for a tilting head (Fanuc or Doosan DNM) on a control with tool tip control (RTCP)

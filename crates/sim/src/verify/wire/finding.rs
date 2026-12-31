@@ -62,7 +62,17 @@ pub enum WireFinding {
     Unsupported { z: f64, side: CutSide, at: Point2 },
     /// The main cut of a tabbed path already frees a piece: the tabs do
     /// not hold it (#539).
-    TabsDoNotHold { z: f64, at: Point2 },
+    /// `scrap`: a punch's cut where no freed piece holds the product, so
+    /// the punch is held and the main cut frees only loose scrap (#8347).
+    TabsDoNotHold { z: f64, at: Point2, scrap: bool },
+    /// The main cut splits the clamped plate, and the piece that carries
+    /// the product does not hang on clearly more than half of it: nothing
+    /// states which part is clamped, so the post is refused (#8347).
+    HeldByCutOffSteel { z: f64, at: Point2 },
+    /// The piece that carries the product hangs only on steel that is
+    /// nowhere one kerf width deep between the kerf and the stock's edge
+    /// (#8347).
+    HeldByThinSteel { z: f64, at: Point2 },
     /// A burnout (#540) frees a piece: a core is left to drop.
     Core { z: f64, at: Point2, area: f64 },
 }
@@ -125,16 +135,28 @@ impl WireFinding {
                 match side {
                     CutSide::Die => "slug",
                     CutSide::Punch => "punch",
-                    CutSide::Open => "piece",
+                    CutSide::Open | CutSide::Centre => "piece",
                 },
                 at.x,
                 at.y
             ),
-            WireFinding::TabsDoNotHold { z, at } => format!(
+            WireFinding::TabsDoNotHold { z, at, scrap: true } => format!(
+                "slug: the main cut frees a loose scrap piece near X{:.3} Y{:.3} at Z{z:.3} - steel the kerf and the plate edge cut off from the clamped plate; the tabs hold the part but this piece drops loose, so the post is refused",
+                at.x, at.y
+            ),
+            WireFinding::TabsDoNotHold { z, at, scrap: false } => format!(
                 "slug: the main cut already frees the piece near X{:.3} Y{:.3} at Z{z:.3} - the tabs do not hold it; place them on the cut that encloses it",
                 at.x, at.y
             ),
-            WireFinding::WrongSlug { z, side: CutSide::Open, at, .. } => format!(
+            WireFinding::HeldByCutOffSteel { z, at } => format!(
+                "slug: the main cut splits the stock, and the piece near X{:.3} Y{:.3} at Z{z:.3} does not hang on clearly the greater part of it - that part can be loose; use a stock that the cut does not split, or place the tabs on the part that is greater by more than the kerf takes",
+                at.x, at.y
+            ),
+            WireFinding::HeldByThinSteel { z, at } => format!(
+                "slug: the piece near X{:.3} Y{:.3} at Z{z:.3} hangs only on thin steel - the stock around the cut is nowhere more than one kerf width from both the kerf and the stock's edge; use a larger stock, so the steel around the cut is deeper than one kerf width",
+                at.x, at.y
+            ),
+            WireFinding::WrongSlug { z, side: CutSide::Open | CutSide::Centre, at, .. } => format!(
                 "slug: an open run frees a piece near X{:.3} Y{:.3} at Z{z:.3} - an open run closes no slug",
                 at.x, at.y
             ),

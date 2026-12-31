@@ -12,14 +12,16 @@ edit **Target**. Keep the executable path in quotes and add the option after
 the closing quote. For example, replacing the path with your installation:
 
 ```text
-"C:\CamCraft\camcraft-ui.exe" --gpu-backend dx12
+"C:\CamCraft\camcraft-ui.exe" --gpu-backend vulkan
 ```
 
 Click **Apply** and start that shortcut. Try one backend at a time:
 
+- `--gpu-backend vulkan` uses Vulkan. On an integrated AMD adapter, CamCraft
+  already tries Vulkan before Direct3D 12. If the screen goes black on
+  automatic selection, start with this option.
 - `--gpu-backend dx12` uses Direct3D 12, Windows' native graphics interface.
-- `--gpu-backend vulkan` uses Vulkan, an alternative graphics interface
-  provided by a compatible graphics driver.
+  A discrete card, and a hybrid laptop, still try this backend first.
 - `--gpu-backend gl` uses OpenGL, another graphics interface that can help
   when a driver has trouble with the other backends.
 
@@ -88,26 +90,25 @@ Information**. The report describes your graphics hardware and drivers.
 It includes the **PC name**. Read the report before sharing and remove
 personal information you do not want to publish.
 
-This version writes diagnostics to the launching terminal; it does not yet
-save an automatic persistent log file. To capture a log, open **Command
-Prompt** (`cmd.exe`) and run the following, using your executable's path:
+CamCraft keeps a log file, `%APPDATA%\camcraft\camcraft.log`, and writes
+the same diagnostics to a launching terminal. Each start adds to the file.
+To find it, press **Windows+R**, type `%APPDATA%\camcraft` and press
+**Enter**.
+
+To try a different graphics backend, open **Command Prompt** (`cmd.exe`)
+and run the following, using your executable's path:
 
 ```bat
-cd /d "%USERPROFILE%"
-"C:\CamCraft\camcraft-ui.exe" --gpu-backend dx12 2> camcraft-log.txt
+"C:\CamCraft\camcraft-ui.exe" --gpu-backend vulkan
 ```
 
-Reproduce the problem and close CamCraft. The file is
-`%USERPROFILE%\camcraft-log.txt`, in your Windows user folder. This command
-replaces an existing file of that name. Inspect it for personal information
-before sharing. A whole-PC freeze may prevent the final messages being
-written. Automatic file logging is tracked in
-[#2421](https://github.com/NeoTech/Camcraft/issues/2421); its location will
-need documenting when that feature ships.
+Reproduce the problem and close CamCraft. Inspect the log for personal
+information before sharing it. A whole-PC freeze may prevent the final
+messages being written.
 
 Send the report and available log in a
 [GitHub issue](https://github.com/NeoTech/Camcraft/issues) or the
-[CamCraft Discord](https://discord.gg/bBWjkAgX5). Reports there may be public.
+[CamCraft Discord](https://discord.gg/XFPrDqday4). Reports there may be public.
 
 ## Windows on ARM and virtual machines
 

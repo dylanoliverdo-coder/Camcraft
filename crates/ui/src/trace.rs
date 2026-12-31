@@ -28,6 +28,9 @@ mod eye_geom;
 // The CPU-comparable readback waits on the device: native only (#31).
 #[cfg(not(target_arch = "wasm32"))]
 mod readback;
+// #5221: the work turn the traced stock rides (the camera carry and
+// the composite's uniform rows).
+mod turn;
 
 use egui_wgpu::wgpu;
 use wgpu::util::DeviceExt;

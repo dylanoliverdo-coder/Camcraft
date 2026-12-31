@@ -34,6 +34,16 @@ pub enum MachineSource {
 }
 
 impl MachineSource {
+    /// The shipped library entry of that picker name, or the refusal of a
+    /// name that the library does not have.
+    pub fn builtin(name: &str) -> Result<Self, String> {
+        posting::MACHINES
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(n, _)| Self::Builtin(n))
+            .ok_or_else(|| format!("machine {name} is not in the built-in library"))
+    }
+
     /// The words the pane shows for the source.
     #[must_use]
     pub fn label(&self) -> String {
@@ -74,6 +84,10 @@ pub struct MachineEntry {
     /// The built-in posts that serve this machine's kind
     /// (`posting::post_serves`); empty when the kind is unknown.
     pub posts: Vec<&'static str>,
+    /// The post that the file itself names (`controller.post`, #2374), by
+    /// its name today; `None` when the file names none. Not a check: a
+    /// mount still judges the name (`post_source::named_by`).
+    pub named_post: Option<String>,
     /// The read-only property sheet, grouped.
     pub groups: Vec<PropGroup>,
     /// Empty = the file validates clean.
@@ -92,12 +106,8 @@ impl MachineEntry {
     /// mounted names that (assigning it again would be a no-op command).
     #[must_use]
     pub fn assign_block(&self, world: &World) -> Option<String> {
-        if let Some(first) = self.refusals.first() {
-            let more = match self.refusals.len() {
-                1 => String::new(),
-                n => format!(" (and {} more)", n - 1),
-            };
-            return Some(format!("fails validation - {first}{more}"));
+        if let Some(why) = failed(&self.refusals) {
+            return Some(why);
         }
         if super::of(world).0 == self.source.mount_path() {
             return Some("it is already this setup's machine".to_owned());
@@ -121,11 +131,12 @@ impl MachineEntry {
         let posts: Vec<&'static str> = kind.map_or_else(Vec::new, |k| {
             posting::BUILTINS.iter().map(|(n, _)| *n).filter(|n| posting::post_serves(n, k)).collect()
         });
+        let named_post = parsed.as_ref().and_then(|m| m.post.as_deref()).map(|p| posting::aliases::current_name(p).to_owned());
         let groups = match (&raw, &parsed) {
             (Some(v), Some(m)) => super::sheet::groups(v, m, kind, &posts),
             _ => Vec::new(),
         };
-        Self { name: name.to_owned(), source, kind, axes, rotaries, units, posts, groups, refusals }
+        Self { name: name.to_owned(), source, kind, axes, rotaries, units, posts, named_post, groups, refusals }
     }
 
     /// Read an entry from a `.mch` file. An unreadable file is an
@@ -153,13 +164,25 @@ impl MachineEntry {
     }
 }
 
-/// Read and VALIDATE a catalogue machine for assignment (#384): the
+/// The sentence for a file with refusals: the first one, and how many more
+/// there are. `None` when the file validates clean.
+fn failed(refusals: &[Refusal]) -> Option<String> {
+    let first = refusals.first()?;
+    let more = match refusals.len() {
+        1 => String::new(),
+        n => format!(" (and {} more)", n - 1),
+    };
+    Some(format!("fails validation - {first}{more}"))
+}
+
+/// Read and VALIDATE a machine file for a mount (#384): the
 /// path the document records and the parsed machine, or why not - the
 /// file cannot be read, a library name is stale, or the first
 /// validation refusal. Read fresh, never trusted from a cached entry:
 /// the forgiving reader would otherwise mount a machine whose stated
-/// limits it quietly dropped. The commands' `from_catalogue` doors and
-/// the ui's routed mount share it.
+/// limits it quietly dropped. Each mount door of the commands reads
+/// here - the catalogue, a path and a library name (#9770) - and so does
+/// the ui's routed mount.
 pub fn read_for_assign(source: &MachineSource) -> Result<(String, super::Machine), String> {
     let text: String = match source {
         MachineSource::Builtin(name) => posting::builtin_machine_text(name)?.to_owned(),
@@ -167,8 +190,8 @@ pub fn read_for_assign(source: &MachineSource) -> Result<(String, super::Machine
             crate::session_files::read_machine(path).map_err(|e| format!("machine file {}: {e}", path.display()))?
         }
     };
-    if let Some(first) = validate_text(&text).first() {
-        return Err(format!("{} fails validation - {first}", source.mount_path()));
+    if let Some(why) = failed(&validate_text(&text)) {
+        return Err(format!("{} {why}", source.mount_path()));
     }
     let m = parse_mch(&text)?;
     Ok((source.mount_path(), m))
@@ -223,7 +246,36 @@ pub fn scan_dir(dir: &Path) -> Vec<MachineEntry> {
         .filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("mch")))
         .collect();
     paths.sort();
-    paths.iter().map(|p| MachineEntry::from_file(p)).collect()
+    read_files(paths)
+}
+
+/// The entries of `paths`, in order, read within the total limits of one scan.
+fn read_files(paths: Vec<PathBuf>) -> Vec<MachineEntry> {
+    let mut total = 0u64;
+    let mut out = Vec::with_capacity(paths.len());
+    for (i, p) in paths.into_iter().enumerate() {
+        let limit = if i >= crate::data_dir::MAX_SCAN_FILES {
+            Some(format!("{} files", crate::data_dir::MAX_SCAN_FILES))
+        } else if total >= crate::data_dir::MAX_SCAN_BYTES {
+            Some(format!("{} bytes", crate::data_dir::MAX_SCAN_BYTES))
+        } else {
+            None
+        };
+        // #8341: a file past a total limit keeps its row, which says why it was not read.
+        if let Some(limit) = limit {
+            let name = p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
+            let mut entry = MachineEntry::from_text(&name, MachineSource::File(p), "{}");
+            entry.refusals = vec![Refusal {
+                key: "file".to_owned(),
+                rule: format!("not read: the folder scan stopped at its limit of {limit}"),
+            }];
+            out.push(entry);
+            continue;
+        }
+        total = total.saturating_add(p.metadata().map_or(0, |m| m.len()));
+        out.push(MachineEntry::from_file(&p));
+    }
+    out
 }
 
 /// A catalogue entry's file text: a built-in's shipped text, a file's
@@ -241,13 +293,28 @@ pub fn text_of(source: &MachineSource) -> Result<String, String> {
 /// `.mch` in the user machines folder (#383; `store::user_dir`, or the
 /// folder the caller names), then the `.mch` the document has mounted
 /// from disk (Setup pane, "Load other") when it is not already listed,
-/// read fresh from that path.
+/// read fresh from that path. It does not know the files that the user
+/// loaded in an earlier session: [`enumerate_known`] lists those too.
 #[must_use]
 pub fn enumerate_with(world: &World, user_dir: Option<&Path>) -> Vec<MachineEntry> {
+    enumerate_known(world, user_dir, &[])
+}
+
+/// [`enumerate_with`], and after the user machines folder each file of
+/// `remembered` (`LibraryPrefs::machine_files`, #9427) that is there now and
+/// is not listed yet. A file that is gone has no row, as in a folder.
+#[must_use]
+pub fn enumerate_known(world: &World, user_dir: Option<&Path>, remembered: &[String]) -> Vec<MachineEntry> {
     let mut out = shipped_entries(&posting::machine_scan());
     if let Some(dir) = user_dir {
         out.extend(scan_dir(dir));
     }
+    let known: Vec<PathBuf> = remembered
+        .iter()
+        .map(PathBuf::from)
+        .filter(|p| p.is_file() && !out.iter().any(|e| matches!(&e.source, MachineSource::File(f) if f == p)))
+        .collect();
+    out.extend(read_files(known));
     // #2950: the session's own files (the browser's picks and drops).
     for name in crate::session_files::machine_names() {
         out.push(MachineEntry::from_file(Path::new(&name)));

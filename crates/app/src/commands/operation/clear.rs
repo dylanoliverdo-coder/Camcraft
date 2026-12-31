@@ -28,7 +28,7 @@ impl ClearToolpath {
         let Some(entity) = model::find_by_name(world, name) else {
             return Err(CommandError::NotFound(name.to_string()));
         };
-        let prev_operation = model::operation_of(world, &entity)
+        let prev_operation = model::stored_operation_of(world, &entity)
             .ok_or_else(|| CommandError::Invalid(format!("'{name}' is not an operation")))?;
         let prev_cache = model::toolpath_of(world, &entity).ok_or_else(|| {
             CommandError::Invalid(format!("'{name}' has no generated toolpath to clear"))

@@ -1,7 +1,7 @@
 //! #1868: Slot and Trochoidal Slot on DXF sketch chains - a closed
 //! line-arc slot outline seeds the ends and the width, an open straight
 //! chain seeds the ends of the centerline, and every other pick is
-//! refused by name.
+//! refused by name. #2912: an open line-arc chain is a curved centerline.
 //!
 //! Gate map (M4.4): covers app::operation (slot_sketch, slot_pick, job,
 //! generate, material_region), app::sketch_model, app::commands
@@ -41,6 +41,10 @@ const TOOL: &str = "EM-0400-2FL"; // 4 mm endmill
 /// - "bent": an open quarter arc, R 20 about (60, 40).
 /// - "plate": a closed rectangle 0..120 x 0..80.
 /// - "round": a circle, R 6 at (95, 55).
+/// - "curve" (#2912): an open line-arc centerline, (5, 25) -> (15, 25),
+///   a tangent quarter arc R 15 about (15, 40) to (30, 40), on to (30, 55).
+/// - "corner" (#2912): an open chain of two lines with a sharp 90 degree
+///   corner, (100, 20) -> (110, 20) -> (110, 35).
 const DXF: &str = "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n\
      0\nLINE\n8\nslot\n10\n45\n20\n20\n11\n75\n21\n20\n\
      0\nARC\n8\nslot\n10\n75\n20\n25\n40\n5\n50\n270\n51\n90\n\
@@ -54,6 +58,11 @@ const DXF: &str = "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSEC
      0\nARC\n8\nbent\n10\n60\n20\n40\n40\n20\n50\n0\n51\n90\n\
      0\nLWPOLYLINE\n8\nplate\n90\n4\n70\n1\n10\n0\n20\n0\n10\n120\n20\n0\n10\n120\n20\n80\n10\n0\n20\n80\n\
      0\nCIRCLE\n8\nround\n10\n95\n20\n55\n40\n6\n\
+     0\nLINE\n8\ncurve\n10\n5\n20\n25\n11\n15\n21\n25\n\
+     0\nARC\n8\ncurve\n10\n15\n20\n40\n40\n15\n50\n270\n51\n360\n\
+     0\nLINE\n8\ncurve\n10\n30\n20\n40\n11\n30\n21\n55\n\
+     0\nLINE\n8\ncorner\n10\n100\n20\n20\n11\n110\n21\n20\n\
+     0\nLINE\n8\ncorner\n10\n110\n20\n20\n11\n110\n21\n35\n\
      0\nENDSEC\n0\nEOF\n";
 
 fn run(world: &World, history: &mut History, cmd: Result<impl Command + 'static, CommandError>, what: &str) {
@@ -251,6 +260,112 @@ fn an_open_straight_chain_is_the_centerline_at_the_typed_width() {
     assert!(why.contains("are not the ends of the picked centerline"), "{why}");
 }
 
+/// The kind's seed at `width`.
+fn seed_wide(kind: OpType, w: f64) -> OpParams {
+    let mut params = seed(kind);
+    if let OpParams::Slot { width, .. } | OpParams::TrochoidalSlot { width, .. } = &mut params {
+        *width = w;
+    }
+    params
+}
+
+/// The "curve" layer's walk, finely sampled.
+fn curve_walk() -> Vec<Point2> {
+    let mut w = vec![Point2::new(5.0, 25.0)];
+    for k in 0..=900 {
+        let t = -std::f64::consts::FRAC_PI_2 + std::f64::consts::FRAC_PI_2 * f64::from(k) / 900.0;
+        w.push(Point2::new(15.0 + 15.0 * t.cos(), 40.0 + 15.0 * t.sin()));
+    }
+    w.push(Point2::new(30.0, 55.0));
+    w
+}
+
+/// The least distance from `p` to the polyline `pts`.
+fn off(p: Point2, pts: &[Point2]) -> f64 {
+    pts.windows(2)
+        .map(|w| {
+            let (a, b) = (w[0], w[1]);
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let l2 = dx * dx + dy * dy;
+            let t = if l2 > 0.0 { (((p.x - a.x) * dx + (p.y - a.y) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+            (p.x - a.x - t * dx).hypot(p.y - a.y - t * dy)
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// The farthest the cutter centre stands off `walk` while it cuts.
+fn reach(path: &Toolpath, walk: &[Point2], top: f64) -> f64 {
+    path.moves
+        .iter()
+        .filter(|m| m.kind != MoveKind::Rapid && m.to.z < top - 1e-6 && m.from.z < top - 1e-6)
+        .flat_map(|m| m.chords(1e-4))
+        .flat_map(|(p, q)| [p, q])
+        .map(|p| off(p, walk))
+        .fold(0.0, f64::max)
+}
+
+/// #2912: an open line-arc chain is the centerline; each slot kind follows
+/// it at the typed width and stays in the swept channel.
+#[test]
+fn a_curved_open_chain_is_the_centerline_at_the_typed_width() {
+    let (world, mut history) = sheet_world();
+    let walk = curve_walk();
+    let cases = [("S", OpType::Slot, 10.0, "slot_dxf_curved.cl"), ("T", OpType::TrochoidalSlot, 8.0, "trochoid_slot_dxf_curved.cl")];
+    for (name, kind, width, golden) in cases {
+        let mut params = seed_wide(kind, width);
+        // On a bend the loops need a little room: a loop band of all the
+        // channel is refused by the planner (pinned below).
+        if let OpParams::TrochoidalSlot { loop_width, .. } = &mut params {
+            *loop_width = Some(3.8);
+        }
+        run(&world, &mut history, CreateOperation::new(&world, name, TOOL, pick(&world, "curve"), params), "on the curve");
+        let (a, b, w) = slot_numbers(&world, name);
+        assert!(ends_are(a, b, (5.0, 25.0), (30.0, 55.0)), "{kind}: the ends are the chain's: {a:?} {b:?}");
+        assert!((w - width).abs() < 1e-9, "{kind}: the typed width stands: {w}");
+        let path = generated(&world, &mut history, name);
+        // A 4 mm cutter: the centre stays within (width - 4) / 2 of the walk.
+        let h = 0.5 * (width - 4.0);
+        let r = reach(&path, &walk, 10.0);
+        assert!(r < h + 1e-3, "{kind}: the cut leaves the channel: {r} mm off the walk, {h} allowed");
+        assert!(r > h - 0.15, "{kind}: the cut reaches the walls: {r} mm off the walk, {h} wanted");
+        write_golden(golden, &gen_to_cltext(&path));
+    }
+    let sim = simulate_document(&world).expect("simulate on the stock, with no solid model");
+    assert_eq!(sim.dev.gouge_cells, 0, "no gouge");
+}
+
+/// #2912: a sharp corner, a bend tighter than the half-width and a
+/// channel narrower than the tool are refused by name, for each kind.
+#[test]
+fn a_curved_centerline_the_slot_cannot_follow_is_refused_by_name() {
+    let (world, mut history) = sheet_world();
+    for kind in [OpType::Slot, OpType::TrochoidalSlot] {
+        let mut refused = |layer: &str, width: f64, what: &str| -> String {
+            let name = format!("{kind} {what}");
+            match CreateOperation::new(&world, &name, TOOL, pick(&world, layer), seed_wide(kind, width)) {
+                Ok(cmd) => {
+                    history.execute(&world, cmd);
+                    refusal(GenerateOperation::new(&world, &name), what)
+                }
+                Err(e) => e.to_string(),
+            }
+        };
+        let why = refused("corner", 6.0, "corner");
+        assert!(why.contains("sharp corner of 90.0 deg at (110.000, 20.000)"), "{kind}: {why}");
+        let why = refused("curve", 32.0, "tight bend");
+        assert!(why.contains("bends at a radius of 15.000 mm") && why.contains("30.000 mm wide or less"), "{kind}: {why}");
+        let why = refused("curve", 3.0, "narrow");
+        let named = ["narrower than the tool", "too narrow for a 4.000 mm tool", "the slot is 3 mm wide"];
+        assert!(named.iter().any(|n| why.contains(n)), "{kind}: {why}");
+        // The trochoid's loops over all the channel do not fit the bend:
+        // the planner refuses them by name, never cuts past the wall.
+        if kind == OpType::TrochoidalSlot {
+            let why = refused("curve", 12.0, "loops on the bend");
+            assert!(why.contains("would leave the channel - the centre line turns too tightly"), "{kind}: {why}");
+        }
+    }
+}
+
 #[test]
 fn picks_that_are_no_slot_are_refused_by_name() {
     let (world, mut history) = sheet_world();
@@ -281,9 +396,10 @@ fn picks_that_are_no_slot_are_refused_by_name() {
         let why = refused(pick(&world, "round"), "circle");
         assert!(why.contains("is not a slot outline"), "{kind}: {why}");
 
-        // An open chain that is not straight.
-        let why = refused(pick(&world, "bent"), "arc");
-        assert!(why.contains("is not straight") && why.contains("centerline"), "{kind}: {why}");
+        // #2912: an open chain with a sharp corner (an open arc is a
+        // curved centerline now).
+        let why = refused(pick(&world, "corner"), "corner");
+        assert!(why.contains("sharp corner") && why.contains("centerline"), "{kind}: {why}");
 
         // More than one chain in one operation.
         let two = SrcRef::Selection(vec![

@@ -50,28 +50,29 @@ pub struct WcsPick {
 pub fn arm(state: &mut State, setup: &str) {
     state.wcs_ui.pick_circle = false;
     state.wcs_ui.pick_anchor = false;
-    crate::plane_pick::disarm(state);
-    crate::axis_pick::disarm(state);
-    state.points_pick = None; // #555: one draft collects at a time
-    state.cylinder_pick = None; // #771
-    state.origin_pick = None; // #771
+    crate::pick_collectors::activate(state, crate::pick_collectors::Collector::Wcs);
     match state.wcs_pick.as_mut().filter(|d| d.setup == setup) {
         Some(d) => d.picking = true,
         None => state.wcs_pick =
             Some(WcsPick { setup: setup.to_owned(), role: Role::Z, picks: Vec::new(), picking: true }),
     }
-    state.status = format!("{setup}: pick faces, edges, corners or walls for the WCS - each fills the selected WCS row");
+    *state.status = format!("{setup}: pick faces, edges, corners or walls for the WCS - each fills the selected WCS row");
 }
 
 /// Stop collecting; the draft is dropped.
 pub fn disarm(state: &mut State) {
-    state.wcs_pick = None;
+    if state.wcs_pick.take().is_some_and(|d| d.picking) {
+        state.clear_pick_highlight();
+    }
 }
 
 /// Stop collecting but keep the picks (#664: the page was left).
 pub fn pause(state: &mut State) {
-    if let Some(d) = state.wcs_pick.as_mut() {
+    if let Some(d) = state.wcs_pick.as_mut()
+        && d.picking
+    {
         d.picking = false;
+        state.clear_pick_highlight();
     }
 }
 
@@ -93,7 +94,7 @@ pub fn take(state: &mut State, pick: GeoSel) {
         Some(i) => draft.picks[i] = (pick, role),
         None => draft.picks.push((pick, role)),
     }
-    state.status = format!("{setup}: {what} picked as {}", role_label(role));
+    *state.status = format!("{setup}: {what} picked as {}", role_label(role));
 }
 
 #[cfg(test)]

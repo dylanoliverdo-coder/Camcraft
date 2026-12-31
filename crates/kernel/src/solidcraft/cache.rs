@@ -6,7 +6,9 @@
 //! state of crates/doc/src/model_cache.rs (`SavedModel::final_state`: the
 //! last feature not skipped names its state; a state lists its model
 //! bodies as runs `[first, count]`; a model body names its entry of the
-//! body table). Bodies are decoded by solidcore-record `native::decode`.
+//! body table). #6707: a model body's `component` is 0 for the design's
+//! root, as measured on our own designs from solidcraft-cli 0.50.0 to
+//! 0.62.0. Bodies are decoded by solidcore-record `native::decode`.
 
 use serde_json::Value;
 
@@ -26,6 +28,9 @@ const MESH_TAG: &[u8; 8] = b"SCMESH01";
 pub struct FinalBody {
     pub name: String,
     pub record: solidcore_record::brep::Brep,
+    /// The model body's `names` field as written (#3915; in format 10 the
+    /// index of its face names in `model.names`), read by `names::read`.
+    pub names: Option<Value>,
 }
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -181,6 +186,22 @@ pub fn final_body(manifest: &Value, payload: &[u8]) -> Result<FinalBody, KernelE
     let mb = model_bodies
         .get(m)
         .ok_or_else(|| refused("model cache: model body missing"))?;
+    // #6707: SolidCraft keeps the body of a component (a linked design, a
+    // placed copy, a moved component) once, in the component's own frame,
+    // and its placements in document.json `occurrences`. This reader does
+    // not apply them, so it refuses such a body by name rather than import
+    // it at another place. A body of the design's root is component 0.
+    match mb.get("component").and_then(Value::as_u64) {
+        Some(0) => {}
+        Some(_) => {
+            return Err(refused(format!(
+                "the final body '{}' is in a component (an assembly, a linked design or a \
+                 placed copy): its placement is not imported yet",
+                text(mb, "name")
+            )));
+        }
+        None => return Err(refused("model cache: the final body names no component")),
+    }
     let entry = table
         .get(index(mb.get("body"), table.len(), "body table entry")?)
         .and_then(Value::as_array)
@@ -212,5 +233,6 @@ pub fn final_body(manifest: &Value, payload: &[u8]) -> Result<FinalBody, KernelE
     Ok(FinalBody {
         name: text(mb, "name").to_owned(),
         record: saved.solid,
+        names: mb.get("names").cloned(),
     })
 }

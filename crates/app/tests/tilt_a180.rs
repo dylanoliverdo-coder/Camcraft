@@ -7,8 +7,8 @@
 
 use camcraft_app::cl::MoveKind;
 use camcraft_app::commands::{
-    AddTool, CommandError, CreateOperation, EditOperationParams, GenerateOperation, History,
-    LoadMachine, SelectPost, SetStock, SetUnits,
+    AddTool, CommandError, CreateOperation, CreateSetup, EditOperationParams, GenerateOperation, History,
+    LoadMachine, SelectPost, SetSetupWcsFromPivot, SetStock, SetUnits,
 };
 use camcraft_app::geo2d::Point2;
 use camcraft_app::geometry::Point3;
@@ -48,6 +48,7 @@ fn slot_with_tilt(tilt: Option<Tilt>) -> OpParams {
         tilt,
         extend_start: 0.0,
         extend_end: 0.0,
+        floor_radius: 0.0,
         picks: Default::default(),
     }
 }
@@ -73,6 +74,9 @@ fn bar_world() -> (World, History) {
     )
     .expect("stock");
     h.execute(&world, stock);
+    // #5455: the bar is centred on the A line, so the WCS origin is on the pivot.
+    h.execute(&world, CreateSetup::new(&world, None, None).expect("setup"));
+    h.execute(&world, SetSetupWcsFromPivot::new(&world, "Setup1", Some([0.0; 3])).expect("pivot"));
     let (_, mut t) = catalog().into_iter().next().expect("catalog tool");
     t.diameter = 0.25 * IN;
     t.shank_d = t.diameter;

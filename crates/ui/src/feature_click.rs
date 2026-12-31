@@ -16,7 +16,7 @@ use camcraft_app::operation::{FeatureSel, GeoSel};
 use camcraft_app::pick::{self, EdgeUnit, FeaturePick, PickKinds, PickQuery, PickRay, PickTarget, Projection};
 
 use crate::axis_pick::AxisBy;
-use crate::interact::{Mods, queue_boundary_pick, queue_feature_pick, ray_at};
+use crate::interact::{Mods, queue_boundary_pick, queue_feature_pick_as, ray_at};
 use crate::state::{GeoPick, HoverHit, State};
 use crate::viewport::ProjectionMode;
 
@@ -63,6 +63,11 @@ pub(crate) fn ask(state: &State, mods: Mods) -> Ask {
     if state.wcs_ui.pick_circle {
         return crate::wcs_circle_pick::CIRCLE_ASK; // #739: the WCS circle-centre pick
     }
+    if crate::measure_pick::collecting(state) {
+        // #5176: Measure reads a face, one edge run or a point.
+        let unit = if mods.alt { EdgeUnit::Segment } else { EdgeUnit::Run };
+        return Ask { kinds: PickKinds { faces: true, edges: true, points: true, centres: false }, unit };
+    }
     let chain = if mods.alt {
         EdgeUnit::Segment
     } else if state.boundary_pick.is_some()
@@ -71,8 +76,9 @@ pub(crate) fn ask(state: &State, mods: Mods) -> Ask {
     {
         // #701: a role pick takes one run per edge click too, like a boundary.
         EdgeUnit::Run
-    } else if mods.shift && !mods.command {
-        // Shift takes the whole loop or tangent chain (`edge_pick`).
+    } else if mods.double {
+        // #7559: a double-click takes the whole loop or tangent chain
+        // (`edge_pick`), as in SolidCraft. Shift adds and removes.
         EdgeUnit::Chain
     } else {
         // #1505: a plain or Ctrl click is exactly the edge under the
@@ -101,7 +107,12 @@ pub(crate) fn ask(state: &State, mods: Mods) -> Ask {
         // which refuses it by name. #692: a point taker opts in to
         // round-edge centres.
         PickKinds { centres: mode.points, ..mode }
-    } else if crate::plane_pick::collecting(state) || crate::cylinder_pick::collecting(state) {
+    } else if crate::plane_pick::collecting(state)
+        || crate::cylinder_pick::collecting(state)
+        || crate::model_align_pick::collecting(state)
+        || crate::tilt_face_pick::collecting(state)
+        || state.text_pick_collecting()
+    {
         PickKinds::FACES
     } else if crate::origin_pick::collecting(state) {
         // #771: the origin point is a vertex.
@@ -111,7 +122,7 @@ pub(crate) fn ask(state: &State, mods: Mods) -> Ask {
             AxisBy::Edge => PickKinds::EDGES,
             AxisBy::Points => PickKinds { centres: true, ..PickKinds::POINTS }, // #692
         }
-    } else if crate::wcs_pick::collecting(state) || crate::start_exit_pick::collecting(state) {
+    } else if crate::wcs_pick::collecting(state) || crate::start_exit_pick::collecting(state) || crate::hole_pick::collecting(state) {
         // #701 / #1448: accept faces, edges and vertices while keeping the
         // toolbar's own pick mode untouched.
         PickKinds { faces: true, edges: true, points: true, centres: false }
@@ -152,13 +163,18 @@ pub(crate) fn query_at(state: &State, p: [f32; 2], ask: Ask) -> Option<PickQuery
 
 /// The one pick under a viewport point, and the selection it stands for.
 pub(crate) fn feature_at(state: &State, p: [f32; 2], ask: Ask) -> Option<(FeaturePick, Option<FeatureSel>)> {
+    let _span = crate::frame_cost::span("view/feature_at");
     let q = query_at(state, p, ask)?;
     // #2173: models beat stock at any depth, so while a locate holds the
     // stock the parts inside it are passed over - else no stock face
     // round a part could ever be picked.
     let past_parts = state.locate_pick.as_ref().is_some_and(|d| d.body == camcraft_app::fixture_locate::LocateBody::Stock);
+    // The text form picks the stock even when a model overlaps it on screen.
+    let text_stock = state.sketch_ui.text.as_ref().filter(|draft| draft.picking)
+        .map(|draft| camcraft_app::setup::stock_entity_name(&state.world, draft.setup.as_deref()));
     pick::pick_selection(&state.world, &q, ask.unit, |name| {
         state.hidden_in_view(name)
+            || text_stock.as_deref().is_some_and(|stock| stock != name)
             || (past_parts
                 && camcraft_app::model::find_by_name(&state.world, name)
                     .is_some_and(|e| camcraft_app::setup_align::is_part(&state.world, &e)))
@@ -179,30 +195,99 @@ pub(crate) fn hover(state: &mut State, p: [f32; 2]) {
     state.hover = feature_at(state, p, ask).map(|(pick, sel)| hover_of(&pick, sel));
 }
 
+/// Is a setup-page or one-shot picker armed, so a click belongs to it?
+fn drafts_collecting(state: &State) -> bool {
+    state.text_pick_collecting()
+        || crate::start_exit_pick::collecting(state)
+        // #6098: the first click toggled the hole; the second keeps it.
+        || crate::hole_pick::collecting(state)
+        // #5319: the first click placed or suppressed the tab.
+        || crate::sheet_tab_pick::collecting(state)
+        || state.locate_pick.is_some()
+        || state.wire_sync.armed
+        || state.points_pick.is_some()
+        || crate::wcs_pick::collecting(state)
+        || crate::axis_pick::collecting(state)
+        || crate::plane_pick::collecting(state)
+        || crate::cylinder_pick::collecting(state)
+        || crate::model_align_pick::collecting(state)
+        || crate::tilt_face_pick::collecting(state)
+        || crate::origin_pick::collecting(state)
+}
+
+/// The feature a click named, or `None` with the body-only words on the
+/// status line (#6366). Only a degenerate facet has no name
+/// (`WeldedFace::sel`), so tests call this arm directly.
+pub(crate) fn named_or_body_only(state: &mut State, entity: &str, sel: Option<FeatureSel>, noun: &str) -> Option<FeatureSel> {
+    if sel.is_none() {
+        *state.status = crate::pick_words::body_only(entity, noun);
+    }
+    sel
+}
+
 /// A Face/Edge/Vertex click: resolve it by the one rule, then hand it to
 /// whoever collects - in main's order: a fixture locate draft, the
 /// three-points plane, a #701 WCS role draft, an axis or plane row, the
 /// stray-click hint, a boundary, or the open operation's geometry (edges
-/// through the edge pick's Ctrl/Shift law, faces and points straight into
+/// through the edge pick's click law, faces and points straight into
 /// the list).
 pub(crate) fn click(state: &mut State, p: [f32; 2], mods: Mods) {
+    if crate::pick_home::refused_here(state) {
+        return;
+    }
+    // #5890: the second click of a double-click upgrades an operation's
+    // pick to the tangent faces. Every other picker (plane, locate, axis,
+    // ...) took its face on the first click; the second leaves it, and its
+    // status line, alone.
+    if mods.double && drafts_collecting(state) {
+        return;
+    }
+    // #5319: the tab pick reads the sheet plane under the click, not a
+    // feature - a DXF profile has no faces to pick.
+    if crate::sheet_tab_pick::collecting(state) {
+        crate::sheet_tab_pick::click(state, p);
+        return;
+    }
     let ask = ask(state, mods);
-    let Some((found, sel)) = feature_at(state, p, ask) else {
+    let Some((found, mut sel)) = feature_at(state, p, ask) else {
         state.hover = None;
-        state.status = format!("no {} under the cursor", ask.noun());
+        *state.status = if state.text_pick_collecting() {
+            "Click the top face of the stock".into()
+        } else {
+            format!("no {} under the cursor", ask.noun())
+        };
         return;
     };
+    // #5890: a plain click took the one face; the second click of a
+    // double-click takes the tangent faces round it instead.
+    if mods.double
+        && let Some(band) = pick::graph_of(&state.world, &found.entity).and_then(|g| pick::tangent_selection(&g, &found))
+    {
+        sel = Some(band);
+    }
     // Mirror the pick in the hover so highlight and click agree.
     state.hover = Some(hover_of(&found, sel.clone()));
+    if state.text_pick_collecting() {
+        state.take_text_pick(found.at);
+        return;
+    }
     if crate::start_exit_pick::collecting(state) {
         crate::start_exit_pick::take(state, &found);
         return;
     }
-    let Some(feature) = sel else {
-        state.status = format!("the pick on '{}' names no feature - try beside it", found.entity);
+    // #6098: a plain click toggles the one hole under it.
+    if crate::hole_pick::collecting(state) {
+        crate::hole_pick::take(state, &found);
+        return;
+    }
+    let Some(feature) = named_or_body_only(state, &found.entity, sel, ask.noun()) else {
         return;
     };
     let pick = GeoSel { entity: found.entity, feature };
+    if crate::measure_pick::collecting(state) {
+        crate::measure_pick::take(state, pick); // #5176: read only, never the selection
+        return;
+    }
     if state.locate_pick.is_some() {
         crate::locate_pick::take(state, pick); // #561: the locate mates; refuses an edge by name
         return;
@@ -231,6 +316,14 @@ pub(crate) fn click(state: &mut State, p: [f32; 2], mods: Mods) {
         crate::cylinder_pick::take(state, pick); // #771
         return;
     }
+    if crate::model_align_pick::collecting(state) {
+        crate::model_align_pick::take(state, pick); // #4565: the Model page's face
+        return;
+    }
+    if crate::tilt_face_pick::collecting(state) {
+        crate::tilt_face_pick::take(state, pick); // #6918: the Tilted plane's face
+        return;
+    }
     if crate::origin_pick::collecting(state) {
         crate::origin_pick::take(state, pick); // #771
         return;
@@ -243,12 +336,14 @@ pub(crate) fn click(state: &mut State, p: [f32; 2], mods: Mods) {
         (PickTarget::Point(_), true) => {
             // A point bounds nothing: refused by name, never drafted.
             let what = camcraft_app::pick::geo_label(&state.world, &pick);
-            state.status = format!("{what} is a point - a boundary takes faces or edges");
+            *state.status = format!("{what} is a point - a boundary takes faces or edges");
         }
         (PickTarget::Edge { .. } | PickTarget::SketchChain { .. }, false) => {
             crate::edge_pick::queue_edge_pick(state, pick, mods)
         }
         (_, true) => queue_boundary_pick(state, pick, mods),
-        _ => queue_feature_pick(state, pick, append),
+        // #7559: Shift adds and removes as the command key does, as in SolidCraft.
+        _ if (mods.command || mods.shift) && !mods.double => crate::geo_pick_toggle::toggle_feature_pick(state, pick),
+        _ => queue_feature_pick_as(state, pick, append, mods.double),
     }
 }

@@ -1,4 +1,4 @@
-//! The operation page: the Probe kind's fields (#108) - the mode, the
+//! The operation page: the Probe kind's fields (#108, #6144) - the mode, the
 //! touch directions and the expected contact on Geometry, the safe
 //! plane on Heights, the seek / measure numbers on Passes and Feeds,
 //! and the result action on Machine. Every value edits the page draft;
@@ -10,13 +10,29 @@
 use super::fields::*;
 use camcraft_app::probing::{ProbeDir, ProbeMode};
 
-const MODES: [&str; 5] = ["Face", "Edge", "Outside corner", "Bore centre", "Boss centre"];
+const MODES: [&str; 7] = [
+    "Face",
+    "Edge",
+    "Outside corner",
+    "Bore centre",
+    "Boss centre",
+    "Rectangular boss / web",
+    "Rectangular pocket / slot",
+];
 const DIRS: [&str; 5] = ["+X", "-X", "+Y", "-Y", "-Z"];
 const XDIRS: [&str; 2] = ["+X", "-X"];
 const YDIRS: [&str; 2] = ["+Y", "-Y"];
 const RESULTS: [&str; 7] = ["Report and stop", "Set G54", "Set G55", "Set G56", "Set G57", "Set G58", "Set G59"];
 
-const MODE_OF: [ProbeMode; 5] = [ProbeMode::Face, ProbeMode::Edge, ProbeMode::Corner, ProbeMode::Bore, ProbeMode::Boss];
+const MODE_OF: [ProbeMode; 7] = [
+    ProbeMode::Face,
+    ProbeMode::Edge,
+    ProbeMode::Corner,
+    ProbeMode::Bore,
+    ProbeMode::Boss,
+    ProbeMode::RectBoss,
+    ProbeMode::RectPocket,
+];
 const DIR_OF: [ProbeDir; 5] = [ProbeDir::XPos, ProbeDir::XNeg, ProbeDir::YPos, ProbeDir::YNeg, ProbeDir::ZNeg];
 
 fn dir_combo(ui: &mut Ui, id: &str, d: &mut ProbeDir, names: &[&str], of: &[ProbeDir]) {
@@ -36,6 +52,7 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
         dir_y,
         target,
         radius,
+        size,
         approach,
         overtravel,
         backoff,
@@ -70,12 +87,17 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
             ProbeMode::Bore | ProbeMode::Boss => {
                 prop_row(ui, "Radius", |ui| num(ui, u, radius));
             }
+            ProbeMode::RectBoss | ProbeMode::RectPocket => {
+                prop_row(ui, "Length in X", |ui| num(ui, u, &mut size[0]));
+                prop_row(ui, "Width in Y", |ui| num(ui, u, &mut size[1]));
+                hint(ui, "0 skips that axis: a web or a slot is probed in one axis only");
+            }
         }
         field(ui, "Expected contact");
         prop_row(ui, "X", |ui| num(ui, u, &mut target[0]));
         prop_row(ui, "Y", |ui| num(ui, u, &mut target[1]));
         prop_row(ui, "Z", |ui| num(ui, u, &mut target[2]));
-        hint(ui, "face: the point touched; edge / corner: the top edge point or vertex; bore / boss: the centre at its rim");
+        hint(ui, "face: the point touched; edge / corner: the top edge point or vertex; bore / boss / rectangle: the centre at its top");
     }
     if tab == SEC_HEIGHTS {
         height_editor(ui, "Clearance (safe plane)", world, op_ctx.as_deref(), clearance_z, "probe.clearance");

@@ -39,7 +39,8 @@ impl ToolBodySpec {
     /// coordinate systems (#370). Refuses by name if the file is unreadable,
     /// holds no facets, or if coordinate systems are absent or ambiguous.
     pub fn from_step_auto(path: &Path) -> Result<Self, String> {
-        let data = std::fs::read(path).map_err(|e| format!("I/O error: {e}"))?;
+        let data = crate::data_dir::read_bounded_bytes(path, crate::geometry::import::MAX_FILE_BYTES)
+            .map_err(|e| format!("I/O error: {e}"))?;
         // #361: the one body-file door (a reduced-fidelity mesh is refused).
         let file = crate::tool_body_file::read(path)?;
         let report = crate::geometry::import::step_csys::read_tool_csys(&data)
@@ -84,6 +85,15 @@ pub(crate) fn library_body(
     let reference = holder_library::HolderRef::to(&e, gauge_len.unwrap_or(e.gauge_len), nose);
     let body = tool_body::build_library(&reference).map_err(|e| CommandError::Invalid(format!("tool '{name}': {e}")))?;
     tool_body::fits(tool, &body).map_err(|e| CommandError::Invalid(format!("tool '{name}': {e}")))?;
+    Ok(body)
+}
+
+/// The holder that `AddTool` assumes from the machine, and the one that the
+/// drawing of a new tool shows: assumed, not picked, so it is judged with the
+/// minimum collision envelope (#828).
+pub fn default_holder_body(tool: &crate::tools::Tool, name: &str, entry: &str) -> Result<ToolBody, CommandError> {
+    let mut body = library_body(tool, name, entry, None, None)?;
+    body.machine_default = true;
     Ok(body)
 }
 
@@ -181,6 +191,18 @@ impl SetToolBody {
         let tool = model::tool_of(world, &entity)
             .ok_or_else(|| CommandError::Invalid(format!("'{name}' is not a tool")))?;
         let next = Some(library_body(&tool, name, entry, gauge_len, projection)?);
+        Ok(SetToolBody { name: name.to_string(), prev: tool_body::body_of(world, &entity), next })
+    }
+
+    /// The machine's holder `entry` on tool `name`, at the length that the tool
+    /// has now: still an assumed one (`default_holder_body`).
+    pub fn assumed(world: &World, name: &str, entry: &str) -> Result<Self, CommandError> {
+        let Some(entity) = model::find_by_name(world, name) else {
+            return Err(CommandError::NotFound(name.to_string()));
+        };
+        let tool = model::tool_of(world, &entity)
+            .ok_or_else(|| CommandError::Invalid(format!("'{name}' is not a tool")))?;
+        let next = Some(default_holder_body(&tool, name, entry)?);
         Ok(SetToolBody { name: name.to_string(), prev: tool_body::body_of(world, &entity), next })
     }
 
@@ -341,14 +363,14 @@ impl SetToolBody {
             .ok_or_else(|| CommandError::Invalid(format!("'{name}' is not a tool")))?;
         let invalid = |e: String| CommandError::Invalid(format!("tool '{name}': {e}"));
         let prev = tool_body::body_of(world, &entity);
-        let Some((source, place, facets)) = prev.as_ref().and_then(|b| match b.frame {
-            tool_body::BodyFrame::Lathe { place, .. } => Some((b.source.clone(), place, b.facets.to_vec())),
+        let Some((source, place, pad, facets)) = prev.as_ref().and_then(|b| match b.frame {
+            tool_body::BodyFrame::Lathe { place, pad, .. } => Some((b.source.clone(), place, pad, b.facets.to_vec())),
             tool_body::BodyFrame::Spindle { .. } => None,
         }) else {
             return Err(invalid("it carries no lathe body - an insert zone is part of one".to_owned()));
         };
         crate::tool_body_lathe::fits(&tool, zone.as_ref()).map_err(invalid)?;
-        let mut body = crate::tool_body_lathe::build(&source, place, zone, facets).map_err(invalid)?;
+        let mut body = crate::tool_body_lathe::build_padded(&source, place, zone, facets, pad).map_err(invalid)?;
         if let Some(ref p) = prev
             && !p.pieces.is_empty()
         {

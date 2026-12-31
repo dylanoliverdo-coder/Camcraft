@@ -1,0 +1,51 @@
+// Provenance: original twisted-bar example for Rotary Guided using CamCraft's public commands.
+cam.import("model/guided.obj", "guided");
+cam.call("set_model_link", { model: "guided", path: null });
+cam.call("load_machine", { builtin: "Tormach 770MX + microARC 4" });
+cam.call("add_setup", { name: "Twist" });
+cam.call("set_setup_post", { post: "Tormach PathPilot" });
+cam.call("set_stock", { cylinder: { diameter: 13.0, height: 32.0 }, axis: "x" });
+cam.call("fit_stock", { shape: "cylinder", margin: 0.2 });
+// The bar lies on the A line, so the WCS origin is on the rotary pivot (#5455).
+cam.call("set_setup_wcs_from_pivot", { setup: "Twist", wcs_from_pivot: [0.0, 0.0, 0.0] });
+cam.call("add_tool", { catalog: "BN-0600", holder: "none" });
+
+// The guides: the edge chains of two opposite corners (0 and 180 degrees
+// at X0). The bar's twist is phi(x) = 0.08 x^2 / 32 rad, the generator's.
+var TAU = 2.0 * Math.PI;
+function onCorner(p, k) {
+  var d = Math.atan2(p[2], p[1]) - 0.08 * p[0] * p[0] / 32.0 - k * TAU / 6.0;
+  d = ((d % TAU) + TAU) % TAU;
+  return Math.min(d, TAU - d) < 1e-3 && Math.abs(Math.hypot(p[1], p[2]) - 6.0) < 1e-3;
+}
+var features = cam.call("list_features", { model: "guided", kinds: ["chains"], limit: 500 });
+var picks = [];
+[0, 3].forEach(function (k) {
+  features.chains.forEach(function (c) {
+    if (!c.closed && onCorner(c.start, k) && onCorner(c.end, k)) {
+      picks.push({ model: "guided", id: c.id });
+    }
+  });
+});
+if (picks.length < 2) {
+  throw new Error("guided catalog: the two corner guides were not found: " + JSON.stringify(picks));
+}
+
+cam.call("add_operation", {
+  kind: "Rotary Guided", name: "Twist finish", tool: "BN-0600", source: "guided",
+  params: {
+    tolerance: 0.05, stepover: 1.5,
+    clearance_z: { reference: "fixed", offset: 20.0 },
+    retract_z: { reference: "fixed", offset: 12.0 },
+    feed: 800.0, plunge_feed: 200.0, climb: true
+  }
+});
+cam.call("set_operation_geometry", { operation: "Twist finish", picks: picks });
+cam.generate();
+var verdict = cam.verify();
+if (!verdict.ok) {
+  throw new Error("guided catalog verify failed: " + JSON.stringify(verdict));
+}
+cam.save("guided.camproj");
+cam.post({ to: "guided.nc" });
+cam.report();

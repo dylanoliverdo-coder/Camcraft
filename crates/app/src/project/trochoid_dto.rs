@@ -35,6 +35,10 @@ pub struct TrochoidDto {
     pub top_z: HeightDto,
     pub bottom_z: HeightDto,
     pub stepdown: f64,
+    /// #2832 equal-steps ladder: written only when on; absent is the
+    /// remainder ladder of every earlier file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub equal_steps: bool,
     pub feed: f64,
     pub return_feed: f64,
     pub plunge_feed: f64,
@@ -94,6 +98,7 @@ impl TrochoidDto {
             top_z: (*top_z).into(),
             bottom_z: (*bottom_z).into(),
             stepdown: *stepdown,
+            equal_steps: picks.equal_steps,
             feed: *feed,
             return_feed: *return_feed,
             plunge_feed: *plunge_feed,
@@ -125,7 +130,7 @@ impl TrochoidDto {
             return_feed: self.return_feed,
             plunge_feed: self.plunge_feed,
             climb: self.climb,
-            picks: self.picks.to_picks(),
+            picks: crate::operation::types::LadderPicks { path: self.picks.to_picks(), equal_steps: self.equal_steps },
         }
     }
 }

@@ -1,0 +1,3 @@
+; centroid-mill.cps refused css_then_live: 2 warning(s), the program is never released
+warning: operation Cross mill: is C-axis live-tool work (the spindle turns as C under a radial live tool), but this post script does not declare liveTooling - use a lathe post that voices the C axis
+warning: operation Cross mill: rotary, tilted, or simultaneous multi-axis motion is not supported in Centroid CNC12 mill v1 (G43.4, G68.1, G173-G189 out of scope)

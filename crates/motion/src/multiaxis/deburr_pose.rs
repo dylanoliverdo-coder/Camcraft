@@ -33,6 +33,10 @@ use crate::finishing3d::deburr_scan::Exposed;
 const MIN_UP: f64 = 1e-6;
 /// The lean grid step for the 5-axis escape, degrees.
 const STEP_DEG: f64 = 2.5;
+/// How far past 1 the rotary-plane root `q` may round and still be the
+/// tangent pose (#6305): a few ulps of rounding, far below any real
+/// miss of the rotary plane.
+const TANGENT: f64 = 1e-12;
 
 /// How the tool axis may move.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -195,10 +199,18 @@ impl Lean {
                         }
                         continue;
                     }
+                    // `q = +-1` is a tangent root: the one pose of this
+                    // side (a level 90-deg edge along the rotary axis'
+                    // square, under a 90-deg cone, stands upright). Its
+                    // last bit is rounding (the libm's sin and cos of the
+                    // half-angle), so a root up to `TANGENT` past 1 is
+                    // that pose; the clamp leaves the axis at most
+                    // `r TANGENT` off the rotary plane (#6305).
                     let q = -k / r;
-                    if q.abs() > 1.0 {
+                    if q.abs() > 1.0 + TANGENT {
                         continue;
                     }
+                    let q = q.clamp(-1.0, 1.0);
                     let phi = b.atan2(a);
                     leans.push((side, phi + q.acos()));
                     leans.push((side, phi - q.acos()));

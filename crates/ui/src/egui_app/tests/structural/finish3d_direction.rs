@@ -43,6 +43,8 @@ fn parallel_direction_control_applies_and_undoes() {
     h.run();
     h.input_mut().events.push(Event::Text("45".to_owned()));
     h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
     assert_eq!(direction(&h.state().state.op_ui.params), 45.0);
     assert_eq!(live(&h), 0.0, "typing changes the draft only");
 

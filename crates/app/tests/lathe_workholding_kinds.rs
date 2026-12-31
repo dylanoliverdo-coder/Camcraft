@@ -27,7 +27,7 @@ use camcraft_app::machine::{AxisLimits, Coolant, LiveToolCodes, Machine};
 use camcraft_app::operation::{seed_params, KindInfo, OpParams, OpType, SrcRef};
 use camcraft_app::schema::Location;
 use camcraft_app::stock::StockShape;
-use camcraft_app::tools::{catalog, Tool};
+use camcraft_app::tools::{catalog, Tool, ToolKind};
 use camcraft_app::world::new_world;
 use camcraft_app::posting;
 
@@ -120,10 +120,17 @@ fn on_centre(p: &mut OpParams) {
 
 /// Create kind `i` as "K" with the first catalog tool its door takes,
 /// and generate it. `false` when no tool fits or generation is refused.
+/// A Drill tries the chamfer mills last (#5776: its door takes one, but
+/// a chamfer mill only spots), as the quick-add offers a new Drill a
+/// hole tool first (`tool_gate_order`).
 fn add_kind(world: &World, h: &mut History, i: usize) -> bool {
     let mut p = seed_params(i);
     on_centre(&mut p);
-    let made = catalog().into_iter().find_map(|(tool, _)| CreateOperation::new(world, "K", tool, SrcRef::Entity("bar".into()), p.clone()).ok());
+    let mut tools = catalog();
+    if KindInfo::ALL[i].ty == OpType::Drill {
+        tools.sort_by_key(|(_, t)| t.kind == ToolKind::Taper);
+    }
+    let made = tools.into_iter().find_map(|(tool, _)| CreateOperation::new(world, "K", tool, SrcRef::Entity("bar".into()), p.clone()).ok());
     let Some(cmd) = made else { return false };
     h.execute(world, cmd);
     match GenerateOperation::new(world, "K") {

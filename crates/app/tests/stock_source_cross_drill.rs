@@ -102,7 +102,7 @@ fn drill_of(h: CrossHole) -> OpParams {
         plunge_feed: 80.0,
         holes: vec![],
         cross: vec![h],
-        picks: Default::default(),
+        picks: Default::default(), deep_peck: None,
     }
 }
 
@@ -290,4 +290,23 @@ fn over_mcp_a_stock_source_cross_drill_answers_for_the_part_the_same() {
     assert!(e.contains("cuts into the finished part") && e.contains("the model has no hole there"), "into the part, refused by name: {e}");
     let g = mcp_generate("in-hole", &holed_bar()).unwrap_or_else(|e| panic!("into the part's own hole generates: {e}"));
     assert_eq!(g["generated"][0]["status"], json!("ok"), "{g}");
+}
+
+/// #9569: the Source becomes a bar with the same cross hole, or with one at the
+/// same mouth that is deeper or wider. Only the same hole asks nothing.
+#[test]
+fn a_new_source_with_another_cross_hole_at_the_same_mouth_waits() {
+    use camcraft_app::commands::{turn_places::ELSEWHERE, EditOperationLinks};
+    let [(_, stock), _] = stocks();
+    let bar = |h: CrossHole| punched_bar::punched_bar(10.0, punched_bar::FOOT, punched_bar::TOP, &[h]);
+    let (world, mut h) = bench("mill-turn", Some(holed_bar()), &stock, false);
+    for (name, at) in [("same", hole()), ("deep", CrossHole { floor_d: -7.0, ..hole() }), ("wide", wide_hole())] {
+        h.execute(&world, ImportModel::from_mesh(name, bar(at)));
+    }
+    h.execute(&world, CreateOperation::new(&world, "S1", DRILL, SrcRef::Entity("bar".into()), drill()).expect("create"));
+    for (to, waits) in [("same", false), ("deep", true), ("same", false), ("wide", true)] {
+        h.execute(&world, EditOperationLinks::new(&world, "S1", None, Some(SrcRef::Entity(to.into()))).expect("a source"));
+        let e = model::find_by_name(&world, "S1").expect("op");
+        assert_eq!(model::operation_meta_of(&world, &e).needs_review.iter().any(|n| n == ELSEWHERE), waits, "{to}");
+    }
 }

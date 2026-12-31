@@ -3,6 +3,9 @@
 
 use camcraft_geometry::geometry::{Point3, Triangle, cube, feature};
 
+#[path = "feature_contact/near_flat.rs"]
+mod near_flat;
+
 fn contact() -> Vec<Triangle> {
     let mut facets = cube(Point3::new(0.0, 0.0, 0.0), Point3::new(10.0, 10.0, 5.0))
         .facets

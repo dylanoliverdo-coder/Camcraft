@@ -10,12 +10,12 @@
 
 use egui::{RichText, Ui};
 
-use camcraft_app::geometry::stock_axis::StockAxis;
+use camcraft_app::geometry::stock_axis::{StockAxis, angles_deg_of};
 
 use crate::state::StockUi;
 
 use super::fields::num_plain_named;
-use super::layout::prop_grid;
+use super::layout::{Look, Seg, choice_line, kit_segments, prop_grid};
 
 /// The axis row's hover text.
 const AXIS_HINT: &str = "The direction of the cylinder's axis, or of the box's height. \
@@ -34,10 +34,17 @@ const ANGLE_HINTS: [&str; 3] = [
 ];
 
 pub(super) fn axis_rows(ui: &mut Ui, s: &mut StockUi) {
-    ui.horizontal_wrapped(|ui| {
+    choice_line(ui, true, |ui| {
         ui.label("Stock axis").on_hover_text(AXIS_HINT);
-        for axis in StockAxis::ALL {
-            ui.radio_value(&mut s.axis, axis, axis.label()).on_hover_text(AXIS_HINT);
+        let opts = StockAxis::ALL.map(|axis| Seg::new(axis, axis.label()));
+        let before = s.axis;
+        kit_segments(ui, "Stock axis", &mut s.axis, &opts, Look::Inline);
+        // Custom opens on the turn that the stock has, not on zero: the
+        // choice turns nothing.
+        if before != StockAxis::Custom && s.axis == StockAxis::Custom
+            && let Some(turn) = before.preset()
+        {
+            s.angles_deg = angles_deg_of(turn);
         }
     });
     if s.axis == StockAxis::Custom {

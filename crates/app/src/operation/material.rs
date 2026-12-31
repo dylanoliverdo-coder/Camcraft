@@ -1,8 +1,9 @@
 //! The material an operation machines: the world-transformed source
-//! facets and their top (`material_of`), the hole lists read from them,
-//! the section/stadium builders and the shared height refusals. The
-//! region builds live in `material_region` and `material_source`, split
-//! along the domain seam (400-line law) and re-exported here.
+//! facets and their top (`material_of`), the section/stadium builders
+//! and the shared height refusals. The region builds live in
+//! `material_region` and `material_source`, and Detect holes in
+//! `material_holes`, split along the domain seam (400-line law) and
+//! re-exported here.
 //!
 //! Provenance: our own domain model - specced from public documentation of
 //! commercial CAM workflows; no vendor source was consulted.
@@ -11,6 +12,7 @@ use super::*;
 
 pub use super::material_region::*;
 pub(super) use super::material_source::*;
+pub use super::material_holes::*;
 
 /// The height expressions of a params set (the `for_each_height` soup
 /// collected once, for scanning).
@@ -64,6 +66,11 @@ pub(crate) fn source_facets(world: &World, setup: Option<&str>, src: &SrcRef) ->
     material_of(world, setup, src).map(|m| m.facets).map_err(|e| e.to_string())
 }
 
+/// The facets of a stock as an operation on it reads them. `None`: there is none.
+pub(crate) fn stock_facets(world: &World, setup: Option<&str>, src: &SrcRef) -> Option<Vec<Triangle>> {
+    material_of(world, setup, src).ok().map(|m| m.facets.to_vec())
+}
+
 pub(super) fn material_of(
     world: &World,
     setup: Option<&str>,
@@ -71,8 +78,19 @@ pub(super) fn material_of(
 ) -> Result<Material, GenError> {
     match src {
         SrcRef::Stock => {
-            let name = crate::setup::stock_entity_name(world, setup);
-            named_material(world, setup, &name, "no stock: set it up in Setup first")
+            if crate::setup_stock::uses_carried_stock(world, setup) {
+                if let Some((_, b, _)) = crate::setup_stock::carried_origin_stock(world, setup) {
+                    usable(crate::geometry::cube(b.min, b.max).facets.to_vec(), b.max.z, "the carried stock")
+                } else {
+                    let msg = crate::setup_stock::carry_refusal_for(world, setup)
+                        .map(|why| format!("{}: {why}", crate::rest::REST_CARRY_REFUSAL))
+                        .unwrap_or_else(|| "no stock: set it up in Setup first".into());
+                    Err(GenError::Invalid(msg))
+                }
+            } else {
+                let name = crate::setup::stock_entity_name(world, setup);
+                named_material(world, setup, &name, "no stock: set it up in Setup first")
+            }
         }
         SrcRef::Entity(name) => named_material(world, setup, name, &format!("no entity named '{name}'")),
         SrcRef::Selection(items) => {
@@ -128,8 +146,9 @@ pub(super) fn material_of(
 /// program gate reads the same pair (`model_fidelity::op_problem`).
 pub(super) fn judged_material(world: &World, setup: Option<&str>, src: &SrcRef) -> Result<Material, GenError> {
     let mut m = material_of(world, setup, src)?;
-    if !matches!(src, SrcRef::Stock) {
-        let stock = crate::setup::stock_entity_name(world, setup);
+    if !matches!(src, SrcRef::Stock)
+        && let Some(stock) = crate::setup_stock::effective_stock_entity_name(world, setup)
+    {
         let stock_excess = crate::model_fidelity::excess_of(world, &stock);
         m.file_tolerance = (m.excess == 0.0 || m.file_tolerance)
             && (stock_excess == 0.0 || crate::model_fidelity::file_tolerance_behind(world, &stock));
@@ -138,104 +157,24 @@ pub(super) fn judged_material(world: &World, setup: Option<&str>, src: &SrcRef) 
     Ok(m)
 }
 
-/// The hole list of one source, for the panel's Detect holes button:
-/// the SAME world-transformed facets generation machines, so what is
-/// detected is what will be drilled - a local-frame list would drift
-/// from a moved part. A pure read; the caller (the UI, through a
-/// command) decides what to do with the list.
-pub fn holes_of(
-    world: &World,
-    setup: Option<&str>,
-    src: &SrcRef,
-) -> Result<Vec<crate::drilling::Hole>, GenError> {
-    let m = material_of(world, setup, src)?;
-    Ok(crate::drilling::recognize(&m.facets))
-}
-
-/// The boss list of one source (#985): the same world-transformed
-/// facets, read for upright convex cylinders - what an external Thread
-/// operation mills its thread on.
-pub fn bosses_of(world: &World, setup: Option<&str>, src: &SrcRef) -> Result<Vec<crate::drilling::Hole>, GenError> {
-    let m = material_of(world, setup, src)?;
-    Ok(crate::drilling::recognize_bosses(&m.facets))
-}
-
-/// The radial hole list of one source, for Detect holes on a document
-/// that holds a turret (M5.2 F2): the same world-transformed facets,
-/// read a second way - closed cylindrical walls whose AXIS runs at
-/// the spindle, found by the same weld law the Z pass runs.
-pub fn cross_holes_of(
-    world: &World,
-    setup: Option<&str>,
-    src: &SrcRef,
-) -> Result<Vec<crate::drilling::CrossHole>, GenError> {
-    let m = material_of(world, setup, src)?;
-    Ok(crate::drilling::recognize_cross(&m.facets))
-}
-
-/// Detect holes (M2.4 C; shared with the MCP server by #312): `params`
-/// with its source's holes, read NOW, written into whichever hole list
-/// the kind has - the drill, the boring ride and the thread mill store
-/// the same `holes` shape - plus the drill's radial list when the
-/// mesh has directed holes. Detection keeps those findings on a mill;
-/// generation refuses unsupported directions. `name` words the refusals. The caller
-/// commits the result as one undoable `EditOperationParams`, so the
-/// app's Detect holes button and the MCP `detect_holes` tool store the
-/// same list. A Bore op keeps only the holes its tool's one ring clears
-/// (#1556); each one left out is named in [`DetectedHoles::skipped`].
-pub fn detect_holes(
-    world: &World,
-    name: &str,
-    params: &OpParams,
-    setup: Option<&str>,
-    src: &SrcRef,
-) -> Result<DetectedHoles, String> {
-    let mut params = params.clone();
-    // #985: an external Thread operation lists bosses, read the same way.
-    if let OpParams::Thread { external: true, holes, .. } = &mut params {
-        let found = bosses_of(world, setup, src).map_err(|e| e.to_string())?;
-        if found.is_empty() {
-            let (place, hint) = (super::detect_source::searched(src), super::detect_source::stock_hint(world, name, src));
-            return Err(format!("no upright round bosses found in {place} - an external thread is milled on one{hint}"));
-        }
-        *holes = found;
-        return Ok(DetectedHoles { params, skipped: Vec::new(), undersize: Vec::new() });
+/// The excess of [`judged_material`] alone, with no facet read (#9049: the
+/// stale rule of the rapid law asks for it at each digest). A source that is
+/// gone has none here: generation refuses it by name. Nor has a mesh of
+/// unknown fidelity: its mark is no number, the post gate refuses it by name,
+/// and a vouch or a fresh import clears it with no change of the path. So the
+/// stamp must not read it, as `model_fidelity::write_stamp` does not. A known
+/// chord is in the stamp itself.
+pub(super) fn judged_excess(world: &World, setup: Option<&str>, src: &SrcRef) -> f64 {
+    use crate::model_fidelity::{chord_behind, excess, is_unknown};
+    let of = |name: &str| chord_behind(world, name).filter(|c| !is_unknown(*c)).map_or(0.0, excess);
+    let stock = || crate::setup_stock::effective_stock_entity_name(world, setup).map_or(0.0, |s| of(&s));
+    match src {
+        // The carried stock is read as its box.
+        SrcRef::Stock if crate::setup_stock::uses_carried_stock(world, setup) => 0.0,
+        SrcRef::Stock => of(&crate::setup::stock_entity_name(world, setup)),
+        SrcRef::Entity(name) => of(name).max(stock()),
+        SrcRef::Selection(items) => items.iter().map(|g| of(&g.entity)).fold(stock(), f64::max),
     }
-    let is_drill = matches!(params, OpParams::Drill { .. });
-    let holes: &mut Vec<_> = match &mut params {
-        OpParams::Drill { holes, .. } | OpParams::Bore { holes, .. } | OpParams::Thread { holes, .. } => holes,
-        _ => return Err(format!("'{name}' is not a drilling operation")),
-    };
-    let axial = holes_of(world, setup, src).map_err(|e| e.to_string())?;
-    // #2601: directed mouths are read on every machine. #3448: a mill
-    // has no turret, so each one is named in `skipped`, never stored.
-    let radial = if !is_drill {
-        Vec::new()
-    } else {
-        cross_holes_of(world, setup, src).map_err(|e| e.to_string())?
-    };
-    let (radial, side) = super::cross_reach::keep_reachable(world, setup, radial);
-    if axial.is_empty() && radial.is_empty() {
-        return Err(if !side.is_empty() {
-            format!("no hole this Drill op can make along Z: {}", side.join("; "))
-        } else {
-            let (place, hint) = (super::detect_source::searched(src), super::detect_source::stock_hint(world, name, src));
-            let what = if is_drill { "drilled holes" } else { "Z-axis holes" };
-            let note = if is_drill { "Z or radial" } else { "this ride reads only those" };
-            format!("no {what} found in {place} - {note}{hint}")
-        });
-    }
-    *holes = axial;
-    // #1556: a Bore op's ride is one ring; a hole wider than that ring
-    // clears would leave a core - left out here, named, never stored.
-    let mut skipped = super::bore_reach::skip_unborable(world, name, &mut params)?;
-    skipped.extend(side);
-    if let OpParams::Drill { cross, .. } = &mut params {
-        *cross = radial;
-    }
-    // #2496: a hole wider than the drill stays (a pilot), named by size.
-    let undersize = super::drill_size::detect_notes(world, name, &params);
-    Ok(DetectedHoles { params, skipped, undersize })
 }
 
 /// A named entity's facets in its setup's frame (#326: a part of an

@@ -16,6 +16,7 @@ const RETURNS: [&str; 2] = ["Microlift", "Retract"];
 
 pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut Cx<'_>) {
     let (u, tab, op_ctx) = (cx.u, cx.tab, cx.op_ctx);
+    let kind = params.kind();
     let OpParams::TrochoidalSlot {
         a,
         b,
@@ -34,7 +35,8 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
         feed,
         return_feed,
         plunge_feed,
-        climb, picks: _,
+        climb,
+        picks,
     } = params
     else {
         return;
@@ -45,7 +47,8 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
         prop_row(ui, "B X", |ui| num(ui, u, &mut b.x));
         prop_row(ui, "B Y", |ui| num(ui, u, &mut b.y));
         prop_row(ui, "Slot width", |ui| num(ui, u, width));
-        let seed = (*width * 0.5).max(0.1);
+        // #6888: half the slot, from the app's one seed.
+        let seed = auto_seed(kind, AutoField::SlotLoopWidth, SeedInputs::new().width(*width));
         auto_opt(ui, "Loop width", "All the room", loop_width, "width less the tool", seed, |ui, v| num(ui, u, v));
     }
     if tab == SEC_HEIGHTS {
@@ -55,7 +58,11 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
         group(ui, LEVELS, None, |ui| {
             retract_hop(ui, world, op_ctx.as_deref(), retract_z, top_z, clearance_z, "trochoid.retract");
             prop_row(ui, "Stepdown", |ui| num(ui, u, stepdown));
+            super::lead_page::equal_steps_row(ui, &mut picks.equal_steps);
         });
+    }
+    if tab == SEC_LEADS {
+        super::start_exit_rows::trochoidal_end_groups(ui, u, *a, *b, picks);
     }
     if tab == SEC_PASSES {
         prop_row(ui, "Stock to leave", |ui| num(ui, u, stock_to_leave));

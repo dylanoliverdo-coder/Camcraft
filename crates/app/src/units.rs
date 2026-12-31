@@ -25,7 +25,8 @@ use flecs_ecs::prelude::World;
 use crate::schema::Units;
 
 pub use crate::geometry::units::{
-    Unit, MM_PER_INCH, area, feed, from_display, len, len_signed, to_display, vol,
+    Unit, MM_PER_INCH, area, cutting_speed_from_display, cutting_speed_to_display, feed,
+    from_display, from_display_unsnapped, len, len_signed, to_display, vol,
 };
 
 /// The document's unit; a document that never set one displays
@@ -88,6 +89,22 @@ mod tests {
         assert_eq!(feed(900.0, Unit::Millimeters), "900");
         assert_eq!(area(1600.0, Unit::Inches), "2.4800");
         assert_eq!(area(1600.0, Unit::Millimeters), "1600.0");
+    }
+
+    #[test]
+    fn cutting_speed_and_fine_feeds_convert_exactly() {
+        // 1 m/min is 1000/304.8 sfm; 304.8 m/min is exactly 1000 sfm.
+        assert!((cutting_speed_to_display(304.8, Unit::Inches) - 1000.0).abs() < 1e-9);
+        assert!((cutting_speed_from_display(1000.0, Unit::Inches) - 304.8).abs() < 1e-9);
+        assert_eq!(cutting_speed_to_display(120.0, Unit::Millimeters), 120.0);
+        assert_eq!(cutting_speed_from_display(120.0, Unit::Millimeters), 120.0);
+        for v in [1.0, 377.0, 0.25] {
+            let back = cutting_speed_from_display(cutting_speed_to_display(v, Unit::Inches), Unit::Inches);
+            assert!((back - v).abs() < 1e-9, "{v} m/min round-tripped to {back}");
+        }
+        // A chip load finer than the lattice keeps its value (no snap).
+        assert!((from_display_unsnapped(0.0003, Unit::Inches) - 0.00762).abs() < 1e-12);
+        assert_eq!(from_display_unsnapped(0.05, Unit::Millimeters), 0.05);
     }
 
     #[test]

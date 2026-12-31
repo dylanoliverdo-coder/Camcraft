@@ -17,7 +17,7 @@ pub(crate) fn pick_through_label(on: bool) -> &'static str {
 #[must_use]
 pub(crate) fn rotate_label(on: bool) -> &'static str {
     if on {
-        "Rotate: drag a ring on the selected part"
+        "Rotate: drag a ring on the selected part or model group"
     } else {
         "Rotate: off"
     }
@@ -27,7 +27,7 @@ pub(crate) fn rotate_label(on: bool) -> &'static str {
 #[must_use]
 pub(crate) fn move_label(on: bool) -> &'static str {
     if on {
-        "Move: drag a ball to move or a ring to rotate the selected part"
+        "Move: drag a ball to move or a ring to rotate the selected part or model group"
     } else {
         "Move: off"
     }
@@ -77,6 +77,15 @@ pub(crate) fn label(kind: Nav) -> &'static str {
         Nav::Orbit => "Orbit tool",
         Nav::Pan => "Pan tool",
         Nav::Zoom => "Zoom tool",
+        Nav::Front => "Front view",
+        Nav::Back => "Back view",
+        Nav::Left => "Left view",
+        Nav::Right => "Right view",
+        Nav::Top => "Top view",
+        Nav::Bottom => "Bottom view",
+        Nav::Generate => "Generate toolpath",
+        Nav::Simulate => "Simulate toolpath",
+        Nav::Post => "Post program",
     }
 }
 
@@ -113,9 +122,9 @@ pub(crate) fn tooltip(kind: Nav, state: &State) -> String {
         }
         Nav::Paths => {
             if state.show_all_paths {
-                "Toolpaths: on\nShow or hide all cached toolpaths.".to_owned()
+                "All toolpaths: on\nShow or hide the path of every operation.".to_owned()
             } else {
-                "Toolpaths: off\nShow or hide all cached toolpaths.".to_owned()
+                "All toolpaths: off\nShow or hide the path of every operation.".to_owned()
             }
         }
         Nav::Axes => {
@@ -134,16 +143,16 @@ pub(crate) fn tooltip(kind: Nav, state: &State) -> String {
         }
         Nav::Move => {
             if state.move_handles {
-                "Move part: on (drag handles to move part)\nShow handles to move the selected part.".to_owned()
+                "Move target: on (drag handles to move)\nShow handles to move the selected part or model group.".to_owned()
             } else {
-                "Move part: off (show move handles)\nShow handles to move the selected part.".to_owned()
+                "Move target: off (show move handles)\nShow handles to move the selected part or model group.".to_owned()
             }
         }
         Nav::Rotate => {
             if state.rotate_handles {
-                "Rotate part: on (drag rings to rotate part)\nShow rings to rotate the selected part.".to_owned()
+                "Rotate target: on (drag rings to rotate)\nShow rings to rotate the selected part or model group.".to_owned()
             } else {
-                "Rotate part: off (show rotation rings)\nShow rings to rotate the selected part.".to_owned()
+                "Rotate target: off (show rotation rings)\nShow rings to rotate the selected part or model group.".to_owned()
             }
         }
         Nav::Projection => match state.cam.projection {
@@ -156,23 +165,32 @@ pub(crate) fn tooltip(kind: Nav, state: &State) -> String {
         },
         Nav::Orbit => {
             if state.nav_tool == Some(DragMode::Orbit) {
-                "Orbit: active (drag to orbit)\nDrag to turn the camera around the model.".to_owned()
+                "Orbit: active for mouse (drag to orbit)\nDrag with the mouse to turn the camera around the model.".to_owned()
             } else {
-                "Orbit: click to latch\nDrag to turn the camera around the model.".to_owned()
+                "Orbit: click to latch for mouse\nMouse drag turns the camera around the model.".to_owned()
             }
         }
         Nav::Pan => {
             if state.nav_tool == Some(DragMode::Pan) {
-                "Pan: active (drag to pan)\nDrag to move the view sideways.".to_owned()
+                "Pan: active for mouse (drag to pan)\nDrag with the mouse to move the view sideways.".to_owned()
             } else {
-                "Pan: click to latch\nDrag to move the view sideways.".to_owned()
+                "Pan: click to latch for mouse\nMouse drag moves the view sideways.".to_owned()
             }
         }
+        Nav::Front => "Front view\nLook at the model from the front.".to_owned(),
+        Nav::Back => "Back view\nLook at the model from the back.".to_owned(),
+        Nav::Left => "Left view\nLook at the model from the left.".to_owned(),
+        Nav::Right => "Right view\nLook at the model from the right.".to_owned(),
+        Nav::Top => "Top view\nLook down at the model from above.".to_owned(),
+        Nav::Bottom => "Bottom view\nLook up at the model from below.".to_owned(),
+        Nav::Generate => "Generate\nGenerate the selected operation's toolpath (same as the ribbon).".to_owned(),
+        Nav::Simulate => "Simulate\nSimulate the tool moves (same as the ribbon).".to_owned(),
+        Nav::Post => "Post\nPost the NC program (same as the ribbon).".to_owned(),
         Nav::Zoom => {
             if state.nav_tool == Some(DragMode::Zoom) {
-                "Zoom: active (drag to zoom)\nDrag to move the camera closer or farther.".to_owned()
+                "Zoom: active for mouse (drag to zoom)\nDrag with the mouse to move the camera closer or farther.".to_owned()
             } else {
-                "Zoom: click to latch\nDrag to move the camera closer or farther.".to_owned()
+                "Zoom: click to latch for mouse\nMouse drag moves the camera closer or farther.".to_owned()
             }
         }
     }

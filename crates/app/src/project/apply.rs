@@ -5,8 +5,23 @@ pub(super) fn check_and_apply(world: &World, mut file: ProjectFile) -> Result<Ve
     // before any entity touches the world. Anything newer than this build
     // remains refused. The chain must run its steps sequentially - a v1
     // file passes through v2's effects before v3's are applied.
-    // #3368: a tip-form file reads as the v78 file it is (file.rs).
-    file.version = super::tip_form_read_version(file.version);
+    // #5447: the ramp-limit step (v112) adds one warning tag to the cached
+    // paths; read it natively. It stands above every earlier conditional
+    // step (#6645's v110 included): such a file may also hold the records
+    // of each earlier step, which the DTOs read natively too.
+    if file.version == super::ramp_limit_version::RAMP_LIMIT_PROJECT_VERSION
+        && super::ramp_limit_version::RAMP_LIMIT_PROJECT_VERSION > PROJECT_VERSION
+    {
+        file.version = PROJECT_VERSION;
+    }
+    // #3368: a tip-form file reads as the v78 file it is (file.rs); #5172's v101,
+    // #7127's v102, #6137's v103, #7882's v104, #4095's v108, #6374's v109,
+    // #6645's v110 and the proposed stock's step read natively.
+    file.version = super::open_feeds_version::read_natively(super::proposed_stock_version::read_natively(super::setup_probe_wire::read_natively(super::deep_peck_version::read_natively(super::contour_tab_version::read_natively(super::max_chip_load_version::read_natively(
+        super::manual_load_version::read_natively(super::op_spindle_version::read_natively(super::thread_callouts_dto::read_natively(super::tip_form_read_version(file.version)))),
+    ))))));
+    // #6509 (v100), then #6132 (v99) and #4718 (v98): conditional steps read natively.
+    super::edge_follow_dto::normalize_conditional_versions(&mut file);
     let from = file.version;
     if file.version == 1 {
         // v1 -> v2: entities gained `rotation`; v1 had translation-only
@@ -561,6 +576,31 @@ pub(super) fn check_and_apply(world: &World, mut file: ProjectFile) -> Result<Ve
         // is the stamp itself.
         // v81 -> v82 (#2826): the Rotary Flow arm arrives; no v81
         // file names it, so nothing seats or moves - pure step-up.
+        // v82 -> v83 (#4031): a tool may state its cutter hand
+        // (`cutter_hand`, right M3 / left M4); absent is right-hand, as
+        // every v82 file cut. A v82 reader would silently drop a stated
+        // left hand and post M3 for a cutter that must reverse, so the
+        // ladder steps.
+        // v83 -> v84 (#3645): the tool component table and the tool
+        // stacks arrive; no v83 file holds them, so nothing moves - pure
+        // step-up.
+        // v84 -> v85 (#3194): a profile may hold its recipe; no v84
+        // file holds one, so nothing moves - pure step-up.
+        // v85 -> v87 (#3490): the radial height fields move to their own
+        // rung above main's v85 (#3194's recipe) and main's conditional
+        // v86 (#3406's part-in-spindle sub-format). No v85 file states
+        // them - a v85 reader writes only the Z-plane fields - so
+        // nothing moves: pure step-up. An old reader must refuse v87
+        // rather than drop the stated radii on resave; main's v86 door
+        // would silently read the fields away, so the rung stands on 87.
+        // v87 -> v88 (#4627): the 3D and rotary finish kinds may state
+        // their chord tolerance (`chord_tolerance`); absent stays absent
+        // and rides the cusp height's quarter split, byte for byte, as
+        // every v84 file fit its lines and arcs. No rung between v87 and
+        // v88 rewrites an entity, so the step-up is the stamp itself.
+        // The rung stands above #4379's v87 (radial heights), whose
+        // fields an old reader would drop the same way; #3406's
+        // conditional v86 door below would read them away silently.
         notes = super::wcs_one::settle(&mut file, from)?;
         notes.extend(super::fidelity_migrate::settle(&mut file.entities, from));
         if from < 68 {
@@ -617,6 +657,8 @@ pub(super) fn check_and_apply(world: &World, mut file: ProjectFile) -> Result<Ve
                 .ok_or_else(|| corrupt(format!("unknown wcs-rotation choice {w:?}")))?,
         },
     };
+    // #6542: who chose the document's post; an unknown word reads as the inferred source.
+    let doc_post_source = super::post_source_dto::read(file.post_source.as_deref(), &super::post_source_dto::doc_ref(file.post.clone()));
     let mut doc_script = crate::schema::PostScriptOptions {
         by_post: file
             .post_options
@@ -643,42 +685,44 @@ pub(super) fn check_and_apply(world: &World, mut file: ProjectFile) -> Result<Ve
         Some("in") => Unit::Inches,
         Some(other) => return Err(corrupt(format!("unknown units {other:?}"))),
     };
+    notes.extend(super::feed_start_settle::settle(&mut file.entities)); // #5098, any version
     // Whole-file validation BEFORE any world write: a corrupt entity deeper
     // in the list must not leave a half-loaded document behind.
+    let mut held_tools = std::collections::HashSet::new();
     for dto in &file.entities {
-        validate_kind(dto, dto.kind.unwrap_or(EntityKind::Model))?;
-    }
-    freeze_legacy_tool_numbers(&mut file.entities);
-    for dto in &mut file.entities {
-        if let Some(op) = &mut dto.operation
-            && op.tool.is_empty()
-            && matches!(op.params.to_params(), OpParams::WireContour(_))
-        {
-            // Never trust a pre-tool generation stamp or cached path. Keep the
-            // machine's condition (including its wire diameter) unchanged.
-            op.stamp = None;
-            op.cache = None;
-            notes.push(format!("operation '{}': legacy Wire Contour has no wire tool; assign a wire tool before generating or posting", dto.name));
+        if let Some(why) = validate_kind(dto, dto.kind.unwrap_or(EntityKind::Model))? {
+            held_tools.insert(dto.name.clone());
+            notes.push(format!("Tool '{}' is held because {why}. Correct it before generating or posting.", dto.name));
         }
     }
-    super::setup_links::check(&file)?;
-    // #1862: every DXF profile is read and chained before any world write.
-    let mut sketches = super::sketch_dto::read_all(&file.entities)?;
-    let keys: std::collections::HashSet<&str> = file.entities.iter()
-        .filter(|e| e.kind == Some(EntityKind::Operation))
-        .map(|e| e.name.as_str()).collect();
-    let mut labels = std::collections::HashSet::new();
-    for dto in &file.entities {
-        if let Some(op) = &dto.operation {
-            let label = op.label.as_deref().unwrap_or(&dto.name);
-            if !labels.insert(label) || (label != dto.name && keys.contains(label)) {
-                return Err(corrupt(format!("operation label '{label}' conflicts with another operation")));
+    super::cross_checks::validate_all(&file.entities)?;
+    // #3645: the component table and every tool's stack, read whole.
+    let (components, mut assemblies) = super::assembly_wire::read_all(&file).map_err(corrupt)?;
+    freeze_legacy_tool_numbers(&mut file.entities);
+    for dto in &mut file.entities {
+        if let Some(op) = &mut dto.operation {
+            let legacy_wire = op.tool.is_empty() && matches!(op.params.to_params(), OpParams::WireContour(_));
+            // Neither a held dovetail's cached cut nor a pre-tool wire
+            // path can stand for material removed by a usable tool.
+            if held_tools.contains(&op.tool) || legacy_wire {
+                op.stamp = None;
+                op.cache = None;
+            }
+            if legacy_wire {
+                notes.push(format!("operation '{}': legacy Wire Contour has no wire tool; assign a wire tool before generating or posting", dto.name));
             }
         }
     }
-    // #813: a machine embedded before #804 may hold a table A the
-    // index-swing clause cannot judge; say so by name.
+    super::setup_links::check(&file)?;
+    super::part_in_spindle_wire::check(&file)?;
+    // #1862: every DXF profile is read and chained before any world write.
+    let mut sketches = super::sketch_dto::read_all(&file.entities)?;
+    notes.extend(super::row_labels::settle(&mut file.entities)); // #8984
+    // #4779: after the kind-specific name checks, so theirs speak first.
+    super::row_checks::check(&file.entities)?;
+    // By name: a table A the index-swing clause cannot judge (#813), a spindle with no limit (#9770).
     notes.extend(super::swing_note::notes(&file));
+    notes.extend(super::spindle_limit_note::notes(&file));
     if let Some(r) = file.machine.as_ref().and_then(|m| crate::machine::tooling_refusal(&m.machine)) {
         return Err(corrupt(format!("machine definition {r}")));
     }
@@ -697,11 +741,11 @@ pub(super) fn check_and_apply(world: &World, mut file: ProjectFile) -> Result<Ve
             corrupt(format!("unknown workpiece material {w:?}"))
         })?),
     };
+    let doc_work_offset = super::wcs_pick::parse_doc_work_offset(file.work_offset.as_deref()).map_err(corrupt)?;
     if file.active_setup.as_deref().is_some_and(str::is_empty) {
-        return Err(corrupt(
-            "the active setup names nothing - an empty setup name",
-        ));
+        return Err(corrupt("the active setup names nothing - an empty setup name"));
     }
+    super::refuse_before_land::refuse_before_land(&file.entities)?;
     units::set(world, doc_units);
     // Opening lands the machine too - including the mute state, so a
     // stale singleton from the previous document can never leak in
@@ -716,30 +760,23 @@ pub(super) fn check_and_apply(world: &World, mut file: ProjectFile) -> Result<Ve
     // legal: `setup::active`'s existence fallback is the same law the
     // live world uses mid-history, so the file reads as it was saved.
     crate::setup::set_active(world, file.active_setup);
-    // Opening lands the post choice too - including the default, so a
-    // stale singleton from the previous document can never leak in (the
-    // units law again). Paths and registry names are landed as written,
-    // unvalidated: each names a script, not a limit, and the post-time
-    // refusal is the net (`script_source` reads both, and both refuse
-    // by name when gone).
+    crate::setup::set_document_work_offset(world, doc_work_offset);
+    crate::fixture_clearance::set_stored_thresholds(world, file.fixture_clearance_threshold.unwrap_or_default());
+    // Opening lands the post choice and options (unvalidated; post gate checks them).
     crate::posting::post_options_set(world, post_options);
+    crate::post_source::document_set(world, doc_post_source);
     crate::setup_post_options::script_document_set(world, doc_script);
     crate::posting::program_info_set(world, program);
-    crate::posting::post_set(
-        world,
-        &match file.post {
-            // #3537: a hidden alias name reads as the registry name it selects.
-            Some(PostDto::Named(name)) => crate::posting::agie::current_ref(crate::schema::PostRef::Named(name)),
-            Some(PostDto::File(path)) => crate::schema::PostRef::File(path),
-            None => crate::schema::PostRef::Builtin,
-        },
-    );
+    crate::posting::post_set(world, &super::post_source_dto::doc_ref(file.post));
     // The theme is not the document's (#877): opening leaves the user's
     // preference as it is, whatever an older file's `theme` key says.
     // Opening lands the pins too - including the empty default, so a
     // stale singleton from the previous document can never leak in
     // (the theme's law, worn in the pin's clothes).
     crate::ribbon::pinned_set(world, &file.pinned);
+    // #3645: opening lands the file's component table - including an
+    // empty one, so no row of the previous document leaks in.
+    crate::tool_assembly::table_set(world, components);
     // Opening lands the material too - including None (the units law).
     crate::cutting::material_set(world, material);
     // #1094: a raw-stock-only mark lands only when its source model is in
@@ -748,10 +785,13 @@ pub(super) fn check_and_apply(world: &World, mut file: ProjectFile) -> Result<Ve
     let model_names: std::collections::HashSet<String> = file.entities.iter()
         .filter(|e| e.kind.unwrap_or(EntityKind::Model) == EntityKind::Model)
         .map(|e| e.name.clone()).collect();
-    for dto in file.entities {
+    let followed = file.entities.iter().filter(|e| e.operation.as_ref().is_some_and(|o| o.places_follow) || e.pattern.as_ref().is_some_and(|p| p.direction.is_some())).map(|e| e.name.clone()).collect(); // #8412
+    for mut dto in file.entities {
         let kind = dto.kind.unwrap_or(EntityKind::Model);
         let entity = model::spawn(world, &dto.name);
-        model::set_transform(
+        // #5787: the saved bits come back, so a stamp taken before the
+        // save still matches after the open.
+        model::restore_transform(
             world,
             &entity,
             Location {
@@ -780,74 +820,34 @@ pub(super) fn check_and_apply(world: &World, mut file: ProjectFile) -> Result<Ve
                 crate::mesh_solids::set(world, &entity, &solids);
                 // #864: the flag lands with the facets it describes; an
                 // absent key, or a value that is no coarse chord, is none.
-                crate::model_fidelity::set_with_cause(world, &entity, crate::model_fidelity::loaded(dto.coarse_mm, dto.fidelity_unknown), dto.file_tolerance);
-                // #1610: validate_kind refused a hole without the mark.
-                crate::mesh_open::set(world, &entity, dto.mesh_open.as_deref());
+                crate::model_fidelity::set_with_reason(world, &entity, crate::model_fidelity::loaded(dto.coarse_mm, dto.fidelity_unknown), dto.file_tolerance, dto.coarse_cause);
+                crate::mesh_open::set(world, &entity, dto.mesh_open.as_deref()); // #1610: validate_kind refused a hole without the mark.
                 // #1339: validate_kind refused a vouch beside a flag.
                 crate::model_vouch::set(world, &entity, dto.fidelity_vouched.as_ref().map(super::VouchDto::to_record));
-                // #1054: validate_kind refused a budget out of bounds.
-                crate::model_fidelity::set_budget(world, &entity, dto.facet_budget);
+                crate::model_fidelity::set_budget(world, &entity, dto.facet_budget); // #1054: validate_kind refused a budget out of bounds.
                 crate::step_source::set(world, &entity, dto.step_source.as_deref());
-                // #2463: validate_kind refused a malformed source.
-                crate::model_source::set(world, &entity, dto.source.as_ref().map(super::SourceDto::to_source).as_ref());
+                crate::model_source::set(world, &entity, dto.source.as_ref().map(super::SourceDto::to_source).as_ref()); // #2463: validate_kind refused a malformed source.
+                // #3915: a record that does not tile the facets is dropped.
+                super::source_faces_dto::land(world, &entity, dto.source_faces.as_ref(), &dto.name);
+                // #6374: kept as saved, stale or not; a record that is not valid is dropped.
+                notes.extend(super::modeled_threads_dto::land(world, &entity, dto.modeled_threads.as_ref(), &dto.name));
+                notes.extend(super::brep_faces_dto::land(world, &entity, dto.brep_faces.as_ref(), &dto.name)); // #6594: dropped with a note unless it tiles and fits.
             }
-            EntityKind::Stock => {
-                // validate_kind already refused these; Result, never unwrap.
-                let shape = dto
-                    .stock
-                    .ok_or_else(|| corrupt("stock entity without parameters"))?
-                    .to_shape();
-                let facets = match &shape {
-                    StockShape::FromModel { .. } => dto_to_facets(
-                        dto.facets
-                            .ok_or_else(|| corrupt("from-model stock is missing its facets"))?,
-                    ),
-                    _ => stock::stock_mesh(&shape)
-                        .filter(|f| !f.is_empty())
-                        .ok_or_else(|| corrupt("stock mesh regeneration failed"))?,
-                };
-                model::set_facets(world, &entity, facets.into());
-                // The same UNCONDITIONAL pin as the Model arm (#340): every
-                // SetStock lands facets and moves the counter, the save
-                // writes it, so the load must end where the file left it.
-                // An absent key (0) puts back what that file remembered.
-                model::set_rev(world, &entity, dto.rev);
-                // #1056: a model copy carries its source's flag itself;
-                // a parametric block is meshed here, never coarse.
-                if matches!(shape, StockShape::FromModel { .. }) {
-                    crate::model_fidelity::set_with_cause(world, &entity, crate::model_fidelity::loaded(dto.coarse_mm, dto.fidelity_unknown), dto.file_tolerance);
-                    // #1700: and its source's hole; validate_kind refused
-                    // a hole without the mark.
-                    crate::mesh_open::set(world, &entity, dto.mesh_open.as_deref());
-                }
-                entity.entity_view(world).set(StockDef {
-                    shape: shape.clone(),
-                });
-                // #2015: the word was judged at parse (StockMaterialWord).
-                crate::stock_material::land_entity(world, &entity, dto.stock_material.map(|w| w.0));
-                // #1094: the mark lands only on a from-model stock, naming
-                // its source; anywhere else it means nothing and is dropped.
-                // The print is the mark's check (third review): no print,
-                // no mark - read as unmarked with a note, never trusted.
-                if let (true, StockShape::FromModel { source }) = (dto.raw_stock_only, &shape) {
-                    let print = dto.raw_stock_print.as_deref().and_then(crate::stock_print::from_text);
-                    match print {
-                        Some(print) if model_names.contains(source) => {
-                            entity.entity_view(world).set(crate::schema::StockSourceOnly { source: source.clone(), print });
-                        }
-                        Some(_) => notes.push(format!("'{}' was marked raw stock only, but its source model '{source}' is not in the file - read as unmarked", dto.name)),
-                        None => notes.push(format!("'{}' was marked raw stock only without the fingerprint of '{source}' it was set on - read as unmarked; tick \"{}\" again if it is raw stock", dto.name, crate::stock_source::RAW_STOCK_ONLY)),
-                    }
-                }
-            }
+            EntityKind::Stock => super::stock_apply::apply(world, &entity, &mut dto, &model_names, &mut notes)?,
             EntityKind::Wcs => {
                 entity.entity_view(world).add(Wcs);
                 // #1720: absent is no flip (every pre-v67 file).
                 if let Some(f) = dto.flip {
                     crate::setup_wcs_flip::set(world, &entity, [f.x, f.y, f.z]);
                 }
+                super::wcs_stock_anchor_dto::apply(world, &entity, dto.stock_anchor.as_ref());
             }
             EntityKind::Entry => super::program_entry_dto::apply(world, &entity, dto.entry)?,
+            EntityKind::Pattern => super::pattern_dto::apply(world, &entity, dto.pattern)?,
+            EntityKind::ModelGroup => {
+                super::model_group_dto::apply(world, &entity, dto.model_group)?
+            }
+            EntityKind::Geometry => super::shared_geometry_dto::apply(world, &entity, dto.geometry)?,
             EntityKind::Sketch => match sketches.remove(&dto.name) {
                 Some(sketch) => {
                     entity.entity_view(world).set(sketch);
@@ -855,7 +855,7 @@ pub(super) fn check_and_apply(world: &World, mut file: ProjectFile) -> Result<Ve
                 None => return Err(corrupt(format!("'{}' is a DXF profile without its drawing", dto.name))),
             },
             EntityKind::Tool => {
-                // validate_kind already refused a missing or insane one.
+                // The definition and any legacy hold were checked before world writes.
                 let tdto = dto
                     .tool
                     .ok_or_else(|| corrupt("tool entity without a definition"))?;
@@ -863,10 +863,16 @@ pub(super) fn check_and_apply(world: &World, mut file: ProjectFile) -> Result<Ve
                     tool: tdto.to_tool(),
                     number: tdto.number,
                 });
+                // #3645: the stack, read and checked before any write.
+                let stack = assemblies.remove(&dto.name);
                 // #368: validate_kind already refused a body that is no body.
                 if let Some(body) =
                     super::tool_body_wire::stated_body(tdto.holder.as_ref(), tdto.body.as_ref(), &dto.name).map_err(corrupt)?
                 {
+                    let body = match &stack {
+                        Some((_, resolved)) => super::assembly_wire::as_derived(body, resolved.as_ref()),
+                        None => body,
+                    };
                     crate::tool_body::set_body(world, &entity, Some(&body));
                 }
                 // #93: validate_kind already refused a cutter that disagrees.
@@ -874,11 +880,16 @@ pub(super) fn check_and_apply(world: &World, mut file: ProjectFile) -> Result<Ve
                     let spun = super::tool_body_wire::cutter_from_dto(&tdto.to_tool(), c, &dto.name).map_err(corrupt)?;
                     crate::tool_cutter::set_cutter(world, &entity, Some(&spun));
                 }
+                if let Some((a, _)) = stack {
+                    crate::tool_assembly::set_assembly(world, &entity, Some(&a));
+                }
             }
             EntityKind::Operation => {
                 let odto = dto
                     .operation
                     .ok_or_else(|| corrupt("operation entity without a definition"))?;
+                let (loaded_cache, stamp) =
+                    super::cache_load::load_for_op(&odto, &dto.name, &mut notes)?;
                 let src = match &odto.src {
                     SrcDto::Stock => SrcRef::Stock,
                     SrcDto::Entity { name } => SrcRef::Entity(name.clone()),
@@ -890,22 +901,36 @@ pub(super) fn check_and_apply(world: &World, mut file: ProjectFile) -> Result<Ve
                     tool: odto.tool,
                     src,
                     params: odto.params.to_params(),
-                    stamp: odto.stamp.map(GenStamp),
+                    stamp,
                     setup: odto.setup,
                     area: odto.area.to_controls(),
                     coolant: odto.coolant,
                     after: odto.after,
                     suppressed: odto.suppressed,
+                    spindle_rpm: odto.spindle_rpm,
                 });
-                if odto.label.is_some() || odto.order.is_some() || !odto.needs_review.is_empty() {
+                if odto.label.is_some()
+                    || odto.order.is_some()
+                    || !odto.needs_review.is_empty()
+                    || odto.setup_work_offset_probe
+                {
                     entity.entity_view(world).set(OperationMeta {
                         label: odto.label,
                         order: odto.order,
                         needs_review: odto.needs_review,
+                        setup_work_offset_probe: odto.setup_work_offset_probe,
                     });
                 }
-                if let Some(cache) = &odto.cache {
-                    entity.entity_view(world).set(cache.to_cache());
+                if let Some(cache) = loaded_cache {
+                    entity.entity_view(world).set(cache);
+                }
+                // #4480: the record of a failed generation.
+                if let Some(f) = &odto.failure {
+                    entity.entity_view(world).set(f.to_failure(&dto.name)?);
+                }
+                crate::open_feeds::set(world, &entity, odto.open_feeds.unwrap_or_default());
+                if let Some(pr) = &odto.probe_results {
+                    entity.entity_view(world).set(pr.to_results(&dto.name)?);
                 }
             }
             EntityKind::Setup => {
@@ -968,6 +993,18 @@ pub(super) fn check_and_apply(world: &World, mut file: ProjectFile) -> Result<Ve
                 if let Some(why) = sdto.sheet_job.as_ref().and_then(crate::sheet_job::invalid) {
                     return Err(corrupt(format!("setup '{}': {why}", dto.name)));
                 }
+                // #3406: likewise a part-in-spindle record.
+                if let Some(why) = sdto.part_in_spindle.as_ref().and_then(crate::part_in_spindle::invalid) {
+                    return Err(corrupt(format!("setup '{}': {why}", dto.name)));
+                }
+                // #3592: likewise a trunnion mount that is not finite.
+                if let Some(why) = crate::setup_trunnion::invalid(sdto.trunnion_pivot, sdto.work_datum) {
+                    return Err(corrupt(format!("setup '{}': {why}", dto.name)));
+                }
+                // #5455: likewise a WCS-from-pivot figure that is not finite.
+                if let Some(why) = crate::posting::swing_pivot::invalid(sdto.wcs_from_pivot) {
+                    return Err(corrupt(format!("setup '{}': {why}", dto.name)));
+                }
                 entity.entity_view(world).set(SetupDef {
                     stock: sdto.stock,
                     // `wcs_one` left exactly one name on every setup.
@@ -982,6 +1019,8 @@ pub(super) fn check_and_apply(world: &World, mut file: ProjectFile) -> Result<Ve
                     part_alignment,
                     machine,
                     post: sdto.post.as_ref().map(SetupPostDto::to_ref),
+                    // #6542: absent in every earlier file - a post of its own reads as a user pick.
+                    post_source: super::post_source_dto::setup(&sdto.post, sdto.post_source.as_deref()),
                     relative_to: sdto.relative_to.clone(),
                     stock_source,
                     post_options,
@@ -990,6 +1029,12 @@ pub(super) fn check_and_apply(world: &World, mut file: ProjectFile) -> Result<Ve
                     nose_to_axis: sdto.nose_to_axis,
                     workholding_max_rpm: sdto.workholding_max_rpm,
                     sheet_job: sdto.sheet_job,
+                    part_in_spindle: sdto.part_in_spindle,
+                    // #3592: absent in every earlier file - states none.
+                    trunnion_pivot: sdto.trunnion_pivot,
+                    work_datum: sdto.work_datum,
+                    // #5455: absent in every earlier file - states none.
+                    wcs_from_pivot: sdto.wcs_from_pivot,
                     // #3447: absent in every earlier file - name order.
                     order: sdto.order,
                 });
@@ -1005,9 +1050,8 @@ pub(super) fn check_and_apply(world: &World, mut file: ProjectFile) -> Result<Ve
             entity.entity_view(world).set(super::fixture_keys::fixture_def(f, &dto.name, &mut notes));
         }
     }
-    // #1056: a model copy saved before it carried its own flag takes its
-    // source's, so deleting that source later cannot clear it.
-    crate::model_fidelity::adopt_copies(world);
+    crate::model_fidelity::adopt_copies(world); // #1056: a legacy model copy takes its source's flag
+    crate::commands::turn_places::check_loaded(world, &followed);
     // #819: a place on a plate the file does not hold is dropped, never
     // left for the next plate of that name to pick up.
     for name in crate::plate::mount::drop_dangling(world) {

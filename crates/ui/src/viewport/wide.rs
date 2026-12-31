@@ -42,15 +42,26 @@ pub(super) const WIDE_SHADER: &str = "
 struct WideOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) rgb: vec3<f32>,
-    @location(1) @interpolate(linear) dist: f32,
-    @location(2) @interpolate(linear) along: f32,
+    // Screen-linear values, sent times clip w: see `fs_wide` (#8796).
+    @location(1) dist_w: f32,
+    @location(2) along_w: f32,
     @location(3) @interpolate(flat) len: f32,
+    @location(4) @interpolate(flat) dash: f32,
+    // Clip w itself: `fs_wide` divides by it.
+    @location(5) w: f32,
 };
 
 // The world distance one pixel spans at clip depth w: the y row of the
 // projection scales world units to clip units (perspective and ortho).
+// The view lens (#5354) shifts clip y by a share of the w row; that share
+// is taken out of the y row, so the scale is the lens's own one whatever
+// the shift (the w row is at right angles to the y row without a lens).
 fn world_px(w: f32) -> f32 {
-    let p11 = length(vec3<f32>(u.mvp[0].y, u.mvp[1].y, u.mvp[2].y));
+    let yrow = vec3<f32>(u.mvp[0].y, u.mvp[1].y, u.mvp[2].y);
+    let wrow = vec3<f32>(u.mvp[0].w, u.mvp[1].w, u.mvp[2].w);
+    let ww = dot(wrow, wrow);
+    let lens_free = select(yrow, yrow - wrow * (dot(yrow, wrow) / ww), ww > 1e-24);
+    let p11 = length(lens_free);
     return max(w, 1e-6) / max(u.vp.y * 0.5 * p11, 1e-9);
 }
 
@@ -86,9 +97,11 @@ fn vs_wide(@builtin(vertex_index) vi: u32,
     if (qa.z < 0.0 && qb.z < 0.0) {
         out.clip = vec4<f32>(0.0, 0.0, -1.0, 1.0);
         out.rgb = vec3<f32>(0.0);
-        out.dist = 0.0;
-        out.along = 0.0;
+        out.dist_w = 0.0;
+        out.along_w = 0.0;
         out.len = 0.0;
+        out.dash = 0.0;
+        out.w = 1.0;
         return out;
     }
     if (qa.z < 0.0) { qa = mix(qa, qb, qa.z / (qa.z - qb.z)); }
@@ -106,23 +119,64 @@ fn vs_wide(@builtin(vertex_index) vi: u32,
     let off = (n * side * ext + along) / half_vp * me.w;
     out.clip = me + vec4<f32>(off, 0.0, 0.0);
     out.rgb = select(rgb_a.rgb, rgb_b.rgb, at_b);
-    out.dist = side * ext;
-    out.along = select(-ext, len + ext, at_b);
+    out.dist_w = side * ext * me.w;
+    out.along_w = select(-ext, len + ext, at_b) * me.w;
     out.len = len;
+    // A start alpha under 1 marks a dashed line (`dashed`).
+    out.dash = select(0.0, 1.0, rgb_a.a < 0.999);
+    out.w = me.w;
     return out;
 }
 
 // Coverage: one pixel of fade at the sides and past each end; the end
-// reaches half the width past its point.
+// reaches half the width past its point. Both distances are linear on the
+// screen. WebGL has no `noperspective`, so `@interpolate(linear)` does not
+// build there (#8796): the vertex sends each value times its clip w, and w
+// as a varying of its own takes it out again. Not the fragment's `clip.w`:
+// that is 1 / w on Vulkan, Metal and GL, but w on Direct3D 12 (naga 30).
 @fragment
 fn fs_wide(in: WideOut) -> @location(0) vec4<f32> {
     let hw = u.vp.z;
-    let side = clamp(hw + 0.5 - abs(in.dist), 0.0, 1.0);
-    let beyond = max(-in.along, in.along - in.len);
+    let dist = in.dist_w / in.w;
+    let along = in.along_w / in.w;
+    let side = clamp(hw + 0.5 - abs(dist), 0.0, 1.0);
+    let beyond = max(-along, along - in.len);
     let cap = clamp(hw + 0.5 - beyond, 0.0, 1.0);
+    if (in.dash > 0.5) {
+        // #8695: a dash is 4 line widths and a gap 3, in pixels from the start of the
+        // segment; the start cap is part of the first dash, so a short segment keeps
+        // at least one dash and a segment seen end-on stays a dot.
+        let lw = max(2.0 * hw, 2.0);
+        let period = 7.0 * lw;
+        let t = max(along, 0.0);
+        let ph = t - period * floor(t / period);
+        let on = clamp(4.0 * lw + 0.5 - ph, 0.0, 1.0);
+        return vec4<f32>(in.rgb, side * cap * on);
+    }
     return vec4<f32>(in.rgb, side * cap);
 }
 ";
+
+/// #8695: an ink whose red channel has its sign bit set is drawn dashed (the wide-line shader
+/// cuts the dashes, in pixels, so the CPU lists and the vertex budget stay as they were). The
+/// sign is the flag because negating a float is exact: the ink comes back the same to the bit,
+/// also a red of 0 (as -0.0). An ink is never negative otherwise.
+#[must_use]
+pub fn dashed(ink: [f32; 3]) -> [f32; 3] {
+    [-ink[0].clamp(0.0, 1.0), ink[1], ink[2]]
+}
+
+/// Whether an overlay vertex belongs to a dashed line (`dashed`).
+#[must_use]
+pub fn is_dashed(v: &[f32; 6]) -> bool {
+    v[3].is_sign_negative()
+}
+
+/// The ink of an overlay vertex, with the dash flag taken off.
+#[must_use]
+pub fn ink_of(v: &[f32; 6]) -> [f32; 3] {
+    [v[3].abs(), v[4], v[5]]
+}
 
 /// The overlay vertex pairs (`[x, y, z, r, g, b]`, two per segment) as
 /// instance bytes: the points as f32, each end's colour as RGBA8. A
@@ -132,7 +186,12 @@ pub fn segment_bytes(lines: &[[f32; 6]]) -> Vec<u8> {
     let rgba = |v: &[f32; 6]| -> [u8; 4] {
         // `as u8` saturates and maps NaN to 0.
         let c = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
-        [c(v[3]), c(v[4]), c(v[5]), 255]
+        // A dashed ink carries the sign flag on red; the start alpha says it to the shader.
+        if is_dashed(v) {
+            [c(v[3].abs()), c(v[4]), c(v[5]), 254]
+        } else {
+            [c(v[3]), c(v[4]), c(v[5]), 255]
+        }
     };
     let mut out = Vec::with_capacity(lines.len() / 2 * SEGMENT_BYTES as usize);
     let (segments, _odd) = lines.as_chunks::<2>();

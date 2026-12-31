@@ -6,7 +6,6 @@ use std::sync::{Arc, mpsc};
 
 use camcraft_app::commands::History;
 use camcraft_app::mcp::{ApprovedCall, Request};
-use camcraft_app::model;
 use flecs_ecs::prelude::World;
 use serde_json::Value;
 
@@ -29,11 +28,11 @@ pub struct AiChatState {
     pub attach_selection: bool,
     pub attach_screenshot: bool,
     pub(crate) prompt_draft: String,
-    turns: Vec<ChatTurn>,
+    pub(super) turns: Vec<ChatTurn>,
     next_turn_id: u64,
     pending_confirm: Option<ConfirmRequest>,
     approved_call: Option<ApprovedCall>,
-    last_error: Option<String>,
+    pub(super) last_error: Option<String>,
     worker: Option<(u64, WorkerHandle)>,
     wake: Option<WakeFn>,
     transport: Arc<dyn ChatTransport>,
@@ -59,6 +58,18 @@ impl Default for AiChatState {
 }
 
 impl AiChatState {
+    pub(crate) fn swap_application(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.settings, &mut other.settings);
+        std::mem::swap(&mut self.presets, &mut other.presets);
+        std::mem::swap(&mut self.selected_preset, &mut other.selected_preset);
+        std::mem::swap(&mut self.model_input, &mut other.model_input);
+        std::mem::swap(&mut self.offline_only, &mut other.offline_only);
+        std::mem::swap(&mut self.attach_selection, &mut other.attach_selection);
+        std::mem::swap(&mut self.attach_screenshot, &mut other.attach_screenshot);
+        std::mem::swap(&mut self.wake, &mut other.wake);
+        std::mem::swap(&mut self.transport, &mut other.transport);
+    }
+
     /// Construct initial AI Chat state with the first preset active and attachments off by default.
     #[must_use]
     pub fn new() -> Self {
@@ -143,7 +154,7 @@ impl AiChatState {
     pub(crate) fn submit(
         &mut self,
         world: &World,
-        selected_op: Option<String>,
+        (selected, selected_op): (Vec<String>, Option<String>),
         history: &History,
         mcp_tx: &mpsc::Sender<Request>,
         screenshot_png: Option<Result<Vec<u8>, String>>,
@@ -178,7 +189,7 @@ impl AiChatState {
             }
         };
         let selection = self.attach_selection.then(|| SelectionSnapshot {
-            selected_entities: model::selected_names(world),
+            selected_entities: selected,
             active_setup: camcraft_app::setup::active(world),
             selected_operation: selected_op,
         });
@@ -351,30 +362,6 @@ impl AiChatState {
         }
         self.pending_confirm = None;
         self.approved_call = None;
-    }
-
-    /// Revert all contiguous commands executed during `turn_id` when no later edits exist.
-    pub(crate) fn undo_turn(
-        &mut self,
-        turn_id: u64,
-        world: &World,
-        history: &mut History,
-        doc_version: &mut u64,
-        status: &mut String,
-    ) {
-        let Some(turn) = self.turns.iter_mut().find(|t| t.id == turn_id) else {
-            return;
-        };
-        match turn.undo(world, history, doc_version) {
-            Ok(msg) => {
-                self.last_error = None;
-                *status = msg;
-            }
-            Err(msg) => {
-                self.last_error = Some(msg.clone());
-                *status = msg;
-            }
-        }
     }
 
     /// Cancel and join any running worker thread cleanly before shutdown or document reset.

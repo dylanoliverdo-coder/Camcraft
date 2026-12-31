@@ -36,8 +36,9 @@ const RELAX: f64 = 0.9;
 
 /// The light this viewer shades by: fixed, up-and-forward, matching
 /// the sheet render's studio so the two paths agree on which faces
-/// catch the lamp.
-const LIGHT: Point3 = Point3 {
+/// catch the lamp. A caller that turns the eye with the part gives its
+/// own (`preview_lit`).
+pub const LIGHT: Point3 = Point3 {
     x: -0.35,
     y: -0.5,
     z: 0.79,
@@ -226,8 +227,9 @@ fn exhausted(e: &mut Eye, o: Point3, d: Point3, t: f64) -> Seen {
 
 /// Lambert times a one-march ambient: the gradient is the normal (a
 /// distance field's gradient IS the normal), and the occlusion asks
-/// only whether anything stands over the point along it.
-pub(super) fn shade(e: &mut Eye, p: Point3) -> f32 {
+/// only whether anything stands over the point along it. `light` is the
+/// direction to the lamp; one with no direction falls back to [`LIGHT`].
+pub(super) fn shade(e: &mut Eye, p: Point3, light: Point3) -> f32 {
     let h = e.cell * 0.5;
     let mut g = |i: usize| {
         let k = axis(i, h);
@@ -254,7 +256,7 @@ pub(super) fn shade(e: &mut Eye, p: Point3) -> f32 {
             break;
         }
     }
-    let light = unit(LIGHT).unwrap_or(LIGHT); // finite and nonzero by construction
+    let light = unit(light).or_else(|| unit(LIGHT)).unwrap_or(LIGHT); // LIGHT is finite and nonzero by construction
     let lambert = dot(n, light).clamp(0.0, 1.0);
     ((0.18 + 0.82 * lambert) * (0.7 + 0.3 * ao)) as f32
 }

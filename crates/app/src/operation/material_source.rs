@@ -24,6 +24,10 @@ pub(super) fn region_for(
     // #1504: a picked Slot that leaves its picks draws nothing - the
     // preview never outlines a slot across a wall; generation names it.
     super::slot_pick::confine_slot(world, setup, src, params)?;
+    // #2912: a slot on a curved DXF centerline outlines its swept walk.
+    if let Some(area) = super::slot_sketch_path::preview_area(world, setup, src, params) {
+        return area;
+    }
     let z = section_z_of(world, setup, src, params, frame).unwrap_or(Ok(0.0));
     region_core(material, params, frame, z)
 }
@@ -61,7 +65,9 @@ pub(super) fn section_z_of(
     Some(
         // #2389: a tilted section stands along the tool axis.
         fold_height(world, setup, src, frame, top_z)
-            .ok_or_else(|| unresolved_err("Top of Part Z", top_z, world, setup, src)),
+            .ok_or_else(|| unresolved_err("Top of Part Z", top_z, world, setup, src))
+            // #9170: a V-Carve of the stock reads the parts that stand in it.
+            .and_then(|z| super::vcarve_op::stock::check(world, setup, src, params, frame, z).map(|()| z)),
     )
 }
 
@@ -76,16 +82,7 @@ pub(super) fn section_z_of(
 /// air. `None` when the slice refuses (the facer then lifts over every
 /// hole, the safe reading, and says so).
 pub(super) fn standing_above(material: &Material, z: f64) -> Option<Region> {
-    let above: Vec<Triangle> = material
-        .facets
-        .iter()
-        .filter(|t| t.a.z.max(t.b.z).max(t.c.z) > z + 1e-6)
-        .copied()
-        .collect();
-    if above.is_empty() {
-        return Some(Region::empty());
-    }
-    slice::project(&above, FOOTPRINT_SAMPLES).ok()
+    super::face_beside::outline_above(&material.facets, z)
 }
 
 /// The outline of the material standing at or above the plane `z`
@@ -129,7 +126,7 @@ fn source_region(
         OpParams::SinkerBurn(_) | OpParams::SinkerSideBurn(_) => Err(GenError::Invalid("a sinker burn has no machining region".into())),
         // The plasma cut goes THROUGH the plate (#670): what it can cut
         // is the through-silhouette - a blind pocket is no torch's work.
-        OpParams::PlasmaProfile(_) | OpParams::WaterjetProfile(_) => {
+        OpParams::PlasmaProfile(_) | OpParams::WaterjetProfile(_) | OpParams::LaserProfile(_) | OpParams::CenterPunch(_) => {
             slice::project(&material.facets, FOOTPRINT_SAMPLES).map_err(from_slice)
         }
         // The wire cuts THROUGH the workpiece too (#532): its profile
@@ -175,6 +172,9 @@ fn source_region(
         // The flow band's guide chains ride the same way (#2826):
         // the model's own skin between them is the ground.
         | OpParams::RotaryFlow { .. }
+        // The guided passes ride it too (#6462): the guides steer
+        // only, the model's skin is the ground.
+        | OpParams::RotaryGuided { .. }
         // Facing rides the same shadow for the panels: the station
         // limits are the meridian profile's own, computed in the
         // axis frame by the kernel (M5.2 A) - and so are the
@@ -211,12 +211,13 @@ fn source_region(
         | OpParams::Pocket { .. }
         | OpParams::Adaptive2D { .. }
         | OpParams::Offset2D { .. }
-        | OpParams::VCarve { .. }
         | OpParams::Engrave { .. }
         | OpParams::Trace { .. } => {
             let z = z?;
             section(&material.facets, &material.bodies, z - oz)
         }
+        // #9097: the carve is inside the section, so an engraved part is refused.
+        OpParams::VCarve { .. } => super::vcarve_op::whole_outline(material, z? - oz),
         // The chamfer ride's machine area is the edge the cone lies
         // along - a boundary ride the contour's way (M2.4 B). #2435: the
         // inner cone radius touches the WALL at the corner depth, not the top plane's
@@ -226,15 +227,7 @@ fn source_region(
         // top loop itself, unchanged); a top edge with no wall within
         // the width refuses by name.
         OpParams::Chamfer2D { width, angle_deg, .. } => {
-            let z = z? - oz;
-            let corner_z = z - width * angle_deg.to_radians().tan();
-            let top = section(&material.facets, &material.bodies, z)?;
-            let wall = section(&material.facets, &material.bodies, corner_z)?;
-            // #2929: the section half way down tells a drafted wall (one
-            // straight face) from a modelled chamfer.
-            let mid = section(&material.facets, &material.bodies, (z + corner_z) * 0.5)?;
-            let lean = crate::machining2d::chamfer_wall_lean(frame, z - corner_z);
-            crate::machining2d::chamfer_ride_loops(&top, &mid, &wall, *width, z - corner_z, corner_z, lean)
+            super::chamfer_note::chamfer_ride_with_note(material, frame, *width, *angle_deg, z? - oz).map(|(r, _)| r)
         }
         // #1731: the Slot's machine area is the stadium of its EXTENDED
         // ends - the channel the pass is asked to cut. Where the
@@ -282,12 +275,7 @@ fn source_region(
             if holes.is_empty() {
                 return Ok(base);
             }
-            let mut loops: Vec<Loop> = base
-                .loops()
-                .iter()
-                .filter(|l| !holes.iter().any(|h| rim_is(l, *h)))
-                .cloned()
-                .collect();
+            let mut loops = super::hole_dips::wall_loops(&base, holes, &material.facets);
             for hole in holes {
                 loops.push(rim_loop(*hole)?);
             }
@@ -302,12 +290,7 @@ fn source_region(
             if holes.is_empty() {
                 return Ok(base);
             }
-            let mut loops: Vec<Loop> = base
-                .loops()
-                .iter()
-                .filter(|l| !holes.iter().any(|h| rim_is(l, *h)))
-                .cloned()
-                .collect();
+            let mut loops = super::hole_dips::wall_loops(&base, holes, &material.facets);
             for hole in holes {
                 loops.push(rim_loop(*hole)?);
             }
@@ -317,12 +300,15 @@ fn source_region(
 }
 
 /// Rim loop segments: enough that the chord sag below the circle,
-/// r·(1−cos(π/n)), stays under RIM_SAG_BUDGET - half the tolerance the
-/// gouge law grants, so a matched tool clears its own rim by the other
-/// half, never by an accident of the segment count. That is 48 sides at
-/// drill diameters and ~110 at a 12 mm bore radius; the floor keeps
-/// tiny holes from degenerating and the ceiling keeps huge ones cheap.
-pub(super) const RIM_SAG_BUDGET: f64 = 0.005;
+/// r·(1−cos(π/n)), stays under [`RIM_SAG_BUDGET`]. A declared rim is
+/// read at the plain gouge tolerance (#1057), and half of that (0.005)
+/// used to clear a matched tool. A coarse model tightens the floor to
+/// 0.005, and the arc trace pads the cutter by 0.001. A rim the union
+/// has merged into the silhouette is not recognised as declared, so it
+/// is read tightened (#7027). Sag under 0.002 still clears that floor.
+/// The segment floor keeps tiny holes from degenerating and the ceiling
+/// keeps huge ones cheap.
+pub(super) const RIM_SAG_BUDGET: f64 = 0.002;
 pub(super) const DRILL_RIM_SEGMENTS: usize = 48;
 pub(super) const DRILL_RIM_MAX_SEGMENTS: usize = 4096;
 
@@ -383,6 +369,24 @@ pub(super) fn rims_of(params: &OpParams) -> Vec<(Point2, f64)> {
         // rim, so a minor declaration would trace no loop - the thread mill
         // stays on the tightened reading, the conservative side.
         OpParams::Bore { holes, .. } => holes.iter().map(|h| (h.xy, h.radius)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The cone holes a Z drill declares (#7129): one `(centre, mouth
+/// radius, floor Z)` per hole whose numbers can rule a cone - a finite,
+/// positive radius and a floor below the entry (`Hole::is_usable`) -
+/// and not a folded step, whose wider ring no field records. The
+/// verify's countersink exemption (`VerifyContext::cone_holes`) reads
+/// these; every other kind declares none, and a hole that declares no
+/// cone exempts nothing on its own.
+pub(super) fn cone_holes_of(params: &OpParams) -> Vec<(Point2, f64, f64)> {
+    match params {
+        OpParams::Drill { holes, cross, .. } if cross.is_empty() => holes
+            .iter()
+            .filter(|h| !h.stepped && h.is_usable())
+            .map(|h| (h.xy, h.radius, h.floor_z))
+            .collect(),
         _ => Vec::new(),
     }
 }

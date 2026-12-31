@@ -96,16 +96,17 @@ pub(crate) fn v_insert_text(env: &mut Env, args: Vec<Value>) -> Result<Value, St
         name,
     };
 
-    let cmd = InsertText::new(&env.world, setup.as_deref(), &options).map_err(|e| e.to_string())?;
+    let cmd = InsertText::new(env.session.world(), setup.as_deref(), &options).map_err(|e| e.to_string())?;
     let name = cmd.name().to_owned();
-    env.history.execute(&env.world, cmd);
+    env.session.execute(cmd);
 
-    let mut out = profile_view(&env.world, &name).ok_or_else(|| format!("the text profile '{name}' did not land"))?;
+    let mut out = profile_view(env.session.world(), &name).ok_or_else(|| format!("the text profile '{name}' did not land"))?;
     out["text"] = json!(options.text);
     out["height"] = json!(options.height);
-    out["summary"] = json!(format!(
+    let summary = format!(
         "'{name}' placed on the stock top: \"{}\" at a cap height of {} mm, {} closed and {} open chains",
         options.text, options.height, out["chains"]["closed"], out["chains"]["open"],
-    ));
+    );
+    out["summary"] = json!(super::dxf::append_warning_summary(summary, &out));
     Ok(out)
 }

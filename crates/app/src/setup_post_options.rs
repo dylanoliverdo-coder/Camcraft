@@ -16,8 +16,13 @@
 //!   program, so the program posts with the ACTIVE setup's options
 //!   ([`in_force`]) - the one-mount law of the post itself - and a program
 //!   holding a setup that disagrees on any of them is refused by name
-//!   ([`program_problems`]), never posted half one way (#1540). The
-//!   program's own unit is not a post option at all: it is the
+//!   ([`program_problems`]), never posted half one way (#1540).
+//!   One file per setup is the export selection for the batch (#7053):
+//!   the active setup's choice covers every file and is not copied onto
+//!   the other setups (#1526), so their stored between-setups word is
+//!   not one of those disagreements. Output, threading and end units
+//!   still are.
+//! - The program's own unit is not a post option at all: it is the
 //!   document's one mm / inch setting (#902, `crate::posting_units`).
 //!
 //! Provenance: our own design (the #343 mount law restated for the post
@@ -356,8 +361,40 @@ fn differing(has: &PostOptions, want: &PostOptions) -> Vec<&'static str> {
     if has.end_units != want.end_units {
         out.push("end units");
     }
-    if has.between_setups != want.between_setups {
+    // #7053: One file per setup is this batch's export selection. It
+    // covers every file and is not copied onto the other setups, so a
+    // stored between-setups word on another setup is not a conflict.
+    // Pause against Continue still is: that choice is not a split.
+    if has.between_setups != want.between_setups
+        && want.between_setups != BetweenSetups::FilePerSetup
+    {
         out.push("between setups");
     }
     out
+}
+
+/// Setups a one-file-per-setup export writes, in program order (#7053).
+#[must_use]
+pub fn export_setups(world: &World) -> Vec<String> {
+    let mut names = Vec::new();
+    for (_, e) in setup::operation_order(world) {
+        let Some(op) = model::operation_of(world, &e) else { continue };
+        if op.suppressed { continue; }
+        let Some(here) = setup::effective(world, op.setup.as_deref()) else { continue };
+        if !names.contains(&here) { names.push(here); }
+    }
+    names
+}
+
+/// Scope line when One file per setup covers this post (#7053).
+/// `None` when fewer than two setups are in the export.
+#[must_use]
+pub fn file_per_setup_scope(active: &str, post_label: &str, setups: &[String]) -> Option<String> {
+    if setups.len() < 2 {
+        return None;
+    }
+    Some(format!(
+        "Files: {} ({post_label}). Other post options stay on {active}",
+        setups.join(", ")
+    ))
 }

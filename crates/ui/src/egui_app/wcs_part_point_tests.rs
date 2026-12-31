@@ -47,7 +47,7 @@ fn a_click_on_a_part_corner_anchors_the_origin_there_and_undo_restores_it() {
     assert!(interact::anchor_hit(&state, p, 12.0).is_none(), "a bare corner, no marker under it");
     interact::pick_at(&mut state, p, Mods::default());
     assert!(
-        state.pending.iter().any(|c| matches!(c, CommandKind::SetWcs { .. })),
+        state.pending.iter().any(|c| matches!(c.placed(), CommandKind::SetWcs { .. })),
         "the click queues the origin ({})",
         state.status
     );
@@ -66,7 +66,7 @@ fn a_click_on_a_boss_rim_centre_anchors_the_origin_on_it() {
     assert!(interact::anchor_hit(&state, p, 12.0).is_none(), "no marker under the top centre");
     interact::pick_at(&mut state, p, Mods::default());
     assert!(
-        state.pending.iter().any(|c| matches!(c, CommandKind::SetWcsCircle { .. })),
+        state.pending.iter().any(|c| matches!(c.placed(), CommandKind::SetWcsCircle { .. })),
         "the click queues the centre ({})",
         state.status
     );

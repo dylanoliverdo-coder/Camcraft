@@ -26,7 +26,7 @@ use camcraft_app::geometry::Triangle;
 use camcraft_app::setup_stock::{self, Incoming, StockSource};
 use camcraft_app::setup_stock_view::{self, IncomingShape};
 
-use crate::state::{SetupPage, State, UiTarget};
+use crate::state::State;
 
 /// The scene's deviation-class channel value that `fs_stock` paints as
 /// the incoming stock's teal (the verdicts own 0..3).
@@ -54,12 +54,10 @@ impl IncomingView {
 }
 
 /// The setup whose incoming stock the viewport should show this frame:
-/// its settings page open and its source "What <previous> leaves behind".
+/// its page open, at whatever group, and its source "What <previous> leaves behind".
 #[must_use]
 pub fn wanted(state: &State) -> Option<String> {
-    let UiTarget::SetupNode(name, SetupPage::Settings) = state.pane_target() else {
-        return None;
-    };
+    let name = crate::setup_groups::page_setup(state)??;
     (setup_stock::effective(&state.world, &name) == Some(StockSource::FromPrevious)).then_some(name)
 }
 

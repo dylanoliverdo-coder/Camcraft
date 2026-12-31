@@ -106,7 +106,7 @@ fn convictions(path: &Toolpath, cutter: &Cutter, z_tol: f64, chord_tol: f64, top
         }
         let band_hit = st.iter().any(|&(c, z)| bands.iter().any(|&(above, r, _)| over(top(c, r), z + above + z_tol)));
         if band_hit {
-            out.push(Warning::ShankHit { at: i, part: false });
+            out.push(Warning::ShankHit { at: i, part: false, point: None, short_mm: 0.0 });
         }
     }
     out

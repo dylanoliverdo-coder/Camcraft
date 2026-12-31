@@ -9,7 +9,7 @@
 //! generator moves, so a recorded input cannot go stale silently. It lives
 //! in app because app is the one crate that sees both motion and post (no
 //! new crate edge, #919 Q4). The cl-built streams are guarded in post
-//! (`crates/post/tests/recorded_streams.rs`).
+//! (`crates/post/tests/script_goldens/recorded_streams.rs`).
 //!
 //! Regenerate after an intentional generator change, then re-run the post
 //! suites and read their golden diffs:
@@ -18,12 +18,12 @@
 //! Gate map (M4.4): covers motion::probing, motion::drilling, post::dump,
 //! post::cnc, cl::text.
 
-use camcraft_app::drilling::{drill, CycleChoice, CycleParams, Hole};
-use camcraft_app::geo2d::Point2;
 use camcraft_app::geometry::Point3;
 use camcraft_app::post::{self, cnc, Dump};
 use camcraft_app::probing::{probe_cycle, ProbeDir, ProbeMode, ProbeParams};
-use camcraft_app::tools::{Tool, ToolKind};
+
+#[path = "recorded_post_streams/drill.rs"]
+mod drill;
 
 fn recorded(case: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -55,6 +55,7 @@ fn probe() -> String {
         dir_y: ProbeDir::YPos,
         target: Point3::new(30.0, 30.0, 20.0),
         radius: 10.0,
+        size: [0.0, 0.0],
         ball_diameter: 4.0,
         approach: 5.0,
         overtravel: 5.0,
@@ -83,89 +84,9 @@ fn probe() -> String {
     cnc::serialize(&recs)
 }
 
-/// Two pecked holes with a retract change: the cycle's R plane is 1 mm
-/// over the part, the hop between holes 3 mm, the final retract the
-/// 10 mm clearance plane.
-fn drill_retract() -> String {
-    let tool = Tool {
-        kind: ToolKind::Drill,
-        diameter: 6.0,
-        corner_r: 0.0,
-        tip_angle: 118.0,
-        pitch: 0.0,
-        nose_radius: 0.0,
-        width: 0.0,
-        flute_len: 40.0,
-        shank_d: 6.0,
-        shank_len: 30.0,
-        holder_d: 20.0,
-        holder_len: 40.0,
-        material_group: String::from("steel"),
-        center_cutting: true,
-        rpm: 1500.0,
-        feed: 200.0,
-        tool_material: None,
-        flutes: None,
-        orientation: None,
-        catalog: camcraft_tools::catalog_fields::ToolCatalog::default(),
-        cutting: Vec::new(),
-        outline: Vec::new(),
-        turning: None,
-        pitch_min: 0.0,
-        thread_hand: Default::default(),
-        tip_form: Default::default(),
-        tip_diameter: 0.0,
-        form: None,
-    };
-    let hole = |x: f64, floor_z: f64| Hole {
-        xy: Point2::new(x, 10.0),
-        radius: 3.0,
-        entry_z: 0.0,
-        floor_z,
-        through: false,
-        stepped: false,
-    };
-    let holes = [hole(10.0, -20.0), hole(30.0, -15.0)];
-    let p = CycleParams {
-        through_clear: camcraft_app::drilling::THROUGH_CLEAR,
-        break_through_from: Default::default(),
-        clearance_z: 10.0,
-        r_z: 1.0,
-        hop_z: Some(3.0),
-        bottom_z: None,
-        cycle: CycleChoice::Peck,
-        peck: 4.0,
-        dwell: 0.0,
-        feed: 200.0,
-        plunge_feed: 60.0,
-        tool: &tool,
-        holes: &holes,
-    };
-    let t = drill(&p).expect("drill cycle");
-    assert_eq!(t.cycles.len(), 2, "one cycle record per hole");
-    let d = Dump {
-        op_name: "Peck",
-        tool_number: 3,
-        tool_name: "DRILL-6",
-        tool_diameter: 6.0,
-        rpm: 1500.0,
-        clearance_z: 10.0,
-        retract_z: 3.0,
-        top_z: 0.0,
-        wcs: 1,
-        ..Dump::default()
-    };
-    cnc::serialize(&post::dump(&t, &d))
-}
-
 #[test]
 fn probe_stream_is_current() {
     guard("probe", &probe());
-}
-
-#[test]
-fn drill_retract_stream_is_current() {
-    guard("drill_retract", &drill_retract());
 }
 
 // ------------------------------------------------------------ #926 slice 2
@@ -223,7 +144,7 @@ const fn pr(
 }
 
 use ProbeDir::{XNeg, XPos, YNeg, YPos, ZNeg};
-use ProbeMode::{Boss, Bore, Corner, Edge, Face};
+use ProbeMode::{Boss, Bore, Corner, Edge, Face, RectBoss, RectPocket};
 
 const BORE: [f64; 3] = [30.0, 30.0, 20.0];
 const FACE: [f64; 3] = [10.0, 5.0, 20.0];
@@ -267,6 +188,16 @@ const PROBES: [Probe; 28] = [
     pr("inverted_probe_boss.cnc", Boss, ZNeg, YPos, BORE, 8.0, 7, Some(1), INV),
 ];
 
+/// #6144: the rectangular modes for probe_rect (tool 99, at `BORE`) with
+/// their X and Y size: the 0.750 x 0.700 in boss of the 770MX run, a
+/// pocket, a slot probed in Y only, and the boss measured only.
+const RECTS: [(Probe, [f64; 2]); 4] = [
+    (pr("probe_t99_rect_boss_g55.cnc", RectBoss, ZNeg, YPos, BORE, 0.0, 99, Some(1), O), [19.05, 17.78]),
+    (pr("probe_t99_rect_boss_none.cnc", RectBoss, ZNeg, YPos, BORE, 0.0, 99, None, O), [19.05, 17.78]),
+    (pr("probe_t99_rect_pocket_g55.cnc", RectPocket, ZNeg, YPos, BORE, 0.0, 99, Some(1), O), [20.0, 12.0]),
+    (pr("probe_t99_slot_y_g55.cnc", RectPocket, ZNeg, YPos, BORE, 0.0, 99, Some(1), O), [0.0, 12.0]),
+];
+
 /// The probe paths themselves (`cl::text`), for probe_guard's law that
 /// every GUARD is one of the path's positioning feeds: the five modes.
 const PATHS: [(&str, ProbeMode, ProbeDir, [f64; 3], f64); 5] = [
@@ -290,6 +221,7 @@ fn params(mode: ProbeMode, dir: ProbeDir, dir_y: ProbeDir, t: [f64; 3], radius: 
         dir_y,
         target: Point3::new(t[0], t[1], t[2]),
         radius,
+        size: [0.0, 0.0],
         ball_diameter: 4.0,
         approach: 5.0,
         overtravel: 5.0,
@@ -303,7 +235,11 @@ fn params(mode: ProbeMode, dir: ProbeDir, dir_y: ProbeDir, t: [f64; 3], radius: 
 }
 
 fn probe_stream(p: &Probe) -> String {
-    let t = probe_cycle(&params(p.mode, p.dir, p.dir_y, p.target, p.radius)).expect("probe cycle");
+    probe_stream_sized(p, [0.0, 0.0])
+}
+
+fn probe_stream_sized(p: &Probe, size: [f64; 2]) -> String {
+    let t = probe_cycle(&ProbeParams { size, ..params(p.mode, p.dir, p.dir_y, p.target, p.radius) }).expect("probe cycle");
     let d = Dump {
         op_name: "Probe1",
         tool_number: p.tool,
@@ -324,7 +260,11 @@ fn probe_stream(p: &Probe) -> String {
 
 #[test]
 fn every_recorded_probe_stream_is_current() {
-    let stale: Vec<String> = PROBES.iter().filter_map(|p| guard_input(p.name, &probe_stream(p))).collect();
+    let stale: Vec<String> = PROBES
+        .iter()
+        .filter_map(|p| guard_input(p.name, &probe_stream(p)))
+        .chain(RECTS.iter().filter_map(|(p, s)| guard_input(p.name, &probe_stream_sized(p, *s))))
+        .collect();
     assert!(
         stale.is_empty(),
         "recorded probe streams are stale: {stale:?} - their generator writes something else now; regenerate with WRITE_GOLDEN=1, then re-read every post golden they feed"
@@ -353,7 +293,14 @@ fn every_recorded_input_has_a_generator() {
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
         .collect();
     on_disk.sort();
-    let mut known: Vec<String> = PROBES.iter().map(|p| p.name).chain(PATHS.iter().map(|p| p.0)).chain(GUARDED_ELSEWHERE).map(String::from).collect();
+    let mut known: Vec<String> = PROBES
+        .iter()
+        .map(|p| p.name)
+        .chain(RECTS.iter().map(|r| r.0.name))
+        .chain(PATHS.iter().map(|p| p.0))
+        .chain(GUARDED_ELSEWHERE)
+        .map(String::from)
+        .collect();
     known.sort();
     assert_eq!(on_disk, known, "recorded/inputs holds exactly the guarded recordings");
 }

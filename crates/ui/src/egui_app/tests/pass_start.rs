@@ -11,7 +11,7 @@ use camcraft_app::operation::{KindInfo, OpType};
 use egui::accesskit::Role;
 
 use super::super::pass_start_row::{
-    FACE_NO_PASS_ORDER, PASS_START_LABEL, TROCH_PASS_START_REFUSED, pass_start_names,
+    FACE_NO_PASS_ORDER, HELICAL_PASS_START_REFUSED, PASS_START_LABEL, TROCH_PASS_START_REFUSED, pass_start_names,
 };
 
 fn kind(ty: OpType) -> usize {
@@ -24,8 +24,16 @@ fn passes_of(ty: OpType) -> Harness<'static, ShellUi> {
     let cur = harness.state().state.op_ui.params.clone();
     harness.state_mut().state.op_ui.params = crate::operations::retype(&cur, kind(ty));
     let passes = super::super::op_tabs::SECTIONS.iter().position(|s| *s == "Passes");
-    harness.state_mut().state.op_tab = passes.unwrap_or(0);
+    let st = &mut harness.state_mut().state;
+    st.op_tab = passes.unwrap_or(0);
+    // A kind on the group page shows Passes alone, as its tab did.
+    st.op_groups.show_only(ty, st.op_tab);
     harness.run();
+    // Ops proposal 3.1: the pass order of a Pocket waits behind Advanced.
+    if harness.query_all_by_label(crate::egui_app::op_page::advanced::ADVANCED).count() > 0 {
+        harness.get_all_by_label(crate::egui_app::op_page::advanced::ADVANCED).for_each(|n| n.click());
+        harness.run();
+    }
     harness
 }
 
@@ -165,6 +173,25 @@ fn the_adaptive_twin_offers_pass_start_and_says_the_trochoidal_refusal() {
     assert_eq!(harness.query_all_by_label(TROCH_PASS_START_REFUSED).count(), 1, "Trochoidal says the refusal");
 }
 
+/// #3360 x #2830: a Helical Bore has no ring order; a forced order is
+/// said refused by name under the row.
+#[test]
+fn a_helical_bore_says_the_pass_start_refusal() {
+    let mut harness = passes_of(OpType::Bore);
+    if let OpParams::Bore { pass_start, .. } = &mut harness.state_mut().state.op_ui.params {
+        *pass_start = PassStart::Outside;
+    } else {
+        panic!("the draft is not a Bore");
+    }
+    harness.run();
+    assert_eq!(harness.query_all_by_label(HELICAL_PASS_START_REFUSED).count(), 0, "Rings take the order");
+    if let OpParams::Bore { strategy, .. } = &mut harness.state_mut().state.op_ui.params {
+        *strategy = camcraft_app::machining2d::BoreStrategy::Helical { spring_pass: false };
+    }
+    harness.run();
+    assert_eq!(harness.query_all_by_label(HELICAL_PASS_START_REFUSED).count(), 1, "Helical says the refusal");
+}
+
 /// #3745: the Lead in / Lead out tab of each 2D kind with a pass order
 /// shows the "Approach distance" row, with its hover text, only when Pass
 /// starts at is Inside or Outside; Auto hides it.
@@ -265,7 +292,11 @@ fn the_pocket3d_passes_tab_offers_pass_start_and_names_the_row_strategies() {
         *strategy = PocketStrategy::Adaptive;
     }
     harness.run();
-    assert_eq!(shown(&harness), 1, "the Adaptive spiral has no ring order: the line is back");
+    assert!(
+        POCKET3D_NO_RING_ORDER.contains("fall back to Offset rings"),
+        "the Adaptive line must explain that fallback levels use Pass starts at"
+    );
+    assert_eq!(shown(&harness), 1, "Adaptive uses the choice only on Offset-ring fallback levels: the line is back");
 }
 
 /// #3362: 3D Finish's Passes tab carries the shared row, Auto by default.
@@ -352,3 +383,7 @@ fn the_leads_tab_advises_arc_next_to_the_entry_type_for_inside_and_outside() {
         }
     }
 }
+
+// #4720: the 2D Contour and Pocket feed-start row, a sibling start row.
+#[path = "feed_start.rs"]
+mod feed_start;

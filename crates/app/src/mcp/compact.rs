@@ -113,8 +113,12 @@ pub(super) fn summarize_job(job: &mut Value) {
             }
         }
     }
+    // #7222: the totals only; each operation row keeps its est_* keys.
+    if let Some(pt) = job.get_mut("program_time").and_then(Value::as_object_mut) {
+        pt.retain(|k, _| !matches!(k.as_str(), "operations" | "counted" | "not_counted" | "tool_change_each_s"));
+    }
     job["summary"] = json!(true);
-    job["note"] = json!("Summary: operation params list only the fields changed from the kind's defaults (see list_operation_types). Call get_job without summary for the whole document.");
+    job["note"] = json!("Summary: operation params list only the fields changed from the kind's defaults (see list_operation_types); program_time has the totals only. Call get_job without summary for the whole document.");
 }
 
 /// Keep the kinds that `kind` and `section` name; refuse a name that matches none.

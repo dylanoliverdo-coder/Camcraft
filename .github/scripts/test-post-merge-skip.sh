@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Test of post-merge-skip.sh's docs-only rule (#4054): builds a throwaway repo,
-# commits one change set per case, and checks skip (exit 0) or run (exit 1).
+# Test of post-merge-skip.sh: builds a throwaway repo, commits one change set
+# per case, and checks skip (exit 0) or run (exit 1). The docs-only rule
+# (#4054) is the only skip: a cut in progress never skips a run (#5684).
 # Usage: bash .github/scripts/test-post-merge-skip.sh   (SCRIPT overrides the script)
 # Provenance: our own AGENTS.md "The post-merge gate".
 set -uo pipefail
@@ -9,8 +10,8 @@ script="${SCRIPT:-$here/post-merge-skip.sh}"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# A fake gh that finds no cut run and no release PR, so only the docs rule decides.
-printf '#!/usr/bin/env bash\nexit 0\n' >"$tmp/gh"
+# A fake gh that reports a cut run and an open release PR to each question.
+printf '#!/usr/bin/env bash\necho release/v9.9.0\n' >"$tmp/gh"
 chmod +x "$tmp/gh"
 
 repo="$tmp/repo"
@@ -43,7 +44,8 @@ run_case() {
   fi
 }
 
-run_case docs-only push skip docs/a.txt site/index.html CONTRIBUTING.md
+run_case docs-only push skip docs/a.txt CONTRIBUTING.md
+run_case site-index-input push run site/index.html
 run_case claude-only push skip .claude/skills/x/SKILL.md AGENTS.md
 # Documents consumed by Rust tests and the catalog are gate inputs too.
 # Keep each input in its own commit so another run path cannot hide a skip.
@@ -63,6 +65,9 @@ run_case machines-input push run site/content/guide/check-and-post/machines.md
 run_case operations-input push run site/content/guide/operations/contour.md
 run_case multi-axis-input push run site/content/guide/multi-axis/swarf.md
 run_case site-test-input push run site/tests/test_guide_navigation.py
+run_case site-static-input push run site/static/css/site.css
+run_case site-tools-input push run site/tools/build.py
+run_case site-templates-input push run site/templates/page.html
 run_case catalog-readme-input push run examples/catalog/example/README.md
 run_case mixed-docs-code push run docs/b.md crates/app/src/lib.rs
 run_case github-change push run .github/workflows/post-merge.yml

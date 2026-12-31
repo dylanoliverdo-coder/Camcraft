@@ -186,7 +186,7 @@ fn push_frustum(out: &mut Vec<MeridianAtom>, p: (f64, f64), q: (f64, f64), cutti
 
 /// The polyline of a concave arc's bound, both ends exact: chords on
 /// the arc (outer), or the tangents at the split points, meeting at the
-/// mid-angles (inner, clamped to the axis). `None` when the sag limit
+/// mid-angles (inner, cut at the axis). `None` when the sag limit
 /// needs more than [`MAX_SPLIT`] parts.
 fn split_concave(
     g: &ArcGeom,
@@ -209,13 +209,28 @@ fn split_concave(
         Bound::Outer => pts.extend((1..n).map(|i| g.at(-g.half + i as f64 * step, g.rad))),
         Bound::Inner => {
             let k = g.rad / (step * 0.5).cos();
-            pts.extend(
-                (0..n)
-                    .map(|i| g.at(-g.half + (i as f64 + 0.5) * step, k))
-                    .map(|(z, r)| (z, r.max(0.0))),
-            );
+            pts.extend((0..n).map(|i| g.at(-g.half + (i as f64 + 0.5) * step, k)));
         }
     }
     pts.push((b.z, b.r));
-    Some(pts)
+    Some(cut_at_axis(pts))
+}
+
+/// The polyline cut at the tool axis (#3607): where it goes below, its
+/// radius is 0. A point at each crossing keeps each segment on its own
+/// tangent; to move only the low vertex up to the axis lifts the segment
+/// above the arc.
+fn cut_at_axis(pts: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    let mut out = Vec::with_capacity(pts.len() + 2);
+    let mut prev: Option<(f64, f64)> = None;
+    for (z, r) in pts {
+        if let Some((z0, r0)) = prev
+            && (r0 < 0.0) != (r < 0.0)
+        {
+            out.push((z0 + (z - z0) * (r0 / (r0 - r)), 0.0));
+        }
+        out.push((z, r.max(0.0)));
+        prev = Some((z, r));
+    }
+    out
 }

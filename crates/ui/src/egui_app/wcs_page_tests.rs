@@ -9,7 +9,7 @@
 
 use egui::accesskit::Role;
 use egui::{Rect, Vec2};
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
 use camcraft_app::geometry::{Point3, quat_from_euler, transform_point};
@@ -21,7 +21,9 @@ use crate::state::{CommandKind, State};
 fn frame(ui: &mut egui::Ui, st: &mut State) {
     st.drain_actions();
     st.sync_setup_ui();
-    super::wcs_page::wcs_page(ui, st);
+    super::setup_home::said(ui, st, crate::setup_groups::HomeGroup::WorkZero);
+    super::wcs_page::zero_body(ui, st);
+    super::wcs_page::zero_more(ui, st);
 }
 
 /// A state with a stock box, so the anchor compass has points.
@@ -47,6 +49,14 @@ fn rect(h: &Harness<'static, State>, label: &str) -> Rect {
     h.get_by_label(label).rect()
 }
 
+/// The rect of the visible text `label` itself: since #1119 the field of
+/// a row takes its label's text as its name, so a by-label query can also
+/// find the field.
+fn label_rect(h: &Harness<'static, State>, label: &str) -> Rect {
+    h.get_by(|n| n.role() == Role::Label && (n.label().as_deref() == Some(label) || n.value().as_deref() == Some(label)))
+        .rect()
+}
+
 fn live(h: &Harness<'static, State>, label: &str) -> bool {
     !h.get_by_label(label).accesskit_node().is_disabled()
 }
@@ -60,7 +70,7 @@ fn the_page_has_three_sections_and_one_row_fields_in_one_column() {
     let h = page(with_stock());
     assert!(h.query_by_label("Origin and orientation").is_some());
     assert!(h.query_by_label("Quarter turns").is_some());
-    assert!(h.query_all_by_label("Anchor on").count() >= 2, "the section and its choice row");
+    assert!(h.query_by_label("Anchor on").is_some(), "the choice of the point comes first");
     let sections = [rect(&h, "Origin and orientation"), rect(&h, "Quarter turns"), rect(&h, "Turn X+")];
     assert!(sections[0].max.y < sections[1].min.y && sections[1].max.y < sections[2].min.y, "{sections:?}");
 
@@ -74,7 +84,7 @@ fn the_page_has_three_sections_and_one_row_fields_in_one_column() {
         "Tilt about Y (pitch)",
         "Turn about Z (yaw)",
     ] {
-        let l = rect(&h, label);
+        let l = label_rect(&h, label);
         let field = spins
             .iter()
             .find(|s| (s.center().y - l.center().y).abs() <= l.height() * 0.5 + 1.0 && s.min.x > l.max.x)
@@ -111,7 +121,7 @@ fn quarter_turns_are_equal_buttons_filling_the_pane() {
 #[test]
 fn the_anchor_points_are_a_centred_compass_of_equal_cells() {
     let h = page(with_stock());
-    let names = ["NW", "N", "NE", "W", "[C]", "E", "SW", "S", "SE"];
+    let names = ["NW", "N", "NE", "W", "C", "E", "SW", "S", "SE"]; // #8281: no cell placed it, no bracket
     let r: Vec<Rect> = names.iter().map(|l| rect(&h, l)).collect();
     for (i, l) in names.iter().enumerate() {
         assert!(live(&h, l), "{l} is live");
@@ -244,7 +254,7 @@ fn quarter_turns_follow_each_oblique_setup_axis_in_both_directions() {
 }
 
 fn spin_live(h: &Harness<'static, State>, label: &str) -> bool {
-    let l = rect(h, label);
+    let l = label_rect(h, label);
     let spin = h
         .get_all_by_role(Role::SpinButton)
         .find(|s| (s.rect().center().y - l.center().y).abs() < 4.0 && s.rect().min.x > l.max.x)
@@ -332,3 +342,54 @@ fn non_mill_setup_keeps_xy_wcs_tilt_and_turns_live() {
     let loc = location(h.state(), "G54");
     assert!(loc.rot[0].abs() > 0.1 || loc.rot[1].abs() > 0.1, "Turn X+ tilts non-mill WCS: {:?}", loc.rot);
 }
+
+#[test]
+fn each_disabled_quarter_turn_states_why() {
+    // #5494: on a milling setup the X and Y turns are disabled; each says
+    // why in its accessible description (the hover text says the same).
+    let h = page(with_stock());
+    for label in ["Turn X+", "Turn X-", "Turn Y+", "Turn Y-"] {
+        let node = h.get_by_label(label).accesskit_node();
+        assert!(node.is_disabled(), "{label} is disabled on a milling setup");
+        let why = node.description().unwrap_or_default();
+        assert!(why.contains("Part alignment") && why.contains("Setup page"), "{label}: {why:?}");
+    }
+    for label in ["Turn Z+", "Turn Z-"] {
+        let why = h.get_by_label(label).accesskit_node().description();
+        assert!(why.is_none(), "{label} is live and needs no reason: {why:?}");
+    }
+}
+
+/// #6302: each Z level option writes its own level (0 bottom, 1 middle,
+/// 2 top), and no pick changes the other levels' meaning.
+#[test]
+fn each_z_level_option_writes_its_own_level() {
+    let mut h = page(with_stock());
+    for (label, level) in [("Top", 2_usize), ("Bottom", 0), ("Middle", 1), ("Top", 2)] {
+        h.pick_choice("Z level", label);
+        assert_eq!(h.state().wcs_ui.anchor_z, level, "{label}");
+    }
+}
+
+/// #7665: on the page, SW at Middle and then Z level Top moves the origin
+/// to the top at once, without a second click on SW.
+#[test]
+fn the_z_level_moves_an_origin_that_a_cell_placed() {
+    let mut h = page(with_stock());
+    h.pick_choice("Z level", "Middle");
+    h.get_by_label("SW").click();
+    h.run();
+    let mid = location(h.state(), "G54").pos;
+    h.pick_choice("Z level", "Top");
+    h.run();
+    let top = location(h.state(), "G54").pos;
+    assert!(top.z > mid.z && top.x == mid.x && top.y == mid.y, "{mid:?} -> {top:?}");
+}
+
+// #6884 / NIT 1: the quarter-turn buttons' finite-angle punch, its own file
+// so this one stays under the 400-line law.
+#[path = "wcs_turn_refusal_tests.rs"]
+mod turn_refusal;
+// #8281 done means 4: the bracket is the live cell's.
+#[path = "wcs_bracket_tests.rs"]
+mod bracket;

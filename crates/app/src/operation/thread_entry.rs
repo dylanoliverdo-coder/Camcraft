@@ -27,7 +27,7 @@ const Z_SLACK: f64 = 1e-6;
 /// whose ends stand within the hole's minor circle - every thread move
 /// does, the door keeps the mill inside it), or `None` when the path
 /// never enters the hole.
-fn lowest_in(path: &Toolpath, hole: &Hole) -> Option<f64> {
+pub(super) fn lowest_in(path: &Toolpath, hole: &Hole) -> Option<f64> {
     let inside = |p: crate::geometry::Point3| (p.x - hole.xy.x).hypot(p.y - hole.xy.y) <= hole.radius + 1e-6;
     path.moves
         .iter()
@@ -63,7 +63,7 @@ pub(super) fn judge(holes: &[Hole], path: &Toolpath, tool_r: f64, prior: Option<
         };
         let r = tool_r.max(hole.radius - dex.cell);
         let top = if r.is_finite() && r >= 0.0 {
-            crate::verify::prior_surface(&Columns::of_grid(dex), hole.xy, r)
+            crate::verify::prior_material_top(&Columns::of_grid(dex), hole.xy, r, Z_SLACK)
         } else {
             None
         };
@@ -186,6 +186,20 @@ pub(super) fn judge_bosses(bosses: &[Hole], path: &Toolpath, tool_r: f64, prior:
         c.y,
         (c.x - x.xy.x).hypot(c.y - x.xy.y)
     )))
+}
+
+/// #8954: the R-plane law and the way-in law, on one grid. The caller
+/// picks the frame. A turned WCS passes the setup-frame path, the
+/// setup-frame holes and the grid that is not turned.
+pub(super) fn judge_stock(
+    external: bool,
+    holes: &[Hole],
+    path: &Toolpath,
+    tool_r: f64,
+    prior: Option<&Dexel>,
+) -> Result<(), GenError> {
+    super::thread_r_plane::judge(path, tool_r, prior)?;
+    if external { judge_bosses(holes, path, tool_r, prior) } else { judge(holes, path, tool_r, prior) }
 }
 
 #[cfg(test)]

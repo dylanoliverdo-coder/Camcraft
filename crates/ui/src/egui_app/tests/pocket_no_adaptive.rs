@@ -93,7 +93,8 @@ fn migrated_uncarriable_op_shows_needs_review_and_mark_reviewed_clears() {
         "browser row suffix must advertise needs review: {:?}",
         rows[p1_ix].suffix
     );
-    assert_eq!(rows[p1_ix].badge, Some(Icon::BadgeWarning));
+    let tone = rows[p1_ix].state.as_ref().map(|s| s.tone);
+    assert_eq!(tone, Some(crate::egui_app::tree_state::Tone::Warn), "the row wears the warning mark");
 
     harness.state_mut().state.ui_target = UiTarget::Operation("P1".into());
     harness.run();

@@ -52,9 +52,9 @@ pub fn to_view(world: &World, setup: &str) -> Location {
 /// body with no material left, and a sheet with no facet to draw.
 pub fn incoming_shape(world: &World, setup: &str) -> Result<IncomingShape, String> {
     let body = crate::stock_sim::incoming_body(world, setup)?;
-    let (lo, hi) = body.bounds().ok_or_else(|| format!("no material reaches setup '{setup}'"))?;
+    let (lo, hi) = body.holding_bounds().ok_or_else(|| format!("no material reaches setup '{setup}'"))?;
     let incoming = Incoming { min: [lo.x, lo.y, lo.z], max: [hi.x, hi.y, hi.z], volume: body.volume() };
-    let sheet = body.display().surface(&[]);
+    let sheet = body.display_standing().surface(&[]);
     let map = to_view(world, setup);
     let at = |i: u32| -> Option<Point3> {
         let p = *sheet.verts.get(usize::try_from(i).ok()?)?;

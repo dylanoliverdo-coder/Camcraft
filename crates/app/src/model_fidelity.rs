@@ -54,7 +54,7 @@ use flecs_ecs::prelude::{Entity, World};
 
 use crate::geometry::import::{step, step_budget};
 use crate::model;
-use crate::schema::{ReducedFidelity, StepBudget};
+use crate::schema::{CoarseCause, ReducedFidelity, StepBudget};
 use crate::stock::StockShape;
 
 /// What every refusal here says, in the user's words. Two causes make a
@@ -62,6 +62,46 @@ use crate::stock::StockShape;
 /// surfaces (#2976). Missing cause records keep the original strict law;
 /// this general refusal advice names both causes.
 pub const TOO_COARSE: &str = "imported too coarsely to verify; re-import with a larger STEP facet budget, or export the file again with a tighter tolerance";
+/// Refusal when a face hit the refinement evaluation cap (#1592).
+pub const TOO_COARSE_EVAL_CAP: &str = "imported too coarsely to verify because a face hit the refinement evaluation cap; re-export the model or import an STL";
+/// Refusal when a curved face could not be measured (#2733).
+pub const TOO_COARSE_UNMEASURED: &str = "imported too coarsely to verify because a curved face could not be measured; re-export the model or import an STL";
+
+/// Refusal wording for `cause` (#4670).
+#[must_use]
+pub fn too_coarse(cause: CoarseCause) -> &'static str {
+    match cause {
+        CoarseCause::General => TOO_COARSE,
+        CoarseCause::EvalCap => TOO_COARSE_EVAL_CAP,
+        CoarseCause::Unmeasured => TOO_COARSE_UNMEASURED,
+    }
+}
+
+/// Advice clause for `cause` (#4670): never advises a larger STEP facet budget
+/// when the evaluation cap or an unmeasured curved face kept the coarser mesh.
+#[must_use]
+pub fn advice_for(cause: CoarseCause) -> &'static str {
+    match cause {
+        CoarseCause::General => "re-import with a larger STEP facet budget, or export the file again with a tighter tolerance",
+        CoarseCause::EvalCap => "a face hit the refinement evaluation cap; re-export the model or import an STL",
+        CoarseCause::Unmeasured => "a curved face could not be measured; re-export the model or import an STL",
+    }
+}
+
+/// [`advice_for`] for a model whose chord is known to come from the file's own
+/// stated tolerance (#6546). The facet budget does not move that chord, so a
+/// general cause names only the tighter export, and its target: the importer
+/// refuses the cone rides until it reports a chord of `step::CHORD_CAP`
+/// (0.005 mm) or less. Other causes keep their own advice.
+#[must_use]
+pub fn advice_with_tolerance(cause: CoarseCause, file_tolerance: bool) -> &'static str {
+    match cause {
+        CoarseCause::General if file_tolerance => {
+            "export the file again with a tighter tolerance, so that the importer reports a chord of 0.005 mm or less (a larger STEP facet budget does not raise a tolerance that the file states)"
+        }
+        _ => advice_for(cause),
+    }
+}
 
 /// The chord a mesh of unknown fidelity carries (#1056), mm: far past any
 /// verdict tolerance, so every law refuses rather than tightens, and small
@@ -106,12 +146,27 @@ pub fn file_tolerance_of(world: &World, entity: &Entity) -> bool {
     entity.entity_view(world).try_get::<&ReducedFidelity>(|r| r.file_tolerance).unwrap_or(false)
 }
 
+/// The recorded import cause (#4670).
+#[must_use]
+pub fn cause_of(world: &World, entity: &Entity) -> CoarseCause {
+    entity.entity_view(world).try_get::<&ReducedFidelity>(|r| r.cause).unwrap_or_default()
+}
+
 /// Write the complete fidelity record; absent or unknown chords cannot widen.
 pub fn set_with_cause(world: &World, entity: &Entity, coarse_mm: Option<f64>, file_tolerance: bool) {
+    set_with_reason(world, entity, coarse_mm, file_tolerance, CoarseCause::General);
+}
+
+/// Write the complete fidelity record including [`CoarseCause`] (#4670).
+pub fn set_with_reason(world: &World, entity: &Entity, coarse_mm: Option<f64>, file_tolerance: bool, cause: CoarseCause) {
     let view = entity.entity_view(world);
     match coarse_mm.and_then(step::coarse) {
         Some(chord_mm) => {
-            view.set(ReducedFidelity { chord_mm, file_tolerance: file_tolerance && !is_unknown(chord_mm) });
+            view.set(ReducedFidelity {
+                chord_mm,
+                file_tolerance: file_tolerance && !is_unknown(chord_mm),
+                cause: if is_unknown(chord_mm) { CoarseCause::General } else { cause },
+            });
         }
         None => {
             view.remove(world.component::<ReducedFidelity>());
@@ -189,22 +244,22 @@ fn coarse_source(world: &World, name: &str) -> Option<Coarse> {
                 .then(|| copied.as_deref().and_then(|s| crate::mesh_open::hole_behind(world, s)))
                 .flatten()
         });
-        return Some((copied.unwrap_or_else(|| name.to_string()), c, hole, file_tolerance_of(world, &entity)));
+        return Some((copied.unwrap_or_else(|| name.to_string()), c, hole, file_tolerance_of(world, &entity), cause_of(world, &entity)));
     }
     let source = copied?;
     let src = model::find_by_name(world, &source)?;
-    chord_of(world, &src).map(|c| (source, c, crate::mesh_open::hole_of(world, &src), file_tolerance_of(world, &src)))
+    chord_of(world, &src).map(|c| (source, c, crate::mesh_open::hole_of(world, &src), file_tolerance_of(world, &src), cause_of(world, &src)))
 }
 
 /// The model a mesh's facets came from, its chord, and its hole when it
 /// was imported incomplete (#1610).
-type Coarse = (String, f64, Option<String>, bool);
+type Coarse = (String, f64, Option<String>, bool, CoarseCause);
 
 /// The chord error a stock copied from `source` lands with (#1056): the
 /// source's own, or what a stock it is itself copied from carries.
 #[must_use]
 pub fn chord_behind(world: &World, source: &str) -> Option<f64> {
-    coarse_source(world, source).map(|(_, c, _, _)| c)
+    coarse_source(world, source).map(|(_, c, _, _, _)| c)
 }
 
 /// The cause behind a named model or legacy stock copy.
@@ -216,6 +271,18 @@ pub fn file_tolerance_behind(world: &World, name: &str) -> bool {
         Some(StockShape::FromModel { source }) => model::find_by_name(world, &source)
             .is_some_and(|src| file_tolerance_of(world, &src)),
         _ => false,
+    }
+}
+
+/// The recorded import cause behind `name`, or behind its `FromModel` source (#4670).
+#[must_use]
+pub fn cause_behind(world: &World, name: &str) -> CoarseCause {
+    let Some(e) = model::find_by_name(world, name) else { return CoarseCause::General; };
+    if chord_of(world, &e).is_some() { return cause_of(world, &e); }
+    match model::stock_def_of(world, &e) {
+        Some(StockShape::FromModel { source }) => model::find_by_name(world, &source)
+            .map_or(CoarseCause::General, |src| cause_of(world, &src)),
+        _ => CoarseCause::General,
     }
 }
 
@@ -237,7 +304,7 @@ pub fn adopt_copies(world: &World) {
         if chord_of(world, &e).is_none()
             && let Some(c) = chord_of(world, &src)
         {
-            set_with_cause(world, &e, Some(c), file_tolerance_of(world, &src));
+            set_with_reason(world, &e, Some(c), file_tolerance_of(world, &src), cause_of(world, &src));
         }
         if chord_of(world, &e).is_some_and(is_unknown)
             && crate::mesh_open::hole_of(world, &e).is_none()
@@ -252,7 +319,7 @@ pub fn adopt_copies(world: &World) {
 /// mm: its chord error less the cap, 0 at full fidelity.
 #[must_use]
 pub fn excess_of(world: &World, name: &str) -> f64 {
-    coarse_source(world, name).map_or(0.0, |(_, c, _, _)| excess(c))
+    coarse_source(world, name).map_or(0.0, |(_, c, _, _, _)| excess(c))
 }
 
 /// Whether the excess of `setup`'s stock is known (#1091 reviews): a box
@@ -310,4 +377,4 @@ pub fn excess(chord_mm: f64) -> f64 {
 mod law;
 mod report;
 pub use law::{gate_problems, op_problem, program_tol, verdict_tol};
-pub use report::{facts, facts_with_cause, summary, summary_with_cause};
+pub use report::{facts, facts_with_cause, facts_with_reason, summary, summary_with_cause};

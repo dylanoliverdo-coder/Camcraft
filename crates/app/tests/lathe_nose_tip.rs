@@ -174,11 +174,20 @@ fn a_face_posts_its_plane_and_reaches_the_axis_with_the_nose() {
 fn every_fitting_orientation_posts_the_nose_path_moved_by_its_tip() {
     let (world, mut history) = bar_world();
     create(&world, &mut history, "S1", finish());
-    let cl = cached_moves(&world, "S1");
+    // #8351: the default insert (2) rides toward the chuck.
+    let mut away = false;
     for q in orientation::fitting(&[orientation::Contact::MinusX]).into_iter().chain([orientation::CENTRE]) {
         set_orientation(&world, &mut history, Some(q));
         let e = model::find_by_name(&world, "S1").expect("op");
-        assert_eq!(operation::status_of(&world, &e), OpStatus::Ok, "an orientation edit never stales the path");
+        // #8351: an edit that keeps the way the insert leads never stales
+        // the path; one that flips it (1 and 5 lead with +Z only) does.
+        let q_away = !orientation::covers(q, orientation::Contact::MinusZ);
+        if std::mem::replace(&mut away, q_away) != q_away {
+            assert_ne!(operation::status_of(&world, &e), OpStatus::Ok, "orientation {q} flips the way: the ride is stale");
+            history.execute(&world, GenerateOperation::new(&world, "S1").expect("generate"));
+        }
+        assert_eq!(operation::status_of(&world, &e), OpStatus::Ok, "orientation {q}: the path is current");
+        let cl = cached_moves(&world, "S1");
         let (ox, oz) = orientation::tip_offset(q).expect("a chart code");
         let posted = posted_moves(&world);
         assert_eq!(posted.len(), cl.len(), "orientation {q}: one posted move per CL move");

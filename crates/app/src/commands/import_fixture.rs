@@ -13,9 +13,11 @@
 
 use flecs_ecs::prelude::World;
 
+use crate::commands::turn_places::{Changes, Placed, tagged_on, write_note};
 use crate::commands::{Command, CommandError, ImportModel, UpdateModel};
 use crate::fixture::{self, MACHINE_TABLE};
 use crate::model;
+use crate::model_group;
 use crate::schema::FixtureDef;
 use crate::setup;
 
@@ -35,6 +37,10 @@ pub struct ImportFixture {
     next: FixtureDef,
     /// #819: a re-import drops a plate's grid, so its riders leave it.
     riders: crate::plate::mount::Unmounts,
+    /// #10015, #10018, #10060: the operations that ask for a check, because the solid of the
+    /// new fixture is in a stock that they cut, and their note. An update that gives a marked
+    /// model another shape asks by itself.
+    asked: (Placed, &'static str),
 }
 
 impl ImportFixture {
@@ -43,7 +49,7 @@ impl ImportFixture {
     /// model updates it (M3.1) and marks it; setup furniture under the
     /// name is refused by `UpdateModel` itself.
     pub fn new(world: &World, import: ImportModel, setup_name: Option<&str>) -> Result<Self, CommandError> {
-        let name = import.name.clone();
+        let name = import.name().to_string();
         if name == MACHINE_TABLE {
             return Err(CommandError::Invalid("'Machine/Table' names the derived machine table".into()));
         }
@@ -53,7 +59,23 @@ impl ImportFixture {
             return Err(CommandError::NotFound(s.to_string()));
         }
         let existing = model::find_by_name(world, &name);
+        if existing.is_none() && !model::name_is_free(world, &name) {
+            return Err(CommandError::NameConflict(name));
+        }
+        if let Some((group, _)) = model_group::group_of_model(world, &name) {
+            return Err(CommandError::Invalid(format!(
+                "'{name}' belongs to model group '{group}'; remove it from the group before re-importing it as a fixture"
+            )));
+        }
         let prev = existing.as_ref().and_then(|e| fixture::def_of(world, e));
+        // #8877: the marker moves a model in a setup that holds the part turned.
+        // The update writes picks of its own, so the two do not go in one step.
+        if existing.is_some() && prev.is_none() && !Changes::tag(world, &name, true)?.is_empty() {
+            return Err(CommandError::Invalid(format!(
+                "an operation cuts '{name}' in a setup that holds the part turned: mark '{name}' as a fixture first, then import it again"
+            )));
+        }
+        let asked = tagged_on(world, &name, &import.mesh().facets, setup_name);
         // #819: a re-import drops a plate's grid, so its riders leave it.
         let riders = if prev.as_ref().is_some_and(|d| d.plate.plate.is_some()) {
             crate::plate::mount::Unmounts::of(world, &name)
@@ -62,13 +84,17 @@ impl ImportFixture {
         };
         let landing = match existing {
             Some(_) => Landing::Update(Box::new(
-                UpdateModel::new(world, &name, import.mesh)?
-                    .with_fidelity(import.coarse_mm)
-                    .with_file_tolerance(import.file_tolerance)
-                    .with_hole(import.hole.clone())
-                    .with_budget(import.facet_budget)
-                    .with_step_source(import.step_source.clone())
-                    .with_source(import.source.clone()),
+                UpdateModel::new(world, &name, import.mesh().clone())?
+                    .with_fidelity(import.coarse_mm())
+                    .with_file_tolerance(import.file_tolerance())
+                    .with_coarse_cause(import.coarse_cause())
+                    .with_hole(import.hole().map(str::to_string))
+                    .with_budget(import.facet_budget())
+                    .with_step_source(import.step_source().map(str::to_string))
+                    .with_source(import.source().cloned())
+                    .with_source_faces(import.source_faces())
+                    .with_brep_faces(import.brep_faces())
+                    .with_threads(import.threads()),
             )),
             None => Landing::Fresh(Box::new(import)),
         };
@@ -86,9 +112,13 @@ impl ImportFixture {
                 mod_jaw: None,
                 accessory: None,
                 profile: None,
+                gap_word: None,
+                hangs: None,
+                fitted: None,
                 plate: crate::plate::PlateLink { plate: None, mount: prev.as_ref().and_then(|d| d.plate.mount.clone()) },
             },
             riders,
+            asked,
             prev,
         })
     }
@@ -99,12 +129,13 @@ impl ImportFixture {
         &self.name
     }
 
-    /// What an update changed (`None` for a fresh import).
+    /// What an update changed (`None` for a fresh import), with the picks
+    /// that followed their SolidCraft names and each that could not (#3915).
     #[must_use]
     pub fn update_summary(&self) -> Option<String> {
         match &self.landing {
             Landing::Fresh(_) => None,
-            Landing::Update(u) => Some(u.changes().describe()),
+            Landing::Update(u) => Some(u.summary()),
         }
     }
 }
@@ -119,9 +150,11 @@ impl Command for ImportFixture {
             entity.entity_view(world).set(self.next.clone());
         }
         self.riders.write(world, true);
+        write_note(world, &self.asked.0, self.asked.1, true);
     }
 
     fn invert(&self, world: &World) {
+        write_note(world, &self.asked.0, self.asked.1, false);
         self.riders.write(world, false);
         if let Some(entity) = model::find_by_name(world, &self.name) {
             match &self.prev {

@@ -70,7 +70,7 @@ fn drill_ahead(world: &flecs_ecs::prelude::World, h: &mut History, radius: f64) 
         plunge_feed: 80.0,
         holes: vec![hole],
         cross: Vec::new(),
-        picks: Default::default(),
+        picks: Default::default(), deep_peck: None,
     };
     h.execute(world, CreateOperation::new(world, "TAP", "TAP-DRILL", SrcRef::Entity("part".into()), params).expect("create drill"));
     h.execute(world, GenerateOperation::new(world, "TAP").expect("generate drill"));
@@ -153,11 +153,14 @@ fn verdict(model_hole: &[P2], kind: Kind, radius: f64) -> Vec<Warning> {
             hand: camcraft_app::cl::ThreadHand::Right,
             external: false,
             passes: camcraft_app::machining2d::ThreadPasses::default(),
+            insert: None,
             picks: Default::default(),
         },
         Kind::Bore => OpParams::Bore {
+            entry: camcraft_app::machining3d::Entry3D::Plunge,
             pass_start: camcraft_app::machining2d::PassStart::Auto,
             break_through: None,
+            strategy: Default::default(),
             links: camcraft_app::links::Links::PLANAR,
             clearance_z: Height::fixed(25.0),
             retract_z: None,
@@ -186,7 +189,7 @@ fn verdict(model_hole: &[P2], kind: Kind, radius: f64) -> Vec<Warning> {
             plunge_feed: 100.0,
             holes,
             cross: Vec::new(),
-            picks: Default::default(),
+            picks: Default::default(), deep_peck: None,
         },
     };
     h.execute(&world, CreateOperation::new(&world, "OP", tool_name, SrcRef::Entity("part".into()), params).expect("create"));
@@ -219,6 +222,7 @@ fn thread_solid(model_hole: &[P2], minor: f64) -> usize {
         through_run: None,
         holes: vec![ThreadHole { xy: Point2::new(0.0, 0.0), radius: minor, top_z: 20.0, floor_z: 10.0, stepped: false, through: false }],
         pitch: 1.0,
+        form: Default::default(),
         tool_diameter: 6.0,
         // #894: a 25 mm multi-form mill of pitch 1 carries 25 rows.
         rows: 25,

@@ -10,13 +10,20 @@
 //! (`NativeFunction::from_fn_ptr` is a bare `fn`), so the prelude is
 //! pure JS and the Rust side *pulls*: it sets the globals
 //! (`properties`, `currentPosition`, `machine`), calls the hooks, and
-//! reads the output buffer back as JSON. One direction per seam.
+//! reads the output buffer back as JSON. One direction per seam. The
+//! one exception is a pure function with no state: `__tiltJoints`
+//! (#4417, `tilt_chain`), JSON in and out, so that the post and the
+//! machine check share one tilt-chain rule.
 
-use super::PostError;
-use boa_engine::{Context, JsValue, Source};
+use super::{head_tilt::HEAD_TILT_JS, rotary_a::ROTARY_A_JS, PostError};
+use boa_engine::context::ContextBuilder;
+use boa_engine::{Context, JsString, JsValue, NativeFunction, Source};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
+#[path = "js_limits.rs"]
+pub mod limits;
 pub use super::js_host::{is_false, is_true, ProgramId, HOOKS, PRELUDE};
 
 /// Minimum line budget; program runs also allow expansion of their input records.
@@ -70,13 +77,17 @@ pub struct Script {
     /// reads `PARAM MillSpindle reverse` and starts the spindle M04 for
     /// a left-hand-cut mill. Without it such a section is refused.
     mill_spindle_reverse: bool,
+    /// The `leftHandTapping = true` manifest flag (#5137): the script
+    /// reads `PARAM TapHand left` and writes a left-hand tapping cycle
+    /// (G74). Without it such a section is refused by name.
+    left_hand_tapping: bool,
     /// The `wireEdm = true` manifest flag (#533): the script voices a
     /// wire EDM section (`PARAM EdmCondition`). Without it such a
     /// section is refused by name - a cutting post would write a wire
     /// path with no condition, threading or wire words.
     wire_edm: bool,
     /// Latches once any output-limit check trips so caught exceptions cannot pass truncated output.
-    output_budget: super::js_host::OutputBudget,
+    pub(crate) output_budget: super::js_host::OutputBudget,
     /// The `wcsRotation = true` manifest flag (#760): the script writes
     /// controller coordinate rotation (`G68 X0. Y0. R` / `G69` or
     /// `ROT RPL=` / `ROT`) when requested in `Control` mode.
@@ -87,46 +98,43 @@ impl Script {
     /// Load the prelude plus one `.cps` text. A syntax error is a clean
     /// refusal, never a half-defined script.
     pub fn load(cps: &str) -> Result<Self, PostError> {
-        Self::load_for_program(cps, 0, "program initialization")
+        Self::load_metered(cps, &mut 0)
+    }
+
+    /// [`Self::load`], which also gives the VM steps that the top-level code
+    /// used (after a refusal too), so that a folder listing can add them up.
+    pub fn load_metered(cps: &str, spent: &mut u64) -> Result<Self, PostError> {
+        Self::load_inner(cps, 0, "program initialization", spent)
     }
 
     pub(crate) fn load_for_program(cps: &str, records: usize, operation: &str) -> Result<Self, PostError> {
+        Self::load_inner(cps, records, operation, &mut 0)
+    }
+
+    fn load_inner(cps: &str, records: usize, operation: &str, spent: &mut u64) -> Result<Self, PostError> {
         let output_budget = super::js_host::OutputBudget::new(records, operation);
-        let mut ctx = Context::default();
+        let mut ctx = ContextBuilder::new().host_hooks(Rc::new(limits::NoDynamicCode)).build().map_err(|e| PostError::Script(format!("{e}")))?;
         // Apply the same Boa limits on desktop and wasm, including top-level code.
         let limits = ctx.runtime_limits_mut();
         limits.set_loop_iteration_limit(1_000_000);
         limits.set_recursion_limit(64);
         limits.set_stack_size_limit(4096);
+        // #4417: the one tilt-chain rule, shared with the machine check.
+        ctx.register_global_callable(JsString::from(super::tilt_chain::HOST_CALL), 1, NativeFunction::from_fn_ptr(super::tilt_chain::host_call)).map_err(|e| PostError::Script(format!("{e}")))?;
         let host = format!(
-            "var _maxOutputLines = {}; var _outputOperation = {};\n{PRELUDE}\n{}\n{}\n{}",
-            output_budget.max,
-            serde_json::to_string(operation)?,
-            super::rotary_cap::ROTARY_CAP,
-            super::arc_guard::ARC_GUARD_JS,
-            super::explain::EXPLAIN_JS
+            "var _maxOutputLines = {}; var _maxLineBytes = {}; var _maxOutputBytes = {}; var _maxMessages = {}; var _maxMessageBytes = {}; var _maxMessageTotalBytes = {}; var _outputOperation = {};\n{PRELUDE}\n{guards}\n{cb_guards}\n{}\n{tilt_chain}\n{}\n{}\n{}\n{cut_resume}\n{program_lines}\n{ROTARY_A_JS}\n{HEAD_TILT_JS}\n{}",
+            output_budget.max, super::js_host::MAX_LINE_BYTES, output_budget.max_bytes, super::js_host::MAX_MESSAGES, super::js_host::MAX_MESSAGE_BYTES, super::js_host::MAX_MESSAGE_TOTAL_BYTES, serde_json::to_string(operation)?,
+            super::rotary_cap::ROTARY_CAP, super::arc_guard::ARC_GUARD_JS, super::arc_fit::ARC_FIT_JS, super::wire_offset::WIRE_OFFSET_JS, super::explain::EXPLAIN_JS,
+            guards = limits::BUILTIN_GUARDS_JS, cb_guards = limits::CALLBACK_GUARDS_JS, tilt_chain = super::tilt_chain::TILT_CHAIN_JS, cut_resume = super::cut_resume::CUT_RESUME_JS, program_lines = super::program_lines::PROGRAM_LINES_JS,
         );
-        ctx.eval(Source::from_bytes(host.as_bytes()).with_path(std::path::Path::new("host.js")))
-            .map_err(|e| PostError::Script(format!("{e}")))?;
+        ctx.eval(Source::from_bytes(host.as_bytes()).with_path(std::path::Path::new("host.js"))).map_err(|e| PostError::Script(format!("{e}")))?;
         // A separate source keeps user diagnostics exactly 1-based, without offsets.
-        ctx.eval(Source::from_bytes(cps.as_bytes()).with_path(std::path::Path::new("user.cps")))
-            .map_err(|e| PostError::Script(format!("{e}")))?;
+        limits::eval_top_level(&mut ctx, cps, limits::TOP_LEVEL_STEPS, spent)?;
         let mut s = Self {
-            ctx,
-            present: Vec::new(),
-            coolant_modes: false,
-            live_tooling: false,
-            after_modes: false,
-            floating_tapping: false,
-            fine_boring: false,
-            axis_inversion: false,
-            probe_axis_inversion: false,
-            thread_hands: false,
-            continuous_threading: false,
-            mill_spindle_reverse: false,
-            wire_edm: false,
-            output_budget,
-            wcs_rotation: false,
+            ctx, present: Vec::new(), coolant_modes: false, live_tooling: false, after_modes: false,
+            floating_tapping: false, fine_boring: false, axis_inversion: false, probe_axis_inversion: false,
+            thread_hands: false, continuous_threading: false, mill_spindle_reverse: false, left_hand_tapping: false,
+            wire_edm: false, output_budget, wcs_rotation: false,
         };
         let mut present = Vec::new();
         for h in HOOKS {
@@ -137,56 +145,27 @@ impl Script {
             present.push((*h, yes));
         }
         s.present = present;
-        s.coolant_modes = s
-            .eval("typeof coolantModes !== \"undefined\" && coolantModes === true")
-            .map(|v| is_true(&v))
-            .unwrap_or(false);
-        s.live_tooling = s
-            .eval("typeof liveTooling !== \"undefined\" && liveTooling === true")
-            .map(|v| is_true(&v))
-            .unwrap_or(false);
-        s.after_modes = s
-            .eval("typeof afterModes !== \"undefined\" && afterModes === true")
-            .map(|v| is_true(&v))
-            .unwrap_or(false);
-        s.floating_tapping = s
-            .eval("typeof floatingTapping !== \"undefined\" && floatingTapping === true")
-            .map(|v| is_true(&v))
-            .unwrap_or(false);
-        s.fine_boring = s
-            .eval("typeof fineBoring !== \"undefined\" && fineBoring === true")
-            .map(|v| is_true(&v))
-            .unwrap_or(false);
-        s.mill_spindle_reverse = s
-            .eval("typeof millSpindleReverse !== \"undefined\" && millSpindleReverse === true")
-            .map(|v| is_true(&v))
-            .unwrap_or(false);
-        s.thread_hands = s
-            .eval("typeof threadHands !== \"undefined\" && threadHands === true")
-            .map(|v| is_true(&v))
-            .unwrap_or(false);
-        s.axis_inversion = s
-            .eval("typeof axisInversion !== \"undefined\" && axisInversion === true")
-            .map(|v| is_true(&v))
-            .unwrap_or(false);
-        s.probe_axis_inversion = s
-            .eval("typeof probeAxisInversion !== \"undefined\" && probeAxisInversion === true")
-            .map(|v| is_true(&v))
-            .unwrap_or(false);
-        s.continuous_threading = s
-            .eval("typeof continuousThreading !== \"undefined\" && continuousThreading === true")
-            .map(|v| is_true(&v))
-            .unwrap_or(false);
-        s.wire_edm = s
-            .eval("typeof wireEdm !== \"undefined\" && wireEdm === true")
-            .map(|v| is_true(&v))
-            .unwrap_or(false);
+        s.coolant_modes = s.flag("coolantModes");
+        s.live_tooling = s.flag("liveTooling");
+        s.after_modes = s.flag("afterModes");
+        s.floating_tapping = s.flag("floatingTapping");
+        s.fine_boring = s.flag("fineBoring");
+        s.mill_spindle_reverse = s.flag("millSpindleReverse");
+        s.left_hand_tapping = s.flag("leftHandTapping");
+        s.thread_hands = s.flag("threadHands");
+        s.axis_inversion = s.flag("axisInversion");
+        s.probe_axis_inversion = s.flag("probeAxisInversion");
+        s.continuous_threading = s.flag("continuousThreading");
+        s.wire_edm = s.flag("wireEdm");
         s.output_budget.check(&mut s.ctx)?;
-        s.wcs_rotation = s
-            .eval("typeof wcsRotation !== \"undefined\" && wcsRotation === true")
-            .map(|v| is_true(&v))
-            .unwrap_or(false);
+        s.wcs_rotation = s.flag("wcsRotation");
         Ok(s)
+    }
+
+    fn flag(&mut self, name: &str) -> bool {
+        self.eval(&format!("typeof {name} !== \"undefined\" && {name} === true"))
+            .map(|v| is_true(&v))
+            .unwrap_or(false)
     }
 
     fn has(&self, name: &str) -> bool {
@@ -200,9 +179,7 @@ impl Script {
     }
 
     fn eval(&mut self, src: &str) -> Result<JsValue, PostError> {
-        self.ctx
-            .eval(Source::from_bytes(src.as_bytes()))
-            .map_err(|e| PostError::Script(format!("{e}")))
+        crate::watch::eval(&mut self.ctx, src, self.output_budget.watch.as_deref())
     }
 
     /// Publish the flattened machine object once.
@@ -331,6 +308,11 @@ impl Script {
         self.mill_spindle_reverse
     }
 
+    /// True when the script declares `leftHandTapping = true` (#5137).
+    pub fn voices_left_hand_tapping(&self) -> bool {
+        self.left_hand_tapping
+    }
+
     /// True when the script declares `wireEdm = true` - it voices a
     /// wire EDM section (#533).
     pub fn voices_wire_edm(&self) -> bool {
@@ -392,10 +374,7 @@ impl Script {
 
     /// Pull the finished line buffer and the `message()` log.
     pub fn drain(&mut self) -> Result<(Vec<String>, Vec<String>), PostError> {
-        self.out_len()?;
-        let out = super::js_host::pull(&mut self.ctx, "OUT")?;
-        let msgs = super::js_host::pull(&mut self.ctx, "MESSAGES")?;
-        Ok((out, msgs))
+        self.output_budget.drain_verified(&mut self.ctx)
     }
 }
 

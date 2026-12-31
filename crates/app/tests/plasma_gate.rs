@@ -82,6 +82,11 @@ fn plasma_op_with(comp: PlasmaComp) -> OpParams {
         cut_height: None,
         pierce_delay: None,
         picks: Default::default(),
+        rules: Default::default(),
+        tabs: None,
+        leads: Default::default(),
+        chain_overrides: Vec::new(),
+        finish: Default::default(),
     })
 }
 
@@ -246,7 +251,7 @@ fn crossing_parts() -> Toolpath {
         for &(x, y) in &pts[1..] {
             b.push(MoveKind::Feed, Point3::new(x, y, 0.0), Some(2500.0));
         }
-        torches.push(TorchSpan { contour, role: ContourRole::Outer, parent: None, on, off: b.moves_len() - 1, small: None });
+        torches.push(TorchSpan { contour, role: ContourRole::Outer, parent: None, on, off: b.moves_len() - 1, small: None, tabbed: false });
     }
     b.push(MoveKind::Rapid, Point3::new(b.at().x, b.at().y, 25.0), None);
     let mut t = b.finish();
@@ -322,4 +327,28 @@ fn a_g41_g42_program_is_judged_on_the_torch_centre() {
     recache(&world, outline_first(&world));
     let problems = posting::verification_gate(&world);
     assert!(problems.iter().any(|p| p.contains("plasma cut order") && p.contains("C0 is cut after contour C1")), "{problems:?}");
+}
+
+/// #4584: a cut with corner loops and an overcut is judged on its whole
+/// lap. Each loop comes back onto its own corner before the lap closes;
+/// the laws must not read that loop as the contour's ring.
+#[test]
+fn a_looped_and_overcut_program_is_judged_on_its_laps_and_passes() {
+    use camcraft_app::sheet::{ContourFinish, CornerLoops, LoopShape};
+    let OpParams::PlasmaProfile(op) = plasma_op() else { unreachable!("a plasma op") };
+    for shape in [LoopShape::Triangle, LoopShape::Arc] {
+        let finish = ContourFinish { corner_loops: Some(CornerLoops { min_angle: 60.0, size: 3.0, shape }), overcut: 2.0 };
+        let world = plasma_doc_with(true, OpParams::PlasmaProfile(PlasmaOp { finish, ..op.clone() }));
+        let path = cache_of(&world).path;
+        assert!(path.notes.iter().any(|n| n.contains("takes 4 corner loop(s)")), "{:?}", path.notes);
+        let program = PlasmaProgram::from_toolpath(&path).expect("read");
+        let outline = program.cuts.last().expect("the outline is cut last");
+        let ring = outline.ring().expect("the lap closes");
+        let (lo, hi) = ring.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), q| (lo.min(q.x), hi.max(q.x)));
+        assert!(lo < -20.0 && hi > 20.0, "the ring is the 40 mm outline's lap, not a loop: {lo} .. {hi}");
+        let findings = judge(&program);
+        assert!(findings.iter().all(|f| !f.refuses()), "{shape:?}: {findings:?}");
+        let report = posting::verification_report(&world);
+        assert!(report.problems.is_empty(), "{shape:?}: {:?}", report.problems);
+    }
 }

@@ -9,7 +9,7 @@
 //! Provenance: our own tests over our own shell.
 
 use egui::Vec2;
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 use egui_kittest::kittest::Queryable;
 
 use camcraft_app::commands::SetStock;
@@ -161,21 +161,12 @@ fn a_self_centering_row_closes_its_jaws_on_the_stock() {
     state.drain_actions();
     assert_eq!(opening(&state, NAME), Some(40.0));
 
-    let mut h = Harness::builder().with_size(Vec2::new(600.0, 700.0)).build_ui_state(
-        |ui, st: &mut State| {
-            st.drain_actions();
-            super::pages::fixtures_section(ui, st, None);
-        },
-        state,
-    );
+    let mut h = super::fixture_vise_tests::page_of(state, None);
     h.run();
     assert!(h.query_by_label_contains("Built-in vise 80 mm self-centering").is_some(), "the row names it");
-    *h.state_mut().vise_opening_draft(NAME, 40.0) = 100.0;
-    h.get_by_label("Set opening").click();
-    h.run();
-    h.run();
-    assert_eq!(opening(h.state(), NAME), Some(100.0), "Set lands through SetVise");
-    h.get_by_label("Open to stock").click();
+    super::fixture_vise_tests::type_in(&mut h, "Jaw opening", 0, "100");
+    assert_eq!(opening(h.state(), NAME), Some(100.0), "the typed number lands through SetVise");
+    h.get_by_label(super::fixture_says::PUT_IN_VISE).click();
     h.run();
     h.run();
     assert_eq!(opening(h.state(), NAME), Some(40.0), "closed on the stock again");

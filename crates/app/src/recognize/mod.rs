@@ -27,7 +27,7 @@ pub use create::{plan_operation, Planned};
 pub use op::{op_kind_of, operation_for};
 
 use crate::geo2d::Point2;
-use crate::geometry::feature::{FaceId, FaceKind, LoopKind};
+use crate::geometry::feature::{face_rings, FaceId, FaceKind};
 use crate::model;
 use flecs_ecs::prelude::World;
 
@@ -76,9 +76,12 @@ pub struct Pocket {
     pub kind: PocketKind,
     /// The floor's outer ring, counter-clockwise from above.
     pub boundary: Vec<Point2>,
-    /// Inner rings of the floor (bosses standing in it, or holes
-    /// through it).
+    /// Inner rings of the floor with material standing above it: the
+    /// bosses a pocket cuts around (#5182).
     pub islands: usize,
+    /// Inner rings with nothing standing above the floor (a hole through
+    /// it, a recess below it): open air the pocket cuts over (#5182).
+    pub holes: usize,
     pub floor_z: f64,
     /// The highest point of the walls standing on the floor.
     pub top_z: f64,
@@ -93,8 +96,11 @@ pub struct Pocket {
     pub slot: Option<SlotShape>,
 }
 
-/// The pockets and slots of one named model, ordered by floor Z (deepest
-/// first) then by position, so the list reads the same every call.
+/// The pockets and slots of one named model, in the active setup's frame
+/// (its part alignment composed onto the document pose, or the document
+/// pose alone when nothing is aligned, the frame `detect_holes` reads),
+/// ordered by floor Z (deepest first) then by position, so the list reads
+/// the same every call.
 ///
 /// # Errors
 /// A name that is no model, or a model with no usable geometry.
@@ -116,7 +122,16 @@ pub fn pockets_of(world: &World, name: &str) -> Result<Vec<Pocket>, String> {
     if let Some(why) = winding_refusal(verdict) {
         return Err(format!("'{name}' {why}"));
     }
-    let loc = model::transform_of(world, &e).unwrap_or_default();
+    // #7120: weld keys stay on the file-frame corners. Only the pose
+    // that places those corners changes, the same compose hole
+    // recognition uses for the active setup.
+    let own = model::transform_of(world, &e).unwrap_or_default();
+    let loc = match crate::setup_align::alignment(world, crate::setup::active(world).as_deref())
+        .filter(|_| crate::setup_align::is_part(world, &e))
+    {
+        Some(a) => crate::setup_align::compose(a, own),
+        None => own,
+    };
     let mesh = walls::Mesh::new(&tris, &loc);
     if mesh.usable == 0 {
         return Err(format!("'{name}' has no usable facets (every one degenerate or non-finite)"));
@@ -127,14 +142,19 @@ pub fn pockets_of(world: &World, name: &str) -> Result<Vec<Pocket>, String> {
         if !matches!(face.kind, FaceKind::Planar) {
             continue;
         }
-        let Some(outer) = face.loops.iter().find(|l| matches!(l.kind, LoopKind::Outer)) else {
+        // #2440: a hole tangent to the outer ring meets it at one vertex;
+        // the ring walk calls such rings open, and `face_rings` proves them.
+        let Some((outer, inner)) = face_rings(&features, fi) else {
             continue;
         };
-        let Some(floor) = mesh.floor_of(&features, fi, face, outer) else {
+        let Some(floor) = mesh.floor_of(&features, fi, face, &outer) else {
             continue;
         };
-        let islands = face.loops.iter().filter(|l| matches!(l.kind, LoopKind::Hole)).count();
-        if let Some(p) = shape::classify(name, face.id, floor, islands) {
+        // #2440: only material above the floor inside an inner ring (a
+        // boss, also one deep in a recess) breaks a slot; a hole drilled
+        // through its floor does not change the channel.
+        let bosses = inner.iter().filter(|l| mesh.rises_from(&features, fi, face, l, floor.z)).count();
+        if let Some(p) = shape::classify(name, face.id, floor, bosses, inner.len() - bosses) {
             out.push(p);
         }
     }

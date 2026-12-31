@@ -15,7 +15,10 @@
 
 use flecs_ecs::prelude::World;
 
-use camcraft_app::commands::{AddTool, CreateOperation, EditOperationParams, GenerateOperation, History, ImportModel, LoadMachine, SetStock};
+use camcraft_app::commands::{
+    AddTool, CreateOperation, CreateSetup, EditOperationParams, GenerateOperation, History, ImportModel, LoadMachine,
+    SetSetupWcsFromPivot, SetStock,
+};
 use camcraft_app::geo2d::Point2;
 use camcraft_app::geometry::{cube, Point3, IDENTITY_Q};
 use camcraft_app::machining2d::{Lead, Side};
@@ -62,7 +65,10 @@ fn job(tool: &str, flush: bool, neighbour: bool) -> (World, History) {
     }
     let loc = Location { pos: Point3::new(20.0, 0.0, -SKIN), rot: IDENTITY_Q };
     h.execute(&world, SetStock::new(&world, StockShape::Box { dx: 40.0, dy: 2.0 * SKIN, dz: 2.0 * SKIN }, loc).expect("stock"));
-    let b = model::stock_world_aabb_for(&world, None).expect("stock box");
+    // #5455: the stock is centred on the A line, so the WCS origin is on the pivot.
+    h.execute(&world, CreateSetup::new(&world, None, None).expect("setup"));
+    h.execute(&world, SetSetupWcsFromPivot::new(&world, "Setup1", Some([0.0; 3])).expect("pivot"));
+    let b =model::stock_world_aabb_for(&world, None).expect("stock box");
     assert!((b.min.z + SKIN).abs() < 1e-9 && (b.max.z - SKIN).abs() < 1e-9 && b.min.x.abs() < 1e-9, "stock at {:?}..{:?}", b.min, b.max);
     (world, h)
 }

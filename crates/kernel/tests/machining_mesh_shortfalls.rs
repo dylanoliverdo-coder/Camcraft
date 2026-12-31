@@ -155,13 +155,14 @@ fn provoke_face_left_out_edge_not_sampled_and_lenient() {
         let res = machining_mesh(&s, TOL, &CancelToken::new());
         assert!(matches!(res, Err(MeshRefusal::EdgeNotSampled { edge, .. }) if edge == ei), "got {res:?}");
     }
-    // 3. Lenient: non-dyadic self-crossing inner loop on face 0 -> lenient CDT fill.
+    // 3. Lenient: self-crossing inner loop on face 0 whose spline crossing
+    // cannot be untangled within MAX_UNTANGLE (16) rounds -> lenient CDT fill.
     {
         let mut s = solid("box.step");
         let (origin, du, dv) = plane_frame(&s.record.faces[0].surface);
         let [[u0, u1], [v0, v1]] = s.record.faces[0].domain;
         let uv_at = |su: f64, sv: f64| [u0 + (u1 - u0) * su, v0 + (v1 - v0) * sv];
-        let pts_uv = [uv_at(0.2, 0.2), uv_at(0.8, 0.6), uv_at(0.8, 0.2), uv_at(0.2, 0.7)];
+        let pts_uv = [uv_at(0.2, 0.5), uv_at(0.8, 0.5), uv_at(0.8, 0.964), uv_at(0.2, 0.356)];
         let pts_3d: Vec<[f64; 3]> = pts_uv.iter().map(|&[u, v]| plane_eval(origin, du, dv, u, v)).collect();
         let base_v = s.record.vertices.len() as u32;
         for &point in &pts_3d {
@@ -172,8 +173,27 @@ fn provoke_face_left_out_edge_not_sampled_and_lenient() {
         for k in 0..4 {
             let next = (k + 1) % 4;
             let edge_idx = s.record.edges.len() as u32;
+            let (curve, pcurve) = if k == 2 {
+                // Sampled at t = 0.25, 0.5, 0.75, which are collinear with ends (0, 1)
+                // so edge sampling stops at 2 nodes; regula falsi creeps along the
+                // shallow span before t = 0.999999 and exceeds MAX_UNTANGLE rounds.
+                let ts = [0.0, 0.25, 0.5, 0.75, 0.999999, 1.0];
+                let svs = [0.964, 0.812, 0.660, 0.508, 0.506, 0.356];
+                let knots = vec![0.0, 0.0, 0.25, 0.5, 0.75, 0.999999, 1.0, 1.0];
+                let p_uv: Vec<[f64; 2]> = ts.iter().zip(svs).map(|(&t, sv)| uv_at(0.8 - 0.6 * t, sv)).collect();
+                let p_3d: Vec<[f64; 3]> = p_uv.iter().map(|&[u, v]| plane_eval(origin, du, dv, u, v)).collect();
+                (
+                    Curve::Spline { knots: knots.clone(), points: p_3d },
+                    Curve2::Spline { knots, points: p_uv },
+                )
+            } else {
+                (
+                    Curve::Line { start: pts_3d[k], end: pts_3d[next] },
+                    Curve2::Spline { knots: vec![0.0, 0.0, 1.0, 1.0], points: vec![pts_uv[k], pts_uv[next]] },
+                )
+            };
             s.record.edges.push(Edge {
-                curve: Curve::Line { start: pts_3d[k], end: pts_3d[next] },
+                curve,
                 nurbs: None,
                 interval: [0.0, 1.0],
                 vertices: [base_v + k as u32, base_v + next as u32],
@@ -183,16 +203,12 @@ fn provoke_face_left_out_edge_not_sampled_and_lenient() {
             hole.push(OrientedEdge {
                 edge: edge_idx,
                 forward: true,
-                pcurve: Curve2::Spline { knots: vec![0.0, 0.0, 1.0, 1.0], points: vec![pts_uv[k], pts_uv[next]] },
+                pcurve,
             });
         }
         s.record.faces[0].loops.push(Loop::Edges { edges: hole });
-        // Up to solidcore 2016386 this loop took solidcore-tess's lenient
-        // CDT fill (MeshRefusal::Lenient). Since fa67b3f5 (#3767) the mesher
-        // leaves the crossing loop's edges open, and the mesh is refused as
-        // not watertight. Still a refusal; a new Lenient provocation is #3800.
-        let res = machining_mesh(&s, 0.0001, &CancelToken::new());
-        assert!(matches!(res, Err(MeshRefusal::NotWatertight { open: 6, .. })), "got {res:?}");
+        let res = machining_mesh(&s, TOL, &CancelToken::new());
+        assert!(matches!(res, Err(MeshRefusal::Lenient { face: 0, .. })), "got {res:?}");
     }
 }
 
@@ -263,4 +279,115 @@ fn provoke_edge_capped_refusal_and_note() {
             .expect("capped EdgeCap within tolerance should succeed with note");
         assert!(m.report.notes.iter().any(|n| n.contains("sampling stopped at")), "got {:?}", m.report.notes);
     }
+}
+
+/// B-spline basis function `i` of degree `d` at `t` (Cox-de Boor; the last span is closed).
+fn basis(knots: &[f64], d: usize, i: usize, t: f64) -> f64 {
+    if d == 0 {
+        let end = knots[knots.len() - 1];
+        let closed = knots[i + 1] == end && knots[i] < end && t == end;
+        return if (knots[i] <= t && t < knots[i + 1]) || closed { 1.0 } else { 0.0 };
+    }
+    let (a, b) = (knots[i + d] - knots[i], knots[i + d + 1] - knots[i + 1]);
+    let left = if a > 0.0 { (t - knots[i]) / a * basis(knots, d - 1, i, t) } else { 0.0 };
+    let right = if b > 0.0 { (knots[i + d + 1] - t) / b * basis(knots, d - 1, i + 1, t) } else { 0.0 };
+    left + right
+}
+
+/// `a x = b` by elimination with row pivots (a small collocation system).
+fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Vec<f64> {
+    let n = b.len();
+    for c in 0..n {
+        let p = (c..n).max_by(|x, y| a[*x][c].abs().total_cmp(&a[*y][c].abs())).unwrap_or(c);
+        a.swap(c, p);
+        b.swap(c, p);
+        for r in c + 1..n {
+            let f = a[r][c] / a[c][c];
+            let pivot_row = a[c].clone();
+            for (x, p) in a[r].iter_mut().zip(&pivot_row).skip(c) {
+                *x -= f * p;
+            }
+            b[r] -= f * b[c];
+        }
+    }
+    for c in (0..n).rev() {
+        for k in c + 1..n {
+            b[c] -= a[c][k] * b[k];
+        }
+        b[c] /= a[c][c];
+    }
+    b
+}
+
+/// The spline of degree `deg[0]` x `deg[1]` with `n` x `n` control points that takes the
+/// heights `amp sin(4 pi s) sin(2 pi t)` over the face's plane at its Greville points: two
+/// waves along u and one along v, zero on the face's four sides, so the box stays closed.
+fn wave_fit(face: &Face, n: usize, deg: [usize; 2], amp: f64) -> Surface {
+    let (origin, du, dv) = plane_frame(&face.surface);
+    let nrm = plane_normal(du, dv);
+    let knots = [0, 1].map(|d| clamped_knots(deg[d], n, face.domain[d][0], face.domain[d][1]));
+    // The Greville points; the two ends exactly, where a rounded mean would miss the last span.
+    let sites = [0, 1].map(|d| {
+        let [lo, hi] = face.domain[d];
+        (0..n)
+            .map(|i| if i + 1 == n { hi } else { (knots[d][i + 1..=i + deg[d]].iter().sum::<f64>() / deg[d] as f64).clamp(lo, hi) })
+            .collect::<Vec<f64>>()
+    });
+    let colloc = [0, 1].map(|d| sites[d].iter().map(|&t| (0..n).map(|i| basis(&knots[d], deg[d], i, t)).collect()).collect::<Vec<Vec<f64>>>());
+    let unit = |d: usize, x: f64| (x - face.domain[d][0]) / (face.domain[d][1] - face.domain[d][0]);
+    let tau = std::f64::consts::TAU;
+    let height = |u: f64, v: f64| amp * (2.0 * tau * unit(0, u)).sin() * (tau * unit(1, v)).sin();
+    // Along u for each v site, then along v.
+    let along_u: Vec<Vec<f64>> = sites[1].iter().map(|&v| solve(colloc[0].clone(), sites[0].iter().map(|&u| height(u, v)).collect())).collect();
+    let heights: Vec<Vec<f64>> = (0..n).map(|i| solve(colloc[1].clone(), along_u.iter().map(|col| col[i]).collect())).collect();
+    let points = (0..n)
+        .map(|i| {
+            (0..n)
+                .map(|j| {
+                    let p = plane_eval(origin, du, dv, sites[0][i], sites[1][j]);
+                    let off = if i > 0 && i + 1 < n && j > 0 && j + 1 < n { heights[i][j] } else { 0.0 };
+                    [0, 1, 2].map(|c| p[c] + off * nrm[c])
+                })
+                .collect()
+        })
+        .collect();
+    let [u_knots, v_knots] = knots;
+    Surface::Spline { u_knots, v_knots, points }
+}
+
+/// #5792: the degree of a face is not what the planner's bounds stop at. A wave of the issue's
+/// proportions (two waves by one, 6 % of the side high, the tolerance 5e-5 of the side) on a
+/// face of degree 8 x 7 meshes whole and measured within the tolerance, as its bicubic twin.
+#[test]
+#[ignore = "release heavy lane: the degree 8 x 7 wave face exceeds 60 seconds in debug"]
+fn a_degree_8_by_7_wave_face_meshes_within_tolerance() {
+    for (n, deg) in [(12, [8, 7]), (21, [3, 3])] {
+        let mut s = solid("box.step");
+        s.record.faces[0].surface = wave_fit(&s.record.faces[0], n, deg, 0.06);
+        let m = machining_mesh(&s, 5e-5, &CancelToken::new()).unwrap_or_else(|e| panic!("degree {deg:?}: {e}"));
+        assert!(m.report.deviation.largest() <= 5e-5, "degree {deg:?}: {:e}", m.report.deviation.largest());
+        assert!(m.triangles.len() > 50_000, "degree {deg:?}: a wave face, not a flat one ({} triangles)", m.triangles.len());
+    }
+}
+
+#[test]
+fn a_failed_fallback_keeps_the_capped_face_in_its_refusal() {
+    // #3511: face 0 is capped by the display planner (as in 4a), so the
+    // constrained mesher runs; face 1's pcurve is moved off its domain (as
+    // in 1), so that mesher fails on it. The refusal keeps face 0's cap.
+    let mut s = solid("box.step");
+    s.record.faces[0].surface = build_spline_surface(&s.record.faces[0], 60, 3, |i, j, _, _| {
+        if (i + j) % 2 == 0 { 0.5 } else { -0.5 }
+    });
+    let f1 = &mut s.record.faces[1];
+    let Loop::Edges { edges } = &mut f1.loops[0] else { panic!("expected edge loop") };
+    match &mut edges[0].pcurve {
+        Curve2::Spline { points, .. } => points.iter_mut().for_each(|p| p[0] += 0.5),
+        Curve2::RationalSpline { homogeneous, .. } => homogeneous.iter_mut().for_each(|p| p[0] += 0.5 * p[2]),
+    }
+    f1.domain[0][1] += 0.5;
+    let res = machining_mesh(&s, 0.001, &CancelToken::new());
+    let said = res.as_ref().map(|_| String::new()).unwrap_or_else(|e| e.to_string());
+    assert!(said.starts_with("machining mesh: face 0 capped at "), "the refusal must keep the capped face, got {res:?}");
+    assert!(said.contains("constrained mesher"), "and say the fallback failed: {said}");
 }

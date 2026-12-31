@@ -1,20 +1,22 @@
-//! #1440: the Fixtures page follows the WCS page's layout - titled
-//! groups, the adds as equal buttons, one to a row - and keeps what it
-//! showed before: the empty message, each fixture's row and verbs, the
-//! machine table line, the conditional Mark button, and every input's
-//! accessible name (#1119 / #1432). Provenance: our own page law.
+//! #1440: the Workholding group keeps what the Fixtures page showed: the empty
+//! message, each fixture's row and verbs, the machine table (in the Machine
+//! group), the adds and the conditional Mark (in the menu of one button), and
+//! every input's accessible name (#1119 / #1432). Provenance: our own page law.
 
 use super::*;
 use crate::state::SetupPage;
 
-const FIXED: &str = "Fixed (does not turn with the part)";
-const EMPTY: &str = "No workholding modeled: the collision checks see stock and part only.";
-const FULL: &str = "Workholding in this setup's collision checks:";
+// #5960: the fixture profile vertices on the kit Grid.
+#[path = "fixture_points_grid.rs"]
+mod fixture_points_grid;
+
+use crate::egui_app::fixture_menu_util::{add, item_menu};
+use crate::egui_app::fixtures_page::{ADDS, NONE_YET as EMPTY};
 
 /// Tall enough that the place draft (three angles and the quarter-turn
 /// buttons, #2174) and the plate place form both draw unscrolled.
 fn blank() -> Harness<'static, ShellUi> {
-    Harness::builder().with_size(Vec2::new(1280.0, 1100.0)).build_ui_state(frame, ShellUi::blank())
+    Harness::builder().with_size(Vec2::new(1280.0, 1600.0)).build_ui_state(frame, ShellUi::blank())
 }
 
 /// A blank window with one setup, its Fixtures page not yet open.
@@ -77,74 +79,65 @@ fn rect(h: &Harness<'static, ShellUi>, l: &str) -> egui::Rect {
     h.get_by_label(l).rect()
 }
 
-const ADDS: [&str; 4] = ["Import fixture…", "Add built-in vise…", "Add accessory…", "Add fixture plate…"];
-
-/// The four adds are equal, one to a row in order, on one left edge,
-/// all under the Add workholding title.
-fn assert_adds(h: &Harness<'static, ShellUi>, title_top: f32) {
-    let r: Vec<egui::Rect> = ADDS.iter().map(|l| rect(h, l)).collect();
-    assert!(r.iter().all(|b| b.top() > title_top), "adds under their title: {r:?}");
-    assert!(r.windows(2).all(|w| w[1].top() >= w[0].bottom()), "one row each, in order: {r:?}");
-    assert!(r.iter().all(|b| b.left() == r[0].left()), "one left edge: {r:?}");
-    assert!(r.iter().all(|b| (b.width() - r[0].width()).abs() < 3.0), "equal buttons: {r:?}");
-}
-
 #[test]
-fn the_fixtures_page_is_laid_out_in_groups_like_the_wcs_page() {
-    let h = furnished();
-    let (hold, add) = (rect(&h, "Workholding"), rect(&h, "Add workholding"));
-    assert!(hold.top() < add.top(), "groups stack: {hold:?} {add:?}");
-    // The group's quiet line, then the rows, all above the Add group.
-    let line = rect(&h, FULL);
-    assert!(line.top() > hold.top() && line.top() < add.top());
-    assert!(h.query_by_label(EMPTY).is_none(), "the empty line is not shown with fixtures");
-    // Each fixture's row and verbs stay in the first group.
-    let pane = h
-        .state()
-        .dock
-        .iter_leaves()
-        .find(|(_, l)| l.tabs.contains(&Tab::Properties))
-        .map(|(_, l)| l.viewport)
-        .expect("the properties leaf");
-    for l in ["cube", "Place…", "Locate part…", "Unmark", "Delete", "Place on plate…"] {
-        let n: Vec<egui::Rect> = h.query_all_by_label(l).map(|n| n.rect()).filter(|r| pane.contains(r.center())).collect();
-        assert!(!n.is_empty(), "the page draws {l:?}");
-        assert!(n.iter().all(|r| r.top() > hold.top() && r.bottom() < add.top()), "{l:?} in Workholding: {n:?}");
-    }
-    assert!(h.query_all_by_label(FIXED).count() >= 1, "the Fixed box stays");
-    assert!(h.query_by_label_contains("Built-in vise 6 in").is_some(), "the vise row stays");
-    assert_adds(&h, add.top());
-}
-
-/// A machine that states its travel gives the page its table line, in the
-/// first group, after the fixtures' rows (it is derived, never an entity).
-#[test]
-fn the_fixtures_page_keeps_the_machine_table_line() {
+fn the_group_has_an_item_for_each_fixture_and_one_button_under_them() {
     let mut h = furnished();
+    let (hold, under) = (rect(&h, "Workholding group"), rect(&h, "Add workholding"));
+    assert!(h.query_by_label(EMPTY).is_none(), "the empty line is not shown with fixtures");
+    let pane = h.state().dock.body_of(&Tab::Properties).expect("the properties leaf");
+    let names: Vec<String> = camcraft_app::fixture::tagged(&h.state().state.world, Some("Setup1")).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names.len(), 3, "{names:?}");
+    for n in &names {
+        let menu = rect(&h, &crate::egui_app::fixture_rows::menu_name(n));
+        assert!(pane.contains(menu.center()) && menu.top() > hold.top() && menu.bottom() < under.top(), "{n}: {menu:?}");
+    }
+    assert!(h.query_by_label_contains("Built-in vise 6 in").is_some(), "the vise says what it is");
+    // Every verb of the row is in its menu.
+    h.get_by_label(&crate::egui_app::fixture_rows::menu_name("cube")).click();
+    h.run_steps(3);
+    for verb in ["Place…", "Locate part…", "Unmark"] {
+        assert!(h.query_by_label(verb).is_some(), "the menu has {verb}");
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    item_menu(&mut h, "cube", "Unmark");
+    assert_eq!(camcraft_app::fixture::tagged(&h.state().state.world, Some("Setup1")).len(), 2, "{}", h.state().state.status);
+    // The way most jobs are held stands first.
+    assert_eq!(ADDS[0], "Add built-in vise…");
+    h.get_by_label("Add workholding").click();
+    h.run_steps(3);
+    let tops: Vec<f32> = ADDS.iter().map(|l| rect(&h, l).top()).collect();
+    assert!(tops.windows(2).all(|w| w[0] < w[1]), "{tops:?}");
+}
+
+/// A machine that states its travel gives the Machine group its table, and the empty
+/// line of the workholding says that the checks see it.
+#[test]
+fn the_machine_group_has_the_table_and_the_empty_line_names_it() {
+    let mut h = blank_with_setup();
     let mch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/machines/tormach-770mx.mch");
     h.state_mut().state.pending.push_back(CommandKind::LoadMachineFile(mch));
     h.run_steps(3);
-    let (hold, add) = (rect(&h, "Workholding"), rect(&h, "Add workholding"));
-    let t = h.query_by_label_contains("Machine/Table  span").expect("the table line").rect();
-    assert!(t.top() > hold.top() && t.bottom() < add.top(), "the table line sits in Workholding: {t:?}");
-    let last_row = h.query_all_by_label("Place on plate…").map(|n| n.rect().bottom()).fold(0.0, f32::max);
-    assert!(t.top() > last_row, "after the fixtures' rows");
-    assert!(h.query_by_label_contains("(from the machine file)").is_some(), "says where it comes from");
+    open(&mut h);
+    assert!(h.query_by_label(crate::egui_app::fixtures_page::TABLE_ONLY).is_some());
+    crate::actions::target(&mut h.state_mut().state, UiTarget::SetupNode("Setup1".into(), SetupPage::Machine));
+    h.state_mut().state.ui_target = UiTarget::SetupNode("Setup1".into(), SetupPage::Settings);
+    h.state_mut().state.machines_pane.window = None;
+    h.state_mut().state.setup_groups.set_open(crate::setup_groups::HomeGroup::Machine, true);
+    h.run_steps(3);
+    assert!(h.query_by_label("Table").is_some() && h.query_by_label("Table top").is_some());
 }
 
-/// With no fixtures the page still says so, in the first group, and still
-/// offers every add, in the second.
 #[test]
-fn the_fixtures_page_keeps_its_empty_message_with_no_fixtures() {
+fn a_setup_with_no_fixture_says_so_and_offers_the_adds() {
     let mut h = blank_with_setup();
     open(&mut h);
-    let (hold, add) = (rect(&h, "Workholding"), rect(&h, "Add workholding"));
+    let (hold, under) = (rect(&h, "Workholding group"), rect(&h, "Add workholding"));
     let msg = rect(&h, EMPTY);
-    assert!(msg.top() > hold.top() && msg.bottom() < add.top(), "the message sits in Workholding");
-    assert!(h.query_by_label(FULL).is_none(), "the full line is not shown when empty");
-    assert!(h.query_by_label_contains("Mark ").is_none(), "no Mark button with nothing selected");
-    assert_adds(&h, add.top());
-    assert!(h.query_by_label("Fixtures - Setup1").is_some(), "the page heading stays");
+    assert!(msg.top() > hold.top() && msg.bottom() < under.top(), "the message sits in the group");
+    h.get_by_label("Add workholding").click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("Mark ").is_none(), "no Mark with nothing selected");
 }
 
 /// Each add still opens its own dialog, for this setup, from its new
@@ -155,12 +148,14 @@ fn the_fixtures_page_adds_open_their_dialogs() {
     use crate::state::FixtureLibDialog as D;
     let mut h = blank_with_setup();
     open(&mut h);
-    for label in ["Add built-in vise…", "Add accessory…", "Add fixture plate…"] {
-        h.get_by_label(label).click();
-        h.run_steps(2);
+    let on = |lib: &Option<D>, kind: &str| matches!(lib, Some(D::Accessory(d)) if d.params.kind() == kind && d.setup == "Setup1");
+    for label in ["Add built-in vise…", "Add parallels…", "Add clamp…", "Add accessory…", "Add fixture plate…"] {
+        add(&mut h, label);
         let lib = h.state().state.fixture_lib.clone();
         let ok = match label {
             "Add built-in vise…" => matches!(lib, Some(D::Vise(_))),
+            "Add parallels…" => on(&lib, "parallels"),
+            "Add clamp…" => on(&lib, "strap_clamp"),
             "Add accessory…" => matches!(lib, Some(D::Accessory(_))),
             _ => matches!(lib, Some(D::Plate(_))),
         };
@@ -191,15 +186,9 @@ fn the_fixtures_page_offers_mark_for_exactly_one_selected_model() {
         st.drain_actions();
     }
     h.run_steps(2);
-    assert!(h.query_by_label("Mark block as fixture").is_some(), "Mark button is offered for one selected model");
-    h.get_by_label("Mark block as fixture").click();
-    h.run_steps(3);
-    assert!(
-        h.state().state.status.to_lowercase().contains("fixture") || h.query_by_label(FULL).is_some(),
-        "the click tagged the model: {}",
-        h.state().state.status
-    );
-    assert!(h.query_by_label(FULL).is_some(), "block now stands in Workholding");
+    add(&mut h, "Mark block as fixture");
+    assert_eq!(camcraft_app::fixture::tagged(&h.state().state.world, Some("Setup1")).len(), 1, "{}", h.state().state.status);
+    assert!(h.query_by_label(EMPTY).is_none(), "block now stands in Workholding");
 }
 
 /// #1119 / #1432: every input on the page keeps its accessible name once
@@ -207,8 +196,7 @@ fn the_fixtures_page_offers_mark_for_exactly_one_selected_model() {
 #[test]
 fn the_fixtures_page_keeps_every_input_named() {
     let mut h = furnished();
-    h.query_all_by_label("Place…").next().expect("a Place… verb").click();
-    h.run_steps(2);
+    item_menu(&mut h, "cube", "Place…");
     h.query_all_by_label("Place on plate…").next().expect("a Place on plate… verb").click();
     h.run_steps(3);
     // The dowel inputs draw only for a dowel pair: turn it on so they are

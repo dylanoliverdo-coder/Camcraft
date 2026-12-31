@@ -144,29 +144,29 @@ pub fn compute(
         notes.push(format!("{rpm:.0} rpm held to the workholding's maximum {hi:.0}"));
         rpm = hi.floor();
     }
-    if let Some(m) = machine {
-        if let Some(hi) = m.spindle_max
-            && rpm > hi
-        {
-            notes.push(format!("{rpm:.0} rpm held to the machine's {hi:.0}"));
-            rpm = hi.floor();
-        }
-        if let Some(lo) = m.spindle_min
-            && rpm < lo
-        {
-            // Raising it would run Vc over the table at this diameter
-            // and could cross the tool's own ceiling: refuse instead.
-            return Err(format!(
-                "{rpm:.0} rpm at the {diameter:.1} mm working diameter is under the machine's minimum {lo:.0}"
-            ));
-        }
+    // #6889: the stated limits read through the one mapping the UI uses.
+    let lim = crate::cutting_limits::Limits::of(machine);
+    if let Some(hi) = lim.max_rpm
+        && rpm > hi
+    {
+        notes.push(format!("{rpm:.0} rpm held to the machine's {hi:.0}"));
+        rpm = hi.floor();
+    }
+    if let Some(lo) = machine.and_then(|m| m.spindle_min)
+        && rpm < lo
+    {
+        // Raising it would run Vc over the table at this diameter
+        // and could cross the tool's own ceiling: refuse instead.
+        return Err(format!(
+            "{rpm:.0} rpm at the {diameter:.1} mm working diameter is under the machine's minimum {lo:.0}"
+        ));
     }
     if !(rpm.is_finite() && rpm >= 1.0) {
         return Err(format!("the clamps leave no spindle speed ({rpm})"));
     }
     let feed = frev * rpm;
     let plunge_feed = 0.5 * frev * rpm;
-    if let Some(ceil) = machine.and_then(|m| m.feed_ceiling([1.0, 1.0, 0.0]))
+    if let Some(ceil) = lim.max_feed
         && feed > ceil
     {
         return Err(format!("{feed:.0} mm/min is over the machine's feed ceiling {ceil:.0}"));
@@ -182,6 +182,7 @@ pub fn compute(
         feed,
         notes,
         turning: Some(TurnPlan { diameter, plunge_feed, max_rpm }),
+        hole: None,
     })
 }
 

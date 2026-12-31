@@ -113,10 +113,11 @@ pub struct SdfField {
     /// counters (`field_batch::CostLedger`), boxed so the `Stock`
     /// enum's arms stay the same size class.
     pub(crate) cost: Box<super::field_batch::CostLedger>,
-    /// #633: a block stock's exact box distance - the mesh layer's
-    /// magnitude wherever no brick was stored (`mag_at`), so a block
-    /// builds with no band fill. `None` for every mesh-seeded field.
-    pub(crate) analytic: Option<super::field_box::AnalyticBox>,
+    /// #633: a block stock's exact box distance (#4047: or a cylinder
+    /// stock's prism) - the mesh layer's magnitude wherever no brick was
+    /// stored (`mag_at`), so the stock builds with no band fill. `None`
+    /// for every mesh-seeded field.
+    pub(crate) analytic: Option<super::field_box::Analytic>,
     /// #637 E1: a cut by a solid that does not span the verdict world
     /// above its tip (a truncated taper, a bare ball, a lathe sweep, a
     /// posed axis) has been subtracted. The floor read's monotone law
@@ -202,7 +203,7 @@ impl SdfField {
     /// for a block stock (#633), the box's exact distance, clamped to
     /// `cap` by the same band law.
     pub(crate) fn mag_at(&self, key: [i32; 3]) -> f64 {
-        let unstored = || match self.analytic {
+        let unstored = || match &self.analytic {
             Some(b) => b.at_cell(key, self.cell).min(self.cap),
             None => self.cap,
         };

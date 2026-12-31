@@ -17,6 +17,9 @@
 
 use crate::geometry::Triangle;
 use crate::machine::AxisLimits;
+// #7479: the rotary pass lead at generation, after this gate's letter.
+#[path = "rotary_pass_lead.rs"]
+pub(super) mod pass_lead;
 use crate::machining2d::GenError;
 
 /// A cosine this close to one reads two unit directions as the same
@@ -214,6 +217,17 @@ fn stamp_c_about(
 /// `machine::check`'s C letter gate reads), or None.
 fn c_axis(machine: Option<&(String, Vec<AxisLimits>)>) -> Option<&AxisLimits> {
     machine?.1.iter().find(|a| a.rotary && a.name.eq_ignore_ascii_case("C"))
+}
+
+/// The mounted machine's stated C travel (deg), or None - the
+/// unstated-limit law checks nothing. The #5084 spiral door reads it:
+/// a surface-riding spiral holds no retract link to unwind the C at,
+/// so a machine whose C travel is limited is refused before a move is
+/// planned.
+pub(super) fn c_travel(machine: Option<&(String, Vec<AxisLimits>)>) -> Option<(f64, f64)> {
+    c_axis(machine).and_then(|a| a.travel).filter(|(lo, hi)| {
+        lo.is_finite() && hi.is_finite() && lo < hi
+    })
 }
 
 /// True when the mounted machine's rotary named C states a rate -

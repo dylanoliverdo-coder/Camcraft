@@ -29,6 +29,14 @@ pub(crate) enum SettingsAction {
 
 pub(crate) trait SettingsBackend: Send + Sync {
     fn run(&self, request: &SettingsRequest, action: SettingsAction) -> Result<String, String>;
+
+    /// The models that the provider offers (#3783).
+    fn models(
+        &self,
+        _: &SettingsRequest,
+    ) -> Result<Vec<camcraft_app::ai::models::ModelRow>, String> {
+        Err("this build cannot ask the provider.".into())
+    }
 }
 
 pub(crate) struct Settings {
@@ -36,6 +44,7 @@ pub(crate) struct Settings {
     pub status: String,
     pub editing: bool,
     pub draft: String,
+    pub models: super::model_picker::ModelList,
     request: Option<SettingsRequest>,
     pending: Option<mpsc::Receiver<Result<String, String>>>,
     needs_check: bool,
@@ -47,6 +56,17 @@ pub(crate) struct Settings {
     pub no_key: bool,
     /// The queued check repeats a failed local check: keep the status while it runs.
     rechecking: bool,
+    /// The key entry was drawn this frame (#5958): a hidden AI pane drops
+    /// the typed key (`sweep_editor`).
+    pub editor_drawn: bool,
+    /// The reason of the last failed run (#6300): the panel moves it to the
+    /// Issues card; the status shows a word.
+    pub(crate) failure: Option<String>,
+    /// The last run worked: the panel removes the Issues row.
+    pub(crate) worked: bool,
+    /// The reason text of the last failed run: while the status is that text,
+    /// the key editor shows the word in its place.
+    pub(crate) failed_text: Option<String>,
 }
 
 impl Default for Settings {
@@ -56,6 +76,7 @@ impl Default for Settings {
             status: "Checking provider...".into(),
             editing: false,
             draft: String::new(),
+            models: super::model_picker::ModelList::default(),
             request: None,
             pending: None,
             needs_check: false,
@@ -64,15 +85,50 @@ impl Default for Settings {
             shows_test_result: false,
             no_key: false,
             rechecking: false,
+            editor_drawn: false,
+            failure: None,
+            worked: false,
+            failed_text: None,
         }
     }
 }
 
 impl Settings {
+    /// Show the result of a run: a failure is a word here and a reason for
+    /// the Issues card (#6300).
+    fn show_result(&mut self, result: Result<String, String>) {
+        match result {
+            Ok(text) => {
+                self.status = text;
+                self.worked = true;
+            }
+            Err(why) => {
+                self.status.clone_from(&why);
+                self.failed_text = Some(why.clone());
+                self.failure = Some(why);
+            }
+        }
+    }
+
     /// Never retain a password draft when the editor closes.
+    /// The status is the reason of a failed run.
+    pub(crate) fn status_failed(&self) -> bool {
+        self.failed_text.as_deref() == Some(self.status.as_str())
+    }
+
     pub fn close_editor(&mut self) {
         self.draft.clear();
         self.editing = false;
+    }
+
+    /// After the panes drew (#5958): an entry that no pane drew this frame
+    /// (the AI pane hidden, folded or closed, the start page up) closes, and
+    /// the typed key is dropped; it is never kept out of sight.
+    pub fn sweep_editor(&mut self) {
+        if self.editing && !self.editor_drawn {
+            self.close_editor();
+        }
+        self.editor_drawn = false;
     }
 
     pub fn busy(&self) -> bool {
@@ -146,7 +202,7 @@ impl Settings {
                     self.needs_check = true;
                     self.check_after = Some(now + LOCAL_RECHECK);
                     self.rechecking = true;
-                    self.status = result.unwrap_or_else(|message| message);
+                    self.show_result(result);
                     self.shows_test_result = self.tested_model.is_some();
                     self.tested_model = None;
                     self.pending = None;
@@ -160,7 +216,7 @@ impl Settings {
                         .as_ref()
                         .is_none_or(|model| Some(model) == current_model)
                     {
-                        self.status = result.unwrap_or_else(|message| message);
+                        self.show_result(result);
                         self.shows_test_result = self.tested_model.is_some();
                     } else {
                         self.status = MODEL_CHANGED.into();
@@ -202,7 +258,7 @@ impl Settings {
             && camcraft_app::ai::by_id(&request.preset_id).is_some_and(|p| p.key.is_some())
         {
             self.status =
-                "Offline only blocks the cloud test. Clear Offline only to test this key.".into();
+                "Offline only blocks the cloud test. Clear Offline only in Settings > AI to test this key.".into();
             return;
         }
         if matches!(action, SettingsAction::Test) && self.no_key {

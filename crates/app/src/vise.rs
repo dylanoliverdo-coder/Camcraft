@@ -182,13 +182,52 @@ impl ViseParams {
     }
 }
 
-/// Fit a vise at identity rotation to stock box `stock` (a self-centering
-/// vise: `self_centering::fit_to_stock`): the fixed jaw's
-/// face on the stock's +y side, the jaw width centred on the stock in x,
-/// the floor under the stock, and the opening the stock's y extent.
-/// Returns the vise (opening set) and the pose of its frame. Refused by
-/// name when the stock is wider than the vise opens.
-pub fn fit_to_stock(p: &ViseParams, stock: &Aabb) -> Result<(ViseParams, Location), String> {
+/// Validate `turn_deg` as a quarter turn about +Z and normalize it to
+/// `0`, `1`, `2`, or `3` (0, 90, 180, or 270 degrees). Refuses non-finite
+/// and non-quarter angles by name.
+pub fn quarter_turn(turn_deg: f64) -> Result<u8, String> {
+    if !turn_deg.is_finite() {
+        return Err(format!("vise fit turn must be 0, 90, 180 or 270 degrees (got {turn_deg})"));
+    }
+    let norm = turn_deg.rem_euclid(360.0);
+    let q = (norm / 90.0).round();
+    if (norm - q * 90.0).abs() > 1e-6 {
+        return Err(format!(
+            "vise fit turn must be a quarter turn (0, 90, 180 or 270 degrees; got {turn_deg:.3} degrees) - turn off Fit to place at any angle"
+        ));
+    }
+    Ok((q as u8) % 4)
+}
+
+fn quarter_quat(q: u8) -> [f64; 4] {
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    match q % 4 {
+        0 => crate::geometry::IDENTITY_Q,
+        1 => [0.0, 0.0, s, s],
+        2 => [0.0, 0.0, 1.0, 0.0],
+        _ => [0.0, 0.0, -s, s],
+    }
+}
+
+fn rotate_xy_quarter(p: Point3, q: u8) -> Point3 {
+    match q % 4 {
+        0 => p,
+        1 => Point3::new(-p.y, p.x, p.z),
+        2 => Point3::new(-p.x, -p.y, p.z),
+        _ => Point3::new(p.y, -p.x, p.z),
+    }
+}
+
+fn rotate_aabb_quarter(stock: &Aabb, q: u8) -> Aabb {
+    let a = rotate_xy_quarter(stock.min, q);
+    let b = rotate_xy_quarter(stock.max, q);
+    Aabb {
+        min: Point3::new(a.x.min(b.x), a.y.min(b.y), stock.min.z),
+        max: Point3::new(a.x.max(b.x), a.y.max(b.y), stock.max.z),
+    }
+}
+
+fn fit_to_stock_unturned(p: &ViseParams, stock: &Aabb) -> Result<(ViseParams, Location), String> {
     if let ViseStyle::SelfCentering(sc) = &p.style {
         return self_centering::fit_to_stock(p, sc, stock);
     }
@@ -207,6 +246,45 @@ pub fn fit_to_stock(p: &ViseParams, stock: &Aabb) -> Result<(ViseParams, Locatio
     fitted.check()?;
     let pos = Point3::new(0.5 * (stock.min.x + stock.max.x), stock.max.y, stock.min.z);
     Ok((fitted, Location { pos, rot: crate::geometry::IDENTITY_Q }))
+}
+
+fn fit_to_stock_at_quarter(p: &ViseParams, stock: &Aabb, q: u8) -> Result<(ViseParams, Location), String> {
+    let inv_q = (4 - (q % 4)) % 4;
+    let local_stock = rotate_aabb_quarter(stock, inv_q);
+    let (fitted, local_loc) = fit_to_stock_unturned(p, &local_stock)?;
+    let pos = rotate_xy_quarter(local_loc.pos, q);
+    Ok((fitted, Location { pos, rot: quarter_quat(q) }))
+}
+
+/// Fit a vise turned by `turn_deg` (a quarter turn: 0, 90, 180 or 270
+/// degrees about +Z) to stock box `stock`. Turns the stock into the vise
+/// frame, fits it, and turns the pose back. Refused by name for non-quarter
+/// angles or when the stock does not fit the jaws; if turning by 90 degrees
+/// would fit, the refusal names that turn.
+pub fn fit_to_stock_turned(p: &ViseParams, stock: &Aabb, turn_deg: f64) -> Result<(ViseParams, Location), String> {
+    let q = quarter_turn(turn_deg)?;
+    match fit_to_stock_at_quarter(p, stock, q) {
+        Ok(ok) => Ok(ok),
+        Err(err) => {
+            let alt = (q + 1) % 4;
+            if fit_to_stock_at_quarter(p, stock, alt).is_ok() {
+                let suggest = if q % 2 == 0 { 90 } else { 0 };
+                Err(format!("{err}; turn to {suggest} degrees about Z to fit"))
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
+/// Fit a vise at identity rotation to stock box `stock` (a self-centering
+/// vise: `self_centering::fit_to_stock`): the fixed jaw's
+/// face on the stock's +y side, the jaw width centred on the stock in x,
+/// the floor under the stock, and the opening the stock's y extent.
+/// Returns the vise (opening set) and the pose of its frame. Refused by
+/// name when the stock is wider than the vise opens.
+pub fn fit_to_stock(p: &ViseParams, stock: &Aabb) -> Result<(ViseParams, Location), String> {
+    fit_to_stock_turned(p, stock, 0.0)
 }
 
 /// The opening that puts the moving jaw against stock box `stock` for a

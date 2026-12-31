@@ -3,6 +3,7 @@
 
 use super::super::carry::Body;
 use super::super::carry_side::SideTurn;
+use super::super::field_sweep::Sweep;
 use super::*;
 use crate::cl::Move;
 
@@ -73,7 +74,7 @@ fn too_many_clip_reads_refuse_the_ray_by_name() {
 fn exhausted_subdivision_budget_refuses_the_ray_by_name() {
     assert_eq!(
         ball_cut(1.0)
-            .keep(0.0, 0.0, (-1.0, 1.0), &mut 0, &mut Vec::new())
+            .keep(0.0, 0.0, (-1.0, 1.0), RAY_EPS, &mut 0, &mut Vec::new())
             .err()
             .as_deref(),
         Some("exact side-on carry exhausted its ray budget")
@@ -84,7 +85,7 @@ fn exhausted_subdivision_budget_refuses_the_ray_by_name() {
 fn a_non_finite_tool_distance_is_refused_by_name() {
     assert_eq!(
         ball_cut(f64::NAN)
-            .keep(0.0, 0.0, (-1.0, 1.0), &mut 100, &mut Vec::new())
+            .keep(0.0, 0.0, (-1.0, 1.0), RAY_EPS, &mut 100, &mut Vec::new())
             .err()
             .as_deref(),
         Some("exact side-on carry read a non-finite tool distance")
@@ -110,7 +111,7 @@ fn a_non_finite_original_axis_tool_floor_is_refused_by_name() {
     cut.frame = Frame::IDENTITY;
     cut.profile = Arc::new(Profile::new(&op, motion, 0.01));
     assert_eq!(
-        cut.keep(0.0, 0.0, (0.0, 1.0), &mut 100, &mut Vec::new())
+        cut.keep(0.0, 0.0, (0.0, 1.0), RAY_EPS, &mut 100, &mut Vec::new())
             .err()
             .as_deref(),
         Some("exact side-on carry read a non-finite tool floor")
@@ -121,7 +122,7 @@ fn a_non_finite_original_axis_tool_floor_is_refused_by_name() {
 fn a_convex_sweep_removes_the_segment_between_surface_endpoints() {
     let mut kept = Vec::new();
     ball_cut(1.0)
-        .keep(0.0, 0.0, (-1.0, 1.0), &mut 1000, &mut kept)
+        .keep(0.0, 0.0, (-1.0, 1.0), RAY_EPS, &mut 1000, &mut kept)
         .expect("bounded read");
     assert!(
         kept.is_empty(),

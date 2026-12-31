@@ -3,9 +3,9 @@
 //! past the fastest stated feed - read the way each control reads F on a
 //! combined block. One prelude rule (`post::rotary_cap`), every dialect
 //! that writes a rotary word on a feed: fanuc.cps and doosan-dnm.cps under
-//! G43.4 (F is the tip's speed, the rotaries carried along), doosan-dnm.cps
-//! without it (one composite length, degrees counted as mm), fanuc-lathe.cps
-//! (composite, pinned by `c_axis_unwind`). tormach.cps writes A only on a
+//! G43.4 (F is the tip's speed, the rotaries carried along; without it
+//! doosan-dnm.cps refuses the turn, #9870), fanuc-lathe.cps (composite: one
+//! length, degrees counted as mm, pinned by `c_axis_unwind`). tormach.cps writes A only on a
 //! G0 index and refuses an A that changes inside an operation
 //! (`tormach_fourth_axis`), so no feed of it turns a rotary.
 //! Provenance: our own tests over our own posts; the feed readings from
@@ -61,29 +61,22 @@ Feed X 40000 Y 1000 Z 1000 F 2000000 A 69000 B 0 C 0
 ENDSECTION
 ";
 
-#[derive(Clone, Copy)]
-enum Reading {
-    /// F is the speed along the linear path; rotaries carried along.
-    Path,
-    /// F over sqrt(lin^2 + sum d^2), degrees counted as mm.
-    Composite,
-}
-
 fn word(l: &str, k: char) -> Option<f64> {
     l.split(' ').find_map(|w| w.strip_prefix(k).and_then(|v| v.parse::<f64>().ok()))
 }
 
 /// Reads every posted motion block back, the axes modal, and checks each
-/// feed block's rates under `reading` against what the machine states.
+/// feed block's rates against what the machine states (F is the speed along
+/// the linear path, the rotaries carried along).
 /// Returns how many blocks turned A under a feed.
-fn assert_within(program: &str, reading: Reading, a_rate: f64) -> usize {
-    assert_within_in(program, reading, a_rate, 1.0)
+fn assert_within(program: &str, a_rate: f64) -> usize {
+    assert_within_in(program, a_rate, 1.0)
 }
 
 /// [`assert_within`] for a program whose lengths and F are in a unit of
 /// `mm` millimetres (25.4 for an inch program): every X Y Z and F word is
 /// read back in mm, the angles as written.
-fn assert_within_in(program: &str, reading: Reading, a_rate: f64, mm: f64) -> usize {
+fn assert_within_in(program: &str, a_rate: f64, mm: f64) -> usize {
     let word = |l: &str, k: char| word(l, k).map(|v| if k == 'A' { v } else { v * mm });
     let mut at = [0.0_f64; 4]; // X Y Z A
     let mut turned = 0;
@@ -102,14 +95,7 @@ fn assert_within_in(program: &str, reading: Reading, a_rate: f64, mm: f64) -> us
             // An arc is judged over its chord in the plane (XY here): at
             // most the length any reading of its F is measured along.
             let lin = if g == "G01" { (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() } else { (d[0] * d[0] + d[1] * d[1]).sqrt() };
-            let (lin_rate, a) = match (reading, g) {
-                (Reading::Composite, "G01") => {
-                    let lcmd = (lin * lin + d[3] * d[3]).sqrt();
-                    (f * lin / lcmd, f * d[3].abs() / lcmd)
-                }
-                _ if lin > 1e-9 => (f, f * d[3].abs() / lin),
-                _ => (0.0, f),
-            };
+            let (lin_rate, a) = if lin > 1e-9 { (f, f * d[3].abs() / lin) } else { (0.0, f) };
             assert!(lin_rate <= FEED_MAX * 1.0005, "linear past {FEED_MAX}: {l}");
             assert!(a <= a_rate * 1.0005, "A at {a:.1} deg/min past {a_rate}: {l}");
             turned += 1;
@@ -146,7 +132,7 @@ fn fanuc_tcp_feed_holds_the_stated_a_rate() {
     let out = post("assets/posts/fanuc.cps", &trunnion(Some(A_RATE)), STREAM);
     assert!(out.warnings.is_empty(), "{:?}", out.warnings);
     assert!(out.program.contains("G43.4"), "{}", out.program);
-    assert_eq!(assert_within(&out.program, Reading::Path, A_RATE), 5, "{}", out.program);
+    assert_eq!(assert_within(&out.program, A_RATE), 5, "{}", out.program);
     // 0.1 mm of tip for 30 degrees: 1000 * 0.1 / 30 = 3.33 -> F3.3, floored.
     assert!(out.program.contains("G01 X10.1 Y0. Z0. A30. F3.3"), "{}", out.program);
     // The tip still while A turns: F is the A rate itself.
@@ -160,31 +146,20 @@ fn doosan_tcp_feed_holds_the_stated_a_rate() {
     let out = post("assets/posts/doosan-dnm.cps", &trunnion(Some(A_RATE)), STREAM);
     assert!(out.warnings.is_empty(), "{:?}", out.warnings);
     assert!(out.program.contains("G43.4"), "{}", out.program);
-    assert_eq!(assert_within(&out.program, Reading::Path, A_RATE), 5, "{}", out.program);
+    assert_eq!(assert_within(&out.program, A_RATE), 5, "{}", out.program);
     assert!(out.program.contains("A30. F3.3"), "{}", out.program);
 }
 
 #[test]
-fn doosan_fourth_axis_composite_feed_holds_the_stated_a_rate() {
-    let rate = 600.0;
-    // #950: the opening rapid writes its A0 (the post never assumes the
-    // table stands at A0), so the control's A is placed and every turn
-    // after it is held at the stated rate.
-    let placed = post("assets/posts/doosan-dnm.cps", &plain_fourth(rate), STREAM);
-    assert!(placed.warnings.is_empty(), "{:?}", placed.warnings);
-    assert!(placed.program.contains("G00 X10. Y0. Z5. A0."), "{}", placed.program);
-    assert_eq!(assert_within(&placed.program, Reading::Composite, rate), 5, "{}", placed.program);
-    // A program whose rapid writes an A word places the table first.
-    let stream = STREAM.replace("Rapid X 10000 Y 0 Z 5000 A 0 ", "Rapid X 10000 Y 0 Z 5000 A 1000 ");
-    let out = post("assets/posts/doosan-dnm.cps", &plain_fourth(rate), &stream);
-    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
-    assert!(!out.program.contains("G43.4"), "{}", out.program);
-    // Six: the opening feed also turns A1 back to A0.
-    assert_eq!(assert_within(&out.program, Reading::Composite, rate), 6, "{}", out.program);
-    // Composite: lcmd = sqrt(0.1^2 + 30^2); A runs at F * 30 / lcmd <= 600.
-    let lcmd = (0.1_f64 * 0.1 + 900.0).sqrt();
-    let want = (rate * lcmd / 30.0 * 10.0).floor() / 10.0;
-    assert!(out.program.contains(&format!("A30. F{want}")), "want F{want}: {}", out.program);
+fn doosan_without_tcp_posts_no_feed_that_turns_a() {
+    // #9870: no G43.4, so the positions would not follow the turn. The
+    // opening A0 moves post; each feed that turns A is refused by name.
+    let out = post("assets/posts/doosan-dnm.cps", &plain_fourth(600.0), STREAM);
+    assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
+    assert!(out.warnings[0].contains("no tool tip control"), "{:?}", out.warnings);
+    assert!(out.program.contains("G00 X10. Y0. Z5. A0."), "{}", out.program);
+    let turned = |l: &str| word(l, 'A').is_some_and(|a| a != 0.0);
+    assert!(!out.program.lines().any(turned), "{}", out.program);
 }
 
 #[test]
@@ -233,7 +208,7 @@ fn an_inch_program_posts_the_capped_feed_in_inch() {
         let inch = post_units(cps, &mch, STREAM, "inch");
         assert!(mm.warnings.is_empty() && inch.warnings.is_empty(), "{cps}: {:?} {:?}", mm.warnings, inch.warnings);
         assert!(inch.program.contains("G20"), "{cps}: {}", inch.program);
-        assert_eq!(assert_within_in(&inch.program, Reading::Path, A_RATE, 25.4), 5, "{cps}: {}", inch.program);
+        assert_eq!(assert_within_in(&inch.program, A_RATE, 25.4), 5, "{cps}: {}", inch.program);
         for w in want {
             assert!(inch.program.contains(w), "{cps}: want {w}: {}", inch.program);
         }
@@ -368,16 +343,17 @@ ENDSECTION
         assert!(inch.program.contains("G20"), "{cps}: {}", inch.program);
         // The origin-relative X posts as one 0.0001 in step: 5 degrees
         // over it caps F far under the 2000 mm/min the op asked.
-        assert_eq!(assert_within_in(&inch.program, Reading::Path, A_RATE, 25.4), 1, "{cps}: {}", inch.program);
+        assert_eq!(assert_within_in(&inch.program, A_RATE, 25.4), 1, "{cps}: {}", inch.program);
         let f = a_feeds(&inch.program)[0] * 25.4;
         assert!(f < 100.0, "{cps}: F {f} mm/min is no cap: {}", inch.program);
     }
 }
 
 /// #951 review: an F the cap leaves alone is still judged by the word
-/// `ff()` writes, which rounds to a whole mm/min: 999.6 over 2.999 mm
-/// with 3 degrees of A is exactly at the 1000 deg/min limit, and the
-/// rounded F1000 would run A at 1000.33. The word posted never passes it.
+/// `ff()` writes. The mm word keeps its fraction (#9426): 999.6 posts
+/// as it stands. The inch word still rounds to two decimals and can
+/// round up: 999.6 over 2.999 mm with 3 degrees of A is exactly at the
+/// 1000 deg/min limit. The word posted never passes the cap.
 #[test]
 fn a_rounded_uncapped_feed_never_posts_above_the_cap() {
     let stream = "\

@@ -18,7 +18,7 @@ struct Spec {
     holder: &'static str,
 }
 
-const SPECS: [Spec; 5] = [
+const SPECS: [Spec; 7] = [
     Spec {
         name: "Haas VF-2",
         travel: [762.0, 406.0, 508.0],
@@ -33,6 +33,17 @@ const SPECS: [Spec; 5] = [
     Spec {
         name: "Haas VF-2SS",
         travel: [762.0, 406.0, 508.0],
+        rpm: 12000.0,
+        kw: 22.4,
+        feed: 21158.0,
+        rapid: 35560.0,
+        slots: 30,
+        mount: "CAT40",
+        holder: "CAT40 ER32",
+    },
+    Spec {
+        name: "Haas VF-2SS YT",
+        travel: [762.0, 508.0, 508.0],
         rpm: 12000.0,
         kw: 22.4,
         feed: 21158.0,
@@ -71,6 +82,18 @@ const SPECS: [Spec; 5] = [
         feed: 30480.0,
         rapid: 60960.0,
         slots: 18,
+        mount: "CAT40",
+        holder: "CAT40 ER32",
+    },
+    // #5083: typical values for a VF-7 with the classic control (docs/decisions/5083-haas-classic-control.md).
+    Spec {
+        name: "Haas VF-7 Classic",
+        travel: [2134.0, 813.0, 762.0],
+        rpm: 7500.0,
+        kw: 14.9,
+        feed: 12700.0,
+        rapid: 15240.0,
+        slots: 20,
         mount: "CAT40",
         holder: "CAT40 ER32",
     },
@@ -155,6 +178,17 @@ fn every_haas_machine_states_its_requested_configuration() {
 
 /// Synthetic cached straight moves isolate the machine checker from generators.
 fn judged(m: &Machine, to: [f64; 3], feed: f64, rpm: f64) -> machine::MachineCheck {
+    judged_from(m, [0.0; 3], to, feed, rpm)
+}
+
+/// One straight feed move from `from` to `to`, judged on `m`.
+fn judged_from(
+    m: &Machine,
+    from: [f64; 3],
+    to: [f64; 3],
+    feed: f64,
+    rpm: f64,
+) -> machine::MachineCheck {
     use camcraft_app::cl::{Move, MoveKind, Toolpath as ClPath};
     use camcraft_app::geometry::Point3;
     use camcraft_app::operation::{Height, OpParams, SrcRef};
@@ -181,8 +215,9 @@ fn judged(m: &Machine, to: [f64; 3], feed: f64, rpm: f64) -> machine::MachineChe
             area: Default::default(),
             coolant: Default::default(),
             after: Default::default(),
-            suppressed: false,
+            suppressed: false, spindle_rpm: None,
             params: OpParams::Face {
+                floor_stock: 0.0,
                 holes: Default::default(),
                 tilt: None,
                 blend_turns: false, blend_radius: None,
@@ -200,7 +235,7 @@ fn judged(m: &Machine, to: [f64; 3], feed: f64, rpm: f64) -> machine::MachineChe
         .set(Toolpath::new(
             ClPath::new(vec![Move::new(
                 MoveKind::Feed,
-                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(from[0], from[1], from[2]),
                 Point3::new(to[0], to[1], to[2]),
                 Some(feed),
             )]),
@@ -253,6 +288,94 @@ fn haas_travel_feed_and_spindle_limits_are_inclusive_and_enforced() {
             "{}: {:?}",
             s.name,
             past.problems
+        );
+    }
+}
+
+/// #7247: the VF-2 family states each slide's stroke (762/406/508 mm, Haas
+/// layout drawing 2023 p.4), so a span longer than a slide in one set-up is
+/// refused although each end is inside the travel.
+#[test]
+fn vf2_family_refuses_a_span_longer_than_the_slide() {
+    for (name, feed, rpm) in [
+        ("Haas VF-2", 16510.0, 8100.0),
+        ("Haas VF-2SS", 21158.0, 12000.0),
+        ("Haas VF-2 + HRT210", 16510.0, 8100.0),
+    ] {
+        let m = shipped(name);
+        let strokes: Vec<_> = ["X", "Y", "Z"]
+            .iter()
+            .map(|l| m.axes.iter().find(|a| a.name == *l).and_then(|a| a.stroke))
+            .collect();
+        assert_eq!(strokes, [Some(762.0), Some(406.0), Some(508.0)], "{name}");
+        let long = judged_from(&m, [-500.0, 0.0, 0.0], [500.0, 0.0, 0.0], feed, rpm);
+        assert!(
+            long.problems.iter().any(|p| {
+                p.contains("spans 1000.000 mm in X") && p.contains("slide is 762.000 mm")
+            }),
+            "{name}: a 1000 mm X span on a 762 mm slide must be refused: {:?}",
+            long.problems
+        );
+        let fits = judged_from(&m, [-300.0, 0.0, 0.0], [300.0, 0.0, 0.0], feed, rpm);
+        assert!(fits.is_ok(), "{name}: a 600 mm X span fits: {:?}", fits.problems);
+    }
+}
+
+/// #8057: the DT-1, Mini Mill and VF-2SS YT state each slide's stroke as its
+/// travel, from the Haas documents their descriptions name. An X span one
+/// millimetre longer than the slide is refused although each end is inside
+/// the travel; a span of the slide's length is not.
+#[test]
+fn dt1_mini_mill_and_vf2ss_yt_refuse_a_span_longer_than_the_slide() {
+    for (name, stroke, feed, rpm) in [
+        ("Haas DT-1", [508.0, 406.0, 394.0], 30480.0, 10000.0),
+        ("Haas Mini Mill", [406.0, 356.0, 381.0], 10160.0, 8000.0),
+        ("Haas VF-2SS YT", [762.0, 508.0, 508.0], 21158.0, 12000.0),
+    ] {
+        let m = shipped(name);
+        let stated: Vec<_> = ["X", "Y", "Z"]
+            .iter()
+            .map(|l| m.axes.iter().find(|a| a.name == *l).and_then(|a| a.stroke))
+            .collect();
+        assert_eq!(stated, stroke.map(Some), "{name}");
+        let half = stroke[0] / 2.0;
+        let long = judged_from(
+            &m,
+            [-half - 0.5, 0.0, 0.0],
+            [half + 0.5, 0.0, 0.0],
+            feed,
+            rpm,
+        );
+        let span = format!("spans {:.3} mm in X", stroke[0] + 1.0);
+        let slide = format!("slide is {:.3} mm", stroke[0]);
+        assert!(
+            long.problems
+                .iter()
+                .any(|p| p.contains(&span) && p.contains(&slide)),
+            "{name}: an X span 1 mm longer than the slide must be refused: {:?}",
+            long.problems
+        );
+        let fits = judged_from(&m, [-half, 0.0, 0.0], [half, 0.0, 0.0], feed, rpm);
+        assert!(
+            fits.is_ok(),
+            "{name}: an X span of the slide's length fits: {:?}",
+            fits.problems
+        );
+    }
+}
+
+#[test]
+fn vf2ss_yt_admits_extended_y_moves_that_vf2ss_refuses() {
+    let vf2ss = shipped("Haas VF-2SS");
+    let vf2ss_yt = shipped("Haas VF-2SS YT");
+    for y in [-508.0, 508.0] {
+        let on_yt = judged(&vf2ss_yt, [0.0, y, 0.0], 21158.0, 12000.0);
+        assert!(on_yt.is_ok(), "VF-2SS YT at Y={y}: {:?}", on_yt.problems);
+        let on_std = judged(&vf2ss, [0.0, y, 0.0], 21158.0, 12000.0);
+        assert!(
+            on_std.problems.iter().any(|p| p.contains("stroke")),
+            "VF-2SS must refuse Y={y}: {:?}",
+            on_std.problems
         );
     }
 }

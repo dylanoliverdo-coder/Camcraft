@@ -7,7 +7,15 @@
 // repo's Clean-Room Protocol. Where M6 leaves the spindle (#1616): the
 // firmware's open GPL source on GitHub (MakeraInc/CarveraFirmware and
 // Carvera-Community/Carvera_Community_Firmware, ATCHandler.cpp and
-// Robot.cpp, read 2026-11-14), read for behavior only. The hook contract from Autodesk's published
+// Robot.cpp, read 2026-11-14), read for behavior only. Stop codes (#7930):
+// stock Makera firmware (MakeraInc/CarveraFirmware master, Robot.cpp
+// line 800 comments out M0; Player.cpp, GcodeDispatch.cpp and
+// SimpleShell.cpp handle neither M0 nor M1) and Makera's Supported Codes
+// wiki (wiki.makera.com, lists neither M0 nor M1) do not stop on M0 or M1.
+// Carvera-Community/Carvera_Community_Firmware (Dev, Robot.cpp line 1304)
+// also leaves M0 commented out, and handles M1 in Player.cpp line 407 only
+// during SD playback when Community-Firmware-only M334 is enabled. Read for
+// behavior only. The hook contract from Autodesk's published
 // post docs. No vendor post script text and no CAM post's output used;
 // original work. Structure follows our own tormach.cps; drilling as its
 // expanded chain follows our own heidenhain.cps.
@@ -23,6 +31,11 @@ axisInversion = true; // verified on the engine's mirrored stream for a flipped 
 workOffsetIndex = true; // reads PARAM WorkOffset as the 1-based offset number (#931)
 workOffsetMax = 6;      // G54..G59; extended offsets not verified for this firmware (#931)
 coolantModes = true; // reads PARAM Coolant (#869): the op's ask is posted, or refused by name
+// No afterModes (#7930): stock Makera Carvera firmware implements neither
+// M0 nor M1 as a stop (M0 is commented out in Robot.cpp; M1 is unhandled),
+// so emitting either would run straight into the next setup with no pause.
+// Without afterModes, the engine refuses AfterOperation and SetupChange
+// asks by name (directing multi-setup jobs to One file per setup).
 programUnits = "mm"; // #902: millimetres only - the engine refuses an inch document by name
 endUnits = "note";   // #2189: mm-only firmware halts on G20; notes once when asked for inch
 explains = "paren"; // #1389: trailing RS-274 comments; shared helper guards their text
@@ -47,7 +60,7 @@ declaredOptions = {
   writeMachine: { type: "boolean", title: "Write machine header", group: "Header & comments", description: "Emit a comment naming the machine in the header", default: false },
   writeToolList: { type: "boolean", title: "Write tool list", group: "Header & comments", description: "Emit a summary comment per tool at program start", default: false },
   writeVersion: { type: "boolean", title: "Write post version", group: "Header & comments", description: "Emit post version metadata comment in the header", default: false },
-  optionalStop: { type: "boolean", title: "Optional stop (M1)", group: "Behavior", description: "Write M1 before tool changes after the first operation", default: false },
+  // No optionalStop (M1) option (#7930): stock Carvera firmware ignores M1.
 };
 
 // Determinism law: no timestamps, no randomness - the same stream
@@ -60,6 +73,7 @@ var sRpm = 0;              // spindle/T order follows the stream: PARAMs,
 var spindleWait = false;   // TOOL, SECTION - the preamble writes them
 var toolWait = false;      // when the first motion needs them legal
 var tNo = 0;
+var loadedTool = null;     // #3445: the tool this program wrote M6 for; null = unknown
 var coolant = "";          // the M-code this section started, if any
 var coolantAsk = "flood";  // the section's PARAM Coolant (#869), flood when unstated
 var coolantOp = "";        // the section's OperationName, for refusals
@@ -81,13 +95,12 @@ function trim(s) {
   return s === "-0" ? "0" : s;
 }
 function fu(v) { return has(v) ? trim(Number(v).toFixed(3)) : "0"; }
-function ff(v) { return has(v) && v > 0 ? String(Math.round(v)) : "0"; }
+function ff(v) { return has(v) && v > 0 ? trim(Number(v).toFixed(3)) : "0"; }  // #9426: the mm feed keeps three decimals, the step fu() writes for coordinates
 function ni(v) { return has(v) ? String(Math.round(v)) : "0"; } // integer word
 function w(letter, v) { return has(v) ? letter + fu(v) : ""; }
 function fw(v) { return has(v) ? "F" + ff(v) : ""; }
 var seqNum = 0;
 var seqNextForce = false;
-var secStarted = 0;
 function optBool(k, def) {
   return typeof postOptions !== "undefined" && postOptions && typeof postOptions[k] === "boolean" ? postOptions[k] : def;
 }
@@ -236,14 +249,25 @@ function centerWords(p) {
 
 // ------------------------------------------------------------ comments
 // Program commentary (#257): setup, operation and tool, for the operator.
-// User text is cleaned: a parenthesis would end the comment early and ;
-// opens a line comment, so both become spaces; printable ASCII only,
-// capped at 40 characters.
+// User text is cleaned: a parenthesis would end the comment early, ; opens
+// a line comment, and ! and ~ are the grbl-family feed hold and cycle start
+// (#5421), so all become spaces; printable ASCII only, capped at 40.
 var setupName = "", setupSaid = "", opName = "", opKind = "";
-var toolName = "", toolKind = "", toolDia = 0, toolCr = 0;
+var toolName = "", toolKind = "", toolDia = 0, toolCr = 0, toolTip = "", toolTipDia = 0, toolForm = "";
+// Grbl takes `?` (status report), `!` (feed hold), `~` (cycle start) and
+// each byte from 0x80 up (the extended real-time commands) out of the
+// serial stream at any position, also inside a comment (Grbl v1.1 wiki,
+// "Grbl v1.1 Commands", section "Real-time commands",
+// https://github.com/gnea/grbl/wiki/Grbl-v1.1-Commands). So text that a
+// comment writes loses `?`, `!` and `~` (each becomes a space), and each
+// character outside printable ASCII becomes `_`, never `?` (#5444).
+function rtFree(s) {
+  return String(s === null || s === undefined ? "" : s)
+    .replace(/[?!~\s]/g, " ").replace(/[^\x20-\x7E]/g, "_");
+}
 function clean(s) {
   var t = String(s === null || s === undefined ? "" : s);
-  t = t.replace(/[()%;]/g, " ").replace(/[^\x20-\x7E]/g, "?").replace(/\s+/g, " ").trim();
+  t = rtFree(t).replace(/[()%;]/g, " ").replace(/\s+/g, " ").trim();
   return t.length > 40 ? t.substring(0, 40).trim() : t;
 }
 function joinDash(parts) {
@@ -251,9 +275,9 @@ function joinDash(parts) {
   for (var i = 0; i < parts.length; i++) if (parts[i]) a.push(parts[i]);
   return a.join(" - ");
 }
-function note(s) { block(["(" + s + ")"]); }
+function note(s) { block(["(" + rtFree(s) + ")"]); }
 // Program notes use this dialect without truncating the stated bound.
-function onComment(s) { note(commentText(s)); }
+function onComment(s) { note(commentText(rtFree(s))); }
 function commentParam(name, value) {
   if (name === "SetupName") setupName = clean(value);
   else if (name === "OperationName") opName = clean(value);
@@ -261,6 +285,9 @@ function commentParam(name, value) {
   else if (name === "ToolKind") { toolKind = clean(value).toUpperCase(); kindProbe = toolKind === "TOUCH PROBE"; }
   else if (name === "ToolDiameter" && has(value)) toolDia = Number(value);
   else if (name === "ToolCornerRadius" && has(value)) toolCr = Number(value);
+  else if (name === "ToolTipForm") toolTip = clean(value).toUpperCase();
+  else if (name === "ToolTipDiameter" && has(value)) toolTipDia = Number(value);
+  else if (name === "ToolFormPreset") toolForm = clean(value).toUpperCase();
 }
 function opNotes() {
   if (setupName && setupName !== setupSaid) { note("SETUP: " + setupName); setupSaid = setupName; }
@@ -271,9 +298,11 @@ function toolNote() {
   var desc = [];
   if (toolKind) desc.push(toolKind);
   if (toolDia > 0) desc.push("D" + fu(toolDia));
+  if (toolTip) desc.push(toolTip + " TIP" + (toolTipDia > 0 ? " D" + fu(toolTipDia) : ""));
   if (toolCr > 0) desc.push("R" + fu(toolCr));
+  if (toolForm) desc.push("FORM " + toolForm);
   note(joinDash(["T" + ni(tNo) + (toolName ? " " + toolName : ""), desc.join(" ")]));
-  toolKind = ""; toolCr = 0;
+  toolKind = ""; toolCr = 0; toolTip = ""; toolTipDia = 0; toolForm = "";
 }
 
 // -------------------------------------------------------------- header
@@ -377,8 +406,6 @@ function smoothOff() {
 function startPreamble() {
   if (sectionOpen) return;
   sectionOpen = true;
-  var secIdx = secStarted;
-  secStarted += 1;
   if (optStr("showSequenceNumbers", "off") === "op-start") seqNextForce = true;
   opNotes();
   // #1649: the operator reads why every sign on a flipped axis is the other one.
@@ -386,14 +413,21 @@ function startPreamble() {
   block(["G17", "G90", wcsWord]);
   planeG = 17;
   if (toolWait) {
-    if (secIdx > 0 && optBool("optionalStop", false)) block(["M1"]);
     toolNote();
-    xyUnknown = true;          // the changer moved X and Y
-    if (optStr("showSequenceNumbers", "off") === "tool-change") seqNextForce = true;
-    block(["M6", "T" + ni(tNo)]);
+    // #3445: a tool this program already loaded stays in the spindle: skip
+    // the redundant M6 (and its ATC / quick-changer re-probe).
+    if (loadedTool !== tNo) {
+      if (optStr("showSequenceNumbers", "off") === "tool-change") seqNextForce = true;
+      block(["M6", "T" + ni(tNo)]);
+      loadedTool = tNo;
+    }
+    xyUnknown = true;          // each section opens with Z-first traverse at clearance (#1616)
     toolWait = false;
   }
   var touchProbe = spindleWait && !(sRpm > 0);   // a stated speed of 0
+  // #574 / #6552: a probe states its spindle stopped before its first
+  // move - right after the change, whatever the changer did.
+  if (touchProbe) block(["M5"]);
   probeSection = touchProbe && kindProbe;
   if (spindleWait && sRpm > 0) { block(["M3", "S" + ni(sRpm)]); spindleOn = true; }
   spindleWait = false;

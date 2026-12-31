@@ -40,6 +40,11 @@ pub enum GenError {
     /// `Invalid` does.
     #[error("invalid machining parameters: {msg}")]
     Ghosted { msg: String, at: Option<Point3>, ghost: Ghost },
+    /// An [`Invalid`](GenError::Invalid) refusal that names the one field
+    /// of the operation that the user corrects (#6442): `field` is the
+    /// row's label on the operation page. Displays as `Invalid` does.
+    #[error("invalid machining parameters: {msg}")]
+    Field { msg: String, field: &'static str },
     #[error("nothing to machine: {0}")]
     Empty(String),
     /// The source model itself cannot be sectioned (#1407): an open or
@@ -47,11 +52,24 @@ pub enum GenError {
     /// the refusal says so instead of "invalid machining parameters".
     #[error("the source model cannot be sliced: {0}")]
     Model(String),
+    /// #3035: the caller cancelled the generation (`crate::cancel`).
+    /// No toolpath comes out of it.
+    #[error("generation cancelled before it finished")]
+    Cancelled,
     #[error(transparent)]
     Geo(#[from] GeoError),
 }
 
 impl GenError {
+    /// The row labels (#6442) that the height-order refusals name: the
+    /// group of the Heights tab where the user lowers or raises the plane.
+    pub const CLEARANCE_FIELD: &'static str = "Clearance Z";
+    pub const RETRACT_FIELD: &'static str = "Retract Z";
+    /// The cut's floor, which stands over its top in the refusal that names it.
+    pub const BOTTOM_FIELD: &'static str = "Bottom Z";
+    /// The depth of one pass.
+    pub const STEPDOWN_FIELD: &'static str = "Stepdown";
+
     /// An invalid-parameters refusal about the spot `at`. A non-finite
     /// spot is no place to show: the refusal stays, unlocated, so a bad
     /// coordinate can never move the camera to NaN.
@@ -62,6 +80,21 @@ impl GenError {
             GenError::At { msg, at }
         } else {
             GenError::Invalid(msg)
+        }
+    }
+
+    /// An invalid-parameters refusal that names the field to correct.
+    #[must_use]
+    pub fn invalid_field(msg: impl Into<String>, field: &'static str) -> Self {
+        GenError::Field { msg: msg.into(), field }
+    }
+
+    /// The field of the operation page that this refusal names, if any.
+    #[must_use]
+    pub fn field(&self) -> Option<&'static str> {
+        match self {
+            GenError::Field { field, .. } => Some(field),
+            _ => None,
         }
     }
 
@@ -162,6 +195,7 @@ impl GenError {
             GenError::Invalid(m) => GenError::Invalid(f(m)),
             GenError::At { msg, at } => GenError::invalid_at(f(msg), at),
             GenError::Ghosted { msg, at, ghost } => GenError::Ghosted { msg: f(msg), at, ghost },
+            GenError::Field { msg, field } => GenError::Field { msg: f(msg), field },
             other => other,
         }
     }
@@ -201,6 +235,18 @@ mod tests {
         assert_eq!(at.to_string(), plain.to_string());
         assert_eq!(at.location(), Some(Point3::new(1.0, 2.0, -3.0)));
         assert_eq!(plain.location(), None);
+    }
+
+    #[test]
+    fn a_field_refusal_reads_like_an_invalid_one_and_keeps_its_field() {
+        let f = GenError::invalid_field("the side is undecided", "Side");
+        assert_eq!(f.to_string(), GenError::Invalid("the side is undecided".into()).to_string());
+        assert_eq!(f.field(), Some("Side"));
+        assert_eq!(GenError::Invalid("x".into()).field(), None);
+        let m = f.map_msg(|m| format!("{m}!"));
+        assert_eq!(m.field(), Some("Side"), "a sentence rewrite keeps the field");
+        assert_eq!(m.to_string(), "invalid machining parameters: the side is undecided!");
+        assert_eq!(m.location(), None);
     }
 
     #[test]

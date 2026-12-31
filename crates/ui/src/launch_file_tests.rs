@@ -3,6 +3,7 @@
 //! cannot be opened is refused by name with the project left empty.
 //! #3609: with `--read-only` the project refuses a save over its file, the
 //! title says read-only, and a save to a different file ends read-only.
+//! #7166: a `.cc` project and an old `.camproj` file open the same way.
 //!
 //! Gate map (M4.4): covers ui::launch_file, ui::cli_options (files, read_only),
 //! ui::state (read_only_ui).
@@ -116,7 +117,9 @@ fn a_file_that_cannot_be_opened_is_refused_by_name() {
         let err = command(&args).err().unwrap_or_default();
         assert!(err.contains(want), "{args:?}: {err}");
         let state = started(&args);
-        assert!(state.status.contains(want), "{args:?}: {}", state.status);
+        let reason = state.issues_view.reasons.get("Open").unwrap_or_default();
+        assert!(reason.contains(want.trim_start_matches("open refused: ")), "{args:?}: {reason}");
+        assert_eq!(*state.status, "open refused - see Issues", "{args:?}");
         assert!(state.pending.is_empty(), "{args:?}");
         assert!(model::model_entities(&state.world).is_empty(), "{args:?}");
         assert!(!state.history.is_dirty(), "{args:?}: nothing reached the history");
@@ -143,8 +146,8 @@ fn a_read_only_project_refuses_a_save_over_its_file_and_save_as_ends_read_only()
     assert!(state.history.is_dirty(), "{}", state.status);
     assert_eq!(state.window_title(), "*CamCraft - job.camproj (read-only)");
     state.run(CommandKind::SaveProjectFile(file.clone()));
-    assert!(state.status.starts_with("save refused: "), "{}", state.status);
-    assert!(state.status.contains("is open read-only"), "{}", state.status);
+    assert!(state.status.starts_with("save refused"), "{}", *state.status);
+    assert!(state.issues_view.reasons.get("Save").is_some_and(|r| r.contains("is open read-only")), "{:?}", state.issues_view.reasons);
     assert_eq!(std::fs::read(&file).expect("read the project"), before, "the file is unchanged");
     assert!(state.history.is_dirty(), "nothing was saved");
 
@@ -167,4 +170,36 @@ fn read_only_changes_nothing_for_a_model_file() {
     assert!(model::find_by_name(&state.world, "cube").is_some(), "{}", state.status);
     assert!(!state.project_read_only);
     assert_eq!(state.project_path, None);
+}
+
+#[test]
+fn a_cc_project_and_an_old_camproj_file_open_to_the_same_project() {
+    // #7166: `.cc` is the new name; a `.camproj` file still opens, with no
+    // error, to the same project. The content does not depend on the name.
+    let author = started(&[text(&testdata("cube.stl"))]);
+    let dir = std::env::temp_dir().join(format!("camcraft-cc-launch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let new = dir.join("job.cc");
+    let old = dir.join("job.camproj");
+    project::save(&author.world, &new).expect("save .cc");
+    project::save(&author.world, &old).expect("save .camproj");
+    let same_bytes = std::fs::read(&new).expect("read .cc") == std::fs::read(&old).expect("read .camproj");
+
+    assert!(matches!(command(&[text(&new)]), Ok(Some(CommandKind::OpenProjectFile(_)))));
+    assert!(matches!(command(&[text(&old)]), Ok(Some(CommandKind::OpenProjectFile(_)))));
+    let a = started(&[text(&new)]);
+    let b = started(&[text(&old)]);
+    std::fs::remove_dir_all(&dir).expect("remove temp dir");
+    assert!(same_bytes, "a .cc and a .camproj save write the same content");
+    assert_eq!(a.project_path.as_deref(), Some(new.as_path()), "{}", a.status);
+    assert_eq!(b.project_path.as_deref(), Some(old.as_path()), "{}", b.status);
+    assert_eq!(a.window_title(), "CamCraft - job.cc");
+    assert_eq!(b.window_title(), "CamCraft - job.camproj", "a plain Save keeps the opened name");
+    assert_eq!(
+        project::save_text(&a.world).expect("text .cc"),
+        project::save_text(&b.world).expect("text .camproj"),
+        "both names open to the same project"
+    );
+    let refusal = command(&argv(&["notes.txt"])).err().unwrap_or_default();
+    assert!(refusal.contains(".cc, .camproj)"), "the refusal names both project names: {refusal}");
 }

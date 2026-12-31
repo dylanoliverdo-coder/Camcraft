@@ -57,3 +57,8 @@ fn an_outside_pocket_that_the_generator_cuts_has_no_warning() {
     let generated = c.ok("generate", json!({ "name": "P1" }));
     assert_eq!(generated["generated"][0]["status"], json!("ok"), "{generated}");
 }
+
+// #5857: the Pocket's rest group as a typed edit (joined here so the
+// suite root does not grow).
+#[path = "pocket_rest_edit.rs"]
+mod pocket_rest_edit;

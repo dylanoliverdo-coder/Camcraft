@@ -11,14 +11,23 @@ use egui::accesskit::Role;
 use super::tool_library_editor::{H, click_window_button, library_window};
 use super::tool_library_mockup::{HOLDER, seeded_in_holder};
 use super::*;
-use crate::egui_app::tool_library_dialog::{HOLDERS_PAGE, holder_view, holders};
+use crate::egui_app::tool_library_dialog::{HOLDERS_PAGE, holder_shelf, holder_view, holders, item_actions};
 use crate::state::LibraryPage;
+
+#[path = "tool_library_holder_kinds.rs"]
+mod tool_library_holder_kinds;
 
 /// Open the window on its Holders page.
 pub(super) fn open_holders(h: &mut H) {
-    h.get_by_role_and_label(Role::Button, "Tools").click();
+    crate::egui_app::tests::view_menu::open_tools(h);
     h.run_steps(2);
     click_window_button(h, HOLDERS_PAGE);
+}
+
+/// Select the holder of the document `name` and open it in the holder form.
+pub(super) fn edit_holder(h: &mut H, name: &str) {
+    click_window_button(h, name);
+    click_window_button(h, item_actions::EDIT);
 }
 
 /// Narrow the holder rows to `HOLDER`, so its row is in view (a long
@@ -41,19 +50,16 @@ fn a_holder_lists_the_tools_that_use_it() {
     let name = seeded_in_holder(&mut h);
     open_holders(&mut h);
     let done = h.state().state.history.done_len();
-    assert!(has(&h, holders::ALL), "the taper column shows");
     filter_to_holder(&mut h);
     assert!(has(&h, "1 tool"), "the list counts the one tool in {HOLDER}");
     click_window_button(&mut h, HOLDER);
     let view = h.state().state.tool_library.as_ref().map(|v| v.holders.open.clone());
-    assert_eq!(view, Some(Some(HOLDER.to_owned())), "the holder view is open");
-    assert!(has(&h, holder_view::BACK), "the view has its way back");
-    assert!(has(&h, holders::READ_ONLY), "the view says it is read-only");
-    assert!(has(&h, &name), "the view lists {name}");
-    assert!(has(&h, "ER32 collet"), "the view shows the clamp");
+    assert_eq!(view, Some(Some(HOLDER.to_owned())), "the holder is selected");
+    assert!(has(&h, holder_view::SHIPPED), "the card says that it is read-only");
+    assert!(has(&h, &name), "the card lists {name}");
+    assert!(has(&h, "ER32 collet"), "the card shows the clamp");
     // A click on the tool opens it in the editor, on the tool list.
-    library_window(&h).get_by_label(&name).click();
-    h.run_steps(3);
+    click_window_button(&mut h, &format!("Edit {name}"));
     let st = &h.state().state;
     let v = st.tool_library.as_ref().unwrap_or_else(|| panic!("the window stays open"));
     assert_eq!(v.page, LibraryPage::Tools, "the tool opens on the tool list");
@@ -73,11 +79,63 @@ fn the_machine_taper_comes_first_and_a_taper_filters_the_list() {
     let mut h = shell_harness();
     h.run_steps(2);
     open_holders(&mut h);
-    assert!(has(&h, "BT30 ER20"), "all holders show");
-    click_window_button(&mut h, "CAT40");
-    assert!(has(&h, "CAT40 ER32") && !has(&h, "BT30 ER20"), "the CAT40 pick shows its holders only");
-    click_window_button(&mut h, holders::ALL);
-    assert!(has(&h, "BT30 ER20"), "All holders shows them again");
+    // Each taper is a group row; the first group is open.
+    let labels: Vec<String> = h.state().state.tool_list.holders.view().groups.iter().map(|g| g.label.clone()).collect();
+    assert!(labels.len() == tapers.len() && labels.iter().any(|l| l.starts_with("CAT40")), "{labels:?}");
+    assert!(!has(&h, "CAT40 ER32"), "a closed group shows no holder");
+    library_window(&h).get_by_role_and_label(Role::DisclosureTriangle, "CAT40").scroll_to_me();
+    h.run_steps(10);
+    library_window(&h).get_by_role_and_label(Role::DisclosureTriangle, "CAT40").click();
+    h.run_steps(3);
+    assert!(has(&h, "CAT40 ER32"), "a click opens the group");
+}
+
+/// The sources and the item actions: a shipped holder is read-only and has a
+/// copy, "In project" lists the holders that the document has or uses, and a
+/// holder that no tool uses is removed in one undo step.
+#[test]
+fn a_copy_of_a_shipped_holder_is_the_documents_and_can_be_removed() {
+    use egui_kittest::kittest::NodeT;
+    let mut h = shell_harness();
+    h.run_steps(2);
+    open_holders(&mut h);
+    filter_to_holder(&mut h);
+    click_window_button(&mut h, HOLDER);
+    let shows = |h: &H, l: &str| library_window(h).query_by_role_and_label(Role::Button, l).is_some_and(|n| !n.accesskit_node().is_disabled());
+    assert!(shows(&h, item_actions::OPEN) && !shows(&h, item_actions::EDIT), "a shipped holder is read-only");
+    let done = h.state().state.history.done_len();
+    click_window_button(&mut h, item_actions::DUPLICATE);
+    assert_eq!(h.state().state.history.done_len(), done + 1, "the copy is one undo step");
+    click_window_button(&mut h, crate::egui_app::tool_library_dialog::frame::BACK);
+    if let Some(v) = h.state_mut().state.tool_library.as_mut() {
+        v.holders.browse.source = holder_shelf::SOURCES.iter().position(|s| *s == "In project").expect("the source");
+        v.holders.filter.clear();
+    }
+    h.run_steps(3);
+    let view = h.state().state.tool_list.holders.view();
+    assert_eq!(view.groups.first().map(|g| (g.label.as_str(), g.rows.len())), Some((holders::USER_HOLDERS, 1)));
+    click_window_button(&mut h, HOLDER);
+    assert!(shows(&h, item_actions::EDIT));
+    library_window(&h).get_by_role_and_label(Role::ComboBox, item_actions::MORE).click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, holder_shelf::REMOVE).click();
+    h.run_steps(3);
+    assert_eq!(h.state().state.history.done_len(), done + 2, "status: {}", h.state().state.status);
+    assert!(h.state().state.tool_list.holders.view().groups.is_empty(), "the document holds no holder");
+}
+
+/// #2238: a still frame builds no row of the Holders page.
+#[test]
+fn a_still_frame_builds_no_holder_row() {
+    let mut h = shell_harness();
+    h.run_steps(2);
+    open_holders(&mut h);
+    h.run_steps(3);
+    let b = h.state().state.tool_list.holders.builds;
+    h.run_steps(10);
+    assert_eq!(h.state().state.tool_list.holders.builds, b);
+    filter_to_holder(&mut h);
+    assert_eq!(h.state().state.tool_list.holders.builds, b + 1, "a search builds them once");
 }
 
 #[test]

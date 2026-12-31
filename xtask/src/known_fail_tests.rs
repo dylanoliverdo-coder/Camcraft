@@ -98,7 +98,12 @@ fn each_known_fail_is_an_ignored_test_that_names_its_issue() {
         let files = if k.target == "lib" {
             scan::rs_files_recursive(&dir.join("src"))
         } else {
-            vec![dir.join("tests").join(format!("{}.rs", k.target))]
+            // The target's root file and its own module folder: a test of
+            // a module (`rotary_guided::refusals::x` in `operations`) lives
+            // in `tests/operations/**`, where the marker scan finds it too.
+            let mut f = vec![dir.join("tests").join(format!("{}.rs", k.target))];
+            f.extend(scan::rs_files_recursive(&dir.join("tests").join(&k.target)));
+            f
         };
         let hit = files.iter().map(|f| scan::read(f)).find_map(|text| {
             let (before, _) = text.split_once(&format!("fn {name}()"))?;

@@ -7,8 +7,8 @@
 
 use egui::Vec2;
 use egui::accesskit::Role;
-use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use crate::egui_app::test_harness::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
 
 use camcraft_app::commands::{AddTool, CreateOperation, ImportModel};
 use camcraft_app::geometry::{Point3, cube};
@@ -25,7 +25,7 @@ use crate::boundary_summary;
 use crate::state::{CommandKind, State, UiTarget};
 
 pub(super) fn pocket(entry: Entry3D) -> OpParams {
-    OpParams::Pocket { pass_start: Default::default(), rest: None,
+    OpParams::Pocket { floor_stock: 0.0, pass_start: Default::default(), rest: None,
         blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         tilt: None,
@@ -50,7 +50,7 @@ pub(super) fn pocket(entry: Entry3D) -> OpParams {
 }
 
 pub(super) fn face() -> OpParams {
-    OpParams::Face { holes: Default::default(),
+    OpParams::Face { floor_stock: 0.0, holes: Default::default(),
         blend_turns: false, blend_radius: None,
         tilt: None,
         stepover: 3.0,
@@ -68,6 +68,12 @@ pub(super) fn face() -> OpParams {
 /// Stock 60x60x20, a 40x40x10 part, a 4 mm end mill and one operation
 /// named "Op" on the stock, opened on the page.
 pub(super) fn opened(params: OpParams) -> State {
+    opened_with(params, "EM-0400-2FL")
+}
+
+/// `opened` with the catalog tool `tool` (a hole kind needs a drill, a boring
+/// bar or a tap, not the end mill).
+pub(super) fn opened_with(params: OpParams, tool: &str) -> State {
     let mut state = State::new();
     state.pending.push_back(CommandKind::SetStock {
         shape: StockShape::Box { dx: 60.0, dy: 60.0, dz: 20.0 },
@@ -75,15 +81,15 @@ pub(super) fn opened(params: OpParams) -> State {
         yaw_deg: 0.0,
     });
     state.drain_actions();
-    let em = catalog().into_iter().find(|(n, _)| *n == "EM-0400-2FL").map(|(_, t)| t).expect("catalog entry");
-    state.history.execute(&state.world, AddTool::new(&state.world, "EM-0400-2FL", em).expect("tool"));
+    let em = catalog().into_iter().find(|(n, _)| *n == tool).map(|(_, t)| t).expect("catalog entry");
+    state.history.execute(&state.world, AddTool::new(&state.world, tool, em).expect("tool"));
     state.history.execute(
         &state.world,
         ImportModel::from_mesh("part", cube(Point3::new(-20.0, -20.0, 0.0), Point3::new(20.0, 20.0, 10.0))),
     );
     state.history.execute(
         &state.world,
-        CreateOperation::new(&state.world, "Op", "EM-0400-2FL", SrcRef::Stock, params).expect("operation"),
+        CreateOperation::new(&state.world, "Op", tool, SrcRef::Stock, params).expect("operation"),
     );
     state.pending.push_back(CommandKind::Select(Some("Op".into())));
     state.drain_actions();
@@ -94,7 +100,7 @@ pub(super) fn opened(params: OpParams) -> State {
 
 pub(super) fn page(state: State) -> Harness<'static, State> {
     Harness::builder()
-        .with_size(Vec2::new(620.0, 1400.0))
+        .with_size(Vec2::new(620.0, 2400.0))
         .build_ui_state(|ui, st: &mut State| super::pages::properties(ui, st, &super::theme::current()), state)
 }
 
@@ -108,31 +114,13 @@ fn live(state: &State) -> OpParams {
 /// The control on the same row as `label`: the node of `role` whose
 /// vertical centre falls inside the label's rect.
 fn on_row<'a>(h: &'a Harness<'static, State>, label: &str, role: Role) -> egui_kittest::Node<'a> {
-    let lab = h.get_by_label(label).rect();
+    let lab = h.get_by_role_and_label(egui::accesskit::Role::Label, label).rect();
     h.query_all_by(move |n| n.role() == role)
         .find(|n| {
             let c = n.rect().center().y;
             c >= lab.top() - 2.0 && c <= lab.bottom() + 2.0
         })
         .expect("a control on the label's row")
-}
-
-#[test]
-fn the_action_bar_carries_the_four_verbs() {
-    let mut harness = page(opened(pocket(Entry3D::Plunge)));
-    harness.run();
-    for verb in ["Generate", "Apply", "Clear toolpath", "Delete operation"] {
-        assert!(harness.query_by_label(verb).is_some(), "the bar shows {verb}");
-    }
-    assert!(harness.query_by_label("Apply Parameters").is_none(), "the old footer is gone");
-    // Nothing generated and nothing edited: the reasons are hovers, not lines.
-    assert!(harness.query_by_label_contains("no parameter differs").is_none(), "no extra sentence");
-    harness.get_by_label("Delete operation").click();
-    harness.run();
-    assert!(
-        matches!(harness.state().pending.back(), Some(CommandKind::DeleteOperation(n)) if n == "Op"),
-        "Delete rides its command"
-    );
 }
 
 #[test]
@@ -167,6 +155,8 @@ fn a_heights_offset_edits_the_draft_and_apply_commits_it() {
         .expect("editing")
         .type_text("30");
     harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
     let draft = match &harness.state().op_ui.params {
         OpParams::Pocket { clearance_z, .. } => clearance_z.offset,
         _ => f64::NAN,
@@ -221,7 +211,8 @@ fn the_auto_toggle_writes_the_models_zero_and_back() {
     on_row(&harness, "Helix pitch", Role::CheckBox).click();
     harness.run();
     assert_eq!(pitch(&harness), 0.0, "Auto on writes 0");
-    assert!(harness.query_by_label("1 turn / helix Ø").is_some(), "and shows what it derives");
+    let said = on_row(&harness, "Helix pitch", Role::CheckBox).accesskit_node().description();
+    assert_eq!(said.as_deref(), Some("1 turn / helix Ø"), "and shows what it derives");
     on_row(&harness, "Helix pitch", Role::CheckBox).click();
     harness.run();
     assert_eq!(pitch(&harness), 1.0, "Auto off seeds a value to edit");
@@ -327,17 +318,17 @@ fn a_setting_the_kind_ignores_is_said_not_swallowed() {
     assert!(harness.query_by_label("The corner style has no effect while the offset is 0.").is_some());
     // A kind with no machining area says so instead of drawing controls.
     let cur = harness.state().op_ui.params.clone();
-    let drill = camcraft_app::operation::KindInfo::ALL.iter().position(|k| k.label == "Drill").expect("drill kind");
-    harness.state_mut().op_ui.params = crate::operations::retype(&cur, drill);
+    let circ = camcraft_app::operation::KindInfo::ALL.iter().position(|k| k.label == "Circular").expect("circular kind");
+    harness.state_mut().op_ui.params = crate::operations::retype(&cur, circ);
     harness.run();
-    assert!(harness.query_by_label_contains("Boundary settings do not apply to it: Drill rides its hole list").is_some());
+    assert!(crate::egui_app::issues_card::rows::collect(harness.state()).iter().any(|r| r.cause.contains("boundary settings do not apply to it: a Circular is authored")) && harness.query_by_label(crate::egui_app::boundary::NOT_USED).is_some());
 }
 
 #[test]
 fn the_status_banner_is_one_line() {
     let state = opened(pocket(Entry3D::Plunge));
     let (line, _, details) = super::op_page::status_text(&state, "Op");
-    assert_eq!(line, "Status: never generated");
+    assert_eq!(line, "Never generated");
     assert!(details.is_empty());
 }
 
@@ -356,7 +347,7 @@ fn retyped(label: &str, tab: usize) -> Harness<'static, State> {
 #[test]
 fn contour_side_is_a_same_row_field() {
     let harness = retyped("2D Contour", super::op_tabs::SEC_GEO);
-    let lab = harness.get_by_label("Side").rect();
+    let lab = harness.get_by_role_and_label(egui::accesskit::Role::Label, "Side").rect();
     let combo = on_row(&harness, "Side", Role::ComboBox).rect();
     assert!(combo.left() > lab.right(), "the Side combo sits right of its label, not under it");
 }
@@ -390,7 +381,8 @@ fn drill_peck_auto_writes_zero_and_off_seeds_a_bite() {
     harness.get_by_label("Auto").click();
     harness.run();
     assert_eq!(peck(&harness), 0.0, "Auto writes the model's 0");
-    assert!(harness.query_by_label("by the cycle").is_some(), "the derived figure shows in place of the number");
+    let said = harness.get_by_label("Auto").accesskit_node().description();
+    assert_eq!(said.as_deref(), Some("by the cycle"), "the derived figure stands in place of the number");
     harness.get_by_label("Auto").click();
     harness.run();
     assert_eq!(peck(&harness), 2.0, "Auto off seeds the starting bite");

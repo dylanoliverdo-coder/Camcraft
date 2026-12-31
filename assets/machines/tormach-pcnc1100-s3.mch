@@ -1,23 +1,23 @@
 {
-  "general": { "model": "Tormach PCNC 1100 (Series 3)", "vendor": "Camcraft", "kind": "mill" },
+  "general": { "model": "Tormach PCNC 1100 (Series 3)", "vendor": "Camcraft", "kind": "mill", "description": "Travel and stroke: X 18, Y 9.5, Z 16.25 in, from Tormach UM10349 (PCNC 1100 operator's manual, version 0525A, page 23) and the current Tormach PCNC 1100 technical specifications page. The manual prints Z 16.5 in and the page prints Z 16.25 in: the smaller is kept, so no span longer than the slide can post. Each slide is that long (stroke), so a program may span no more than it in one set-up." },
   "kinematics": { "default": {
     "units": { "length": "inch", "angle": "degrees" },
     "parts": [
       { "id": "base", "name": "table", "type": "table", "parts": [
-        { "id": "col", "name": "Z", "type": "linear", "travel": { "min": -16.5, "max": 16.5 }, "safe_retract": 0.0, "parts": [
-          { "id": "ram", "name": "Y", "type": "linear", "travel": { "min": -9.5, "max": 9.5 }, "parts": [
-            { "id": "sld", "name": "X", "type": "linear", "travel": { "min": -18.0, "max": 18.0 } }
-          ] }
+        { "id": "ram", "name": "Y", "type": "linear", "travel": { "min": -9.5, "max": 9.5 }, "stroke": 9.5, "parts": [
+          { "id": "sld", "name": "X", "type": "linear", "travel": { "min": -18.0, "max": 18.0 }, "stroke": 18.0 }
         ] },
-        { "id": "head", "name": "head", "type": "head",
-          "spindle": { "min_speed": 100.0, "max_speed": 5140.0, "power": 1.12,
-            "ranges": [{ "min_speed": 100.0, "max_speed": 2000.0 }, { "min_speed": 250.0, "max_speed": 5140.0 }],
-            "rigid_tapping": false },
-          "tool_station": {
-            "coolants": [
-              { "name": "Flood", "mCode": "M8" },
-              { "name": "Mist", "mCode": "M7" }
-            ] } }
+        { "id": "col", "name": "Z", "type": "linear", "travel": { "min": -16.25, "max": 16.25 }, "stroke": 16.25, "safe_retract": 0.0, "parts": [
+          { "id": "head", "name": "head", "type": "head",
+            "spindle": { "min_speed": 100.0, "max_speed": 5140.0, "power": 1.12,
+              "ranges": [{ "min_speed": 100.0, "max_speed": 2000.0 }, { "min_speed": 250.0, "max_speed": 5140.0 }],
+              "rigid_tapping": false },
+            "tool_station": {
+              "coolants": [
+                { "name": "Flood", "mCode": "M8" },
+                { "name": "Mist", "mCode": "M7" }
+              ] } }
+        ] }
       ] }
     ] } },
   "controller": { "synced_configuration": { "parts": {

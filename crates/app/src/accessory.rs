@@ -29,11 +29,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::geometry::{Aabb, Point3, Triangle, quat_conjugate, quat_rotate_point};
 use crate::schema::Location;
+use crate::vise::ViseParams;
+use crate::vise_grip;
 
 pub use camcraft_sim::chuck::{ColletChuck, JawChuck};
 
 pub mod chuck;
+pub mod jaw;
 pub mod mesh;
+pub mod nest;
 pub mod subplate;
 
 const IN: f64 = 25.4;
@@ -68,8 +72,15 @@ pub enum Accessory {
         heel_length: f64,
         clamp_height: f64,
     },
-    /// A soft jaw: a block that stands in for a vise jaw.
-    SoftJaw { width: f64, height: f64, thickness: f64 },
+    /// A soft jaw: a block that stands in for a vise jaw; `spec` (#1511)
+    /// records its bolt centres, screw and material next to the sizes.
+    SoftJaw {
+        width: f64,
+        height: f64,
+        thickness: f64,
+        #[serde(flatten)]
+        spec: jaw::JawSpec,
+    },
     /// A rotary subplate (#821): the base plate a 4th axis is bolted to,
     /// located on a fixture plate's dowel pair by two pin bores
     /// `bore_spacing` apart. `bore_x` is the first bore's distance from
@@ -134,7 +145,7 @@ impl Accessory {
                 heel_length: 1.25 * IN,
                 clamp_height: IN,
             },
-            "soft_jaw" => Self::SoftJaw { width: 6.0 * IN, height: 2.0 * IN, thickness: 0.75 * IN },
+            "soft_jaw" => Self::soft_jaw(6.0 * IN, 2.0 * IN, 0.75 * IN),
             "rotary_subplate" => subplate::generic(),
             "three_jaw_chuck" | "four_jaw_chuck" | "collet_chuck" => return chuck::generic(kind),
             _ => return None,
@@ -172,7 +183,7 @@ impl Accessory {
                 d("height", "Height", height),
                 d("thickness", "Thickness", thickness),
                 d("length", "Length", length),
-                d("spacing", "Spacing (gap between them)", spacing),
+                d("spacing", "Gap (spacing)", spacing),
             ],
             Self::Block { length, width, height } => {
                 vec![d("length", "Length", length), d("width", "Width", width), d("height", "Height", height)]
@@ -199,7 +210,7 @@ impl Accessory {
                 d("heel_length", "Heel block length", heel_length),
                 d("clamp_height", "Clamp height", clamp_height),
             ],
-            Self::SoftJaw { width, height, thickness } => {
+            Self::SoftJaw { width, height, thickness, .. } => {
                 vec![d("width", "Width", width), d("height", "Height", height), d("thickness", "Thickness", thickness)]
             }
             Self::RotarySubplate { length, width, thickness, bore_spacing, bore_x, bore_y, bore_diameter } => vec![
@@ -280,6 +291,7 @@ impl Accessory {
                 }
                 Ok(())
             }
+            Self::SoftJaw { width, height, thickness, spec } => spec.check(what, *width, *height, *thickness),
             Self::RotarySubplate { .. } => subplate::check(self),
             Self::ThreeJawChuck(c) => c.check(what, 3),
             Self::FourJawChuck(c) => c.check(what, 4),
@@ -334,22 +346,15 @@ pub struct ParallelsFit {
     pub parallels: Location,
 }
 
-/// Fit parallels `thickness` thick under stock box `stock` inside the
-/// vise standing at `pose`, `jaw_height` tall and `opening` open, so the
-/// stock's top stands `above` over the jaws: the parallels' height is the
-/// jaw height plus `above` less the stock's height (all along the vise's
-/// own z), the vise drops so its floor is that far under the stock, and
-/// the pair stands on the floor against both jaws. Refused by name when
-/// the stock already stands that high, or two parallels do not fit in
-/// the opening.
-pub fn fit_parallels(
-    pose: &Location,
-    jaw_height: f64,
-    opening: f64,
-    stock: &Aabb,
-    thickness: f64,
-    above: f64,
-) -> Result<ParallelsFit, String> {
+/// Fit parallels `thickness` thick under stock box `stock` inside `vise`
+/// standing at `pose`, so the stock's top stands `above` over the jaws: the
+/// parallels' height is the jaw height plus `above` less the stock's height
+/// (all along the vise's own z), the vise drops so its floor is that far
+/// under the stock, and the pair stands on the floor against both jaws, where
+/// `vise_grip::jaws` has them. Refused by name when the stock already stands
+/// that high, or two parallels do not fit in the opening.
+pub fn fit_parallels(pose: &Location, vise: &ViseParams, stock: &Aabb, thickness: f64, above: f64) -> Result<ParallelsFit, String> {
+    let (jaw_height, opening, jaws) = (vise.jaw_height, vise.opening, vise_grip::jaws(vise));
     if !above.is_finite() || above < 0.0 {
         return Err(format!("the stock's height over the jaws must be zero or more (got {above} mm)"));
     }
@@ -384,7 +389,7 @@ pub fn fit_parallels(
     }
     let drop = quat_rotate_point(pose.rot, Point3::new(0.0, 0.0, lo - height));
     let vise = Location { pos: Point3::new(pose.pos.x + drop.x, pose.pos.y + drop.y, pose.pos.z + drop.z), rot: pose.rot };
-    let mid = quat_rotate_point(pose.rot, Point3::new(0.0, -0.5 * opening, 0.0));
+    let mid = quat_rotate_point(pose.rot, Point3::new(0.0, 0.5 * (jaws.0 + jaws.1), 0.0));
     let parallels = Location { pos: Point3::new(vise.pos.x + mid.x, vise.pos.y + mid.y, vise.pos.z + mid.z), rot: pose.rot };
     Ok(ParallelsFit { height, spacing, vise, parallels })
 }

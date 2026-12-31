@@ -68,6 +68,26 @@ pub(super) fn write_blend(h: &mut std::hash::DefaultHasher, on: bool, r: Option<
     }
 }
 
+/// The 2D Contour finish sequence and finish feed (#4303): each written
+/// only when present, so a single-pass contour keeps its digest, and
+/// every present field changes it.
+pub(super) fn write_contour_finish(
+    h: &mut std::hash::DefaultHasher,
+    finish: Option<&crate::machining2d::ContourFinish>,
+    finish_feed: Option<f64>,
+) {
+    if let Some(f) = finish {
+        h.write(b"contour-finish");
+        w(h, f.allowance);
+        h.write_u32(f.passes);
+        h.write_u32(f.spring_passes);
+    }
+    if let Some(feed) = finish_feed {
+        h.write(b"contour-finish-feed");
+        w(h, feed);
+    }
+}
+
 /// Rest machining (#1489, #2033, #1446): written only when ON, so
 /// operations without rest machining keep their digest. `entered` is
 /// `true` on 2D Pocket (`0xD7` + previous tool fields) and `false` on
@@ -97,6 +117,11 @@ pub(super) fn write_rest(
 /// One scalar, as its bit pattern.
 pub(super) fn w(h: &mut std::hash::DefaultHasher, v: f64) {
     h.write(&v.to_bits().to_le_bytes());
+}
+
+/// An optional scalar behind its tag; None adds no bytes (#6762 1b).
+pub(super) fn w_tagged(h: &mut std::hash::DefaultHasher, tag: &[u8], v: Option<f64>) {
+    v.inspect(|v| h.write(&[tag, &v.to_bits().to_le_bytes()].concat()));
 }
 
 /// A height: its reference (tag, plus slot for a work offset) and its
@@ -158,6 +183,26 @@ pub(super) fn wp2(h: &mut std::hash::DefaultHasher, p: Point2) {
     w(h, p.y);
 }
 
+/// #2774: a radial height - a source word plus an offset; the digest
+/// carries both so a change to either regenerates once.
+pub(super) fn wr_opt(
+    h: &mut std::hash::DefaultHasher,
+    v: Option<RadialHeight>,
+) {
+    match v {
+        None => h.write_u8(0),
+        Some(r) => {
+            h.write_u8(1);
+            h.write_u8(match r.source {
+                crate::operation::RadialSource::StockOd => 0,
+                crate::operation::RadialSource::ModelMaxRadius => 1,
+                crate::operation::RadialSource::Absolute => 2,
+            });
+            w(h, r.offset);
+        }
+    }
+}
+
 /// The 3+2 index (M5.1 stage B): a tilt changes every move the
 /// generator makes, so it changes the digest. Presence first, then the
 /// basis version (omitted for legacy version 0), then the two letters
@@ -191,9 +236,9 @@ impl OpParams {
         // touched them keeps the digest it was cached under. (A contour
         // saved with the old stay-down ramp goes Stale once and
         // regenerates the same path - the mechanism saying so.)
-        // (The runtime centre-cutting flag is the tool's, never the op's.)
+        // (The runtime centre-cutting flag, tip corner and flute are the tool's, never the op's.)
         if let Some(l) = self.links().map(|l| crate::links::Links {
-            approach: crate::links::Approach { center_cutting: true, ..l.approach },
+            approach: crate::links::Approach { center_cutting: true, tool_corner: 0.0, tool_flute: f64::INFINITY, ..l.approach },
             ..*l
         })
             && l != self.default_links()
@@ -202,7 +247,7 @@ impl OpParams {
             let link = |k: crate::links::Link| match k {
                 crate::links::Link::Clearance => 0u8,
                 crate::links::Link::Retract => 1,
-                crate::links::Link::KeepDown => 2,
+                crate::links::Link::KeepDown => 2, crate::links::Link::Auto => 3,
             };
             h.write_u8(match l.transition {
                 None => 0,
@@ -242,6 +287,10 @@ impl OpParams {
                 if a.predrilled {
                     h.write_u8(0xC7);
                 }
+                // #1449: "pre-drilled only" (refusal) - a byte only when on.
+                if a.predrilled_only {
+                    h.write_u8(0xCF);
+                }
                 // #3745: the approach distance outside the stock - bytes
                 // only when it differs from the default, so every earlier
                 // approach keeps its digest.
@@ -265,6 +314,35 @@ impl OpParams {
                 // its digest.
                 if a.equal_steps {
                     h.write_u8(0xC9);
+                }
+                // #4720: a stated feed-start height moves the plunges -
+                // bytes only when stated, so `Auto` keeps the digest.
+                match a.feed_start {
+                    crate::links::FeedStart::Auto => {}
+                    crate::links::FeedStart::AboveMaterial(v) => {
+                        h.write_u8(0xCB);
+                        w(h, v);
+                    }
+                    crate::links::FeedStart::AbsoluteZ(v) => {
+                        h.write_u8(0xCC);
+                        w(h, v);
+                    }
+                }
+                // #4719: explicit vertical retract feed - bytes only when stated,
+                // so None keeps the digest.
+                if let Some(rf) = a.retract_feed {
+                    h.write_u8(0xCD);
+                    w(h, rf);
+                }
+                // #1449: a typed pre-drilled entry point moves the entry
+                // - bytes only when set, so every earlier approach keeps
+                // its digest.
+                if let Some(t) = a.typed_hole {
+                    h.write_u8(0xDB);
+                    for v in [t.x, t.y, t.diameter, t.bottom_z] {
+                        w(h, v);
+                    }
+                    h.write_u8(u8::from(t.exists));
                 }
                 match a.lead_out {
                     None => h.write_u8(0xFF),
@@ -295,7 +373,7 @@ impl OpParams {
     /// digest here (nothing when empty so earlier stamps stay unchanged).
     pub(super) fn stamp_picks(&self, h: &mut std::hash::DefaultHasher) {
         let picks = self.path_picks();
-        if picks.is_empty() {
+        if picks.is_empty() && picks.tabs.is_empty() {
             return;
         }
         if matches!(self, OpParams::WireContour(_)) {
@@ -305,22 +383,16 @@ impl OpParams {
             }
             h.write_u8(0xCA);
         }
-        for p in &picks.start {
-            h.write_u8(0xC7);
-            w(h, p.xy.x);
-            w(h, p.xy.y);
-            if let Some(z) = p.z {
-                h.write_u8(1);
-                w(h, z);
-            }
-        }
-        for p in &picks.exit {
-            h.write_u8(0xC8);
-            w(h, p.xy.x);
-            w(h, p.xy.y);
-            if let Some(z) = p.z {
-                h.write_u8(1);
-                w(h, z);
+        // Start, exit, then the contour's tab positions (#7882: nothing when empty).
+        for (tag, list) in [(0xC7, &picks.start), (0xC8, &picks.exit), (0xCE, &picks.tabs)] {
+            for p in list {
+                h.write_u8(tag);
+                w(h, p.xy.x);
+                w(h, p.xy.y);
+                if let Some(z) = p.z {
+                    h.write_u8(1);
+                    w(h, z);
+                }
             }
         }
     }

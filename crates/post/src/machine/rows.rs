@@ -1,6 +1,6 @@
 //! The machine overview as label/value rows (#745): one structured
-//! reading the Machine page and the machine editor's header both draw
-//! as a property grid, so neither re-derives the facts from
+//! reading the Machine page (an `egui::Grid`) and the machine editor's
+//! header (the kit table, #5960) both draw as a property grid, so neither re-derives the facts from
 //! [`Machine::summary`]'s one-liner. Unstated limits read "not stated",
 //! never a bare `?` or an invented number.
 //!
@@ -15,6 +15,26 @@ fn rpm(x: f64) -> String {
 }
 
 impl Machine {
+    /// The one display name of the machine (#7016): vendor and model, the
+    /// vendor once. A model that already starts with the vendor (as a whole
+    /// word, any case) is the name as it stands. Empty when neither is
+    /// stated. Display only: the model and vendor fields are unchanged.
+    #[must_use]
+    pub fn display_name(&self) -> String {
+        let (vendor, model) = (self.vendor.trim(), self.model.trim());
+        let (lv, lm) = (vendor.to_lowercase(), model.to_lowercase());
+        let has_vendor = !lv.is_empty()
+            && lm.starts_with(&lv)
+            && lm[lv.len()..].chars().next().is_none_or(|c| !c.is_alphanumeric());
+        if vendor.is_empty() || has_vendor {
+            model.to_owned()
+        } else if model.is_empty() {
+            vendor.to_owned()
+        } else {
+            format!("{vendor} {model}")
+        }
+    }
+
     /// Label/value rows for a property grid, lengths in `unit` (rotary
     /// strokes stay degrees). Labels are stable: Kind, Machine, Spindle,
     /// Axes, Tool changer, Coolant, Workspace.
@@ -25,8 +45,8 @@ impl Machine {
             .as_deref()
             .and_then(Kind::from_word)
             .map_or_else(|| "not stated".to_owned(), |k| cap(k.label()));
-        let name = format!("{} {}", self.vendor, self.model);
-        let name = if name.trim().is_empty() { "not stated".to_owned() } else { name.trim().to_owned() };
+        let name = self.display_name();
+        let name = if name.is_empty() { "not stated".to_owned() } else { name };
         let mut spindle = match (self.spindle_min, self.spindle_max) {
             (Some(lo), Some(hi)) => format!("{} - {}", rpm(lo), rpm(hi)),
             (None, Some(hi)) => format!("up to {} (min not stated)", rpm(hi)),

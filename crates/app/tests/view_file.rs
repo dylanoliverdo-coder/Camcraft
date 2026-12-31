@@ -9,13 +9,14 @@
 //! Provenance: our own tests, specced from #645's review ask.
 //!
 //! #2958: the line width and the anti-aliasing ride the same file.
+//! #4563: the UI scale rides it too.
 //!
 //! Gate map (M4.4): covers app::view.
 
 use std::path::{Path, PathBuf};
 
 use camcraft_app::recent;
-use camcraft_app::view::{self, Antialias, LineWidth, ViewPrefs, FILE_NAME, FORMAT};
+use camcraft_app::view::{self, Antialias, LineWidth, UiScale, ViewPrefs, FILE_NAME, FORMAT};
 
 /// A fresh, empty folder for one test.
 fn dir(tag: &str) -> PathBuf {
@@ -173,4 +174,35 @@ fn the_line_width_and_the_antialias_round_trip() {
     assert_eq!(note, None, "an unknown word does not refuse the file");
     assert!(!p.show_gizmo_names, "the other choice survives");
     assert_eq!((p.line_width, p.antialias), (LineWidth::Normal, Antialias::X4));
+}
+
+/// #4563: the UI scale round-trips through the file. The default is 100 %,
+/// a file from before #4563 reads as 100 %, and a word this build does not
+/// know is 100 % too - the other choices in the file survive.
+#[test]
+fn the_ui_scale_round_trips_and_an_unknown_word_is_100_percent() {
+    assert_eq!(ViewPrefs::default().ui_scale, UiScale::P100);
+    assert!((UiScale::P100.factor() - 1.0).abs() < f32::EPSILON);
+    assert!((UiScale::P250.factor() - 2.5).abs() < f32::EPSILON);
+    let file = file_in(&dir("ui_scale"));
+    for s in UiScale::ALL {
+        let chosen = ViewPrefs { ui_scale: s, ..ViewPrefs::default() };
+        view::save(&file, &chosen).expect("save");
+        assert_eq!(view::load(&file), (chosen, None), "{s:?} survives");
+    }
+    let odd = format!(r#"{{"format":"{FORMAT}","view":{{"show_gizmo_names":false,"ui_scale":"900 %"}}}}"#);
+    std::fs::write(&file, odd).expect("write a newer file");
+    let (p, note) = view::load(&file);
+    assert_eq!(note, None, "an unknown word does not refuse the file");
+    assert!(!p.show_gizmo_names, "the other choice survives");
+    assert_eq!(p.ui_scale, UiScale::P100);
+}
+
+/// #4563: Ctrl+Plus and Ctrl+Minus step through the list and hold at its ends.
+#[test]
+fn the_ui_scale_steps_hold_at_the_ends() {
+    assert_eq!(UiScale::P100.step(1), UiScale::P125);
+    assert_eq!(UiScale::P100.step(-1), UiScale::P75);
+    assert_eq!(UiScale::P75.step(-1), UiScale::P75);
+    assert_eq!(UiScale::P250.step(1), UiScale::P250);
 }

@@ -5,11 +5,13 @@
 //! crosses none, is it wholly inside (vertical-ray parity). Our own
 //! design; no vendor source.
 
+use std::collections::HashMap;
+
 use super::probe::{Atom, Frame};
 use super::corner_relief::{CornerReliefZone, mid_in_zone, tri_in_zone};
-use super::hole_wall::wall_excuse;
+use super::hole_wall::{WallGrant, wall_excuse};
 use super::swept::{Body, pen};
-use super::thread_bore::{excused, ThreadBore};
+use super::thread_bore::ThreadBore;
 use crate::geometry::{Point3, Triangle};
 
 /// Facets whose XY box spans more cells than this ride the always-asked
@@ -30,6 +32,9 @@ pub(super) struct SolidIndex<'a> {
     marks: Vec<u32>,
     stamp: u32,
     cand: Vec<u32>,
+    thread_openings: HashMap<usize, Vec<usize>>,
+    thread_mouths: HashMap<usize, Vec<usize>>,
+    thread_walls: HashMap<usize, Vec<(usize, f64)>>,
 }
 
 impl<'a> SolidIndex<'a> {
@@ -74,6 +79,9 @@ impl<'a> SolidIndex<'a> {
             marks: vec![0; n],
             stamp: 0,
             cand: Vec::new(),
+            thread_openings: HashMap::new(),
+            thread_mouths: HashMap::new(),
+            thread_walls: HashMap::new(),
         };
         for i in 0..n {
             let b = ix.bx[i];
@@ -89,6 +97,12 @@ impl<'a> SolidIndex<'a> {
             }
         }
         Some(ix)
+    }
+
+    pub(super) fn find_thread_openings(&mut self, bores: &[ThreadBore]) {
+        self.thread_openings = super::thread_opening::opening_facets(self.facets, bores);
+        self.thread_mouths = super::thread_opening::mouth_facets(self.facets, bores);
+        self.thread_walls = super::thread_opening::wall_facets(self.facets, bores);
     }
 
     fn span(&self, x0: f64, x1: f64, y0: f64, y1: f64) -> (usize, usize, usize, usize) {
@@ -138,14 +152,27 @@ impl<'a> SolidIndex<'a> {
     /// `bores` grants a thread mill its threads ([`super::thread_bore`], #1071).
     #[allow(clippy::too_many_arguments)] // the sweep, its atoms and the grants
     pub(super) fn hits(
+        &mut self, fr: &Frame, d: [f64; 3], atoms: &[Atom], allow: f64, grow: f64,
+        walls: &[WallGrant], bores: &[ThreadBore], cut_opening: bool, reliefs: &[CornerReliefZone],
+    ) -> bool {
+        self.hits_lo(fr, d, atoms, allow, allow, grow, walls, bores, cut_opening, reliefs)
+    }
+
+    /// [`Self::hits`] with the tip's allowance `tip` (how far the atoms'
+    /// bottoms are raised) apart from the radial `allow` (#4855: an
+    /// envelope rapid out of a cut keeps each of that cut's engagements).
+    #[allow(clippy::too_many_arguments)] // the sweep, its atoms and the grants
+    pub(super) fn hits_lo(
         &mut self,
         fr: &Frame,
         d: [f64; 3],
         atoms: &[Atom],
+        tip: f64,
         allow: f64,
         grow: f64,
-        walls: &[[f64; 2]],
+        walls: &[WallGrant],
         bores: &[ThreadBore],
+        cut_opening: bool,
         reliefs: &[CornerReliefZone],
     ) -> bool {
         let len = atoms.iter().map(|a| a.z1).fold(0.0, f64::max);
@@ -157,6 +184,9 @@ impl<'a> SolidIndex<'a> {
         let (axis_lo, axis_hi) = ([lo3(0), lo3(1), lo3(2)], [hi3(0), hi3(1), hi3(2)]);
         let mut pts = Vec::with_capacity(32);
         let upright = fr.is_upright();
+        // A crossing past the allowance that a grant excused: the stack
+        // does cross the surface there.
+        let mut granted = false;
         // One broad phase per atom when upright (its own radius and Z
         // window); one for the whole stack when the axis leans.
         let groups: Vec<(usize, usize)> = if upright { (0..atoms.len()).map(|i| (i, i + 1)).collect() } else { vec![(0, atoms.len())] };
@@ -164,7 +194,7 @@ impl<'a> SolidIndex<'a> {
             let set = &atoms[g0..g1];
             let r = set.iter().map(Atom::rho_max).fold(0.0, f64::max) + grow;
             let (b0, b1) = if upright {
-                let zl = set.iter().map(|a| a.z0.max(allow)).fold(f64::INFINITY, f64::min);
+                let zl = set.iter().map(|a| a.z0.max(tip)).fold(f64::INFINITY, f64::min);
                 let zh = set.iter().map(|a| a.z1).fold(f64::NEG_INFINITY, f64::max);
                 let (za, zb) = (p0.z.min(q0.z), p0.z.max(q0.z));
                 ([axis_lo[0] - r, axis_lo[1] - r, za + zl], [axis_hi[0] + r, axis_hi[1] + r, zb + zh])
@@ -176,32 +206,76 @@ impl<'a> SolidIndex<'a> {
                 let t = fr.tri(&self.facets[f as usize]);
                 let body = Body::new(&t, d);
                 for a in set {
-                    let pen = pen(&body, a, allow, allow, grow, &mut pts);
+                    let pen = pen(&body, a, tip, allow, grow, &mut pts);
                     if pen > allow {
                         let ex = wall_excuse(&t, d, a, allow, grow, walls);
                         // #1071: a thread being cut into its own minor wall;
                         // #2400: a declared inside-corner relief corridor.
-                        let threaded = upright && excused(bores, &self.facets[f as usize], p0, q0, a.rho_max() + grow, allow);
+                        let radius = a.rho_max() + grow;
+                        // The slot-opening (#5260), mouth and thread-wall
+                        // (#7461) grants are the cutting edge's on a cutting
+                        // arc only (`cut_opening`): a shank, holder, rapid or
+                        // straight feed on those facets convicts.
+                        let opening = cut_opening && self.thread_openings.get(&(f as usize)).is_some_and(|holes| {
+                            holes.iter().any(|&i| bores.get(i).is_some_and(|b| b.holds_opening(p0, q0, radius, allow)))
+                        });
+                        let mouth = cut_opening && self.thread_mouths.get(&(f as usize)).is_some_and(|holes| {
+                            holes.iter().any(|&i| bores.get(i).is_some_and(|b| b.holds_mouth(&self.facets[f as usize], p0, q0, radius, allow)))
+                        });
+                        let wall_connected = self.thread_walls.get(&(f as usize)).is_some_and(|entries| {
+                            entries.iter().any(|&(i, wall_r)| bores.get(i).is_some_and(|b| b.valid() && b.holds(wall_r, p0, q0, radius, allow)))
+                        });
+                        let wall_other = bores.iter().any(|b| {
+                            b.valid()
+                                && !(b.exit.is_some() && b.vertical_wall_reach(&self.facets[f as usize]).is_some())
+                                && b.reach(&self.facets[f as usize]).is_some_and(|wall| b.holds(wall, p0, q0, radius, allow))
+                        });
+                        let wall = cut_opening && (wall_connected || wall_other);
+                        let threaded = upright && (opening || mouth || wall);
                         let relieved = upright && tri_in_zone(&self.facets[f as usize], p0, q0, a.rho_max() + grow,
                             [p0.z.min(q0.z) + a.z0, p0.z.max(q0.z) + a.z1], allow, reliefs);
                         if pen > ex + allow && !threaded && !relieved {
                             return true;
                         }
+                        granted = true;
                     }
                 }
             }
         }
         // Crossing nothing, the swept assembly is wholly inside or wholly
         // outside; it can be inside only if its axis is inside the box.
-        let within = (0..3).all(|k| axis_lo[k] >= self.lo[k] && axis_hi[k] <= self.hi[k]);
+        // #3370 review: with no crossing past the allowance at all, the
+        // tip atom alone is tested - a step that rests within the
+        // allowance on the top (a seat) leaves the stack above outside
+        // while the tip below is buried in the part. A granted crossing
+        // (a relief corridor, a thread wall) keeps the whole-stack test.
         let mid_p = fr.up(atoms.first().map_or(0.0, |a| 0.5 * (a.z0 + a.z1)));
+        let within = if granted {
+            (0..3).all(|k| axis_lo[k] >= self.lo[k] && axis_hi[k] <= self.hi[k])
+        } else {
+            (0..3).all(|k| {
+                let v = [mid_p.x, mid_p.y, mid_p.z][k];
+                v >= self.lo[k] && v <= self.hi[k]
+            })
+        };
         let band = [p0.z.min(q0.z) + atoms.iter().map(|a| a.z0).fold(f64::INFINITY, f64::min), p0.z.max(q0.z) + len];
         within && !(upright && mid_in_zone(mid_p, p0, q0, band, allow, reliefs)) && self.inside(mid_p)
     }
 
+    /// The facets whose boxes meet the world box `lo..hi` (#8197).
+    pub(super) fn near(&mut self, lo: [f64; 3], hi: [f64; 3]) -> Vec<u32> {
+        self.gather(lo, hi);
+        self.cand.clone()
+    }
+
+    /// The facet `f` of [`Self::near`].
+    pub(super) fn facet(&self, f: u32) -> Option<&'a Triangle> {
+        self.facets.get(f as usize)
+    }
+
     /// Ray parity up +Z from `p`. A ray that grazes an edge or vertex
     /// is retried a hair aside; three degenerate tries fail closed.
-    fn inside(&mut self, p: Point3) -> bool {
+    pub(super) fn inside(&mut self, p: Point3) -> bool {
         for (dx, dy) in [(0.0, 0.0), (1.37e-7, 0.71e-7), (-0.93e-7, 1.73e-7)] {
             let q = Point3::new(p.x + dx, p.y + dy, p.z);
             self.gather([q.x, q.y, q.z], [q.x, q.y, self.hi[2] + 1.0]);

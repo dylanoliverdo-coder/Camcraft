@@ -34,9 +34,10 @@ fn three_clicked_top_corners_are_points_1_2_3_of_the_plane() {
     // The draft lives while its Setups page row is on screen (#664).
     crate::actions::target(
         &mut harness.state_mut().state,
-        UiTarget::SetupNode(setup.clone(), crate::state::SetupPage::Settings),
+        UiTarget::Wcs,
     );
     harness.run();
+    menu_acts::choose(&mut harness, "Axes", "Points");
     crate::points_pick::arm(&mut harness.state_mut().state, &setup);
     assert_eq!(harness.state().state.geo_pick, GeoPick::Vertex, "the points row arms vertices");
     let geo_before = harness.state().state.op_ui.geo.clone();

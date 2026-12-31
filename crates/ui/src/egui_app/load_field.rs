@@ -6,7 +6,7 @@
 //! Provenance: straight-wall radial-engagement geometry of peripheral
 //! milling (machining handbooks; `camcraft_app::load` carries the law).
 
-use egui::{DragValue, Ui};
+use egui::Ui;
 
 use camcraft_app::load::degrees_of_load;
 
@@ -16,15 +16,16 @@ pub(super) const OPTIMAL_LOAD_LABEL: &str = "Optimal load (% of D)";
 /// Draw the percent editor over `load` (a ratio). The draft is written
 /// only when the user moved the number, so a value loaded from a file
 /// (the exact 45-degree default, 14.6446...%) is never re-rounded by a
-/// redraw - the EditOperationParams commit path sees no phantom edit.
+/// redraw or by focus that leaves without typing (#5038: the seam's
+/// commit policy) - the EditOperationParams commit path sees no phantom
+/// edit.
 /// No clamp: the panel never normalizes, the parameter door refuses an
 /// out-of-range load by name (0 < ae/D <= 50%).
 pub(super) fn optimal_load_field(ui: &mut Ui, load: &mut f64) {
     let mut pct = *load * 100.0;
     let changed = super::layout::prop_row(ui, OPTIMAL_LOAD_LABEL, |ui| {
-        let h = ui.spacing().interact_size.y;
-        ui.add_sized([super::layout::CTRL_W, h], DragValue::new(&mut pct).speed(0.1).max_decimals(2).suffix(" %"))
-            .changed()
+        let field = super::fields::numeric::Field { suffix: " %", max_decimals: Some(2), ..super::fields::numeric::Field::new(0.1) };
+        super::layout::drag_sized_row(ui, &mut pct, super::fields::numeric::UNBOUNDED, field).changed()
     });
     if changed {
         *load = pct / 100.0;

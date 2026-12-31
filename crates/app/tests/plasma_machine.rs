@@ -111,9 +111,10 @@ fn a_plasma_file_stating_a_spindle_is_refused_by_name() {
 
 #[test]
 fn an_unknown_kind_is_still_refused() {
-    let t = plasma(|v| v["general"]["kind"] = "laser".into());
+    // #4081: "laser" is a kind now; an oxyfuel table is still not one.
+    let t = plasma(|v| v["general"]["kind"] = "oxyfuel".into());
     let err = parse_mch(&t).expect_err("an unknown kind refuses");
-    assert!(err.contains("not mill, router, lathe, mill-turn, plasma, waterjet, wire_edm or sinker_edm"), "{err}");
+    assert!(err.contains("not mill, router, lathe, mill-turn, plasma, waterjet, laser, wire_edm or sinker_edm"), "{err}");
     assert!(keys(&t).contains(&"general.kind".to_owned()));
     // Plasma is declared, never inferred: the same axes undeclared are a mill.
     let undeclared = plasma(|v| v["general"]["kind"] = serde_json::Value::Null);
@@ -180,6 +181,7 @@ fn faced_doc() -> (World, History) {
 
 fn face() -> OpParams {
     OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         tilt: None,
         blend_turns: false, blend_radius: None,

@@ -3,10 +3,10 @@
 
 use std::path::PathBuf;
 
-use camcraft_app::commands::{DeriveFixtureProfile, InsertProfileFixture, SetFixtureProfile};
+use camcraft_app::commands::{DeriveFixtureProfile, InsertProfileFixture, SetFixtureProfile, from_euler_degrees};
 use camcraft_app::fixture;
 use camcraft_app::fixture_profile::{ExtrudeAxis, FixtureProfile, ProfilePoint, SpunPoint};
-use camcraft_app::geometry::{Point3, quat_from_euler};
+use camcraft_app::geometry::Point3;
 use camcraft_app::model;
 use camcraft_app::schema::Location;
 
@@ -118,7 +118,7 @@ impl State {
     /// Open a native `.dxf` picker and load it into the open profile fixture dialog.
     pub fn load_profile_dxf_dialog(&mut self) {
         if let Some(why) = self.in_browser(crate::browser_files::NEEDS_PICKER) {
-            self.status = why.to_owned();
+            *self.status = why.to_owned();
             if let Some(FixtureLibDialog::Profile(d)) = self.fixture_lib.as_mut() {
                 d.error = Some(why.to_owned());
             }
@@ -179,7 +179,7 @@ impl State {
                 }
                 d.source_label = Some(file_label.to_owned());
                 d.error = None;
-                self.status = format!("loaded {kind} DXF profile from {file_label}");
+                *self.status = format!("loaded {kind} DXF profile from {file_label}");
             }
             Err(err) => {
                 let msg = format!("DXF profile not loaded: {err}");
@@ -228,16 +228,27 @@ impl State {
         pos: [f64; 3],
         yaw_deg: f64,
     ) {
-        let location = Location {
-            pos: Point3::new(pos[0], pos[1], pos[2]),
-            rot: quat_from_euler(0.0, 0.0, yaw_deg.to_radians()),
+        // #6884: the yaw goes through the app's finite-angle law; the
+        // builder alone substitutes identity for a non-finite angle, which
+        // would place the profile fixture unrotated and say nothing.
+        let rot = match from_euler_degrees([0.0, 0.0, yaw_deg]) {
+            Ok(rot) => rot,
+            Err(err) => {
+                let msg = format!("profile fixture not placed: {err}");
+                if let Some(FixtureLibDialog::Profile(d)) = self.fixture_lib.as_mut() {
+                    d.error = Some(msg.clone());
+                }
+                self.refuse(ErrorScope::Setup, msg);
+                return;
+            }
         };
+        let location = Location { pos: Point3::new(pos[0], pos[1], pos[2]), rot };
         match InsertProfileFixture::new(&self.world, &name, profile, setup.as_deref(), location) {
             Ok(cmd) => {
                 let landed = cmd.name().to_owned();
                 self.history.execute(&self.world, cmd);
                 self.doc_version += 1;
-                self.status = format!("placed profile fixture {landed}");
+                *self.status = format!("placed profile fixture {landed}");
                 self.fixture_lib = None;
             }
             Err(err) => {
@@ -259,7 +270,7 @@ impl State {
                 if let Some(d) = self.profile_edits.get_mut(name) {
                     d.error = None;
                 }
-                self.status = format!("{name}: fixture profile updated");
+                *self.status = format!("{name}: fixture profile updated");
             }
             Err(err) => {
                 let msg = format!("{name}: {err}");
@@ -288,7 +299,7 @@ impl State {
                     None => "spun".to_owned(),
                     Some(ax) => format!("extruded ({})", ax.label()),
                 };
-                self.status = format!("{name}: derived {kind} reference profile");
+                *self.status = format!("{name}: derived {kind} reference profile");
             }
             Err(err) => {
                 let msg = format!("{name}: {err}");
@@ -303,7 +314,7 @@ impl State {
     /// Open save picker and export fixture `name`'s profile as ASCII DXF.
     pub fn export_fixture_dxf_dialog(&mut self, name: &str) {
         if let Some(why) = self.in_browser(crate::browser_files::NO_EXPORT) {
-            self.status = why.to_owned();
+            *self.status = why.to_owned();
             return;
         }
         let dxf = match self.fixture_dxf_text(name) {
@@ -333,23 +344,13 @@ impl State {
     }
 
     fn fixture_dxf_text(&self, name: &str) -> Result<String, String> {
-        let entity = model::find_by_name(&self.world, name)
-            .ok_or_else(|| format!("fixture '{name}' not found"))?;
-        let def = fixture::def_of(&self.world, &entity)
-            .ok_or_else(|| format!("'{name}' is not a fixture"))?;
-        let profile = def
-            .profile
-            .ok_or_else(|| format!("'{name}' has no profile to export as DXF"))?;
-        profile.to_dxf()
+        camcraft_app::export_files::fixture_dxf(&self.world, name).map(|(_profile, dxf)| dxf)
     }
 
     fn write_fixture_dxf(&mut self, name: &str, path: &std::path::Path, dxf: &str) {
-        match std::fs::write(path, dxf) {
-            Ok(()) => self.status = format!("exported {name} profile DXF to {}", path.display()),
-            Err(err) => self.refuse(
-                ErrorScope::Setup,
-                format!("DXF export failed for '{}': {err}", path.display()),
-            ),
+        match camcraft_app::export_files::write_to(path, dxf) {
+            Ok(()) => *self.status = format!("exported {name} profile DXF to {}", path.display()),
+            Err(err) => self.refuse(ErrorScope::Setup, format!("DXF not exported: {err}")),
         }
     }
 }

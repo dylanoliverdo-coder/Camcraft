@@ -53,12 +53,13 @@ impl State {
         match parse(text) {
             Ok(n) => {
                 self.step_budget = StepBudgetUi { value: n, draft: n.to_string(), error: None, explicit: true };
-                self.status = format!("{}: {n} facets for the next STEP import", step_budget::NAME);
+                self.clear_reason("STEP import");
+                *self.status = format!("{}: {n} facets for the next STEP import", step_budget::NAME);
                 Ok(n)
             }
             Err(err) => {
                 self.step_budget.error = Some(err.clone());
-                self.status = format!("refused: {err}");
+                self.fail("STEP import", "STEP facet budget refused", err.clone());
                 Err(err)
             }
         }

@@ -107,10 +107,16 @@ pub fn schedule(steps: &[Step], history: &HashMap<String, u64>) -> Schedule {
             out.queue.push(i);
         }
     }
-    let top = out.queue.iter().filter_map(|&i| history.get(&steps[i].name)).copied().max().unwrap_or(0);
-    let cost = |i: usize| history.get(&steps[i].name).copied().unwrap_or(top);
-    out.queue.sort_by_key(|&i| std::cmp::Reverse(cost(i))); // stable: ties keep plan order
+    order(&mut out.queue, steps, history);
     out
+}
+
+/// Orders `queue` (indices into `steps`) longest-first by `history`, as `schedule` says. The executor
+/// calls it again when it has split long steps into shards (`shard_run`, #3431).
+pub fn order(queue: &mut [usize], steps: &[Step], history: &HashMap<String, u64>) {
+    let top = queue.iter().filter_map(|&i| history.get(&steps[i].name)).copied().max().unwrap_or(0);
+    let cost = |i: usize| history.get(&steps[i].name).copied().unwrap_or(top);
+    queue.sort_by_key(|&i| std::cmp::Reverse(cost(i))); // stable: ties keep plan order
 }
 
 /// The timings file a release run writes into its log dir: one `seconds<TAB>step name` line per step.
@@ -149,13 +155,14 @@ fn history_with(root: &Path, prefixes: &[&str]) -> (HashMap<String, u64>, Option
     (parse_timings(&text), Some(file))
 }
 
+/// The rows of a timings file. The shards of one step (`<step name> [k/n]`, #3431) also give a row for
+/// the step itself, their sum (`shard::with_sums`): a step that was split stays long on the next run.
 pub fn parse_timings(text: &str) -> HashMap<String, u64> {
-    text.lines()
-        .filter_map(|l| {
-            let (secs, name) = l.split_once('\t')?;
-            Some((name.to_string(), secs.trim().parse().ok()?))
-        })
-        .collect()
+    let rows = text.lines().filter_map(|l| {
+        let (secs, name) = l.split_once('\t')?;
+        Some((name.to_string(), secs.trim().parse().ok()?))
+    });
+    crate::shard::with_sums(rows.collect())
 }
 
 pub fn format_timings<'a>(rows: impl IntoIterator<Item = (&'a str, u64)>) -> String {

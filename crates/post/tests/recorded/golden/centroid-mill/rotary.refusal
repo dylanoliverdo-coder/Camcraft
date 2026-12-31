@@ -1,0 +1,2 @@
+; centroid-mill.cps refused rotary: 1 warning(s), the program is never released
+warning: operation Index: rotary, tilted, or simultaneous multi-axis motion is not supported in Centroid CNC12 mill v1 (G43.4, G68.1, G173-G189 out of scope)

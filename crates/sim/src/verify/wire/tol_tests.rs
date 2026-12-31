@@ -26,7 +26,7 @@ fn judged(h: f64, start: Point2, verify_tol: f64) -> WireVerdict {
         b.push(MoveKind::Feed, p(x, y), None);
     }
     let (tp, part, stock) = (b.finish(), square(5.0), square(15.0));
-    let sections = [0.001, 6.0, 11.999].iter().map(|&z| WireSection { z, part: part.clone(), stock: Some(stock.clone()) }).collect();
+    let sections = [0.001, 6.0, 11.999].iter().map(|&z| WireSection { z, part: part.clone(), stock: Some(stock.clone()), material: None, removed: None }).collect();
     judge(&WireJob {
         path: &tp,
         kerf_offset: K,

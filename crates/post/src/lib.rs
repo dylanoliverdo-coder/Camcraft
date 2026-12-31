@@ -18,13 +18,17 @@
 //! (assets/posts/AGENTS.md). No flecs, no schema, no world.
 
 pub mod agie;
+pub mod atomic_write;
 pub mod agie_setup;
 pub mod data_dir;
 pub mod data_scan;
 pub mod kinematics;
 pub mod machine;
 pub mod post;
+pub mod post_library;
 pub mod session_files;
+pub mod text_pdf;
+pub mod watch;
 
 pub use camcraft_cl::cl;
 pub use camcraft_geometry::{geo2d, geometry};

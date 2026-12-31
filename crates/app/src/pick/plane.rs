@@ -40,7 +40,7 @@ use super::align::{cross, dot, gone, norm, outward_normal, scale, sub};
 /// A face with less area than this (mm^2) is degenerate.
 const MIN_FACE_AREA_MM2: f64 = 1e-9;
 /// The turned normal must land on the target axis this closely (rad).
-const LAND_TOL_RAD: f64 = 1e-9;
+pub(super) const LAND_TOL_RAD: f64 = 1e-9;
 
 /// How to lay the part: the target plane, which way its normal faces, and
 /// whether the picked face is set onto the plane's
@@ -173,7 +173,7 @@ pub(super) fn lay_datum(world: &World, datum: &Datum, lay: PlaneLay, held: Locat
 
 /// Read the pick as a datum, in the DOCUMENT frame ([`Datum::through`]
 /// carries it into a setup's frame, #738). Exactly one flat face; an edge is refused by name (#554).
-fn datum_of(world: &World, picks: &[GeoSel]) -> Result<Datum, String> {
+pub(super) fn datum_of(world: &World, picks: &[GeoSel]) -> Result<Datum, String> {
     let mut faces = Vec::new();
     for g in picks {
         let e = model::find_by_name(world, &g.entity).ok_or_else(|| gone(world, g))?;
@@ -266,7 +266,7 @@ pub(super) fn axis_words(n: [f64; 3]) -> String {
 /// The shortest turn taking unit `from` onto unit `to`. Antiparallel: a
 /// half turn about the plane's first axis when it lies square to `from`
 /// (a G17 flip is "flip over X"), else about any axis square to `from`.
-fn shortest_arc(from: [f64; 3], to: [f64; 3], plane: ArcPlane) -> Option<[f64; 4]> {
+pub(super) fn shortest_arc(from: [f64; 3], to: [f64; 3], plane: ArcPlane) -> Option<[f64; 4]> {
     let w = 1.0 + dot(from, to);
     if w > 1e-12 {
         let v = cross(from, to);

@@ -1,93 +1,24 @@
 //! Split from `finishing3d.rs` by M5.0.1; structure only.
 
 use crate::cl::{lattice, MoveKind, PathBuilder};
-use crate::geo2d::{Loop, Point2};
+use crate::geo2d::Point2;
 use crate::geometry::{Point3, Triangle};
 use crate::machining2d::{fit_arcs, GenError};
 
 use super::gaplink::straight_ok;
-use super::params::{BLEND_MZ, Finish3DParams, FinishPattern, SPLIT_MZ, TOUCH_EPS};
+use super::params::{BLEND_MZ, Finish3DParams, FinishPattern, TOUCH_EPS, chord_budget};
 use super::scan::{level_region, push_walk};
 use super::grid::SupSet;
-use super::support::{build_sups, closest_pt_tri, column_clear, dist2_pt_tri};
+use super::support::{build_sups, column_clear, dist2_pt_tri};
 
+#[path = "rings_opening.rs"]
+mod opening;
 #[path = "rings_overhang.rs"]
 mod overhang;
+#[path = "rings_ramp.rs"]
+mod ramp;
 
-/// The contact normal at a tangent center: the unit vector from the
-/// nearest facet point toward the center. `None` when the nearest
-/// point IS the center (degenerate) or the vector isn't finite. The
-/// caller reads steepness off its tilt - the ramp only wants normals
-/// that lean past the 45° split (walls, not floors).
-fn contact_normal(facets: &[Triangle], c: Point3) -> Option<Point3> {
-    let mut best: Option<Point3> = None;
-    let mut best_d2 = f64::INFINITY;
-    for f in facets {
-        let q = closest_pt_tri(c, &[f.a, f.b, f.c]);
-        let dx = c.x - q.x;
-        let dy = c.y - q.y;
-        let dz = c.z - q.z;
-        let d2 = dx * dx + dy * dy + dz * dz;
-        if d2 < best_d2 {
-            best_d2 = d2;
-            best = Some(q);
-        }
-    }
-    let q = best?;
-    let (dx, dy, dz) = (c.x - q.x, c.y - q.y, c.z - q.z);
-    let len = (dx * dx + dy * dy + dz * dz).sqrt();
-    if !(len.is_finite() && len > 1e-12) {
-        return None;
-    }
-    Some(Point3::new(dx / len, dy / len, dz / len))
-}
-
-/// Does a straight center move from `a` to `b` keep the ball clear of
-/// every facet to within `tol` of its radius? The threshold is
-/// `r - tol`, not `r`: a tessellated ring boundary sits a chord-sag
-/// inside the true tangent locus, so a center exactly on the tangent
-/// already measures a hair under `r` (the law probe's own currency).
-pub(super) fn leg_clears(facets: &[Triangle], a: Point3, b: Point3, r: f64, tol: f64) -> bool {
-    let limit = r - tol;
-    // Only facets whose box can reach the swept volume need distance
-    // tests: the leg's own box grown by the radius. A 100k-facet model
-    // meets ~nothing here; the certify stays O(few) per ring.
-    let (xlo, xhi) = (a.x.min(b.x) - r, a.x.max(b.x) + r);
-    let (ylo, yhi) = (a.y.min(b.y) - r, a.y.max(b.y) + r);
-    let (zlo, zhi) = (a.z.min(b.z) - r, a.z.max(b.z) + r);
-    let near: Vec<[Point3; 3]> = facets
-        .iter()
-        .filter(|f| {
-            let fxlo = f.a.x.min(f.b.x.min(f.c.x));
-            let fxhi = f.a.x.max(f.b.x.max(f.c.x));
-            let fylo = f.a.y.min(f.b.y.min(f.c.y));
-            let fyhi = f.a.y.max(f.b.y.max(f.c.y));
-            let fzlo = f.a.z.min(f.b.z.min(f.c.z));
-            let fzhi = f.a.z.max(f.b.z.max(f.c.z));
-            fxlo <= xhi && fxhi >= xlo && fylo <= yhi && fyhi >= ylo && fzlo <= zhi && fzhi >= zlo
-        })
-        .map(|f| [f.a, f.b, f.c])
-        .collect();
-    let steps = 8;
-    for k in 0..=steps {
-        let t = k as f64 / steps as f64;
-        let p = Point3::new(
-            a.x + (b.x - a.x) * t,
-            a.y + (b.y - a.y) * t,
-            a.z + (b.z - a.z) * t,
-        );
-        for tri in &near {
-            let q = closest_pt_tri(p, tri);
-            let dx = p.x - q.x;
-            let dy = p.y - q.y;
-            let dz = p.z - q.z;
-            if (dx * dx + dy * dy + dz * dz).sqrt() < limit {
-                return false;
-            }
-        }
-    }
-    true
-}
+pub(super) use ramp::leg_clears;
 
 /// The partition's tangency verdict (M2.5 A): of the facets a ball
 /// centered at `c` grazes at ring distance - within `r + tol +
@@ -105,7 +36,7 @@ fn touches_steep(sups: &SupSet, c: Point3, r: f64, tol: f64, band: bool) -> bool
     let mut steep = false;
     let mut nearest_shallow = false;
     let mut best_d2 = f64::INFINITY;
-    for s in sups {
+    for s in sups.near(c.x, c.y) {
         if c.x < s.xmin || c.x > s.xmax || c.y < s.ymin || c.y > s.ymax {
             continue;
         }
@@ -174,14 +105,7 @@ fn split_true_runs(pts: &[Point2], flags: &[bool], closed: bool) -> Vec<(Vec<Poi
     runs
 }
 
-/// One ring level's loop split into the ladder's OWN runs: maximal
-/// arcs of steep tangency, as `(points, closed)` pairs. An
-/// all-steep loop passes through whole and closed - the waterline's
-/// exact geometry, unchanged; an all-shallow loop yields nothing
-/// (the raster rides it); a mixed loop breaks at the border into
-/// open runs, each entered and exited by the same hop-and-plunge
-/// choreography a ring always used, because a run of one level is
-/// a ring of one level.
+/// Split `order` into maximal arcs of steep tangency (or blend band).
 fn ring_runs(
     order: &[Point2],
     sups: &SupSet,
@@ -198,95 +122,63 @@ fn ring_runs(
 }
 
 /// The ring ladder proper: one pass of the levels loop, appended to
-/// `b`. `last` is the tip-Z of the path's last cut (or `None` when
-/// the builder has never cut) - the choreography reads it exactly
-/// like the waterline's own loop did, so a parallel path can hand
-/// over after its raster with `last = Some(clearance_z)` and climb
-/// in from there.
+/// Emit waterline rings into `b`, returning `(emitted, first_skipped_z)` for Morph (#8584).
 pub(super) fn emit_rings(
-    b: &mut PathBuilder,
-    p: &Finish3DParams,
-    _r: f64,
-    facets: &[Triangle],
-    zs: &[f64],
-    ds: &[(f64, f64)],
-    last: &mut Option<f64>,
-) -> Result<bool, GenError> {
-    emit_rings_with_trim(b, p, facets, zs, ds, last, true)
+    b: &mut PathBuilder, p: &Finish3DParams, _r: f64, facets: &[Triangle],
+    zs: &[f64], ds: &[(f64, f64)], last: &mut Option<f64>,
+) -> Result<(bool, Option<f64>), GenError> {
+    let mut skipped_z = None;
+    let any = emit_rings_inner(b, p, facets, zs, ds, last, true, None, None, Some(&mut skipped_z))?;
+    Ok((any, skipped_z))
 }
 
-/// [`emit_rings`] with control over whether vertical-column overhang trimming
-/// runs along ring paths. 3-axis passes trim so no move passes beneath a canopy;
-/// 5-axis swarf tilts the tool off +Z later and keeps under-equator rings.
+/// [`emit_rings`] with control over whether vertical-column overhang trimming runs along ring paths.
 pub(super) fn emit_rings_with_trim(
-    b: &mut PathBuilder,
-    p: &Finish3DParams,
-    facets: &[Triangle],
-    zs: &[f64],
-    ds: &[(f64, f64)],
-    last: &mut Option<f64>,
-    trim_columns: bool,
+    b: &mut PathBuilder, p: &Finish3DParams, facets: &[Triangle],
+    zs: &[f64], ds: &[(f64, f64)], last: &mut Option<f64>, trim_columns: bool,
 ) -> Result<bool, GenError> {
-    emit_rings_seamed(b, p, facets, zs, ds, last, trim_columns, None)
+    emit_rings_inner(b, p, facets, zs, ds, last, trim_columns, None, None, None)
 }
 
-/// [`emit_rings_with_trim`] with the user's start and exit points
-/// (#3330, `ring_seam`): `None` walks every ring exactly as before.
-#[allow(clippy::too_many_arguments)] // the ladder's flat inputs plus the seam
+/// [`emit_rings_with_trim`] with the user's start and exit points (#3330, `ring_seam`).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_rings_seamed(
-    b: &mut PathBuilder,
-    p: &Finish3DParams,
-    facets: &[Triangle],
-    zs: &[f64],
-    ds: &[(f64, f64)],
-    last: &mut Option<f64>,
-    trim_columns: bool,
-    mut seam: Option<&mut super::ring_seam::SeamRun<'_>>,
+    b: &mut PathBuilder, p: &Finish3DParams, facets: &[Triangle],
+    zs: &[f64], ds: &[(f64, f64)], last: &mut Option<f64>, trim_columns: bool,
+    seam: Option<&mut super::ring_seam::SeamRun<'_>>, inside: Option<&str>,
+) -> Result<bool, GenError> {
+    emit_rings_inner(b, p, facets, zs, ds, last, trim_columns, seam, inside, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_rings_inner(
+    b: &mut PathBuilder, p: &Finish3DParams, facets: &[Triangle],
+    zs: &[f64], ds: &[(f64, f64)], last: &mut Option<f64>, trim_columns: bool,
+    mut seam: Option<&mut super::ring_seam::SeamRun<'_>>, inside: Option<&str>,
+    skipped_z: Option<&mut Option<f64>>,
 ) -> Result<bool, GenError> {
     let r = p.tool_diameter * 0.5;
     let hop = p.retract_z.unwrap_or(p.clearance_z).min(p.clearance_z);
-    // The partition's eyes (M2.5 A): SteepShallow is the one pattern
-    // that reads tangency before it rides a ring. Every other
-    // pattern - and every file that predates this field - gets
-    // `None` here and walks its loops exactly as the waterline
-    // always did, byte for byte.
-    // The supports are built for every pattern now: the partition
-    // still consults them only when its flag is up, but the entry
-    // column below is a certifier's question, not a partition's
-    // (M2.5 A verdict lane: a plunge that digs through a canopy on
-    // its way to a ring cuts nothing - it lies).
+    // Supports serve both SteepShallow/Blend tangency and entry-column checks.
     let sups = build_sups(facets, r);
     let model_top = facets
         .iter()
         .map(|f| f.a.z.max(f.b.z).max(f.c.z))
         .fold(f64::NEG_INFINITY, f64::max);
     let steep = matches!(p.pattern, FinishPattern::SteepShallow);
-    // Blend is the same walk with the border moved down the tilt to
-    // the band line (M2.5 D): a run of the ladder survives when it
-    // reaches past 30 degrees, so the 30-45° transition is ridden
-    // twice by design and the seam's staircase is cut away.
     let band = matches!(p.pattern, FinishPattern::Blend);
-    let mut any = false;
-    let mut refused = 0usize;
+    let (mut any, mut refused, mut skipped) = (false, 0usize, ramp::SkippedRuns::default());
+    crate::progress::expect(zs.len()); // #4444: one progress step per level
     for &z_tip in zs {
+        crate::cancel::check()?; // #3035: a cancelled job stops at the next level
         let region = level_region(facets, r, z_tip + r, ds)?;
         if region.is_empty() {
             continue; // no surface reaches this plane within a ball
         }
-        // Outer loops only. A hole of the forbidden region is a set of
-        // centers farther than r from every facet - and the ring around
-        // such a hole grazes the surface from the far side, the side
-        // buried inside the solid's own material. The cone proved it: at
-        // low levels the region is an annulus between the tangent circle
-        // the tool can actually reach (R = slope-offset, from outside)
-        // and an inner wavefront (R = (base − cz) − r√2, from inside),
-        // and a walk of the CW inner loop plunged the ball into live
-        // material (the 8.58 mm gouge at (7.56, −1.06)). Genuine islands
-        // of the model are separate CCW components, never CW holes - so
-        // filtering on orientation keeps islands (two domes, twin rings,
-        // hops between them) and discards unreachable wavefronts.
-        let mut loops: Vec<&Loop> = region.loops().iter().filter(|l| l.is_ccw()).collect();
-        loops.sort_by(|a, b| b.area().abs().total_cmp(&a.area().abs()));
+        // Outer loops; a buried cw hole is the cone's 8.58 mm gouge, an open
+        // one an inside wall (#5643) or, for the plain waterline, a wall
+        // that it rides (#5696): the law is `opening::level_loops`.
+        let loops = opening::level_loops(&region, p, &sups, z_tip, inside)?;
         let col_top = p.clearance_z.max(z_tip) + r;
         let col_strict = r - p.tolerance.min(0.005);
         let col_lim = if p.tolerance <= 0.05 {
@@ -295,7 +187,7 @@ pub(super) fn emit_rings_seamed(
             r - p.tolerance
         };
         let cz_lvl = z_tip + r;
-        for l in loops {
+        for (l, hole) in loops {
             let stored: &[Point2] = l.points();
             if stored.len() < 2 {
                 continue;
@@ -314,7 +206,7 @@ pub(super) fn emit_rings_seamed(
                 vec![(order, true)]
             };
             let mut runs: Vec<(Vec<Point2>, bool)> = Vec::new();
-            if trim_columns {
+            if trim_columns || hole {
                 let law = overhang::ColumnLaw {
                     cz: cz_lvl,
                     top: col_top,
@@ -325,8 +217,10 @@ pub(super) fn emit_rings_seamed(
                 };
                 for (run_pts, was_closed) in raw_runs {
                     let (clear_runs, trimmed) =
-                        overhang::trim_blocked_columns(&run_pts, was_closed, &law);
-                    if trimmed {
+                        overhang::trim_blocked_columns(&run_pts, was_closed, &law)?;
+                    // A hole with no clear station left was a buried
+                    // wavefront after all: discarded, never a refusal.
+                    if trimmed && !(hole && clear_runs.is_empty()) {
                         refused += 1;
                     }
                     runs.extend(clear_runs);
@@ -338,16 +232,9 @@ pub(super) fn emit_rings_seamed(
                 if closed {
                     poly.push(poly[0]); // close the ring for the fitter
                 }
-            // The same chord law as the raster's: every XY shortcut of
-            // the plan holds to tolerance/4, not the full tolerance.
-            // The tessellated boundary already sits a chord-sag inside
-            // the true offset locus; a ring fitted at the full budget
-            // stacks its shortcut on top of that sag, and at a corner
-            // - where the vertex-sphere's radius changes fast - the
-            // Z-direction envelope sees more than the XY figure of
-            // speech promised (the tilted wedge's low corner, 0.144 mm
-            // at a full-tolerance fit).
-            let mut walk = fit_arcs(&poly, p.tolerance * 0.25);
+            // Cap XY chord fit to quarter-cusp (`chord_budget`) so arc shortcuts
+            // never stack on top of the tessellated offset sag.
+            let mut walk = fit_arcs(&poly, chord_budget(p));
             let mut entry = poly[0];
             let cur = b.at();
             // The plane the air moves park above the ring entry:
@@ -401,7 +288,7 @@ pub(super) fn emit_rings_seamed(
             // judged below and refused by name, never moved.
             if closed && seam.as_deref_mut().is_some_and(|s| s.seat(&mut poly)) {
                 entry = poly[0];
-                walk = fit_arcs(&poly, p.tolerance * 0.25);
+                walk = fit_arcs(&poly, chord_budget(p));
             }
             if closed && !p.entry_ramp {
                 let blocked = |q: &Point2| {
@@ -412,101 +299,43 @@ pub(super) fn emit_rings_seamed(
                         return Err(s.blocked_start(z_tip));
                     }
                     let n = poly.len() - 1; // poly[n] == poly[0]
-                    let stride = (n / 256).max(1);
-                    for i in (stride..n).step_by(stride) {
-                        if !blocked(&poly[i]) {
-                            poly[..n].rotate_left(i);
-                            poly[n] = poly[0];
-                            entry = poly[0];
-                            walk = fit_arcs(&poly, p.tolerance * 0.25);
-                            break;
-                        }
+                    if let Some(i) = (1..n).find(|&i| !blocked(&poly[i])) {
+                        poly[..n].rotate_left(i);
+                        poly[n] = poly[0];
+                        entry = poly[0];
+                        walk = fit_arcs(&poly, chord_budget(p));
                     }
                 }
             }
-                // M8.2 B: the ramped first contact. The plunge is the
-                // law's own entry; `entry_ramp` is the opt-in that
-                // engages a steep wall along its contact normal instead -
-                // from a center one radius out along that normal, down a
-                // certified column and in along a certified diagonal.
-                // `None` below is silent (a gentle tangent: the plunge IS
-                // the ramp there, no reason to talk); `Err` is a refusal
-                // the user asked about, and it says its reason.
-                let ramp = if p.entry_ramp {
-                    let c = Point3::new(entry.x, entry.y, z_tip + r);
-                    match contact_normal(facets, c) {
-                        None => Some(Err("no contact direction at the ring entry".to_string())),
-                        Some(n) => {
-                            let tilt = (n.x * n.x + n.y * n.y).sqrt();
-                            if n.z <= 0.25 {
-                                Some(Err(
-                                    "the contact faces down, or too near-horizontal to lift a ramp off it; an entry along such a normal is a lateral in-feed at depth".into(),
-                                ))
-                            } else if tilt < SPLIT_MZ {
-                                None
-                            } else {
-                                let cs = Point3::new(c.x + r * n.x, c.y + r * n.y, c.z + r * n.z);
-                                let approach_z = approach_z_at(cs.x, cs.y);
-                                if cs.z > approach_z + r {
-                                    Some(Err("the ramp start sits above the approach plane".into()))
-                                } else if !leg_clears(
-                                    facets,
-                                    Point3::new(cs.x, cs.y, approach_z + r),
-                                    cs,
-                                    r,
-                                    p.tolerance,
-                                ) {
-                                    Some(Err("the vertical approach bites the wall".into()))
-                                } else if !leg_clears(facets, cs, c, r, p.tolerance) {
-                                    Some(Err("the diagonal bites the wall".into()))
-                                } else {
-                                    Some(Ok((cs, approach_z)))
-                                }
+                // M8.2 B / #8417: certified ramp entry (outward normal diagonal on
+                // tilted steep walls, or exact-certified helical/zig-zag ramp along
+                // the ring on vertical walls).
+                let ramped = if p.entry_ramp {
+                    match ramp::plan_entry(facets, &poly, closed, z_tip, r, p, &approach_z_at, trim_columns.then(|| b.moves())) {
+                        Ok(plan) => {
+                            if skipped.guard_normal(b, &plan, r, p.tolerance) {
+                                refused += 1;
+                                continue;
                             }
+                            ramp::emit_entry(b, plan, entry, z_tip, p, *last)
+                        }
+                        Err(ramp::PlanError::RunTooShort) => {
+                            skipped.record(z_tip, &poly); // #8584: skip short open run, never plunge unproved
+                            continue;
+                        }
+                        Err(ramp::PlanError::Refused(why)) => {
+                            b.note(format!("ramp entry at z {z_tip:.4} refused: {why}"));
+                            false
                         }
                     }
                 } else {
-                    None
+                    false
                 };
-                let ramped = match ramp {
-                    Some(Ok(entry)) => Some(entry),
-                    Some(Err(why)) => {
-                        b.note(format!("ramp entry at z {z_tip:.4} refused: {why}"));
-                        None
+                if !ramped {
+                    if skipped.guard_plunge(b, entry, z_tip, 2.0 * r + p.tolerance) {
+                        refused += 1;
+                        continue;
                     }
-                    None => None,
-                };
-                if let Some((cs, approach_z)) = ramped {
-                    // Air to the start column at the approach plane...
-                    match *last {
-                        None => b.push(MoveKind::Rapid, Point3::new(cs.x, cs.y, approach_z), None),
-                        Some(lz) => {
-                            if lz != z_tip {
-                                b.push(MoveKind::Rapid, Point3::new(cur.x, cur.y, approach_z), None);
-                                b.push(MoveKind::Rapid, Point3::new(cs.x, cs.y, approach_z), None);
-                            } else {
-                                b.push(MoveKind::Feed, Point3::new(cur.x, cur.y, approach_z), Some(p.feed));
-                                b.push(MoveKind::Rapid, Point3::new(cs.x, cs.y, approach_z), None);
-                            }
-                        }
-                    }
-                    // ...down the certified column (if there is air left
-                    // to descend), then in along the certified diagonal
-                    // to the tangent: the ring walk starts where it
-                    // always did, already cutting.
-                    if b.at().z > cs.z - r + 1e-9 {
-                        b.push(
-                            MoveKind::Plunge,
-                            Point3::new(cs.x, cs.y, cs.z - r),
-                            Some(p.plunge_feed),
-                        );
-                    }
-                    b.push(
-                        MoveKind::Feed,
-                        Point3::new(entry.x, entry.y, z_tip),
-                        Some(p.plunge_feed),
-                    );
-                } else {
                     let approach_z = approach_z_at(entry.x, entry.y);
                     // The column law (M2.5 A verdict lane): the tangent
                     // stop is clear by construction - the DESCENT must
@@ -514,14 +343,7 @@ pub(super) fn emit_rings_seamed(
                     // entry reaches a ring; a run that cannot be begun
                     // legally is refused by note, and the material it
                     // would have ridden stands as rest, reported.
-                    if !column_clear(
-                        entry.x,
-                        entry.y,
-                        z_tip + r,
-                        approach_z + r,
-                        r - p.tolerance,
-                        &sups,
-                    ) {
+                    if !column_clear(entry.x, entry.y, z_tip + r, approach_z + r, r - p.tolerance, &sups) {
                         refused += 1;
                         continue;
                     }
@@ -557,7 +379,7 @@ pub(super) fn emit_rings_seamed(
                     if !column_clear(f.x, f.y, z_tip + r, p.clearance_z.max(z_tip) + r, r - p.tolerance, &sups) {
                         return Err(s.blocked_exit(z_tip));
                     }
-                    walk = fit_arcs(&poly, p.tolerance * 0.25);
+                    walk = fit_arcs(&poly, chord_budget(p));
                 }
                 push_walk(b, &walk, z_tip, p.feed);
                 *last = Some(z_tip);
@@ -565,10 +387,9 @@ pub(super) fn emit_rings_seamed(
             }
         }
     }
-    if refused > 0 {
-        b.note(format!(
-            "rings: {refused} ring entries refused - their plunge column from the approach plane crosses the solid; what hides there stands as rest, reported not cut"
-        ));
+    if let Some(out) = skipped_z {
+        *out = skipped.first_z();
     }
+    ramp::finish_ring_notes(b, any, refused, &skipped, p.ramp_angle)?;
     Ok(any)
 }

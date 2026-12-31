@@ -62,6 +62,83 @@ fn discrete_before_integrated_before_cpu() {
     }
 }
 
+/// #8396: an integrated AMD adapter on Windows is Vulkan, then Direct3D 12,
+/// then GL. A discrete AMD card and the #74 hybrid laptop stay on today's
+/// order. A named adapter still leads. `--gpu-backend` is not this sort:
+/// `pick_from` tries that backend as its own mask before `order`.
+#[test]
+fn integrated_amd_on_windows_tries_vulkan_before_dx12() {
+    let amd = vec![
+        a("AMD Radeon Graphics", 0x1002, DeviceType::IntegratedGpu, Backend::Dx12, true),
+        a("AMD Radeon Graphics", 0x1002, DeviceType::IntegratedGpu, Backend::Gl, true),
+        a("AMD Radeon Graphics", 0x1002, DeviceType::IntegratedGpu, Backend::Vulkan, true),
+    ];
+    let (idx, notes) = order_on(&amd, None, None, "windows");
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(
+        names(&amd, &idx),
+        vec![
+            "AMD Radeon Graphics/vulkan".to_string(),
+            "AMD Radeon Graphics/dx12".to_string(),
+            "AMD Radeon Graphics/gl".to_string(),
+        ]
+    );
+    // Linux already puts Vulkan first. The AMD exception does not move GL.
+    let (idx, _) = order_on(&amd, None, None, "linux");
+    assert_eq!(names(&amd, &idx)[0], "AMD Radeon Graphics/vulkan");
+    assert_eq!(names(&amd, &idx)[2], "AMD Radeon Graphics/gl");
+    // A missing vendor id is not treated as AMD.
+    let no_id = vec![
+        a("AMD Radeon Graphics", 0, DeviceType::IntegratedGpu, Backend::Vulkan, true),
+        a("AMD Radeon Graphics", 0, DeviceType::IntegratedGpu, Backend::Dx12, true),
+    ];
+    let (idx, _) = order_on(&no_id, None, None, "windows");
+    assert_eq!(names(&no_id, &idx)[0], "AMD Radeon Graphics/dx12");
+
+    let discrete = vec![
+        a("Radeon RX 6600", 0x1002, DeviceType::DiscreteGpu, Backend::Vulkan, true),
+        a("Radeon RX 6600", 0x1002, DeviceType::DiscreteGpu, Backend::Dx12, true),
+        a("Radeon RX 6600", 0x1002, DeviceType::DiscreteGpu, Backend::Gl, true),
+    ];
+    let (idx, _) = order_on(&discrete, None, None, "windows");
+    assert_eq!(
+        names(&discrete, &idx),
+        vec![
+            "Radeon RX 6600/dx12".to_string(),
+            "Radeon RX 6600/vulkan".to_string(),
+            "Radeon RX 6600/gl".to_string(),
+        ],
+        "a discrete card keeps today's order"
+    );
+
+    let list = hybrid();
+    let (idx, _) = order_on(&list, None, None, "windows");
+    assert_eq!(
+        names(&list, &idx),
+        vec![
+            "Quadro P3200/dx12".to_string(),
+            "Quadro P3200/vulkan".to_string(),
+            "Intel(R) UHD Graphics 630/dx12".to_string(),
+            "Intel(R) UHD Graphics 630/vulkan".to_string(),
+            "Microsoft Basic Render Driver/dx12".to_string(),
+        ],
+        "a hybrid laptop keeps today's order"
+    );
+
+    let mixed = vec![
+        a("AMD Radeon Graphics", 0x1002, DeviceType::IntegratedGpu, Backend::Vulkan, true),
+        a("AMD Radeon Graphics", 0x1002, DeviceType::IntegratedGpu, Backend::Dx12, true),
+        a("Quadro P3200", 0x10de, DeviceType::DiscreteGpu, Backend::Vulkan, true),
+        a("Quadro P3200", 0x10de, DeviceType::DiscreteGpu, Backend::Dx12, true),
+    ];
+    let (idx, _) = order_on(&mixed, Some("quadro"), None, "windows");
+    let n = names(&mixed, &idx);
+    assert_eq!(n[0], "Quadro P3200/dx12", "the named card wins: {n:?}");
+    assert_eq!(n[1], "Quadro P3200/vulkan", "{n:?}");
+    assert_eq!(n[2], "AMD Radeon Graphics/vulkan", "{n:?}");
+    assert_eq!(n[3], "AMD Radeon Graphics/dx12", "{n:?}");
+}
+
 #[test]
 fn user_choice_wins_case_insensitively() {
     let list = hybrid();
@@ -212,4 +289,68 @@ fn caps_without_render_attachment_refuse_by_name() {
     c.usages = wgpu::TextureUsages::COPY_SRC;
     let err = surface_config(&c, 1, 1).unwrap_err();
     assert!(err.contains("cannot be rendered to"), "{err}");
+}
+
+// --- the multi-GPU log hint (#6622): it only talks, it never changes the choice.
+
+#[test]
+fn hint_names_the_discrete_gpu_in_use_and_the_other_one() {
+    let list = vec![
+        AdapterDesc { device: 0x3e92, ..a("Intel(R) UHD Graphics 630", 0x8086, DeviceType::IntegratedGpu, Backend::Vulkan, true) },
+        AdapterDesc { device: 0xe212, ..a("Intel(R) Arc(tm) Pro B50", 0x8086, DeviceType::DiscreteGpu, Backend::Vulkan, true) },
+    ];
+    let hint = multi_gpu_hint(&list[1], &list).expect("two GPUs, discrete in use");
+    assert!(hint.contains("discrete \"Intel(R) Arc(tm) Pro B50\""), "{hint}");
+    assert!(hint.contains("--gpu \"Intel(R) UHD Graphics 630\""), "{hint}");
+    assert!(hint.contains("CAMCRAFT_GPU"), "{hint}");
+}
+
+#[test]
+fn no_hint_when_the_integrated_gpu_is_the_one_in_use() {
+    let list = vec![
+        AdapterDesc { device: 0x3e92, ..a("Intel(R) UHD Graphics 630", 0x8086, DeviceType::IntegratedGpu, Backend::Vulkan, true) },
+        AdapterDesc { device: 0xe212, ..a("Intel(R) Arc(tm) Pro B50", 0x8086, DeviceType::DiscreteGpu, Backend::Vulkan, true) },
+    ];
+    assert_eq!(multi_gpu_hint(&list[0], &list), None);
+}
+
+#[test]
+fn no_hint_with_a_single_gpu_or_only_software_renderers() {
+    let single = vec![a("Quadro P3200", 0x10de, DeviceType::DiscreteGpu, Backend::Vulkan, true)];
+    assert_eq!(multi_gpu_hint(&single[0], &single), None);
+    let with_cpu = vec![
+        a("Quadro P3200", 0x10de, DeviceType::DiscreteGpu, Backend::Vulkan, true),
+        a("llvmpipe", 0x10005, DeviceType::Cpu, Backend::Vulkan, true),
+        a("virtio", 0x1af4, DeviceType::VirtualGpu, Backend::Vulkan, true),
+    ];
+    assert_eq!(multi_gpu_hint(&with_cpu[0], &with_cpu), None);
+}
+
+#[test]
+fn the_same_gpu_on_two_backends_is_not_a_second_gpu() {
+    let list = hybrid(); // each GPU appears on Vulkan and DX12
+    let quadro_vulkan = &list[1];
+    // The other adapters are the UHD (Vulkan and DX12): a real second GPU.
+    assert!(multi_gpu_hint(quadro_vulkan, &list).is_some());
+    let only_quadro = vec![list[1].clone(), list[3].clone()];
+    assert_eq!(multi_gpu_hint(&only_quadro[0], &only_quadro), None);
+}
+
+#[test]
+fn an_adapter_that_cannot_present_is_not_offered() {
+    let list = vec![
+        AdapterDesc { device: 0x3e92, ..a("Intel(R) UHD Graphics 630", 0x8086, DeviceType::IntegratedGpu, Backend::Vulkan, false) },
+        AdapterDesc { device: 0xe212, ..a("Intel(R) Arc(tm) Pro B50", 0x8086, DeviceType::DiscreteGpu, Backend::Vulkan, true) },
+    ];
+    assert_eq!(multi_gpu_hint(&list[1], &list), None);
+}
+
+/// #8320: a requested backend that did not answer is named, with the one used.
+#[test]
+fn a_skipped_backend_request_is_named() {
+    use crate::egui_app::gpu::GpuPick;
+    let note = backend_fallback_note(&GpuPick::Prefer(Backend::Gl), Backend::Vulkan).unwrap_or_default();
+    assert!(note.contains("gl backend was asked for") && note.contains("using vulkan"), "{note}");
+    assert_eq!(backend_fallback_note(&GpuPick::Prefer(Backend::Gl), Backend::Gl), None);
+    assert_eq!(backend_fallback_note(&GpuPick::Auto, Backend::Vulkan), None);
 }

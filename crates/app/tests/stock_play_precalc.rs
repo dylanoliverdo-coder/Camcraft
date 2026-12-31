@@ -7,7 +7,7 @@
 //! Provenance: our own fixtures over the M7.1 field engine; nothing
 //! from vendor binaries.
 //!
-//! Gate map (M4.4): covers app::stock_play_precalc, app::stock_play_worker_precalc, app::stock_play, app::stock_play_worker, camcraft_sim::play_keys, camcraft_sim::play_precalc.
+//! Gate map (M4.4): covers app::stock_play, app::stock_play_worker, camcraft_sim::play, camcraft_sim::play_bind, camcraft_sim::play_worker, camcraft_sim::play_worker_precalc, camcraft_sim::play_keys, camcraft_sim::play_precalc.
 
 use std::time::{Duration, Instant};
 
@@ -33,13 +33,17 @@ fn faced_doc(side: f64, stepover: f64, stepdown: Option<f64>) -> World {
     let mut history = History::default();
     let half = side / 2.0;
     let loc = Location { pos: Point3::ZERO, rot: IDENTITY_Q };
-    let cmd = SetStock::new(&world, StockShape::Box { dx: side, dy: side, dz: 20.0 }, loc);
+    // The stock top stands 0.5 mm over Top Z (19.0), so the first
+    // stepdown bite fits the finest stepdown any fixture asks for (the
+    // dense face's 0.5) and the check of #6588 keeps the level (#8291).
+    let cmd = SetStock::new(&world, StockShape::Box { dx: side, dy: side, dz: 19.5 }, loc);
     history.execute(&world, cmd.expect("box stock"));
     let tool = catalog().into_iter().find(|(n, _)| *n == "EM-0400-2FL").map(|(_, t)| t).expect("catalog entry");
     history.execute(&world, AddTool::new(&world, "EM-0400-2FL", tool).expect("catalog tool"));
     let (lo, hi) = (Point3::new(-half, -half, 0.0), Point3::new(half, half, 14.0));
     history.execute(&world, ImportModel::from_mesh("part", cube(lo, hi)));
     let params = OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         tilt: None,
         stepover,
@@ -332,6 +336,15 @@ fn the_keyframes_share_the_bricks_that_no_move_changed() {
         pre.seek(k).expect("replay");
         assert_eq!(bits(&pre.view().stock, &base), bits(&live.view().stock, &base), "move {k}: a shared brick is never written through");
     }
+}
+
+/// Pin (#8291): the dense-face fixture stays generatable - its stock top
+/// stands exactly one 0.5 mm stepdown over Top Z, so the stepdown check
+/// of #6588 keeps the first level instead of refusing the operation.
+/// Quick-lane guard for the fixture; the heavy reading stays #[ignore]d.
+#[test]
+fn dense_face_fixture_stays_generatable() {
+    let _world = faced_doc(100.0, 0.5, Some(0.5));
 }
 
 /// The reading for the PR (#2181): calculation time and keyframe memory

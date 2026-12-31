@@ -15,7 +15,6 @@
 use camcraft_app::geometry::{Point3, quat_rotate_point, transform_point};
 use egui_kittest::kittest::NodeT;
 
-use crate::state::SetupPage;
 
 use super::*;
 
@@ -69,8 +68,8 @@ fn a_clicked_tilted_face_is_turned_flat_onto_g17_not_only_moved() {
         st.pending.push_back(CommandKind::FrameAll);
         st.drain_actions();
     }
-    let setup = camcraft_app::setup::active(&harness.state().state.world).expect("Setup1");
-    harness.state_mut().state.ui_target = UiTarget::SetupNode(setup.clone(), SetupPage::Settings);
+    assert!(camcraft_app::setup::active(&harness.state().state.world).is_some());
+    harness.state_mut().state.ui_target = UiTarget::Wcs;
     harness.run();
     let before = drawn(harness.state());
     // The tilted face that most faces the camera: its centre is on screen.
@@ -90,12 +89,16 @@ fn a_clicked_tilted_face_is_turned_flat_onto_g17_not_only_moved() {
 
     // Arm the row by its own button, then click the tilted face.
     // #771: the face row sits behind the "Plane orientation" dropdown.
+    harness.get_by(|n| n.role() == egui::accesskit::Role::ComboBox && n.value().as_deref() == Some("Axes")).scroll_to_me();
+    harness.run_steps(4);
     harness
         .get_by(|n| n.role() == egui::accesskit::Role::ComboBox && n.value().as_deref() == Some("Axes"))
         .click();
     harness.run();
-    harness.get_by_label("Face").click();
+    super::menu_acts::click_off_ribbon(&mut harness, "Face");
     harness.run();
+    harness.get_by_label("Pick a face").scroll_to_me();
+    harness.run_steps(4);
     harness.get_by_label("Pick a face").click();
     harness.run();
     assert!(harness.state().state.plane_pick.is_some(), "the row is armed");

@@ -7,7 +7,8 @@ use camcraft_app::commands::{DxfOptions, GenerateOperation, ImportDxf};
 use camcraft_app::operation::OpParams;
 use camcraft_app::{machine, model, project, sketch, stock::StockShape, wire_tools};
 use egui::accesskit::Role;
-use egui_kittest::{Harness, kittest::Queryable};
+use crate::egui_app::test_harness::Harness;
+use egui_kittest::kittest::Queryable;
 
 const BUTTON: &str = "Export Agie inspection setup";
 const DXF: &str = "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n\
@@ -152,7 +153,7 @@ fn setup_post_inspection_fields_and_submit_fit_the_visible_panel() {
         .build_ui_state(
             |ui, (st, panel): &mut (State, egui::Rect)| {
                 *panel = ui.clip_rect().intersect(ui.available_rect_before_wrap());
-                super::super::setup_pages::page(ui, st, "", crate::state::SetupPage::Post);
+                super::super::setup_pages::post_body(ui, st, None);
             },
             (state, egui::Rect::NOTHING),
         );
@@ -202,12 +203,13 @@ fn plain_dxf_wire_page() -> State {
     let (mut st, id) = drawing_state(WIRE_ISO_MCH);
     let params = OpParams::WireContour(WireContourOp {
         condition: "C110".into(),
+        overlap: 0.0,
         top_z: Height::of(HeightReference::TopOfStock, 0.0),
         bottom_z: Height::of(HeightReference::BottomOfStock, 0.0),
         side: WireSide::Die,
         picks: camcraft_app::path_picks::PathPicks {
             start: vec![camcraft_app::path_picks::PathPick::xy(camcraft_app::geo2d::Point2::new(0.0, -1.0))],
-            exit: Vec::new(),
+            exit: Vec::new(), tabs: Vec::new(),
         },
         tabs: None,
         capture: true,
@@ -220,6 +222,7 @@ fn plain_dxf_wire_page() -> State {
         four_axis: None,
         sharp_corners: false,
         lead_arc_radius: None,
+        compensation: Default::default(),
     });
     let src = SrcRef::Selection(vec![GeoSel { entity: "shape".into(), feature: FeatureSel::SketchChain(id) }]);
     let cmd = camcraft_app::commands::CreateOperation::new(&st.world, "Die", "Wire", src, params).expect("die cut");
@@ -245,7 +248,7 @@ fn plain_dxf_wire_cut_on_another_machine_shows_no_agie_export() {
     );
     let mut h = page(st);
     h.run();
-    assert!(h.query_by_label("Delete operation").is_some(), "the operation page shows");
+    assert!(h.query_by_label("Close").is_some(), "the operation page shows");
     assert!(h.query_by_label(BUTTON).is_none(), "no Agie export on a non-Agie job");
 }
 
@@ -262,7 +265,7 @@ fn post_page(state: State, ctx: String) -> Harness<'static, State> {
         .with_size(egui::vec2(750.0, 830.0))
         .build_ui_state(
             move |ui, st: &mut State| {
-                super::super::setup_pages::page(ui, st, &ctx, crate::state::SetupPage::Post);
+                super::super::setup_pages::post_body(ui, st, Some(ctx.as_str()).filter(|c| !c.is_empty()));
             },
             state,
         );

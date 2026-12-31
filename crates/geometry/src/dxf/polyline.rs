@@ -1,7 +1,7 @@
 //! Provenance: Autodesk DXF LWPOLYLINE/POLYLINE/VERTEX records and group-42 bulges.
 use super::entities::{common, coordinate, layer, point, segment};
 use super::pairs::{Pairs, Record, integer, number};
-use super::types::{DxfError, State, error};
+use super::types::{DxfError, State, ZERO_LENGTH_SEGMENT, error};
 use crate::geo2d::Point2;
 
 #[derive(Clone, Copy)]
@@ -26,10 +26,7 @@ impl Chain {
         state: &mut State,
     ) -> Result<(), DxfError> {
         if let Some(previous) = self.previous {
-            state.push(
-                layer,
-                segment(previous.point, vertex.point, previous.bulge, kind)?,
-            );
+            edge(previous, vertex.point, kind, layer, state)?;
         } else {
             self.first = Some(vertex);
         }
@@ -49,10 +46,32 @@ impl Chain {
             return Err(error(kind, "fewer than two vertices"));
         }
         if closed && let (Some(last), Some(first)) = (self.previous, self.first) {
-            state.push(layer, segment(last.point, first.point, last.bulge, kind)?);
+            edge(last, first.point, kind, layer, state)?;
         }
         Ok(())
     }
+}
+
+/// The segment from `from` to `to`. A repeated vertex gives none: it is skipped and counted
+/// under [`ZERO_LENGTH_SEGMENT`], so the drawing is read, not refused (#5610).
+fn edge(
+    from: Vertex,
+    to: Point2,
+    kind: &str,
+    layer: &str,
+    state: &mut State,
+) -> Result<(), DxfError> {
+    if from.point == to {
+        *state
+            .doc
+            .summary
+            .skipped
+            .entry(ZERO_LENGTH_SEGMENT.into())
+            .or_default() += 1;
+        return Ok(());
+    }
+    state.push(layer, segment(from.point, to, from.bulge, kind)?);
+    Ok(())
 }
 
 fn closed(record: Record<'_>) -> Result<bool, DxfError> {

@@ -9,13 +9,35 @@
 
 use camcraft_app::mcp::link::{self, Entry};
 use camcraft_app::mcp::link_owner::{self, Owner};
-use camcraft_app::mcp::{link_call, link_connect, Inbox, LinkError, Select};
+use camcraft_app::mcp::{busy_post_refusal, link_call, link_connect, Inbox, LinkError, Select};
 
 use serde_json::{json, Value};
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
+
+#[test]
+fn a_busy_window_names_its_active_post_in_the_mcp_tool_error() {
+    let active = Path::new("active program.nc");
+    let call = super::call(37, "post", json!({ "output": "requested.nc" }));
+    let answer = busy_post_refusal(&call, active).expect("post is refused while the window posts");
+    let reply: Value = serde_json::from_str(&answer.reply.expect("a call gets a reply")).expect("JSON-RPC reply");
+    assert_eq!(reply["jsonrpc"], "2.0");
+    assert_eq!(reply["id"], 37);
+    assert_eq!(reply["result"]["isError"], true);
+    let reason = reply["result"]["content"][0]["text"].as_str().expect("refusal text");
+    assert!(reason.contains("active program.nc") && reason.contains("requested.nc"), "{reason}");
+}
+
+#[test]
+fn a_busy_window_swallows_a_post_notification_and_leaves_other_tools_to_dispatch() {
+    let active = Path::new("active program.nc");
+    let note = json!({ "jsonrpc": "2.0", "method": "tools/call", "params": { "name": "post" } });
+    let answer = busy_post_refusal(&note.to_string(), active).expect("post notification is refused");
+    assert!(answer.reply.is_none(), "notifications get no reply");
+    assert!(busy_post_refusal(&super::call(38, "get_job", json!({})), active).is_none());
+}
 
 pub(super) fn fresh_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("camcraft-ui-link-{tag}-{}", std::process::id()));
@@ -150,11 +172,13 @@ fn a_wrong_token_is_refused_and_the_window_goes_on_serving() {
     assert_eq!(err.exit_code(), 1);
     assert!(lines.is_empty(), "no line of a refused client reached the app: {lines:?}");
 
-    // A hello that is not JSON at all is refused the same way.
+    // A hello that is not JSON at all, or lacks the challenge proof, is refused.
     let wrong_hello = json!({ "camcraft_link": 1 }).to_string();
-    assert!(link::hello_matches(wrong_hello.as_bytes(), &entry.token).is_none());
-    assert!(link::hello_matches(b"GET / HTTP/1.1", &entry.token).is_none());
-    assert!(link::hello_matches(link::hello_line(&entry.token, "test-nonce").as_bytes(), &entry.token).is_some());
+    assert!(link::hello_matches_challenge(wrong_hello.as_bytes(), &entry.token, "server-nonce").is_none());
+    assert!(link::hello_matches_challenge(b"GET / HTTP/1.1", &entry.token, "server-nonce").is_none());
+    let good_hello = link::hello_line_with_challenge(&entry.token, "test-nonce", "server-nonce");
+    assert!(link::hello_matches_challenge(good_hello.as_bytes(), &entry.token, "server-nonce").is_some());
+    assert!(link::hello_matches_challenge(good_hello.as_bytes(), &entry.token, "other-nonce").is_none());
 
     // The window still serves a client with the right token.
     let good_dir = dir.clone();
@@ -241,6 +265,8 @@ fn false_server_on_stale_entry_is_refused_with_no_tool_calls_sent() {
     // False server thread: accepts connection, sends generic HELLO_OK without proving token
     let false_server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().expect("accept");
+        let _ = writeln!(stream, "{}", link::challenge_line("false-server-nonce"));
+        let _ = stream.flush();
         let mut reader = std::io::BufReader::new(stream.try_clone().expect("clone"));
         let mut line = String::new();
         reader.read_line(&mut line).expect("read hello");
@@ -263,9 +289,18 @@ fn false_server_on_stale_entry_is_refused_with_no_tool_calls_sent() {
 
 #[test]
 fn an_unauthenticated_client_holding_the_link_times_out_and_releases_it() {
-    let dir = fresh_dir("hello-timeout");
+    hello_deadline_releases_link("hello-timeout", Duration::from_secs(60));
+}
+
+#[test]
+fn disabling_idle_expiry_keeps_the_hello_deadline() {
+    hello_deadline_releases_link("hello-no-idle", Duration::ZERO);
+}
+
+fn hello_deadline_releases_link(tag: &str, idle: Duration) {
+    let dir = fresh_dir(tag);
     // Short hello deadline (150 ms) so the test is quick.
-    let inbox = Inbox::link_with_timeouts(&dir, Box::new(|| {}), Duration::from_secs(60), Duration::from_millis(150))
+    let inbox = Inbox::link_with_timeouts(&dir, Box::new(|| {}), idle, Duration::from_millis(150))
         .expect("open the link");
     let entry = inbox.link_entry().expect("a link entry").clone();
 
@@ -331,3 +366,21 @@ fn a_second_ui_call_during_a_slow_call_reports_busy_and_exits_4() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+
+/// #3850: `--ui script` with no window exits 3 before the job runs: the
+/// job's `cam.save` never writes, and no headless run stands in.
+#[test]
+fn ui_script_with_no_window_exits_3_and_runs_nothing() {
+    let dir = fresh_dir("script-none");
+    let job = dir.join("job.js");
+    let target = dir.join("written.camproj");
+    std::fs::write(&job, format!("cam.save({});", json!(target.display().to_string()))).expect("write job");
+    assert!(!target.exists());
+    let o = cli_ui(&dir, &["script", &job.display().to_string()]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(3), "{err}");
+    assert!(err.contains("no running CamCraft window"), "{err}");
+    assert!(!target.exists(), "the job did not run headless");
+    assert!(o.stdout.is_empty(), "no headless answer on stdout");
+    let _ = std::fs::remove_dir_all(&dir);
+}

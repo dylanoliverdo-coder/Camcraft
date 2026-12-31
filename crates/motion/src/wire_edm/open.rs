@@ -8,7 +8,10 @@
 //! - The wire-centre path is the run's one-sided parallel at the kerf
 //!   offset (wire radius + spark gap), its joins mitred: where the wire
 //!   rides outside a turn the kept corner stays sharp; where it rides
-//!   inside one, the corner minimum holds as for a closed profile.
+//!   inside one, the corner minimum holds as for a closed profile. A
+//!   CENTRE side (#3216) is the slit cut: the wire rides the run
+//!   itself and the kerf burns both sides - no side is kept, and the
+//!   kerf law has no product to protect.
 //! - No start hole: both ends of the run must reach (or pass) the
 //!   stock's edge, and the path is extended along the run's own end
 //!   directions until the wire stands the kerf offset plus the stated
@@ -33,6 +36,7 @@ use crate::geometry::Point3;
 use crate::machining2d::GenError;
 
 use super::ring::{dist, pt_ring};
+use super::run_out::{run_out_cut, RunOutCut};
 use crate::sheet::open::offset;
 use crate::sheet::Voice;
 use super::{laws, WireParams, WireSide, MIN_LEAD};
@@ -73,9 +77,12 @@ pub(super) fn wire_open(loops: &[Loop], chains: &[Vec<Point2>], p: &WireParams) 
     let sign = match p.side {
         WireSide::Left => 1.0,
         WireSide::Right => -1.0,
+        // #3216: a centre-line slit - the wire rides the run itself,
+        // the kerf burns both sides, no side is kept.
+        WireSide::Centre => 0.0,
         WireSide::Die | WireSide::Punch => {
             return Err(invalid(format!(
-                "the profile is open and its side is {} - an open profile has no punch or die side; state the kerf side: left or right of the run's travel",
+                "the profile is open and its side is {} - an open profile has no punch or die side; state the kerf side: left, right, or the centre of the run's travel",
                 p.side.word()
             )));
         }
@@ -126,7 +133,13 @@ pub(super) fn wire_open(loops: &[Loop], chains: &[Vec<Point2>], p: &WireParams) 
     }
     let wire: Vec<Point2> = std::iter::once(t0).chain(ride.iter().copied()).chain(std::iter::once(t1)).collect();
     let corner_rest = laws::cover_run(&run, false, &wire, false, p)?;
-    laws::kerf(&path, &run, false, k, z)?;
+    // A centre slit (#3216) burns both sides by statement - no side is
+    // kept, so the kerf law has no product to protect. The corner law
+    // above and the run-out below still refuse what the wire cannot
+    // follow.
+    if p.side != WireSide::Centre {
+        laws::kerf(&path, &run, false, k, z)?;
+    }
     path.notes.extend(notes(p, t0, t1));
     path.notes.extend(corner_rest.map(|r| laws::sharp_note(r, k)));
     Ok(path)
@@ -210,6 +223,36 @@ fn crossing(run: &[Point2], z: f64) -> Result<(), GenError> {
     Ok(())
 }
 
+/// Whether the segment `p`-`q` has a point more than `EDGE_TOL` inside the
+/// stock. Exact: the segment is split at every crossing with a stock loop
+/// edge, and each piece (inside or outside as a whole) is tested at its
+/// midpoint, so stock narrower than any sample spacing is still seen. The
+/// old 1/16 samples stay as a second witness.
+fn segment_enters(stock: &Region, p: Point2, q: Point2) -> bool {
+    let at_t = |t: f64| Point2::new(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t);
+    let mut ts = vec![0.0, 1.0];
+    let (dx, dy) = (q.x - p.x, q.y - p.y);
+    for l in stock.loops() {
+        let pts = l.points();
+        for i in 0..pts.len() {
+            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+            let (ex, ey) = (b.x - a.x, b.y - a.y);
+            let den = dx * ey - dy * ex;
+            if den == 0.0 || !den.is_finite() {
+                continue;
+            }
+            let t = ((a.x - p.x) * ey - (a.y - p.y) * ex) / den;
+            let u = ((a.x - p.x) * dy - (a.y - p.y) * dx) / den;
+            if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u) {
+                ts.push(t);
+            }
+        }
+    }
+    ts.sort_by(f64::total_cmp);
+    ts.windows(2).any(|w| depth(stock, at_t((w[0] + w[1]) * 0.5)) > EDGE_TOL)
+        || (0..=16).any(|j| depth(stock, at_t(f64::from(j) / 16.0)) > EDGE_TOL)
+}
+
 /// Both ends reach the stock's edge (on it or past it), and the run
 /// enters the stock somewhere - an open run is threaded outside.
 fn reaches_edge(stock: &Region, run: &[Point2], z: f64) -> Result<(), GenError> {
@@ -227,12 +270,7 @@ fn reaches_edge(stock: &Region, run: &[Point2], z: f64) -> Result<(), GenError> 
             ));
         }
     }
-    let enters = run.windows(2).any(|w| {
-        (0..=16).any(|j| {
-            let f = f64::from(j) / 16.0;
-            depth(stock, Point2::new(w[0].x + (w[1].x - w[0].x) * f, w[0].y + (w[1].y - w[0].y) * f)) > EDGE_TOL
-        })
-    });
+    let enters = run.windows(2).any(|w| segment_enters(stock, w[0], w[1]));
     if !enters {
         return Err(invalid("the open run never enters the stock - it cuts nothing".into()));
     }
@@ -272,34 +310,65 @@ fn run_out(stock: &Region, from: Point2, dir: Point2, target: f64, k: f64, z: f6
             }
         }
     }
+    // #4848: exact - split at every stock edge crossing, each piece judged
+    // at its own points; the 256 samples stay as a second witness. #4974:
+    // the kerf band beside the line is judged too.
     let samples = 256u32;
-    for j in 0..=samples {
-        let q = along(hi * f64::from(j) / f64::from(samples));
-        if depth(stock, q) > k + EDGE_TOL {
-            return Err(at(
-                format!(
-                    "the wire's run-out near X{:.3} Y{:.3} would cut into the stock past the run's end - extend the run straight out past the stock's edge",
-                    q.x, q.y
-                ),
-                q,
-                z,
-            ));
-        }
+    let sampled = (0..=samples).map(|j| along(hi * f64::from(j) / f64::from(samples))).find(|&q| depth(stock, q) > k + EDGE_TOL);
+    match (run_out_cut(stock, from, along(hi), k, |q| depth(stock, q)), sampled) {
+        (Some(RunOutCut::Crosses(q, d)), _) => Err(at(
+            format!(
+                "the wire's run-out near X{:.3} Y{:.3} crosses the stock ({d:.3} mm inside) after it leaves the run's end - the wire would cut stock the run does not cut; extend the run straight out past that stock, or clear the run-out line",
+                q.x, q.y
+            ),
+            q,
+            z,
+        )),
+        (Some(RunOutCut::Beside(q, d)), _) => Err(at(
+            format!(
+                "the wire's kerf beside the run-out near X{:.3} Y{:.3} cuts the stock ({d:.3} mm inside) - that stock stands closer to the run-out line than the kerf offset ({k:.3} mm), so the kerf would cut stock the run does not cut; move the run, or clear the stock beside the run-out line",
+                q.x, q.y
+            ),
+            q,
+            z,
+        )),
+        (Some(RunOutCut::TooFine(n)), _) => Err(at(
+            format!(
+                "the wire's run-out near X{:.3} Y{:.3} has {n} stock outline points inside its kerf band - too many to judge the kerf against; simplify the stock outline beside the run-out line",
+                from.x, from.y
+            ),
+            from,
+            z,
+        )),
+        (Some(RunOutCut::PastEnd(q)), _) | (None, Some(q)) => Err(at(
+            format!(
+                "the wire's run-out near X{:.3} Y{:.3} would cut into the stock past the run's end - extend the run straight out past the stock's edge",
+                q.x, q.y
+            ),
+            q,
+            z,
+        )),
+        (None, None) => Ok(along(hi)),
     }
-    Ok(along(hi))
 }
 
 fn notes(p: &WireParams, t0: Point2, t1: Point2) -> Vec<String> {
     let cond = if p.condition.is_empty() { String::new() } else { format!(", condition {}", p.condition) };
+    let off = match p.side {
+        WireSide::Centre => "on the run's line itself".to_owned(),
+        _ => format!("{:.4} mm off the line", p.kerf_offset()),
+    };
+    let kept = match p.side {
+        WireSide::Centre => "no side kept - the kerf burns both sides (#3216)".to_owned(),
+        _ => format!("the {} side kept", if p.side == WireSide::Left { "right" } else { "left" }),
+    };
     vec![
         format!(
-            "wire EDM: open run, kerf on the {} of travel - the wire runs {:.4} mm off the line (wire radius {:.4} + spark gap {:.4}{cond}); kerf width {:.4} mm, the {} side kept",
+            "wire EDM: open run, kerf on the {} of travel - the wire runs {off} (wire radius {:.4} + spark gap {:.4}{cond}); kerf width {:.4} mm, {kept}",
             p.side.word(),
-            p.kerf_offset(),
             p.wire_diameter * 0.5,
             p.gap,
             p.kerf_width(),
-            if p.side == WireSide::Left { "right" } else { "left" }
         ),
         format!(
             "wire EDM: threaded outside the stock at X{:.3} Y{:.3} and run out at X{:.3} Y{:.3}, each {:.3} mm clear of the stock's edge past the kerf; no start hole, no return",

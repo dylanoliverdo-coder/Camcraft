@@ -10,6 +10,7 @@
 //! (#3180).
 
 use crate::cl::{Move, Toolpath};
+use crate::dxf::ZERO_LENGTH_SEGMENT;
 use crate::geo2d::{Loop, Point2};
 use crate::machining2d::GenError;
 use crate::sketch_data::SketchData;
@@ -27,7 +28,18 @@ const ANNOTATIONS: [&str; 3] = ["TEXT", "MTEXT", "DIMENSION"];
 /// wire cannot be checked: refused by name.
 pub(super) fn annotations(data: &SketchData) -> Result<usize, String> {
     let mut ignored: usize = 0;
+    // #5610: a repeated polyline vertex the reader skipped is a point of the outline itself:
+    // nothing to clear, and no annotation.
+    let points = data
+        .summary()
+        .skipped
+        .get(ZERO_LENGTH_SEGMENT)
+        .copied()
+        .unwrap_or(0);
     for (kind, n) in &data.summary().skipped {
+        if kind == ZERO_LENGTH_SEGMENT {
+            continue;
+        }
         if !ANNOTATIONS.contains(&kind.as_str()) {
             return Err(format!(
                 "the DXF import skipped {n} {kind} entit{} whose clearance from the wire cannot be checked",
@@ -36,7 +48,7 @@ pub(super) fn annotations(data: &SketchData) -> Result<usize, String> {
         }
         ignored = ignored.saturating_add(*n);
     }
-    if ignored != data.skipped_total() {
+    if ignored.saturating_add(points) != data.skipped_total() {
         return Err("the DXF import skipped entities whose clearance from the wire cannot be checked".into());
     }
     Ok(ignored)

@@ -73,7 +73,7 @@ fn a_collision_of_works_that_are_not_neighbours_names_the_pair() {
     let dir = temp.path().join("TRIO20");
     let why = export_group_with_review(&jobs, &dir, "TRIO20", 1.0).unwrap_err();
     assert!(
-        why.contains("TRIO201 and TRIO203 share a cutting area"),
+        why.contains("CUT1 and CUT3 share a cutting area"),
         "{why}"
     );
     assert!(why.contains("every pair of works"), "{why}");

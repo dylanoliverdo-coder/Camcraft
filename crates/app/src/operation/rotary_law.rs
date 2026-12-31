@@ -21,6 +21,29 @@ use super::types::OpParams;
 const CELL: f64 = 0.25;
 const STEP: f64 = 0.25;
 
+/// #7409: the radial allowance law (f) grows the part by - the stock
+/// to leave of the rotary ball kinds (Rotary Parallel, Flow, Guided),
+/// and #8072 of 3D Finish, whose flat and bull-nose cutters refuse one;
+/// 0 for every other kind, Rotary Offset's ladder included (its leave
+/// is a shelf the rough's own verdict reads as before).
+pub(crate) fn ball_leave_of(params: &OpParams) -> f64 {
+    match params {
+        OpParams::RotaryParallel { stock_to_leave, .. }
+        | OpParams::RotaryFlow { stock_to_leave, .. }
+        | OpParams::RotaryGuided { stock_to_leave, .. }
+        | OpParams::Finish3D { stock_to_leave, .. } => *stock_to_leave,
+        _ => 0.0,
+    }
+}
+
+/// #7409, #8072: the verdict note of a ball program that law (f) judged
+/// against the part grown by its allowance. It reads the very context
+/// verify ran with, so the note is there only when that law took the
+/// grown part (`verify::rotary_ball_leave`, `verify::finish_ball_leave`).
+pub(super) fn grown_part_note(ctx: &verify::VerifyContext) -> Option<String> {
+    verify::rotary_ball_leave(ctx).or_else(|| verify::finish_ball_leave(ctx)).map(|s| format!("verify: judged against the part grown by the {s:.3} mm stock to leave"))
+}
+
 /// The rotary kinds' finish budget (their `tolerance`), None for every
 /// other kind - which is exactly where this law does not run.
 pub(super) fn rotary_tolerance(params: &OpParams) -> Option<f64> {
@@ -30,8 +53,27 @@ pub(super) fn rotary_tolerance(params: &OpParams) -> Option<f64> {
         | OpParams::RotaryOffset { tolerance, .. }
         // The flow band's scallop budget (#2826): the same radial
         // field judges its passes and cylinders.
-        | OpParams::RotaryFlow { tolerance, .. } => Some(*tolerance),
+        | OpParams::RotaryFlow { tolerance, .. }
+        // #6462: the guided passes' budget, the same radial field.
+        | OpParams::RotaryGuided { tolerance, .. } => Some(*tolerance),
         _ => None,
+    }
+}
+
+/// The line the radial law reads about: the job's own, else the fit.
+pub(super) fn axis_or_fit(axis: Option<&verify::RotaryAxis>, part: &[Triangle]) -> Option<verify::RotaryAxis> {
+    axis.copied()
+        .or_else(|| crate::multiaxis::axis::fit(part).ok().map(|ax| verify::RotaryAxis { origin: ax.origin, dir: [ax.dir.x, ax.dir.y, ax.dir.z] }))
+}
+
+/// How the radial law samples and what it excuses, for a rotary kind's
+/// `tolerance` on a model `excess` coarser than promised.
+pub(super) fn law_of(tolerance: f64, excess: f64) -> verify::RotaryLaw {
+    verify::RotaryLaw {
+        cell: CELL,
+        step: STEP,
+        allow: tightened(GOUGE_TOL, excess),
+        rapid_allow: tightened(tolerance.max(GOUGE_TOL), excess),
     }
 }
 
@@ -42,6 +84,8 @@ pub(super) fn rotary_tolerance(params: &OpParams) -> Option<f64> {
 /// `None` (a selection source, a refused fit) falls back to today's
 /// own fit here, which fails closed as a Gouge at the first cut,
 /// never a silent pass.
+/// `round` is the bar that a declared round `stock` is: the law reads it in
+/// place of the mesh, which stands inside it (#9852).
 /// `excess` is the judged model's chord error past the import promise
 /// (`Material::excess`): each allowance shrinks by it while a positive
 /// one is left - past that the program gate refuses the operation
@@ -50,28 +94,13 @@ pub(super) fn rotary_into(
     warns: &mut Vec<Warning>,
     path: &crate::cl::Toolpath,
     part: &[Triangle],
-    stock: Option<&[Triangle]>,
+    (stock, round): (Option<&[Triangle]>, Option<verify::RoundBar>),
     cutter: &verify::Cutter,
     (tolerance, excess): (f64, f64),
     axis: Option<&crate::verify::RotaryAxis>,
 ) {
-    let hits = match axis
-        .map(|a| verify::RotaryAxis { origin: a.origin, dir: a.dir })
-        .or_else(|| crate::multiaxis::axis::fit(part).ok().map(|ax| verify::RotaryAxis { origin: ax.origin, dir: [ax.dir.x, ax.dir.y, ax.dir.z] }))
-    {
-        Some(ax) => verify::rotary_hits(
-            path,
-            &ax,
-            stock,
-            part,
-            cutter,
-            &verify::RotaryLaw {
-                cell: CELL,
-                step: STEP,
-                allow: tightened(GOUGE_TOL, excess),
-                rapid_allow: tightened(tolerance.max(GOUGE_TOL), excess),
-            },
-        ),
+    let hits = match axis_or_fit(axis, part) {
+        Some(ax) => verify::rotary_hits_in(path, &ax, (stock, round), part, cutter, &law_of(tolerance, excess)),
         None => {
             tracing::warn!("rotary verdict: no axis can be read for the radial law; the path is not judged clean");
             path.moves

@@ -24,11 +24,12 @@ fn selected_at(root: &Path, file: &str, krate: &str) -> Vec<String> {
     got
 }
 
+/// The wide plan (#3557): it holds each suite that a Gate map selects, without the limit of the PR plan.
 fn planned_at(root: &Path, file: &str) -> Plan {
     let changed = vec![file.to_string()];
     let hunks = |_: &str| -> Vec<String> { Vec::new() };
     let diff = Diff { changed: &changed, untracked: &[], hunks: &hunks, before: &|_| None };
-    let Ok(Quick::Plan(p)) = quick::plan(root, &diff, false) else { panic!("{file} did not plan") };
+    let Ok(Quick::Plan(p)) = quick::plan_with(root, &diff, false, true) else { panic!("{file} did not plan") };
     p
 }
 
@@ -244,8 +245,9 @@ fn post_change_selects_the_post_dialect_suites() {
     let got = selected("crates/post/src/post/mod.rs", "app");
     assert!(got.iter().any(|b| b == "conformance"), "conformance missing from {got:?}");
     // #921 / #926: fanuc_post and the heidenhain / doosan suites live in camcraft-post, so a post change selects them there.
+    // #3188: they are modules of the `script_dialects` and `script_cycles` directory suites.
     let own = selected("crates/post/src/post/mod.rs", "post");
-    for must in ["fanuc_post", "heidenhain_cycles", "heidenhain_block_form", "doosan_dnm_post"] {
+    for must in ["script_dialects", "script_cycles"] {
         assert!(own.iter().any(|b| b == must), "{must} missing from {own:?}");
     }
     assert!(count("crates/post/src/post/mod.rs", "app") >= 20, "post change selects too few app suites");
@@ -257,7 +259,7 @@ fn post_submodule_change_narrows_but_still_selects() {
     let got = selected("crates/post/src/post/engine.rs", "app");
     assert!(!got.is_empty());
     let own = selected("crates/post/src/post/engine.rs", "post");
-    assert!(own.iter().any(|b| b == "heidenhain_cycles"), "{own:?}");
+    assert!(own.iter().any(|b| b == "script_cycles"), "{own:?}");
 }
 
 #[test]
@@ -339,10 +341,11 @@ fn no_gate_map_names_a_moved_module_as_app() {
 #[test]
 fn moved_suites_live_in_their_owner_crate_and_not_in_app() {
     let owners: [(&str, &[&str]); 5] = [
-        ("post", &["heidenhain_arc_centre", "heidenhain_block_form", "heidenhain_cycles", "probe_spindle",
-            "probe_spindle_stop", "comment_escape", "lathe_post_refusals", "doosan_dnm_post"]),
-        ("sim", &["boundary_walls", "real_tip"]),
-        ("motion", &["arcs"]),
+        // #3188: the moved post and sim files are modules of these directory suites.
+        ("post", &["script_dialects", "script_cycles", "script_probe"]),
+        ("sim", &["gouge_laws", "reach_laws"]),
+        // #3189: `arcs` is a module of the `contour2d` directory suite.
+        ("motion", &["contour2d"]),
         ("cl", &["origin_approach"]),
         ("app", &[]),
     ];
@@ -356,7 +359,9 @@ fn moved_suites_live_in_their_owner_crate_and_not_in_app() {
             if krate != "motion" {
                 assert!(!motion.iter().any(|b| b == n), "{n} still in crates/motion/tests");
             }
-            let src = scan::read(&root().join(format!("crates/{krate}/tests/{n}.rs")));
+            let sources = crate::suites::sources(&crate::suites::entry(&root(), krate, n)).unwrap_or_default();
+            assert!(!sources.is_empty(), "{n}: no suite sources");
+            let src: String = sources.iter().map(|s| scan::read(&s.path)).collect();
             assert!(!src.contains("camcraft_app"), "{n} imports camcraft_app");
         }
     }

@@ -3,7 +3,7 @@
 //! Provenance: our own domain model, following the same command pattern
 //! as the import/stock siblings.
 
-use flecs_ecs::prelude::{ComponentId, World};
+use flecs_ecs::prelude::{ComponentId, Entity, World};
 
 use crate::commands::{Command, CommandError};
 use crate::model;
@@ -16,8 +16,13 @@ use crate::schema::{Operation, Toolpath};
 /// success carries its finished output as inert fields.
 pub struct GenerateOperation {
     name: String,
+    /// #4444 S2: the entity that staged; a re-created operation of the
+    /// same name is a different target.
+    entity: Entity,
     prev_operation: Operation,
     prev_cache: Option<Toolpath>,
+    /// #4480: a success removes the failure record; undo puts it back.
+    prev_failure: Option<operation::GenFailure>,
     next_operation: Operation,
     output: Toolpath,
 }
@@ -29,10 +34,12 @@ pub struct GenerateOperation {
 /// stages all and finishes in parallel, and because a constructor
 /// never writes the world, that batch is byte-identical to the serial
 /// loop it replaces.
-struct Staged {
-    name: String,
+pub(super) struct Staged {
+    pub(super) name: String,
+    entity: Entity,
     prev_operation: Operation,
     prev_cache: Option<Toolpath>,
+    prev_failure: Option<operation::GenFailure>,
     job: operation::GenJob,
     stamp: Option<operation::GenStamp>,
 }
@@ -42,6 +49,10 @@ struct Staged {
 /// carried it to world) keeps it, so the UI can show where.
 fn machining(name: &str, e: &crate::machining2d::GenError) -> CommandError {
     let msg = format!("{name}: {e}");
+    // #6442: a refusal that names its field keeps it.
+    if let Some(field) = e.field() {
+        return CommandError::MachiningField { msg, field };
+    }
     // #261 part 3: the moves built before the refusal ride it, display-only.
     if let Some(ghost) = e.ghost() {
         return CommandError::MachiningGhost { msg, at: e.location(), ghost: ghost.clone() };
@@ -52,32 +63,98 @@ fn machining(name: &str, e: &crate::machining2d::GenError) -> CommandError {
     }
 }
 
-fn stage_generation(world: &World, name: &str) -> Result<Staged, CommandError> {
+impl CommandError {
+    /// The label of the page field that a refused generation names (#6442), if any.
+    #[must_use]
+    pub fn field(&self) -> Option<&'static str> {
+        match self {
+            CommandError::MachiningField { field, .. } => Some(field),
+            _ => None,
+        }
+    }
+}
+
+/// #7121: `result` of a job on this thread, or the cancel refusal when a
+/// verifier scan of the job was cut short (`camcraft_sim::stop`). Such a
+/// job has no complete verdict, so nothing of it is kept.
+fn refuse_cut_short<T>(name: &str, result: Result<T, CommandError>) -> Result<T, CommandError> {
+    if camcraft_sim::stop::cut_short() {
+        return Err(machining(name, &crate::machining2d::GenError::Cancelled));
+    }
+    result
+}
+
+pub(super) fn stage_generation(world: &World, name: &str) -> Result<Staged, CommandError> {
     let Some(entity) = model::find_by_name(world, name) else {
         return Err(CommandError::NotFound(name.to_string()));
     };
-    let prev_operation = model::operation_of(world, &entity)
+    let prev_operation = model::stored_operation_of(world, &entity)
         .ok_or_else(|| CommandError::Invalid(format!("'{name}' is not an operation")))?;
+    // #8206: a setup reference that gives no frame to generate in.
+    if let Some(why) = crate::posting::missing_setup_problem(world, name, &entity) {
+        return Err(CommandError::Machining(why));
+    }
+    // #8206: a profile source of a gone setup cuts in the frame of
+    // nothing - the generation refuses by name before it stages.
+    if let Some(why) = crate::posting::profile_source_problem(world, &prev_operation) {
+        return Err(CommandError::Machining(why));
+    }
     // M10.1 C: a tool gone or of the wrong family blocks generation by
     // name, before the generator runs - the generators' shape doors stay
     // the backstop behind this one, never the first word.
     if let Some(why) = operation::tool_gate::tool_problem(world, name, &prev_operation) {
         return Err(CommandError::Machining(why));
     }
+    // A stock that nobody confirmed starts no cut (`stock_proposal`).
+    if let Some(why) = crate::stock_proposal::problem(world, prev_operation.setup.as_deref()) {
+        return Err(CommandError::Machining(format!("{name}: {why}")));
+    }
     let prev_cache = model::toolpath_of(world, &entity);
-    let job = operation::collect_job(world, &prev_operation, name).map_err(|e| machining(name, &e))?;
-    let stamp = operation::op_stamp(world, &prev_operation, name);
+    // The path and its stamp are those of the feeds that run (`open_feeds`).
+    let runs = crate::open_feeds::running(world, prev_operation.clone(), crate::open_feeds::of(world, &entity));
+    let job = operation::collect_generating(world, &runs, name).map_err(|e| machining(name, &e))?;
+    let stamp = operation::op_stamp(world, &runs, name);
     Ok(Staged {
         name: name.to_string(),
+        entity,
         prev_operation,
         prev_cache,
+        prev_failure: operation::failure_of(world, &entity),
         job,
         stamp,
     })
 }
 
 impl Staged {
-    fn finish(self) -> Result<GenerateOperation, CommandError> {
+    /// #6955: `finish` with `cancel` and `progress` installed on this
+    /// thread. A batch round calls it inside each of its parallel tasks,
+    /// so each worker thread has its own scopes. Only a result marks the
+    /// progress complete.
+    pub(super) fn finish_watched(
+        self,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        progress: std::sync::Arc<camcraft_motion::progress::Progress>,
+    ) -> Result<GenerateOperation, CommandError> {
+        let _sink = camcraft_motion::progress::Scope::install(std::sync::Arc::clone(&progress));
+        let result = self.finish_cancellable(cancel);
+        if result.is_ok() {
+            progress.complete();
+        }
+        result
+    }
+
+    /// #3035: `finish` with `cancel` as this thread's cancel flag. #7121:
+    /// the verifier reads the same flag in its plane scan. A scan that the
+    /// flag cut short is not a verdict, so its job is refused as cancelled
+    /// here, whatever it built.
+    fn finish_cancellable(self, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<GenerateOperation, CommandError> {
+        let _flag = camcraft_motion::cancel::Scope::install(std::sync::Arc::clone(&cancel));
+        let _stop = camcraft_sim::stop::Scope::install(cancel);
+        let name = self.name.clone();
+        refuse_cut_short(&name, self.finish())
+    }
+
+    pub(super) fn finish(self) -> Result<GenerateOperation, CommandError> {
         let (path, warnings) = operation::run_job(self.job).map_err(|e| machining(&self.name, &e))?;
         let stamp = self.stamp.ok_or_else(|| {
             CommandError::Machining(format!(
@@ -91,8 +168,10 @@ impl Staged {
         };
         Ok(GenerateOperation {
             name: self.name,
+            entity: self.entity,
             prev_operation: self.prev_operation,
             prev_cache: self.prev_cache,
+            prev_failure: self.prev_failure,
             next_operation,
             output: Toolpath::new(path, warnings),
         })
@@ -114,11 +193,24 @@ impl GenerateOperation {
     /// when the generation was staged. A background generation that lands
     /// after an edit, an undo or a delete of its operation is discarded:
     /// applying it would write old parameters over the user's newer ones.
+    /// #4480: the failure record too - a refusal that was undone, then
+    /// redone while the run was out, would otherwise be lost to the undo
+    /// of this success (it restores the record as it was at staging).
+    /// #4444 S2: also the same entity (a deleted and re-created operation
+    /// of the same name is a new target), and the same inputs stamp (a tool,
+    /// stock, geometry or predecessor edit that leaves the operation record
+    /// as it was still makes the result stale). The stamp runs last: it is
+    /// the one check that reads more than this operation.
     #[must_use]
     pub fn still_current(&self, world: &World) -> bool {
         model::find_by_name(world, &self.name).is_some_and(|e| {
-            model::operation_of(world, &e).as_ref() == Some(&self.prev_operation)
-                && model::toolpath_of(world, &e) == self.prev_cache
+            e == self.entity
+                && model::operation_of(world, &e).is_some_and(|op| {
+                    model::stored_operation_of(world, &e).as_ref() == Some(&self.prev_operation)
+                        && model::toolpath_of(world, &e) == self.prev_cache
+                        && operation::failure_of(world, &e) == self.prev_failure
+                        && operation::op_stamp(world, &op, &self.name) == self.next_operation.stamp
+                })
         })
     }
 }
@@ -140,9 +232,47 @@ impl StagedGeneration {
         &self.0.name
     }
 
+    /// The stamp of the inputs this generation read, when it staged. A
+    /// failure of the run is a record about these inputs (#4480).
+    #[must_use]
+    pub fn inputs_stamp(&self) -> Option<operation::GenStamp> {
+        self.0.stamp
+    }
+
+    /// #4444 S2: what this run read, for the record of its refusal: the
+    /// inputs stamp and the entity that staged.
+    #[must_use]
+    pub fn read(&self) -> super::GenRead {
+        super::GenRead::Staged { stamp: self.0.stamp, entity: self.0.entity }
+    }
+
     /// Run the generator, verification and stamp on the staged job.
     pub fn finish(self) -> Result<GenerateOperation, CommandError> {
         self.0.finish()
+    }
+
+    /// #3035: [`finish`](Self::finish) with `cancel` as this thread's
+    /// cancel flag. When the flag is set, the job stops at its next cancel
+    /// point and refuses with no path.
+    pub fn finish_cancellable(self, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<GenerateOperation, CommandError> {
+        self.0.finish_cancellable(cancel)
+    }
+
+    /// #4444: [`finish_cancellable`](Self::finish_cancellable) that also
+    /// counts its steps into `progress`, which another thread reads live.
+    /// Only a result marks the progress complete: a refusal or a cancel
+    /// leaves it below 100 %.
+    pub fn finish_watched(
+        self,
+        cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        progress: std::sync::Arc<camcraft_motion::progress::Progress>,
+    ) -> Result<GenerateOperation, CommandError> {
+        let _sink = camcraft_motion::progress::Scope::install(std::sync::Arc::clone(&progress));
+        let result = self.finish_cancellable(cancel);
+        if result.is_ok() {
+            progress.complete();
+        }
+        result
     }
 }
 
@@ -155,6 +285,7 @@ impl Command for GenerateOperation {
         entity
             .entity_view(world)
             .set(self.output.clone());
+        entity.entity_view(world).remove(operation::GenFailure::entity_id(world));
     }
 
     fn invert(&self, world: &World) {
@@ -162,6 +293,14 @@ impl Command for GenerateOperation {
             return;
         };
         entity.entity_view(world).set(self.prev_operation.clone());
+        match &self.prev_failure {
+            Some(f) => {
+                entity.entity_view(world).set(f.clone());
+            }
+            None => {
+                entity.entity_view(world).remove(operation::GenFailure::entity_id(world));
+            }
+        }
         match &self.prev_cache {
             Some(cache) => {
                 entity.entity_view(world).set(cache.clone());
@@ -178,154 +317,39 @@ impl Command for GenerateOperation {
     }
 }
 
-/// The M3.1 payoff command: one click brings the job current after a
-/// model revision, instead of rebuilding it op by op. Construction
-/// decides everything - it finds the Stale operations in program order
-/// and runs each generator exactly as `GenerateOperation` would
-/// (validate early, errors still land here) - so `apply` and `invert`
-/// are the batch's pure writes. An operation whose regeneration fails is
-/// SKIPPED, not fatal: one broken pick must not block the rest of the
-/// job (never crash, never gouge - the failed op keeps its old cache and
-/// its STALE tag, honestly). Undo inverts the whole batch in reverse,
-/// one undo unit for one user action, and operations that were only
-/// skipped were never touched, so nothing needs restoring for them.
-pub struct RegenerateAll {
-    parts: Vec<GenerateOperation>,
-    skipped: Vec<(String, String)>,
-}
+#[cfg(test)]
+mod field_tests {
+    use super::*;
+    use crate::machining2d::GenError;
 
-impl RegenerateAll {
-    /// Runs every stale operation's generator against the current world.
-    /// `Never` and `Ok` operations are left alone - this command is for
-    /// what a revision invalidated, not for first-time generation.
-    ///
-    /// Rounds (#145): an op whose verdict reads the program ahead (#109)
-    /// is stamped against its predecessors' cached paths, so one frozen
-    /// batch would leave it Stale behind a predecessor regenerated in
-    /// the same batch. Each round stages the Stale ops in program order
-    /// (M5.3 B: all world reads first, then the jobs through rayon,
-    /// ordered), then writes its results so the next round reads them;
-    /// the loop stops when nothing new is Stale, capped at the op count.
-    /// When construction ends every write is inverted in reverse, so the
-    /// world is untouched until `apply` replays the whole batch - one
-    /// undo unit. An op still Stale at the cap is named in `skipped`.
-    pub fn new(world: &World) -> Self {
-        let mut parts: Vec<GenerateOperation> = Vec::new();
-        let mut skipped: Vec<(String, String)> = Vec::new();
-        let cap = crate::setup::operation_order(world).len().max(1);
-        let mut rounds = 0;
-        while rounds < cap {
-            let (round, staged_any) = Self::round(world, &mut skipped);
-            rounds += 1;
-            // Stop only when nothing was STAGED (#153 re-review): a round
-            // whose every job refused still frees the ops it deferred -
-            // a refusal is final, so they run next round against the
-            // world as it stands.
-            if !staged_any {
-                break;
-            }
-            for part in &round {
-                part.apply(world);
-            }
-            parts.extend(round);
-        }
-        // Still Stale after the cap (a cycle no order converges): named,
-        // never silent - the post refuses it anyway.
-        for (name, entity) in crate::setup::operation_order(world) {
-            if operation::status_of(world, &entity) == operation::OpStatus::Stale
-                && !skipped.iter().any(|(n, _)| *n == name)
-            {
-                skipped.push((name, format!("still stale after {rounds} regeneration round(s)")));
-            }
-        }
-        for part in parts.iter().rev() {
-            part.invert(world);
-        }
-        RegenerateAll { parts, skipped }
-    }
-
-    /// One round: every Stale op not yet refused, staged in program
-    /// order against the world as it stands, finished in parallel. An op
-    /// that reads the program ahead waits for a later round when an op
-    /// ahead of it in its setup is staged in this one (#153 review N1):
-    /// it would be stamped against that op's old path and re-run, so
-    /// each op generates once and setups still run side by side.
-    /// The bool says whether anything was staged (or refused at the
-    /// stage door) this round - the loop's progress signal.
-    fn round(world: &World, skipped: &mut Vec<(String, String)>) -> (Vec<GenerateOperation>, bool) {
-        let mut staged = Vec::new();
-        let mut staged_setups: Vec<Option<String>> = Vec::new();
-        let mut attempted = false;
-        for (name, entity) in crate::setup::operation_order(world) {
-            if operation::status_of(world, &entity) != operation::OpStatus::Stale
-                || skipped.iter().any(|(n, _)| *n == name)
-            {
-                continue;
-            }
-            let Some(op) = model::operation_of(world, &entity) else {
-                continue;
-            };
-            let setup = crate::setup::effective(world, op.setup.as_deref());
-            if operation::reads_prior(&op.params) && staged_setups.contains(&setup) {
-                continue; // its program ahead moves this round
-            }
-            attempted = true;
-            match stage_generation(world, &name) {
-                Ok(job) => {
-                    staged.push(job);
-                    staged_setups.push(setup);
-                }
-                Err(err) => skipped.push((name, err.to_string())),
-            }
-        }
-        use rayon::prelude::*;
-        let results: Vec<(String, Result<GenerateOperation, CommandError>)> = staged
-            .into_par_iter()
-            .map(|job| {
-                let name = job.name.clone();
-                (name, job.finish())
-            })
-            .collect();
-        let mut parts = Vec::new();
-        for (name, result) in results {
-            match result {
-                Ok(part) => parts.push(part),
-                Err(err) => skipped.push((name, err.to_string())),
-            }
-        }
-        (parts, attempted)
-    }
-
-    /// Nothing will be written: the UI skips the history entirely then.
-    pub fn is_empty(&self) -> bool {
-        self.parts.is_empty()
-    }
-
-    /// How many distinct operations the batch regenerates (an op a
-    /// later round re-ran counts once).
-    pub fn regenerated(&self) -> usize {
-        let mut names: Vec<&str> = self.parts.iter().map(|p| p.name.as_str()).collect();
-        names.sort_unstable();
-        names.dedup();
-        names.len()
-    }
-
-    /// The names whose generators refused, with the refusal text.
-    pub fn skipped(&self) -> &[(String, String)] {
-        &self.skipped
+    /// #6442: a refusal that names its field keeps it in the command's
+    /// error, and still reads as every other generation refusal.
+    #[test]
+    fn a_field_refusal_keeps_its_field_in_the_command_error() {
+        let e = machining("Chamfer1", &GenError::invalid_field("the side is undecided", "Side"));
+        assert_eq!(e.field(), Some("Side"));
+        assert_eq!(e.to_string(), "could not generate the toolpath: Chamfer1: invalid machining parameters: the side is undecided");
+        let plain = machining("Chamfer1", &GenError::Invalid("x".into()));
+        assert_eq!(plain.field(), None);
     }
 }
 
-impl Command for RegenerateAll {
-    fn apply(&self, world: &World) {
-        for part in &self.parts {
-            part.apply(world);
-        }
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    fn invert(&self, world: &World) {
-        for part in self.parts.iter().rev() {
-            part.invert(world);
+    /// #7121: a job whose verifier scan was cut short is refused as
+    /// cancelled, also when the job itself gave a result. A job that no
+    /// stop cut short keeps its result, with the flag set or clear.
+    #[test]
+    fn a_job_whose_scan_was_cut_short_is_refused_as_cancelled() {
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let _stop = camcraft_sim::stop::Scope::install(flag);
+        assert!(refuse_cut_short("Op", Ok(7)).is_ok_and(|v| v == 7), "no scan read the flag");
+        assert!(camcraft_sim::stop::requested(), "a scan reads the flag and ends early");
+        match refuse_cut_short("Op", Ok(7)) {
+            Err(CommandError::Machining(msg)) => assert_eq!(msg, "Op: generation cancelled before it finished"),
+            other => panic!("a result of a scan that was cut short: {other:?}"),
         }
     }
 }

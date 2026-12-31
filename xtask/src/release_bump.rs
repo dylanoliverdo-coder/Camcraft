@@ -4,6 +4,7 @@
 //! Provenance: our own release law (AGENTS.md "Commits and Releases", #272), ported from
 //! scripts/release.ps1 phases 1 and 3 (#749); Cargo.lock's format per the Cargo book ("Cargo.lock").
 
+use crate::release_notes_fmt::header_version;
 use crate::scan::re;
 
 /// Files a cut may find changed before it starts: it commits them itself.
@@ -21,7 +22,8 @@ pub fn unexpected_changes(porcelain: &str) -> Vec<String> {
 
 /// RELEASE_NOTES.md keeps every release, newest first; release.yml's publish job takes everything
 /// before the first `---` line as this version's notes. The section must be there, be this version's
-/// and not be empty (#272). The section's line count on success.
+/// and not be empty (#272), and no older version may stand in it (#9491). The section's line count on
+/// success.
 pub fn check_notes(text: &str, version: &str) -> Result<usize, String> {
     let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
     let end = lines.iter().position(|l| *l == "---").ok_or_else(|| {
@@ -38,7 +40,18 @@ pub fn check_notes(text: &str, version: &str) -> Result<usize, String> {
     if lines.get(1..end).unwrap_or_default().join("\n").trim().is_empty() {
         return Err(format!("RELEASE_NOTES.md's {version} section is empty"));
     }
+    one_version_on_top(&lines)?;
     Ok(end - 1)
+}
+
+/// The text before the first `---` of `lines` is one version. With the `---` between two versions
+/// missing, the release page of the new version also shows the older one (#9491).
+pub fn one_version_on_top(lines: &[&str]) -> Result<(), String> {
+    let starts_a_version = |l: &str| l.starts_with("# ") && header_version(l).is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()));
+    let second = lines.iter().enumerate().skip(1).take_while(|(_, l)| **l != "---").find(|(_, l)| starts_a_version(l));
+    second.map_or(Ok(()), |(n, l)| {
+        Err(format!("RELEASE_NOTES.md line {}: '{l}' starts an older version before the first '---': put a '---' line before it", n + 1))
+    })
 }
 
 /// `[workspace.package] version = "..."` set to `new`: (old version, new text). Everything else in the

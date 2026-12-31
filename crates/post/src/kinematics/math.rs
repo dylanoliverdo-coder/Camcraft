@@ -200,6 +200,8 @@ pub fn validate_trunnion(cfg: &AcTrunnionConfig) -> Result<ValidatedTrunnion, Ki
         wcs_offset,
         work_datum,
         sign: cfg.sign,
+        sign_a: cfg.a.sign.unwrap_or(cfg.sign),
+        sign_c: cfg.c.sign.unwrap_or(cfg.sign),
         pole_sin_tol,
         weight_a,
         weight_c,
@@ -259,8 +261,8 @@ pub(crate) fn forward_machine_validated(
     let a_cmd = ensure_finite_scalar(a_deg, "a_deg")?;
     let c_cmd = ensure_finite_scalar(c_deg, "c_deg")?;
 
-    let phi_a = v.sign.factor() * (a_cmd - v.a.zero_offset_deg).to_radians();
-    let phi_c = v.sign.factor() * (c_cmd - v.c.zero_offset_deg).to_radians();
+    let phi_a = v.sign_a.factor() * (a_cmd - v.a.zero_offset_deg).to_radians();
+    let phi_c = v.sign_c.factor() * (c_cmd - v.c.zero_offset_deg).to_radians();
 
     let p_c_rot = rodrigues(v.c_unit, phi_c, add(tip, v.wcs_offset));
     let p_in_a = add(v.c_offset, p_c_rot);
@@ -289,8 +291,8 @@ pub(crate) fn forward_part_validated(
     let a_cmd = ensure_finite_scalar(machine.a_deg, "machine a_deg")?;
     let c_cmd = ensure_finite_scalar(machine.c_deg, "machine c_deg")?;
 
-    let phi_a = v.sign.factor() * (a_cmd - v.a.zero_offset_deg).to_radians();
-    let phi_c = v.sign.factor() * (c_cmd - v.c.zero_offset_deg).to_radians();
+    let phi_a = v.sign_a.factor() * (a_cmd - v.a.zero_offset_deg).to_radians();
+    let phi_c = v.sign_c.factor() * (c_cmd - v.c.zero_offset_deg).to_radians();
 
     let p_mach = add(xyz, v.work_datum);
     let p_in_a = rodrigues(v.a_unit, -phi_a, sub(p_mach, v.a_pivot));

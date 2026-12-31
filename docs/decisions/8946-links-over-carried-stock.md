@@ -1,0 +1,27 @@
+## #8946 - A 2D program that is held for a link through stock posts with its links over the clearance plane
+
+**What was decided.**
+- The motion planner does not change. The plan of a 2D Pocket, 2D Offset, 2D Adaptive, Circular or 2D Contour is made and judged as before. A plan that posts goes out as it is.
+- Where the rapid law finds a rapid in the stock (`RapidInStock`), each link of the finished path that crosses under the clearance plane goes straight up to that plane, across, and straight down by a rapid to its own end point (`operation/lifted_links.rs`). The cuts, their order, each entry and each end point stay.
+- All the laws of a finished path then judge the lifted path. It goes out only where nothing in it holds the post, and where it has no finding that the plan does not have at the same move. In each other case the plan goes out as it is, with its own findings, and the post holds it as before.
+- **Each crossing link is lifted, not only the links that the law names.** The rapid law reads the disc of the tool at points (`crates/sim/src/verify/rapids.rs` states the bound). It can read past a sliver of stock. With only the named links lifted, 8 of about 50 programs that our own reader read posted with an unnamed link through such a sliver (0.1 to 14.5 mm high, 0.015 to 0.3 mm2). A program that was held did not cut air there before, so it must not post with that link. No link is lifted where the clearance plane is under the top of the stock block, so a lifted link crosses over all of the stock. A lifted path has no sideways rapid under that plane. So the cusps of a bull-nose, which the rapid law does not see (#9658, it takes each cut as the cut of a flat end), cannot stand in a link of it.
+- **Each way down is read over the whole disc of the tool** (`operation/way_down.rs`). The lifted path goes out only where the column under the tool is open at each place where a rapid comes down under the top of the stock: each square of the disc, down to a half side of 0.002 mm, was taken whole by one cut before it (read with the corner radius of the tool), or by a cell of the stock ahead that is surely cut. A hair of stock at the rim closes the way too, where the stock is a box. The stock of a model is read at the centres of the cells, so this reading does not see a rib between two centres; there the rapid law holds the job, because it reads the faces of the model. Without this reading, 10 of 339 programs came down through stock that the rapid law does not name: 3 through a sliver (1.5 to 9.8 mm high, 0.009 to 0.026 mm2) and 7 through a hair at the rim. The plan has the same end points, but the post holds the plan.
+- An operation that a pattern folder copies keeps its plan: the laws read a path at its own place, not at the copies. A folder that cuts at the place of the operation only copies nothing. An operation that a folder copies after it was lifted is Stale (`at_a_copy` reads the note of the lifted path), so it cannot post before it is made again as the plan.
+- **Saved paths.** There is no stamp salt. A saved program that posts stays as it is and is not Stale. A saved program that is held cannot post; Generate on the operation, or on the whole program, makes it again and lifts it. "Regenerate stale" does not, because the operation is not Stale. This is the rule of #8889 in the other direction: a salt would make programs Stale that do not change.
+
+**Why.**
+- Seven earlier versions of this change planned the operation again with other link planes and compared the two plans. Another plane gives another entry, and another entry gives other cuts. Each version let a program post that cut something the plan of before did not cut; the last one cut up to 13.7 mm deep on a pattern copy in a program that was held. A path with the same cuts needs no such comparison.
+
+**What was considered and dropped.**
+- To cross a little over the stock and not at the clearance plane: dropped. It needs a reading of the highest stock under each link. The clearance plane is a height that the program already uses, so the machine travel does not change.
+- To feed down to the end point where stock stands in that column: dropped. It is a feed that the plan does not have. These programs stay held.
+- To read each sliver exactly in the rapid law itself: not done here. It would change the verdict on programs that post now.
+
+**What stays held (open under #8946).**
+- A program with a link that ends on standing stock, a sliver or a hair of it included. The rectangle that was measured on the issue (Zigzag) is one: its pass along the wall starts 0.014 mm beside the end of a row.
+- An operation that a pattern folder copies, one in a tilted (3+2) setup or on a mill-turn machine, and a link inside a span with cutter compensation.
+- A program with its clearance plane under the top of the stock block, and a first approach that goes down into the stock.
+
+**Cost to change later.**
+- Small. Two modules and one call around the laws of an untilted path in `generate.rs`. Nothing else reads it but the stamp status.
+- `operation/way_down.rs` stays in `app`, though it reads none of the five of "`app` holds the document" (`docs/process/code.md`): it imports `super::lifted_links::Lifts` and `super::fixture_route::rapid_runs`, which are items of `app`, as `air_stock.rs` and `prior_reread.rs` also stand there with work on values only. A move to `camcraft-sim`, which owns `Dexel`, takes `Lifts` and `rapid_runs` along; `lifted_links.rs` and `fixture_route.rs` then import them from there.

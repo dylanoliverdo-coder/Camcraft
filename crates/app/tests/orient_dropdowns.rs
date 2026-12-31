@@ -13,21 +13,22 @@
 //!
 //! Gate map (#771): covers app::pick::cylinder, app::commands
 //! (AlignPartToSetup::align_from_cylinder, check_cylinder,
-//! SetWcsOrigin::for_setup, place_setup_origin).
+//! SetWcsOrigin::for_setup, place_setup_origin), app::setup_origin
+//! (origin_words, #9363).
 //! Lane shape (M4.4): all tests here run in seconds.
 
 use flecs_ecs::prelude::World;
 
 use camcraft_app::commands::{
-    AlignPartToSetup, BoxPoint, CreateSetup, History, ImportModel, MoveModel, OriginAt, SetStock,
-    SetWcsOrigin, place_setup_origin,
+    AlignPartToSetup, BoxPoint, CreateSetup, History, ImportModel, InsertVise, MoveModel, OriginAt, SetStock,
+    SetWcsOrigin, TagFixture, VisePlacement, place_setup_origin,
 };
-use camcraft_app::geometry::{Point3, feature, quat_from_euler};
+use camcraft_app::geometry::{IDENTITY_Q, Point3, cube, feature, quat_from_euler};
 use camcraft_app::model;
 use camcraft_app::operation::{FeatureSel, GeoSel};
 use camcraft_app::pick::TargetAxis;
 use camcraft_app::schema::Location;
-use camcraft_app::setup_align;
+use camcraft_app::{setup_align, setup_origin, vise};
 use camcraft_app::stock::StockShape;
 use camcraft_app::world::new_world;
 
@@ -272,4 +273,64 @@ fn the_missing_model_and_stock_are_refused_by_name() {
     assert!(err.to_string().contains("no model"), "said: {err}");
     let err = place_setup_origin(&world, "Setup1", &OriginAt::StockBox(BoxPoint::Corner)).expect_err("no stock");
     assert!(err.to_string().contains("no stock placed"), "said: {err}");
+}
+
+/// A built-in vise under the part, declared for `setup`.
+fn add_vise(world: &World, h: &mut History, setup: &str) {
+    let p = vise::size("5 in").expect("5 in").half_open();
+    let at = Location { pos: Point3::new(5.0, 10.0, 2.0 - p.jaw_height), rot: IDENTITY_Q };
+    h.execute(world, InsertVise::new(world, &p, Some(setup), VisePlacement::At(at)).expect("vise"));
+}
+
+/// #9363: the model box is the parts' box. A vise of this setup or of a
+/// different one, and a mesh tagged a fixture, do not move the origin -
+/// also in a setup that turns the part.
+#[test]
+fn a_fixture_never_moves_the_model_box_origin() {
+    let (world, mut h) = cyl_part([0.0, 0.0, 0.0]);
+    h.execute(&world, CreateSetup::new(&world, None, None).expect("Setup2"));
+    h.execute(&world, AlignPartToSetup::align_from_cylinder(&world, "Setup2", &wall(&world), TargetAxis::X, 0.0, false).expect("turn"));
+    let read = |world: &World| {
+        ["Setup1", "Setup2"].map(|s| {
+            [BoxPoint::Corner, BoxPoint::Centre].map(|p| {
+                let l = place_setup_origin(world, s, &OriginAt::ModelBox(p)).expect("the model box");
+                [l.pos.x, l.pos.y, l.pos.z]
+            })
+        })
+    };
+    let bare = read(&world);
+    assert!(bare[0][0].iter().zip([-5.0, -13.0, 2.0]).all(|(a, b)| (a - b).abs() < TIGHT), "{bare:?}");
+    add_vise(&world, &mut h, "Setup1");
+    assert_eq!(read(&world), bare, "a vise of Setup1");
+    add_vise(&world, &mut h, "Setup2");
+    assert_eq!(read(&world), bare, "a vise of Setup2");
+    h.execute(&world, ImportModel::from_mesh("Riser", cube(Point3::new(-90.0, -90.0, -60.0), Point3::new(75.0, 75.0, -30.0))));
+    assert_ne!(read(&world), bare, "an untagged mesh is a part");
+    h.execute(&world, TagFixture::new(&world, "Riser", None).expect("tag"));
+    assert_eq!(read(&world), bare, "a tagged mesh");
+}
+
+/// #9363: the vise is not a model to read a box from.
+#[test]
+fn a_vise_alone_is_refused_as_no_model() {
+    let world = new_world();
+    let mut h = History::default();
+    h.execute(&world, CreateSetup::new(&world, None, None).expect("Setup1"));
+    add_vise(&world, &mut h, "Setup1");
+    let err = place_setup_origin(&world, "Setup1", &OriginAt::ModelBox(BoxPoint::Corner)).expect_err("no part");
+    assert!(err.to_string().contains("no model"), "said: {err}");
+    let words = setup_origin::origin_words(&world, Some("Setup1"), &|v| format!("{v:.2} mm"));
+    assert_eq!(words, "no stock or model to place it against");
+}
+
+/// #9363: with no stock, the words of the WCS page and the setup sheet
+/// read the origin against the part's box: its corner is named.
+#[test]
+fn the_origin_words_read_the_part_beside_a_vise() {
+    let (world, mut h) = cyl_part([0.0, 0.0, 0.0]);
+    add_vise(&world, &mut h, "Setup1");
+    let at = Location { pos: Point3::new(-5.0, -13.0, 2.0), rot: IDENTITY_Q };
+    h.execute(&world, SetWcsOrigin::for_setup(&world, Some("Setup1"), at).expect("place"));
+    let words = setup_origin::origin_words(&world, Some("Setup1"), &|v| format!("{v:.2} mm"));
+    assert_eq!(words, "bottom of model, front-left corner");
 }

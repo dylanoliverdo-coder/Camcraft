@@ -1,11 +1,10 @@
 //! The dock layout law's frame tests: the viewport is permanent, a
-//! closed pane comes back through the ribbon's View door at its default
+//! closed pane comes back through View > Panels at its default
 //! side, Reset layout restores all three, and none of it touches the
 //! command queue or the history (layout is view state).
-//! Provenance: our own tests, specced from the egui_dock and
-//! egui_kittest vendored sources; no HSMWorks material involved.
+//! Provenance: our own tests, specced from the workspace seam and
+//! the egui_kittest vendored sources; no HSMWorks material involved.
 
-use super::super::layout;
 use super::*;
 use crate::state::{LayoutRequest, Panel};
 
@@ -23,9 +22,8 @@ fn click(h: &mut Harness<'static, ShellUi>, at: egui::Pos2) {
 }
 
 /// The laid-out rect of the leaf holding `tab` (None when closed).
-pub(super) fn leaf_rect(dock: &DockState<Tab>, tab: &Tab) -> Option<egui::Rect> {
-    let path = dock.find_tab(tab)?;
-    dock[path.node_path()].rect()
+pub(super) fn leaf_rect(dock: &Workspace, tab: &Tab) -> Option<egui::Rect> {
+    dock.rect_of(tab)
 }
 
 /// Nothing the layout law does may ride the command lane.
@@ -37,40 +35,32 @@ fn assert_no_commands(h: &Harness<'static, ShellUi>) {
 
 #[test]
 fn the_viewport_tab_is_permanent() {
-    assert!(!layout::closeable(&Tab::Viewport), "the viewport must not close or float");
-    assert!(layout::closeable(&Tab::Browser));
-    assert!(layout::closeable(&Tab::Properties));
+    assert!(!workspace::closeable(&Tab::Viewport), "the viewport must not close or float");
+    assert!(workspace::closeable(&Tab::Browser));
+    assert!(workspace::closeable(&Tab::Properties));
 }
 
 #[test]
-fn a_closed_browser_comes_back_through_the_view_door() {
+fn a_closed_browser_comes_back_through_view_panels() {
     let mut h = blank_harness();
     h.run();
     let vp = leaf_rect(&h.state().dock, &Tab::Viewport).expect("viewport laid out");
     // The tab's X removes the tab from the dock - the same removal.
-    layout::apply(&mut h.state_mut().dock, LayoutRequest::Toggle(Panel::Browser));
+    h.state_mut().dock.apply(LayoutRequest::Toggle(Panel::Browser));
     h.run_steps(2);
-    assert!(!layout::is_open(&h.state().dock, &Tab::Browser));
+    assert!(!h.state().dock.is_open(&Tab::Browser));
     assert!(!h.state().state.panels_open.browser, "the mirror follows the dock");
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Panels").click();
-    h.run_steps(2);
-    assert!(h.state().state.ribbon_view_open, "pressing the door opens its list");
-    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Browser").click();
-    h.run_steps(2);
-    assert!(!h.state().state.ribbon_view_open, "a choice closes the list");
+    super::menu_acts::pick_panel(&mut h, "Browser");
     let dock = &h.state().dock;
-    assert!(layout::is_open(dock, &Tab::Browser), "the toggle reopens the browser");
+    assert!(dock.is_open(&Tab::Browser), "the toggle reopens the browser");
     assert!(h.state().state.panels_open.browser);
     let br = leaf_rect(dock, &Tab::Browser).expect("browser laid out");
     let vp_now = leaf_rect(dock, &Tab::Viewport).expect("viewport laid out");
     assert!(br.right() <= vp_now.left() + 1.0, "the browser returns at the left: {br:?} vs {vp_now:?}");
     assert!((vp_now.width() - vp.width()).abs() < 2.0, "the viewport gets its width back");
     // And the same toggle closes it again.
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Panels").click();
-    h.run_steps(2);
-    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Browser").click();
-    h.run_steps(2);
-    assert!(!layout::is_open(&h.state().dock, &Tab::Browser));
+    super::menu_acts::pick_panel(&mut h, "Browser");
+    assert!(!h.state().dock.is_open(&Tab::Browser));
     assert_no_commands(&h);
 }
 
@@ -78,12 +68,9 @@ fn a_closed_browser_comes_back_through_the_view_door() {
 fn a_closed_properties_pane_returns_at_the_right() {
     let mut h = blank_harness();
     h.run();
-    layout::apply(&mut h.state_mut().dock, LayoutRequest::Toggle(Panel::Properties));
+    h.state_mut().dock.apply(LayoutRequest::Toggle(Panel::Properties));
     h.run_steps(2);
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Panels").click();
-    h.run_steps(2);
-    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Properties").click();
-    h.run_steps(2);
+    super::menu_acts::pick_panel(&mut h, "Properties");
     let dock = &h.state().dock;
     let pr = leaf_rect(dock, &Tab::Properties).expect("properties reopened");
     let vp = leaf_rect(dock, &Tab::Viewport).expect("viewport laid out");
@@ -99,13 +86,11 @@ fn reset_layout_restores_all_three_panes() {
         .iter()
         .map(|t| leaf_rect(&h.state().dock, t).expect("default layout"))
         .collect();
-    layout::apply(&mut h.state_mut().dock, LayoutRequest::Toggle(Panel::Browser));
-    layout::apply(&mut h.state_mut().dock, LayoutRequest::Toggle(Panel::Properties));
+    h.state_mut().dock.apply(LayoutRequest::Toggle(Panel::Browser));
+    h.state_mut().dock.apply(LayoutRequest::Toggle(Panel::Properties));
     h.run_steps(2);
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Panels").click();
-    h.run_steps(2);
-    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Reset layout").click();
-    h.run_steps(2);
+    super::view_menu::pick(&mut h, panes::RESET);
+    h.run_steps(3);
     let dock = &h.state().dock;
     for (t, w) in [Tab::Browser, Tab::Viewport, Tab::Properties].iter().zip(&want) {
         let got = leaf_rect(dock, t).expect("reset reopens every pane");
@@ -117,30 +102,18 @@ fn reset_layout_restores_all_three_panes() {
     assert_no_commands(&h);
 }
 
+/// The View menu has no row for the view: it is always open.
 #[test]
-fn the_viewport_row_is_inert_and_the_door_dismisses_outside() {
+fn the_view_has_no_row_in_the_panels_list() {
+    use egui::accesskit::Role;
     let mut h = blank_harness();
     h.run();
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Panels").click();
-    h.run_steps(2);
-    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Viewport").click();
-    h.run_steps(2);
-    assert!(h.state().state.ribbon_view_open, "the always-open row keeps the list up");
-    assert!(layout::is_open(&h.state().dock, &Tab::Viewport));
-    // A press on the status strip, away from the door, dismisses it
-    // (the viewport would pick, and a pick is a command).
-    let panel_button = h
-        .get_by_role_and_label(egui::accesskit::Role::Button, "Panels")
-        .rect();
-    let away: Vec<egui::Rect> = std::iter::once(panel_button)
-        .chain(
-            h.query_all_by_role(egui::accesskit::Role::MenuItem)
-                .map(|node| node.rect()),
-        )
-        .collect();
-    let outside = super::anchors::chrome_point(&h, &away);
-    click(&mut h, outside);
-    assert!(!h.state().state.ribbon_view_open, "an outside press closes the list");
+    super::view_menu::open(&mut h);
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Browser").is_some());
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Viewport").is_none());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().dock.is_open(&Tab::Viewport));
     assert_no_commands(&h);
 }
 
@@ -156,21 +129,30 @@ fn the_debug_info_panel_is_present_docked_and_undocked() {
     // The status strip's door docks it, beside the properties pane.
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Debug info").click();
     h.run_steps(3);
-    assert!(layout::is_open(&h.state().dock, &Tab::DebugInfo), "the door docks the panel");
+    assert!(h.state().dock.is_open(&Tab::DebugInfo), "the door docks the panel");
     assert!(h.state().state.debug_info_open, "the flag mirrors the dock");
     assert!(h.query_by_label("Copy").is_some(), "the docked panel draws its Copy button");
     assert_no_commands(&h);
     // Undock: drag the tab out to a floating window.
-    let path = h.state().dock.find_tab(&Tab::DebugInfo).expect("docked");
-    h.state_mut().dock.remove_tab(path);
-    h.state_mut().dock.add_window(vec![Tab::DebugInfo]);
+    h.state_mut().dock.close(&Tab::DebugInfo);
+    h.state_mut().dock.float(Tab::DebugInfo, None);
     h.run_steps(3);
-    assert!(layout::is_open(&h.state().dock, &Tab::DebugInfo), "a float still counts as open");
+    assert!(h.state().dock.is_open(&Tab::DebugInfo), "a float still counts as open");
     assert!(h.query_by_label("Copy").is_some(), "the floating panel draws its Copy button");
-    // The door closes it wherever it is.
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Debug info").click();
+    // The door closes it wherever it is. #5229: the floating card's own
+    // tab is a "Debug info" button too; the door is the one in the status
+    // strip, at the bottom.
+    let door = h
+        .query_all_by_role_and_label(egui::accesskit::Role::Button, "Debug info")
+        .max_by(|a, b| a.rect().center().y.total_cmp(&b.rect().center().y))
+        .expect("the status strip's door")
+        .rect()
+        .center();
+    set_pos(&mut h, door);
+    button_at(&mut h, egui::PointerButton::Primary, door, true);
+    button_at(&mut h, egui::PointerButton::Primary, door, false);
     h.run_steps(3);
-    assert!(!layout::is_open(&h.state().dock, &Tab::DebugInfo));
+    assert!(!h.state().dock.is_open(&Tab::DebugInfo));
     assert!(!h.state().state.debug_info_open);
     assert!(h.query_by_label("Copy").is_none());
     assert_no_commands(&h);
@@ -194,7 +176,7 @@ fn the_debug_info_door_opens_at_its_centre_on_a_document_with_operations() {
     assert!(ops > 0, "the seed has operations: the status strip draws its count label");
     let door = h.get_by_role_and_label(egui::accesskit::Role::Button, "Debug info").rect();
     click(&mut h, door.center());
-    assert!(layout::is_open(&h.state().dock, &Tab::DebugInfo), "a press at the door centre {door:?} opens the panel");
+    assert!(h.state().dock.is_open(&Tab::DebugInfo), "a press at the door centre {door:?} opens the panel");
 }
 
 /// #2262: the door lands the panel as a tab in the properties pane's leaf,
@@ -205,9 +187,9 @@ fn the_debug_info_door_docks_a_tab_beside_properties() {
     h.run();
     debug_door(&mut h);
     let dock = &h.state().dock;
-    let d = dock.find_tab(&Tab::DebugInfo).expect("the door docked the panel");
-    let p = dock.find_tab(&Tab::Properties).expect("properties still open");
-    assert_eq!(d.node_path(), p.node_path(), "a tab in the properties pane's leaf");
+    assert!(dock.is_open(&Tab::DebugInfo), "the door docked the panel");
+    assert!(dock.is_open(&Tab::Properties), "properties still open");
+    assert!(dock.same_pane(&Tab::DebugInfo, &Tab::Properties), "a tab in the properties pane's leaf");
     assert_eq!(h.state().state.layout_request, None, "the request was settled");
     assert_no_commands(&h);
 }
@@ -221,14 +203,14 @@ fn closing_the_debug_info_tab_clears_the_flag_and_the_panel() {
     h.run();
     debug_door(&mut h);
     assert!(h.state().state.debug_info_open);
-    let path = h.state().dock.find_tab(&Tab::DebugInfo).expect("docked");
-    h.state_mut().dock.remove_tab(path);
+    assert!(h.state().dock.is_open(&Tab::DebugInfo), "docked");
+    h.state_mut().dock.close(&Tab::DebugInfo);
     h.run_steps(3);
     assert!(!h.state().state.debug_info_open, "the flag follows the dock");
     assert!(h.query_by_label("Copy").is_none(), "the panel is gone");
     // The door opens it again: closing left no stale state behind.
     debug_door(&mut h);
-    assert!(layout::is_open(&h.state().dock, &Tab::DebugInfo));
+    assert!(h.state().dock.is_open(&Tab::DebugInfo));
     assert!(h.query_by_label("Copy").is_some());
     assert_no_commands(&h);
 }

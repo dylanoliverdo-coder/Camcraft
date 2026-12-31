@@ -15,7 +15,7 @@
 use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, Vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 
 use camcraft_app::commands::{ImportModel, MoveModel, TagFixture};
 use camcraft_app::geometry::{Point3, cube, feature};
@@ -74,7 +74,7 @@ fn apply_enabled(h: &Harness<'static, State>) -> bool {
 fn fixtures_frame(ui: &mut egui::Ui, st: &mut State) {
     super::panes::shortcuts(ui, st);
     st.drain_actions();
-    super::pages::fixtures_section(ui, st, None);
+    super::fixtures_page::fixtures_section(ui, st, None);
 }
 
 fn model_frame(ui: &mut egui::Ui, st: &mut State) {
@@ -88,7 +88,7 @@ fn the_fixtures_page_locates_the_part_by_a_face_mate_through_the_command() {
     let mut h = Harness::builder().with_size(Vec2::new(700.0, 600.0)).build_ui_state(fixtures_frame, with_vise());
     h.run();
     assert!(h.state().pending.is_empty(), "drawing the page queues nothing");
-    h.get_by_label("Locate part…").click();
+    crate::egui_app::fixture_menu_util::item_menu(&mut h, "vise", "Locate part…");
     h.run();
     let d = h.state().locate_pick.clone().expect("the draft is armed");
     assert_eq!((d.fixture.as_str(), d.part.as_str()), ("vise", "part"), "the only part is the one located");
@@ -173,10 +173,13 @@ fn vertex(state: &State, name: &str, v: [f64; 3]) -> GeoSel {
 fn the_mates_read_in_plain_words_and_stay_drawn() {
     let mut h = Harness::builder().with_size(Vec2::new(700.0, 600.0)).build_ui_state(fixtures_frame, with_vise());
     h.run();
-    h.get_by_label("Locate part…").click();
+    crate::egui_app::fixture_menu_util::item_menu(&mut h, "vise", "Locate part…");
     h.run();
     // No mate yet: the why stands on the page, and the hint offers no Apply.
-    assert!(h.query_by_label_contains("Not yet: pick at least one mate").is_some(), "the zero-mate reason is visible");
+    // The first line says what to pick; the fields wait for the first mate.
+    assert!(h.query_by_label_contains("Pick a face of").is_some(), "the first line says what to pick");
+    assert!(h.query_by_label_contains("Apply waits for the first mate").is_some(), "the zero-mate reason is visible");
+    assert!(h.query_by_label("Offset X").is_none(), "no field before the first mate");
     // A fixture hit while a part face is wanted: how to reach one hidden in the steel.
     let top = face(h.state(), "vise", [50.0, 30.0, 0.0]);
     crate::locate_pick::take(h.state_mut(), top.clone());
@@ -208,7 +211,7 @@ fn a_refused_draft_says_why_instead_of_offering_apply() {
     h.run();
     // Locate once; the draft stays with its mate, and the part already
     // sits there: Apply waits, and the hint says what an edit would do.
-    h.get_by_label("Locate part…").click();
+    crate::egui_app::fixture_menu_util::item_menu(&mut h, "vise", "Locate part…");
     h.run();
     { let f = face(h.state(), "part", [10.0, 5.0, 0.0]); crate::locate_pick::take(h.state_mut(), f); }
     { let f = face(h.state(), "vise", [50.0, 30.0, 0.0]); crate::locate_pick::take(h.state_mut(), f); }
@@ -234,7 +237,7 @@ fn swept_frame(ui: &mut egui::Ui, st: &mut State) {
     super::panes::shortcuts(ui, st);
     st.drain_actions();
     if SHOW_FORM.with(std::cell::Cell::get) {
-        super::pages::fixtures_section(ui, st, None);
+        super::fixtures_page::fixtures_section(ui, st, None);
     }
     crate::locate_pick::sweep(st);
 }
@@ -248,7 +251,7 @@ fn leaving_the_page_drops_a_located_draft() {
     SHOW_FORM.with(|c| c.set(true));
     let mut h = Harness::builder().with_size(Vec2::new(700.0, 600.0)).build_ui_state(swept_frame, with_vise());
     h.run();
-    h.get_by_label("Locate part…").click();
+    crate::egui_app::fixture_menu_util::item_menu(&mut h, "vise", "Locate part…");
     h.run();
     { let f = face(h.state(), "part", [10.0, 5.0, 0.0]); crate::locate_pick::take(h.state_mut(), f); }
     { let f = face(h.state(), "vise", [50.0, 30.0, 0.0]); crate::locate_pick::take(h.state_mut(), f); }
@@ -315,7 +318,7 @@ fn the_fixtures_page_locates_the_stock_on_the_vise() {
     use camcraft_app::fixture_locate::LocateBody;
     let mut h = Harness::builder().with_size(Vec2::new(700.0, 700.0)).build_ui_state(fixtures_frame, with_vise_and_stock());
     h.run();
-    h.get_by_label("Locate part…").click();
+    crate::egui_app::fixture_menu_util::item_menu(&mut h, "vise", "Locate part…");
     h.run();
     assert_eq!(h.state().locate_pick.as_ref().map(|d| d.body), Some(LocateBody::Stock), "a vise holds the stock");
     assert!(h.query_by_label_contains("Locate the stock of part in vise").is_some(), "the title names the stock");

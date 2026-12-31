@@ -6,7 +6,7 @@
 //! name. Provenance: our own fixtures over the M7.1 field engine;
 //! nothing from vendor binaries.
 //!
-//! Gate map (M4.4): covers app::stock_play, app::stock_play_head, app::stock_play_worker, app::stock_view (display_parts, display_target), sim::sim seam.
+//! Gate map (M4.4): covers app::stock_play, app::stock_play_worker, camcraft_sim::play, camcraft_sim::play_index, camcraft_sim::play_head, camcraft_sim::play_worker, camcraft_sim::field_view, app::stock_view (display_parts, display_target), sim::sim seam.
 
 use std::time::{Duration, Instant};
 
@@ -19,7 +19,7 @@ use camcraft_app::operation::{Height, OpParams, SrcRef};
 use camcraft_app::schema::Location;
 use camcraft_app::sim;
 use camcraft_app::stock::StockShape;
-use camcraft_app::stock_play::{progress, FieldPlay, PlaySeed, Progress, MAX_CHECKPOINTS};
+use camcraft_app::stock_play::{progress, FieldPlay, FieldPlayWorld, PlaySeed, Progress, MAX_CHECKPOINTS};
 use camcraft_app::stock_play_worker::{PlayFrame, PlayWorker};
 use camcraft_app::stock_sim::{Preview, PreviewCamera, Stock, DEV_TOL};
 use camcraft_app::stock_sim::preview::pack_cut;
@@ -45,7 +45,7 @@ fn faced_doc() -> World {
     let lo = Point3::new(-HALF, -HALF, 0.0);
     let hi = Point3::new(HALF, HALF, 18.0);
     history.execute(&world, ImportModel::from_mesh("part", cube(lo, hi)));
-    let params = OpParams::Face { holes: Default::default(),
+    let params = OpParams::Face { floor_stock: 0.0, holes: Default::default(),
         tilt: None,
         stepover: 3.0,
         clearance_z: Height::fixed(25.0),
@@ -136,9 +136,9 @@ fn the_transport_maps_onto_the_plan_by_name() {
     assert!(k > 0 && k < tp.moves.len(), "mid-program is mid-plan: {k}");
 
     // A connector rapid ahead of the op is air, not a move.
-    let lead = Progress { op: "Face1".into(), segs_done: 1, span: tp.moves.len() + 1 };
+    let lead = Progress { op: "Face1".into(), segs_done: 1, span: tp.moves.len() + 1, connector: true };
     assert_eq!(play.index_at(&lead), Some(0), "the connector cuts nothing");
-    let ghost = Progress { op: "NoSuchOp".into(), segs_done: 3, span: 9 };
+    let ghost = Progress { op: "NoSuchOp".into(), segs_done: 3, span: 9, connector: false };
     assert_eq!(play.index_at(&ghost), None, "an op the plan lacks is a refusal, not a skip");
     assert!(progress(&sim::Script::default(), 1.0).is_none(), "an empty timeline has no position");
 }

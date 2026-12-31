@@ -110,17 +110,23 @@ fn a_tenth_work_an_unowned_model_a_shared_source_or_a_far_collision_writes_nothi
             ),
             "punch of one work",
         ),
+        // #8510: with Punch9 sharing Punch1's modeled punch in the same setup,
+        // wire verification now refuses Punch9 first (`the cut frees no material`)
+        // before `posting_agie_group::jobs` runs (`different modeled punches` is
+        // pinned directly in `posting_agie_group::tests`).
         (
             GRID.replace(
                 "source: \"Retained\" + (i + 1)",
                 "source: \"Retained\" + (i === 8 ? 1 : i + 1)",
             ),
-            "different modeled punches",
+            "the cut frees no material",
         ),
         // Work 3 on work 1, with work 2 clear of both.
+        // #8510: wire verification refuses Punch3 first (`the cut frees no material`)
+        // before the Agie separation check runs.
         (
             TRIO.replace("[32, 0]]", "[-32, 0]]"),
-            "TRIO201 and TRIO203 share a cutting area",
+            "the cut frees no material",
         ),
     ] {
         let temp = tempfile::tempdir().unwrap();

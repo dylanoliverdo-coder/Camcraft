@@ -7,9 +7,12 @@
 //! downward-facing face above it); no vendor material consulted.
 
 use crate::geo2d::Region;
+use crate::stock_sim::Columns;
 use crate::geometry::slice::{self, SliceError};
 use crate::geometry::Triangle;
 use crate::machining2d::GenError;
+
+use super::thin_rest::Thin;
 /// Half-open slices sit exactly on vertices for tessellated steps; this
 /// is the same lattice the weld uses, so a grazing plane nudges rather
 /// than lies.
@@ -64,4 +67,43 @@ pub(super) fn level_target(facets: &[Triangle], footprint: &Region, z: f64) -> R
         return Ok(target);
     }
     Ok(target.difference(&hang)?)
+}
+
+/// The level law on rest terms: only columns the simulated state still
+/// has standing above `z`. The islands subtraction already ran, and the
+/// nesting law keeps the intersection honest: a part column above z is
+/// an island, so the sim's coarser top cannot smuggle part material into
+/// a rest target. Without a rest state the level keeps `full`.
+pub(super) fn rest_target(full: &Region, rest: Option<&Columns<'_>>, z: f64) -> Result<Region, GenError> {
+    match rest {
+        None => Ok(full.clone()),
+        Some(dex) => Ok(full.intersect(&dex.above(z)?)?),
+    }
+}
+
+/// Half the width, in lattice cells, of the narrowest standing strip
+/// the re-machining mask still sends the cutter to (#1749): a strip
+/// one cell wide along a wall is the lattice's sampling, not stock.
+const MASK_RESIDUE: f64 = 1.0;
+
+/// Narrow `center` (already eroded from the unmasked `target`) to centers
+/// whose tool disc meets still-standing material in `mask` above `z`.
+/// Intersecting `mask` with `center.offset(r)` ignores unreachable corners
+/// and any `stock_to_leave` collar left by an earlier pass.
+/// #5624: what the residue law drops and is more than the lattice's
+/// reading of the level's outline is recorded in `thin`, for the note.
+pub(super) fn mask_center(center: Region, mask: &Columns<'_>, z: f64, r: f64, thin: &mut Thin) -> Result<Region, GenError> {
+    let s = center.offset(r)?.intersect(&mask.above(z)?)?;
+    let k = MASK_RESIDUE * mask.cell();
+    let standing = if k.is_finite() && k > 0.0 && !s.is_empty() {
+        let kept = s.offset_sharp(-k)?.offset_sharp(k)?;
+        thin.read(&s, &kept, mask, z)?;
+        kept
+    } else {
+        s
+    };
+    if standing.is_empty() {
+        return Ok(Region::empty());
+    }
+    Ok(center.intersect(&standing.offset(r)?)?)
 }

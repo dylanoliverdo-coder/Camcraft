@@ -6,6 +6,7 @@ use crate::geo2d::Point2;
 use crate::geometry::Point3;
 
 use super::arc_side;
+use super::arc_sweep;
 use super::contour::unit;
 use super::ring::dist;
 // The lead geometry moved to `arc_leads` (#689, the 400-line law); its
@@ -319,24 +320,13 @@ pub(super) fn arc_over(run: &[Point2], tol: f64, air_left: Option<bool>) -> Over
             return Over::Fail;
         }
     }
-    // Direction two: chords hug the arc; a step against the claimed
-    // direction lands near a full turn here and fails the same test.
-    let sag_bound = 1.0 - tol / r;
-    let mut total = 0.0;
-    for w in run.windows(2) {
-        let t0 = (w[0].y - c.y).atan2(w[0].x - c.x);
-        let t1 = (w[1].y - c.y).atan2(w[1].x - c.x);
-        let step = if ccw { t1 - t0 } else { t0 - t1 };
-        if !step.is_finite() {
-            return Over::Fail;
-        }
-        let step = step.rem_euclid(2.0 * PI);
-        if (step * 0.5).cos() < sag_bound {
-            return Over::Fail;
-        }
-        total += step;
-    }
-    if total <= 0.0 || total > 2.0 * PI + tol / r {
+    // Direction two: chords hug the arc within `tol` and never retreat
+    // past the sub-lattice micro-backstep allowance (`arc_sweep`, #5309).
+    let Some(total) = arc_sweep::checked_sweep(run, c, r, ccw, tol) else {
+        return Over::Fail;
+    };
+    // #5357: each posted piece also sweeps forward from its own endpoints.
+    if !arc_sweep::pieces_advance(run, c, r, ccw, tol, total, split_count(total)) {
         return Over::Fail;
     }
     // #1579: a sweep past half a turn posts as pieces that end on interior

@@ -154,7 +154,7 @@ fn the_shank_is_judged_against_the_part_as_it_stands() {
     // by the budget the part would have excused it.
     let (found, w) = found_on(&stepped(), &line(15.0, 7.0), &stubby(), 3.0);
     assert_eq!(found, Marked { deep: 0, through: 0, stack: 1 });
-    assert_eq!(w, vec![Warning::ShankHit { at: 0, part: true }]);
+    assert_eq!(w, vec![Warning::ShankHit { at: 0, part: true, point: None, short_mm: 0.0 }]);
     // Within the flute the same tool marks clean.
     assert_eq!(found_on(&stepped(), &line(15.0, 8.5), &stubby(), 3.0), (Marked::default(), Vec::new()));
     // The boss beside the line, its top (Z 15) within the budget of the
@@ -163,7 +163,7 @@ fn the_shank_is_judged_against_the_part_as_it_stands() {
     // at Z 11.7 - inside it.
     let fat = verify::Cutter { shank_radius: 5.0, ..stubby() };
     let (found, w) = found_on(&stepped(), &line(27.0, 9.7), &fat, 0.3);
-    assert_eq!((found.stack, w), (1, vec![Warning::ShankHit { at: 0, part: true }]));
+    assert_eq!((found.stack, w), (1, vec![Warning::ShankHit { at: 0, part: true, point: None, short_mm: 0.0 }]));
 }
 
 #[test]

@@ -6,6 +6,19 @@ use camcraft_geometry::geometry::Point3;
 
 use crate::parse_in_time;
 
+#[test]
+fn move_budget_counts_closed_sections_and_accepts_an_exact_fit() {
+    use camcraft_gcode::{parse_with, parse_with_move_limit};
+
+    let nc = "G21 G90\nT1 M6\nG0 X1\nT2 M6\nG0 X2\n";
+    let opts = ParseOptions::default();
+    let parsed = parse_with(nc, &opts).expect("unbounded parse");
+    assert_eq!(parse_with_move_limit(nc, &opts, 2).expect("exact fit"), parsed);
+    let error = parse_with_move_limit(nc, &opts, 1).expect_err("cumulative budget");
+    assert_eq!(error.line(), 5);
+    assert!(error.to_string().contains("1-move budget"), "{error}");
+}
+
 /// The review input: `S1000 M3` after the first move of tool 1.
 #[test]
 fn spindle_start_after_the_first_move_starts_a_section() {
@@ -61,6 +74,16 @@ M30";
     assert_eq!(p.final_modal.spindle_dir, SpindleDir::Off);
     assert_eq!(p.final_modal.coolant, CoolantState::default());
     assert_eq!(p.line_map.len(), 5);
+}
+
+/// #7966: the spindle is stopped after a tool change (RS-274/NGC §3.7.3) until the next `M3` or `M4`.
+#[test]
+fn a_tool_change_stops_the_spindle_until_the_next_spindle_word() {
+    let nc = "G21 G90\nS8000 M3\nT1 M6\nG1 X1. F100\nM3\nG1 X2.\nT2 M6 M4\nG1 X3.\n";
+    let p = parse_in_time(nc, &ParseOptions::default()).expect("tool changes");
+    let dirs: Vec<(Option<u32>, SpindleDir)> = p.sections.iter().map(|s| (s.tool_number, s.spindle_dir)).collect();
+    // The `M4` of the `T2 M6` block runs after the change of that block.
+    assert_eq!(dirs, vec![(Some(1), SpindleDir::Off), (Some(1), SpindleDir::Cw), (Some(2), SpindleDir::Ccw)]);
 }
 
 #[test]

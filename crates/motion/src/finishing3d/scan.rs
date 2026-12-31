@@ -1,6 +1,7 @@
 //! Split from `finishing3d.rs` by M5.0.1; structure only.
 
 use crate::cl::{lattice, MoveKind, PathBuilder};
+use crate::det_trig::{det_asin, det_sin_cos};
 use crate::geo2d::{Loop, Point2, Region};
 use crate::geometry::{Point3, Triangle};
 use crate::machining2d::{GenError, Seg};
@@ -12,31 +13,22 @@ use crate::machining2d::{GenError, Seg};
 /// direction somehow came up candidate-free (the band test makes that
 /// impossible; the fallback keeps the law total without an expect).
 fn push_support_dir(
-    v: &[Point3; 3],
-    cz: f64,
-    r: f64,
-    r2: f64,
-    ux: f64,
-    uy: f64,
+    verts: &[(Point3, f64)],
+    edges: &[((Point3, Point3), f64)],
+    (cz, r, r2): (f64, f64, f64),
+    (ux, uy): (f64, f64),
     pts: &mut Vec<Point2>,
 ) -> bool {
     // The argmax candidates for this direction: in-band vertices,
     // plus each non-horizontal edge's stationary point when it
     // lands inside the segment. Six at most, no allocation.
-    let mut cand = [v[0]; 6];
+    let mut cand = [(Point3::ZERO, 0.0f64); 6];
     let mut nc = 0usize;
-    for &q in v {
-        if (cz - q.z).abs() <= r {
-            cand[nc] = q;
-            nc += 1;
-        }
+    for &(q, rho) in verts {
+        cand[nc] = (q, rho);
+        nc += 1;
     }
-    for e in 0..3 {
-        let (q0, q1) = (v[e], v[(e + 1) % 3]);
-        let ez = q1.z - q0.z;
-        if ez == 0.0 {
-            continue; // horizontal edge: its endpoints own the max
-        }
+    for &((q0, q1), ez) in edges {
         // g'(t) = 0 along the edge means w* = -a*r*sign(ez) /
         // sqrt(ez^2 + a^2) with a = E_xy.u; |w*| <= r by
         // inspection, so t* is inside the height band whenever
@@ -47,7 +39,8 @@ fn push_support_dir(
         if t > 0.0 && t < 1.0 && nc < cand.len() {
             let qz = q0.z + ez * t;
             if (cz - qz).abs() <= r {
-                cand[nc] = Point3::new(q0.x + (q1.x - q0.x) * t, q0.y + (q1.y - q0.y) * t, qz);
+                let rho = (r2 - (cz - qz) * (cz - qz)).max(0.0).sqrt();
+                cand[nc] = (Point3::new(q0.x + (q1.x - q0.x) * t, q0.y + (q1.y - q0.y) * t, qz), rho);
                 nc += 1;
             }
         }
@@ -56,8 +49,7 @@ fn push_support_dir(
         return false;
     }
     let mut best: Option<(f64, Point2)> = None;
-    for q in &cand[..nc] {
-        let rho = (r2 - (cz - q.z) * (cz - q.z)).max(0.0).sqrt();
+    for &(q, rho) in &cand[..nc] {
         // M4.2b: the scan point lands on the grid the geo2d bridge
         // rounds onto the moment it is born, so every argument it
         // is used in stays independent of platform libm rounding.
@@ -87,11 +79,13 @@ fn push_shallow_edge_supports(
     pts: &mut Vec<Point2>,
 ) {
     const MAX_CHORD: f64 = 0.006;
+    let (_, cos_half) = det_sin_cos(0.5 * dtheta_ds);
+    let sag_factor = 1.0 - cos_half;
     for e in 0..3 {
         let (q0, q1) = (v[e], v[(e + 1) % 3]);
         let ez = q1.z - q0.z;
         let (dx, dy) = (q1.x - q0.x, q1.y - q0.y);
-        let l_xy = dx.hypot(dy);
+        let l_xy = (dx * dx + dy * dy).sqrt();
         if ez == 0.0 || l_xy <= 1e-9 || ez.abs() >= l_xy {
             continue;
         }
@@ -100,23 +94,25 @@ fn push_shallow_edge_supports(
         if z_lo >= z_hi {
             continue;
         }
-        let theta_lo = ((cz - z_hi) / r).clamp(-1.0, 1.0).asin();
-        let theta_hi = ((cz - z_lo) / r).clamp(-1.0, 1.0).asin();
+        let s_lo = ((cz - z_hi) / r).clamp(-1.0, 1.0);
+        let s_hi = ((cz - z_lo) / r).clamp(-1.0, 1.0);
+        let theta_lo = det_asin(s_lo);
+        let theta_hi = det_asin(s_hi);
         let span = theta_hi - theta_lo;
         if span <= 1e-9 {
             continue;
         }
         // Maximum XY radius of curvature of the edge-swept ball ellipse on
         // [theta_lo, theta_hi]: R_curv(theta) = r * (L^2 / ez^2) * cos^3(theta).
-        let theta_min = if theta_lo <= 0.0 && 0.0 <= theta_hi {
+        let s_min = if s_lo <= 0.0 && 0.0 <= s_hi {
             0.0
         } else {
-            theta_lo.abs().min(theta_hi.abs())
+            s_lo.abs().min(s_hi.abs())
         };
-        let cos_min = theta_min.cos();
+        let cos_min = (1.0 - s_min * s_min).max(0.0).sqrt();
         let len2 = l_xy * l_xy + ez * ez;
         let r_curv_max = r * (len2 / (ez * ez)) * cos_min * cos_min * cos_min;
-        let sag_est = r_curv_max * (1.0 - (0.5 * dtheta_ds).cos());
+        let sag_est = r_curv_max * sag_factor;
         if sag_est <= MAX_CHORD {
             continue;
         }
@@ -127,11 +123,14 @@ fn push_shallow_edge_supports(
             if theta.abs() >= std::f64::consts::FRAC_PI_2 - 1e-6 {
                 return;
             }
-            let u_e = (-ez / l_xy) * theta.tan();
+            let (sin_t, cos_t) = det_sin_cos(theta);
+            if cos_t <= 1e-9 {
+                return;
+            }
+            let u_e = (-ez / l_xy) * (sin_t / cos_t);
             if u_e.abs() >= 1.0 - 1e-9 {
                 return;
             }
-            let (sin_t, cos_t) = theta.sin_cos();
             let t = (cz - q0.z - r * sin_t) / ez;
             if t <= 0.0 || t >= 1.0 {
                 return;
@@ -166,9 +165,28 @@ pub(super) fn facet_polygon(f: &Triangle, r: f64, cz: f64, ds: &[(f64, f64)]) ->
         return Vec::new();
     }
     let r2 = r * r;
+    let mut verts = [(Point3::ZERO, 0.0f64); 3];
+    let mut nv = 0usize;
+    for &q in &v {
+        let dz = cz - q.z;
+        if dz.abs() <= r {
+            verts[nv] = (q, (r2 - dz * dz).max(0.0).sqrt());
+            nv += 1;
+        }
+    }
+    let mut edges = [((Point3::ZERO, Point3::ZERO), 0.0f64); 3];
+    let mut ne = 0usize;
+    for e in 0..3 {
+        let (q0, q1) = (v[e], v[(e + 1) % 3]);
+        let ez = q1.z - q0.z;
+        if ez != 0.0 {
+            edges[ne] = ((q0, q1), ez);
+            ne += 1;
+        }
+    }
     let mut pts = Vec::with_capacity(ds.len());
     for &(ux, uy) in ds {
-        if !push_support_dir(&v, cz, r, r2, ux, uy, &mut pts) {
+        if !push_support_dir(&verts[..nv], &edges[..ne], (cz, r, r2), (ux, uy), &mut pts) {
             return Vec::new();
         }
     }
@@ -247,7 +265,8 @@ pub(super) fn level_region(
     ds: &[(f64, f64)],
 ) -> Result<Region, GenError> {
     let mut loops: Vec<Loop> = Vec::new();
-    for f in facets {
+    for (idx, f) in facets.iter().enumerate() {
+        crate::cancel::check_every(idx, 1023)?;
         if !(f.a.is_finite() && f.b.is_finite() && f.c.is_finite()) {
             return Err(GenError::Invalid("model has a non-finite facet".into()));
         }

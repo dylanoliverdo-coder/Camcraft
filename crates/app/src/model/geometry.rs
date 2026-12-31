@@ -16,7 +16,8 @@ use crate::schema::{Facets, GeoSig};
 use super::{facets_of, rev_of};
 
 thread_local! {
-    /// Cap-8 MRU of analyzed meshes, keyed by local-facet content digest.
+    /// Cap-8 MRU of analyzed meshes, keyed by the facets as they stand
+    /// (`facet_key`, #8488: a `Features` names facets by position).
     /// Faces resolve in the LOCAL frame, so transforms never invalidate an
     /// entry; correctness is independent of hits - this is pure fuel for
     /// per-frame hover (M1.5).
@@ -36,9 +37,6 @@ pub fn features_of(world: &World, entity: &Entity) -> Option<std::sync::Arc<Feat
     let tris = facets_of(world, entity)?;
     Some(features_of_shared(&tris))
 }
-
-/// How many live meshes [`features_of_shared`] remembers.
-const SHARED_CAP: usize = 32;
 
 /// One allocation-keyed entry: the mesh (weak) and its features.
 type SharedEntry = (std::sync::Weak<[Triangle]>, std::sync::Arc<Features>);
@@ -79,14 +77,20 @@ pub fn features_of_shared(tris: &std::sync::Arc<[Triangle]>) -> std::sync::Arc<F
         return f;
     }
     let f = features_of_local(tris);
+    remember_features(tris, &f);
+    f
+}
+
+/// A worker may already have built the topology for this exact mesh.
+pub(crate) fn remember_features(tris: &std::sync::Arc<[Triangle]>, f: &std::sync::Arc<Features>) {
+    let key = std::sync::Arc::downgrade(tris);
     SHARED_FEATURES.with(|cache| {
         let mut cache = cache.borrow_mut();
-        if cache.len() >= SHARED_CAP {
-            cache.remove(0);
+        if cache.iter().any(|(w, _)| w.ptr_eq(&key)) {
+            return;
         }
         cache.push((key, f.clone()));
     });
-    f
 }
 
 /// How many content digests [`features_of_local`] took on this thread
@@ -103,7 +107,7 @@ pub fn features_of_local(tris: &[Triangle]) -> std::sync::Arc<Features> {
         return std::sync::Arc::new(Features::default());
     }
     DIGESTS.with(|n| n.set(n.get().saturating_add(1)));
-    let key = feature::digest_of(tris);
+    let key = super::facet_key(tris);
     FEATURES_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         if let Some(i) = cache.iter().position(|(k, _)| *k == key) {
@@ -122,11 +126,10 @@ pub fn features_of_local(tris: &[Triangle]) -> std::sync::Arc<Features> {
 
 /// The local-frame geometry signature of an entity's mounted facets
 /// (M3.1 A's digest), memoized per entity: a hit needs the live
-/// revision to equal the entry's, and `set_facets` moves the counter
-/// with EVERY landing, so content cannot change while the key stands.
-/// Restore commands pin the counter back together with the exact bytes
-/// that revision carried (see [`super::set_rev`]), which is what lets
-/// an undo/redo oscillation replay hits instead of re-hashing.
+/// revision to equal the entry's, and `set_facets` drops the entry with
+/// EVERY landing, so content cannot change while it stands. The revision
+/// alone would not say that: after an undo the next edit counts up to a
+/// number that other bytes carried (#7462).
 ///
 /// The answer is identical to `revision::signature(&features_of_local(
 /// facets_of(..)?))` computed fresh on every call - the whole point of
@@ -228,6 +231,25 @@ mod tests {
         model::set_facets(&world, &e, box_at(5.0));
         set_rev(&world, &e, 2);
         assert_eq!(geometry_signature(&world, &e), b, "redo replays the update's digest");
+    }
+
+    /// #7462: undo pins the counter back with no read between, and the next
+    /// edit lands other bytes on the number that the undone edit had.
+    #[test]
+    fn an_edit_after_an_undo_never_reads_the_digest_of_the_undone_edit() {
+        let world = new_world();
+        let e = model::spawn(&world, "m");
+        model::set_facets(&world, &e, box_at(10.0));
+        model::set_facets(&world, &e, box_at(5.0));
+        set_rev(&world, &e, 2);
+        let undone = geometry_signature(&world, &e);
+        model::set_facets(&world, &e, box_at(10.0));
+        set_rev(&world, &e, 1);
+        model::set_facets(&world, &e, box_at(7.0));
+        set_rev(&world, &e, 2);
+        let now = geometry_signature(&world, &e);
+        assert_ne!(now, undone, "other bytes, other digest");
+        assert_eq!(now, Some(super::revision::signature(&super::features_of_local(&box_at(7.0)))));
     }
 
     #[test]

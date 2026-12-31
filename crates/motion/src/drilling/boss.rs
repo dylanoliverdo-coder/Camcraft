@@ -40,7 +40,7 @@ pub fn recognize_bosses(tris: &[Triangle]) -> Vec<Hole> {
     if !mesh_min.is_finite() {
         return Vec::new();
     }
-    let mut bosses: Vec<Hole> = analyze_axis(tris, 2, 0, 1, mesh_min, true)
+    let mut bosses: Vec<Hole> = analyze_axis(tris, 2, 0, 1, mesh_min, true, &mut Vec::new())
         .iter()
         .map(|f| Hole {
             xy: Point2::new(lattice(f.cu), lattice(f.cv)),

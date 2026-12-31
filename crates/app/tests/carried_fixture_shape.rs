@@ -15,8 +15,12 @@
 //! coarse-fidelity fixture keep the box verdict. The second review: a
 //! setup turned about Z (not flipped) is judged in its turned frame.
 //!
-//! Gate map (#1530): covers app::fixture_carried (carried_fixture_problems,
-//! mesh_penetration, CARRIED_CONTACT_TOL), sim::fixture_mesh::column
+//! #7147: the hold check of one gate run spends one shared work budget; a
+//! check that spent it is "could not judge" by name, never a pass.
+//!
+//! Gate map (#1530, #7147): covers app::fixture_carried (carried_fixture_problems,
+//! carried_fixture_problems_with, mesh_penetration, CARRIED_CONTACT_TOL),
+//! sim::stock_sim (carried_scan_work, carried_boundary_scan), sim::fixture_mesh::column
 //! (steel_on_line), app::commands (InsertVise, AlignPartToSetup).
 //! Lane shape (M4.4): all tests here run in seconds.
 
@@ -24,9 +28,11 @@ use flecs_ecs::prelude::World;
 
 use camcraft_app::commands::{
     AddTool, AlignPartToSetup, CreateOperation, CreateSetup, GenerateOperation, History, ImportModel, InsertVise,
-    SetStock, TagFixture, VisePlacement,
+    SetStock, SetStockSourceOnly, TagFixture, VisePlacement,
 };
-use camcraft_app::fixture_carried::{CARRIED_CONTACT_TOL, FIXTURE_IN_CARRIED, carried_fixture_problems};
+use camcraft_app::fixture_carried::{
+    CARRIED_CONTACT_TOL, FIXTURE_HOLD_NOT_JUDGED, FIXTURE_IN_CARRIED, carried_fixture_problems, carried_fixture_problems_with,
+};
 use camcraft_app::geometry::{Mesh, Point3, Triangle, cube};
 use camcraft_app::machining2d::{Lead, Side};
 use camcraft_app::operation::{Height, OpParams, SrcRef};
@@ -34,16 +40,17 @@ use camcraft_app::posting;
 use camcraft_app::schema::Location;
 use camcraft_app::setup_align::AlignPreset;
 use camcraft_app::stock::StockShape;
-use camcraft_app::stock_sim::incoming_body;
+use camcraft_app::stock_sim::{SCAN_WORK_BUDGET, ScanWork, incoming_body};
 use camcraft_app::tools::catalog;
 use camcraft_app::vise;
 use camcraft_app::world::new_world;
 use camcraft_app::{model, model_fidelity};
 
-const TOOL: &str = "EM-0600-4FL";
+pub(crate) const TOOL: &str = "EM-0600-4FL";
 
-fn contour() -> OpParams {
+pub(crate) fn contour() -> OpParams {
     OpParams::Contour {
+        floor_stock: 0.0,
         tilt: None,
         stock_to_leave: 0.0,
         clearance_z: Height::fixed(20.0),
@@ -65,12 +72,15 @@ fn contour() -> OpParams {
         blend_turns: false, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: Default::default(),
     }
 }
 
-fn face(cut_z: f64) -> OpParams {
+pub(crate) fn face(cut_z: f64) -> OpParams {
     OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         tilt: None,
         blend_turns: false, blend_radius: None,
@@ -89,11 +99,31 @@ fn face(cut_z: f64) -> OpParams {
 /// The hat, flipped: Setup2 is entered with the 50 x 50 section at
 /// Z 0..6 and the 56 x 56 brim at Z 6..10, and faces the brim side.
 fn flipped_hat() -> (World, History) {
+    hat(false)
+}
+
+/// The same hat on a 56 x 56 x 10 stock model with one side triangle
+/// missing, marked raw stock only (#8503). No continuous history.
+pub(crate) fn open_mesh_hat() -> (World, History) {
+    hat(true)
+}
+
+fn hat(open_stock: bool) -> (World, History) {
     let world = new_world();
     let mut h = History::default();
     h.execute(&world, ImportModel::from_mesh("part", cube(Point3::new(-25.0, -25.0, 0.0), Point3::new(25.0, 25.0, 10.0))));
-    let at = Location { pos: Point3::new(0.0, 0.0, 0.0), ..Default::default() };
-    h.execute(&world, SetStock::new(&world, StockShape::Box { dx: 56.0, dy: 56.0, dz: 10.0 }, at).expect("stock"));
+    if open_stock {
+        let mut blank = cube(Point3::new(-28.0, -28.0, 0.0), Point3::new(28.0, 28.0, 10.0));
+        let mut facets: Vec<Triangle> = blank.facets.iter().copied().collect();
+        facets.pop();
+        blank.facets = facets.into();
+        h.execute(&world, ImportModel::from_mesh("blank", blank));
+        h.execute(&world, SetStock::new(&world, StockShape::FromModel { source: "blank".into() }, Location::default()).expect("stock"));
+        h.execute(&world, SetStockSourceOnly::new(&world, true).expect("raw stock only"));
+    } else {
+        let at = Location { pos: Point3::new(0.0, 0.0, 0.0), ..Default::default() };
+        h.execute(&world, SetStock::new(&world, StockShape::Box { dx: 56.0, dy: 56.0, dz: 10.0 }, at).expect("stock"));
+    }
     let tool = catalog().into_iter().find(|(n, _)| *n == TOOL).map(|(_, t)| t).expect("tool");
     h.execute(&world, AddTool::new(&world, TOOL, tool).expect("add tool"));
     h.execute(&world, CreateSetup::new(&world, None, None).expect("materialize Setup1"));
@@ -107,7 +137,13 @@ fn flipped_hat() -> (World, History) {
     (world, h)
 }
 
-fn mesh_of(boxes: &[(Point3, Point3)]) -> Mesh {
+pub(crate) fn assert_open_carried(world: &World) {
+    let body = incoming_body(world, "Setup2").expect("carried");
+    assert!(!body.has_continuous_history(), "an open stock mesh keeps no continuous history");
+    assert!(body.dex.cell < 0.5, "0.15 mm is inside one cell only when the pitch is under 0.5: {}", body.dex.cell);
+}
+
+pub(crate) fn mesh_of(boxes: &[(Point3, Point3)]) -> Mesh {
     let tris: Vec<Triangle> = boxes.iter().flat_map(|(a, b)| cube(*a, *b).facets.iter().copied().collect::<Vec<_>>()).collect();
     Mesh::from_facets(tris)
 }
@@ -128,12 +164,12 @@ fn soft_jaws_mesh(half: f64, floor: f64, extra: &[(Point3, Point3)]) -> Mesh {
     mesh_of(&boxes)
 }
 
-fn add_jaws(world: &World, h: &mut History, m: Mesh) {
+pub(crate) fn add_jaws(world: &World, h: &mut History, m: Mesh) {
     h.execute(world, ImportModel::from_mesh("Soft jaws", m));
     h.execute(world, TagFixture::new(world, "Soft jaws", Some("Setup2")).expect("tag jaws"));
 }
 
-fn soft_jaws(world: &World, h: &mut History, half: f64, floor: f64) {
+pub(crate) fn soft_jaws(world: &World, h: &mut History, half: f64, floor: f64) {
     add_jaws(world, h, soft_jaws_mesh(half, floor, &[]));
 }
 
@@ -148,7 +184,7 @@ fn between_columns(world: &World, x: f64, y: f64) -> (f64, f64) {
     (c.x + d.cell * 0.5, c.y + d.cell * 0.5)
 }
 
-fn refusals(world: &World) -> Vec<String> {
+pub(crate) fn refusals(world: &World) -> Vec<String> {
     let p = carried_fixture_problems(world);
     let gate: Vec<String> = posting::verification_gate(world).into_iter().filter(|l| l.contains(FIXTURE_IN_CARRIED)).collect();
     assert_eq!(gate, p, "the post gate reads the same clause");
@@ -196,6 +232,19 @@ fn soft_jaws_whose_nest_clears_the_part_are_held() {
     soft_jaws(&world, &mut h, 25.05, 0.0);
     let r = refusals(&world);
     assert!(r.is_empty(), "the part sits in the nest: {r:?}");
+}
+
+#[test]
+fn a_hold_check_that_spends_its_work_is_not_judged_and_holds_the_post() {
+    // #7147: the nest that clears the part is held on the full budget; with
+    // no work left the same hold is "could not judge" with its numbers.
+    let (world, mut h) = flipped_hat();
+    soft_jaws(&world, &mut h, 25.05, 0.0);
+    let full = carried_fixture_problems_with(&world, ScanWork::new(SCAN_WORK_BUDGET));
+    assert!(full.is_empty(), "the part sits in the nest: {full:?}");
+    let r = carried_fixture_problems_with(&world, ScanWork::new(0));
+    let named = |l: &String| l.contains(FIXTURE_HOLD_NOT_JUDGED) && l.contains("fixture 'Soft jaws'") && l.contains("of 0 history reads");
+    assert!(r.len() == 1 && named(&r[0]), "a spent check holds the post by name: {r:?}");
 }
 
 #[test]

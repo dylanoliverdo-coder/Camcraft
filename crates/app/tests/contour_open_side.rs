@@ -4,10 +4,16 @@
 //! the program posts clean. Before the fix the tool centre rode the edge,
 //! the verifier flagged the gouge and the post was blocked.
 //!
-//! Gate map (#1777, #2277): covers app::operation (generate, selection,
-//! contour_open), motion machining2d (contour_run_side), app::posting.
+//! Gate map (#1777, #2277, #2494): covers app::operation (generate,
+//! selection, contour_open), motion machining2d (contour_run_side,
+//! contour_run_offset), app::posting.
 
 mod area_support;
+// #2494: the bridged-mouth note and the join for the other centre-line kinds.
+#[path = "contour_open_side/bridged_mouth.rs"]
+mod bridged_mouth;
+#[path = "contour_open_side/join_kinds.rs"]
+mod join_kinds;
 
 use area_support::*;
 use camcraft_app::commands::GenerateOperation;
@@ -230,7 +236,18 @@ fn acute_inside_corner_and_oversized_tool_succeed_open_and_closed() {
     );
     h.execute(&world, GenerateOperation::new(&world, "Open").expect("generate open"));
     let oe = model::find_by_name(&world, "Open").expect("op");
-    assert_eq!(model::toolpath_of(&world, &oe).expect("tp").warnings.len(), 0);
+    let open_tp = model::toolpath_of(&world, &oe).expect("tp");
+    assert_eq!(open_tp.warnings.len(), 0);
+    // #2494: the clearance itself. No tool centre comes nearer a wall than
+    // the radius (less the buffer's 5 um arc sag, `SAG`), and the open pass reaches the slot at the roof's 90 deg
+    // turn - touching both mouth corners, (20, -3) - rather than staying
+    // safely far off.
+    let walls = |q: &Point3| -> f64 {
+        (0..poly.len()).map(|i| seg_dist(q, poly[i], poly[(i + 1) % poly.len()])).fold(f64::INFINITY, f64::min)
+    };
+    let open_cut: Vec<Point3> = feeds(&open_tp.path).into_iter().filter(|q| q.z < 5.0 - EPS).collect();
+    assert!(open_cut.iter().all(|q| walls(q) >= R - SAG), "open pass clears every wall: {open_cut:?}");
+    assert!(open_cut.iter().any(|q| (q.x - 20.0).abs() < 0.05 && (q.y + 3.0).abs() < 0.05), "dips to the mouth: {open_cut:?}");
 
     h.execute(
         &world,
@@ -245,8 +262,22 @@ fn acute_inside_corner_and_oversized_tool_succeed_open_and_closed() {
     );
     h.execute(&world, GenerateOperation::new(&world, "Closed").expect("generate closed"));
     let ce = model::find_by_name(&world, "Closed").expect("op");
-    assert_eq!(model::toolpath_of(&world, &ce).expect("tp").warnings.len(), 0);
+    let closed_tp = model::toolpath_of(&world, &ce).expect("tp");
+    assert_eq!(closed_tp.warnings.len(), 0);
+    let closed_cut: Vec<Point3> = feeds(&closed_tp.path).into_iter().filter(|q| q.z < 5.0 - EPS).collect();
+    assert!(!closed_cut.is_empty() && closed_cut.iter().all(|q| walls(q) >= R - SAG), "{closed_cut:?}");
     assert!(posting::post_setup_unwritten(&world).is_ok());
+}
+
+/// The slack (mm) a clearance read allows for the offset buffer's arc
+/// sag: its round joins are chords within 5 um of the true arc.
+const SAG: f64 = 0.01;
+
+/// The distance from `q` (in XY) to the segment ab.
+fn seg_dist(q: &Point3, a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let t = (((q.x - a.0) * dx + (q.y - a.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+    (q.x - a.0 - dx * t).hypot(q.y - a.1 - dy * t)
 }
 
 #[test]

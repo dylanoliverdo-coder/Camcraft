@@ -108,7 +108,7 @@ pub(super) fn collect_items(
                 }
             }
             FeatureSel::Chain(cid) => {
-                let chain = feature::resolve_chain(features, cid).ok_or_else(|| {
+                let chain = model::find_by_name(world, &g.entity).and_then(|e| crate::pick::resolve_chain_of(world, &e, features, cid)).ok_or_else(|| {
                     GenError::Invalid(format!("'Do not touch' {desc} is no longer in '{}' - re-pick it", g.entity))
                 })?;
                 let pts: Vec<Point3> = feature::chain_points(features, &chain)
@@ -166,19 +166,11 @@ pub fn overlap_issue(
         return None;
     }
     let patch_faces = |g: &GeoSel| -> HashSet<u64> {
-        let mut out = HashSet::new();
-        if let FeatureSel::Face(fid) = g.feature {
-            out.insert(fid);
-            return out;
-        }
-        if let FeatureSel::Patch(pid) = g.feature
-            && let Some(e) = model::find_by_name(world, &g.entity)
-            && let Some(f) = model::features_of(world, &e)
-            && let Some(p) = feature::patches(&f).into_iter().find(|p| p.id == pid)
-        {
-            out.extend(p.faces);
-        }
-        out
+        let features = match g.feature {
+            FeatureSel::Patch(_) => avoid_overlap::features_named(world, &g.entity),
+            _ => None,
+        };
+        avoid_overlap::faces_of(features.as_ref(), &g.feature)
     };
     for p in picks {
         let pf = patch_faces(p);
@@ -196,6 +188,20 @@ pub fn overlap_issue(
         }
     }
     None
+}
+
+/// Transform every protected triangle and edge endpoint in place (for `WcsYaw` frame entry).
+pub(super) fn transform_spec(spec: &mut AvoidSpec, mut map: impl FnMut(Point3) -> Point3) {
+    for item in &mut spec.items {
+        for tri in &mut item.tris {
+            *tri = Triangle::new(map(tri.a), map(tri.b), map(tri.c));
+        }
+        for (a, b) in &mut item.edges {
+            let [pa, pb] = [*a, *b].map(|p| map(Point3::new(p[0], p[1], p[2])));
+            *a = [pa.x, pa.y, pa.z];
+            *b = [pb.x, pb.y, pb.z];
+        }
+    }
 }
 
 #[must_use]
@@ -252,7 +258,6 @@ pub(super) fn finish_centre_area(
     region: &Region,
     spec: Option<&AvoidSpec>,
     fp: &Finish3DParams,
-    yaw: Option<super::wcs_yaw::WcsYaw>,
 ) -> Result<Option<Region>, GenError> {
     let Some(spec) = spec.filter(|s| !s.is_empty()) else { return Ok(clip) };
     let keepout = spec.keepout_region(fp.bottom_z, fp.clearance_z, AVOID_PAD)
@@ -260,12 +265,7 @@ pub(super) fn finish_centre_area(
     if keepout.is_empty() {
         return Ok(clip);
     }
-    // Material and the centre area already use the WCS generation frame.
-    // The independent final check keeps the original setup-frame spec.
-    let keepout = match yaw {
-        Some(yaw) => super::wcs_yaw::WcsYaw { origin: yaw.origin, yaw_rad: -yaw.yaw_rad }.exit_region(&keepout)?,
-        None => keepout,
-    };
+    // Material, centre area, and `spec` share `W_gen`; `SavedS` restores `avoid_spec` before `protect_path`.
     let allowed = match &clip {
         Some(c) => c.clone(),
         None => region.offset(fp.tool_diameter * 0.5)?,
@@ -289,13 +289,15 @@ pub(super) fn protect_path(
         let notes = route_links(path, spec, z_ceiling);
         path.notes.extend(notes);
     }
-    if let Some(problem) = clearance_problems(path, spec).first() {
-        return Err(GenError::Invalid(format!("{kind}: {problem}")));
+    let problems = clearance_problems(path, spec, Some);
+    if !problems.is_empty() {
+        return Err(GenError::Invalid(format!("{kind}: {}", problems.join("; "))));
     }
     Ok(())
 }
 
-fn clearance_problems(path: &Toolpath, spec: &AvoidSpec) -> Vec<String> {
+/// The first hit on each protected item, in words. `source` gives the move that a move of `path` is from.
+pub(super) fn clearance_problems(path: &Toolpath, spec: &AvoidSpec, source: impl Fn(usize) -> Option<usize>) -> Vec<String> {
     let hits = match spec.hits_named(path, AVOID_VERIFY_TOL) {
         Ok(hits) => hits,
         Err(e) => return vec![format!("cannot verify 'Do not touch' on {}: {e}", spec.names_list())],
@@ -304,6 +306,7 @@ fn clearance_problems(path: &Toolpath, spec: &AvoidSpec) -> Vec<String> {
     let mut seen = HashSet::new();
     for (w, label) in hits {
         if let Warning::AvoidHit { at, part, short_mm, .. } = w
+            && let Some(at) = source(at)
             && seen.insert(label.clone())
         {
             problems.push(format!(
@@ -319,6 +322,37 @@ fn clearance_problems(path: &Toolpath, spec: &AvoidSpec) -> Vec<String> {
 /// Live post/verify check over every active cached operation with "Do not touch" configured.
 #[must_use]
 pub fn live_avoid_problems(world: &World) -> Vec<String> {
+    live_avoid_problems_by(world, &|declared| crate::pole_swing::mounted(world, declared))
+}
+
+/// [`live_avoid_problems`] for the post scripts that `joints` reads (#9846).
+pub(crate) fn live_avoid_problems_by(world: &World, joints: &crate::pole_swing::JointsOf<'_>) -> Vec<String> {
+    avoid_problems(world, &Reading::Live(joints))
+}
+
+/// PR #5824 review (#760, #1174): the opening-traverse problems for the
+/// script that actually posts, where `script` gives the text of the
+/// script each operation's setup posts through (an explicit script: the
+/// same for every op). Only an operation whose mounted post declares
+/// `rotariesBeforeTraverse` while its script does not is read again,
+/// through every pose; the poster adds these to the live gate's.
+#[must_use]
+pub fn script_avoid_problems(world: &World, script: &ScriptOf<'_>) -> Vec<String> {
+    avoid_problems(world, &Reading::Script(script))
+}
+
+/// The text of the script an operation's declared setup posts through.
+pub type ScriptOf<'a> = dyn Fn(Option<&str>) -> Option<String> + 'a;
+
+/// What [`avoid_problems`] reads.
+enum Reading<'a> {
+    /// The whole live check, with the way that the posting scripts turn.
+    Live(&'a crate::pole_swing::JointsOf<'a>),
+    /// The opening traverse of a given script.
+    Script(&'a ScriptOf<'a>),
+}
+
+fn avoid_problems(world: &World, reading: &Reading<'_>) -> Vec<String> {
     let mut problems = Vec::new();
     for (name, e) in crate::setup::operation_order(world) {
         let Some(op) = model::operation_of(world, &e) else {
@@ -329,6 +363,15 @@ pub fn live_avoid_problems(world: &World) -> Vec<String> {
         }
         let Some(cache) = model::toolpath_of(world, &e) else {
             continue;
+        };
+        // A script read only re-reads what the mount skipped; an
+        // unresolved script is the poster's own refusal.
+        let text = match reading {
+            Reading::Live(_) => None,
+            Reading::Script(f) => match f(op.setup.as_deref()) {
+                Some(t) if super::avoid_approach::skipped_by_mount(world, op.setup.as_deref(), &op.params, &t) => Some(t),
+                _ => continue,
+            },
         };
         if let Some(why) = do_not_touch_unsupported(op.params.kind()) {
             problems.push(format!("{name}: {why}"));
@@ -356,7 +399,15 @@ pub fn live_avoid_problems(world: &World) -> Vec<String> {
         let holder = crate::tool_body::stack(&geom, body.as_ref()).with_neck(neck);
         let cutter = Cutter::of(&tool).with_body(&geom, &holder);
         let spec = spec_of(items, op.area.do_not_touch.clearance, &op.params, cutter);
-        problems.extend(clearance_problems(&cache.path, &spec).into_iter().map(|why| format!("{name}: {why}")));
+        if let Reading::Live(joints) = reading {
+            problems.extend(super::part_pole_b::clearance_problems(world, &op, &cache.path, &spec, joints).into_iter().map(|why| format!("{name}: {why}")));
+        }
+        let approach = super::avoid_approach::live_problems(world, op.setup.as_deref(), &op.params, &cache.path, &spec, text.as_deref());
+        problems.extend(approach.into_iter().map(|why| format!("{name}: {why}")));
     }
     problems
 }
+
+#[cfg(test)]
+#[path = "avoid_order_tests.rs"]
+mod order_tests;

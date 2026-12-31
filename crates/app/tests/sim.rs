@@ -62,6 +62,8 @@ fn contour_of(r: &Region) -> Toolpath {
         blend_turns: false, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         picks: Default::default(),
+        stock_footprint: None,
+        stock_solid: None,
     };
     contour(r, &p).expect("contour")
 }
@@ -137,6 +139,7 @@ fn drilling_timeline_carries_every_cycle_dwell() {
     let tool = tool("DR-0600");
     let holes = holes_at(&[(0.0, 0.0), (20.0, 0.0)], -12.0, false);
     let p = CycleParams {
+        material_top: &[],
         through_clear: camcraft_app::drilling::THROUGH_CLEAR,
         break_through_from: Default::default(),
         clearance_z: 10.0,
@@ -149,7 +152,7 @@ fn drilling_timeline_carries_every_cycle_dwell() {
         feed: 200.0,
         plunge_feed: 60.0,
         tool: &tool,
-        holes: &holes,
+        holes: &holes, deep: None,
     };
     let t = drilling::drill(&p).expect("drill");
     let sc = script([("D1", &t)], &tr());
@@ -186,6 +189,7 @@ fn two_operations_form_one_continuous_timeline() {
     let tool = tool("DR-0600");
     let holes = holes_at(&[(60.0, 60.0)], -8.0, false);
     let dp = CycleParams {
+        material_top: &[],
         through_clear: camcraft_app::drilling::THROUGH_CLEAR,
         break_through_from: Default::default(),
         clearance_z: 10.0,
@@ -198,7 +202,7 @@ fn two_operations_form_one_continuous_timeline() {
         feed: 200.0,
         plunge_feed: 60.0,
         tool: &tool,
-        holes: &holes,
+        holes: &holes, deep: None,
     };
     let d = drilling::drill(&dp).expect("drill");
 

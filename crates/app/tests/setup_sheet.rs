@@ -7,7 +7,17 @@
 //! Helpers are duplicated from `tests/setups.rs` (cross-test-file imports
 //! are not the idiom here).
 //!
-//! Gate map (M4.4): covers app::commands, app::geometry, app::operation, app::schema, app::setup_sheet, geometry::geometry::stock, tools::tools, app::world.
+//! Gate map (M4.4): covers app::commands, app::geometry, app::operation, app::schema, app::setup_sheet, app::active_program, app::mcp, geometry::geometry::stock, tools::tools, app::world.
+
+// #1449: the pre-drilled entry lines under an operation row.
+#[path = "setup_sheet/predrilled.rs"]
+mod predrilled;
+// #7077: a stated tool-change call is one line; unstated sheets stay quiet.
+#[path = "setup_sheet/tool_change_call.rs"]
+mod tool_change_call;
+// #5911: the setup sheet as a PDF, with the steps for a new operator.
+#[path = "setup_sheet/pdf.rs"]
+mod pdf;
 
 use flecs_ecs::prelude::World;
 
@@ -43,7 +53,7 @@ fn at(x: f64, y: f64, z: f64) -> Location {
 /// Face parameters for the 60x60x20 box stock with a 4 mm cutter - the
 /// same fixture the operations tests face on.
 fn face_params() -> OpParams {
-    OpParams::Face { holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
+    OpParams::Face { floor_stock: 0.0, holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
         stepover: 3.0,
         clearance_z: Height::fixed(25.0),
         cut_z: Height::fixed(19.5),
@@ -398,11 +408,8 @@ fn tool_list_prints_stated_catalog_facts_and_omits_unstated() {
     use camcraft_app::catalog_fields::ToolCatalog;
     use camcraft_app::commands::ChangeTool;
     let (world, mut history) = two_setup_world();
-    let other = catalog()
-        .into_iter()
-        .map(|(n, _)| n)
-        .find(|n| *n != "EM-0400-2FL")
-        .expect("a second catalog tool");
+    // As wide as the Face's 3 mm stepover at least (#8127).
+    let other = "EM-0600-4FL";
     add_tool(&world, &mut history, other);
     let mut t = catalog_tool("EM-0400-2FL");
     t.catalog = ToolCatalog {
@@ -410,6 +417,7 @@ fn tool_list_prints_stated_catalog_facts_and_omits_unstated() {
         vendor: Some("Acme Tooling".into()),
         coating: None,
         helix_deg: Some(35.0),
+        max_ramp_deg: None,
         notes: Some("never printed".into()),
     };
     run(&world, &mut history, ChangeTool::new(&world, "EM-0400-2FL", t), "state facts");

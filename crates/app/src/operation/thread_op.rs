@@ -26,23 +26,25 @@ use crate::geometry::Triangle;
 use crate::verify::{self, Cutter, Warning};
 
 use super::heights::ResolvedHeights;
+pub use super::thread_rims::insert_bores;
 use super::types::OpParams;
 
-/// The thread's radial depth for `pitch`, mm: ISO 724's in a hole, the
-/// ISO 965-1 design root on a boss.
-fn depth_of(pitch: f64, external: bool) -> f64 {
-    pitch * if external { machining2d::EXTERNAL_THREAD_DEPTH_PER_PITCH } else { machining2d::THREAD_DEPTH_PER_PITCH }
+/// The thread's radial depth for `pitch`, mm, by the depth law of the
+/// tool's form (#987): ISO 724's in a hole and the ISO 965-1 design root
+/// on a boss for the ISO form, BS 84's for the Whitworth form.
+fn depth_of(tool: &Tool, pitch: f64, external: bool) -> f64 {
+    tool.thread_form.depth(pitch, external)
 }
 
 /// The door (#894): why `tool` cannot cut the thread `params` states, by
 /// name, or `None`. Asked when an operation is created, edited or
 /// re-tooled, and again at generate. `None` for another kind of
 /// operation, for a tool that is no thread mill (the tool law's
-/// family door names that one), and for a single-form mill whose pitch
-/// is not stated yet (the generator names that one).
+/// family door names that one), and for a mill whose pitch is not
+/// stated or not set yet (#7153: the generator names those one).
 #[must_use]
 pub fn door(tool: &Tool, params: &OpParams) -> Option<String> {
-    let OpParams::Thread { pitch, infeed, holes, external, bottom_z, passes, top_z, .. } = params else {
+    let OpParams::Thread { pitch, infeed, holes, external, bottom_z, passes, top_z, insert, .. } = params else {
         return None;
     };
     if !form::is_thread_mill(tool.kind) {
@@ -83,7 +85,7 @@ pub fn door(tool: &Tool, params: &OpParams) -> Option<String> {
         }
         Err(why) => return Some(why),
     };
-    let h = depth_of(pitch, *external);
+    let h = depth_of(tool, pitch, *external);
     if tool.diameter * 0.5 <= h {
         return Some(format!(
             "a {} mm thread mill is no wider than twice the {h} mm thread depth of a {pitch} mm pitch - its teeth leave no core",
@@ -95,11 +97,17 @@ pub fn door(tool: &Tool, params: &OpParams) -> Option<String> {
             "the radial infeed of {infeed} mm is more than the {h} mm thread depth a {pitch} mm pitch stands at"
         ));
     }
-    // #988: the pass control against this thread's depth.
-    if let Some(why) = passes.refusal(Some(h), *infeed) {
+    // #988: the pass control against this thread's depth, then a declared wire insert's bound.
+    if let Some(why) = passes.refusal(Some(h), *infeed).or_else(|| insert.and_then(|i| i.refusal(pitch, tool.thread_form, *external, holes))) {
         return Some(why);
     }
-    no_air(Some(h)).or_else(|| super::thread_r_plane::door(*top_z, holes, *external))
+    no_air(Some(h)).or_else(|| super::thread_r_plane::door(*top_z, holes, *external)).or_else(|| {
+        // #987: the kernel's flank law of the lead arcs beside a boss.
+        let depths = if *external { passes.depths(h, *infeed) } else { Vec::new() };
+        holes.iter().filter(|_| *external).find_map(|x| {
+            machining2d::boss_lead_refusal(tool.thread_form, pitch, passes.starts, tool.diameter, x.xy, x.radius, &depths)
+        })
+    })
 }
 
 /// The kernel's parameters for this operation and tool, heights
@@ -122,7 +130,7 @@ pub(super) fn kernel_params(tool: &Tool, params: &OpParams, hl: &ResolvedHeights
     }
     // #985: the reach beside a boss again, now against the resolved bottom.
     if *external
-        && let Some(why) = super::thread_boss::door(tool, holes, Some(depth_of(pitch, true)), Some(hl.bottom))
+        && let Some(why) = super::thread_boss::door(tool, holes, Some(depth_of(tool, pitch, true)), Some(hl.bottom))
     {
         return Err(GenError::Invalid(why));
     }
@@ -143,6 +151,8 @@ pub(super) fn kernel_params(tool: &Tool, params: &OpParams, hl: &ResolvedHeights
             })
             .collect(),
         pitch,
+        // #987: the form the door passed; the ride cuts to its depth.
+        form: tool.thread_form,
         tool_diameter: tool.diameter,
         rows: form::rows(tool),
         infeed: *infeed,
@@ -160,6 +170,30 @@ pub(super) fn kernel_params(tool: &Tool, params: &OpParams, hl: &ResolvedHeights
     })
 }
 
+/// #6125: every stepped hole of an internal Thread `params` resolved
+/// against the model `facets` ([`machining2d::resolve_thread_steps`]):
+/// its entry moves down to the top of its narrow bore and it is no
+/// longer stepped, so the kernel, the crest rims and the solid law's
+/// grant all read the thread where it is cut. A refusal by name when the
+/// thread cannot be cut below its step; nothing changes otherwise.
+pub(super) fn resolve_steps(facets: &[Triangle], tool: &Tool, params: &mut OpParams, hl: &ResolvedHeights) -> Result<(), GenError> {
+    let OpParams::Thread { holes, external: false, .. } = &*params else {
+        return Ok(());
+    };
+    if !holes.iter().any(|h| h.stepped) {
+        return Ok(());
+    }
+    let mut plan = kernel_params(tool, params, hl)?;
+    machining2d::resolve_thread_steps(facets, &mut plan)?;
+    if let OpParams::Thread { holes, .. } = params {
+        for (h, k) in holes.iter_mut().zip(&plan.holes).filter(|(h, _)| h.stepped) {
+            h.entry_z = k.top_z;
+            h.stepped = false;
+        }
+    }
+    Ok(())
+}
+
 /// Whether every threaded hole of `plan` is a round wall in the part
 /// (#894 x #1205): its wall facets the crests can reach (to the major
 /// circle, plus [`verify::WALL_SAG`]) over the thread's span read as a
@@ -174,6 +208,21 @@ pub(super) fn walls_round(facets: &[Triangle], plan: &ThreadParams) -> bool {
         let (lo, hi) = (h.floor_z.min(h.top_z) - plan.tool_diameter, h.floor_z.max(h.top_z));
         verify::hole_is_round(facets, [h.xy.x, h.xy.y], h.radius + depth + verify::WALL_SAG, lo, hi)
     })
+}
+
+/// The solid law's thread grant an internal Thread `params` earns on the
+/// model `facets`, as generation read it: its steps resolved (#6125,
+/// [`resolve_steps`]) and its holes read for round walls. A step that
+/// cannot be read is no grant - the teeth judged at full radius, the
+/// stricter law.
+#[must_use]
+pub(super) fn grant_of(facets: &[Triangle], tool: &Tool, params: &OpParams, hl: &ResolvedHeights) -> Vec<verify::ThreadBore> {
+    let mut params = params.clone();
+    if resolve_steps(facets, tool, &mut params, hl).is_err() {
+        return Vec::new();
+    }
+    let round = kernel_params(tool, &params, hl).is_ok_and(|plan| walls_round(facets, &plan));
+    bores(tool, &params, round)
 }
 
 /// The solid law's thread grant for this operation (#1071 x #894): the
@@ -195,7 +244,7 @@ pub(super) fn bores(tool: &Tool, params: &OpParams, round: bool) -> Vec<verify::
         return Vec::new();
     }
     match form::resolve_pitch(tool, *pitch) {
-        Ok(p) => super::thread_rims::thread_bores(params, p),
+        Ok(p) => super::thread_rims::thread_bores(params, p, tool.thread_form),
         Err(_) => Vec::new(),
     }
 }
@@ -213,7 +262,7 @@ pub(super) fn root_cutter(cutter: Cutter, tool: &Tool, params: &OpParams) -> Cut
         return cutter;
     };
     match form::resolve_pitch(tool, *pitch) {
-        Ok(p) if cutter.radius > depth_of(p, true) => Cutter { radius: cutter.radius - depth_of(p, true), ..cutter },
+        Ok(p) if cutter.radius > depth_of(tool, p, true) => Cutter { radius: cutter.radius - depth_of(tool, p, true), ..cutter },
         _ => cutter,
     }
 }
@@ -228,7 +277,7 @@ pub fn sim_radius(tool: &Tool, params: &OpParams) -> Result<f64, String> {
     if let OpParams::Thread { pitch, external: true, .. } = params
         && let Ok(p) = form::resolve_pitch(tool, *pitch)
     {
-        let root = tool.diameter * 0.5 - depth_of(p, true);
+        let root = tool.diameter * 0.5 - depth_of(tool, p, true);
         if root.is_finite() && root > 0.0 {
             return Ok(root);
         }
@@ -261,7 +310,7 @@ mod tests {
         Hole { xy: Point2::new(5.0, 5.0), radius, entry_z: 0.0, floor_z: -10.0, through: false, stepped: false }
     }
 
-    fn thread(pitch: Option<f64>) -> OpParams {
+    pub(super) fn thread(pitch: Option<f64>) -> OpParams {
         OpParams::Thread {
             break_through: None,
             clearance_z: Height::fixed(10.0),
@@ -277,6 +326,7 @@ mod tests {
             hand: ThreadHand::Right,
             external: false,
             passes: crate::machining2d::ThreadPasses::default(),
+            insert: None,
             picks: Default::default(),
         }
     }
@@ -340,3 +390,11 @@ mod tests {
         assert_eq!(warns, vec![Warning::Gouge { at: 3 }]);
     }
 }
+
+#[cfg(test)]
+#[path = "thread_grant_tests.rs"]
+mod grant_tests;
+
+#[cfg(test)]
+#[path = "thread_form_tests.rs"]
+mod form_tests;

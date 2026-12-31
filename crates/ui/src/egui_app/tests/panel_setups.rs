@@ -4,28 +4,26 @@
 //! attached (a split or a float), its leaf size, its tab order, its active
 //! tab and its collapsed state. A corrupt or older file loads the default
 //! layout with a diagnostic, never a crash.
-//! Gate map: covers ui::egui_app::layout::setups, ui::state (state_setups)
-//! and camcraft_app::prefs (the setups file).
-//! Provenance: our own tests, specced from the egui_dock 0.21 and
-//! egui_kittest vendored sources; no HSMWorks material involved.
-
-use egui_dock::{Node, NodePath, Split, Surface, SurfaceIndex};
+//! Gate map: covers ui::egui_app::workspace (setups), ui::state
+//! (state_setups) and camcraft_app::prefs (the setups file).
+//! #5228: the tests build and read arrangements through the workspace seam.
+//! Provenance: our own tests, specced from the workspace seam and
+//! the egui_kittest vendored sources; no HSMWorks material involved.
 
 use camcraft_app::prefs::{self, PanelSetups, SavedSetup};
 
-use super::super::layout;
 use super::*;
 use crate::state::PanelSetupAsk;
 
 /// A store file of its own, so two runs of the suite never share one.
-fn store(tag: &str) -> std::path::PathBuf {
+pub(super) fn store(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("camcraft-setups-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a temp folder for the setups");
     dir.join(prefs::SETUPS_FILE_NAME)
 }
 
-fn harness_with_store(path: std::path::PathBuf) -> Harness<'static, ShellUi> {
+pub(super) fn harness_with_store(path: std::path::PathBuf) -> Harness<'static, ShellUi> {
     let mut sh = ShellUi::blank();
     sh.state.load_panel_setups_from(path);
     Harness::builder()
@@ -33,46 +31,27 @@ fn harness_with_store(path: std::path::PathBuf) -> Harness<'static, ShellUi> {
         .build_ui_state(frame, sh)
 }
 
-/// One panel of the dock as the user sees it: its tab, its surface, its
-/// leaf's rect (size and side), its active state and its collapsed state.
-#[derive(Debug)]
-struct Leaf {
-    tab: &'static str,
-    surface: SurfaceIndex,
-    rect: egui::Rect,
-    active: bool,
-    collapsed: bool,
+/// Each panel as the user sees it (`workspace::PaneSnapshot`): its tab,
+/// its surface, its card's side, column, place and size, its active state
+/// and its folded state. #5229: read from the engine's placement, so an
+/// arrangement compares before it ever drew.
+fn leaves(dock: &Workspace) -> Vec<workspace::PaneSnapshot> {
+    dock.arrangement()
 }
 
-fn leaves(dock: &DockState<Tab>) -> Vec<Leaf> {
-    let mut out: Vec<Leaf> = dock
-        .iter_all_tabs()
-        .filter_map(|(path, tab)| {
-            dock.leaf(path.node_path()).ok().map(|leaf| Leaf {
-                tab: tab.title(),
-                surface: path.surface,
-                rect: leaf.rect,
-                active: leaf.active == path.tab,
-                collapsed: leaf.collapsed,
-            })
-        })
-        .collect();
-    out.sort_by_key(|l| l.tab);
-    out
+/// The rect of each floating card, in section order.
+fn floats(dock: &Workspace) -> Vec<egui::Rect> {
+    dock.floats()
 }
 
-/// The rect of each floating window, in surface order.
-fn floats(dock: &DockState<Tab>) -> Vec<(usize, egui::Rect)> {
-    dock.iter_surfaces_indexed()
-        .filter_map(|(i, s)| match s {
-            Surface::Window(_, state) => Some((i.0, state.rect())),
-            _ => None,
-        })
-        .collect()
+/// What the tests compare: the panels and the floats.
+type Snap = (Vec<workspace::PaneSnapshot>, Vec<egui::Rect>);
+
+fn snap(dock: &Workspace) -> Snap {
+    (leaves(dock), floats(dock))
 }
 
-/// Rect equality that treats the two "not laid out yet" rects as equal and
-/// allows a point of rounding (egui_dock lays out in floats).
+/// Rect equality that allows a point of rounding.
 fn same_rect(a: egui::Rect, b: egui::Rect) -> bool {
     if a == b {
         return true;
@@ -80,55 +59,35 @@ fn same_rect(a: egui::Rect, b: egui::Rect) -> bool {
     (a.min - b.min).length() < 1.0 && (a.max - b.max).length() < 1.0
 }
 
-fn assert_same(got: &DockState<Tab>, want: &DockState<Tab>) {
-    let (a, b) = (leaves(got), leaves(want));
+fn assert_same(got: &Workspace, want: &Snap) {
+    let (a, fa) = snap(got);
+    let (b, fb) = want;
     assert_eq!(a.len(), b.len(), "panel count: {a:?} vs {b:?}");
-    for (x, y) in a.iter().zip(&b) {
+    for (x, y) in a.iter().zip(b) {
         assert_eq!(
-            (x.tab, x.surface, x.active, x.collapsed),
-            (y.tab, y.surface, y.active, y.collapsed),
-            "same panel, surface and state"
+            (x.tab, x.surface, x.zone, x.slot, x.active, x.folded),
+            (y.tab, y.surface, y.zone, y.slot, y.active, y.folded),
+            "same panel, place and state"
         );
-        assert!(
-            same_rect(x.rect, y.rect),
-            "{} back at its saved rect: {:?} vs {:?}",
-            x.tab,
-            x.rect,
-            y.rect
-        );
+        assert!((x.width - y.width).abs() < 1.0, "{} back at its saved width: {} vs {}", x.tab, x.width, y.width);
+        assert!((x.weight - y.weight).abs() < 0.01, "{} back at its saved share: {} vs {}", x.tab, x.weight, y.weight);
+        assert!(same_rect(x.float, y.float), "{} back at its float rect: {:?} vs {:?}", x.tab, x.float, y.float);
     }
-    let (fa, fb) = (floats(got), floats(want));
-    assert_eq!(fa.len(), fb.len(), "floating windows: {fa:?} vs {fb:?}");
-    for ((_, x), (_, y)) in fa.iter().zip(&fb) {
-        assert!(
-            same_rect(*x, *y),
-            "the floating window back at its saved rect: {x:?} vs {y:?}"
-        );
+    assert_eq!(fa.len(), fb.len(), "floating cards: {fa:?} vs {fb:?}");
+    for (x, y) in fa.iter().zip(fb) {
+        assert!(same_rect(*x, *y), "the floating card back at its saved rect: {x:?} vs {y:?}");
     }
 }
 
-/// An arrangement unlike the default: a second tab behind Properties, a
-/// bottom split for Machines at its own share, and Debug info floating at
-/// a rect of its own (#3892: the old Tool library tab is dropped on load).
-fn arrange(dock: &mut DockState<Tab>) {
-    if let Some(props) = dock.find_tab(&Tab::Properties)
-        && let Ok(leaf) = dock.leaf_mut(props.node_path())
-    {
-        leaf.append_tab(Tab::AiChat);
-        leaf.active = props.tab;
-    }
-    dock.split(
-        NodePath::MAIN_ROOT,
-        Split::Below,
-        0.72,
-        Node::leaf(Tab::Machines),
-    );
-    if dock.find_tab(&Tab::DebugInfo).is_none() {
-        let surface = dock.add_window(vec![Tab::DebugInfo]);
-        if let Some(w) = dock.get_window_state_mut(surface) {
-            w.set_position(egui::pos2(700.0, 120.0));
-            w.set_size(egui::vec2(260.0, 220.0));
-        }
+/// An arrangement unlike the default: a second tab behind Properties and
+/// Debug info floating at a
+/// rect of its own (#3892: the old Tool library tab is dropped on load).
+fn arrange(dock: &mut Workspace) {
+    dock.add_tab_beside(&Tab::Properties, Tab::AiChat);
+    dock.activate(&Tab::Properties);
+    if !dock.is_open(&Tab::DebugInfo) {
+        let at = egui::Rect::from_min_size(egui::pos2(700.0, 120.0), egui::vec2(260.0, 220.0));
+        dock.float(Tab::DebugInfo, Some(at));
     }
 }
 
@@ -141,20 +100,15 @@ fn save_then_load_restores_the_panel_setup() {
     h.run();
     arrange(&mut h.state_mut().dock);
     h.run_steps(2);
-    let saved = h.state().dock.clone();
-    // The window opens from the View door, the way the user opens it.
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Panels")
-        .click();
-    h.run_steps(2);
-    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Panel setups...")
-        .click();
-    h.run_steps(2);
+    let saved = snap(&h.state().dock);
+    // The dialog opens from View > Save current setup, the way the user opens it.
+    super::view_menu::pick(&mut h, panes::SAVE_SETUP);
     assert!(
         h.state().state.panel_setups_open,
-        "the door opens the window"
+        "the row opens the dialog"
     );
     h.state_mut().state.setup_name_draft = String::from("Bench");
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Save current setup")
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Save")
         .click();
     h.run_steps(2);
     let (stored, note) = prefs::load_setups(&path);
@@ -165,18 +119,16 @@ fn save_then_load_restores_the_panel_setup() {
         "the saved setup is remembered"
     );
     assert!(stored.find("Bench").is_some(), "the setup is in the file");
-    // Change the arrangement the way the View door does.
-    layout::apply(&mut h.state_mut().dock, crate::state::LayoutRequest::Reset);
+    // Change the arrangement the way the View menu does.
+    h.state_mut().dock.apply(crate::state::LayoutRequest::Reset);
     h.run_steps(2);
     assert_ne!(
         leaves(&h.state().dock).len(),
-        leaves(&saved).len(),
+        saved.0.len(),
         "the reset really moved the dock"
     );
     // Load the saved one back from the window's row.
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Load")
-        .click();
-    h.run_steps(2);
+    super::view_menu::pick(&mut h, "Bench");
     assert_same(&h.state().dock, &saved);
     assert_eq!(h.state().state.status, "panel setup 'Bench' loaded");
     // View state only: nothing queued, nothing on the history.
@@ -199,14 +151,14 @@ fn the_saved_setup_starts_the_next_run() {
     h.run();
     arrange(&mut h.state_mut().dock);
     h.run_steps(2);
-    let saved = h.state().dock.clone();
+    let saved = snap(&h.state().dock);
     h.state_mut().state.setup_name_draft = String::from("Bench");
     h.state_mut().state.panel_setup_ask = Some(PanelSetupAsk::Save(String::from("Bench")));
     h.run_steps(2);
     // The restart: a new State, the same file, the shell's start dock.
     let mut restarted = State::new();
     restarted.load_panel_setups_from(path);
-    let dock = layout::setups::start_dock(&mut restarted);
+    let dock = Workspace::start(&mut restarted);
     assert_same(&dock, &saved);
     assert!(
         !restarted.status.contains("panel setup"),
@@ -220,17 +172,14 @@ fn the_saved_setup_starts_the_next_run() {
             .expect("a store")
             .to_path_buf(),
     );
-    h2.state_mut().state.panel_setups_open = true;
     h2.run_steps(2);
+    super::view_menu::open(&mut h2);
     assert!(
         h2.query_by_label_contains("Bench").is_some(),
-        "the saved setup is listed"
+        "the saved setup is a row of the View menu"
     );
-    assert!(
-        h2.query_by_label("Load the last setup when CamCraft starts")
-            .is_some()
-    );
-    assert!(h2.query_by_label("Reset to default").is_some());
+    assert!(h2.query_by_label(panes::AUTO_LOAD).is_some());
+    assert!(h2.query_by_label(panes::RESET).is_some());
 }
 
 /// Auto-load off: the next start takes the default layout, the file stays.
@@ -243,18 +192,14 @@ fn auto_load_off_starts_with_the_default_layout() {
     h.run_steps(2);
     h.state_mut().state.panel_setup_ask = Some(PanelSetupAsk::Save(String::from("Bench")));
     h.run_steps(2);
-    h.state_mut().state.panel_setups_open = true;
-    h.run_steps(2);
-    h.get_by_label("Load the last setup when CamCraft starts")
-        .click();
-    h.run_steps(2);
+    super::view_menu::pick(&mut h, panes::AUTO_LOAD);
     let (stored, _) = prefs::load_setups(&path);
     assert!(!stored.auto_load, "the choice is written at once");
     assert!(stored.find("Bench").is_some(), "the setup is still saved");
     let mut restarted = State::new();
     restarted.load_panel_setups_from(path);
-    let dock = layout::setups::start_dock(&mut restarted);
-    assert_same(&dock, &build_dock());
+    let dock = Workspace::start(&mut restarted);
+    assert_same(&dock, &snap(&Workspace::default_layout()));
 }
 
 /// A saved arrangement this build cannot read loads the default layout and
@@ -269,6 +214,7 @@ fn a_corrupt_setup_loads_the_default_layout_with_a_diagnostic() {
             name: String::from("Old"),
             dock: serde_json::json!({ "format": "a dock of another build" }),
         }],
+        at_close: None,
     };
     prefs::save_setups(&path, &broken).expect("the broken file lands on disk");
     let mut state = State::new();
@@ -278,17 +224,12 @@ fn a_corrupt_setup_loads_the_default_layout_with_a_diagnostic() {
         "a store that only holds a bad dock loads quiet: {}",
         state.status
     );
-    let mut dock = build_dock();
-    layout::apply(
-        &mut dock,
-        crate::state::LayoutRequest::Toggle(crate::state::Panel::Browser),
+    let mut dock = Workspace::default_layout();
+    dock.apply(crate::state::LayoutRequest::Toggle(crate::state::Panel::Browser),
     );
-    layout::setups::apply_ask(
-        &mut state,
-        &mut dock,
-        PanelSetupAsk::Load(String::from("Old")),
-    );
-    assert_same(&dock, &build_dock());
+    state.panel_setup_ask = Some(PanelSetupAsk::Load(String::from("Old")));
+    dock.settle(&mut state);
+    assert_same(&dock, &snap(&Workspace::default_layout()));
     assert!(
         state.status.contains("not loaded"),
         "the refusal is named: {}",
@@ -297,8 +238,8 @@ fn a_corrupt_setup_loads_the_default_layout_with_a_diagnostic() {
     // The start takes the same road.
     let mut restarted = State::new();
     restarted.load_panel_setups_from(path);
-    let started = layout::setups::start_dock(&mut restarted);
-    assert_same(&started, &build_dock());
+    let started = Workspace::start(&mut restarted);
+    assert_same(&started, &snap(&Workspace::default_layout()));
     assert!(
         restarted.status.contains("not restored"),
         "the start says why: {}",
@@ -323,40 +264,32 @@ fn an_older_setups_file_starts_the_default_layout() {
         "no setup is read from a foreign format"
     );
     assert!(
-        state.status.contains("not camcraft-panel-setups/1"),
+        state.reason_only_in_card("not camcraft-panel-setups/1"),
         "the format is named: {}",
-        state.status
+        state.issues_view.reasons.text()
     );
-    let dock = layout::setups::start_dock(&mut state);
-    assert_same(&dock, &build_dock());
+    let dock = Workspace::start(&mut state);
+    assert_same(&dock, &snap(&Workspace::default_layout()));
 }
 
 /// A setup saved in a floating window where the viewport is illegal is
-/// refused too: only a dock that obeys the permanence law loads.
+/// refused too: only an arrangement that obeys the permanence law loads.
+/// #5229: the view can no longer float at all, so the arrangement is a
+/// real setup of an older build (the old dock's form) that holds one.
 #[test]
 fn a_viewport_in_a_float_is_refused() {
     let path = store("float-viewport");
-    let mut dock = build_dock();
-    let viewport = dock
-        .find_tab(&Tab::Viewport)
-        .expect("the default dock has the viewport");
-    dock.detach_tab(
-        viewport,
-        egui::Rect::from_min_size(egui::pos2(80.0, 80.0), egui::vec2(400.0, 300.0)),
-    );
     let saved = PanelSetups {
         auto_load: true,
         last: Some(String::from("Float")),
-        setups: vec![SavedSetup {
-            name: String::from("Float"),
-            dock: layout::setups::encode(&dock).expect("a dock is writable"),
-        }],
+        setups: vec![SavedSetup { name: String::from("Float"), dock: workspace::old_setup("viewport_floating_bad") }],
+        at_close: None,
     };
     prefs::save_setups(&path, &saved).expect("the file lands on disk");
     let mut state = State::new();
     state.load_panel_setups_from(path);
-    let started = layout::setups::start_dock(&mut state);
-    assert_same(&started, &build_dock());
+    let started = Workspace::start(&mut state);
+    assert_same(&started, &snap(&Workspace::default_layout()));
     assert!(
         state.status.contains("floating window"),
         "the law is named: {}",
@@ -367,24 +300,71 @@ fn a_viewport_in_a_float_is_refused() {
 /// #3892: the tool library left the dock for its own window. A setup saved
 /// with the old "Tool library" tab (beside Properties and in a float) still
 /// loads; the retired tab, and the float that held only it, are dropped.
+/// #5229: such a setup is an older build's (the old dock's form, a real one
+/// with a float added that holds only the old tab).
 #[test]
 fn a_saved_setup_with_the_old_tool_library_tab_still_loads() {
     let path = store("old-tools-tab");
-    let mut dock = build_dock();
-    if let Some(props) = dock.find_tab(&Tab::Properties)
-        && let Ok(leaf) = dock.leaf_mut(props.node_path())
-    {
-        leaf.append_tab(Tab::AiChat);
-        leaf.append_tab(Tab::Tools);
-    }
-    dock.add_window(vec![Tab::Tools]);
-    let setup = SavedSetup { name: String::from("Old"), dock: layout::setups::encode(&dock).expect("a dock is writable") };
-    let saved = PanelSetups { auto_load: true, last: Some(String::from("Old")), setups: vec![setup] };
+    let mut old = workspace::old_setup("old_build_with_tools_tab");
+    let mut float = workspace::old_setup("machines_floating")["surfaces"][1].clone();
+    float["Window"][0]["nodes"][0]["Leaf"]["tabs"] = serde_json::json!(["Tools"]);
+    old["surfaces"].as_array_mut().expect("surfaces").push(float);
+    let setup = SavedSetup { name: String::from("Old"), dock: old };
+    let saved = PanelSetups { auto_load: true, last: Some(String::from("Old")), setups: vec![setup], at_close: None };
     prefs::save_setups(&path, &saved).expect("the file lands on disk");
     let mut state = State::new();
     state.load_panel_setups_from(path);
-    let started = layout::setups::start_dock(&mut state);
-    assert!(started.find_tab(&Tab::Tools).is_none(), "the retired tab is dropped on load");
+    let started = Workspace::start(&mut state);
+    assert!(!started.is_open(&Tab::Tools), "the retired tab is dropped on load");
     assert!(floats(&started).is_empty(), "the float that held only the old tab goes too");
-    assert!(started.find_tab(&Tab::AiChat).is_some(), "the saved setup loaded, not the default: {}", state.status);
+    assert!(started.is_open(&Tab::Properties), "the saved setup loaded: {}", state.status);
+    assert!(!state.status.contains("panel setup"), "no refusal: {}", state.status);
+}
+
+/// #6570: the Machines tab is a window now. A setup of this build's form
+/// that still holds the tab loads without it, and the rest stays.
+#[test]
+fn a_saved_setup_with_the_retired_machines_tab_loads_without_it() {
+    let mut state = State::new();
+    state.load_panel_setups_from(store("retired-machines"));
+    let mut dock = Workspace::default_layout();
+    dock.add_tab_beside(&Tab::Properties, Tab::Machines);
+    assert!(dock.is_open(&Tab::Machines), "the tab is in the layout to save");
+    state.panel_setup_ask = Some(PanelSetupAsk::Save(String::from("Mach")));
+    dock.settle(&mut state);
+    assert_eq!(state.status, "panel setup 'Mach' saved");
+    let mut back = Workspace::default_layout();
+    state.panel_setup_ask = Some(PanelSetupAsk::Load(String::from("Mach")));
+    back.settle(&mut state);
+    assert_eq!(state.status, "panel setup 'Mach' loaded");
+    assert!(!back.is_open(&Tab::Machines), "the retired tab is dropped on load");
+    assert!(back.is_open(&Tab::Properties) && back.is_open(&Tab::Browser), "the rest stays");
+}
+
+/// #5229: an older build's setup loads through the converter, and the
+/// saved file is never rewritten by the load: it stays as the older build
+/// wrote it (a read-only fallback for that build).
+#[test]
+fn an_old_setup_loads_and_its_file_stays_as_it_was() {
+    let path = store("old-form");
+    let saved = PanelSetups {
+        auto_load: true,
+        last: Some(String::from("Old")),
+        setups: vec![SavedSetup { name: String::from("Old"), dock: workspace::old_setup("machines_beside_properties") }],
+        at_close: None,
+    };
+    prefs::save_setups(&path, &saved).expect("the file lands on disk");
+    let before = std::fs::read(&path).expect("the file");
+    let mut state = State::new();
+    state.load_panel_setups_from(path.clone());
+    let started = Workspace::start(&mut state);
+    // #6570: the retired Machines tab is dropped; its old neighbours stay.
+    assert!(!started.is_open(&Tab::Machines), "the retired tab is dropped: {}", state.status);
+    assert!(started.same_pane(&Tab::Properties, &Tab::AiChat), "the old tab group: {}", state.status);
+    let mut dock = Workspace::default_layout();
+    state.panel_setup_ask = Some(PanelSetupAsk::Load(String::from("Old")));
+    dock.settle(&mut state);
+    assert_eq!(state.status, "panel setup 'Old' loaded");
+    assert!(dock.same_pane(&Tab::Properties, &Tab::AiChat), "loaded, not the default");
+    assert_eq!(std::fs::read(&path).expect("the file"), before, "the load leaves the file as it was");
 }

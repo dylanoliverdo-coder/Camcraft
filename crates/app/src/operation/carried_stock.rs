@@ -13,7 +13,8 @@
 //!
 //! - **Never less than reality.** The box encloses the declared stock and
 //!   the incoming body's bounds (themselves clamped to the uncut origin
-//!   block carried through the turns - both supersets of the body). Every
+//!   block carried through the turns - both supersets of the body; after a
+//!   tilted turn the body is the covering one, #9351). Every
 //!   law reading the job's stock (`stock_facets`, `stock_aabb`, the top)
 //!   then judges at least the real material; verify's prior acquittal
 //!   (#96, carried by #318) still clears a dive into what was really cut.
@@ -36,11 +37,23 @@
 //! - **Declared material beyond the carried block is present.** Where the
 //!   declared stock reaches past the uncut carried block in XY, the
 //!   carried grid cannot speak for that material: the rest mask and
-//!   verify's prior are not read, and the raw stock judges.
+//!   verify's prior are not read, and the raw stock judges. Where it
+//!   reaches over the carried block's top only, both grids start at the
+//!   declared top and hold the cuts of this setup alone (#9073,
+//!   `rest::declared_over`). Where the carried stock leaves a part of its own
+//!   bounds empty, the same holds in that part only (#9139,
+//!   `rest::declared_past`).
+//! - **Containment is a mesh reading, not an air proof** (#5438). The
+//!   tests above compare mesh bounds: a true round stands past its mesh,
+//!   and a yawed declared box stands inside its world bounds. So every
+//!   carried path, the unchanged ones included, hands on the uncut block
+//!   ([`Incoming`]); the contour's dive cover reads it with the origin
+//!   stock's mesh error (`contour_stock::carried_cover`).
 
 use crate::geometry::{Point3, Triangle, cube};
 use crate::machining2d::GenError;
 use crate::model;
+use crate::rest::Past;
 use crate::stock::StockShape;
 use flecs_ecs::prelude::World;
 
@@ -53,6 +66,19 @@ pub const CARRIED_OUTSIDE_DECLARED: &str =
 pub const CARRIED_OUTSIDE_NOTED: &str =
     "the stock carried from an earlier setup stands outside this setup's declared stock, clear of every feed move";
 
+/// The note's head where the declared stock is taller than the carried one
+/// (#9073): why a cut of an earlier setup does not count as air here.
+pub const DECLARED_OVER_NOTED: &str = "this setup's declared stock is taller than the stock carried into it";
+
+/// The note's head where the declared stock has material in an empty part of
+/// the carried one (#9139).
+pub const DECLARED_GAPS_NOTED: &str = "this setup's declared stock has material where the stock carried into it has none";
+
+/// The end of that note, and of the hold of `setup_stock_between`, where the
+/// declared model is not surely closed (#9293).
+pub(crate) const READ_AS_OUTER_BOX: &str =
+    "that model is not a closed mesh, so it was read as a solid block that fills its bounds: repair the model, or declare a box";
+
 /// Containment slack: float noise of a carried corner, never material.
 const TOL: f64 = 1e-6;
 
@@ -61,6 +87,9 @@ const TOL: f64 = 1e-6;
 pub(super) struct Judged {
     /// The box the stock-reading laws judge instead of the declared stock.
     pub stock: Option<(Vec<Triangle>, (Point3, Point3))>,
+    /// The stock carried in, set on EVERY carried path - also where the
+    /// declared stock stands unchanged (#5438).
+    pub incoming: Option<Incoming>,
     /// Carried material outside the declared stock, judged against the
     /// path once it exists ([`Overhang::note`]).
     pub overhang: Option<Overhang>,
@@ -69,6 +98,24 @@ pub(super) struct Judged {
     /// rest mask and verify's prior - does not cover it, so neither is
     /// read; the raw stock judges (more material, never less).
     pub distrust_prior: bool,
+    /// The declared stock is taller than the carried block (+Z).
+    pub declared_taller: bool,
+    /// #9073, #9139: the declared stock is taller than the carried block, or
+    /// it has material in an empty part of it, said on the path
+    /// ([`DECLARED_OVER_NOTED`], [`DECLARED_GAPS_NOTED`]).
+    pub over_note: Option<String>,
+}
+
+/// The stock a carried setup is entered with, as far as it is PROVEN
+/// (#5438): the uncut origin block carried through the turns. The block
+/// bounds the origin stock's MESH, so the true stock stands inside it only
+/// once it is grown by that stock's mesh error - the reader's part. The
+/// containment tests of [`judged`] read mesh bounds and prove less.
+pub(super) struct Incoming {
+    /// The setup whose stock is carried in; `None` when it has no name.
+    pub origin: Option<String>,
+    /// The uncut block, in this setup's frame.
+    pub block: (Point3, Point3),
 }
 
 /// Does `outer` hold `inner` in XY and below its top? The bottom is not
@@ -76,6 +123,35 @@ pub(super) struct Judged {
 fn holds(outer: (Point3, Point3), inner: (Point3, Point3)) -> bool {
     let ((o0, o1), (i0, i1)) = (outer, inner);
     i0.x >= o0.x - TOL && i0.y >= o0.y - TOL && i1.x <= o1.x + TOL && i1.y <= o1.y + TOL && i1.z <= o1.z + TOL
+}
+
+fn declared_aabb(world: &World, setup: Option<&str>) -> Option<(Point3, Point3)> {
+    crate::setup_stock::has_declared_stock(world, setup)
+        .then(|| model::stock_world_aabb_for(world, setup))
+        .flatten()
+        .map(|b| (b.min, b.max))
+}
+
+fn extends_xy(d0: Point3, d1: Point3, block: (Point3, Point3)) -> bool {
+    d0.x < block.0.x - TOL || d0.y < block.0.y - TOL || d1.x > block.1.x + TOL || d1.y > block.1.y + TOL
+}
+
+/// Whether `setup` takes carried stock and declares a block reaching past it
+/// in X or Y (`distrust_prior`): the carried grid does not cover that material.
+pub(crate) fn distrusts_carried_prior(world: &World, op_name: &str, setup: Option<&str>) -> Result<bool, String> {
+    let Some((_, block)) = crate::rest::carried_stock_block(world, op_name, setup)? else {
+        return Ok(false);
+    };
+    Ok(declared_aabb(world, setup).is_some_and(|(d0, d1)| extends_xy(d0, d1, block)))
+}
+
+/// Whether `setup` carries stock from an earlier setup and declares a block
+/// extending past the uncut carried block in XY or +Z.
+pub(super) fn declared_beyond_block(world: &World, op_name: &str, setup: Option<&str>) -> bool {
+    let Ok(Some((_, block))) = crate::rest::carried_stock_block(world, op_name, setup) else {
+        return false;
+    };
+    declared_aabb(world, setup).is_some_and(|(d0, d1)| extends_xy(d0, d1, block) || d1.z > block.1.z + TOL)
 }
 
 /// What `op_name`'s job judges in `setup`: the default when the declared
@@ -89,31 +165,56 @@ pub(super) fn judged(world: &World, op_name: &str, setup: Option<&str>, tool_r: 
     let Some((origin, block)) = crate::rest::carried_stock_block(world, op_name, setup).map_err(named)? else {
         return Ok(Judged::default());
     };
-    let declared = model::stock_world_aabb_for(world, setup).map(|b| (b.min, b.max));
-    let distrust_prior = declared.is_some_and(|(d0, d1)| {
-        d0.x < block.0.x - TOL || d0.y < block.0.y - TOL || d1.x > block.1.x + TOL || d1.y > block.1.y + TOL
+    let declared = declared_aabb(world, setup);
+    let distrust_prior = declared.is_some_and(|(d0, d1)| extends_xy(d0, d1, block));
+    let declared_taller = declared.is_some_and(|(_, d1)| d1.z > block.1.z + TOL);
+    let to = setup.unwrap_or_default();
+    // A block that is wider too has no grid at all: this note is not its reason.
+    let over_note = declared.map(|(_, d1)| d1.z - block.1.z).filter(|over| *over > TOL && !distrust_prior).map(|over| {
+        format!(
+            "{DECLARED_OVER_NOTED} (from setup '{origin}' into setup '{to}': {over:.4} mm taller) - the declared stock was judged as present, and what the setups before '{to}' cut does not count as air; if that material is not there, lower setup '{to}'s stock to the top of the carried stock"
+        )
     });
-    let unchanged = Judged { distrust_prior, ..Judged::default() };
+    let past = match over_note {
+        None if !distrust_prior => crate::rest::declared_gaps(world, op_name, setup).map_err(named)?,
+        _ => Past::Nothing,
+    };
+    let gaps = || {
+        format!(
+            "{DECLARED_GAPS_NOTED} (from setup '{origin}' into setup '{to}') - the declared stock was judged as present there; if that material is not there, give setup '{to}' the shape of the carried stock"
+        )
+    };
+    let over_note = match past {
+        Past::Nothing => over_note,
+        Past::Material => Some(gaps()),
+        Past::OuterBox => Some(format!("{}; {READ_AS_OUTER_BOX}", gaps())),
+    };
+    let incoming = Incoming { origin: Some(origin.clone()).filter(|o| !o.is_empty()), block };
+    let unchanged = |incoming| Judged { distrust_prior, declared_taller, incoming: Some(incoming), over_note: over_note.clone(), ..Judged::default() };
     let boxed = crate::setup::stock_entity(world, setup)
         .and_then(|e| model::stock_def_of(world, &e))
         .is_some_and(|s| matches!(s, StockShape::Box { .. }));
     let covers = |b: (Point3, Point3)| boxed && declared.is_some_and(|d| holds(d, b));
+    let cover_judged = |incoming| {
+        let stock = declared.filter(|_| boxed).map(|d| (cube(d.0, d.1).facets.to_vec(), d));
+        Judged { stock, ..unchanged(incoming) }
+    };
     if covers(block) {
-        return Ok(unchanged);
+        return Ok(cover_judged(incoming));
     }
     // The real body, when the grid can cut it; the uncut block otherwise
     // (a superset either way - an unreadable body is never read as air).
-    let (body, grid) = match crate::rest::carried_stock_body(world, op_name, setup, tool_r, block) {
+    let (body, grid) = match crate::rest::carried_stock_body(world, op_name, setup, tool_r, block, crate::stock_sim::TiltRead::Covering) {
         Ok(Some((b, g))) => (b, Some(g)),
         // No material carried at all: any declared stock covers it.
-        Ok(None) => return Ok(unchanged),
+        Ok(None) => return Ok(cover_judged(incoming)),
         Err(e) => {
             tracing::warn!(op = %op_name, "the carried body is unreadable, its uncut block is judged: {e}");
             (block, None)
         }
     };
     if covers(body) {
-        return Ok(unchanged);
+        return Ok(cover_judged(incoming));
     }
     let (lo, hi) = match declared {
         Some((d0, d1)) => (
@@ -129,7 +230,7 @@ pub(super) fn judged(world: &World, op_name: &str, setup: Option<&str>, tool_r: 
         origin,
         to: setup.unwrap_or_default().to_owned(),
     });
-    Ok(Judged { stock: Some((cube(lo, hi).facets.to_vec(), (lo, hi))), overhang, distrust_prior })
+    Ok(Judged { stock: Some((cube(lo, hi).facets.to_vec(), (lo, hi))), incoming: Some(incoming), overhang, distrust_prior, declared_taller, over_note })
 }
 
 /// Carried material standing outside the declared stock (#319): the
@@ -150,6 +251,7 @@ impl Overhang {
     fn engaged_by(&self, path: &crate::cl::Toolpath, r: f64) -> Option<usize> {
         let ((d0, d1), (b0, b1)) = (self.declared, self.body);
         let above = b1.z > d1.z + TOL;
+        let ends = self.grid.as_ref().and_then(|g| crate::rest::bounds_in(g, self.body)).unwrap_or(self.body);
         path.moves.iter().enumerate().filter(|(_, m)| m.kind != crate::cl::MoveKind::Rapid).find_map(|(i, m)| {
             if m.from.z.min(m.to.z) >= b1.z - TOL {
                 return None; // the tip rides at or above the carried top
@@ -163,7 +265,7 @@ impl Overhang {
                     return false;
                 }
                 match &self.grid {
-                    Some(g) => self.columns_reach(&crate::stock_sim::Columns::of_grid(g), (x0, x1, y0, y1), tip),
+                    Some(g) => self.columns_reach(&crate::stock_sim::Columns::of_grid(g), (x0, x1, y0, y1), tip, ends),
                     None => x0 < d0.x - TOL || y0 < d0.y - TOL || x1 > d1.x + TOL || y1 > d1.y + TOL || above,
                 }
             });
@@ -175,8 +277,10 @@ impl Overhang {
     /// where the declared stock does not hold it - beside the declared box,
     /// or above its top? A column cut through still reads its top (more
     /// material, never less); a column that cannot be read reaches.
-    fn columns_reach(&self, g: &crate::stock_sim::Columns<'_>, (x0, x1, y0, y1): (f64, f64, f64, f64), tip: f64) -> bool {
-        let (d0, d1) = self.declared;
+    /// `ends`: where the columns end. The side of the body can stand up to half
+    /// a cell past them (#9365): the last columns stand for the metal there.
+    fn columns_reach(&self, g: &crate::stock_sim::Columns<'_>, (x0, x1, y0, y1): (f64, f64, f64, f64), tip: f64, (e0, e1): (Point3, Point3)) -> bool {
+        let ((d0, d1), (b0, b1)) = (self.declared, self.body);
         let (cell, o) = (g.cell(), g.origin());
         if !(cell > 0.0 && cell.is_finite()) {
             return true;
@@ -187,17 +291,29 @@ impl Overhang {
             let b = ((hi - o) / cell).ceil().max(0.0).min(n as f64) as usize;
             a..b
         };
-        for iy in span(y0, y1, o.y, g.ny()) {
-            for ix in span(x0, x1, o.x, g.nx()) {
+        // A footprint past the last columns reads those columns too.
+        let onto = |lo: f64, hi: f64, e0: f64, e1: f64| (if hi > e1 + TOL { lo.min(e1 - h) } else { lo }, if lo < e0 - TOL { hi.max(e0 + h) } else { hi });
+        let ((sx0, sx1), (sy0, sy1)) = (onto(x0, x1, e0.x, e1.x), onto(y0, y1, e0.y, e1.y));
+        // The sides of a column. The last one goes out to the side of the body, where the footprint is past the declared side.
+        // A covering column can end past the body (#9351); no stock does.
+        let low = |c: f64, e: f64, b: f64, foot: f64, d: f64| if c - h <= e + TOL && foot < d - TOL { b } else { b.max(c - h) };
+        let high = |c: f64, e: f64, b: f64, foot: f64, d: f64| if c + h >= e - TOL && foot > d + TOL { b } else { b.min(c + h) };
+        for iy in span(sy0, sy1, o.y, g.ny()) {
+            for ix in span(sx0, sx1, o.x, g.nx()) {
                 let t = g.top_at(ix, iy);
                 if t.is_nan() {
                     return true;
                 }
+                // A covering column can stand over the uncut block; no stock does.
+                let t = t.min(self.body.1.z);
                 if !(t.is_finite() && t > tip + TOL) {
                     continue;
                 }
                 let c = g.center(ix, iy);
-                let beside = c.x - h < d0.x - TOL || c.y - h < d0.y - TOL || c.x + h > d1.x + TOL || c.y + h > d1.y + TOL;
+                let beside = low(c.x, e0.x, b0.x, x0, d0.x) < d0.x - TOL
+                    || low(c.y, e0.y, b0.y, y0, d0.y) < d0.y - TOL
+                    || high(c.x, e1.x, b1.x, x1, d1.x) > d1.x + TOL
+                    || high(c.y, e1.y, b1.y, y1, d1.y) > d1.y + TOL;
                 if beside || t > d1.z + TOL {
                     return true;
                 }
@@ -223,6 +339,37 @@ impl Overhang {
     }
 }
 
+pub(super) struct StockContext {
+    pub(super) stock_facets: Option<Vec<Triangle>>,
+    pub(super) stock_aabb: Option<(Point3, Point3)>,
+    pub(super) stock_cover_allowance: Option<f64>,
+    pub(super) analytic_stock: bool,
+}
+
+/// Resolve the stock geometry, bounding box, mesh cover allowance, and
+/// analytic flag for `setup`, reading the carried origin stock whenever
+/// `setup` uses `StockSource::FromPrevious` (failing closed on refusal).
+pub(super) fn resolve_stock_context(
+    world: &World,
+    setup: Option<&str>,
+    src: &crate::operation::types::SrcRef,
+) -> StockContext {
+    let stock_facets = (!matches!(src, crate::operation::types::SrcRef::Stock))
+        .then(|| crate::setup_stock::effective_stock_facets(world, setup))
+        .flatten();
+    let stock_aabb = crate::setup_stock::effective_stock_aabb(world, setup).map(|b| (b.min, b.max));
+    let effective_setup = if crate::setup_stock::has_declared_stock(world, setup) {
+        setup.map(str::to_owned)
+    } else {
+        crate::setup_stock::effective_stock_setup(world, setup)
+    };
+    let stock_cover_allowance = super::contour_stock::allowance(world, effective_setup.as_deref());
+    let analytic_stock = crate::setup_stock::effective_stock_entity(world, setup)
+        .and_then(|e| model::stock_def_of(world, &e))
+        .is_some_and(|s| matches!(s, StockShape::Box { .. } | StockShape::Cylinder { .. }));
+    StockContext { stock_facets, stock_aabb, stock_cover_allowance, analytic_stock }
+}
+
 /// The post gate's carried-stock clause (#319): every operation in the
 /// program whose cached path carries [`CARRIED_OUTSIDE_DECLARED`] refuses
 /// the post by name. The note is part of the stamped cache, so a fresh
@@ -242,5 +389,7 @@ pub fn carried_problems(world: &World) -> Vec<String> {
                 .map(|n| format!("operation {name}: {n}"))
                 .collect::<Vec<_>>()
         })
+        // #9140: a block that a setup between declares, and that is not carried on.
+        .chain(crate::setup_stock_between::program_problems(world))
         .collect()
 }

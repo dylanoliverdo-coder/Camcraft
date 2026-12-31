@@ -122,6 +122,7 @@ pub fn with_engine<R>(b: Backend, f: impl FnOnce() -> R) -> R {
 /// The stock as the walk holds it: the plain stock until the first
 /// carry, the two-sided carried stock after (the field arm from the
 /// start).
+#[derive(Clone)]
 pub(crate) enum Held {
     Plain(Stock),
     Carried(CarriedStock),
@@ -132,13 +133,10 @@ pub(crate) enum Held {
 /// stock from its mesh read from below). Upright cuts never move the
 /// floor, so it is read when the first carry needs it.
 pub(crate) fn first_body(world: &World, setup: Option<&str>, dex: Dexel) -> Result<Body, String> {
-    use crate::{model, stock::StockShape};
-    let name = crate::setup::stock_entity_name(world, setup);
-    let e = model::find_by_name(world, &name).ok_or_else(|| format!("no stock '{name}' to carry"))?;
-    let shape = model::stock_def_of(world, &e).ok_or("the stock entity lost its shape")?;
-    let (shape, loc) = crate::stock_follow::sim_frame(&shape, model::transform_of(world, &e).unwrap_or_default())?;
+    use crate::stock::StockShape;
+    let (e, shape, loc) = super::grid::resolved_stock(world, setup)?;
     Ok(match shape {
-        StockShape::FromModel { .. } => Body::on_mesh(dex, &model::world_facets(world, &e).unwrap_or_default()),
+        StockShape::FromModel { .. } => Body::on_mesh(dex, &super::grid::placed_facets(world, &e, &loc)),
         _ => Body::on_floor(dex, loc.pos.z),
     })
 }
@@ -146,15 +144,12 @@ pub(crate) fn first_body(world: &World, setup: Option<&str>, dex: Dexel) -> Resu
 /// The setup's stock as a field body over `dex`'s lattice (the module
 /// law).
 fn first_field(world: &World, setup: Option<&str>, dex: &Dexel, band: u32) -> Result<FieldBody, String> {
-    use crate::{model, stock::StockShape};
-    let name = crate::setup::stock_entity_name(world, setup);
-    let e = model::find_by_name(world, &name).ok_or_else(|| format!("no stock '{name}' to carry"))?;
-    let shape = model::stock_def_of(world, &e).ok_or("the stock entity lost its shape")?;
-    let (shape, loc) = crate::stock_follow::sim_frame(&shape, model::transform_of(world, &e).unwrap_or_default())?;
+    use crate::stock::StockShape;
+    let (e, shape, loc) = super::grid::resolved_stock(world, setup)?;
     let lat = lattice_of_grid(dex);
     match shape {
-        StockShape::Box { .. } => FieldBody::block(lat, loc.pos.z, dex.stock_z, band),
-        StockShape::FromModel { .. } => FieldBody::mesh(lat, &model::world_facets(world, &e).unwrap_or_default(), band),
+        StockShape::Box { .. } => FieldBody::block(lat, loc.pos.z, dex.stock_z, band).map(|f| f.with_blank(dex.blank_xy())),
+        StockShape::FromModel { .. } => FieldBody::mesh(lat, &super::grid::placed_facets(world, &e, &loc), band),
         StockShape::Cylinder { .. } => return Err(FIELD_CARRY_SHAPE_REFUSAL.into()),
     }
     .map_err(|e| e.to_string())
@@ -180,6 +175,19 @@ pub(crate) fn first_held(world: &World, setup: Option<&str>, min_r: f64) -> Resu
 /// As [`first_held`], and a stock entity that cannot be read as a body.
 pub(crate) fn first_carried(world: &World, setup: Option<&str>, min_r: f64) -> Result<CarriedStock, String> {
     first_held(world, setup, min_r)?.into_carried(world, setup)
+}
+
+/// Initial held stock for a walk that may cross setups: a model stock begins
+/// mesh-backed so cuts before the first carry record into its history like
+/// box and cylinder stocks do (#9266).
+pub(crate) fn first_held_for_carry(world: &World, setup: Option<&str>, min_r: f64) -> Result<Held, String> {
+    if matches!(
+        crate::setup::stock_entity(world, setup).and_then(|e| crate::model::stock_def_of(world, &e)),
+        Some(crate::stock::StockShape::FromModel { .. })
+    ) {
+        return first_carried(world, setup, min_r).map(Held::Carried);
+    }
+    first_held(world, setup, min_r)
 }
 
 /// What a sinker electrode sweeps: its face's half sizes (the box atom,
@@ -266,50 +274,70 @@ impl Held {
         }
     }
 
-    /// Credit the top before combining it with the underside, while retaining
-    /// the stock for the next setup. Read a field body once, without copying it.
+    /// Credit top and carried underside cuts before combining them, while
+    /// retaining the stock for the next setup.
     pub(crate) fn verdict_snapshot(
         &self,
         facets: &[Triangle],
         tol: f64,
-        credit: impl FnOnce(&mut Deviation, &Dexel),
+        credit_top: impl FnOnce(&mut Deviation, &Dexel),
+        credit_bot: impl FnOnce(&mut Deviation, &Dexel, &[Triangle]),
     ) -> Result<Deviation, String> {
         let body = match self {
             Held::Plain(Stock::Column(d)) => {
                 let mut dev = crate::stock_sim::deviate(d, facets, tol).map_err(|e| e.to_string())?;
-                credit(&mut dev, d);
+                credit_top(&mut dev, d);
                 return Ok(dev);
             }
             Held::Plain(Stock::Field(_)) => return Err(PLAIN_FIELD_REFUSAL.into()),
             Held::Carried(CarriedStock::Column(b)) => std::borrow::Cow::Borrowed(b),
             Held::Carried(CarriedStock::Field(f)) => std::borrow::Cow::Owned(f.body()?),
         };
-        body.deviate_with_top_credit(facets, tol, credit).map_err(|e| e.to_string())
+        body.deviate_with_credits(facets, tol, credit_top, credit_bot).map_err(|e| e.to_string())
     }
 
-    /// The verdict and the tops the viewer draws (a carried body's
-    /// `display`: a column cut through is air, not a sheet).
-    pub(crate) fn verdict(self, facets: &[Triangle], tol: f64) -> Result<(Deviation, Dexel), String> {
+    /// True for the plain column grid: the stock the program's moves cut
+    /// in their own frame (#2846, `refine_walls`).
+    pub(crate) fn is_plain_column(&self) -> bool {
+        matches!(self, Held::Plain(Stock::Column(_)))
+    }
+
+    /// The verdict (with top and carried underside credits applied before
+    /// merging) and the tops the viewer draws (a carried body's `display`:
+    /// a column cut through is air, not a sheet), with a carried body's
+    /// lowest floor (#7379; a plain grid has none: its floor is its
+    /// stock's bottom).
+    pub(crate) fn verdict_with_credits(
+        self,
+        facets: &[Triangle],
+        tol: f64,
+        credit_top: impl FnOnce(&mut Deviation, &Dexel),
+        credit_bot: impl FnOnce(&mut Deviation, &Dexel, &[Triangle]),
+    ) -> Result<(Deviation, Dexel, Option<f64>), String> {
         match self {
             Held::Plain(Stock::Column(d)) => {
-                let dev = crate::stock_sim::deviate(&d, facets, tol).map_err(|e| e.to_string())?;
-                Ok((dev, d))
+                let mut dev = crate::stock_sim::deviate(&d, facets, tol).map_err(|e| e.to_string())?;
+                credit_top(&mut dev, &d);
+                Ok((dev, d, None))
             }
             Held::Plain(Stock::Field(_)) => Err(PLAIN_FIELD_REFUSAL.into()),
             Held::Carried(c) => {
                 let body = c.into_body()?;
-                let dev = body.deviate(facets, tol).map_err(|e| e.to_string())?;
-                Ok((dev, body.display()))
+                let dev = body.deviate_with_credits(facets, tol, credit_top, credit_bot).map_err(|e| e.to_string())?;
+                let floor = body.bounds().map(|(lo, _)| lo.z);
+                Ok((dev, body.display(), floor))
             }
         }
     }
 
-    /// The tops standing, on the stock's lattice: the rest grid.
+    /// The tops standing, on the stock's lattice: the rest grid. A column
+    /// the program cut through stands no top: it reads air, as the viewer's
+    /// `display` does (#9075). An unjudged floor keeps the raw reading.
     pub(crate) fn into_tops(self) -> Result<Dexel, String> {
         match self {
             Held::Plain(Stock::Column(d)) => Ok(d),
             Held::Plain(Stock::Field(_)) => Err(PLAIN_FIELD_REFUSAL.into()),
-            Held::Carried(c) => c.into_body().map(|b| b.dex),
+            Held::Carried(c) => c.into_body().map(|b| b.display()),
         }
     }
 }

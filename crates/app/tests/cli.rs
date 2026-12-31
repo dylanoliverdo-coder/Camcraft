@@ -20,6 +20,16 @@ use camcraft_app::world::new_world;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
+#[cfg(unix)]
+#[path = "cli/symlink_install.rs"]
+mod symlink_install;
+// #6462: Rotary Guided through the process lane.
+#[path = "cli/rotary_guided.rs"]
+mod rotary_guided;
+// #7469: the issue's own job refused at the process lane, by name.
+#[path = "cli/non_cc_plunge_7469.rs"]
+mod non_cc_plunge_7469;
+
 fn tmp(tag: &str, ext: &str) -> PathBuf {
     let mut p = std::env::temp_dir();
     p.push(format!("camcraft-cli-{tag}-{}.{}", std::process::id(), ext));
@@ -38,7 +48,7 @@ fn fixture_proj() -> World {
     history.execute(&world, cmd.expect("box stock"));
     let tool = catalog().into_iter().find(|(n, _)| *n == "EM-0400-2FL").map(|(_, t)| t).expect("catalog entry");
     history.execute(&world, AddTool::new(&world, "EM-0400-2FL", tool).expect("catalog tool"));
-    let params = OpParams::Face { holes: Default::default(), blend_turns: false, blend_radius: None,
+    let params = OpParams::Face { floor_stock: 0.0, holes: Default::default(), blend_turns: false, blend_radius: None,
         tilt: None,
         stepover: 3.0,
         clearance_z: Height::fixed(25.0),
@@ -126,7 +136,7 @@ fn process_lane_loads_generates_and_posts_the_project() {
 
 #[test]
 fn process_lane_without_o_judges_rather_than_writes() {
-    let proj = tmp("judge", "camproj");
+    let proj = tmp("judge", "cc"); // #7166: the new name; "proc" keeps .camproj
     let world = fixture_proj();
     project::save(&world, &proj).expect("save fixture");
     let o = cli_str(&["process", proj.to_str().unwrap()]);
@@ -315,7 +325,8 @@ fn read(p: PathBuf) -> String {
 fn skill_folder_target_writes_skill_md_into_the_given_folder() {
     let d = skill_dir("folder");
     let out = d.join("my-skills");
-    let o = skill_cli(&d, &d, &["folder", "install", "--dir", out.to_str().unwrap()]);
+    std::fs::create_dir(d.join("subdir")).unwrap();
+    let o = skill_cli(&d, &d, &["folder", "install", "--dir", "./subdir/../my-skills"]);
     assert_eq!(code(&o), 0, "{}", String::from_utf8_lossy(&o.stderr));
     let text = read(out.join("SKILL.md"));
     assert!(text.starts_with("---\nname: camcraft-cli\ndescription: \""), "a SKILL.md header: {text}");
@@ -365,6 +376,19 @@ fn skill_install_never_replaces_a_file_without_force() {
     assert_eq!(read(file.clone()), "the user's own text", "nothing was written");
     assert_eq!(code(&skill_cli(&d, &d, &["claude", "install", "--force"])), 0);
     assert!(read(file).contains("## Command reference"), "--force replaces it");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn skill_install_refuses_to_replace_a_directory_with_force() {
+    let d = skill_dir("force-directory");
+    let directory = d.join("SKILL.md");
+    std::fs::create_dir(&directory).unwrap();
+    let o = skill_cli(&d, &d, &["folder", "install", "--dir", ".", "--force"]);
+    let diagnostic = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(code(&o), 1, "{diagnostic}");
+    assert!(diagnostic.contains("only regular files can be replaced"), "{diagnostic}");
+    assert!(directory.is_dir());
     let _ = std::fs::remove_dir_all(&d);
 }
 

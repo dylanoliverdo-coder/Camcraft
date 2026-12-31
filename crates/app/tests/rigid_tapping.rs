@@ -163,9 +163,11 @@ fn tap_job(machine: &str, post: &str) -> (Result<posting::Posted, String>, Vec<S
     let mut h = History::default();
     h.execute(&world, LoadMachine::builtin(&world, machine).expect("built-in machine"));
     h.execute(&world, SelectPost::new(&world, PostRef::Named(post.into())).expect("post"));
-    let stock = StockShape::Cylinder { diameter: 40.0, height: 10.0 };
-    h.execute(&world, SetStock::new(&world, stock, Location::default()).expect("stock"));
+    // #5180: the stock is the puck itself, so its hole is open and the tap
+    // needs no drill ahead.
     h.execute(&world, ImportModel::from_mesh("puck", tapped_puck()));
+    let stock = StockShape::FromModel { source: "puck".into() };
+    h.execute(&world, SetStock::new(&world, stock, Location::default()).expect("stock"));
     let tap = catalog().into_iter().find(|(n, _)| *n == "TAP-M6").map(|(_, t)| t).expect("tap");
     h.execute(&world, AddTool::new(&world, "TAP-M6", tap).expect("add tap"));
     let drill = OpParams::Drill {
@@ -189,7 +191,7 @@ fn tap_job(machine: &str, post: &str) -> (Result<posting::Posted, String>, Vec<S
             stepped: false,
         }],
         cross: Vec::new(),
-        picks: Default::default(),
+        picks: Default::default(), deep_peck: None,
     };
     let src = SrcRef::Entity("puck".into());
     h.execute(&world, CreateOperation::new(&world, "Tap1", "TAP-M6", src, drill).expect("tap op"));

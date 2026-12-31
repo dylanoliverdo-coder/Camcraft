@@ -26,6 +26,7 @@ const CONE: &str = "CM-0600-90";
 /// The kind's own defaults, as a new operation seeds them.
 fn seeded(ty: OpType) -> OpParams {
     let base = OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         tilt: None,
         stepover: 3.0,
@@ -154,7 +155,10 @@ fn a_chamfer_on_an_edge_it_was_not_asked_to_break_still_refuses() {
     assert!(gouge_line(&world).is_none(), "brick A's own chamfer is its break");
     tamper(&world, "OP", |p| Point3::new(p.x + 50.0, p.y, p.z));
     let line = gouge_line(&world).expect("a break on brick B nobody asked for posted");
-    assert!(line.contains("worst 0.7"), "B's bevel is charged whole: {line}");
+    // #7192: the column is charged whole (0.74 mm down); the worst
+    // stated is the bevel's reach into the part, 0.37 mm from its faces.
+    assert!(line.contains("a column cut 0.7"), "B's bevel is charged whole: {line}");
+    assert!(line.contains("worst 0.3"), "its reach into the part: {line}");
 }
 
 #[test]

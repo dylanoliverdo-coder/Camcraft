@@ -35,6 +35,7 @@ pub mod blade;
 pub mod blade_law;
 pub mod bore;
 pub mod contour;
+pub mod cut_way;
 pub mod face;
 pub mod form;
 pub mod g76_clearance;
@@ -44,28 +45,37 @@ pub mod parting;
 pub mod parting_law;
 pub mod prof;
 pub mod profile;
+mod crest;
+mod radial_picks;
+pub use radial_picks::{with_radial_picks, RadialCut};
 pub mod revolve;
+mod revolve_blade;
 pub mod start_exit;
+pub mod start_exit_blade;
 pub mod stock;
 pub mod thread;
 mod thread_cycle;
 mod thread_dips;
+mod thread_form;
+pub mod thread_taper;
 pub mod thread_law;
 
 pub use blade::{
     groove_finish, groove_finish_in, groove_rough, groove_rough_in, part, part_in,
     GrooveFinishParams, GrooveRoughParams, PartParams,
 };
-pub use bore::{bar_spans, bore, centred_nose, BoreParams};
+pub use bore::{bar_spans, bore, bore_way, centred_nose, BoreParams};
 pub use contour::{
-    chamfer, chamfer_in, multi_pass, multi_pass_in, taper, taper_in, ChamferParams, MultiPassParams, TaperParams,
+    chamfer, chamfer_in, chamfer_way, multi_pass, multi_pass_in, multi_pass_way, taper, taper_in, taper_way,
+    ChamferParams, MultiPassParams, TaperParams,
 };
+pub use cut_way::CutWay;
 pub use face::{facing, FacingParams};
 pub use form::{form, form_in, form_warnings, form_warnings_excess, FormParams};
 pub use offset::profile_offset;
 pub use prof::{
-    profile_finish, profile_finish_in, profile_rough, profile_rough_in, ProfileFinishParams,
-    ProfileRoughParams,
+    profile_finish, profile_finish_in, profile_finish_way, profile_rough, profile_rough_in, profile_rough_way,
+    ProfileFinishParams, ProfileRoughParams,
 };
 pub use profile::{profile_of, silhouette, Profile};
 pub use blade_law::{blade_program_warnings, blade_program_warnings_excess, blade_warnings, blade_warnings_excess, BladeLeg};
@@ -75,9 +85,17 @@ pub use parting_law::{
 };
 pub use revolve::{gouge_tol_on, BandMove, Floor};
 pub use start_exit::{with_picks, PickLaw};
+pub use start_exit_blade::{with_blade_picks, BladePickLaw};
 pub use stock::StockEnv;
 pub use infeed::{DepthSchedule, InfeedMethod, ThreadInfeed};
 pub use thread_dips::{ThreadDips, MIN_DIP_HEIGHT};
-pub use thread::{helical_refusal, thread, thread_in, thread_planned_in, ThreadParams};
+pub use thread::{
+    helical_refusal, insert_fits_pitch, insert_pitch_refusal, thread, thread_in,
+    thread_planned_in, thread_planned_with_form_in, ThreadParams, ThreadToolForm,
+};
 pub use thread_cycle::{cycle_infeed_band, part_band_clear};
-pub use thread_law::{thread_hand_warnings, thread_warnings, thread_warnings_excess};
+pub use thread_taper::{PIPE_TAPER, MAX_TAPER};
+pub use thread_law::{
+    thread_hand_warnings, thread_warnings, thread_warnings_excess, thread_warnings_with_form,
+    thread_warnings_with_form_excess,
+};

@@ -17,6 +17,9 @@ pub mod g76;
 pub mod legacy_program;
 pub mod rotary_bar;
 pub mod solid_part;
+// #6123: the exact status word of a current operation row.
+pub mod status_word;
+pub mod twisted_bar;
 
 use std::path::PathBuf;
 
@@ -265,7 +268,16 @@ pub const SYNTHETIC_MARKER: &str = "synthetic program, posted for syntax conform
 #[allow(dead_code)]
 pub fn with_synthetic_marker(stem: &str, out: &str) -> String {
     match stem {
-        "sinumerik" | "heidenhain" => format!("; {SYNTHETIC_MARKER}\n{out}"),
+        "sinumerik" | "heidenhain" | "centroid-mill" | "centroid-lathe" => format!("; {SYNTHETIC_MARKER}\n{out}"),
         _ => format!("({SYNTHETIC_MARKER})\n{out}"),
     }
+}
+
+/// Is exactly one note of a path a note that starts with `prefix`, and no other note there, apart from the
+/// two notes of a cut deeper than the flutes of EM-0600-4FL (its flute length,
+/// and its shank)? Those two are a normal way to work and are permitted here.
+pub fn only_note_beside_flutes(notes: &[String], prefix: &str) -> bool {
+    let of_flutes = |n: &&String| n.starts_with("EM-0600-4FL has a flute length of ") || n.starts_with("EM-0600-4FL: the shank ");
+    let (top, rest): (Vec<_>, Vec<_>) = notes.iter().filter(|n| !of_flutes(n)).partition(|n| n.starts_with(prefix));
+    top.len() == 1 && rest.is_empty()
 }

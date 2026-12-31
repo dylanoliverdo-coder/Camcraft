@@ -16,6 +16,8 @@
 //! it cuts on the side `climb` asks for. The far end links offsets with
 //! a straight lateral feed, so the cutter centre never leaves the band
 //! within `h` of the centreline: the undercut is never wider than asked.
+//! A stepover whose passes leave a strip standing between them is refused
+//! by name (`undercut_reach`, #8135).
 
 use camcraft_tools::undercut::Undercut;
 
@@ -24,6 +26,7 @@ use crate::geo2d::Point2;
 use crate::geometry::Point3;
 
 use super::face::{GenError, band};
+use super::undercut_reach;
 
 /// The largest centreline bulge: a half circle. A slot that sweeps more
 /// is refused by name (its entry tangent would re-enter the slot).
@@ -130,10 +133,10 @@ impl UndercutParams {
         self.width * 0.5 - self.cutter.contact().0
     }
 
-    fn validate(&self) -> Result<(), GenError> {
+    fn validate(&self, entry_neck_r: f64) -> Result<(), GenError> {
         let c = &self.cutter;
         let nums = [
-            c.r, c.height, c.neck_r, self.width, self.bulge, self.run_in, self.neck_slot, self.clearance_z,
+            c.r, c.height, c.neck_r, entry_neck_r, self.width, self.bulge, self.run_in, self.neck_slot, self.clearance_z,
             self.retract_z.unwrap_or(self.clearance_z), self.bottom_z, self.stepover, self.feed, self.plunge_feed,
         ];
         let bad = |why: String| Err(GenError::Invalid(why));
@@ -165,12 +168,13 @@ impl UndercutParams {
         if self.neck_slot < 0.0 {
             return bad("entry slot width must not be negative".into());
         }
-        let need = 2.0 * (c.neck_r + h.max(0.0));
+        let entry_neck_r = entry_neck_r.max(c.neck_r);
+        let need = 2.0 * (entry_neck_r + h.max(0.0));
         if self.neck_slot > 0.0 && self.neck_slot < need - 1e-9 {
             return bad(format!(
                 "entry slot {} mm is too narrow for the {} mm cutter neck: the passes shift the neck {:.3} mm to each side, so it needs {:.3} mm",
                 self.neck_slot,
-                2.0 * c.neck_r,
+                2.0 * entry_neck_r,
                 h.max(0.0),
                 need
             ));
@@ -225,7 +229,15 @@ pub fn undercut_band(a: Point2, b: Point2, bulge: f64, half: f64) -> Result<Vec<
 
 /// Cut the undercut of the slot whose centreline runs `a` -> `b`.
 pub fn undercut(a: Point2, b: Point2, p: &UndercutParams) -> Result<Toolpath, GenError> {
-    p.validate()?;
+    undercut_in_material(a, b, p, p.cutter.neck_r, None)
+}
+
+/// Cut the undercut with the entry slot sized for the largest neck
+/// radius within the material, with the nominal neck radius as a minimum,
+/// in material `depth` mm deep over the floor (`None`: the whole head cuts).
+pub fn undercut_in_material(a: Point2, b: Point2, p: &UndercutParams, entry_neck_r: f64, depth: Option<f64>) -> Result<Toolpath, GenError> {
+    p.validate(entry_neck_r)?;
+    undercut_reach::clears(&p.cutter, p.stepover, p.shift().max(0.0), depth)?; // #8135
     if !(a.x.is_finite() && a.y.is_finite() && b.x.is_finite() && b.y.is_finite()) {
         return Err(GenError::Invalid("slot endpoints must be finite".into()));
     }
@@ -279,6 +291,9 @@ pub fn undercut(a: Point2, b: Point2, p: &UndercutParams) -> Result<Toolpath, Ge
     feed_to(&mut bld, station);
     bld.push(MoveKind::Rapid, Point3::new(station.x, station.y, p.clearance_z), None);
 
+    if let Some(note) = undercut_reach::ridge_note(&p.cutter, p.stepover, h) {
+        bld.note(note);
+    }
     let path = bld.finish();
     if !path.all_finite() {
         return Err(GenError::Invalid("path left the finite horizon".into()));

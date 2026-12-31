@@ -93,6 +93,19 @@ fn a_subplate_is_pinned_on_a_plate_and_raises_the_rotary_over_mcp() {
     assert_eq!(set["stated_nose_to_axis"], json!(228.0), "{set}");
     let cleared = c.ok("set_setup_nose_to_axis", json!({ "setup": "Setup1", "nose_to_axis": null }));
     assert!(cleared["stated_nose_to_axis"].is_null(), "{cleared}");
+    // #5455: the setup's WCS origin from its rotary pivot, one undo.
+    assert!(names.iter().any(|n| n == "set_setup_wcs_from_pivot"), "missing tool set_setup_wcs_from_pivot");
+    assert!(cleared["stated_wcs_from_pivot"].is_null(), "{cleared}");
+    let why = c.refused("set_setup_wcs_from_pivot", json!({ "setup": "Setup1", "wcs_from_pivot": [0.0, 0.0] }));
+    assert!(why.contains("[x, y, z] in mm"), "{why}");
+    let why = c.refused("set_setup_wcs_from_pivot", json!({ "setup": "Setup1", "wcs_from_pivot": [0.0, 0.0, 1.0e9] }));
+    assert!(why.contains("three finite coordinates"), "{why}");
+    let why = c.refused("set_setup_wcs_from_pivot", json!({ "setup": "Setup1", "wcs_from_pivot": null }));
+    assert!(why.contains("states no WCS origin from its rotary pivot"), "{why}");
+    let set = c.ok("set_setup_wcs_from_pivot", json!({ "setup": "Setup1", "wcs_from_pivot": [0.0, 0.0, 21.0] }));
+    assert_eq!(set["stated_wcs_from_pivot"], json!([0.0, 0.0, 21.0]), "{set}");
+    c.ok("undo", json!({}));
+    assert!(c.ok("get_rotary_stack", json!({}))["stated_wcs_from_pivot"].is_null(), "undo clears the figure");
     c.ok("undo", json!({}));
     assert_eq!(c.ok("get_rotary_stack", json!({}))["stated_nose_to_axis"], json!(228.0), "undo brings the figure back");
     c.ok("undo", json!({}));

@@ -59,11 +59,50 @@ pub enum Entry3D {
 /// dive room certified, is the same either way. M11.3: about any
 /// `center` (the helix placed so it ends ON the pass start - the near
 /// side `xy` is the start, the far side its mirror through the center). Even half turns end back on `xy` at
-/// `z1`; the near points are `xy` exactly, the far ones lattice-snapped.
+/// `z1`; the last near point is `xy` exactly, the others are lattice-snapped
+/// ([`helix_closed`] has each near point on `xy`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn helix_about(
     b: &mut PathBuilder,
     xy: Point2,
+    center: Point2,
+    z0: f64,
+    z1: f64,
+    turns: f64,
+    feed: f64,
+    ccw: bool,
+) {
+    let near = Point2::new(lattice(xy.x), lattice(xy.y));
+    helix_through(b, xy, near, center, z0, z1, turns, feed, ccw);
+}
+
+/// [`helix_about`] with each near point on `xy` as it is: the 2D Contour's
+/// bore side (#9213) and the rings of a Circular vault (#9231, #9237).
+/// Their start can be off the lattice (a lead-in's start, the centroid of the
+/// widest room, a point of the ring). A snapped near point then makes a second
+/// polygon of the same circle, and the helix of the next level reads as one
+/// that crosses the helix above it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn helix_closed(
+    b: &mut PathBuilder,
+    xy: Point2,
+    center: Point2,
+    z0: f64,
+    z1: f64,
+    turns: f64,
+    feed: f64,
+    ccw: bool,
+) {
+    helix_through(b, xy, xy, center, z0, z1, turns, feed, ccw);
+}
+
+/// The turns of [`helix_about`], with `near` as the near point of each turn
+/// but the last, which ends on `xy`.
+#[allow(clippy::too_many_arguments)]
+fn helix_through(
+    b: &mut PathBuilder,
+    xy: Point2,
+    near: Point2,
     center: Point2,
     z0: f64,
     z1: f64,
@@ -77,7 +116,6 @@ pub(crate) fn helix_about(
     }
     let half_turns = ((turns * 2.0).ceil() as u32).max(2);
     let far = Point2::new(lattice(2.0 * center.x - xy.x), lattice(2.0 * center.y - xy.y));
-    let near = Point2::new(lattice(xy.x), lattice(xy.y));
     for h in 0..half_turns {
         let frac = f64::from(h + 1) / f64::from(half_turns);
         let last = h + 1 == half_turns;
@@ -102,6 +140,28 @@ pub(crate) fn helix_about(
 /// The test [`dive_room`] applies to its candidates, asked of one point.
 pub(crate) fn disc_clears(region: &Region, c: Point2, margin: f64) -> bool {
     c.x.is_finite() && c.y.is_finite() && region.contains(c) && boundary_clears(region, c, margin)
+}
+
+/// The one helix-radius law (#4704), asked by every operation that can
+/// enter on a helix (its entry, or its level transition): the radius
+/// must be positive, because a helix of radius 0 is an axial plunge in
+/// disguise that slips past the centre-cutting refusal. `cap` is the
+/// roughing ladders' bound (the tool radius, so the helix cuts its own
+/// core); `None` where the fit is certified per level against the room
+/// instead (contour, slot, bore). `None` is a clean pass; `Some` is the
+/// refusal text. Our own law, from the Prime Directive.
+#[must_use]
+pub fn helix_radius_refusal(entry: Entry3D, links: &crate::links::Links, radius: f64, cap: Option<f64>) -> Option<String> {
+    if entry != Entry3D::Helix && links.transition != Some(Entry3D::Helix) {
+        return None;
+    }
+    let bound = cap.map_or(String::new(), |c| format!(" and at most the tool radius {c} mm"));
+    if !(radius.is_finite() && radius > 0.0) {
+        return Some(format!(
+            "helix radius must be positive{bound} (got {radius} mm): a helix of radius 0 is an axial plunge"
+        ));
+    }
+    cap.filter(|&c| radius > c).map(|_| format!("helix radius must be positive{bound} (got {radius} mm)"))
 }
 
 /// The engagement law, in one line of trigonometry: a pass that bites
@@ -226,7 +286,7 @@ fn boundary_clears(region: &Region, p: Point2, d: f64) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::helix_about;
+    use super::{helix_about, helix_closed};
     use crate::cl::{MoveKind, PathBuilder};
     use crate::geo2d::Point2;
     use crate::geometry::Point3;
@@ -253,5 +313,26 @@ mod tests {
         let path = b.finish();
         let c = crossed_pairs(&path, 0.01);
         assert!(c.is_empty(), "ULP helix step caused false crossing: {c:?}");
+    }
+
+    /// #9213: the start of a helix in a turned hole is off the lattice. One
+    /// turn, then two turns on the same circle that begin over its floor.
+    #[test]
+    fn a_start_off_the_lattice_gives_one_circle_for_each_count_of_turns() {
+        let center = Point2::new(12.0, 5.0);
+        for off in [-4.9e-7, -1e-7, 2e-9, 2.5e-7, 4.9e-7] {
+            for start in [Point2::new(8.5, 5.0 + off), Point2::new(8.5 + off, 5.0), Point2::new(8.5 + off, 5.0 - off)] {
+                let mut b = PathBuilder::new(Point3::new(start.x, start.y, 5.0));
+                helix_closed(&mut b, start, center, 5.0, -2.0, 1.0, 500.0, true);
+                b.push(MoveKind::Rapid, Point3::new(start.x, start.y, 3.0), None);
+                helix_closed(&mut b, start, center, 3.0, -4.0, 2.0, 500.0, true);
+                let path = b.finish();
+                let near: Vec<_> = path.moves.iter().filter(|m| m.arc.is_some()).skip(1).step_by(2).map(|m| m.to).collect();
+                assert_eq!(near.len(), 3, "one turn, then two");
+                assert!(near.iter().all(|q| q.x == start.x && q.y == start.y), "{off:e}: each turn closes on the start");
+                let c = crossed_pairs(&path, 0.01);
+                assert!(c.is_empty(), "{off:e}: the same circle does not cross itself: {c:?}");
+            }
+        }
     }
 }

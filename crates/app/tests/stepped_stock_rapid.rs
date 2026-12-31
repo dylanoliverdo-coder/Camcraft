@@ -3,11 +3,13 @@
 //! a casting solid to Z 20 over the hole's mouth with a boss to Z 30
 //! elsewhere - a Bore's entry dive to Z 22 was convicted as if the boss
 //! stood everywhere, and the post was blocked for a legal program. These
-//! tests pin the law reading the stock's top under the dive
-//! (`verify::acquit_by_stock_top`): the dive over the low part passes, and
-//! the same dive with the boss under it - or the boss reaching into the
-//! tool's footprint by less than its radius - is still convicted and
-//! still blocks the post. Both a part-sourced and a stock-sourced Bore.
+//! tests pin two layers. The bore stops the plunge height above the stock
+//! over the hole (#9019), so a boss beside the hole keeps the short feed
+//! and a closed boss over the hole, or in the tool's footprint, stops the
+//! rapid above the boss. The rapid law (`verify::acquit_by_stock_top`)
+//! still names a rapid that enters a boss this read does not clear: an
+//! open shell, an unknown chord, and a chord larger than the gap. Both a
+//! part-sourced and a stock-sourced Bore.
 //! The casting stays in the tree, marked raw stock only (#1094); a
 //! coarse casting's excess is read, and one whose source is deleted - its
 //! chord unknown (#1056) - is never acquitted: the stock copy carries
@@ -101,7 +103,9 @@ fn part() -> Mesh {
 /// A milled bore of a 16 mm hole at the origin, mouth Z 20.
 fn bore() -> OpParams {
     OpParams::Bore {
+        entry: camcraft_app::machining3d::Entry3D::Plunge,
         break_through: None,
+        strategy: Default::default(),
         pass_start: camcraft_app::machining2d::PassStart::Auto,
         links: camcraft_app::links::Links::PLANAR,
         clearance_z: Height::fixed(40.0),
@@ -151,6 +155,10 @@ struct Casting {
 }
 
 fn run_on(src: Src, boss: [f64; 4], c: Casting) -> ((usize, Point2, f64), Vec<Warning>, Result<(), String>) {
+    run_op(src, boss, c, bore())
+}
+
+fn run_op(src: Src, boss: [f64; 4], c: Casting, op: OpParams) -> ((usize, Point2, f64), Vec<Warning>, Result<(), String>) {
     let world = new_world();
     let mut h = History::default();
     let [x0, x1, y0, y1] = boss;
@@ -179,7 +187,7 @@ fn run_on(src: Src, boss: [f64; 4], c: Casting) -> ((usize, Point2, f64), Vec<Wa
     }
     let tool = catalog().into_iter().find(|(n, _)| *n == TOOL).map(|(_, t)| t).expect("catalog");
     h.execute(&world, AddTool::new(&world, TOOL, tool).expect("tool"));
-    h.execute(&world, CreateOperation::new(&world, "Op1", TOOL, source, bore()).expect("create op"));
+    h.execute(&world, CreateOperation::new(&world, "Op1", TOOL, source, op).expect("create op"));
     h.execute(&world, GenerateOperation::new(&world, "Op1").expect("generate op"));
     let e = model::find_by_name(&world, "Op1").expect("op");
     let cache = model::toolpath_of(&world, &e).unwrap_or_else(|| panic!("{src:?}: no toolpath"));
@@ -202,19 +210,6 @@ fn run_on(src: Src, boss: [f64; 4], c: Casting) -> ((usize, Point2, f64), Vec<Wa
 /// The boss well clear of the hole: x 18..28 (the hole's rim is at 8).
 const FAR: [f64; 4] = [18.0, 28.0, -5.0, 5.0];
 
-fn convicted_and_blocked(src: Src, boss: [f64; 4], what: &str) {
-    let ((at, _, z), warns, posted) = run(src, boss);
-    assert!(z < BOSS, "{src:?} {what}: the fixture must dive under the boss's top, not to Z {z}");
-    assert!(warns.contains(&Warning::RapidInStock { at }), "{src:?} {what}: the dive went unnamed: {warns:?}");
-    match posted {
-        Ok(()) => panic!("{src:?} {what}: a program diving into the boss posted"),
-        Err(e) => assert!(
-            e.contains("post blocked") && e.contains(&format!("rapid move {at} ")),
-            "{src:?} {what}: refused, but not by the rapid law: {e}"
-        ),
-    }
-}
-
 #[test]
 fn a_dive_over_the_low_part_of_a_stepped_stock_passes_and_posts() {
     // Solid to Z 20 over the mouth, the boss to Z 30 well away: the
@@ -228,21 +223,29 @@ fn a_dive_over_the_low_part_of_a_stepped_stock_passes_and_posts() {
 }
 
 #[test]
-fn the_same_dive_with_the_boss_under_it_is_convicted() {
-    // The boss stands over the whole hole.
+fn a_boss_over_the_hole_stops_the_rapid_above_it_and_posts() {
+    // The boss is the stock over the hole. The rapid stops above it.
+    // A dive into a boss the read does not clear stays convicted below.
     for src in [Src::Part, Src::Stock] {
-        convicted_and_blocked(src, [-12.0, 12.0, -12.0, 12.0], "boss over the hole");
+        let ((_, _, z), warns, posted) = run(src, [-12.0, 12.0, -12.0, 12.0]);
+        assert!(z >= BOSS - 1e-6, "{src:?}: the rapid dove under the boss to Z {z}");
+        assert!(!warns.iter().any(|w| matches!(w, Warning::RapidInStock { .. })), "{src:?}: {warns:?}");
+        assert!(posted.is_ok(), "{src:?}: {posted:?}");
     }
 }
 
 #[test]
-fn a_boss_reaching_into_the_tool_footprint_is_convicted() {
+fn a_boss_in_the_tool_footprint_stops_the_rapid_above_it() {
     // The boss's edge stands 1.5 mm beside the dive's centre line, under
-    // the tool's rim (radius 4) but not under its centre.
+    // the tool's rim (radius 4). That disc is the stock the rapid reads,
+    // so the stop is above the boss and the program posts.
     for src in [Src::Part, Src::Stock] {
         let ((_, c, _), _, _) = run(src, FAR);
         let edge = c.x + R - 2.5;
-        convicted_and_blocked(src, [edge, edge + 10.0, c.y - 5.0, c.y + 5.0], "boss under the rim");
+        let ((_, _, z), warns, posted) = run(src, [edge, edge + 10.0, c.y - 5.0, c.y + 5.0]);
+        assert!(z >= BOSS - 1e-6, "{src:?}: the rapid dove under the boss to Z {z}");
+        assert!(!warns.iter().any(|w| matches!(w, Warning::RapidInStock { .. })), "{src:?}: {warns:?}");
+        assert!(posted.is_ok(), "{src:?}: {posted:?}");
     }
 }
 
@@ -250,16 +253,51 @@ fn a_boss_reaching_into_the_tool_footprint_is_convicted() {
 fn an_open_stock_mesh_proves_nothing_and_the_dive_stays_convicted() {
     // PR #1098 review: the boss over the hole without its top facets. No
     // facet stands over the dive, yet the boss's walls do - the re-reading
-    // must not take a hole in the shell for air.
-    for src in [Src::Part, Src::Stock] {
+    // must not take a hole in the shell for air. The second boss clips the
+    // tool's disc: the slab under the rest of that disc is read, the walls
+    // are not.
+    for (src, boss) in [Src::Part, Src::Stock].into_iter().flat_map(|s| [(s, [-12.0, 12.0, -12.0, 12.0]), (s, [1.0, 14.0, -8.0, 8.0])]) {
         let open = Casting { open: true, ..Casting::default() };
-        let ((at, _, z), warns, posted) = run_on(src, [-12.0, 12.0, -12.0, 12.0], open);
+        let ((at, _, z), warns, posted) = run_on(src, boss, open);
         assert!(z < BOSS, "{src:?}: the fixture must dive under the boss's walls, not to Z {z}");
         assert!(warns.contains(&Warning::RapidInStock { at }), "{src:?}: the dive into the open boss went unnamed: {warns:?}");
         match posted {
             Ok(()) => panic!("{src:?}: a program diving into the open boss posted"),
             Err(e) => assert!(e.contains("post blocked"), "{src:?}: {e}"),
         }
+    }
+}
+
+#[test]
+fn a_helical_bore_keeps_its_start_above_the_whole_stock() {
+    // #9019 changes the rings only. The helix starts above the top of the
+    // whole stock, so it posts beside a boss also where the source of the
+    // stock is gone and no read of its facets can clear a lower start.
+    for (src, deleted) in [(Src::Part, false), (Src::Part, true), (Src::Stock, false), (Src::Stock, true)] {
+        let mut op = bore();
+        if let OpParams::Bore { strategy, .. } = &mut op {
+            *strategy = camcraft_app::machining2d::BoreStrategy::Helical { spring_pass: false };
+        }
+        let ((_, _, z), warns, posted) = run_op(src, FAR, Casting { deleted, ..Casting::default() }, op);
+        assert!((z - (BOSS + 2.0)).abs() < 1e-6, "{src:?}, deleted {deleted}: the helix starts at Z {z}");
+        assert!(!warns.iter().any(|w| matches!(w, Warning::RapidInStock { .. })), "{src:?}, deleted {deleted}: {warns:?}");
+        assert!(posted.is_ok(), "{src:?}, deleted {deleted}: {posted:?}");
+    }
+}
+
+#[test]
+fn a_raised_rapid_clears_all_the_stock_that_the_tool_sweeps() {
+    // The mouth is Z 15, the slab over it Z 20. A boss to Z 30 stands in
+    // the hole (X 5 to 7) but not under the entry (radius 4). The entry
+    // is raised for the slab, and it clears the boss too.
+    for src in [Src::Part, Src::Stock] {
+        let mut op = bore();
+        if let OpParams::Bore { holes, .. } = &mut op {
+            holes[0].entry_z = 15.0;
+        }
+        let ((_, _, z), warns, _) = run_op(src, [5.0, 7.0, -3.0, 3.0], Casting::default(), op);
+        assert!((z - (BOSS + 2.0)).abs() < 1e-6, "{src:?}: the rapid stops at Z {z}");
+        assert!(!warns.iter().any(|w| matches!(w, Warning::RapidInStock { .. })), "{src:?}: {warns:?}");
     }
 }
 

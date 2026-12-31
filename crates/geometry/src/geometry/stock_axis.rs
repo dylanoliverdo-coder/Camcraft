@@ -85,12 +85,21 @@ pub fn stock_axis_of(rot: [f64; 4]) -> (StockAxis, [f64; 3]) {
             }
         }
     }
+    (StockAxis::Custom, angles_deg_of(q))
+}
+
+/// The `[yaw, pitch, roll]` degrees of a turn, as Custom shows them: also of a
+/// preset, so that choosing Custom starts from the turn that the stock has
+/// and turns nothing. Zero for a turn that is not a number.
+#[must_use]
+pub fn angles_deg_of(rot: [f64; 4]) -> [f64; 3] {
+    let Some(q) = normalize_quat(rot) else { return [0.0; 3] };
     let (roll, pitch, yaw) = quat_to_euler(q);
     let clean = |r: f64| {
         let d = (r.to_degrees() * 1e9).round() / 1e9;
         if d == 0.0 { 0.0 } else { d }
     };
-    (StockAxis::Custom, [clean(yaw), clean(pitch), clean(roll)])
+    [clean(yaw), clean(pitch), clean(roll)]
 }
 
 #[cfg(test)]

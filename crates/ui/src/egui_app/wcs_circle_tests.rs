@@ -78,7 +78,7 @@ fn a_rim_click_anchors_the_origin_on_its_centre_and_undo_restores_it() {
     let p = over_the_top_rim(h.state());
     interact::pick_at(h.state_mut(), p, Mods::default());
     assert!(
-        h.state().pending.iter().any(|c| matches!(c, CommandKind::SetWcsCircle { .. })),
+        h.state().pending.iter().any(|c| matches!(c.placed(), CommandKind::SetWcsCircle { .. })),
         "the click queues the command ({})",
         h.state().status
     );

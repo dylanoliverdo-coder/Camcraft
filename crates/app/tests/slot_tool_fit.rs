@@ -16,7 +16,7 @@
 use flecs_ecs::prelude::World;
 
 use camcraft_app::commands::{
-    AddTool, ChangeOperationKind, ChangeTool, CommandError, CreateOperation, EditOperationLinks, History, SetStock,
+    AddTool, ChangeOperationKind, ChangeTool, CommandError, CreateOperation, EditOperationLinks, History, PasteOperation, SetStock,
 };
 use camcraft_app::model;
 use camcraft_app::operation::{self, tool_gate, Height, HeightReference, OpParams, OpType, SrcRef};
@@ -107,6 +107,19 @@ fn a_wide_tool_on_a_slot_is_refused_at_create() {
 }
 
 #[test]
+fn a_wide_tool_on_a_slot_is_refused_at_paste() {
+    let (world, mut h) = world();
+    h.execute(&world, CreateOperation::new(&world, "S1", SMALL, SrcRef::Stock, slot(0.0)).expect("create"));
+    let entity = model::find_by_name(&world, "S1").expect("source operation");
+    let mut copied = model::operation_of(&world, &entity).expect("operation data");
+    copied.tool = WIDE.into();
+
+    let msg = refused(PasteOperation::new(&world, "S2", copied, Vec::new()), "paste with a 10 mm tool");
+    assert_eq!(msg, SLOT_TEXT);
+    assert!(model::find_by_name(&world, "S2").is_none());
+}
+
+#[test]
 fn stock_to_leave_is_part_of_the_fit() {
     let (world, mut h) = world();
     h.execute(&world, AddTool::new(&world, "EM-SIX", end_mill(6.0)).expect("6 mm tool"));
@@ -138,6 +151,7 @@ fn a_tool_library_edit_that_widens_a_slot_cutter_is_refused() {
 
 fn face() -> OpParams {
     OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         blend_turns: false,
         blend_radius: None,

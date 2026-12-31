@@ -41,8 +41,7 @@ pub(super) fn seed(draft: &mut ToolUi) {
 /// Write the outline, the diameter and the flute length from the preset,
 /// so the draft and the preview show the tool that Apply lands.
 fn settle(draft: &mut ToolUi) {
-    let mut t = draft.to_tool();
-    t.settle_form();
+    let t = draft.to_tool();
     draft.diameter = t.diameter;
     draft.flute_len = t.flute_len;
     draft.form = t.form;
@@ -87,8 +86,10 @@ pub(super) fn rows(ui: &mut Ui, state: &mut State) {
         });
     }
     hint(ui, "the diameter and flute length follow the form; no operation cuts with a form mill yet");
-    state.tool_ui.form = Some(form);
-    settle(&mut state.tool_ui);
+    if state.tool_ui.form.as_ref() != Some(&form) {
+        state.tool_ui.form = Some(form);
+        settle(&mut state.tool_ui);
+    }
 }
 
 #[cfg(test)]

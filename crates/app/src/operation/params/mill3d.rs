@@ -112,7 +112,8 @@ impl OpParams {
                 fill_openings,
                 gap_link,
                 waterlines,
-                pass_start, picks: _
+                stepdown,
+                chord_tolerance, stock_to_leave, pass_start, picks: _, boundary_pass, boundary_feed, holder_tilt,
             } => {
                 // v16: the pattern chooses a different kinematic (and
                 // the raster fields only answer to Parallel), so they
@@ -217,6 +218,48 @@ impl OpParams {
                 // that read it, so every other op keeps its stamp.
                 if crate::finishing3d::reads_pass_start(*pattern) {
                     digest::write_pass_start(*pass_start, h);
+                }
+                // #4627: only a stated chord tolerance digests (a tag
+                // byte, then the number), so every op from before it and
+                // every op at Auto keeps the stamp it had - the derived
+                // quarter split rides `tolerance` already.
+                if let Some(c) = chord_tolerance {
+                    h.write_u8(0x51);
+                    w(h, *c);
+                }
+                // #8072: only an allowance above 0 digests (a tag byte, then
+                // the number), so every op that leaves nothing keeps its stamp.
+                if *stock_to_leave != 0.0 {
+                    h.write_u8(0x55);
+                    w(h, *stock_to_leave);
+                }
+                // The holder tilt leans the moves: only a stated cap
+                // digests (a tag byte, then the number), so every op
+                // without one keeps the stamp it had. Its tag is its own:
+                // 0x52 is the boundary pass's.
+                if let Some(t) = holder_tilt {
+                    h.write_u8(0x54);
+                    w(h, *t);
+                }
+                // #5591: only a boundary pass that is on digests (a tag
+                // byte, then its stated feed), so every op without one
+                // keeps its stamp; an inert feed with the pass off is
+                // not a move change.
+                if *boundary_pass {
+                    h.write_u8(0x52);
+                    match boundary_feed {
+                        Some(f) => {
+                            h.write_u8(1);
+                            w(h, *f);
+                        }
+                        None => h.write_u8(0),
+                    }
+                }
+                // #1531: only a stated stepdown digests, so every older
+                // op keeps its stamp.
+                if let Some(s) = stepdown {
+                    h.write_u8(0x53);
+                    w(h, *s);
                 }
             }
             // The deburr ride digests the one authored number, the

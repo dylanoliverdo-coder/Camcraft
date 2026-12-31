@@ -1,19 +1,14 @@
-//! The verification gate's stock-sim clause, made visible: a program
-//! the material sim refuses to judge (a rotary cut, posed 3+2 moves,
-//! no stock) posts on its generator-time verdicts WITH a named
-//! "stock sim did not judge this program" line on the post result,
-//! and blocks when no generator verdict covers it; a program the sim
-//! judges posts exactly as before, with no line at all.
-//! Provenance: our own fixtures (the operations suite's turned bar,
-//! the tilt suite's parked pocket, the posting suite's contour); the
-//! law is the Prime Directive's "correct, or visibly refused".
-//!
+//! Stock-sim clause of the post gate: a program the sim cannot judge
+//! posts with a named line, and blocks when no generator verdict covers
+//! it. A program with no part still posts and names that the gouge
+//! check did not run (#8772).
+//! Provenance: our own fixtures; the law is "correct, or visibly refused".
 //! Gate map (M4.4): covers app::posting, app::stock_sim, sim::stock_sim, app::script.
 
 use flecs_ecs::prelude::World;
 
 use camcraft_app::commands::{
-    AddTool, CreateOperation, GenerateOperation, History, ImportModel, LoadMachine, SetStock,
+    AddTool, CreateOperation, DeleteEntity, GenerateOperation, History, ImportModel, LoadMachine, SetStock,
     SetWcsOrigin,
 };
 use camcraft_app::geometry::{cube, Mesh, Point3, Triangle, IDENTITY_Q};
@@ -107,11 +102,17 @@ fn rotary_world() -> World {
     add_tool(&world, &mut history, "BN-0600");
     history.execute(&world, ImportModel::from_mesh("lathe", lathe_mesh()));
     let params = OpParams::RotaryContour {
+        pass_lead: Default::default(),
         tolerance: 0.1,
+        chord_tolerance: None,
         clearance_z: Height::fixed(25.0),
         retract_z: None,
         top_z: Height::fixed(14.0),
         bottom_z: Height::fixed(-14.0),
+        clearance_r: None,
+        retract_r: None,
+        top_r: None,
+        bottom_r: None,
         feed: 500.0,
         plunge_feed: 100.0,
         climb: true,
@@ -127,8 +128,13 @@ fn rotary_world() -> World {
     );
     history.execute(&world, GenerateOperation::new(&world, "RC1").expect("generate"));
     // The letters need a machine that leans (the default VMC refuses
-    // a tilted move by name - a different gate, not this one).
-    mount(&world, &mut history, "tilthead.mch");
+    // a tilted move by name - a different gate, not this one). #4417: on
+    // the shipped tilt head (A carries B) this wrap needs a 180 deg A
+    // flip inside the cut, which the check and the post now refuse by
+    // name (`rotary_verify`). This suite tests the not-judged line, so it
+    // mounts the same head with B carrying A: the letters are its joint
+    // angles and the wrap stays on one branch.
+    mount_b_carries_a(&world, &mut history);
     // ...with G54 above the bar, so the program's Z reads below the
     // table plane (the tilt suite's parked-anchor reasoning, done with
     // the work offset; the -500..500 band of #457 holds either way).
@@ -177,7 +183,7 @@ fn tilted_world() -> World {
         ImportModel::from_mesh("part", cube(Point3::new(0.0, 0.0, -20.0), Point3::new(10.0, 30.0, -10.0))),
     );
     stock_at(&world, &mut history, StockShape::Box { dx: 40.0, dy: 30.0, dz: 10.0 }, Point3::new(20.0, 15.0, -20.0));
-    let params = OpParams::Pocket { pass_start: Default::default(), rest: None,
+    let params = OpParams::Pocket { floor_stock: 0.0, pass_start: Default::default(), rest: None,
         blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         tilt: Some(Tilt { basis_version: 1, a_deg: 0.0, b_deg: 90.0, origin: [-25.0, 0.0, -15.0] }),
@@ -210,6 +216,26 @@ fn tilted_world() -> World {
     world
 }
 
+/// The shipped tilt head with its two rotaries' names and axes swapped:
+/// B carries A (#4417).
+fn mount_b_carries_a(world: &World, history: &mut History) {
+    let asset = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/machines/tilthead.mch");
+    let text = std::fs::read_to_string(asset).expect("read tilthead");
+    let mut v: serde_json::Value = serde_json::from_str(&text).expect("tilthead is JSON");
+    let a = v.pointer_mut("/kinematics/default/parts/0/parts/1/parts/0").expect("the A part");
+    let (an, aa) = (a["name"].clone(), a["axis"].clone());
+    let b = &mut a["parts"][0];
+    let (bn, ba) = (b["name"].clone(), b["axis"].clone());
+    b["name"] = an;
+    b["axis"] = aa;
+    a["name"] = bn;
+    a["axis"] = ba;
+    let path = std::env::temp_dir().join(format!("camcraft-notjudged-b-carries-a-{}.mch", std::process::id()));
+    std::fs::write(&path, v.to_string()).expect("write machine");
+    history.execute(world, LoadMachine::from_file(world, &path).expect("mount"));
+    let _ = std::fs::remove_file(&path);
+}
+
 fn mount(world: &World, history: &mut History, file: &str) {
     let asset = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/machines").join(file);
     history.execute(world, LoadMachine::from_file(world, &asset).expect("mount"));
@@ -232,13 +258,13 @@ fn a_posed_program_is_refused_by_name_never_cut_upright() {
     let _ = std::fs::remove_file(&path);
 }
 
-fn face_params() -> OpParams {
-    OpParams::Face { holes: Default::default(),
+fn face_params_at(cut_z: f64) -> OpParams {
+    OpParams::Face { floor_stock: 0.0, holes: Default::default(),
         blend_turns: false, blend_radius: None,
         tilt: None,
         stepover: 3.0,
         clearance_z: Height::fixed(25.0),
-        cut_z: Height::fixed(19.5),
+        cut_z: Height::fixed(cut_z),
         top_z: None,
         stepdown: None,
         feed: 1200.0,
@@ -246,6 +272,10 @@ fn face_params() -> OpParams {
         climb: true,
         picks: Default::default(),
     }
+}
+
+fn face_params() -> OpParams {
+    face_params_at(19.5)
 }
 
 /// The operations suite's face fixture: 60x60x20 stock, a 4 mm end
@@ -265,18 +295,90 @@ fn face_world(generate: bool) -> World {
     world
 }
 
+/// #8772: the sim judges this face of plain stock, and the program still
+/// posts. There is no part, so the gouge check did not run. That line is
+/// the only thing the gate adds. The file is the program.
 #[test]
-fn a_judged_program_posts_exactly_as_before_with_no_line() {
+fn a_face_of_plain_stock_posts_and_names_the_missing_part_check() {
     let world = face_world(true);
     camcraft_app::stock_sim::simulate_document(&world).expect("fixture: the sim judges it");
     let report = posting::verification_report(&world);
-    assert_eq!(report, posting::GateReport::default(), "judged and clean: nothing to say");
+    assert!(report.problems.is_empty(), "facing plain stock is not a refusal: {:?}", report.problems);
+    let line = report.not_judged.expect("the missing part is named");
+    assert!(line.contains(posting::NO_PART), "{line}");
     let path = tmp_nc("judged");
     let posted = posting::post_setup(&world, &path).expect("posts");
-    assert!(posted.not_judged.is_none());
+    assert!(posted.not_judged.as_deref().is_some_and(|l| l.contains(posting::NO_PART)), "{:?}", posted.not_judged);
     let text = std::fs::read_to_string(&path).expect("written");
     assert_eq!(text, posted.program, "the file is the program, untouched");
     assert!(!text.contains(posting::NOT_JUDGED));
+    assert!(!text.contains(posting::NO_PART));
+    let _ = std::fs::remove_file(&path);
+}
+
+/// #8772: a B90 face of plain stock, clearance 45 and cut 29.5, still posts and names both lines.
+#[test]
+fn a_tilted_face_of_plain_stock_names_the_missing_part() {
+    let world = new_world();
+    let mut history = History::default();
+    stock_at(&world, &mut history, StockShape::Box { dx: 60.0, dy: 60.0, dz: 20.0 }, Point3::ZERO);
+    add_tool(&world, &mut history, "EM-0400-2FL");
+    let mut params = face_params();
+    if let OpParams::Face { tilt, clearance_z, cut_z, .. } = &mut params {
+        *tilt = Some(Tilt { basis_version: 1, a_deg: 0.0, b_deg: 90.0, origin: [0.0, 0.0, 0.0] });
+        *clearance_z = Height::fixed(45.0);
+        *cut_z = Height::fixed(29.5);
+    }
+    history.execute(&world, CreateOperation::new(&world, "Face1", "EM-0400-2FL", SrcRef::Stock, params).expect("create"));
+    history.execute(&world, GenerateOperation::new(&world, "Face1").expect("generate"));
+    mount(&world, &mut history, "tilthead.mch");
+    let report = posting::verification_report(&world);
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    let line = report.not_judged.expect("named");
+    assert!(line.contains(posting::NOT_JUDGED) && line.contains(posting::NO_PART), "{line}");
+    let path = tmp_nc("tilted-plain");
+    let posted = posting::post_setup(&world, &path).expect("the tilted face posts");
+    assert!(posted.not_judged.as_deref().is_some_and(|l| l.contains(posting::NO_PART)), "{:?}", posted.not_judged);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// #8772: a face 1 mm into an imported part is refused. Deleting that
+/// part (nothing names it) and generating again still posts, and the
+/// same line says the gouge check no longer has a part.
+#[test]
+fn deleting_the_last_part_then_generating_again_names_the_missing_check() {
+    let world = new_world();
+    let mut history = History::default();
+    history.execute(
+        &world,
+        ImportModel::from_mesh("part", cube(Point3::ZERO, Point3::new(60.0, 60.0, 19.0))),
+    );
+    stock_at(&world, &mut history, StockShape::Box { dx: 60.0, dy: 60.0, dz: 20.0 }, Point3::ZERO);
+    add_tool(&world, &mut history, "EM-0400-2FL");
+    history.execute(
+        &world,
+        CreateOperation::new(&world, "Face1", "EM-0400-2FL", SrcRef::Stock, face_params_at(18.0)).expect("create"),
+    );
+    history.execute(&world, GenerateOperation::new(&world, "Face1").expect("generate"));
+    assert_eq!(status(&world, "Face1"), OpStatus::Ok, "fixture: fresh");
+    let path = tmp_nc("deleted-part");
+    let refused = posting::post_setup(&world, &path).expect_err("the face cuts the part");
+    assert!(refused.contains("gouge") && refused.contains("Face1"), "{refused}");
+    assert_eq!(
+        camcraft_app::commands::delete_entity::last_part_loss(&world, "part"),
+        Some("it was the last part, so the gouge check will not run")
+    );
+    history.execute(&world, DeleteEntity::unreferenced(&world, "part").expect("the face does not name the part"));
+    assert!(model::find_by_name(&world, "part").is_none(), "deleted");
+    let still = posting::post_setup(&world, &path);
+    assert!(still.is_err(), "the generated path still cuts where the part was: {still:?}");
+    history.execute(&world, GenerateOperation::new(&world, "Face1").expect("generate again"));
+    let posted = posting::post_setup(&world, &path).expect("a face of the stock posts");
+    assert!(
+        posted.not_judged.as_deref().is_some_and(|l| l.contains("No part to check against: the gouge check did not run")),
+        "beside the post after the part is gone: {:?}",
+        posted.not_judged
+    );
     let _ = std::fs::remove_file(&path);
 }
 

@@ -59,3 +59,57 @@ fn the_shader_lifts_by_the_documented_widths() {
     let lift = format!("u.vp.w * {LIFT_WIDTHS:.1}");
     assert!(WIDE_SHADER.contains(&lift), "the shader's lift is LIFT_WIDTHS ({lift})");
 }
+
+/// The CPU twin of the shader's `world_px` scale: the y row of `mvp` with
+/// its share of the w row taken out.
+fn lens_free_y_scale(mvp: &[[f32; 4]; 4]) -> f32 {
+    let y = [mvp[0][1], mvp[1][1], mvp[2][1]];
+    let w = [mvp[0][3], mvp[1][3], mvp[2][3]];
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let ww = dot(w, w);
+    let k = if ww > 1e-24 { dot(y, w) / ww } else { 0.0 };
+    dot([y[0] - k * w[0], y[1] - k * w[1], y[2] - k * w[2]], [y[0] - k * w[0], y[1] - k * w[1], y[2] - k * w[2]]).sqrt()
+}
+
+/// #5354 review: the view lens shifts clip y by a share of the w row (a
+/// bottom card moves the view up). The lift's world-to-pixel scale must be
+/// the lens's own (`sy` times the plain one), never grown by the shift:
+/// the plain y-row length was about 9 % off with a bottom card.
+#[test]
+fn the_lift_scale_does_not_follow_the_view_lens_shift() {
+    use crate::egui_app::view_lens::{apply, lens};
+    // A ground with a 120 pt bottom card under the view.
+    let l = lens(([200.0, 60.0], [1000.0, 580.0]), ([0.0, 60.0], [1280.0, 700.0])).expect("lens");
+    assert!(l.ty.abs() > 0.1, "the view sits off the ground's middle: {l:?}");
+    for projection in [super::super::ProjectionMode::Perspective, super::super::ProjectionMode::Orthographic] {
+        let cam = super::super::Camera { projection, ..super::super::Camera::frame([0.0, 0.0, 0.0], 40.0).toward([0.5, -0.6, 0.62]) };
+        let plain = cam.mvp(800.0 / 520.0);
+        let lensed = apply(&plain, l);
+        let (want, got) = (l.sy * lens_free_y_scale(&plain), lens_free_y_scale(&lensed));
+        assert!((got - want).abs() <= want * 1e-4, "{projection:?}: {got} vs {want}");
+    }
+    assert!(
+        WIDE_SHADER.contains("yrow - wrow * (dot(yrow, wrow) / ww)") && WIDE_SHADER.contains("let p11 = length(lens_free);"),
+        "the shader takes the w row's share out of the y row"
+    );
+}
+
+/// #8695: a dashed ink carries the flag as the sign of its red, and the bytes say it by the start
+/// alpha (254), with the red as it was; a plain ink keeps 255. A saturated red is no flag, and the
+/// ink comes back the same to the bit, also a red of 0 and a red that a sum with a flag would round.
+#[test]
+fn the_dash_flag_goes_to_the_alpha_and_the_ink_comes_back_exact() {
+    let plain = [[0.0, 0.0, 0.0, 1.0, 0.5, 0.0], [1.0, 0.0, 0.0, 1.0, 0.5, 0.0]];
+    let [r, g, b] = dashed([1.0, 0.5, 0.0]);
+    let dash = [[0.0, 0.0, 0.0, r, g, b], [1.0, 0.0, 0.0, r, g, b]];
+    let (p, d) = (segment_bytes(&plain), segment_bytes(&dash));
+    assert_eq!(p[24..28], [255, 128, 0, 255], "a full red is no flag");
+    assert_eq!(d[24..28], [255, 128, 0, 254], "the flag becomes the alpha, the red is the red");
+    assert_eq!(d[28..32], [255, 128, 0, 254], "both ends");
+    for ink in [[0.0, 0.5, 0.5], [0.95, 0.95, 0.95], [0.9, 0.4, 0.2], [0.123_456_79, 0.1, 0.2], [1.0, 0.0, 0.0]] {
+        let v = |c: [f32; 3]| [0.0, 0.0, 0.0, c[0], c[1], c[2]];
+        assert!(is_dashed(&v(dashed(ink))), "{ink:?}");
+        assert!(!is_dashed(&v(ink)), "{ink:?}");
+        assert_eq!(ink_of(&v(dashed(ink))), ink, "the ink is exact: {ink:?}");
+    }
+}

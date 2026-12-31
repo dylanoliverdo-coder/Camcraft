@@ -49,16 +49,17 @@ impl Store {
         } else {
             &mut self.machines
         };
-        let old = entries.get(name);
-        if post && old.is_some_and(|old| old != text) {
+        if let Some(old) = entries.get(name) {
+            if old == text {
+                return Ok(());
+            }
+            let kind = if post { "post" } else { "machine" };
             return Err(format!(
-                "{name}: different post text already exists under this name; use a new file name"
+                "{name}: different {kind} text already exists under this name; use a new file name"
             ));
         }
-        let previous = old.map_or(0, |text| name.len().saturating_add(text.len()));
         let retained = self
             .retained
-            .saturating_sub(previous)
             .checked_add(name.len())
             .and_then(|n| n.checked_add(text.len()))
             .filter(|n| *n <= self.limit)
@@ -86,7 +87,8 @@ fn keep(name: &str, text: &str, post: bool) -> Result<(), String> {
 }
 
 /// Validate a machine with the caller's checks, then retain its text.
-/// The app supplies its holder-aware validator and parser.
+/// The app supplies its holder-aware validator and parser. Different
+/// text under an existing name is refused, so the mounted file stays stable.
 pub fn add_machine(
     name: &str,
     text: &str,
@@ -126,6 +128,13 @@ pub fn machine_text(name: &str) -> Option<String> {
     with(|s| s.machines.get(name).cloned()).flatten()
 }
 
+/// Whether this path reads a machine from the session.
+#[must_use]
+pub fn has_machine(path: &std::path::Path) -> bool {
+    path.to_str()
+        .is_some_and(|name| with(|s| s.machines.contains_key(name)).unwrap_or_default())
+}
+
 /// The kept text of the post script `name`, if this session loaded it.
 #[must_use]
 pub fn post_text(name: &str) -> Option<String> {
@@ -149,7 +158,7 @@ pub fn post_names() -> Vec<String> {
 pub fn read_machine(path: &std::path::Path) -> std::io::Result<String> {
     match path.to_str().and_then(machine_text) {
         Some(text) => Ok(text),
-        None => std::fs::read_to_string(path),
+        None => crate::data_dir::read_bounded_text(path, crate::data_dir::MAX_BYTES),
     }
 }
 
@@ -158,7 +167,7 @@ pub fn read_machine(path: &std::path::Path) -> std::io::Result<String> {
 pub fn read_post(path: &str) -> std::io::Result<String> {
     match post_text(path) {
         Some(text) => Ok(text),
-        None => std::fs::read_to_string(path),
+        None => crate::data_dir::read_bounded_text(std::path::Path::new(path), crate::data_dir::MAX_BYTES),
     }
 }
 
@@ -186,14 +195,20 @@ mod tests {
         );
         assert_eq!(store.retained, 20);
         assert!(!store.machines.contains_key("c.mch"));
-        store
-            .insert("a.mch", "1", false)
-            .expect("replacement releases four bytes");
-        assert_eq!(store.retained, 16);
-        store
-            .insert("b.cps", "12345", true)
-            .expect("same text uses no extra bytes");
-        assert_eq!(store.retained, 16);
+        for (name, post) in [("a.mch", false), ("b.cps", true)] {
+            assert!(
+                store
+                    .insert(name, "1", post)
+                    .expect_err("different text")
+                    .contains(name)
+            );
+            store
+                .insert(name, "12345", post)
+                .expect("same text uses no extra bytes");
+        }
+        assert_eq!(store.retained, 20);
+        assert_eq!(store.machines["a.mch"], "12345");
+        assert_eq!(store.posts["b.cps"], "12345");
     }
 
     #[test]
@@ -211,5 +226,29 @@ mod tests {
         assert!(!machine_names().contains(&"unit-2950-bad.mch".to_owned()));
         assert!(!post_names().contains(&"unit-2950-bad.cps".to_owned()));
         assert!(read_post("unit-2950-bad.cps").is_err());
+    }
+
+    #[test]
+    fn oversized_machine_and_post_files_are_refused_before_reading() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let over = crate::data_dir::MAX_BYTES + 1;
+
+        let big_post = dir.path().join("huge.cps");
+        let f = std::fs::File::create(&big_post).expect("create huge post");
+        f.set_len(over).expect("grow huge post");
+        let err = match read_post(big_post.to_str().expect("utf8")) {
+            Ok(s) => panic!("oversized post must be refused, got {} bytes", s.len()),
+            Err(e) => e,
+        };
+        assert!(err.to_string().contains("byte limit") || err.to_string().contains("huge.cps"), "{err}");
+
+        let big_machine = dir.path().join("huge.mch");
+        let f = std::fs::File::create(&big_machine).expect("create huge machine");
+        f.set_len(over).expect("grow huge machine");
+        let err = match read_machine(&big_machine) {
+            Ok(s) => panic!("oversized machine must be refused, got {} bytes", s.len()),
+            Err(e) => e,
+        };
+        assert!(err.to_string().contains("byte limit") || err.to_string().contains("huge.mch"), "{err}");
     }
 }

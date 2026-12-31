@@ -43,16 +43,13 @@ fn a_cfg_test_module_reaches_only_the_unit_tests_of_its_crate() {
 
 #[test]
 fn library_code_keeps_the_crate_reach() {
-    // A normal module of motion still reaches every motion and app heavy target.
-    let wide = names(&["crates/motion/src/drilling/boss.rs"]);
-    let lib_rs = names(&["crates/motion/src/lib.rs"]);
-    let mod_rs = names(&["crates/motion/src/drilling/mod.rs"]);
-    assert_eq!(wide, lib_rs);
-    assert_eq!(wide, mod_rs);
+    // The crate root of motion still reaches every motion and app heavy target. (A library module
+    // that a Gate map names is narrower: heavy_gate_map_tests.rs pins it and its fallback.)
+    let wide = names(&["crates/motion/src/lib.rs"]);
     assert!(wide.contains(&"app heavy: lib".to_string()) && wide.contains(&"app heavy: doc".to_string()), "{wide:?}");
     assert!(wide.iter().any(|n| n.starts_with("motion heavy: ") && n != "motion heavy: lib"), "{wide:?}");
-    // A test-only file and a library file together: the library file decides.
-    assert_eq!(names(&["crates/motion/src/ring_zig_tests.rs", "crates/motion/src/drilling/boss.rs"]), wide);
+    // A test-only file and the crate root together: the crate root decides.
+    assert_eq!(names(&["crates/motion/src/ring_zig_tests.rs", "crates/motion/src/lib.rs"]), wide);
 }
 
 #[test]
@@ -108,6 +105,10 @@ fn an_include_or_a_target_path_keeps_the_crate_reach() {
     let r = scratch("path", &[custom, ("src/lib.rs", lib), ("src/t.rs", ""), ("src/main.rs", "")]);
     assert_eq!(seen_by(&r, "demo", "t.rs"), Seen::Library, "[lib] path");
     assert_eq!(seen_by(&r, "demo", "main.rs"), Seen::Library, "[lib] path");
+    let _ = std::fs::remove_dir_all(&r);
+    let rooted = ("Cargo.toml", "[package]\nname = \"camcraft-demo\"\n[[test]]\nname = \"r\"\npath = \"tests/roots/r.rs\"\n");
+    let r = scratch("testroot", &[rooted, ("src/lib.rs", lib), ("src/t.rs", "")]);
+    assert!(matches!(seen_by(&r, "demo", "t.rs"), Seen::UnitTestsOnly(_)), "a [[test]] path is no src target");
     let _ = std::fs::remove_dir_all(&r);
     let r = scratch("nomanifest", &[("src/lib.rs", lib), ("src/t.rs", "")]);
     assert_eq!(seen_by(&r, "demo", "t.rs"), Seen::Library, "no manifest");

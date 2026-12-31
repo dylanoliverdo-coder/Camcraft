@@ -11,6 +11,8 @@
 //! validated finite before it reaches a mesh. Facet/vertex counts are
 //! capped before any bulk allocation, so a corrupt header cannot OOM us.
 
+// #9477: how many closed bodies can hold a place.
+pub mod closed_count;
 pub mod feature;
 mod mesh_solids;
 mod primitives;
@@ -20,11 +22,14 @@ pub mod repair;
 pub mod revision;
 pub mod slice;
 mod slice_bodies;
+mod slice_by_edge;
 mod slice_weld;
+// #3915: the SolidCraft names under a face or a welded patch.
+pub mod source_names;
 pub mod stock;
 pub mod stock_axis;
 pub mod units;
-
+pub mod stock_cover;
 pub use primitives::{cube, cylinder};
 pub use prism::{closed_vertical_prism, is_closed_convex_prism};
 
@@ -52,7 +57,6 @@ impl Point3 {
     pub fn is_finite(self) -> bool {
         self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
     }
-
 
     pub fn cross(self, other: Point3) -> Point3 {
         Point3::new(
@@ -82,6 +86,24 @@ impl std::ops::Sub for Point3 {
 /// ACM SIGGRAPH 1994 course notes); reimplemented from the published
 /// formulas, no third-party code.
 pub const IDENTITY_Q: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
+
+/// How far a squared norm can be from 1 and still count as unit: twice the
+/// largest rounding that a re-scale leaves (about 7 epsilon worst case), so
+/// each output of [`normalize_quat`] passes [`is_unit_quat`].
+const UNIT_QUAT_N2_TOL: f64 = 16.0 * f64::EPSILON;
+
+/// True when `q` is finite and unit to rounding - an output of
+/// [`normalize_quat`], or a value read back from one. A loader keeps such a
+/// rotation's exact bits instead of re-scaling it (#5787: a second re-scale
+/// can move it one bit, and the stamps digest the bits).
+#[must_use]
+pub fn is_unit_quat(q: [f64; 4]) -> bool {
+    let n2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+    n2.is_finite() && (n2 - 1.0).abs() <= UNIT_QUAT_N2_TOL
+}
+
+#[cfg(test)]
+mod quat_unit_tests;
 
 /// Scale `q` to unit norm; `None` for a zero or non-finite quaternion (the
 /// caller decides between keeping the old value and falling back to

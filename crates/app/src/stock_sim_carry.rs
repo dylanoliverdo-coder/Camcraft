@@ -22,13 +22,13 @@
 //! - **The carried body is the incoming stock.** A carried setup's own
 //!   stock entity is not read by the sim: the material the machine
 //!   holds is what the previous setup left.
-//! - **Refuse what is not verified.** A turn off the quarter turns and
-//!   a lathe or mill-turn machine refuse by name, naming both setups.
-//!   Lathe, rotary and posed programs are refused before the walk, as
-//!   before.
-//! - **A side-on turn keeps the gouges cut before it (#874).** Stood on
-//!   its edge the body is read again along the new tool axis
-//!   (`Body::carry_side`): never smaller than what stood, cavities
+//! - **Refuse what is not verified.** A lathe or mill-turn machine
+//!   refuses by name, naming both setups. Lathe, rotary and posed
+//!   programs are refused before the walk, as before.
+//! - **A side-on or tilted turn keeps the gouges cut before it (#874,
+//!   #5435).** Stood on its edge, or leaned at any angle, the body is
+//!   read again along the new tool axis (`Body::carry_side`,
+//!   `Body::carry_tilted`): never smaller than what stood, cavities
 //!   filled. That read can hide a gouge an earlier setup cut, so the
 //!   body is judged BEFORE the turn and its gouges fold into the final
 //!   verdict, as a block left behind for a new one folds (#320). The
@@ -43,8 +43,10 @@
 //!   it does not refuse.) The machine kind gate reads the two setups'
 //!   machine, never the active setup's.
 
-pub(crate) use super::held::{Held, first_carried, first_held};
-use crate::stock_sim::{Body, CarryTurn, Deviation, Planned, SimOp, stock_grid};
+pub(crate) use super::held::{Held, first_carried, first_held, first_held_for_carry};
+use super::route::route;
+use super::{bores, carry_credits};
+use crate::stock_sim::{Body, CarryTurn, Planned, SimOp, TiltRead, stock_grid};
 
 /// The refusal for a program that moves the stock between setups on
 /// different machines (#404). The program sim judges one machine's
@@ -81,6 +83,7 @@ pub fn machine_kind_name(kind: crate::machine::Kind) -> &'static str {
         Kind::MillTurn => "mill-turn",
         Kind::Plasma => "plasma",
         Kind::Waterjet => "waterjet",
+        Kind::Laser => "laser",
         Kind::WireEdm => "wire EDM",
         Kind::SinkerEdm => "sinker EDM",
     }
@@ -98,7 +101,7 @@ pub(crate) enum Entry {
 }
 
 /// The rotation matrix of a unit quaternion, row-major (`p' = r p`).
-fn matrix_of(rot: [f64; 4]) -> [[f64; 3]; 3] {
+pub(crate) fn matrix_of(rot: [f64; 4]) -> [[f64; 3]; 3] {
     use crate::geometry::{Point3, transform_point};
     let col = |e: Point3| transform_point(e, Point3::ZERO, rot);
     let (x, y, z) = (col(Point3::new(1.0, 0.0, 0.0)), col(Point3::new(0.0, 1.0, 0.0)), col(Point3::new(0.0, 0.0, 1.0)));
@@ -116,9 +119,7 @@ fn carry_head(from: &str, to: &str) -> String {
 /// # Errors
 /// The two setups mount different machines.
 pub(crate) fn one_machine(
-    world: &flecs_ecs::prelude::World,
-    from: &str,
-    to: &str,
+    world: &flecs_ecs::prelude::World, from: &str, to: &str,
 ) -> Result<(String, Option<crate::machine::Machine>), String> {
     use crate::setup_mount::{machine_label, machine_of};
     let (m_from, m_to) = (machine_of(world, Some(from)), machine_of(world, Some(to)));
@@ -134,11 +135,12 @@ pub(crate) fn one_machine(
 }
 
 /// The turn that carries the body from setup `from` into setup `to`: a
-/// lattice turn, or a side-on quarter turn (#874).
+/// lattice turn, a side-on quarter turn (#874) or a tilt by any angle
+/// (#5435).
 ///
 /// # Errors
-/// Setups on different machines (#404), a transform that cannot be
-/// carried exactly, a machine kind the carry is not verified on, or a
+/// Setups on different machines (#404), a transform that is not a
+/// rigid turn, a machine kind the carry is not verified on, or a
 /// setup `transform_between` refuses - each named with both setups.
 pub(crate) fn carry_turn(world: &flecs_ecs::prelude::World, from: &str, to: &str) -> Result<CarryTurn, String> {
     let head = carry_head(from, to);
@@ -152,19 +154,11 @@ pub(crate) fn carry_turn(world: &flecs_ecs::prelude::World, from: &str, to: &str
         return Err(format!("{head}: {}", carry_machine_refusal(kind)));
     }
     let t = crate::setup_relative::transform_between(world, from, to).map_err(|e| format!("{head}: {e}"))?;
-    CarryTurn::from_matrix(matrix_of(t.rot), [t.pos.x, t.pos.y, t.pos.z]).map_err(|e| {
-        if e == crate::stock_sim::CARRY_TURN_REFUSAL {
-            // #866: say WHICH turn, in the words the alignment row uses.
-            let [x, y, z] = crate::setup_align::angles_of(Some(t));
-            format!("{head}: '{to}' holds the part turned X {x}°, Y {y}°, Z {z}° from how '{from}' holds it, and {e}")
-        } else {
-            format!("{head}: {e}")
-        }
-    })
+    CarryTurn::from_matrix(matrix_of(t.rot), [t.pos.x, t.pos.y, t.pos.z]).map_err(|e| format!("{head}: {e}"))
 }
 
 /// Decide how the program enters setup `to` from setup `from`, by the
-/// setup's stock source (#320; `setup_stock::between` - unpicked, the
+/// setup's stock source (#320; `setup_stock::entering` - unpicked, the
 /// #317 rule).
 ///
 /// # Errors
@@ -172,57 +166,44 @@ pub(crate) fn carry_turn(world: &flecs_ecs::prelude::World, from: &str, to: &str
 pub(crate) fn entry(world: &flecs_ecs::prelude::World, from: Option<&str>, to: Option<&str>) -> Result<Entry, String> {
     use crate::setup_stock::{self, StockSource};
     let (Some(from), Some(to)) = (from, to) else { return Ok(Entry::Clip) };
-    match setup_stock::between(world, from, to) {
+    match setup_stock::entering(world, from, to) {
         StockSource::FromPrevious => carry_turn(world, from, to).map(Entry::Carry),
         StockSource::Own if setup_stock::same_hold(world, from, to) => Ok(Entry::Clip),
         StockSource::Own => Ok(Entry::NewBlock),
     }
 }
 
-/// Fold the gouges of a block the program left behind (#320: a later
-/// setup took a new block) into the final verdict, so a gouge cut
-/// before the new block is never dropped. The cells are on another
-/// lattice, so only the counts and the worst depth fold; the worst
-/// point stays in the frame of the setup that cut it.
-pub(crate) fn fold_left(dev: &mut Deviation, left: &Deviation) {
-    dev.gouge_cells += left.gouge_cells;
-    dev.gouge_volume += left.gouge_volume;
-    if left.max_gouge > dev.max_gouge {
-        dev.max_gouge = left.max_gouge;
-        dev.max_gouge_at = left.max_gouge_at;
-    }
-}
-
-/// Keep the gouges of a verdict taken before the stock leaves the walk's
-/// sight (a new block, #320; a side-on turn, #874) for the final fold.
-fn keep_gouges(left: &mut Option<Deviation>, dev: Deviation) {
-    if dev.gouge_cells > 0 {
-        match left.as_mut() {
-            Some(l) => fold_left(l, &dev),
-            None => *left = Some(dev),
-        }
-    }
-}
-
 /// The line a verdict carries when the program turns the carried stock
-/// side-on (#874): the first such setup change, named, and what the
-/// verdict then reads. `None` when no setup change is a side-on carry.
+/// onto a new tool axis - side-on (#874) or tilted (#5435): the first
+/// such setup change, named with its turn, and what the verdict then
+/// reads. `None` when no setup change reads the carried stock again.
+/// #8819: it reads the walk's own steps ([`step_setups`]), so a setup the
+/// walk skips (its operations suppressed, or only a probe beside setups
+/// that cut) is no handover. A program that cannot be planned has no
+/// verdict to explain, so no note.
 #[must_use]
 pub fn side_on_note(world: &flecs_ecs::prelude::World) -> Option<String> {
-    let mut frame: Option<Option<String>> = None;
-    for (_, e) in crate::setup::operation_order(world) {
-        let Some(op) = crate::model::operation_of(world, &e) else { continue };
-        let eff = crate::setup::effective(world, op.setup.as_deref());
-        let Some(before) = frame.replace(eff.clone()) else { continue };
-        if before == eff {
+    if crate::setup::names(world).len() < 2 {
+        return None;
+    }
+    let planned = crate::stock_sim::plan_program(world).ok()?;
+    let steps = step_setups(world, &planned).ok()?;
+    let first_eff = steps.first().cloned().unwrap_or_else(|| crate::setup::effective(world, None));
+    // #9084: start on the same setup as `walk`, then follow `route` from there.
+    let mut frame = route(world, None, first_eff.as_deref()).into_iter().next().flatten();
+    for eff in steps {
+        if eff == frame {
             continue;
         }
-        if matches!(entry(world, before.as_deref(), eff.as_deref()), Ok(Entry::Carry(t)) if t.side_on()) {
-            return Some(format!(
-                "the stock carried from setup '{}' into setup '{}' is turned side-on - its turned faces are read up to one grid cell outside the real stock, never inside it, and a gouge cut before the turn is counted from the setup that cut it",
-                before.unwrap_or_default(),
-                eff.unwrap_or_default()
-            ));
+        for to in route(world, frame.as_deref(), eff.as_deref()) {
+            if matches!(entry(world, frame.as_deref(), to.as_deref()), Ok(Entry::Carry(t)) if t.re_read()) {
+                let (from, to) = (frame.unwrap_or_default(), to.unwrap_or_default());
+                let [x, y, z] = crate::setup_align::angles_of(crate::setup_relative::transform_between(world, &from, &to).ok());
+                return Some(format!(
+                    "the stock carried from setup '{from}' into setup '{to}' is turned X {x}°, Y {y}°, Z {z}° and read again along the new tool axis - its turned faces are read up to a cell and a half outside the real stock, never inside it, and a gouge cut before the turn is counted from the setup that cut it"
+                ));
+            }
+            frame = to;
         }
     }
     None
@@ -238,32 +219,64 @@ pub(crate) struct Walked {
     /// built from: the program's first setup, or the last setup that
     /// took a new block (#320).
     pub origin: Option<String>,
+    /// Index in `planned` of the first operation cut on the current block.
+    pub block_start: usize,
     /// The gouges of blocks left behind for a new block (#320), folded.
-    pub left: Option<Deviation>,
+    pub left: Option<super::gouge_cell::LeftGouges>,
+    pub(super) bore_credits: bores::Credits,
 }
 
 /// Walk the program through the stock, carrying or clipping at every
 /// setup change. `until`: stop on entering that setup (its first op not
-/// cut), returning the stock it starts from.
+/// cut), returning the stock it starts from. `lead`: the setups that the stock
+/// passes up to the first cut of `planned`, for a part of the program that
+/// starts on a block with no cut in it (#8911); empty for the program. `read`: how a tilted turn
+/// reads the stock (#9351). `finest`: a radius that the cell resolves beside the cutters (#9266), or infinity.
 pub(crate) fn walk(
-    world: &flecs_ecs::prelude::World,
-    planned: &[Planned],
-    until: Option<&str>,
+    world: &flecs_ecs::prelude::World, planned: &[Planned], lead: Vec<Option<String>>,
+    (until, read): (Option<&str>, TiltRead), measure: bool, finest: f64,
 ) -> Result<Walked, String> {
-    let min_r = planned.iter().map(|p| p.radius).fold(f64::INFINITY, f64::min);
-    // The block the program starts on is the FIRST setup's stock - the
-    // implicit-setup law makes that the legacy `Stock` entity exactly,
-    // so a single-setup document walks this identical to before.
-    let first = planned.first().and_then(|p| p.setup.as_deref());
-    let first_eff = crate::setup::effective(world, first);
-    let mut held = first_held(world, first, min_r)?;
-    let mut frame = first_eff.clone();
-    let mut origin = first_eff;
-    let mut left: Option<Deviation> = None;
+    let min_r = planned.iter().map(|p| p.radius).fold(finest, f64::min);
+    let no_cut = planned.is_empty() && !lead.is_empty();
+    let mut steps = if no_cut { vec![until.map(str::to_owned)] } else { step_setups(world, planned)? };
+    let planned = match until {
+        Some(u) if !steps.contains(&Some(u.to_string())) && crate::setup::exists(world, u) => {
+            &planned[..crate::setup_stock::not_entered(world, &mut steps, u).min(planned.len())]
+        }
+        _ => planned,
+    };
+    // The block the program starts on is the FIRST step's setup stock -
+    // the implicit-setup law makes that the legacy `Stock` entity
+    // exactly, so a single-setup document walks this identical to before.
+    let first_eff = steps.first().cloned().unwrap_or_else(|| crate::setup::effective(world, None));
+    // #8770: or of the setup that this one takes its stock from, when its copy
+    // of that block is old. An old copy is no stock on the machine.
+    let mut lead = lead.into_iter();
+    let start = lead.next().unwrap_or_else(|| route(world, None, first_eff.as_deref()).into_iter().next().flatten());
+    let first = if start == first_eff { planned.first().map_or(first_eff.as_deref(), |p| p.setup.as_deref()) } else { start.as_deref() };
+    // A program that stays in its first setup keeps the plain grid: the wall refinement (#2846) reads it.
+    let stays = until.is_none() && steps.iter().all(|s| *s == start);
+    let mut held = if stays { first_held(world, first, min_r)? } else { first_held_for_carry(world, first, min_r)? };
+    let mut frame = start.clone();
+    let mut origin = start;
+    let mut block_start = 0usize;
+    let mut left = None;
+    let mut bore_credits = Vec::new();
     let mut spanned = false;
-    for (index, p) in planned.iter().enumerate() {
-        let eff = crate::setup::effective(world, p.setup.as_deref());
-        if eff != frame {
+    let of = steps.len();
+    for (index, eff) in steps.into_iter().enumerate() {
+        if until.is_none() { // #7054: the program's own walk, a stop between two operations
+            camcraft_post::watch::enter(camcraft_post::watch::Stage::Stock { at: index + 1, of })?;
+        }
+        // The ops already cut on the current block when this step is reached.
+        let end = index.min(planned.len());
+        let way = match lead.len() {
+            0 if eff == frame => Vec::new(),
+            0 => route(world, frame.as_deref(), eff.as_deref()),
+            _ => lead.by_ref().collect(),
+        };
+        for eff in way {
+            let cut = &planned[block_start..end];
             spanned = true;
             match entry(world, frame.as_deref(), eff.as_deref())? {
                 Entry::Clip => {
@@ -278,23 +291,31 @@ pub(crate) fn walk(
                     clip_to_setup_stock(&mut held, world, eff.as_deref(), min_r)?;
                 }
                 Entry::Carry(turn) => {
-                    // #874: the side-on read can hide a gouge cut so far.
-                    if turn.side_on() {
-                        keep_gouges(&mut left, judge(world, &held, &frame, &planned[..index])?);
+                    // #874, #5435: a read along the new tool axis (side-on
+                    // or tilted) can hide a gouge cut so far.
+                    if turn.re_read() {
+                        let verdict = judge(world, &held, &frame, cut, &mut bore_credits, measure)?;
+                        // #6545: the cell keeps the judged range only - a
+                        // wider one names an op that cut after the turn.
+                        super::gouge_cell::keep(&mut left, verdict, &frame, block_start..end);
                     }
-                    held = Held::Carried(held.into_carried(world, origin.as_deref())?.carry_through(&turn)?);
+                    held = Held::Carried(held.into_carried(world, origin.as_deref())?.carry_read(&turn, read)?);
                 }
                 Entry::NewBlock => {
-                    keep_gouges(&mut left, judge(world, &held, &frame, &planned[..index])?);
-                    held = first_held(world, eff.as_deref(), min_r)?;
+                    let verdict = judge(world, &held, &frame, cut, &mut bore_credits, measure)?;
+                    // #6545: keep stamps the judged range only; a guard once widened a left-behind cell.
+                    super::gouge_cell::keep(&mut left, verdict, &frame, block_start..end);
+                    held = first_held_for_carry(world, eff.as_deref(), min_r)?;
                     origin = eff.clone();
+                    block_start = end;
                 }
             }
             frame = eff;
         }
         if until.is_some() && frame.as_deref() == until {
-            return Ok(Walked { held, frame, spanned, origin, left });
+            return Ok(Walked { held, frame, spanned, origin, block_start, left, bore_credits });
         }
+        let Some(p) = planned.get(index) else { continue };
         // #541: a sinker electrode burns its box atom; #1152: a body
         // electrode its outline atom.
         if let Some(e) = &p.electrode {
@@ -316,28 +337,30 @@ pub(crate) fn walk(
     if let Some(u) = until {
         return Err(format!("the program never enters setup '{u}'"));
     }
-    Ok(Walked { held, frame, spanned, origin, left })
+    Ok(Walked { held, frame, spanned, origin, block_start, left, bore_credits })
+}
+
+/// The setup of each step the walk takes, in program order: each cutting
+/// op's, or - for a program that cuts nothing (probes or torches only,
+/// which the plan skips) - each program op's, so that program is judged
+/// on the stock of the setup it runs in, never on the first setup's.
+fn step_setups(world: &flecs_ecs::prelude::World, planned: &[Planned]) -> Result<Vec<Option<String>>, String> {
+    if planned.is_empty() {
+        let ops = crate::posting::program_ops(world)?;
+        return Ok(ops.iter().map(|(_, e)| crate::program_entry::effective_setup(world, e)).collect());
+    }
+    Ok(planned.iter().map(|p| crate::setup::effective(world, p.setup.as_deref())).collect())
 }
 
 /// The verdict before leaving `frame`, credited only by operations already
 /// cut in that setup. A later setup's declarations cannot excuse this cut.
 fn judge(
-    world: &flecs_ecs::prelude::World,
-    held: &Held,
-    frame: &Option<String>,
-    cut: &[Planned],
-) -> Result<Deviation, String> {
-    let facets = crate::setup_align::parts_facets_in(world, frame.as_deref());
-    // #864: the same tightened tolerance the final verdict is read at.
+    world: &flecs_ecs::prelude::World, held: &Held, frame: &Option<String>, ops: &[Planned],
+    credited: &mut bores::Credits, measure: bool,
+) -> Result<(super::Deviation, super::Overcut), String> {
     let tol = crate::model_fidelity::program_tol(world)?;
-    let breaks = super::breaks::program_breaks(world, cut, true, frame, &facets, tol);
-    let marks = super::marks::program_marks(world, cut, true, frame);
-    let reliefs = super::program_corner_reliefs(world, cut, true, frame);
-    held.verdict_snapshot(&facets, tol, |dev, tops| {
-        super::credit_breaks(dev, tops, &facets, &breaks);
-        super::credit_marks(dev, tops, &facets, &marks);
-        super::credit_corner_reliefs(dev, tops, &facets, &reliefs);
-    })
+    let scope = carry_credits::CreditScope { world, ops, spanned: true, frame, tol };
+    carry_credits::snapshot(&scope, held, credited, measure)
 }
 
 /// The stock setup `setup` starts from when the program reaches it: the
@@ -349,9 +372,9 @@ fn judge(
 /// Every refusal of the program sim, and a setup the program never
 /// enters.
 pub fn incoming_body(world: &flecs_ecs::prelude::World, setup: &str) -> Result<Body, String> {
-    let planned = crate::stock_sim::plan_program(world)?;
+    let planned = crate::stock_sim::plan_left_standing(world)?;
     crate::stock_sim::refuse_unjudged(&planned)?;
-    let w = walk(world, &planned, Some(setup))?;
+    let w = walk(world, &planned, Vec::new(), (Some(setup), TiltRead::Exact), false, f64::INFINITY)?;
     w.held.into_carried(world, w.origin.as_deref())?.into_body()
 }
 
@@ -359,23 +382,15 @@ pub fn incoming_body(world: &flecs_ecs::prelude::World, setup: &str) -> Result<B
 /// the new block, no column may stand above that block's top; outside,
 /// what the previous setup left stands untouched - the conservative
 /// clip for two setups that hold the part alike, not the carry (#317). A setup with no stock entity yet clips
-/// nothing; a rotated or from-model stock refuses, per the same law.
-fn clip_to_setup_stock(
-    held: &mut Held,
-    world: &flecs_ecs::prelude::World,
-    setup: Option<&str>,
-    tool_r: f64,
+/// nothing; a rotated or from-model stock refuses, per the same law (`grid::clip_refusal`).
+pub(crate) fn clip_to_setup_stock(
+    held: &mut Held, world: &flecs_ecs::prelude::World, setup: Option<&str>, tool_r: f64,
 ) -> Result<(), String> {
-    use crate::model;
-    use crate::stock::StockShape;
-    let Some(entity) = crate::setup::stock_entity(world, setup) else {
+    if crate::setup::stock_entity(world, setup).is_none() {
         return Ok(());
-    };
-    if matches!(model::stock_def_of(world, &entity), Some(StockShape::FromModel { .. })) {
-        return Err(
-            "the program sim cannot clip to a later setup's from-model stock - choose what the setup before it leaves behind as its stock so the machined stock is carried instead"
-                .into(),
-        );
+    }
+    if let Some(why) = super::clip_refusal(world, setup) {
+        return Err(why);
     }
     // The column law (`clip_columns_under`); on the field arm the same
     // law as a solid (`FieldBody::clip_under`, #637).

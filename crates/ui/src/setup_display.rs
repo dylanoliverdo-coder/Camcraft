@@ -47,6 +47,21 @@ impl State {
         setup::effective(&self.world, op.setup.as_deref()).is_some_and(|s| off.contains(&s))
     }
 
+    /// Draw the path of `name`: a button that points at one of its moves
+    /// (Issues, "Show move") must not look into an empty view. Its own eye and
+    /// the eye of its setup are turned on; both are view state.
+    pub(crate) fn reveal_path(&mut self, name: &str) {
+        self.hidden_paths.retain(|h| h != name);
+        if self.op_hidden_by_setup(name) {
+            let setup = model::find_by_name(&self.world, name)
+                .and_then(|e| model::operation_of(&self.world, &e))
+                .and_then(|op| setup::effective(&self.world, op.setup.as_deref()));
+            if let Some(s) = setup {
+                self.toggle_setup_display(&s);
+            }
+        }
+    }
+
     /// Does this work-offset gizmo stay undrawn because its setup is?
     #[must_use]
     pub(crate) fn wcs_hidden_by_setup(&self, name: &str) -> bool {

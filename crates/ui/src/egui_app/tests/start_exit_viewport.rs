@@ -152,7 +152,8 @@ fn picking_an_exit_point_on_a_wall_applies_and_clear_restores_automatic_exit() {
     harness.run();
     assert_eq!(live_points(&harness.state().state).1, Some(draft));
 
-    press(&mut harness, "Clear exit");
+    // O12: the only picked point has the one Automatic button.
+    press(&mut harness, "Automatic");
     assert_eq!(points_of(&harness.state().state.op_ui.params).1, None);
     harness.get_by_label("Apply").click();
     harness.run();
@@ -166,7 +167,9 @@ fn leaving_the_lead_tab_disarms_the_viewport_pick() {
     let (px, _) = visible_side_wall(harness.state());
     press(&mut harness, "Pick start");
     assert!(harness.query_by_label_contains("Picking start point -").is_some(), "armed before switching tab");
-    harness.state_mut().state.op_tab = super::super::op_tabs::SEC_HEIGHTS;
+    let st = &mut harness.state_mut().state;
+    st.op_groups.show_only(st.op_ui.params.kind(), super::super::op_tabs::SEC_HEIGHTS); // #5502
+    st.op_tab = super::super::op_tabs::SEC_HEIGHTS;
     harness.run_steps(2);
 
     click_viewport(&mut harness, px);

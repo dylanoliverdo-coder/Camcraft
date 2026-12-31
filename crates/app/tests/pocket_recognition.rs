@@ -11,6 +11,9 @@
 //! app::commands (CreateOperation, GenerateOperation).
 
 mod pocket_support;
+// #5181: an open U notch a little wider than the tool.
+#[path = "pocket_recognition/open_notch.rs"]
+mod open_notch;
 
 use camcraft_app::cl::MoveKind;
 use camcraft_app::commands::{AddTool, CreateOperation, GenerateOperation, History, ImportModel, SetStock};
@@ -188,6 +191,7 @@ fn an_inside_out_mesh_is_refused_never_read_as_a_pocket() {
 
 fn machine(world: &World, h: &mut History, p: &Pocket, tool: &str, name: &str) -> OpParams {
     let base = OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         tilt: None,
         stepover: 3.0,
@@ -301,7 +305,76 @@ fn an_open_slot_machined_as_a_pocket_cuts_its_floor_without_a_gouge() {
     let (moves, warnings) = path_of(&world, "P1");
     assert!(!warnings.iter().any(|w| matches!(w, Warning::Gouge { .. })), "{warnings:?}");
     let feeds: Vec<_> = moves.iter().filter(|m| m.kind == MoveKind::Feed).collect();
-    assert!(feeds.iter().all(|m| m.to.y.abs() <= 2.0 + 1e-6 && m.to.x >= -7.0 - 1e-6 && m.to.x <= 27.0 + 1e-6));
+    // #5185: the centre passes the open end X 30 by half the 3 mm
+    // radius; the closed end and the walls hold it a radius off.
+    // Past the end the nearest material is the end of a wall, (30, +-5).
+    for m in &feeds {
+        let clear = if m.to.x <= 30.0 { (5.0 - m.to.y.abs()).min(m.to.x + 10.0) } else { (5.0 - m.to.y.abs()).max(0.0).hypot(m.to.x - 30.0) };
+        assert!(clear >= 3.0 - 1e-6 && m.to.x <= 31.5 + 1e-2, "the centre is {clear} from a wall: {m:?}");
+    }
+    let far = feeds.iter().map(|m| m.to.x).fold(f64::NEG_INFINITY, f64::max);
+    assert!(far >= 30.0, "the centre passes the open end: {far}");
     let low = feeds.iter().map(|m| m.to.z).fold(f64::INFINITY, f64::min);
     assert!((low - 10.0).abs() < 1e-6, "{low}");
+}
+
+/// #5185: the issue's notch, centred: an 80 x 40 x 26 block with a
+/// 50 x 15 notch 13 deep, open to the part's -Y side; the stock is a box
+/// fitted to the part. Returns the cutting moves at the notch floor.
+fn open_notch_floor_cuts(leave: f64) -> Vec<camcraft_app::cl::Move> {
+    let mesh = height_field(&[-40.0, -25.0, 25.0, 40.0], &[-20.0, -5.0, 20.0], |i, j| if i == 1 && j == 0 { 13.0 } else { 26.0 });
+    let (world, mut h) = world_with(mesh);
+    h.execute(&world, SetStock::new(&world, StockShape::Box { dx: 80.0, dy: 40.0, dz: 26.0 }, Default::default()).expect("stock"));
+    let t = catalog().into_iter().find(|(n, _)| *n == "EM-1000-4FL").map(|(_, t)| t).expect("catalog");
+    h.execute(&world, AddTool::new(&world, "EM-1000-4FL", t).expect("tool"));
+    let p = only(&world);
+    assert_eq!((p.open_spans.len(), recognize::op_kind_of(&p)), (1, OpType::Pocket), "{p:?}");
+    let (src, mut params) = recognize::operation_for(&p, &camcraft_app::operation::seed_params(OpType::Pocket as usize)).expect("an operation");
+    let OpParams::Pocket { stock_to_leave, stepover, stepdown, .. } = &mut params else { panic!("a pocket: {params:?}") };
+    (*stock_to_leave, *stepover, *stepdown) = (leave, 4.0, 13.0);
+    h.execute(&world, CreateOperation::new(&world, "P1", "EM-1000-4FL", src, params).expect("create"));
+    h.execute(&world, GenerateOperation::new(&world, "P1").expect("generate"));
+    let (moves, warnings) = path_of(&world, "P1");
+    assert!(!warnings.iter().any(|w| matches!(w, Warning::Gouge { .. })), "leave {leave}: {warnings:?}");
+    moves.into_iter().filter(|m| m.kind == MoveKind::Feed && (m.from.z - 13.0).abs() < 1e-6 && (m.to.z - 13.0).abs() < 1e-6).collect()
+}
+
+#[test]
+fn a_pocket_on_an_open_notch_cuts_past_its_open_side_and_keeps_the_leave_on_its_walls() {
+    let r = 5.0;
+    for leave in [0.2, 0.0] {
+        let cuts = open_notch_floor_cuts(leave);
+        assert!(!cuts.is_empty(), "leave {leave}: the floor is cut");
+        // The walls X -25, X 25 and Y -5 keep the leave: no centre is
+        // nearer to them than the radius plus the leave.
+        // Past the open edge the nearest material is the end of a wall.
+        for m in &cuts {
+            for q in [m.from, m.to] {
+                let clear = if q.y >= -20.0 {
+                    (25.0 - q.x.abs()).min(-5.0 - q.y)
+                } else {
+                    (25.0 - q.x.abs()).max(0.0).hypot(-20.0 - q.y)
+                };
+                assert!(clear >= r + leave - 1e-6, "leave {leave}: the centre is {clear} from a wall: {m:?}");
+            }
+        }
+        // The open side Y -20: the centre passes the edge, so the tool
+        // leaves the stock there whatever the leave is.
+        let low = cuts.iter().flat_map(|m| [m.from.y, m.to.y]).fold(f64::INFINITY, f64::min);
+        assert!(low <= -20.0 - 1e-6, "leave {leave}: the centre stops at Y {low}, short of the open edge Y -20");
+        // Nothing stays at the open edge: every floor point from the
+        // edge to a radius inside it, outside the walls' leave, lies
+        // under a cutting move (straight moves; an arc reads as its chord).
+        let (mut left, mut n) = (Vec::new(), 0_u32);
+        for iy in 0..=20 {
+            for ix in 0..=200 {
+                let (x, y) = (-25.0 + leave + 0.01 + f64::from(ix) * (50.0 - 2.0 * leave - 0.02) / 200.0, -20.0 + f64::from(iy) * r / 20.0);
+                n += 1;
+                if !cuts.iter().any(|m| seg_dist((x, y), (m.from.x, m.from.y), (m.to.x, m.to.y)) <= r + 1e-6) {
+                    left.push((x, y));
+                }
+            }
+        }
+        assert!(left.is_empty(), "leave {leave}: {} of {n} floor points at the open edge are not cut, first {:?}", left.len(), left.first());
+    }
 }

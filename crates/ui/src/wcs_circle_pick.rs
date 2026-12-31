@@ -15,6 +15,18 @@ use camcraft_app::pick::{EdgeUnit, PickKinds};
 use crate::feature_click::{Ask, feature_at};
 use crate::state::{CommandKind, State};
 
+/// Start collecting an origin anchor and retire incompatible viewport drafts.
+pub(crate) fn arm_anchor(state: &mut State) {
+    crate::pick_collectors::activate(state, crate::pick_collectors::Collector::WcsAnchor);
+    state.wcs_ui.pick_anchor = true;
+}
+
+/// Start collecting a circular edge and retire incompatible viewport drafts.
+pub(crate) fn arm_circle(state: &mut State) {
+    crate::pick_collectors::activate(state, crate::pick_collectors::Collector::WcsCircle);
+    state.wcs_ui.pick_circle = true;
+}
+
 /// What a circle-centre click takes: feature edges, one run (an arc or a
 /// whole round rim) per click.
 pub(crate) const CIRCLE_ASK: Ask = Ask { kinds: PickKinds::EDGES, unit: EdgeUnit::Run };
@@ -27,10 +39,51 @@ pub(crate) const ANCHOR_ASK: Ask = Ask { kinds: PickKinds { points: true, centre
 /// Anchor-marker hit radius, logical px.
 const MARKER_PX: f32 = 12.0;
 
-/// A viewport click the WCS page takes; `false` leaves it to the pick
-/// mode. A circle pick takes every click while armed; anchor markers
-/// only a click ON a marker (beside one, the viewport picks normally).
+/// A viewport click the WCS page takes; `false` leaves it to the pick mode. It
+/// is the first question of each click (`interact::pick_at`), so a pick that
+/// lost its page ends here at the latest.
 pub(crate) fn take_click(state: &mut State, p: [f32; 2]) -> bool {
+    crate::pick_home::end_left(state);
+    let from = state.pending.len();
+    let took = click(state, p);
+    // The commands before it in the queue can change the setup or the document.
+    let place: Vec<CommandKind> = state.pending.drain(from..).collect();
+    let on = zero_of(state);
+    state.pending.extend(place.into_iter().map(|place| CommandKind::PickedZero { on: on.clone(), place: Box::new(place) }));
+    took
+}
+
+/// The document and the setup whose work zero a click places.
+pub(crate) type ZeroOf = (String, Option<String>);
+
+fn zero_of(state: &State) -> ZeroOf {
+    (state.document_key(), camcraft_app::setup::active(&state.world))
+}
+
+impl CommandKind {
+    /// A click of the Origin page as the command that it places.
+    #[cfg(test)]
+    pub(crate) fn placed(&self) -> &Self {
+        if let CommandKind::PickedZero { place, .. } = self { place } else { self }
+    }
+}
+
+impl State {
+    /// Place the work zero of a click, if the document and the setup are still
+    /// those of the click.
+    pub(crate) fn place_picked_zero(&mut self, on: &ZeroOf, place: CommandKind) {
+        if *on == zero_of(self) {
+            // #8281: the drain watches its whole batch; `run` would watch again.
+            self.run_queued(place);
+        } else {
+            *self.status = "The work zero did not move: another setup or project is active now. Pick it again.".into();
+        }
+    }
+}
+
+/// A circle pick takes every click while armed; anchor markers only a click ON a
+/// marker (beside one, the viewport picks normally).
+fn click(state: &mut State, p: [f32; 2]) -> bool {
     if state.wcs_ui.pick_circle {
         circle_click(state, p);
         return true;
@@ -38,8 +91,7 @@ pub(crate) fn take_click(state: &mut State, p: [f32; 2]) -> bool {
     if state.wcs_ui.pick_anchor
         && let Some((k, pos)) = crate::interact::anchor_hit(state, p, MARKER_PX)
     {
-        state.wcs_ui.anchor_xy = k;
-        queue_origin(state, pos);
+        crate::wcs_anchor_z::place_cell(state, k, pos);
         return true;
     }
     state.wcs_ui.pick_anchor && part_point_click(state, p)
@@ -72,11 +124,11 @@ fn queue_origin(state: &mut State, pos: [f64; 3]) {
 
 fn circle_click(state: &mut State, p: [f32; 2]) {
     let Some((found, sel)) = feature_at(state, p, CIRCLE_ASK) else {
-        state.status = String::from("no edge under the cursor - pick a circular edge");
+        *state.status = String::from("no edge under the cursor - pick a circular edge");
         return;
     };
     let Some(feature) = sel else {
-        state.status = format!("the pick on '{}' names no edge - try beside it", found.entity);
+        *state.status = format!("the pick on '{}' names no edge - try beside it", found.entity);
         return;
     };
     queue_circle(state, GeoSel { entity: found.entity, feature });
@@ -87,7 +139,7 @@ fn circle_click(state: &mut State, p: [f32; 2]) {
 pub fn queue_vertex(state: &mut State, pick: &GeoSel) {
     match camcraft_app::pick::align::vertex(&state.world, pick) {
         Ok(pos) => queue_origin(state, pos),
-        Err(why) => state.status = format!("origin not placed: {why}"),
+        Err(why) => *state.status = format!("origin not placed: {why}"),
     }
 }
 

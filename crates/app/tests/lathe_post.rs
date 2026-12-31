@@ -164,7 +164,7 @@ fn program_of(world: &World) -> String {
     let warns: Vec<String> = records
         .iter()
         .filter_map(|r| match r {
-            cnc::Record::Warn { text } => Some(text.clone()),
+            cnc::Record::Warn { text, .. } => Some(text.clone()),
             _ => None,
         })
         .collect();
@@ -191,7 +191,7 @@ fn facing_posts_to_the_lathe_golden() {
     };
     create(&world, &mut history, "F1", "TN-1600-0R8", params);
     let text = program_of(&world);
-    assert!(text.contains("G18") && text.contains("G99") && text.contains("G97 S3000 M03"), "{text}");
+    assert!(text.contains("G18") && text.contains("G99") && text.contains("G97 S2500 M03"), "{text}");
     assert!(text.contains("G50 S12000"), "the machine's ceiling clamps the spindle: {text}");
     assert!(text.contains("T0101"), "station and offset: {text}");
     // #630: the nose CENTRE ends on the axis, so the posted control
@@ -200,7 +200,7 @@ fn facing_posts_to_the_lathe_golden() {
     assert!(text.contains("X-1.6 Z14. "), "the pass ends with the nose centre on the axis: {text}");
     assert!(!text.contains("Z14.8"), "a face at Z14 posts Z14, not the nose centre: {text}");
     assert!(text.contains("ORIENTATION 2"), "the tool note names the orientation: {text}");
-    assert!(!text.contains("Y"), "a lathe program has no Y word: {text}");
+    assert!(!text.lines().any(|l| !l.trim_start().starts_with('(') && l.contains('Y')), "a lathe program has no Y word: {text}");
     common::write_golden("nc/fanuc-lathe/facing.nc", &text);
 }
 
@@ -286,11 +286,14 @@ fn profile_rough_and_finish_post_to_the_lathe_golden() {
     create(&world, &mut history, "R1", "TN-1600-0R8", rough);
     create(&world, &mut history, "S1", "TN-1600-0R8", finish);
     let text = program_of(&world);
-    assert_eq!(text.matches("G97 S3000 M03").count(), 2, "one spindle start per section: {text}");
-    assert!(text.contains("F0.05"), "150 mm/min at 3000 rpm is 0.05 mm/rev: {text}");
-    assert!(text.contains("F0.04"), "120 mm/min at 3000 rpm is 0.04 mm/rev: {text}");
+    assert_eq!(text.matches("G97 S2500 M03").count(), 2, "one spindle start per section: {text}");
+    assert!(text.contains("F0.06"), "150 mm/min at 2500 rpm is 0.06 mm/rev: {text}");
+    assert!(text.contains("F0.048"), "120 mm/min at 2500 rpm is 0.048 mm/rev: {text}");
     common::write_golden("nc/fanuc-lathe/profile_rough_finish.nc", &text);
 }
+
+#[path = "lathe_post/ways.rs"]
+mod ways; // #8351: the same verdicts with an insert that cuts away from the chuck
 
 #[test]
 fn a_finish_posted_ahead_of_its_rough_is_convicted_by_name() {
@@ -315,7 +318,7 @@ fn a_finish_posted_ahead_of_its_rough_is_convicted_by_name() {
     let _ = std::fs::remove_file(&out);
     match posting::post_setup(&world, &out) {
         Ok(_) => panic!("a finish ahead of its rough posted"),
-        Err(e) => assert!(e.contains("post blocked") && e.contains("P1: rapid move"), "refused, but not by the rapid law on P1: {e}"),
+        Err(e) => assert!(e.contains("post blocked") && e.contains("P1: Held for safety: rapid move 1 holds") && e.contains("29 (Z 16.000 r 4.300 -> Z 16.000 r 6.850, mm)"), "refused, but not by main's rapid law on P1: {e}"),
     }
     assert!(!out.exists(), "a refused post writes nothing");
 }
@@ -387,7 +390,7 @@ fn an_axial_drill_posts_through_the_document_with_the_lathe_post_chosen() {
         plunge_feed: 80.0,
         holes: vec![hole],
         cross: vec![],
-        picks: Default::default(),
+        picks: Default::default(), deep_peck: None,
     };
     create(&world, &mut history, "AX1", "DR-0400", params);
     history.execute(

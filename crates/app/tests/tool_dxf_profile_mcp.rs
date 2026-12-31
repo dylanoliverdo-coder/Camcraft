@@ -141,3 +141,38 @@ fn mcp_holder_dxf_and_step_profile_tools_list_round_trip_undo_and_refuse() {
     let _ = std::fs::remove_file(&dxf_path);
     let _ = std::fs::remove_file(&dxf2);
 }
+
+/// #6559: `import_tool_holder_dxf` refuses a file whose stated unit differs from "units", by name,
+/// and leaves the tool without a holder; a matching unit lands the same holder as no argument.
+#[test]
+fn mcp_import_tool_holder_dxf_refuses_a_file_unit_that_the_call_contradicts() {
+    let mut c = Client::new();
+    let tool = "unit_conflict_tool";
+    c.ok("add_tool", json!({ "name": tool, "catalog": "EM-0400-2FL", "holder": "none" }));
+    let dxf = |code: i32| {
+        format!(
+            "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n{code}\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n\
+             0\nLINE\n8\nCENTRELINE\n10\n0\n20\n0\n11\n0\n21\n60\n\
+             0\nLINE\n8\nPROFILE\n10\n0\n20\n20\n11\n10\n21\n20\n\
+             0\nLINE\n8\nPROFILE\n10\n10\n20\n20\n11\n10\n21\n40\n\
+             0\nLINE\n8\nPROFILE\n10\n10\n20\n40\n11\n0\n21\n40\n0\nENDSEC\n0\nEOF\n"
+        )
+    };
+    let write = |code: i32| {
+        let p = std::env::temp_dir().join(format!("camcraft_6559_{}_{code}.dxf", std::process::id()));
+        std::fs::write(&p, dxf(code)).expect("write DXF");
+        p
+    };
+    let (metres, mm) = (write(6), write(4));
+    let err = c.refused("import_tool_holder_dxf", json!({ "tool": tool, "path": metres, "units": "mm" }));
+    for part in ["unit conflict", "Meters", "Millimeters"] {
+        assert!(err.contains(part), "{part} missing from {err}");
+    }
+    let plain = c.ok("import_tool_holder_dxf", json!({ "tool": tool, "path": mm }));
+    c.ok("undo", json!({}));
+    let same = c.ok("import_tool_holder_dxf", json!({ "tool": tool, "path": mm, "units": "mm" }));
+    assert_eq!(plain["holder"], same["holder"]);
+    for p in [metres, mm] {
+        let _ = std::fs::remove_file(p);
+    }
+}

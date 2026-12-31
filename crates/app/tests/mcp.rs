@@ -7,33 +7,216 @@
 //!
 //! Gate map (M4.4): covers app::mcp, app::script, app::project::json,
 //! app::cli, app::tool_library, app::commands (tool_import),
-//! app::operation (detect_holes, #312), app::mcp::pockets (detect_pockets, #35).
+//! app::operation (detect_holes, #312), app::mcp::pockets (detect_pockets, #35),
+//! app::pattern_folder, app::commands::pattern_folder, app::mcp::pattern_tools (#3012),
+//! app::model_group, app::commands::model_group, app::project::model_group_dto,
+//! app::mcp::model_group_tools (#4596),
+//! app::commands::face_to_size, app::mcp::face_to_size_tools (#3196),
+//! app::commands::align_model, app::mcp::model_align_tools (#4565),
+//! app::pick::tilt_face, app::mcp::tilt_face_tools (#6918),
+//! app::mcp::tool_catalog_tools (#3543), app::modeled_threads, app::thread_holes, app::detect_threads_cmd, app::mcp::thread_tools, app::mcp::detect_threads and app::mcp::hole_thread_view (#6374).
+//! #5127 adds app::commands::duplicate_model and linked batch import through
+//! app::commands::linked_model_update and app::mcp::model_tools.
+//! app::sheet_report, app::mcp::sheet_report_tools, app::tool_list (#4590).
+//! #2220 covers app::mcp::nc_sim_tools and app::nc_sim.
+//! #7284 covers app::mcp::nest_sheet_tools.
+//! #8206 covers app::program_entry, app::posting_pattern, app::sketch,
+//! app::posting (review) and app::commands::operation (generate).
 
 mod common;
+#[path = "mcp/tips.rs"]
+mod tips;
+// #985 / #6876: the external thread over the tools, and its recorded refusal.
+#[path = "mcp/thread_external.rs"]
+mod thread_external;
+#[path = "mcp/thread_shallow.rs"] mod thread_shallow; // #9122: a thread with no turn below its top
+#[path = "mcp/thread_exit.rs"] mod thread_exit; // #9142: a through thread is cut to its exit
+// #1511: stock soft-jaw presets, by command, MCP and script.
+#[path = "mcp/soft_jaw_presets.rs"]
+mod soft_jaw_presets;
+// #1511 part 3: a nest cut into a soft jaw.
+#[path = "mcp/soft_jaw_nest.rs"]
+mod soft_jaw_nest;
+#[path = "mcp/add_tool_spindle_warning.rs"]
+mod add_tool_spindle_warning;
+// #6878: the edit hold - the GUI and the MCP store the same speed.
+#[path = "mcp/edit_tool_spindle_hold.rs"]
+mod edit_tool_spindle_hold;
+#[path = "mcp/cutting_default_machine.rs"]
+mod cutting_default_machine;
 #[path = "mcp/background_generate.rs"]
 mod background_generate;
 #[path = "mcp/background_streams.rs"]
 mod background_streams;
 #[path = "mcp/approach_distance.rs"]
 mod mcp_approach_distance;
+// #2443: the drill cycle word `deep` (G83).
+#[path = "mcp/drill_deep.rs"]
+mod drill_deep;
+// #5613: default Drill R plane clearance, MCP R-plane schema and on-face note.
+#[path = "mcp/drill_r_plane.rs"]
+mod drill_r_plane;
+// #7189: the spot cycle's depth beside the drill cycle's, on the same holes.
+#[path = "mcp/spot_depth.rs"]
+mod spot_depth;
+// #5802: add_program_entry, edit_program_entry, and `after` on operations.
+#[path = "mcp/program_entry.rs"]
+mod program_entry;
 #[path = "mcp/finish3d_direction.rs"]
 mod mcp_finish3d_direction;
 #[path = "mcp/finish3d_pass_start.rs"]
 mod mcp_finish3d_pass_start;
+// #3196: face to size from numbers.
+#[path = "mcp/face_to_size.rs"]
+mod face_to_size;
 mod mcp_open;
 // #3449: every accepted field of a kind, optional ones and enum words.
+#[path = "mcp/hole_pattern.rs"]
+mod hole_pattern;
+#[path = "mcp/bore_listed_defaults.rs"] mod bore_listed_defaults; // #9466: a Bore patch may state its listed defaults
+// #6098: one picked hole in or out of a hole list.
+#[path = "mcp/hole_pick.rs"]
+mod hole_pick;
+// #7645: a pick on a counterbore wall, rim or step finds the stepped hole.
+#[path = "mcp/hole_pick_stepped.rs"]
+mod hole_pick_stepped;
+// #6131: group detected holes by diameter and type; one action makes one op per group.
+#[path = "mcp/hole_groups.rs"]
+mod hole_groups;
+// #4565: align_model_to_z_plane over AlignModelToZPlane.
+#[path = "mcp/model_align.rs"]
+mod model_align;
+// #6918: a 3+2 tilt from a picked face.
+#[path = "mcp/tilt_face.rs"]
+mod tilt_face;
+#[path = "mcp/nested_unknown_keys.rs"]
+mod nested_unknown_keys;
 #[path = "mcp/op_type_fields.rs"]
 mod op_type_fields;
+// #4081: the Laser Profile over MCP.
+#[path = "mcp/laser_profile.rs"]
+mod laser_profile;
+#[path = "mcp/rotary_flow_lead.rs"] mod rotary_flow_lead; // #6762 part 1b: Rotary Flow's lead over MCP.
+// #6462: Rotary Guided over MCP.
+#[path = "mcp/rotary_guided.rs"]
+mod rotary_guided;
+#[path = "mcp/pivot_off_line.rs"] mod pivot_off_line; // #9837: a tilt about a line that the WCS origin is not on
+#[path = "mcp/tilt_without_rtcp.rs"] mod tilt_without_rtcp; // #9870: a tilt on a control without tool tip control
+// #7479: Rotary Offset's level end over MCP and in the file.
+#[path = "mcp/rotary_offset_level_exit.rs"]
+mod rotary_offset_level_exit;
+// #3012: pattern folders - commands, project file, MCP and the post.
+#[path = "mcp/model_groups.rs"]
+mod model_groups;
+#[path = "mcp/model_duplicate.rs"] mod model_duplicate;
+#[path = "mcp/model_threads.rs"] mod model_threads; // #6374: list_threads
+#[path = "mcp/pattern_folder.rs"]
+mod pattern_folder;
+#[path = "mcp/pattern_folder_law.rs"]
+mod pattern_folder_law;
+#[path = "mcp/pattern_folder_post.rs"]
+mod pattern_folder_post;
+// #2074: list_posts, select_post, preview_post and save_post_script.
+#[path = "mcp/post_tools.rs"]
+mod post_tools;
+// #2070: the user post store and the shared preview service.
+#[path = "mcp/post_store.rs"]
+mod post_store;
 // #3631: a 2D Pocket tool that no position fits, warned at edit time.
 #[path = "mcp/pocket_tool_fit.rs"]
 mod pocket_tool_fit;
+// #5182: an opening through a pocket floor is not an island.
+#[path = "mcp/pocket_floor_holes.rs"]
+mod pocket_floor_holes;
+#[path = "pocket_support/mod.rs"]
+mod pocket_support;
+// #3915: import_model's `changes` when it updates a model.
+#[path = "mcp/reimport_changes.rs"]
+mod reimport_changes;
+// #4445: `mcp --schemas` and the output schemas.
+#[path = "mcp/schemas.rs"]
+mod schemas;
+// #7284: the stateless nest_sheet tool over the geometry nesting solver.
+#[path = "mcp/nest_sheet.rs"]
+mod nest_sheet;
 #[path = "mcp/slot_tool_fit.rs"]
 mod slot_tool_fit;
+// #3915: SolidCraft face names on features and picks.
+#[path = "mcp/source_names.rs"]
+mod source_names;
 // #1880: import_svg, the importSvg script verb and the ImportSvg command.
+// #3194: quick ops - recipe profiles and their 2D Contour.
+#[path = "mcp/sketch_recipe.rs"]
+mod sketch_recipe;
 #[path = "mcp/svg.rs"]
 mod svg;
+#[path = "mcp/tool_catalog.rs"]
+mod tool_catalog;
 #[path = "mcp/trochoid_pass_start.rs"]
 mod trochoid_pass_start;
+// #3406: part-in-spindle mode and table stations.
+#[path = "mcp/part_in_spindle.rs"]
+mod part_in_spindle;
+// #4608: the New setup guide's Finish as one undo step.
+#[path = "mcp/setup_guide.rs"]
+mod setup_guide;
+#[path = "mcp/sheet_report.rs"]
+mod sheet_report;
+// #4303: the 2D Contour finish sequence and finish feed.
+#[path = "mcp/contour_finish.rs"]
+mod contour_finish;
+// #6822: 2D Contour links stay-down ramp and omitted links defaults.
+#[path = "mcp/contour_links.rs"]
+mod contour_links;
+// #3568: the Multi-Axis Deburr's Axis4 reads the machine's tilting rotary.
+#[path = "mcp/multiaxis_deburr_rotary.rs"]
+mod multiaxis_deburr_rotary;
+// #6132: machine setup post mismatch warning, setup-free work offset, missing assets cause.
+#[path = "mcp/machine_setup_post.rs"]
+mod machine_setup_post;
+// #9770: load_machine with a path refuses a limit that is not a number.
+#[path = "mcp/machine_file_limits.rs"]
+mod machine_file_limits;
+#[path = "mcp/waterlines.rs"]
+mod waterlines;
+// #5639: the Deburr tilt cap and lean refused by name; their ranges listed.
+#[path = "mcp/multiaxis_deburr_range.rs"]
+mod multiaxis_deburr_range;
+// #4855: the swarf tolerance range listed.
+#[path = "mcp/swarf_tolerance_range.rs"]
+mod swarf_tolerance_range;
+// #3592: a setup's trunnion pivot and work datum.
+#[path = "mcp/setup_trunnion.rs"]
+mod setup_trunnion;
+// #5172: per-operation spindle speed override.
+#[path = "mcp/op_spindle_rpm.rs"]
+mod op_spindle_rpm;
+// The stdio loop on raw bytes: parse errors that the session reads past.
+#[path = "mcp/stdio_bytes.rs"]
+mod stdio_bytes;
+// #5605: closed DXF sketch chains as area include / exclude boundaries.
+#[path = "mcp/area_sketch.rs"]
+mod area_sketch;
+// A 2D Contour confined to a Limit boundary: two setups of a plate wider
+// than the travel, each cutting its half of the outline.
+#[path = "mcp/contour_limit.rs"]
+mod contour_limit;
+// #5949: set_stock keeps the stock's placement; origin places it.
+#[path = "mcp/set_stock_placement.rs"]
+mod set_stock_placement;
+#[path = "mcp/nc_sim.rs"]
+mod nc_sim;
+// #7191: simulate_gcode judges fixtures by their meshes.
+#[path = "mcp/nc_fixture_mesh.rs"]
+mod nc_fixture_mesh;
+// #6108: get_job carries each operation's estimated time.
+#[path = "mcp/op_time.rs"]
+mod op_time;
+#[path = "mcp/probe_rect.rs"]
+mod probe_rect;
+// #8609: delete_profile over DeleteEntity.
+#[path = "mcp/profile_delete.rs"]
+mod profile_delete;
 
 use camcraft_app::mcp::{self, Server};
 
@@ -41,8 +224,12 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 
 fn tmp_dir(tag: &str) -> PathBuf {
+    // A per-call counter: tests of one process run in parallel threads and
+    // may share a tag, so the pid alone would give them one folder (#7353).
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut p = std::env::temp_dir();
-    p.push(format!("camcraft-mcp-{tag}-{}", std::process::id()));
+    p.push(format!("camcraft-mcp-{tag}-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&p);
     std::fs::create_dir_all(&p).expect("temp dir");
     p
@@ -265,33 +452,6 @@ fn bad_input_is_a_tool_error_never_a_panic() {
 }
 
 #[test]
-fn slot_refuses_a_pass_start_with_its_reason_without_editing_the_job() {
-    const REASON: &str = "Slot has no pass order. Each depth has one continuous pass. A tool-width cut follows the centerline. A wider cut connects rows.";
-    let mut c = Client::new();
-    c.ok("set_stock", json!({ "box": { "dx": 50.0, "dy": 50.0, "dz": 10.0 } }));
-    c.ok("add_tool", json!({ "catalog": "EM-0400-2FL" }));
-    c.ok("add_operation", json!({ "kind": "Slot", "tool": "EM-0400-2FL", "name": "Slot1" }));
-    let before = c.ok("get_job", json!({}));
-    let params = &before["operations"][0]["params"]["slot"];
-    assert!(params.is_object() && params.get("pass_start").is_none(), "{before}");
-
-    for value in [json!("inside"), json!("outside"), json!("auto"), Value::Null] {
-        let message = c.refused("edit_operation", json!({
-            "name": "Slot1", "params": { "pass_start": value, "width": 10.0 }
-        }));
-        assert!(message.contains(REASON), "{value}: {message}");
-        let message = c.refused("add_operation", json!({
-            "kind": "Slot", "tool": "EM-0400-2FL", "name": "Slot2", "params": { "pass_start": value }
-        }));
-        assert!(message.contains(REASON), "{value}: {message}");
-    }
-    assert_eq!(c.ok("get_job", json!({})), before);
-    c.ok("undo", json!({}));
-    let after_undo = c.ok("get_job", json!({}));
-    assert_eq!(after_undo["operations"], json!([]), "no rejected patch entered the history");
-}
-
-#[test]
 fn the_stdio_loop_answers_line_for_line() {
     let input = concat!(
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#, "\n",
@@ -308,19 +468,10 @@ fn the_stdio_loop_answers_line_for_line() {
     assert_eq!(lines[1]["result"]["structuredContent"]["operations"], json!([]));
 }
 
-/// The first two catalog names, read through the server itself.
-fn two_catalog_tools(c: &mut Client) -> (String, String) {
-    let cat = c.ok("list_tool_catalog", json!({}));
-    let names: Vec<String> =
-        cat["tools"].as_array().map(|t| t.iter().filter_map(|t| t["name"].as_str().map(str::to_owned)).collect()).unwrap_or_default();
-    assert!(names.len() >= 2, "the catalog has at least two tools: {cat}");
-    (names[0].clone(), names[1].clone())
-}
-
-fn job_tool_names(c: &mut Client) -> Vec<String> {
-    let job = c.ok("get_job", json!({}));
-    job["tools"].as_array().map(|t| t.iter().filter_map(|t| t["name"].as_str().map(str::to_owned)).collect()).unwrap_or_default()
-}
+// The catalog and job tool-name reads lives in its own file (the 400-line law).
+#[path = "mcp/catalog_names.rs"]
+mod catalog_names;
+use catalog_names::{two_catalog_tools, job_tool_names};
 
 /// #3036: `add_tool` picks the small ball tools and the metric tap-drill and
 /// clearance drills by their catalog names.
@@ -590,62 +741,11 @@ fn detect_holes_on_a_stock_source_names_the_stock_and_the_models_to_pick() {
 }
 
 #[test]
-fn a_nested_patch_typo_is_refused_by_its_path() {
-    let mut c = Client::new();
-    c.ok("set_stock", json!({ "box": { "dx": 50.0, "dy": 50.0, "dz": 10.0 } }));
-    c.ok("add_tool", json!({ "catalog": "EM-0400-2FL" }));
-    c.ok("add_operation", json!({ "kind": "face", "tool": "EM-0400-2FL" }));
-    // One level down: `ofset` would have been dropped by serde and the
-    // edit reported done while clearance stayed at +25.
-    let msg = c.refused("edit_operation", json!({ "name": "Face1", "params": { "clearance_z": { "ofset": 50.0 } } }));
-    assert!(msg.contains("unknown field clearance_z.ofset"), "{msg}");
-    let job = c.ok("get_job", json!({}));
-    assert_eq!(job["operations"][0]["params"]["face"]["clearance_z"]["offset"], json!(25.0), "{job}");
-    // The same typo on add_operation, and the right spelling lands.
-    let msg = c.refused("add_operation", json!({ "kind": "face", "tool": "EM-0400-2FL", "params": { "cut_z": { "referense": "fixed" } } }));
-    assert!(msg.contains("unknown field cut_z.referense"), "{msg}");
-    let edit = c.ok("edit_operation", json!({ "name": "Face1", "params": { "clearance_z": { "offset": 50.0 } } }));
-    assert_eq!(edit["params"]["face"]["clearance_z"]["offset"], json!(50.0), "{edit}");
-}
-
-#[test]
 fn a_null_id_is_an_invalid_request() {
     let mut s = Server::new();
     let reply = s.handle(&json!({ "jsonrpc": "2.0", "id": null, "method": "ping" })).expect("answered");
     assert_eq!(reply["error"]["code"], json!(-32600), "{reply}");
     assert_eq!(reply["id"], Value::Null);
-}
-
-fn serve_bytes(input: &[u8]) -> Vec<Value> {
-    let mut out = Vec::new();
-    mcp::serve(std::io::Cursor::new(input.to_vec()), &mut out).expect("serve");
-    let text = String::from_utf8(out).expect("utf8");
-    text.lines().map(|l| serde_json::from_str(l).expect("one JSON object per line")).collect()
-}
-
-const PING: &[u8] = b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}\n";
-
-#[test]
-fn a_non_utf8_line_is_a_parse_error_and_the_session_reads_on() {
-    let mut input = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"x\":\"\xff\xfe\"}\n".to_vec();
-    input.extend_from_slice(PING);
-    let lines = serve_bytes(&input);
-    assert_eq!(lines.len(), 2, "{lines:?}");
-    assert_eq!(lines[0]["error"]["code"], json!(-32700));
-    assert_eq!(lines[1]["id"], json!(7));
-    assert_eq!(lines[1]["result"], json!({}));
-}
-
-#[test]
-fn an_oversized_line_is_a_parse_error_and_is_skipped() {
-    let mut input = vec![b'x'; mcp::MAX_LINE_BYTES + 4096];
-    input.push(b'\n');
-    input.extend_from_slice(PING);
-    let lines = serve_bytes(&input);
-    assert_eq!(lines.len(), 2, "one answer for the long line, one for the ping");
-    assert_eq!(lines[0]["error"]["code"], json!(-32700));
-    assert!(lines[0]["error"]["message"].as_str().is_some_and(|m| m.contains("longer than")), "{}", lines[0]);
-    assert_eq!(lines[1]["id"], json!(7));
 }
 
 /// #894: thread milling is drivable with the tools that exist - a
@@ -702,42 +802,6 @@ fn thread_milling_over_the_tools() {
     // centre-cutting, so generate refuses the thread by name.
     let msg = c.refused("generate", json!({ "name": name }));
     assert!(msg.contains("the hole at (30.000, 30.000) is not drilled yet"), "{msg}");
-}
-
-/// #985: an external thread is drivable with the tools that exist - the
-/// `external` param on add/edit, `detect_holes` reading bosses for it,
-/// the boss door's refusal by name, undo, and generate's refusal of a
-/// boss standing in uncut stock.
-#[test]
-fn external_thread_milling_over_the_tools() {
-    let dir = tmp_dir("thread_boss");
-    let stl = dir.join("block.stl");
-    write_box_stl(&stl);
-    let mut c = Client::new();
-    c.request("initialize", json!({ "protocolVersion": "2025-06-18" }));
-    c.ok("import_model", json!({ "path": stl.display().to_string() }));
-    c.ok("set_stock", json!({ "box": { "dx": 60.0, "dy": 60.0, "dz": 20.0 } }));
-    c.ok("add_tool", json!({ "catalog": "TM-0600-P125" }));
-    // #1212: the top on the block's 15 mm top, where the default R plane (top of model) stands.
-    let boss = json!({ "xy": [30.0, 30.0], "radius": 4.0, "entry_z": 15.0, "floor_z": 10.0, "through": false });
-    // A pin thinner than the thread is deep is refused when the operation is made.
-    let pin = json!({ "xy": [30.0, 30.0], "radius": 0.7, "entry_z": 20.0, "floor_z": 10.0, "through": false });
-    let msg = c.refused("add_operation", json!({ "kind": "Thread", "tool": "TM-0600-P125", "params": { "external": true, "holes": [pin] } }));
-    assert!(msg.contains("thinner than the 0.76675 mm thread is deep"), "{msg}");
-    let add = c.ok("add_operation", json!({ "kind": "Thread", "tool": "TM-0600-P125", "params": { "holes": [] } }));
-    let name = add["operation"].as_str().expect("the operation's name").to_owned();
-    assert!(add["params"]["thread"].get("external").is_none(), "an internal thread writes no flag: {add}");
-    let edit = c.ok("edit_operation", json!({ "name": name, "params": { "external": true, "holes": [boss] } }));
-    assert_eq!(edit["params"]["thread"]["external"], json!(true));
-    // The box has no round wall: detect says so for bosses, by name.
-    let msg = c.refused("detect_holes", json!({ "name": name }));
-    assert!(msg.contains("no upright round bosses"), "{msg}");
-    // Nothing ahead machined round the boss: generate refuses the thread by name.
-    let msg = c.refused("generate", json!({ "name": name }));
-    assert!(msg.contains("the boss at (30.000, 30.000) is not cleared"), "{msg}");
-    c.ok("undo", json!({}));
-    let job = c.ok("get_job", json!({}));
-    assert!(job["operations"][0]["params"]["thread"].get("external").is_none(), "undo restores the internal thread");
 }
 
 /// #988: a Thread operation's pass control rides the params door - the
@@ -800,7 +864,7 @@ fn fill_openings_rides_the_params_door_and_undoes() {
     let bad = c.refused("edit_operation", json!({ "name": op, "params": { "fill_openings": 0.0 } }));
     assert!(!bad.is_empty());
     let generated = c.ok("generate", json!({}));
-    assert_eq!(generated["generated"][0]["status"], json!("ok"), "{generated}");
+    common::status_word::assert_word(&generated["generated"][0], &c.ok("verify", json!({})));
     c.ok("undo", json!({}));
     c.ok("undo", json!({}));
     let job = c.ok("get_job", json!({}));
@@ -834,7 +898,7 @@ fn gap_link_rides_the_params_door_and_undoes() {
     let bad = c.refused("edit_operation", json!({ "name": op, "params": { "gap_link": "sidestep" } }));
     assert!(!bad.is_empty(), "a word the grammar does not carry is refused");
     let generated = c.ok("generate", json!({}));
-    assert_eq!(generated["generated"][0]["status"], json!("ok"), "{generated}");
+    common::status_word::assert_word(&generated["generated"][0], &c.ok("verify", json!({})));
     c.ok("undo", json!({}));
     c.ok("undo", json!({}));
     let job = c.ok("get_job", json!({}));
@@ -843,58 +907,5 @@ fn gap_link_rides_the_params_door_and_undoes() {
         json!("jump"),
         "undo restores the jump: {job}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn waterlines_rides_list_add_edit_generate_and_undo() {
-    let dir = tmp_dir("waterlines_mcp");
-    let stl = dir.join("block.stl");
-    write_box_stl(&stl);
-    let mut c = Client::new();
-    c.request("initialize", json!({ "protocolVersion": "2025-06-18" }));
-    let kinds = c.ok("list_operation_types", json!({ "kind": "3D Finish" }));
-    let fields = kinds["kinds"][0]["fields"].as_array().expect("fields array");
-    let wf = fields.iter().find(|f| f["name"] == "waterlines").expect("waterlines listed");
-    assert_eq!(wf["type"], json!("boolean"));
-    assert_eq!(wf["default"], json!(true));
-
-    c.ok("import_model", json!({ "path": stl.display().to_string() }));
-    c.ok("set_stock", json!({ "box": { "dx": 60.0, "dy": 60.0, "dz": 20.0 } }));
-    c.ok("add_tool", json!({ "catalog": "BN-0600" }));
-    let add = c.ok("add_operation", json!({ "kind": "3D Finish", "tool": "BN-0600" }));
-    let op = add["operation"].as_str().expect("op name").to_string();
-    let job = c.ok("get_job", json!({}));
-    assert_eq!(job["operations"][0]["params"]["finish3d"]["waterlines"], json!(true));
-
-    let edit = c.ok("edit_operation", json!({ "name": op, "params": { "waterlines": false } }));
-    assert_eq!(edit["params"]["finish3d"]["waterlines"], json!(false));
-    let bad = c.refused("edit_operation", json!({ "name": op, "params": { "waterlines": "off" } }));
-    assert!(!bad.is_empty());
-
-    let generated = c.ok("generate", json!({}));
-    assert_eq!(generated["generated"][0]["status"], json!("ok"), "{generated}");
-    let notes = generated["generated"][0]["notes"]
-        .as_array()
-        .expect("notes exposed in generate output");
-    assert!(
-        notes.iter().any(|n| n.as_str().is_some_and(|s| s.starts_with(camcraft_app::finishing3d::WATERLINES_OFF_NOTE))),
-        "uncut steep flanks note must surface in generate output: {notes:?}"
-    );
-
-    c.ok("undo", json!({}));
-    c.ok("undo", json!({}));
-    let job = c.ok("get_job", json!({}));
-    assert_eq!(job["operations"][0]["params"]["finish3d"]["waterlines"], json!(true));
-
-    let add_off = c.ok("add_operation", json!({
-        "kind": "3D Finish",
-        "name": "FinishOff",
-        "tool": "BN-0600",
-        "params": { "waterlines": false }
-    }));
-    assert_eq!(add_off["operation"], json!("FinishOff"));
-    let job = c.ok("get_job", json!({}));
-    assert_eq!(job["operations"][1]["params"]["finish3d"]["waterlines"], json!(false));
     let _ = std::fs::remove_dir_all(&dir);
 }

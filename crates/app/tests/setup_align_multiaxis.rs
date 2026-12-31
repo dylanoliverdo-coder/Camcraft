@@ -73,20 +73,26 @@ fn bench_machine() -> Machine {
             AxisLimits { name: "X".into(), ..Default::default() },
             AxisLimits { name: "Y".into(), ..Default::default() },
             AxisLimits { name: "Z".into(), ..Default::default() },
-            AxisLimits { name: "A".into(), rotary: true, axis: Some([1.0, 0.0, 0.0]), ..Default::default() },
-            AxisLimits { name: "B".into(), rotary: true, axis: Some([0.0, 1.0, 0.0]), ..Default::default() },
+            // #4417: a head whose B carries its A - the pose law's own nest,
+            // so the letters are the joint angles. An unstated nest is refused.
+            AxisLimits {
+                name: "A".into(),
+                rotary: true,
+                axis: Some([1.0, 0.0, 0.0]),
+                turns_part: Some(false),
+                parent: Some("B".into()),
+                ..Default::default()
+            },
+            AxisLimits { name: "B".into(), rotary: true, axis: Some([0.0, 1.0, 0.0]), turns_part: Some(false), ..Default::default() },
         ],
         ..Default::default()
     }
 }
 
-fn box_stock(dx: f64, dy: f64, dz: f64, z: f64) -> (StockShape, Location) {
-    (StockShape::Box { dx, dy, dz }, Location { pos: Point3::new(0.0, 0.0, z), rot: IDENTITY_Q })
-}
-
-fn cyl_stock(diameter: f64, height: f64, pos: Point3, rot: [f64; 4]) -> (StockShape, Location) {
-    (StockShape::Cylinder { diameter, height }, Location { pos, rot })
-}
+// The box and bar stock fixtures lives in its own file (the 400-line law).
+#[path = "setup_align_multiaxis/stocks.rs"]
+mod stocks;
+use stocks::{box_stock, cyl_stock};
 
 fn document(raw: Vec<Triangle>, deg: [f64; 3], case: Case, stock: &(StockShape, Location), mount: bool) -> (World, History) {
     let world = new_world();
@@ -122,7 +128,7 @@ fn generate_and_post(world: &World, h: &mut History, case: Case, tool: &str, src
     let e = model::find_by_name(world, "OP").expect("op");
     let op = e.entity_view(world).try_get::<&Operation>(Clone::clone).expect("Operation");
     let cached = model::toolpath_of(world, &e).ok_or_else(|| format!("no path: {:?}", operation::status_of(world, &e)))?;
-    assert!(!cached.path.moves.is_empty(), "{case:?}: empty toolpath");
+    assert!(!cached.path.moves.is_empty() && camcraft_app::chip_pair::feeds::unlisted(&op.params, &cached.path).is_empty(), "{case:?}: empty toolpath, or a feed that the chip check does not read (#8143)");
     if case == Case::Modelled {
         return Ok((cached.path, String::new(), op));
     }
@@ -131,7 +137,20 @@ fn generate_and_post(world: &World, h: &mut History, case: Case, tool: &str, src
         h.execute(world, ok(LoadMachine::from_file(world, &mch), "mount tilthead"));
     }
     assert!(!cached.warnings.iter().any(|w| w.blocks_post()), "{case:?}: blocking warnings {:?}", cached.warnings);
-    Ok((cached.path, ok(posting::post_setup_unwritten(world), &format!("{case:?}: post")).program, op))
+    // #4417: a wrap round a standing bar on the tilt head (A carries B)
+    // needs B past its travel on one joint branch; the post refuses the
+    // A flip inside the cut by name. Turned and baked must give the same
+    // words, so the refusal stands in for the program. Any other refusal
+    // fails the test.
+    let program = match posting::post_setup_unwritten(world) {
+        Ok(posted) => posted.program,
+        Err(e) => {
+            let e = format!("{e:?}");
+            assert!(e.contains("tilted cut has no continuous A/B joint branch"), "{case:?}: post: {e}");
+            format!("refused: {e}")
+        }
+    };
+    Ok((cached.path, program, op))
 }
 
 fn assert_same_path_and_post(kind: &str, a: &Toolpath, b: &Toolpath, nc_a: &str, nc_b: &str) {
@@ -247,7 +266,7 @@ fn finish5d_heights() -> (Height, Height) {
 fn turned_contour5d_cuts_and_posts_like_the_baked_part() {
     let (top_z, bottom_z) = finish5d_heights();
     let params = OpParams::Contour5D {
-        tolerance: 0.1, clearance_z: Height::fixed(20.0), retract_z: None, top_z, bottom_z,
+        tolerance: 0.1, chord_tolerance: None, clearance_z: Height::fixed(20.0), retract_z: None, top_z, bottom_z,
         feed: 500.0, plunge_feed: 100.0, climb: true, lead_deg: 15.0, lag_deg: 0.0, max_tilt_deg: 60.0, shank_avoid: false,
         picks: Default::default(),
     };
@@ -260,7 +279,7 @@ fn turned_contour5d_cuts_and_posts_like_the_baked_part() {
 fn turned_parallel5d_cuts_and_posts_like_the_baked_part() {
     let (top_z, bottom_z) = finish5d_heights();
     let params = OpParams::Parallel5D {
-        tolerance: 0.1, stepover: Some(3.0), clearance_z: Height::fixed(20.0), retract_z: None, top_z, bottom_z,
+        tolerance: 0.1, chord_tolerance: None, stepover: Some(3.0), clearance_z: Height::fixed(20.0), retract_z: None, top_z, bottom_z,
         feed: 500.0, plunge_feed: 100.0, climb: true, lead_deg: 15.0, lag_deg: 0.0, max_tilt_deg: 60.0, shank_avoid: false,
         picks: Default::default(),
     };
@@ -271,7 +290,7 @@ fn turned_parallel5d_cuts_and_posts_like_the_baked_part() {
 fn turned_flow5d_cuts_and_posts_like_the_baked_part() {
     let (top_z, bottom_z) = finish5d_heights();
     let params = OpParams::Flow5D {
-        tolerance: 0.1, stepover: Some(3.0), clearance_z: Height::fixed(20.0), retract_z: None, top_z, bottom_z,
+        tolerance: 0.1, chord_tolerance: None, stepover: Some(3.0), clearance_z: Height::fixed(20.0), retract_z: None, top_z, bottom_z,
         feed: 500.0, plunge_feed: 100.0, climb: true, lead_deg: 15.0, lag_deg: 0.0, max_tilt_deg: 60.0, shank_avoid: false,
         picks: Default::default(),
     };
@@ -282,13 +301,13 @@ fn turned_flow5d_cuts_and_posts_like_the_baked_part() {
 fn turned_swarf_and_advanced_swarf_cut_and_post_like_the_baked_part() {
     let stock = cyl_stock(24.4, 48.0, Point3::new(-24.0, 0.0, 0.0), quat_from_axis_angle(1, std::f64::consts::FRAC_PI_2));
     let swarf = OpParams::Swarf {
-        tolerance: 0.1, stepover: Some(2.0), clearance_z: Height::fixed(25.0), retract_z: None,
+        tolerance: 0.1, chord_tolerance: None, stepover: Some(2.0), clearance_z: Height::fixed(25.0), retract_z: None,
         top_z: Height::fixed(11.0), bottom_z: Height::fixed(5.0), feed: 500.0, plunge_feed: 100.0,
         climb: true, lead_deg: 15.0, lag_deg: 0.0, max_tilt_deg: 60.0,
         picks: Default::default(),
     };
     let adv = OpParams::AdvancedSwarf {
-        tolerance: 0.1, stepover: Some(2.0), clearance_z: Height::fixed(25.0), retract_z: None,
+        tolerance: 0.1, chord_tolerance: None, stepover: Some(2.0), clearance_z: Height::fixed(25.0), retract_z: None,
         top_z: Height::fixed(11.0), bottom_z: Height::fixed(5.0), feed: 500.0, plunge_feed: 100.0,
         climb: true, lead_deg: 15.0, lag_deg: 0.0, max_tilt_deg: 60.0, passes: 2,
         picks: Default::default(),
@@ -360,21 +379,23 @@ fn prove_rotary(kind: &str, raw: Vec<Triangle>, stock: &(StockShape, Location), 
 
 #[test]
 fn turned_rotary_contour_cuts_posts_and_fits_axis_like_the_baked_part() {
-    let rc = OpParams::RotaryContour { tolerance: 0.1, clearance_z: Height::fixed(25.0), retract_z: None, top_z: Height::fixed(6.0), bottom_z: Height::fixed(-6.0), feed: 500.0, plunge_feed: 100.0, climb: true, lead_deg: 0.0, lag_deg: 0.0, max_tilt_deg: 60.0, stated_axis: None, picks: Default::default() };
+    let rc = OpParams::RotaryContour { pass_lead: Default::default(), tolerance: 0.1, chord_tolerance: None, clearance_z: Height::fixed(25.0), retract_z: None, top_z: Height::fixed(6.0), bottom_z: Height::fixed(-6.0), clearance_r: None, retract_r: None, top_r: None, bottom_r: None, feed: 500.0, plunge_feed: 100.0, climb: true, lead_deg: 0.0, lag_deg: 0.0, max_tilt_deg: 60.0, stated_axis: None, picks: Default::default() };
     prove_rotary("RotaryContour", unturn_xz(bar_facets()), &cyl_stock(12.4, 32.0, Point3::new(0.0, 0.0, -16.0), IDENTITY_Q), rc, [0.0, 0.0, 1.0], (false, true, OnModelled::CutsAbout([0.0, 1.0, 0.0])));
 }
 
 #[test]
 fn turned_rotary_parallel_cuts_posts_and_fits_axis_like_the_baked_part() {
-    let rp = OpParams::RotaryParallel { tolerance: 0.1, stepover: Some(4.0), clearance_z: Height::fixed(20.0), retract_z: None, top_z: Height::fixed(6.0), bottom_z: Height::fixed(1.0), feed: 500.0, plunge_feed: 100.0, climb: true, lead_deg: 0.0, lag_deg: 0.0, max_tilt_deg: 60.0, stated_axis: None, picks: Default::default() };
+    let rp = OpParams::RotaryParallel { pass_lead: Default::default(), tolerance: 0.1, chord_tolerance: None, stepover: Some(4.0), clearance_z: Height::fixed(20.0), retract_z: None, top_z: Height::fixed(6.0), bottom_z: Height::fixed(1.0), clearance_r: None, retract_r: None, top_r: None, bottom_r: None, feed: 500.0, plunge_feed: 100.0, climb: true, lead_deg: 0.0, lag_deg: 0.0, max_tilt_deg: 60.0, stated_axis: None, picks: Default::default(), stock_to_leave: 0.0, stepdown: None, max_passes: None };
     prove_rotary("RotaryParallel", bar_facets(), &cyl_stock(12.4, 32.0, Point3::new(-16.0, 0.0, 0.0), quat_from_axis_angle(1, std::f64::consts::FRAC_PI_2)), rp, [1.0, 0.0, 0.0], (true, false, OnModelled::Refuses));
 }
 
 #[test]
 fn turned_rotary_offset_cuts_posts_and_fits_axis_like_the_baked_part() {
     let ro = OpParams::RotaryOffset {
-        links: Links::ROUGH3D, tolerance: 0.1, stepover: 4.0, stock_to_leave: 0.5,
+        links: Links::ROUGH3D, tolerance: 0.1, stepover: 3.5, stock_to_leave: 0.5,
         clearance_z: Height::fixed(20.0), top_z: Height::fixed(14.0), bottom_z: Height::fixed(4.0),
+        clearance_r: None,
+        top_r: None,
         stepdown: 2.0, feed: 500.0, plunge_feed: 100.0, climb: true,
         strategy: PocketStrategy::Auto, entry: Entry3D::Plunge, helix_radius: 1.0,
         optimal_load: DEFAULT_OPTIMAL_LOAD, lead_deg: 0.0, lag_deg: 0.0, max_tilt_deg: 60.0, stated_axis: None,
@@ -495,10 +516,16 @@ fn turned_rotary_flow_routes_its_band_chains_through_setup_frame() {
             feed: 500.0,
             plunge_feed: 120.0,
             climb: true,
+            link_style: camcraft_app::multiaxis::RotaryLinkStyle::Lift,
+            lateral_shift: 0.0,
             lead_deg: 0.0,
             lag_deg: 0.0,
             max_tilt_deg: 60.0,
+            pass_lead: camcraft_app::multiaxis::RotaryLead::None,
             stated_axis: None,
+            stock_to_leave: 0.0,
+            stepdown: None,
+            max_passes: None,
         };
         let generate = |w: &World, h: &mut History, src: SrcRef| -> Toolpath {
             h.execute(w, ok(CreateOperation::new(w, "OP", BALL, src, params.clone()), "create"));
@@ -578,7 +605,7 @@ fn all_ten_multiaxis_and_rotary_kinds_stay_refused_on_aligned_mill_turn() {
             area: AreaControls::default(),
             coolant: CoolantMode::default(),
             after: AfterOperation::default(),
-            suppressed: false,
+            suppressed: false, spindle_rpm: None,
         };
         let err = setup_align::generation_problem(&w, &op)
             .unwrap_or_else(|| panic!("{ty:?} must stay refused on aligned mill-turn"));
@@ -607,7 +634,7 @@ fn all_ten_multiaxis_and_rotary_kinds_stay_refused_on_aligned_mill_turn() {
         area: AreaControls::default(),
         coolant: CoolantMode::default(),
         after: AfterOperation::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     let mill_err = setup_align::generation_problem(&wm, &wire).expect("a wireEDM kind is refused on an aligned mill");
     assert!(mill_err.contains("5-Axis Contour") && mill_err.contains("Multi-Axis Contour"), "{mill_err}");

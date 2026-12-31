@@ -10,15 +10,15 @@
 //!
 //! Gate map (#196): covers app::posting (wcs_context, verification_report,
 //! post_setup, post_per_op), app::commands (SetSetupWorkOffset,
-//! CreateSetup), app::project (save, load, open), app::setup_sheet,
-//! app::setup_origin.
+//! CreateSetup, SetWcsOrigin), app::project (save, load, open),
+//! app::setup_sheet, app::setup_origin, app::mcp (align_tools).
 //! Lane shape (M4.4): all tests here run in seconds.
 
 use flecs_ecs::prelude::World;
 
 use camcraft_app::commands::{
-    AddTool, CreateOperation, CreateSetup, EditOperationParams, GenerateOperation, History,
-    SetSetupWorkOffset, SetStock, SetWcsOrigin,
+    AddTool, BoxPoint, CreateOperation, CreateSetup, EditOperationParams, GenerateOperation, History,
+    OriginAt, SetSetupWorkOffset, SetStock, SetWcsOrigin,
 };
 use camcraft_app::geometry::{IDENTITY_Q, Point3};
 use camcraft_app::operation::{Height, HeightReference, OpParams, SrcRef};
@@ -32,6 +32,7 @@ const TOOL: &str = "EM-0400-2FL";
 
 fn face_params() -> OpParams {
     OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         blend_turns: false, blend_radius: None,
         tilt: None,
@@ -99,7 +100,7 @@ fn axis_words(nc: &str) -> Vec<(char, f64)> {
         .filter_map(|t| {
             let mut c = t.chars();
             let a = c.next()?;
-            if !matches!(a, 'X' | 'Y' | 'Z') {
+            if !matches!(a, 'X'..='Z') {
                 return None;
             }
             c.as_str().parse::<f64>().ok().map(|v| (a, v))
@@ -111,7 +112,7 @@ fn axis_words(nc: &str) -> Vec<(char, f64)> {
 fn shape(nc: &str) -> String {
     nc.split_whitespace()
         .map(|t| match t.chars().next() {
-            Some(a @ ('X' | 'Y' | 'Z')) if t[1..].parse::<f64>().is_ok() => a.to_string(),
+            Some(a @ ('X'..='Z')) if t[1..].parse::<f64>().is_ok() => a.to_string(),
             _ => t.to_string(),
         })
         .collect::<Vec<_>>()
@@ -260,6 +261,16 @@ fn two_setups_on_one_word_from_different_placements_refuse_one_file() {
     h.execute(&world, op.expect("create"));
     generate(&world, &mut h, "Face2");
     let err = post(&world, "shared").expect_err("one G54 register, two zeros");
+    // #7037: the Post dialog's dry hold refuses it in the same words; per-op is exempt.
+    let hold = posting::post_hold(&world, false).expect_err("the dry hold refuses too");
+    assert!(hold.contains("both post at G54 from different placements"), "{hold}");
+    assert!(posting::post_hold(&world, true).is_ok(), "per-operation files post");
+    // The per-operation dry run writes no file (#7037): it names its files in an empty folder.
+    let empty = tmp("perop-dry");
+    std::fs::create_dir_all(&empty).expect("folder");
+    assert!(posting::post_hold_in(&world, true, &empty).is_ok(), "per-operation files post");
+    let left: Vec<_> = std::fs::read_dir(&empty).expect("read").flatten().map(|e| e.file_name()).collect();
+    assert!(left.is_empty(), "the dry hold wrote {left:?}");
     assert!(
         err.contains("setups Setup1 and Setup2 both post at G54 from different placements")
             && err.contains("pick another work offset for Setup2"),
@@ -295,15 +306,46 @@ fn the_setup_sheet_says_where_the_origin_is_in_words() {
     let b = camcraft_app::model::stock_world_aabb_for(&world, Some("Setup1")).expect("stock box");
     place(&world, &mut h, b.min.x, b.min.y, b.max.z);
     let sheet = setup_sheet::render(&world, Some("Setup1")).expect("sheet");
-    assert!(sheet.contains("  origin: top of stock, front-left corner (X0 Y0 Z0)\n"), "{sheet}");
+    assert!(sheet.contains("  origin: top of stock, front-left corner - the program's zero point\n"), "{sheet}");
     place(&world, &mut h, (b.min.x + b.max.x) * 0.5, (b.min.y + b.max.y) * 0.5, b.max.z);
     let sheet = setup_sheet::render(&world, Some("Setup1")).expect("sheet");
-    assert!(sheet.contains("  origin: top of stock, centre (X0 Y0 Z0)\n"), "{sheet}");
+    assert!(sheet.contains("  origin: top of stock, centre - the program's zero point\n"), "{sheet}");
     // Off every anchor point: distances, never a corner it is not on.
     place(&world, &mut h, b.min.x + 12.0, b.min.y, b.max.z + 1.5);
     let sheet = setup_sheet::render(&world, Some("Setup1")).expect("sheet");
     assert!(
-        sheet.contains("  origin: off the stock's corners: X +12.000 mm from its left side, Y 0.000 mm from its front, Z +1.500 mm from its top (X0 Y0 Z0)\n"),
+        sheet.contains("  origin: off the stock's corners: X +12.000 mm from its left side, Y 0.000 mm from its front, Z +1.500 mm from its top - the program's zero point\n"),
         "{sheet}"
     );
+    // #2501: plain words, no coordinate notation.
+    assert!(!sheet.contains("X0 Y0 Z0"), "{sheet}");
+}
+
+/// #6883: an origin the setup already holds is refused by the command's
+/// own door, so MCP and the Setups page give the same words.
+#[test]
+fn placing_the_origin_a_setup_already_holds_is_refused_by_the_command() {
+    let (world, mut h) = faced_block();
+    let at = OriginAt::StockBox(BoxPoint::Corner);
+    h.execute(&world, SetWcsOrigin::moved_for_setup(&world, "Setup1", &at).expect("a move"));
+    let door = SetWcsOrigin::moved_for_setup(&world, "Setup1", &at).err().expect("refused");
+    assert_eq!(door.to_string(), "setup 'Setup1' already holds that origin");
+    let next = OriginAt::StockBox(BoxPoint::Centre);
+    assert!(SetWcsOrigin::moved_for_setup(&world, "Setup1", &next).is_ok(), "a real move is taken");
+
+    let mut s = camcraft_app::mcp::Server::new();
+    let mut call = |id: i64, name: &str, args: serde_json::Value| {
+        let msg = serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": args } });
+        let reply = s.handle(&msg).expect("a response");
+        let result = &reply["result"];
+        (result["isError"] == serde_json::json!(true), result["content"][0]["text"].as_str().unwrap_or_default().to_owned())
+    };
+    assert!(!call(1, "set_stock", serde_json::json!({ "box": { "dx": 60.0, "dy": 60.0, "dz": 20.0 } })).0);
+    assert!(!call(2, "add_setup", serde_json::json!({})).0);
+    let place = serde_json::json!({ "source": "stock_box", "point": "corner" });
+    let (err, text) = call(3, "place_setup_origin", place.clone());
+    assert!(!err, "{text}");
+    let (refused, text) = call(4, "place_setup_origin", place);
+    assert!(refused, "{text}");
+    assert_eq!(text, format!("place_setup_origin: {door}"), "MCP gives the door's words");
 }

@@ -40,6 +40,7 @@ fn faced_doc() -> World {
     let (lo, hi) = (Point3::new(-6.0, -6.0, 0.0), Point3::new(6.0, 6.0, 14.0));
     history.execute(&world, ImportModel::from_mesh("part", cube(lo, hi)));
     let params = OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         tilt: None,
         stepover: 1.5,

@@ -82,7 +82,7 @@ fn face_world() -> (World, History) {
             "Face1",
             TOOL,
             SrcRef::Stock,
-            OpParams::Face {
+            OpParams::Face { floor_stock: 0.0,
                 holes: Default::default(),
                 tilt: None,
                 blend_turns: false, blend_radius: None,

@@ -4,6 +4,9 @@ use crate::cl::{MoveKind, Toolpath};
 use crate::geo2d::{Loop, Point2, Region};
 use super::*;
 
+#[path = "height_field_tests.rs"]
+mod height_field_tests;
+
 #[test]
 fn band_snaps_to_both_coverage_centers() {
     assert_eq!(band(0.0, 20.0, 5.0, 5.0).ok(), Some(vec![5.0, 10.0, 15.0]));
@@ -145,6 +148,8 @@ fn contour_side(side: Side) -> ContourParams {
         blend_turns: false, blend_radius: None,
         links: crate::links::Links::PLANAR,
         picks: crate::path_picks::PathPicks::default(),
+        stock_footprint: None,
+        stock_solid: None,
     }
 }
 
@@ -278,6 +283,7 @@ fn bore_params(holes: Vec<BoreHole>, dia: f64) -> BoreParams {
         tolerance: 0.01,
         entry: crate::entry::Entry3D::Plunge,
         helix_radius: 0.0,
+        strategy: Default::default(),
     }
 }
 

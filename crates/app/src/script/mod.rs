@@ -27,20 +27,33 @@
 //! context and every function registered inside it is dropped first.
 
 pub(crate) mod api;
+mod generate;
+mod op_view;
+mod model_import;
 mod call;
+mod origin_log;
 // #1862: `cam.importDxf` and the profile view.
 pub(crate) mod dxf;
 // #2679, #2891: `cam.insertText`.
 pub(crate) mod text;
 pub use api::refusal_text;
 mod report;
+// What a finished run gives back.
+mod outcome;
+use outcome::outcome;
+pub use outcome::ScriptOutcome;
+// The shapes of the generated `cam.d.ts` header.
+mod dts;
+use dts::DTS_TYPES;
 // #3608: the overwrite guard of `cam.save` and `save_project`.
 mod save_guard;
+pub(crate) mod window;
 #[cfg(test)]
 mod step_source_tests;
+#[cfg(test)]
+mod load_forget_tests;
 
-use crate::commands::History;
-use crate::world;
+use crate::session::Session;
 
 use boa_engine::{Context, JsError, JsString, JsValue, NativeFunction, Source};
 use serde_json::{json, Value};
@@ -49,42 +62,24 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-/// A run's finished report: whether it stood up, what the script
-/// printed, and what the last expression's value was (the REPL shape,
-/// on purpose - a trailing `cam.report()` is the log of a job).
-#[derive(Debug)]
-pub struct ScriptOutcome {
-    pub ok: bool,
-    /// `null` where the script's last expression had no JSON shape.
-    pub result: Value,
-    pub logs: Vec<String>,
-    /// Refusal text in engine order: a boot or eval error first, then
-    /// what the verbs refused. A script that caught its errors still
-    /// posts those lines here even if it ended well - the record is
-    /// the host's, not the script's.
-    pub errors: Vec<String>,
-}
-
 /// One script run's whole world: the document, its command history,
 /// and the console the script writes to. Owned by the run - a batch
 /// job gets a fresh world per script, which is the same isolation the
 /// app's Open gives (the loader clears it by law; M1.2).
 pub(crate) struct Env {
-    pub world: flecs_ecs::prelude::World,
-    pub history: History,
+    /// The document: world, history, file and disk stamp (#7219). A
+    /// `cam.load` reads the file and its stamp into it, a `cam.save`
+    /// records them, and each command moves its revision.
+    pub session: Session,
     pub logs: Vec<String>,
     pub errors: Vec<String>,
-    /// The document file a `cam.load` opened, or a `cam.save` wrote to
-    /// - what a bare `cam.save()` means the way the app's Ctrl+S does.
-    pub doc_path: Option<PathBuf>,
-    /// `doc_path` is open read-only (`open_project` with `read_only`,
+    /// #5859: the findings of a post that the last call refused, as verify
+    /// gives them; empty when that call was not refused, or refused with text only.
+    pub refused: Vec<Value>,
+    /// The session's file is open read-only (`open_project` with `read_only`,
     /// or a window started with `--read-only` on the live seam, #3609): a
     /// save to it is refused, and a save to another file ends it.
     pub doc_read_only: bool,
-    /// The disk stamp of `doc_path` when `cam.load` read it or `cam.save`
-    /// wrote it (#3608): a save over that file is refused when another
-    /// program changed it since, unless the call says `overwrite`.
-    pub doc_stamp: Option<crate::project::DiskStamp>,
     pub posted: Option<PathBuf>,
     /// The last verb result, parked for the shapes the host cannot
     /// pull (`cam.result()`, and the non-string read of a parked
@@ -92,6 +87,15 @@ pub(crate) struct Env {
     pub last_value: Value,
     /// Optional UI selection snapshot passed into live MCP calls (#1942).
     pub selection: Option<crate::mcp::SelectionContext>,
+    /// The user posts folder that the MCP post tools use instead of the
+    /// process's (#2074): set only by a test, `None` reads the process's.
+    pub user_posts: Option<PathBuf>,
+    /// `save_post_script` may write a post file (#4688): the live app sets
+    /// it (it asks the user first), a headless MCP server only when its
+    /// person starts it with `--allow-post-save`. Off by default.
+    pub post_save: bool,
+    /// The window whose link takes the verbs (#3850); `None`: this run's world.
+    pub window: Option<crate::mcp::link_client::Session>,
 }
 
 /// The `cam` methods, as data: name, arity, TypeScript line, and the
@@ -134,16 +138,17 @@ impl Env {
     /// MCP session (#128), which drives the same verbs without a script.
     pub(crate) fn fresh() -> Self {
         Self {
-            world: world::new_world(),
-            history: History::default(),
+            session: Session::new(),
             logs: Vec::new(),
             errors: Vec::new(),
-            doc_path: None,
+            refused: Vec::new(),
             doc_read_only: false,
-            doc_stamp: None,
             posted: None,
             last_value: Value::Null,
             selection: None,
+            user_posts: None,
+            post_save: false,
+            window: None,
         }
     }
 }
@@ -204,7 +209,11 @@ fn shim() -> String {
         "var cam = (function () {\n \"use strict\";\n\
          function invoke(name, args) {\n\
          \x20 var env = JSON.parse(String(__cam_call(name, JSON.stringify(args))));\n\
-         \x20 if (!env.ok) { throw new Error(env.error); }\n\
+         \x20 if (!env.ok) {\n\
+         \x20  var e = new Error(env.error);\n\
+         \x20  if (env.findings) { e.findings = env.findings; }\n\
+         \x20  throw e;\n\
+         \x20 }\n\
          \x20 return env.value;\n\
          }\n var api = {};\n",
     );
@@ -249,6 +258,8 @@ fn dispatch(raw: *const RefCell<Env>, args: &[JsValue]) -> String {
         // today; if one ever did, this names it instead of panicking.
         return err_envelope(format!("{name}: the host is already inside a verb"));
     };
+    // The findings of an earlier refused post do not belong to this call.
+    env.refused.clear();
     // An arity break is a refusal like any other: recorded even when
     // the script catches it, because the job did not run as typed.
     if verb.arity >= 0 && list.len() != verb.arity as usize {
@@ -256,7 +267,11 @@ fn dispatch(raw: *const RefCell<Env>, args: &[JsValue]) -> String {
         env.errors.push(line.clone());
         return err_envelope(line);
     }
-    match (verb.f)(&mut env, list) {
+    // #8281: the run's log names each anchored origin the verb carried.
+    let watch = origin_log::VerbWatch::take(&env, &name, &list);
+    let result = window::verb(&mut env, verb, list);
+    let result = watch.told(&mut env, result);
+    match result {
         Ok(v) => {
             env.last_value = v.clone();
             drop(env);
@@ -265,8 +280,13 @@ fn dispatch(raw: *const RefCell<Env>, args: &[JsValue]) -> String {
         Err(msg) => {
             let line = format!("{name}: {msg}");
             env.errors.push(line.clone());
+            // #5859: the findings of a refused post, on the thrown Error.
+            let findings = env.refused.clone();
             drop(env);
-            err_envelope(line)
+            if findings.is_empty() {
+                return err_envelope(line);
+            }
+            json!({ "ok": false, "error": line, "findings": findings }).to_string()
         }
     }
 }
@@ -277,23 +297,6 @@ fn ok_envelope(v: Value) -> String {
 
 fn err_envelope(msg: impl std::fmt::Display) -> String {
     json!({ "ok": false, "error": msg.to_string() }).to_string()
-}
-
-fn outcome(env: &Rc<RefCell<Env>>, result: Value, eval: Result<(), String>) -> ScriptOutcome {
-    let mut e = env.borrow_mut();
-    if let Err(text) = eval {
-        // An uncaught refusal already rode the errors list from the
-        // dispatcher; the engine re-presenting it (decorated with the
-        // Error: prefix and a place) is one event, not two.
-        if !matches!(e.errors.last(), Some(last) if text.contains(last)) {
-            e.errors.insert(0, text);
-        }
-    }
-    let errors = std::mem::take(&mut e.errors);
-    let ok = errors.is_empty();
-    let logs = std::mem::take(&mut e.logs);
-    drop(e);
-    ScriptOutcome { ok, result, logs, errors }
 }
 
 /// The engine's error text through its Display: the kind, the
@@ -320,143 +323,6 @@ pub fn bindings() -> String {
     s
 }
 
-/// The shared preamble of every generated header: the shapes the
-/// verbs return, specced from this repo's own views (the setup sheet,
-/// the tool list, the post gate).
-const DTS_TYPES: &str = r#"// CamCraft job-script API - the `cam` global of a batch run.
-//
-// GENERATED SHAPE: the verb lines below are the VERBS table in
-// crates/app/src/script/mod.rs, and the law test in
-// crates/app/tests/scripting.rs fails if the two drift. The types
-// they name are this repo's own views: the operation table, the tool
-// list, the post gate. Provenance: clean-room, specced from ROADMAP
-// M5.3 F ("Typescript bindings for batch ops").
-//
-// There is no `fs`, no `fetch`, no `console` in a job - every side
-// effect is a cam verb, so every world write rides the command
-// history and nothing happens the batch report cannot show.
-
-type OpStatus = "ok" | "stale" | "never";
-
-interface OperationInfo {
-  name: string;
-  kind: string;
-  /** null for the implicit first setup (the document's own law). */
-  setup: string | null;
-  status: OpStatus;
-  /** Generation warnings carried by the cached path, if any. */
-  warnings?: string[];
-}
-
-/** A DXF profile placed on the stock of a setup (not a model). */
-interface DxfProfile {
-  profile: string;
-  /** null for the implicit first setup. */
-  setup: string | null;
-  /** stated: the file's own unit (null: none stated); used: the unit the drawing was read in. */
-  units: { stated: string | null; used: string; from: "file" | "caller"; mm_per_unit: number };
-  layers: string[];
-  primitives: number;
-  join_tol: number;
-  chains: { closed: number; open: number; rejected: number };
-  /** Skipped DXF entities, counted by kind (TEXT, DIMENSION, ...). */
-  skipped: { [kind: string]: number };
-  skipped_total: number;
-  bounds: { min: number[]; max: number[] } | null;
-  /** On the top face of the setup's stock, from the stock origin: mm and degrees. */
-  placement: { x: number; y: number; angle: number };
-  origin: number[] | null;
-  rotation: number[] | null;
-  summary?: string;
-}
-
-/** A text engraving profile placed on the stock of a setup. */
-interface TextProfile extends DxfProfile {
-  text: string;
-  height: number;
-}
-
-interface DocumentInfo {
-  path: string;
-  operations: OperationInfo[];
-}
-
-interface VerifyReport {
-  /** The post's whole verdict: every op in scope fresh, the gate passed,
-   *  and no op in scope holding the post with its own warnings. */
-  ok: boolean;
-  operations: OperationInfo[];
-  /** The program-level gate; skipped (with reason) while anything is stale. */
-  gate: { ok: boolean; problems: string[]; skipped?: string };
-  /** Ops in scope whose own cached warnings refuse the post (#722). */
-  held_by: string[];
-}
-
-interface PostOptions {
-  /** The .nc (or .cnc) file to write. Required. */
-  to: string;
-  /** A built-in post name - "Fanuc", "Haas", "Siemens 840D",
-   *  "Heidenhain", "Mazak", "Tormach PathPilot", "grblHAL", "TinyG", "LinuxCNC" - or the
-   *  path of a .cps file.
-   *  Omitted means the document's own post. */
-  cps?: string;
-  /** Also return the program text in the result. */
-  program?: boolean;
-  /** Per-post declared option overrides for this run. */
-  options?: Record<string, boolean | number | string>;
-}
-
-interface PostResult {
-  path: string;
-  ops: number;
-  lines: number;
-  warning?: string;
-  program?: string;
-  /** Setups on different machines or posts, or per-op output: every file written. */
-  files?: string[];
-  mounts?: PostedMountInfo[];
-  /** One file per operation (`per_op` enabled): per-operation summaries when multiple files are written. */
-  operations?: PostedOpInfo[];
-}
-
-interface PostedMountInfo {
-  path: string;
-  setups: string[];
-  machine: string;
-  post: string;
-  ops: number;
-  lines: number;
-  program?: string;
-}
-
-interface PostedOpInfo {
-  path: string;
-  operation: string;
-  lines: number;
-  program?: string;
-}
-
-interface ToolRow {
-  tool: string;
-  ops: string[];
-  cut_mm: number;
-  rapid_mm: number;
-  minutes: number;
-  changes: number;
-}
-
-interface JobReport {
-  document: string | null;
-  posted: string | null;
-  operations: OperationInfo[];
-  tools: ToolRow[];
-  minutes: number;
-  cut_mm: number;
-  rapid_mm: number;
-}
-
-"#;
-
 /// f64 -> a JSON number, NaN-safe: non-finite answers are `null`,
 /// never the invalid JSON a raw NaN would be (js.rs's `lit` law).
 pub(crate) fn fnum(v: f64) -> Value {
@@ -471,10 +337,10 @@ pub(crate) fn fnum(v: f64) -> Value {
 /// views that read the same list (the `operations()` verb and the
 /// per-op `verify()` roll-up).
 pub(crate) fn inventory(env: &Env) -> Vec<(String, flecs_ecs::prelude::Entity, crate::operation::OpStatus)> {
-    crate::setup::operation_order(&env.world)
+    crate::setup::operation_order(env.session.world())
         .into_iter()
         .map(|(name, e)| {
-            let status = crate::operation::status_of(&env.world, &e);
+            let status = crate::operation::status_of(env.session.world(), &e);
             (name, e, status)
         })
         .collect()

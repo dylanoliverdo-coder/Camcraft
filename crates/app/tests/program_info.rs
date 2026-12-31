@@ -96,10 +96,13 @@ fn nothing_stated_posts_byte_identical_in_every_dialect() {
 fn a_stated_number_and_comment_post_in_each_dialect() {
     let both = id(Some(1234), "Bracket A");
     let lines = |stem: &str| post(stem, &both).unwrap_or_else(|e| panic!("{stem}: {e}"));
-    for stem in ["fanuc", "fanuc-lathe", "mazak"] {
+    for stem in ["fanuc", "fanuc-lathe"] {
         let p = lines(stem);
         assert_eq!(p.lines().nth(1), Some("O1234 (Bracket A)"), "{stem}: {p}");
     }
+    // #4531: the Mazak ISO tape code has upper case letters only.
+    let mazak = lines("mazak");
+    assert_eq!(mazak.lines().nth(1), Some("O1234 (BRACKET A)"), "mazak: {mazak}");
     let haas = lines("haas");
     assert_eq!(haas.lines().nth(1), Some("O01234 (Bracket A)"), "Haas: five-digit O-word: {haas}");
     let tormach = lines("tormach");
@@ -237,6 +240,7 @@ fn face_world() -> (flecs_ecs::prelude::World, History) {
     let tool = catalog().into_iter().find(|(n, _)| *n == "EM-0600-4FL").map(|(_, t)| t).expect("catalog entry");
     history.execute(&world, AddTool::new(&world, "EM-0600-4FL", tool).expect("catalog tool"));
     let params = OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         blend_turns: false, blend_radius: None,
         tilt: None,

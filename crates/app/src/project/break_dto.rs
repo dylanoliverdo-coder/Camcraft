@@ -7,10 +7,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::cl::{lattice, BreakFrame, BreakProfile, EdgeBreak, EdgeBreakVolume};
+use crate::cl::{BreakFrame, BreakProfile, EdgeBreak, EdgeBreakVolume};
 use crate::geometry::Point3;
 
-/// One cached edge break: the edge polyline on the micron lattice, the
+/// One cached edge break: the edge polyline (exact, #5790), the
 /// bevel's depth at the edge and its slope.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct EdgeBreakDto {
@@ -74,11 +74,10 @@ impl VolumeDto {
 impl EdgeBreakDto {
     pub(super) fn from_break(b: &EdgeBreak) -> Self {
         EdgeBreakDto {
-            // Framed caps need the original endpoints: snapping a short
-            // oblique edge would make its frame non-orthogonal on load.
-            edge: b.edge.iter().map(|p| {
-                if b.volume.is_some() { [p.x, p.y, p.z] } else { [lattice(p.x), lattice(p.y), lattice(p.z)] }
-            }).collect(),
+            // The original endpoints, exact (#5790): a framed cap needs
+            // them (a snapped short oblique edge would make its frame
+            // non-orthogonal on load), and every edge opens as it was.
+            edge: b.edge.iter().map(|p| [p.x, p.y, p.z]).collect(),
             depth: b.depth,
             slope: b.slope,
             // A serialization failure keeps an invalid extension rather

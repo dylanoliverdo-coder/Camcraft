@@ -47,6 +47,7 @@ use crate::cl::{MoveKind, PathBuilder, Toolpath};
 use crate::geometry::Triangle;
 use crate::machining2d::GenError;
 
+use super::cut_way::CutWay;
 use super::offset;
 
 use doors::bore_doors;
@@ -105,8 +106,18 @@ const HAIR: f64 = 1e-9;
 
 /// Turning boring: rapids down the bore's axis, a radial lead-out
 /// onto the nose offset of the hole's inner wall, one ascending
-/// ride to the window's top, and retract along the axis.
+/// ride to the window's top, and retract along the axis. The ride
+/// cuts away from the chuck; [`bore_way`] takes the way.
 pub fn bore(facets: &[Triangle], p: &BoreParams) -> Result<Toolpath, GenError> {
+    bore_way(facets, p, CutWay::AwayFromChuck)
+}
+
+/// [`bore`] cut the way the bar leads (#8351): toward the chuck, the
+/// bar rapids down the axis to the window's top only, leads out onto
+/// the wall there at the plunge feed, descends, and comes off the wall
+/// at the window's bottom by the same radial rapid that ends the
+/// ascending ride at its top, then retracts along the axis.
+pub fn bore_way(facets: &[Triangle], p: &BoreParams, way: CutWay) -> Result<Toolpath, GenError> {
     if facets.is_empty() {
         return Err(GenError::Invalid("no facets to bore".into()));
     }
@@ -193,20 +204,32 @@ pub fn bore(facets: &[Triangle], p: &BoreParams) -> Result<Toolpath, GenError> {
     // shank and the nose past the head's edge) centred on the spindle
     // - never past the ride's own first radius.
     let centred = centred_nose(p.head_d, p.shank_d, p.nose_radius);
-    let r_in = centred.min(cl[0].1.max(0.0));
-    let r_out = centred.min(cl[cl.len() - 1].1.max(0.0));
+    let (Some(lo), Some(hi)) = (cl.first().copied(), cl.last().copied()) else {
+        return Err(GenError::Empty("nothing to bore - the wall gave no ride".into()));
+    };
+    let r_lo = centred.min(lo.1.max(0.0));
+    let r_hi = centred.min(hi.1.max(0.0));
     let s_home = f.station_of(p.clearance_z);
-    let mut b = PathBuilder::new(f.point(r_in, s_home));
-    b.push(MoveKind::Rapid, f.point(r_in, cl[0].0), None);
-    b.push(MoveKind::Feed, f.point(cl[0].1, cl[0].0), Some(p.plunge_feed));
-    for q in &cl[1..] {
-        b.push(MoveKind::Feed, f.point(q.1, q.0), Some(p.feed));
-    }
-    b.push(
-        MoveKind::Rapid,
-        f.point(r_out, cl[cl.len() - 1].0),
-        None,
-    );
-    b.push(MoveKind::Rapid, f.point(r_out, s_home), None);
+    let ride = |b: &mut PathBuilder, q: &(f64, f64)| b.push(MoveKind::Feed, f.point(q.1, q.0), Some(p.feed));
+    let b = match way {
+        CutWay::AwayFromChuck => {
+            let mut b = PathBuilder::new(f.point(r_lo, s_home));
+            b.push(MoveKind::Rapid, f.point(r_lo, lo.0), None);
+            b.push(MoveKind::Feed, f.point(lo.1, lo.0), Some(p.plunge_feed));
+            cl[1..].iter().for_each(|q| ride(&mut b, q));
+            b.push(MoveKind::Rapid, f.point(r_hi, hi.0), None);
+            b.push(MoveKind::Rapid, f.point(r_hi, s_home), None);
+            b
+        }
+        CutWay::TowardChuck => {
+            let mut b = PathBuilder::new(f.point(r_hi, s_home));
+            b.push(MoveKind::Rapid, f.point(r_hi, hi.0), None);
+            b.push(MoveKind::Feed, f.point(hi.1, hi.0), Some(p.plunge_feed));
+            cl[..cl.len() - 1].iter().rev().for_each(|q| ride(&mut b, q));
+            b.push(MoveKind::Rapid, f.point(r_lo, lo.0), None);
+            b.push(MoveKind::Rapid, f.point(r_lo, s_home), None);
+            b
+        }
+    };
     Ok(b.finish())
 }

@@ -46,6 +46,7 @@ fn hole() -> CrossHole {
 fn op() -> Operation {
     Operation {
         tool: "DR-0400".into(),
+        spindle_rpm: None,
         src: SrcRef::Entity("bar".into()),
         params: OpParams::Drill {
             break_through: None,
@@ -61,7 +62,7 @@ fn op() -> Operation {
             plunge_feed: 80.0,
             holes: vec![],
             cross: vec![hole()],
-            picks: Default::default(),
+            picks: Default::default(), deep_peck: None,
         },
         stamp: None,
         setup: None,

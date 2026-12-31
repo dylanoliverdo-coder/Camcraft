@@ -116,19 +116,35 @@ pub fn work_offset(world: &World, name: &str) -> Option<usize> {
     def_of(world, name)?.work_offset
 }
 
-/// THE work-offset law (#196, #329, #342, #931): the 0-based pick every
-/// operation of the declared setup context posts at - the setup's label,
-/// else 0 (offset 1). The stream carries `pick + 1`
+/// The document's work-offset pick when no setup is declared (#6132),
+/// as a 0-based pick (`None` = offset 1).
+#[must_use]
+pub fn document_work_offset(world: &World) -> Option<usize> {
+    world
+        .try_get::<&crate::schema::DocumentWorkOffset>(|d| d.0)
+        .unwrap_or(None)
+}
+
+/// Land the document's work-offset pick. For `SetSetupWorkOffset`,
+/// `CreateSetup` materialization, and the project loader only.
+pub fn set_document_work_offset(world: &World, slot: Option<usize>) {
+    world.set(crate::schema::DocumentWorkOffset(slot));
+}
+
+/// THE work-offset law (#196, #329, #342, #931, #6132): the 0-based pick
+/// every operation of the declared setup context posts at - the setup's
+/// label, or the document's pick when no setup is declared, else 0
+/// (offset 1). The stream carries `pick + 1`
 /// ([`crate::setup_offsets::index`]); the post writes its word. It is
 /// only the offset: the origin is the setup's one WCS ([`wcs_entity`])
 /// whatever the offset, so one setup is one program zero by
-/// construction. A document without setups (or a context naming no
-/// setup) has no label and reads offset 1.
+/// construction.
 #[must_use]
 pub fn wcs_slot(world: &World, setup: Option<&str>) -> usize {
-    effective(world, setup)
-        .and_then(|s| work_offset(world, &s))
-        .unwrap_or(0)
+    match effective(world, setup) {
+        Some(s) => work_offset(world, &s).unwrap_or(0),
+        None => document_work_offset(world).unwrap_or(0),
+    }
 }
 
 /// The effective setup of an operation or piece of furniture: what the
@@ -300,8 +316,22 @@ pub fn is_furniture_shape(name: &str) -> bool {
 /// every candidate taken; the caller refuses rather than squatting.
 #[must_use]
 pub fn next_setup_name(world: &World) -> Option<String> {
+    let materializing = names(world).is_empty();
     (1..100_000).find_map(|n| {
         let name = format!("Setup{n}");
-        model::find_by_name(world, &name).is_none().then_some(name)
+        let stock = if materializing {
+            STOCK_NAME.to_owned()
+        } else {
+            format!("{name}/Stock")
+        };
+        let wcs = if materializing {
+            LEGACY_WCS_NAMES[0].to_owned()
+        } else {
+            format!("{name}/{WCS_SUFFIX}")
+        };
+        (model::name_is_free(world, &name)
+            && (model::find_by_name(world, &stock).is_some() || model::name_is_free(world, &stock))
+            && (model::find_by_name(world, &wcs).is_some() || model::name_is_free(world, &wcs)))
+        .then_some(name)
     })
 }

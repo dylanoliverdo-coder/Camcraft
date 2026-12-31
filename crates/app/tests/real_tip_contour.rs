@@ -139,7 +139,7 @@ fn tool(name: &str) -> Tool {
 }
 
 fn contour_op(leave: f64) -> OpParams {
-    OpParams::Contour {
+    OpParams::Contour { floor_stock: 0.0,
         stock_to_leave: leave,
         clearance_z: Height::fixed(20.0),
         retract_z: Height::fixed(15.0),
@@ -161,6 +161,8 @@ fn contour_op(leave: f64) -> OpParams {
         tilt: None,
         links: camcraft_app::links::Links::PLANAR,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: Default::default(),
     }
 }
@@ -360,12 +362,12 @@ fn the_same_contour_pushed_into_the_floor_still_convicts() {
     }
 
     // (2) The app never lets the op itself get there, which is why (1)
-    // drives the path by hand. A negative stock to leave is refused at
-    // creation, before any path exists.
+    // drives the path by hand. A negative stock to leave on the part is
+    // refused at creation, before any path exists (#7434).
     let (world, _h) = world_with(BULL);
     let op = CreateOperation::new(&world, "C1", BULL, SrcRef::Entity("part".into()), contour_op(-0.5));
     let err = op.err().map(|e| format!("{e:?}")).unwrap_or_default();
-    assert!(err.contains("not usable"), "negative leave is refused at creation: {err:?}");
+    assert!(err.contains("is cut on drawn chains only"), "negative leave is refused at creation: {err:?}");
     // A Bottom below the floor is held by the ladder: the ring still
     // ends at the wall's foot, never in the plate, and stays clean.
     let (world, mut h) = world_with(BULL);

@@ -7,12 +7,37 @@
 //! Provenance: our own fixtures over our own commands; no vendor material.
 //!
 //! Gate map (#1532): covers app::posting (op_streams, setup_change),
-//! app::posting_mounts (single, post_mounts per setup), app::schema
+//! app::posting_mounts (single, post_mounts per setup),
+//! app::posting_split_note (split_kind, posted_files_note), app::schema
 //! (BetweenSetups), app::project (post_options between_setups),
 //! app::setup_post_options (program_problems), app::mcp (the post tool's
 //! between_setups), post::engine (SetupChange
-//! refusal), assets/posts fanuc.cps and tormach.cps.
+//! refusal), assets/posts fanuc.cps and tormach.cps. Submodules: early.rs
+//! (#7054 option refusals first), changer.rs (#7128 app::posting_mounts
+//! machine_checks, the changer capacity per output file), every_mill_post.rs
+//! (#9835 assets/posts, each mill post at a setup change),
+//! centroid_work_offset.rs (#9793 assets/posts/centroid-mill.cps, one tool
+//! from G54 to G55).
 //! Lane shape (M4.4): all tests here run in seconds.
+
+// #7054: the option refusals come before the long checks.
+#[path = "between_setups/early.rs"]
+mod early;
+// #7128: the machine limits are judged per output file.
+#[path = "between_setups/changer.rs"]
+mod changer;
+// #7055: the multi-file post names its real split.
+#[path = "between_setups/split_note.rs"]
+mod split_note;
+// #7417: two outputs that reach one file are refused by name.
+#[path = "between_setups/shared_file.rs"]
+mod shared_file;
+// #9793: Centroid CNC12 Mill same tool across G54 -> G55 setups.
+#[path = "between_setups/centroid_work_offset.rs"]
+mod centroid_work_offset;
+// #9835: each mill post lifts, names the next setup and stops, or refuses.
+#[path = "between_setups/every_mill_post.rs"]
+mod every_mill_post;
 
 use flecs_ecs::prelude::World;
 
@@ -30,6 +55,7 @@ const TOOL: &str = "EM-0400-2FL";
 
 fn face() -> OpParams {
     OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         blend_turns: false, blend_radius: None,
         tilt: None,
@@ -165,9 +191,21 @@ fn one_file_per_setup_writes_two_whole_programs() {
 #[test]
 fn a_post_that_cannot_stop_is_refused_by_name_at_the_setup_change() {
     let (world, mut h) = doc();
-    let why = post_as(&world, "Makera Carvera", "carvera").expect_err("refused");
+    let why = post_as(&world, "RichAuto DSP A11", "richauto").expect_err("refused");
     assert!(why.contains("changes to setup 'Setup2'") && why.contains("Between setups"), "{why}");
     assert_eq!(why.matches("afterModes").count(), 1, "one refusal, not a second for the stop itself: {why}");
+    choose(&world, &mut h, BetweenSetups::Continue);
+    post_as(&world, "RichAuto DSP A11", "richauto-on").expect("runs on when asked");
+}
+
+#[test]
+fn a_setup_change_stop_on_carvera_is_refused_by_name() {
+    let (world, mut h) = doc();
+    let why = post_as(&world, "Makera Carvera", "carvera-pause").expect_err("refused");
+    assert!(why.contains("Setup2") && why.contains("afterModes"), "{why}");
+    choose(&world, &mut h, BetweenSetups::OptionalStop);
+    let why = post_as(&world, "Makera Carvera", "carvera-m1").expect_err("refused");
+    assert!(why.contains("Setup2") && why.contains("afterModes"), "{why}");
     choose(&world, &mut h, BetweenSetups::Continue);
     post_as(&world, "Makera Carvera", "carvera-on").expect("runs on when asked");
 }
@@ -247,6 +285,9 @@ fn the_mcp_post_tool_takes_the_choice_through_the_undoable_command() {
     let (refused, body) = mcp(&mut server, "post", json!({ "output": out, "post": "Fanuc", "between_setups": "file-per-setup" }));
     assert!(!refused, "{body}");
     assert_eq!(body["files"].as_array().map(Vec::len), Some(2), "one file per setup: {body}");
+    assert_eq!(body["readback"]["verdict"], json!("not-checked"), "{body}");
+    assert_eq!(body["readback"]["findings"][0]["rule"], json!("read-back"), "{body}");
+    assert!(body["readback"]["findings"][0]["message"].as_str().is_some_and(|m| m.contains("written as 2 files")), "{body}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -278,11 +319,7 @@ fn mcp_post_with_per_op_writes_standalone_files_and_never_drops_setup_stop() {
     assert!(!refused, "{body}");
 
     let out_nc = dir.join("perop.nc");
-    let (refused, body) = mcp(
-        &mut server,
-        "post",
-        json!({ "output": out_nc.to_string_lossy(), "post": "Fanuc" }),
-    );
+    let (refused, body) = mcp(&mut server, "post", json!({ "output": out_nc.to_string_lossy(), "post": "Fanuc" }));
     assert!(!refused, "{body}");
     assert!(!out_nc.exists(), "must never write one combined program when per_op is enabled");
     let files: Vec<String> = body["files"]

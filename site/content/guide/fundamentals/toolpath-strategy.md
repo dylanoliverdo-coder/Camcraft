@@ -34,13 +34,17 @@ just those areas instead of re-cutting everything.
 
 ## What CamCraft does
 
-- **Adaptive** is an operation kind (2D), with a **Max engagement** angle,
-  **Forward step**, **Stock to leave** and a choice of how the tool returns
-  between passes. The 3D pocket also has an adaptive strategy per level.
+- **Adaptive** is an operation kind (2D). Its **Method** chooses **Spiral**
+  or **Trochoidal**, with **Optimal load** and **Stock to leave** on the
+  Passes tab. The Trochoidal method also offers **Max engagement**, **Loop
+  width** and **Return** (**Auto**, **Microlift** or **Retract**).
+  **Forward step** belongs to the separate Trochoidal Slot operation.
+  The 3D pocket also has an adaptive strategy per level.
 - **Climb milling** is a check box on the Feeds tab of the milling kinds.
-- **3D Finish** offers several patterns: Waterline, Parallel, Scallop, Radial,
-  Spiral, Contour, Project, **Steep/Shallow**, Flat, Pencil and Corner. Steep/Shallow splits the
-  surface by slope, with a setting for each side.
+- **3D Finish** offers Waterline, Parallel, Parallel - multi, Scallop, Radial,
+  Spiral, Contour, Project, **Steep and shallow**, Flat, Pencil, Corner, Ramp,
+  Morphed spiral, Geodesic, Blend, Morph and Flow. **Steep and shallow**
+  splits the surface by slope, with a setting for each side.
 - **Rest roughing** is a check box on the 3D pocket: a closing ladder cuts
   what the levels leave standing. Across setups, the stock can be carried from
   the previous setup so later checks see what the earlier one left.

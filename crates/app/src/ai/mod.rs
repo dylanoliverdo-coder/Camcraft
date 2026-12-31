@@ -10,6 +10,7 @@
 //! and Ollama `/api/show` API documentation.
 
 pub mod endpoint;
+pub mod models;
 pub mod presets;
 pub mod probe;
 pub mod secret;

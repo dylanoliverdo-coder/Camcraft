@@ -87,7 +87,7 @@ fn drill_world() -> (World, History) {
         plunge_feed: 80.0,
         holes: vec![hole],
         cross: vec![],
-        picks: Default::default(),
+        picks: Default::default(), deep_peck: None,
     };
     create(&world, &mut history, "AX1", "DR-0400", params);
     (world, history)
@@ -181,7 +181,9 @@ fn the_first_move_after_g30_is_x_alone_then_z_alone() {
     // A turning start stands outside the stock's diameter: X first.
     for text in [program_with(&turning_world().0, PostOptions::default()), program_with(&g76_world(false).0, g76())] {
         let (after, _) = around_g30(&text);
-        assert!(after.first().is_some_and(|a| a.len() == 2), "the approach is two rapids: {text}");
+        // #8351: the stream's own rapids may follow (a ride toward the
+        // chuck comes down in free air in front of the bar).
+        assert!(after.first().is_some_and(|a| a.len() >= 2), "the approach is two rapids: {text}");
         for a in after.iter().filter(|a| a.len() > 1) {
             let first = a.first().copied().unwrap_or("");
             let second = a.get(1).copied().unwrap_or("");

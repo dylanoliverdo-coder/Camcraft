@@ -2,8 +2,10 @@ use super::*;
 
 /// Structural checks that JSON typing cannot express. All run before this
 /// entity reaches the world; a corrupt field never half-loads (Prime
-/// Directive: validate early, fail cleanly).
-pub(super) fn validate_kind(dto: &EntityDto, kind: EntityKind) -> Result<(), ProjectError> {
+/// Directive: validate early, fail cleanly). Success can carry the reason
+/// a legacy tool is held.
+pub(super) fn validate_kind(dto: &EntityDto, kind: EntityKind) -> Result<Option<String>, ProjectError> {
+    let mut held_tool = None;
     // v22, once for every kind: the fixture marker rides a MODEL row
     // and nothing else - stock, offsets, tools, operations and setups
     // wearing it would be a file describing a CAM concept that has no
@@ -15,11 +17,10 @@ pub(super) fn validate_kind(dto: &EntityDto, kind: EntityKind) -> Result<(), Pro
         )));
     }
     super::program_entry_dto::validate(dto, kind)?; // #155
-    super::sketch_dto::validate(dto, kind)?; // #1862
-    // #1720: a flip rides a WCS row and nothing else.
-    if dto.flip.is_some() && !matches!(kind, EntityKind::Wcs) {
-        return Err(corrupt(format!("'{}' records a flipped axis but is not a WCS", dto.name)));
-    }
+    super::pattern_dto::validate(dto, kind)?; // #3012
+    super::model_group_dto::validate(dto, kind)?; // #4596
+    super::sketch_dto::validate(dto, kind).and_then(|()| super::thread_callouts_dto::validate(dto))?; // #1862, #6374
+    super::wcs_stock_anchor_dto::validate(dto, kind)?; // #1720 flip, #8281 stock anchor: WCS rows only
     // #1054: a recorded STEP facet budget rides a model row only, inside
     // the bounds an import would accept.
     if let Some(b) = dto.facet_budget {
@@ -61,7 +62,7 @@ pub(super) fn validate_kind(dto: &EntityDto, kind: EntityKind) -> Result<(), Pro
         vouch.check(&dto.name, matches!(kind, EntityKind::Model), flagged).map_err(corrupt)?;
     }
     match kind {
-        EntityKind::Entry | EntityKind::Sketch => {}
+        EntityKind::Entry | EntityKind::Pattern | EntityKind::ModelGroup | EntityKind::Sketch | EntityKind::Geometry => {}
         EntityKind::Model => {
             if dto.stock.is_some()
                 || dto.tool.is_some()
@@ -168,8 +169,8 @@ pub(super) fn validate_kind(dto: &EntityDto, kind: EntityKind) -> Result<(), Pro
                     dto.name
                 )));
             }
-            if dto.name.is_empty() {
-                return Err(corrupt("a tool entity must be named"));
+            if let Some(why) = camcraft_tools::tool_name::stored_refusal(&dto.name) {
+                return Err(corrupt(why));
             }
             if dto.facets.is_some()
                 || dto.stock.is_some()
@@ -181,10 +182,13 @@ pub(super) fn validate_kind(dto: &EntityDto, kind: EntityKind) -> Result<(), Pro
             let Some(tool) = &dto.tool else {
                 return Err(corrupt("tool entity without a definition"));
             };
-            // #1186: name the tool and the rule it breaks, never the
-            // whole definition.
-            if let Some(why) = tool.to_tool().why_not_sane() {
-                return Err(corrupt(format!("tool '{}': {why}", dto.name)));
+            let def = tool.to_tool();
+            if let Some(why) = def.why_not_sane() {
+                // #4691: check the other rules against the stored profile.
+                if let Some(other) = def.why_not_sane_for_project_load() {
+                    return Err(corrupt(format!("tool '{}': {other}", dto.name)));
+                }
+                held_tool = Some(why);
             }
             // #221: a stated number is a real tool-table number.
             if let Some(n) = tool.number
@@ -203,18 +207,18 @@ pub(super) fn validate_kind(dto: &EntityDto, kind: EntityKind) -> Result<(), Pro
             if let Some(body) =
                 super::tool_body_wire::stated_body(tool.holder.as_ref(), tool.body.as_ref(), &dto.name).map_err(corrupt)?
             {
-                crate::tool_body::fits(&tool.to_tool(), &body)
+                crate::tool_body::fits(&def, &body)
                     .map_err(|e| corrupt(format!("tool '{}': {e}", dto.name)))?;
             }
             // #93: a drawn cutter agrees with the tool's numbers, or
             // the file refuses by name.
             if let Some(c) = &tool.cutter {
-                super::tool_body_wire::cutter_from_dto(&tool.to_tool(), c, &dto.name).map_err(corrupt)?;
+                super::tool_body_wire::cutter_from_dto(&def, c, &dto.name).map_err(corrupt)?;
             }
         }
         EntityKind::Operation => {
-            if dto.name.is_empty() {
-                return Err(corrupt("an operation entity must be named"));
+            if let Some(why) = camcraft_tools::tool_name::stored_refusal_of(camcraft_tools::tool_name::Named::Operation, &dto.name) {
+                return Err(corrupt(why));
             }
             if dto.facets.is_some()
                 || dto.stock.is_some()
@@ -234,7 +238,7 @@ pub(super) fn validate_kind(dto: &EntityDto, kind: EntityKind) -> Result<(), Pro
             if op.tool.is_empty() && !matches!(op.params.to_params(), OpParams::WireContour(_)) {
                 return Err(corrupt(format!("'{}' names no tool", dto.name)));
             }
-            if op.label.as_deref().is_some_and(|s| s.trim().is_empty() || s.len() > 120 || s.chars().any(char::is_control)) {
+            if op.label.as_deref().is_some_and(|s| s.trim().is_empty() || s.len() > 120 || camcraft_tools::tool_name::has_refused_character(s)) {
                 return Err(corrupt(format!("'{}' has an invalid operation label", dto.name)));
             }
             if op.needs_review.iter().any(|s| s.trim().is_empty() || s.len() > 240 || s.chars().any(char::is_control)) {
@@ -292,7 +296,7 @@ pub(super) fn validate_kind(dto: &EntityDto, kind: EntityKind) -> Result<(), Pro
                 )));
             }
             let params = op.params.to_params();
-            if let Some(why) = params.named_refusal() {
+            if let Some(why) = params.stored_refusal() {
                 return Err(corrupt(format!("'{}': {why}", dto.name)));
             }
             if !params.is_sane() {
@@ -309,7 +313,7 @@ pub(super) fn validate_kind(dto: &EntityDto, kind: EntityKind) -> Result<(), Pro
                     params.kind()
                 )));
             }
-            if let Some(cache) = &op.cache {
+            if let Some(cache) = super::cache_codec::decode_cache(op, &dto.name)? {
                 let path = cl_path(&cache.moves, &cache.cycles);
                 if path.is_empty() {
                     return Err(corrupt(format!(
@@ -338,8 +342,8 @@ pub(super) fn validate_kind(dto: &EntityDto, kind: EntityKind) -> Result<(), Pro
             }
         }
         EntityKind::Setup => {
-            if dto.name.is_empty() {
-                return Err(corrupt("a setup entity must be named"));
+            if let Some(why) = camcraft_tools::tool_name::stored_refusal_of(camcraft_tools::tool_name::Named::Setup, &dto.name) {
+                return Err(corrupt(why));
             }
             if dto.facets.is_some()
                 || dto.stock.is_some()
@@ -370,7 +374,7 @@ pub(super) fn validate_kind(dto: &EntityDto, kind: EntityKind) -> Result<(), Pro
             }
         }
     }
-    Ok(())
+    Ok(held_tool)
 }
 
 /// Does this name follow a setup-furniture shape - the legacy global

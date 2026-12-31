@@ -290,3 +290,104 @@ fn a_column_at_a_vertex_of_barely_sloped_segments_keeps_its_credit() {
     near(b.floor_below(-2.5, 0.0, -5e-12), -0.5);
     assert_eq!(b.floor_below(0.0, 0.0, 1.0 / 1024.0), None, "a micron above the vertex is a gap");
 }
+
+/// An inner corner of a hole (#5636): the top face is z = 0, the first
+/// wall stands at y = 0 with its material at y < 0, the second at
+/// x = 0 with its material at x > 0. Each break is 1.0 wide and 0.5
+/// deep on a 90-deg wedge, so its setback is 1 / sqrt(2).
+fn inner_corner(second: bool) -> EdgeBreak {
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let mut edge = vec![p(-5.0, 0.0, 0.0), p(0.0, 0.0, 0.0)];
+    let mut frames = vec![BreakFrame { outward: [0.0, h, h], across: [0.0, h, -h] }];
+    if second {
+        edge.push(p(0.0, 5.0, 0.0));
+        frames.push(BreakFrame { outward: [-h, 0.0, h], across: [h, 0.0, h] });
+    }
+    EdgeBreak { edge, depth: 0.5, slope: 0.0, volume: Some(EdgeBreakVolume { width: 1.0, frames, profile: BreakProfile::Flat }) }
+}
+
+#[test]
+fn the_corner_between_two_flat_caps_is_declared_down_to_the_higher_chamfer_plane() {
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let b = inner_corner(true);
+    assert!(b.is_sane());
+    // Inside each cap, as before.
+    near(b.floor_below(-1.0, -0.3, 0.0), -(s - 0.3));
+    near(b.floor_below(0.2, 1.0, 0.0), -(s - 0.2));
+    // Behind both walls, past the end of the first cap and before the
+    // start of the second: the higher of the two chamfer planes.
+    near(b.floor_below(0.2, -0.3, 0.0), -(s - 0.3));
+    near(b.floor_below(0.3, -0.2, 0.0), -(s - 0.3));
+    near(b.floor_below(0.25, -0.25, 0.0), -(s - 0.25));
+    // Outside the section of each cap, and below both chamfer planes.
+    assert_eq!(b.floor_below(0.8, -0.8, 0.0), None, "a column beyond both setbacks was credited");
+    assert_eq!(b.floor_below(0.2, -0.3, -0.45), None, "a top below the chamfer planes was credited");
+    // The free ends of the polyline stay square.
+    assert_eq!(b.floor_below(-5.2, -0.3, 0.0), None, "a column before the first vertex was credited");
+    assert_eq!(b.floor_below(0.3, 5.2, 0.0), None, "a column past the last vertex was credited");
+}
+
+#[test]
+fn one_cap_alone_declares_no_corner_past_its_end() {
+    let b = inner_corner(false);
+    assert!(b.is_sane());
+    near(b.floor_below(-1.0, -0.3, 0.0), -(std::f64::consts::FRAC_1_SQRT_2 - 0.3));
+    assert_eq!(b.floor_below(0.2, -0.3, 0.0), None, "a column past the end of a single cap was credited");
+}
+
+#[test]
+fn a_closed_ring_of_flat_caps_declares_the_corner_at_its_seam_and_a_round_cap_none() {
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    // The mouth of a 4 x 4 hole, counter-clockwise seen from +Z.
+    let ring = |profile: BreakProfile| EdgeBreak {
+        edge: vec![p(-2.0, -2.0, 0.0), p(2.0, -2.0, 0.0), p(2.0, 2.0, 0.0), p(-2.0, 2.0, 0.0), p(-2.0, -2.0, 0.0)],
+        depth: 0.5,
+        slope: 0.0,
+        volume: Some(EdgeBreakVolume {
+            width: 1.0,
+            frames: vec![
+                BreakFrame { outward: [0.0, h, h], across: [0.0, h, -h] },
+                BreakFrame { outward: [-h, 0.0, h], across: [h, 0.0, h] },
+                BreakFrame { outward: [0.0, -h, h], across: [0.0, h, h] },
+                BreakFrame { outward: [h, 0.0, h], across: [h, 0.0, -h] },
+            ],
+            profile,
+        }),
+    };
+    let b = ring(BreakProfile::Flat);
+    assert!(b.is_sane());
+    // The seam vertex (-2, -2) joins the last cap to the first.
+    near(b.floor_below(-2.3, -2.2, 0.0), -(h - 0.3));
+    near(b.floor_below(2.2, -2.3, 0.0), -(h - 0.3));
+    // A profile that is not flat keeps its square ends.
+    let round = ring(BreakProfile::ConcaveBall { radius: 1.0 });
+    assert!(round.is_sane());
+    assert!(round.floor_below(0.0, -2.2, 0.0).is_some(), "the round cap itself is declared");
+    assert_eq!(round.floor_below(-2.3, -2.2, 0.0), None, "the corner of a round cap was credited");
+}
+
+#[test]
+fn a_deep_vertical_segment_joins_its_bottom_corner_span_without_cap() {
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    // A 10 mm vertical edge descending along -Z into a horizontal inner
+    // corner at z = 0: column depth h = 10 exceeds 2 * (width + depth) = 3.
+    let b = EdgeBreak {
+        edge: vec![p(0.0, 0.0, 10.0), p(0.0, 0.0, 0.0), p(5.0, 0.0, 0.0)],
+        depth: 0.5,
+        slope: 0.0,
+        volume: Some(EdgeBreakVolume {
+            width: 1.0,
+            frames: vec![
+                BreakFrame { outward: [h, h, 0.0], across: [h, -h, 0.0] },
+                BreakFrame { outward: [0.0, h, h], across: [0.0, h, -h] },
+            ],
+            profile: BreakProfile::Flat,
+        }),
+    };
+    assert!(b.is_sane());
+    // Starting at top.z = 10, the vertical cap carries the column down to
+    // z = 0, where the corner span continues down to the second chamfer plane.
+    near(b.floor_below(-0.2, -0.3, 10.0), -(h - 0.3));
+    // A detached top above the vertical edge still receives no credit.
+    assert_eq!(b.floor_below(-0.2, -0.3, 10.25), None);
+}

@@ -16,7 +16,7 @@ impl State {
                 let who = command.by().to_string();
                 command.run(&mut self.history, &self.world);
                 self.doc_version += 1;
-                self.status = match copies {
+                *self.status = match copies {
                     0 => format!("{who} vouched for the mesh of {name}"),
                     n => format!("{who} vouched for the mesh of {name} and {n} stock copy(ies) of it"),
                 };

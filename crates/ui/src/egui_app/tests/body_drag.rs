@@ -28,11 +28,10 @@ fn press_escape(h: &mut Harness<'static, ShellUi>) {
 }
 
 /// Move mode on (the bar button), the Block selected (a viewport click).
-fn moving_block() -> Harness<'static, ShellUi> {
+pub(super) fn moving_block() -> Harness<'static, ShellUi> {
     let mut h = shell_harness();
     h.run();
-    let nav = hud(h.state()).nav_rect(viewcube::Nav::Move).center();
-    click_viewport(&mut h, nav);
+    press_nav(&mut h, viewport_hud::Nav::Move);
     assert!(h.state().state.move_handles, "the bar's Move button turns the mode on");
     assert!(h.state().state.pending.is_empty(), "a mode toggle is view state, not a command");
     let c = vp_center(h.state());
@@ -56,8 +55,7 @@ fn handles_show_only_in_move_mode_on_a_selected_part() {
     let c = vp_center(h.state());
     click_viewport(&mut h, c);
     assert!(move_drag::arms_px(&h.state().state).is_empty(), "Move off: no handles");
-    let nav = hud(h.state()).nav_rect(viewcube::Nav::Move).center();
-    click_viewport(&mut h, nav);
+    press_nav(&mut h, viewport_hud::Nav::Move);
     let arms = move_drag::arms_px(&h.state().state);
     assert_eq!(arms.iter().map(|a| a.0).collect::<Vec<_>>(), vec![0, 1, 2], "a ball per axis");
     for (_, c, b) in &arms {
@@ -70,7 +68,7 @@ fn handles_show_only_in_move_mode_on_a_selected_part() {
     let far = move_drag::arms_px(&h.state().state);
     let longest = |a: &[(usize, [f32; 2], [f32; 2])]| a.iter().map(|(_, c, b)| (b[0] - c[0]).hypot(b[1] - c[1])).fold(0.0f32, f32::max);
     assert!((longest(&far) - longest(&arms)).abs() < 3.0, "constant size: {} vs {}", longest(&far), longest(&arms));
-    click_viewport(&mut h, nav);
+    press_nav(&mut h, viewport_hud::Nav::Move);
     assert!(move_drag::arms_px(&h.state().state).is_empty(), "Move off again: gone");
 }
 
@@ -131,7 +129,7 @@ fn escape_mid_drag_cancels_with_no_history_step() {
 fn a_drag_that_ends_where_it_began_adds_nothing() {
     let mut h = moving_block();
     let (_, b) = x_ball(&h);
-    h.state_mut().state.status = "before".into();
+    *h.state_mut().state.status = "before".into();
     set_pos(&mut h, b);
     button_at(&mut h, egui::PointerButton::Primary, b, true);
     button_at(&mut h, egui::PointerButton::Primary, b, false);

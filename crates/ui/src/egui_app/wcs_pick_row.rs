@@ -27,7 +27,7 @@ pub(super) fn row(ui: &mut Ui, state: &mut State, setup: &str) {
                 let armed = draft.is_some_and(|d| d.picking && d.role == role);
                 let picked = draft.and_then(|d| d.picks.iter().find(|(_, r)| *r == role));
                 let name = picked.map(|(g, _)| camcraft_app::pick::geo_label(&state.world, g));
-                if super::pick_button::pick_button(ui, armed, pick_label)
+                if super::pick_button::collect_button(ui, crate::pick_collectors::Collector::Wcs, armed, pick_label)
                     .on_hover_text(
                         "Pick a face, edge, corner or wall in the viewport for this row.",
                     )

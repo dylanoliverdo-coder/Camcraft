@@ -1,6 +1,8 @@
 //! Issue #96 review: law (d)'s vertical dives read the stock the setup's earlier operations left standing (the re-machining rest grid), not only the raw block - our own reading of the shop rule "never traverse through uncut stock" on the dexel model; no vendor material consulted.
 
-use super::types::Warning;
+use super::reach_points::{reach_points, reach_step};
+use super::types::{VerifyContext, Warning};
+use super::upright::is_upright;
 
 use crate::cl::{MoveKind, Toolpath};
 use crate::geo2d::Point2;
@@ -22,19 +24,23 @@ use crate::stock_sim::Columns;
 /// cell whose height is not a number, leaves the conviction standing -
 /// an unknown prior is the raw stock. Lateral rapids keep every
 /// conviction: only the vertical dive's verdict is re-read here.
+///
+/// #9581: a column counts here only where its centre is under the disc, so a
+/// contact thinner than half a cell reads as air. This read holds no post:
+/// generation reads [`super::acquit_dives_by_proof`].
 pub fn acquit_by_prior(path: &Toolpath, prior: &Columns<'_>, tool_r: f64, z_tol: f64, warns: &mut Vec<Warning>) {
+    acquit_dives_under(path, z_tol, warns, |_, q, tip| prior_surface(prior, q, tool_r).is_some_and(|top| tip >= top - z_tol));
+}
+
+/// `warns` without each vertical rapid down that `clear` clears, given its move,
+/// its point and the height that its tip goes to.
+pub(super) fn acquit_dives_under(path: &Toolpath, z_tol: f64, warns: &mut Vec<Warning>, clear: impl Fn(usize, Point2, f64) -> bool) {
     warns.retain(|w| {
         let Warning::RapidInStock { at } = *w else { return true };
         let Some(m) = path.moves.get(at) else { return true };
         let (dx, dy) = (m.to.x - m.from.x, m.to.y - m.from.y);
         let vertical_down = m.kind == MoveKind::Rapid && dx * dx + dy * dy <= z_tol * z_tol && m.to.z < m.from.z;
-        if !vertical_down {
-            return true;
-        }
-        match prior_surface(prior, Point2::new(m.to.x, m.to.y), tool_r) {
-            Some(top) => m.to.z < top - z_tol,
-            None => true,
-        }
+        !(vertical_down && clear(at, Point2::new(m.to.x, m.to.y), m.to.z))
     });
 }
 
@@ -49,14 +55,22 @@ pub fn acquit_by_prior(path: &Toolpath, prior: &Columns<'_>, tool_r: f64, z_tol:
 /// deeper than one stepdown below the prior surface.
 ///
 /// Read conservatively, the dive's own rules: the prior surface under
-/// the disc is the HIGHEST grid column the tool's full radius covers
-/// (the whole footprint must have been cut), and a dive whose tip
+/// the disc is the HIGHEST grid column of the read below (the whole
+/// footprint must have been cut), and a dive whose tip
 /// ends within one stepdown of that surface cannot convict at any
 /// sample - the bite's floor is the lesser of the move's start, the
 /// op's own floor and the prior's, and `lift_at` is never negative.
 /// A prior that cannot be read (`None`) leaves the conviction
 /// standing, and `!(.. <= ..)` reads a limit no number can read as no
 /// acquittal - the law's own fail-closed form.
+///
+/// The disc reads the columns whose centre lies a cell half-diagonal
+/// inside its rim ([`prior_plunge_surface`], #7281): a column at the rim
+/// holds a height the grid cannot place inside or outside the disc, and
+/// beside a wall it holds the wall's, which a tangent descent does not
+/// cut. The read can miss a rim bite of up to a half-diagonal plus half
+/// a cell (one cell diagonal at worst), and only on a grid of at most an
+/// eighth of the radius; a coarser grid keeps the full-radius read.
 pub fn acquit_plunge_by_prior(path: &Toolpath, prior: &Columns<'_>, tool_r: f64, z_tol: f64, warns: &mut Vec<Warning>) {
     warns.retain(|w| {
         let Warning::PlungeTooDeep { at, limit_mm, .. } = *w else { return true };
@@ -70,11 +84,183 @@ pub fn acquit_plunge_by_prior(path: &Toolpath, prior: &Columns<'_>, tool_r: f64,
         }
         // The `partial_cmp` form is the law's own fail-closed
         // `!(.. <= ..)`: a limit no number can read is no acquittal.
-        match prior_surface(prior, Point2::new(m.to.x, m.to.y), tool_r) {
+        match prior_plunge_surface(prior, Point2::new(m.to.x, m.to.y), tool_r) {
             Some(top) => (top - m.to.z).partial_cmp(&(limit_mm + z_tol)).is_none_or(|o| o.is_gt()),
             None => true,
         }
     });
+}
+
+/// `warns` contains only the output of `reach::band_reach` and of law
+/// (c4) (`kerf_reach`, #5448), before the engine joins it with the other
+/// laws. Remove law (c)'s shank and holder
+/// convictions that the material standing before this operation cannot
+/// make. Law (c) holds a
+/// part sample as material up to the stock top - it cannot know how high
+/// the part stands there - so beside any wall a band below that top
+/// convicts on every pass, whatever the program ahead cleared over it: a
+/// deep bore under air an earlier rough (or a carried stock) already
+/// cleared convicted on every level. The program ahead's grid `prior`
+/// bounds every material from above, the part's included: at each point
+/// law (c) reads ([`reach_points`]), a band whose bottom stands over the
+/// HIGHEST prior column under its whole disc - the flutes' own kerf
+/// included - meets nothing there. A conviction stands while any band at
+/// any point does not, on a rapid or a leaning move, on a move that
+/// changes the held pose (its mid-turn sweep was not asked), on a cycle's first
+/// move (the cycle depth law's word, not the band law's), and wherever
+/// [`prior_surface`] cannot read a disc that stands over columns - an
+/// unknown prior is the raw stock. A disc wholly past the stock is not
+/// unknown ([`past_the_stock`]): out there no column holds material, raw
+/// or cut, so a contour that runs off the block's edge keeps its
+/// acquittal for the stretch where its holder is over what the program
+/// ahead cleared. The grid reads as the rapid law's acquittal reads it: a
+/// sliver thinner than a cell between two cut column centres is below it.
+///
+/// Law (c4)'s bands in the kerf (#5448) read this path's own rest, raw
+/// stock wherever the path did not cut, so they are read again with each
+/// column's top the lower of that rest and the prior's column there
+/// (`bodies` as the verdict read them): a conviction stands while they
+/// still meet a top above the flutes. A point off the prior's grid is
+/// read as law (c)'s re-read reads a disc there: wholly past the stock
+/// it is air, at the grid's rim the boundary column answers - a body
+/// carried in smaller than the declared block leaves air round it.
+///
+/// The words from `kerf_from` on are law (c4)'s. One that only the flutes'
+/// length gives (#9716) says nothing of a wide band: it stands on (c4)'s
+/// question alone, and law (c5) reads the wide bands after it.
+pub(super) fn acquit_reach_by_prior(
+    path: &Toolpath,
+    cx: &VerifyContext,
+    bodies: &[std::ops::Range<usize>],
+    prior: &Columns<'_>,
+    z_tol: f64,
+    kerf_from: usize,
+    warns: &mut Vec<Warning>,
+) {
+    let cutter = super::Cutter::judged(cx.tool, cx.cutter);
+    let r = cx.tool.radius;
+    // The bands law (c) judges upright: a length, and wider than the cutter.
+    let bands: Vec<(f64, f64, f64)> =
+        cutter.shank_bands().into_iter().chain(cutter.holder_bands()).filter(|b| b.2 > 0.0 && b.1 > r).collect();
+    let (chord_tol, grow) = (cx.gouge_tol, cx.band_growth());
+    let step = reach_step(r, &bands, chord_tol);
+    let kerf = super::kerf_reach::kerf_bands(cx);
+    let kerf_step = reach_step(r, &kerf, chord_tol);
+    let rest = (!kerf.is_empty() && warns.iter().any(|w| matches!(w, Warning::ShankHit { .. })))
+        .then(|| super::rest::Rest::new(path, cx, chord_tol, bodies));
+    // A move that changes the held pose keeps its conviction (#5381
+    // review): law (c3) skipped its mid-turn sweep (or dropped the
+    // sweep's stock word) because law (c) had convicted it, and the
+    // upright test below reads only the END pose - a return home from
+    // a lean swings the holder through material outside this disc.
+    let turning = super::sweep::turning_moves(path);
+    // Exact O(1) upper bound across the entire prior grid: when every finite
+    // column in `prior` sits at or below `global_top` (and no column is
+    // unknown or laid), any band at height >= global_top + z_tol clears all
+    // prior material without scanning thousands of cells per sample point.
+    // The outer move shortcut is strictly limited to straight moves (where Z
+    // is monotonic between endpoints); arcs still sample `reach_points`.
+    let global_top = prior.grid().and_then(|d| crate::stock_sim::sure_top(d, None));
+    // #7104: a band over its disc's block maxima is over the disc itself.
+    let blocks = super::prior_bound::BlockMax::new(prior);
+    let mut k = 0;
+    warns.retain(|w| {
+        k += 1;
+        let Warning::ShankHit { at, .. } = *w else { return true };
+        let Some(m) = path.moves.get(at) else { return true };
+        if turning.get(at).is_none_or(|&t| t) {
+            return true;
+        }
+        // #9651: the exemption names the cycle's cut, past an opening rapid of no length.
+        if m.kind == MoveKind::Rapid || m.axis.is_some_and(|a| !is_upright(&a)) || path.cycles.iter().any(|c| c.cut(&path.moves).is_some_and(|cut| cut == at)) {
+            return true;
+        }
+        let over = (m.arc.is_none()
+            && m.from.z.is_finite()
+            && m.to.z.is_finite()
+            && global_top.is_some_and(|g| {
+                bands.iter().all(|&(above, _, _)| m.from.z.min(m.to.z) + above >= g + z_tol)
+            }))
+            || reach_points(m, chord_tol, step).iter().all(|&(p, z)| {
+            bands.iter().all(|&(above, band_r, _)| {
+                if let Some(g) = global_top
+                    && z + above >= g + z_tol
+                {
+                    return true;
+                }
+                let rad = band_r + grow;
+                let over = |top: f64| z + above >= top + z_tol;
+                if blocks.as_ref().and_then(|b| b.bound(prior, p, rad)).is_some_and(over) {
+                    return true;
+                }
+                match prior_surface(prior, p, rad) {
+                    Some(top) => over(top),
+                    // No column centre under the disc. Wholly past the
+                    // stock it is over air; with its rim in a boundary
+                    // cell it answers to that cell, read one cell out.
+                    None => past_the_stock(prior, p, rad) || prior_surface(prior, p, rad + prior.cell()).is_some_and(over),
+                }
+            })
+        });
+        let Some(rest) = rest.as_ref() else { return !over };
+        let left = super::kerf_reach::left::Left { rest, path, cutter: &cutter, at, tol: cx.tightened(cx.gouge_tol) };
+        let named = |stands: &dyn Fn(Point2, f64) -> bool| super::kerf_reach::buried(m, cx, &kerf, (chord_tol, kerf_step), stands, &|q| rest.in_stock(q));
+        let top = |q: Point2| column_ahead(prior, q).map_or(cx.stock_top_z, |t| cx.stock_top_z.min(t));
+        !(over || k > kerf_from && !named(&|q, h| left.stands_if_cut_whole(q, h))) || named(&|q, h| left.stands(q, top(q), h)) || rest.failed_slice().is_some()
+    });
+}
+
+/// The program ahead's top at the point `q`: air past its columns, the
+/// boundary column at its rim, `None` where it cannot be read. Read by
+/// law (c4)'s re-read and by law (c5) ([`super::wide_reach`]).
+pub(super) fn column_ahead(prior: &Columns<'_>, q: Point2) -> Option<f64> {
+    match prior_surface(prior, q, 0.0) {
+        None if past_the_stock(prior, q, 0.0) => Some(f64::NEG_INFINITY),
+        None => prior_surface(prior, q, prior.cell()),
+        t => t,
+    }
+}
+
+/// Whether the disc (q, r) stands wholly past the prior's columns: q's
+/// own cell is not one, and no column's centre lies within a cell of
+/// the disc. Cells off the grid are outside the stock (air), so a band
+/// over such a disc has nothing under it to meet - which is not the
+/// same word as a disc [`prior_surface`] cannot read. The cell of
+/// margin keeps the edge conservative: a disc whose rim stands in a
+/// boundary cell short of its centre is not past the stock, and the
+/// acquittal reads that cell instead. Input that is not a number is not
+/// air either: `false`, the conviction's side.
+pub(super) fn past_the_stock(dex: &Columns<'_>, q: Point2, r: f64) -> bool {
+    let cell = dex.cell();
+    if !(r.is_finite() && r >= 0.0 && cell > 0.0 && q.x.is_finite() && q.y.is_finite()) {
+        return false;
+    }
+    if dex.col(q).is_some() {
+        return false;
+    }
+    let o = dex.origin();
+    let reach = r + cell;
+    let rr = reach + cell * 0.5;
+    let lo = |v: f64, o: f64| ((v - rr - o) / cell).floor().max(0.0);
+    let hi = |v: f64, o: f64, n: usize| ((v + rr - o) / cell).ceil().min(n as f64);
+    let (ix0, ix1) = (lo(q.x, o.x), hi(q.x, o.x, dex.nx()));
+    let (iy0, iy1) = (lo(q.y, o.y), hi(q.y, o.y, dex.ny()));
+    let r2 = reach * reach;
+    let (mut iy, mut ix);
+    iy = iy0;
+    while iy < iy1 {
+        ix = ix0;
+        while ix < ix1 {
+            let c = dex.center(ix as usize, iy as usize);
+            let (ex, ey) = (c.x - q.x, c.y - q.y);
+            if ex * ex + ey * ey <= r2 && dex.col(c).is_some() {
+                return false;
+            }
+            ix += 1.0;
+        }
+        iy += 1.0;
+    }
+    true
 }
 
 /// The highest material the prior stock holds under the disc (q, r):
@@ -83,20 +269,78 @@ pub fn acquit_plunge_by_prior(path: &Toolpath, prior: &Columns<'_>, tool_r: f64,
 /// conservative surface the rapid law does. Read through the column
 /// seam (#585, M7.3): a rest grid or a field stock answers alike.
 pub fn prior_surface(dex: &Columns<'_>, q: Point2, r: f64) -> Option<f64> {
+    visit_disc_columns(dex, q, r, 0.0, |_d2, z| z)
+}
+
+/// The highest prior column under the disc (q, r), for the plunge
+/// acquittal (#7281): each column whose centre lies within `r` less the
+/// cell half-diagonal (so the whole column lies inside the disc), plus q's own
+/// column (a disc narrower than a cell still stands on one). A column at
+/// the rim is below the grid's resolution: its material can stand
+/// outside the disc, as a wall's does beside a tangent descent. The read
+/// tests column centres, so a standing column can reach up to a
+/// half-diagonal plus half a cell inside the rim along a grid axis (one
+/// cell diagonal on a diagonal) and stay out of the read; material that
+/// reaches farther in stands in a column of the read. A grid coarser
+/// than an eighth of the radius (`auto_cell`'s own law) does not resolve
+/// the rim at all: there the full-radius [`prior_surface`] read stays.
+/// `None` as [`prior_surface`] gives it, and for a radius that is not a
+/// number.
+fn prior_plunge_surface(dex: &Columns<'_>, q: Point2, r: f64) -> Option<f64> {
+    if !(r.is_finite() && r >= 0.0) {
+        return None;
+    }
+    // A grid coarser than an eighth of the radius does not resolve the
+    // rim: keep the full-radius read there (the safe side).
+    if dex.cell() > r * 0.125 + 1e-9 {
+        return prior_surface(dex, q, r);
+    }
+    let inner = (r - dex.cell() * std::f64::consts::FRAC_1_SQRT_2).max(0.0);
+    visit_disc_columns(dex, q, inner, 0.0, |_d2, z| z)
+}
+
+/// The minimum ball-tip height over the prior stock under a ball of
+/// radius `r` centred laterally at `q` (#5837): each column within
+/// horizontal reach `r` (conservatively widening `d` inward by the cell
+/// half-diagonal) places a bottom-hemisphere constraint
+/// `tip_z >= z_col - (r - sqrt(r^2 - d_min^2))`. Returns `None` when
+/// no column lies in range or any height is unreadable.
+pub fn prior_ball_surface(dex: &Columns<'_>, q: Point2, r: f64) -> Option<f64> {
+    let cell = dex.cell();
+    let pad = cell * std::f64::consts::FRAC_1_SQRT_2;
+    let r2 = r * r;
+    visit_disc_columns(dex, q, r, pad, |d2, z| {
+        let d_min = (d2.sqrt() - pad).max(0.0);
+        if d_min >= r {
+            z - r
+        } else {
+            z - (r - (r2 - d_min * d_min).max(0.0).sqrt())
+        }
+    })
+}
+
+fn visit_disc_columns(
+    dex: &Columns<'_>,
+    q: Point2,
+    r: f64,
+    pad: f64,
+    needed_tip: impl Fn(f64, f64) -> f64,
+) -> Option<f64> {
     let cell = dex.cell();
     if !(r.is_finite() && r >= 0.0 && cell > 0.0 && q.x.is_finite() && q.y.is_finite()) {
         return None;
     }
     let o = dex.origin();
-    // Every cell whose centre lies in the disc, plus q's own cell (a
-    // disc narrower than a cell still stands on one).
-    let rr = r + cell * 0.5;
+    let reach = r + pad;
+    // Every cell whose centre lies in the padded disc, plus q's own
+    // cell (a disc narrower than a cell still stands on one).
+    let rr = reach + cell * 0.5;
     let lo = |v: f64, o: f64| ((v - rr - o) / cell).floor().max(0.0);
     let hi = |v: f64, o: f64, n: usize| ((v + rr - o) / cell).ceil().min(n as f64);
     let (ix0, ix1) = (lo(q.x, o.x), hi(q.x, o.x, dex.nx()));
     let (iy0, iy1) = (lo(q.y, o.y), hi(q.y, o.y, dex.ny()));
     let mut top: Option<f64> = dex.col(q).map(|(ix, iy)| dex.top_at(ix, iy));
-    let r2 = r * r;
+    let r2 = reach * reach;
     let (mut iy, mut ix);
     iy = iy0;
     while iy < iy1 {
@@ -104,14 +348,16 @@ pub fn prior_surface(dex: &Columns<'_>, q: Point2, r: f64) -> Option<f64> {
         while ix < ix1 {
             let c = dex.center(ix as usize, iy as usize);
             let (ex, ey) = (c.x - q.x, c.y - q.y);
-            if ex * ex + ey * ey <= r2
+            let d2 = ex * ex + ey * ey;
+            if d2 <= r2
                 && let Some((cx, cy)) = dex.col(c)
             {
                 let z = dex.top_at(cx, cy);
-                top = Some(top.map_or(z, |t| t.max(z)));
                 if z.is_nan() {
                     return None;
                 }
+                let tip = needed_tip(d2, z);
+                top = Some(top.map_or(tip, |t| t.max(tip)));
             }
             ix += 1.0;
         }
@@ -120,159 +366,36 @@ pub fn prior_surface(dex: &Columns<'_>, q: Point2, r: f64) -> Option<f64> {
     top.filter(|t| !t.is_nan())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::cl::Move;
-    use crate::geometry::Point3;
-    use crate::stock_sim::Dexel;
-
-    fn dive(z0: f64, z1: f64) -> Toolpath {
-        let mv = |kind, a: f64, b: f64| Move {
-            rotary: None,
-            kind,
-            from: Point3::new(0.0, 0.0, a),
-            to: Point3::new(0.0, 0.0, b),
-            feed: if kind == MoveKind::Rapid { None } else { Some(80.0) },
-            arc: None,
-            axis: None,
-        };
-        Toolpath {
-            moves: vec![mv(MoveKind::Rapid, z0, z1), mv(MoveKind::Plunge, z1, z1 - 4.0)],
-            cycles: Vec::new(),
-            notes: Vec::new(),
-            comps: Vec::new(),
-            threads: Vec::new(),
-            probes: Vec::new(),
-            breaks: Vec::new(),
-            plasma: None,
-        }
+/// Like [`prior_surface`], but reads retained continuous carried spans on a
+/// column grid when available so an undercut air gap or cut-through overhang
+/// is seen as air rather than a single column top (#5622). A record-free
+/// prior of a laid bar reads its tiles against the bar's analytic floor, so
+/// a through hole is air and not a phantom cone top below the underside
+/// (#8703). Falls back to [`prior_surface`] (fail-closed) when no finite
+/// continuous history is present, an exact ray exceeds its budget, or the
+/// grid is not a laid cylinder.
+pub fn prior_material_top(dex: &Columns<'_>, q: Point2, r: f64, z_slack: f64) -> Option<f64> {
+    if let Some(Ok(top)) = dex.grid().and_then(|g| g.carried_top_in_disk(q, r, z_slack)) {
+        return top;
     }
-
-    /// A 40 x 40 block, top Z 25, with a 10 x 10 pocket at the origin
-    /// cleared to Z 15 by an earlier operation.
-    fn pocketed() -> Dexel {
-        let mut d = match Dexel::block(-20.0, -20.0, 20.0, 20.0, 25.0, 0.25) {
-            Ok(d) => d,
-            Err(e) => panic!("block: {e:?}"),
-        };
-        for iy in 0..d.ny {
-            for ix in 0..d.nx {
-                let c = d.center(ix, iy);
-                if c.x.abs() < 5.0
-                    && c.y.abs() < 5.0
-                    && let Some(k) = d.col(c)
-                {
-                    d.lower(k, 15.0);
-                }
-            }
-        }
-        d
+    if let Some(top) = dex.grid().and_then(|g| g.record_free_top_in_disk(q, r)) {
+        return top;
     }
-
-    #[test]
-    fn a_dive_into_a_pocket_an_earlier_op_cleared_is_acquitted() {
-        // A drill rapids 35 -> 16 over the pocket floor (Z 15): its own
-        // law convicts it against the raw top Z 25; the prior says air.
-        let mut w = vec![Warning::RapidInStock { at: 0 }];
-        acquit_by_prior(&dive(35.0, 16.0), &Columns::of_grid(&pocketed()), 2.0, 1e-3, &mut w);
-        assert!(w.is_empty(), "{w:?}");
-    }
-
-    #[test]
-    fn a_dive_past_the_prior_floor_still_stands() {
-        let mut w = vec![Warning::RapidInStock { at: 0 }];
-        acquit_by_prior(&dive(35.0, 14.0), &Columns::of_grid(&pocketed()), 2.0, 1e-3, &mut w);
-        assert_eq!(w, vec![Warning::RapidInStock { at: 0 }]);
-    }
-
-    #[test]
-    fn a_tool_wider_than_the_cleared_pocket_still_stands() {
-        // A 12 mm disc over a 10 mm pocket: its rim meets the raw top.
-        let mut w = vec![Warning::RapidInStock { at: 0 }];
-        acquit_by_prior(&dive(35.0, 16.0), &Columns::of_grid(&pocketed()), 6.0, 1e-3, &mut w);
-        assert_eq!(w, vec![Warning::RapidInStock { at: 0 }]);
-    }
-
-    /// A rapid to `z0` over the station, then a feed plunge `z0` -> `z1`.
-    fn feed_dive(z0: f64, z1: f64) -> Toolpath {
-        let mv = |kind, a: f64, b: f64| Move {
-            rotary: None,
-            kind,
-            from: Point3::new(0.0, 0.0, a),
-            to: Point3::new(0.0, 0.0, b),
-            feed: if kind == MoveKind::Rapid { None } else { Some(80.0) },
-            arc: None,
-            axis: None,
-        };
-        Toolpath {
-            moves: vec![mv(MoveKind::Rapid, 35.0, z0), mv(MoveKind::Plunge, z0, z1)],
-            cycles: Vec::new(),
-            notes: Vec::new(),
-            comps: Vec::new(),
-            threads: Vec::new(),
-            probes: Vec::new(),
-            breaks: Vec::new(),
-            plasma: None,
-        }
-    }
-
-    #[test]
-    fn a_plunge_conviction_over_stock_the_prior_cleared_within_one_stepdown_is_acquitted() {
-        // The earlier op left Z 15 under the disc; the feed to Z 11
-        // takes 4 mm of what stands - one stepdown, no conviction.
-        let mut w = vec![Warning::PlungeTooDeep { at: 1, mm: 9.0, limit_mm: 4.0 }];
-        acquit_plunge_by_prior(&feed_dive(35.0, 11.0), &Columns::of_grid(&pocketed()), 2.0, 1e-3, &mut w);
-        assert!(w.is_empty(), "{w:?}");
-    }
-
-    #[test]
-    fn a_plunge_below_the_prior_floor_still_stands() {
-        // To Z 9 the feed takes 6 mm of what stands: over one stepdown.
-        let mut w = vec![Warning::PlungeTooDeep { at: 1, mm: 9.0, limit_mm: 4.0 }];
-        acquit_plunge_by_prior(&feed_dive(35.0, 9.0), &Columns::of_grid(&pocketed()), 2.0, 1e-3, &mut w);
-        assert_eq!(w, vec![Warning::PlungeTooDeep { at: 1, mm: 9.0, limit_mm: 4.0 }]);
-    }
-
-    #[test]
-    fn a_plunge_conviction_a_wider_tool_cannot_clear_stands() {
-        // A 12 mm disc over the 10 mm pocket: its rim meets the raw top.
-        let mut w = vec![Warning::PlungeTooDeep { at: 1, mm: 9.0, limit_mm: 4.0 }];
-        acquit_plunge_by_prior(&feed_dive(35.0, 11.0), &Columns::of_grid(&pocketed()), 6.0, 1e-3, &mut w);
-        assert_eq!(w, vec![Warning::PlungeTooDeep { at: 1, mm: 9.0, limit_mm: 4.0 }]);
-    }
-
-    #[test]
-    fn a_lateral_feed_keeps_its_plunge_conviction() {
-        // Only the feed descent's verdict is re-read here.
-        let mut p = feed_dive(35.0, 11.0);
-        if let Some(m) = p.moves.get_mut(1) {
-            m.to.x = 3.0;
-        }
-        let mut w = vec![Warning::PlungeTooDeep { at: 1, mm: 9.0, limit_mm: 4.0 }];
-        acquit_plunge_by_prior(&p, &Columns::of_grid(&pocketed()), 2.0, 1e-3, &mut w);
-        assert_eq!(w, vec![Warning::PlungeTooDeep { at: 1, mm: 9.0, limit_mm: 4.0 }]);
-    }
-
-    #[test]
-    fn a_limit_no_number_can_read_keeps_the_plunge_conviction() {
-        // The law's own fail-closed form: an unreadable limit is no
-        // acquittal, the prior's word included.
-        let mut w = vec![Warning::PlungeTooDeep { at: 1, mm: 9.0, limit_mm: f64::NAN }];
-        acquit_plunge_by_prior(&feed_dive(35.0, 11.0), &Columns::of_grid(&pocketed()), 2.0, 1e-3, &mut w);
-        // A NaN limit cannot be compared: the conviction stands as is.
-        assert_eq!(w.len(), 1, "an unreadable limit acquits nothing: {w:?}");
-        assert!(matches!(w[0], Warning::PlungeTooDeep { at: 1, .. }), "{w:?}");
-    }
-
-    #[test]
-    fn a_lateral_conviction_is_never_re_read() {
-        let mut p = dive(35.0, 16.0);
-        if let Some(m) = p.moves.get_mut(0) {
-            m.to.x = 3.0;
-        }
-        let mut w = vec![Warning::RapidInStock { at: 0 }];
-        acquit_by_prior(&p, &Columns::of_grid(&pocketed()), 2.0, 1e-3, &mut w);
-        assert_eq!(w, vec![Warning::RapidInStock { at: 0 }]);
-    }
+    prior_surface(dex, q, r)
 }
+
+#[cfg(test)]
+#[path = "prior_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "prior_plunge_tests.rs"]
+mod plunge_tests;
+
+#[cfg(test)]
+#[path = "prior_record_free_tests.rs"]
+mod record_free_tests;
+
+#[cfg(test)]
+#[path = "prior_cycle_tests.rs"]
+mod cycle_tests;

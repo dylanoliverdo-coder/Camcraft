@@ -7,16 +7,17 @@
 //! the initial level of G98 come from the first block of the series. Q and P carry
 //! over between cycle codes that use them.
 
-use camcraft_cl::cl::{ArcPlane, PathBuilder};
+use camcraft_cl::cl::ArcPlane;
 use camcraft_geometry::geometry::Point3;
 
 use crate::block::DecodedBlock;
 use crate::block_codes::check_unused_words;
-use crate::cycle_expand::{expand_hole, moves_per_hole, peck_count, Hole};
+use crate::cycle_expand::{expand_hole, moves_per_hole, peck_count, Hole, Nose};
 use crate::domain::{check_len, check_point};
-use crate::interp::Interpreter;
+use crate::interp::{Interpreter, check_move_budget};
 use crate::motion::dwell_to_seconds;
-use crate::types::{CycleReturnMode, CycleType, DistanceMode, GcodeError};
+use crate::section::SectionBuilder;
+use crate::types::{CycleReturnMode, CycleType, DistanceMode, GcodeError, SpindleDir};
 
 /// Most moves that one cycle block (all holes of its `L` repeats) can emit.
 pub const MAX_BLOCK_MOVES: usize = 100_000;
@@ -26,8 +27,13 @@ pub const MAX_BLOCK_MOVES: usize = 100_000;
 pub struct ActiveCycle {
     pub kind: CycleType,
     pub initial_z: f64,
+    /// Whether `initial_z` is a machine Z (#9060, `SectionBuilder::z_is_machine`).
+    pub machine_z: bool,
     pub r_z: f64,
     pub bottom_z: f64,
+    /// The same for `r_z` and `bottom_z`: a `G91` level is an increment from a machine Z.
+    pub machine_r: bool,
+    pub machine_bottom: bool,
     pub peck_mm: f64,
     pub dwell_s: f64,
 }
@@ -48,6 +54,10 @@ pub struct CycleBlockInput {
     pub repeat: u32,
     pub feed_mm_min: f64,
     pub chip_break_retract_mm: f64,
+    /// `Dialect::tap_dwell` (#5072).
+    pub tap_dwell: bool,
+    /// Whether the block starts at a machine Z (#9060).
+    pub machine_z: bool,
 }
 
 fn invalid(line: usize, message: String) -> GcodeError {
@@ -58,37 +68,39 @@ fn is_peck(kind: CycleType) -> bool {
     matches!(kind, CycleType::ChipBreakPeck | CycleType::DeepPeck)
 }
 
-fn allows_dwell(kind: CycleType) -> bool {
+/// `tap_dwell` (#5072): the dialect reads `P` on `G84` as its bottom dwell.
+fn allows_dwell(kind: CycleType, tap_dwell: bool) -> bool {
     matches!(
         kind,
         CycleType::DwellDrill | CycleType::DeepPeck | CycleType::Bore | CycleType::BackBore
-    )
+    ) || (tap_dwell && kind == CycleType::Tap)
 }
 
-/// Validate and expand one canned-cycle block (with optional `L` repeats) onto `builder`.
-pub fn execute_cycle_block(
+/// Validate and expand one canned-cycle block, returning its estimated move count.
+fn execute_cycle_block(
     input: CycleBlockInput,
     active: &mut Option<ActiveCycle>,
     cur: &mut Point3,
-    builder: &mut PathBuilder,
-    move_lines: &mut Vec<usize>,
-) -> Result<(), GcodeError> {
+    section: &mut SectionBuilder,
+    check_budget: impl FnOnce(usize) -> Result<(), GcodeError>,
+) -> Result<usize, GcodeError> {
     let line = input.line;
     let prev = *active;
     let initial_z = prev.map_or(cur.z, |a| a.initial_z);
-    let r_z = match (input.r_mm, input.distance) {
-        (Some(r), DistanceMode::Absolute) => r,
-        (Some(r), DistanceMode::Incremental) => initial_z + r,
+    let machine_z = prev.map_or(input.machine_z, |a| a.machine_z);
+    let (r_z, machine_r) = match (input.r_mm, input.distance) {
+        (Some(r), DistanceMode::Absolute) => (r, false),
+        (Some(r), DistanceMode::Incremental) => (initial_z + r, machine_z),
         (None, _) => prev
-            .map(|a| a.r_z)
+            .map(|a| (a.r_z, a.machine_r))
             .ok_or_else(|| invalid(line, format!("canned cycle {:?} requires R retract plane", input.kind)))?,
     };
     let r_z = check_len(line, "cycle R level", r_z)?;
-    let bottom_z = match (input.z_mm, input.distance) {
-        (Some(z), DistanceMode::Absolute) => z,
-        (Some(z), DistanceMode::Incremental) => r_z + z,
+    let (bottom_z, machine_bottom) = match (input.z_mm, input.distance) {
+        (Some(z), DistanceMode::Absolute) => (z, false),
+        (Some(z), DistanceMode::Incremental) => (r_z + z, machine_r),
         (None, _) => prev
-            .map(|a| a.bottom_z)
+            .map(|a| (a.bottom_z, a.machine_bottom))
             .ok_or_else(|| invalid(line, format!("canned cycle {:?} requires Z depth", input.kind)))?,
     };
     let bottom_z = check_len(line, "cycle Z depth", bottom_z)?;
@@ -113,13 +125,15 @@ pub fn execute_cycle_block(
             format!("cycle block expands to {total} moves; the limit is {MAX_BLOCK_MOVES}"),
         ));
     }
+    check_budget(total)?;
 
-    *active = Some(ActiveCycle { kind: input.kind, initial_z, r_z, bottom_z, peck_mm, dwell_s });
+    *active = Some(ActiveCycle { kind: input.kind, initial_z, machine_z, r_z, bottom_z, machine_r, machine_bottom, peck_mm, dwell_s });
 
-    let clear_z = match input.return_mode {
-        CycleReturnMode::InitialZ => initial_z.max(r_z),
-        CycleReturnMode::RPlane => r_z,
+    let (clear_z, clear) = match input.return_mode {
+        CycleReturnMode::InitialZ if initial_z >= r_z => (initial_z, machine_z),
+        _ => (r_z, machine_r),
     };
+    let nose = Nose { r: machine_r, bottom: machine_bottom, clear };
     for _ in 0..input.repeat {
         let (hx, hy) = match input.distance {
             DistanceMode::Absolute => (input.x_mm.unwrap_or(cur.x), input.y_mm.unwrap_or(cur.y)),
@@ -134,14 +148,15 @@ pub fn execute_cycle_block(
             r_z,
             bottom_z,
             clear_z,
+            nose,
             peck_mm,
             dwell_s,
             feed: input.feed_mm_min,
             chip_break_retract_mm: input.chip_break_retract_mm,
         };
-        expand_hole(&hole, cur, builder, move_lines)?;
+        expand_hole(&hole, cur, section)?;
     }
-    Ok(())
+    Ok(total)
 }
 
 fn resolve_peck(input: CycleBlockInput, prev: Option<ActiveCycle>) -> Result<f64, GcodeError> {
@@ -167,13 +182,13 @@ fn resolve_peck(input: CycleBlockInput, prev: Option<ActiveCycle>) -> Result<f64
 
 fn resolve_dwell(input: CycleBlockInput, prev: Option<ActiveCycle>) -> Result<f64, GcodeError> {
     let line = input.line;
-    if !allows_dwell(input.kind) {
+    if !allows_dwell(input.kind, input.tap_dwell) {
         if input.p_sec.is_some() {
             return Err(invalid(line, format!("P dwell is not valid for {:?}", input.kind)));
         }
         return Ok(0.0);
     }
-    let sticky = prev.filter(|a| allows_dwell(a.kind)).map(|a| a.dwell_s);
+    let sticky = prev.filter(|a| allows_dwell(a.kind, input.tap_dwell)).map(|a| a.dwell_s);
     match input.p_sec {
         Some(v) => Ok(v),
         None if input.kind == CycleType::DwellDrill => {
@@ -181,6 +196,43 @@ fn resolve_dwell(input: CycleBlockInput, prev: Option<ActiveCycle>) -> Result<f6
         }
         None => Ok(sticky.unwrap_or(0.0)),
     }
+}
+
+/// The spindle direction that a tapping cycle cuts its thread with; `None` for each other cycle.
+fn tap_spindle(kind: CycleType) -> Option<SpindleDir> {
+    match kind {
+        CycleType::TapLeft => Some(SpindleDir::Ccw),
+        CycleType::Tap => Some(SpindleDir::Cw),
+        _ => None,
+    }
+}
+
+/// #5365: the tap hand and the spindle direction must agree. `G84` taps right-hand with the
+/// spindle turning clockwise (`M3`) and `G74` taps left-hand with it turning counter-clockwise
+/// (`M4`); the other pairing turns the tap against the thread the block asks for, which the
+/// control runs without an alarm (Haas Mill NGC Operator's Manual 2025, Tapping Cycles p. 224
+/// and G74 p. 371). The refusal is named and visible: `G74` under `M3` or `G84` under `M4` never
+/// passes. A spindle that no word of the program has started (`M5`, or no spindle word yet)
+/// states no direction that the cycle could contradict, so it is not refused here.
+fn refuse_reversed_tap(line: usize, kind: CycleType, spindle: SpindleDir) -> Result<(), GcodeError> {
+    let (word, hand) = match kind {
+        CycleType::TapLeft => ("G74", "left-hand"),
+        CycleType::Tap => ("G84", "right-hand"),
+        _ => return Ok(()),
+    };
+    let Some(taps) = tap_spindle(kind) else {
+        return Ok(());
+    };
+    let (running, asked) = match spindle {
+        SpindleDir::Off => return Ok(()),
+        dir if dir == taps => return Ok(()),
+        SpindleDir::Cw => ("forward (M3)", "counter-clockwise (M4)"),
+        SpindleDir::Ccw => ("reverse (M4)", "clockwise (M3)"),
+    };
+    Err(invalid(
+        line,
+        format!("{word} ({hand} tap) with the spindle running {running}; this cycle turns it {asked}"),
+    ))
 }
 
 impl<'a> Interpreter<'a> {
@@ -191,6 +243,7 @@ impl<'a> Interpreter<'a> {
         allow_h: bool,
     ) -> Result<(), GcodeError> {
         let line = b.line;
+        refuse_reversed_tap(line, cycle_type, self.modal.spindle_dir)?;
         check_unused_words(b, false, true, true, true, allow_h, true)?;
         // Cycle axes are X/Y locations and Z depths: only G17 maps them (#3657 review 4).
         if self.modal.plane != ArcPlane::Xy {
@@ -224,13 +277,51 @@ impl<'a> Interpreter<'a> {
             repeat,
             feed_mm_min: feed,
             chip_break_retract_mm: self.options.dialect.chip_break_retract_mm,
+            tap_dwell: self.options.dialect.tap_dwell,
+            machine_z: self.current.z_is_machine,
         };
-        execute_cycle_block(
+        // #8015: on a control whose `G84` starts a stopped spindle (`Dialect::tap_starts_spindle`),
+        // the cycle's moves run in a section turning clockwise; the spindle is stopped again
+        // after the block. Only with a stated speed over zero: with no `S` or `S0` there is no
+        // speed to start, and the cut stays a stopped-spindle cut. `G74` is not started: no
+        // public Haas text says that the control starts the spindle for it.
+        let speed = self.modal.spindle_rpm.is_some_and(|s| s > 0.0);
+        let started = tap_spindle(cycle_type).filter(|_| {
+            cycle_type == CycleType::Tap
+                && self.options.dialect.tap_starts_spindle
+                && self.modal.spindle_dir == SpindleDir::Off
+                && speed
+        });
+        if let Some(dir) = started {
+            self.modal.spindle_dir = dir;
+            if !self.comp_holds_moves() {
+                self.sync_section();
+            }
+        }
+        self.current.hold_axis();
+        let before = self.current.move_lines.len();
+        let budget = self.max_moves.map(|limit| (self.move_work(), limit));
+        let expanded = execute_cycle_block(
             input,
             &mut self.active_cycle,
             &mut self.pos,
-            &mut self.current.builder,
-            &mut self.current.move_lines,
-        )
+            &mut self.current,
+            |total| match budget {
+                Some((used, limit)) => check_move_budget(line, used.saturating_add(total), limit),
+                None => Ok(()),
+            },
+        );
+        if started.is_some() {
+            self.modal.spindle_dir = SpindleDir::Off;
+        }
+        let estimated_moves = expanded?;
+        self.current.angles_of_cycle();
+        if budget.is_some() {
+            // Charge the estimate even when the builder elides positioning moves.
+            let emitted = self.current.move_lines.len() - before;
+            self.cycle_move_overhead = self.cycle_move_overhead
+                .saturating_add(estimated_moves.saturating_sub(emitted));
+        }
+        Ok(())
     }
 }

@@ -293,7 +293,7 @@ fn face_world(cut: f64) -> (World, History) {
     history.execute(&world, SetStock::new(&world, StockShape::Box { dx: 60.0, dy: 60.0, dz: 20.0 }, Location::default()).expect("stock"));
     let tool = catalog().into_iter().find(|(n, _)| *n == "EM-0400-2FL").map(|(_, t)| t).expect("catalog");
     history.execute(&world, AddTool::new(&world, "EM-0400-2FL", tool).expect("tool"));
-    let params = OpParams::Face {
+    let params = OpParams::Face { floor_stock: 0.0,
         holes: Default::default(),
         tilt: None,
         blend_turns: false, blend_radius: None,

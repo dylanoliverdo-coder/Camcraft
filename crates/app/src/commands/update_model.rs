@@ -16,55 +16,43 @@
 //! action, one undo unit - the viewer, the simulator and every stock-based
 //! operation read a material solid, never a stale shard.
 
-use flecs_ecs::prelude::{Entity, World};
+use std::sync::Arc;
+
+use flecs_ecs::prelude::World;
 
 use crate::commands::{Command, CommandError};
+use crate::geometry::brep_faces::BrepFaces;
+use crate::geometry::source_faces::SourceFaces;
 use crate::geometry::{Mesh, revision};
 use crate::model;
 use crate::schema::{Facets, FixtureDef};
-use crate::stock::StockShape;
 
-/// Every stock entity that is a `FromModel` copy of `name` (M3.1 B's
-/// gate: an update never writes into a box stock or into a copy of some
-/// other model). M3.2 A widens this from "the stock" to "every setup's
-/// stock" - two setups may re-place copies of the same model, and a
-/// re-import must refresh both, the propagation law being about the
-/// material, not about one setup's furniture.
-fn stock_copies(world: &World, name: &str) -> Vec<Entity> {
-    model::named_entities(world)
-        .into_iter()
-        .filter(|(_, e)| model::is_stock(world, e))
-        .filter(|(_, e)| {
-            matches!(model::stock_def_of(world, e),
-                Some(StockShape::FromModel { source }) if source == name)
-        })
-        .map(|(_, e)| e)
-        .collect()
-}
+mod folders;
+mod stock_restore;
+
+use stock_restore::stock_copies;
 
 pub struct UpdateModel {
-    pub name: String,
-    pub mesh: Mesh,
+    name: String,
+    mesh: Mesh,
     /// The component as it stood: `None` means the entity had no geometry
     /// at all (a spawned-empty model), and undo must not leave an empty
     /// `Facets` behind where there was no component.
     prev_facets: Option<std::sync::Arc<[crate::geometry::Triangle]>>,
     prev_rev: u64,
-    /// The derived stock's facets when a `FromModel` stock copied this
-    /// model at construction (`Some`) - the propagation law's side of the
-    /// snapshot, so undo trades model and material back together.
-    prev_stock: Option<std::sync::Arc<[crate::geometry::Triangle]>>,
-    /// The derived stock's own flag as it stood (#1056): the copy carries
-    /// the fidelity of the facets it holds, traded with them both ways.
-    prev_stock_coarse_mm: Option<f64>,
-    /// ... and its hole (#1700), traded with the flag.
-    prev_stock_hole: Option<String>,
+    /// Each `FromModel` stock copy of this model at construction - the
+    /// propagation law's side of the snapshot, so undo trades model and
+    /// material back together: its facets, revision (moved by `set_facets`
+    /// in linked-update planning), fidelity (#1056), cause and hole (#1700).
+    /// One snapshot for each copy (#7475): copies can differ.
+    prev_stocks: Vec<stock_restore::StockCopy>,
     /// The fidelity of the new mesh and of the one it replaces (#864): the
     /// flag describes the facets, so it is traded with them, both ways.
     coarse_mm: Option<f64>,
     file_tolerance: bool,
+    coarse_cause: crate::schema::CoarseCause,
     prev_file_tolerance: bool,
-    prev_stock_causes: Vec<(String, bool)>,
+    prev_coarse_cause: crate::schema::CoarseCause,
     prev_coarse_mm: Option<f64>,
     /// #1610: the hole of an incomplete mesh, traded the same way.
     hole: Option<String>,
@@ -81,6 +69,14 @@ pub struct UpdateModel {
     /// #2463: the linked source of each mesh, traded with the facets.
     source: Option<crate::schema::ModelSource>,
     prev_source: Option<crate::schema::ModelSource>,
+    /// #3915: the SolidCraft face names of each mesh, traded with the
+    /// facets. Unstated, the update drops them.
+    source_faces: Option<Arc<SourceFaces>>,
+    prev_source_faces: Option<Arc<SourceFaces>>,
+    /// #6594: the B-rep face table of each mesh, traded with the facets.
+    /// Unstated, the update drops it.
+    brep_faces: Option<Arc<BrepFaces>>,
+    prev_brep_faces: Option<Arc<BrepFaces>>,
     /// #826: a fixture plate's marker, when the model is one. Its grid was
     /// measured on the old mesh, so it goes with it and the riders leave
     /// the plate (the safe reading: the user re-detects), in this same
@@ -89,6 +85,43 @@ pub struct UpdateModel {
     /// #1094: a raw-stock-only mark was said of the geometry it replaces,
     /// so a re-import in place drops it, in this same undo step.
     marks: super::stock_source_only::MarkDrops,
+    /// An import over a fixture of CamCraft makes it the user's (`vise_print`).
+    ended: crate::vise_print::Marks,
+    /// #3915: picks that follow their faces by SolidCraft name, decided in
+    /// `with_source_faces` and traded in this same undo step.
+    follow: super::update_model_follow::Follow,
+    /// #6374: the modeled threads of each mesh, traded with the facets (`with_threads`).
+    threads: crate::modeled_threads::Swap,
+    /// #8636, #8811: the pattern folders and the operations that a new shape asks to review.
+    asked: folders::Asked,
+    wcs: super::wcs_follow_stock::WcsFollow, // #8281: origins anchored on a rewritten copy, moved with it
+}
+
+impl UpdateModel {
+    /// State the modeled threads of the new mesh (#6374,
+    /// `ImportModel::threads`); unstated, the update drops the model's
+    /// record, so a mesh from another file never keeps the finds of old
+    /// facets. An update that keeps the fidelity (a repair) keeps the record.
+    #[must_use]
+    pub fn with_threads(
+        mut self,
+        threads: Option<Arc<crate::modeled_threads::ThreadRecord>>,
+    ) -> Self {
+        self.threads = self.threads.with(threads);
+        self
+    }
+
+    /// State the finds and the callouts of a mesh that `thread_callouts`
+    /// built (#6374). They replace the record that a repair keeps.
+    #[must_use]
+    pub(crate) fn with_callouts(
+        mut self,
+        record: Arc<crate::modeled_threads::ThreadRecord>,
+        replaced: Option<Arc<crate::thread_callouts::Replaced>>,
+    ) -> Self {
+        self.threads = self.threads.with_callouts(record, replaced);
+        self
+    }
 }
 
 impl UpdateModel {
@@ -111,27 +144,22 @@ impl UpdateModel {
                 "'{name}' is not a model - it is a setup's stock or work offset, a setup, a tool, an operation or other CAM data"
             )));
         }
-        // Every copy of this model holds the same local facets, so one
-        // snapshot serves them all (divergence is what this command
-        // prevents, not a state it must describe).
+        // Each copy gets its own snapshot (#7475): two setups can hold
+        // copies of two different models that had this same name.
         let copies = stock_copies(world, name);
-        let prev_stock = copies.first().and_then(|s| model::facets_of(world, s));
-        let prev_stock_coarse_mm = copies.first().and_then(|s| crate::model_fidelity::chord_of(world, s));
-        let prev_stock_hole = copies.first().and_then(|s| crate::mesh_open::hole_of(world, s));
+        let asked = folders::Asked::of(world, name, &entity, &copies, &mesh);
         Ok(UpdateModel {
+            wcs: super::wcs_follow_stock::WcsFollow::of_copies(world, &copies, &mesh.facets)?,
             name: name.to_string(),
             mesh,
             prev_facets: model::facets_of(world, &entity),
             prev_rev: model::rev_of(world, &entity),
-            prev_stock,
-            prev_stock_coarse_mm,
-            prev_stock_hole,
+            prev_stocks: stock_restore::snapshot(world, &copies),
             coarse_mm: None,
             file_tolerance: false,
+            coarse_cause: crate::schema::CoarseCause::General,
             prev_file_tolerance: crate::model_fidelity::file_tolerance_of(world, &entity),
-            prev_stock_causes: copies.iter().filter_map(|s| {
-                model::name_of(world, s).map(|name| (name, crate::model_fidelity::file_tolerance_of(world, s)))
-            }).collect(),
+            prev_coarse_cause: crate::model_fidelity::cause_of(world, &entity),
             prev_coarse_mm: crate::model_fidelity::chord_of(world, &entity),
             hole: None,
             prev_hole: crate::mesh_open::hole_of(world, &entity),
@@ -142,10 +170,18 @@ impl UpdateModel {
             prev_step_source: crate::step_source::of(world, &entity),
             source: None,
             prev_source: crate::model_source::of(world, &entity),
+            source_faces: None,
+            prev_source_faces: crate::source_faces::of(world, &entity),
+            brep_faces: None,
+            prev_brep_faces: crate::brep_faces::of(world, &entity),
             plate: crate::fixture::def_of(world, &entity)
                 .filter(|d| d.plate.plate.is_some())
                 .map(|d| Box::new((d, crate::plate::mount::Unmounts::of(world, name)))),
             marks: super::stock_source_only::MarkDrops::of(world, name),
+            ended: crate::vise_print::Marks::ended_by(world, name),
+            follow: super::update_model_follow::Follow::snapshot(world, name),
+            threads: crate::modeled_threads::Swap::of(world, &entity),
+            asked,
         })
     }
 
@@ -155,6 +191,7 @@ impl UpdateModel {
     pub fn with_fidelity(mut self, coarse_mm: Option<f64>) -> Self {
         self.coarse_mm = coarse_mm;
         self.file_tolerance = false;
+        self.coarse_cause = crate::schema::CoarseCause::General;
         self
     }
 
@@ -162,6 +199,13 @@ impl UpdateModel {
     #[must_use]
     pub fn with_file_tolerance(mut self, file_tolerance: bool) -> Self {
         self.file_tolerance = file_tolerance;
+        self
+    }
+
+    /// Record the import cause of a coarser chord (#4670).
+    #[must_use]
+    pub fn with_coarse_cause(mut self, coarse_cause: crate::schema::CoarseCause) -> Self {
+        self.coarse_cause = coarse_cause;
         self
     }
 
@@ -173,13 +217,15 @@ impl UpdateModel {
         self
     }
 
-    /// Keep the fidelity the model already carries (#864): for an update
-    /// that reshapes the same facets (a repair), which makes them no
-    /// truer to the surface they were imported from.
+    /// Keep the fidelity the model already carries (#864): for an update that reshapes the same facets
+    /// (a repair), which makes them no truer to their surface. The SolidCraft face names are not kept
+    /// (#3915); the modeled threads stay, their facet ranges void (#6374).
     #[must_use]
     pub fn keeping_fidelity(mut self) -> Self {
+        self.threads = self.threads.keeping();
         self.coarse_mm = self.prev_coarse_mm;
         self.file_tolerance = self.prev_file_tolerance;
+        self.coarse_cause = self.prev_coarse_cause;
         self.hole.clone_from(&self.prev_hole);
         self.facet_budget = self.prev_facet_budget;
         self.step_source.clone_from(&self.prev_step_source);
@@ -210,13 +256,37 @@ impl UpdateModel {
         self
     }
 
+    /// Record SolidCraft's face names over the new mesh (#3915,
+    /// `ImportModel::source_faces`); unstated, the update drops the model's
+    /// names, so a mesh from another file never keeps names of old facets.
+    #[must_use]
+    pub fn with_source_faces(mut self, source_faces: Option<Arc<SourceFaces>>) -> Self {
+        self.source_faces = source_faces;
+        // #3915: the new record is here, so the picks can follow it.
+        self.follow.plan(&self.name, self.prev_facets.as_ref(), &self.mesh.facets, self.source_faces.as_ref());
+        self
+    }
+
+    /// Record the B-rep face table of the new mesh (#6594,
+    /// `ImportModel::brep_faces`); unstated, the update drops the model's
+    /// table, so a mesh from another file never keeps the table of old facets.
+    #[must_use]
+    pub fn with_brep_faces(mut self, brep_faces: Option<Arc<BrepFaces>>) -> Self {
+        self.brep_faces = brep_faces;
+        self
+    }
+
     /// Drop the plate snapshot, so apply/invert leave the plate's grid and
     /// its riders' mount markers alone. For `SetPlate`, which edits the
     /// grid and re-seats the riders itself (#826 review).
     #[must_use]
-    pub(crate) fn keeping_plate(mut self) -> Self {
-        self.plate = None;
-        self
+    pub(crate) fn keeping_plate(self) -> Self {
+        Self { plate: None, asked: self.asked.own_edit(), ..self }
+    }
+
+    /// For the commands that write what CamCraft placed themselves.
+    pub(crate) fn keeping_marks(self) -> Self {
+        Self { ended: crate::vise_print::Marks::default(), asked: self.asked.own_edit(), ..self }
     }
 
     /// What moved between the two revisions this command trades. Computed
@@ -228,6 +298,25 @@ impl UpdateModel {
             &model::features_of_local(self.prev_facets.as_deref().unwrap_or(&[])),
             &model::features_of_local(&self.mesh.facets),
         )
+    }
+
+    /// What the update does to the picks that follow SolidCraft names
+    /// (#3915): each followed pick and each pick that could not follow.
+    #[must_use]
+    pub fn follow_report(&self) -> &super::update_model_follow::FollowReport {
+        self.follow.report()
+    }
+
+    /// The re-import phrase for the window: what moved (`changes`), then
+    /// the picks that followed their SolidCraft names and each that could
+    /// not (#3915).
+    #[must_use]
+    pub fn summary(&self) -> String {
+        let moved = format!("{}{}", self.changes().describe(), self.threads.dropped_note());
+        match self.follow.report().describe() {
+            Some(follow) => format!("{moved}; {follow}"),
+            None => moved,
+        }
     }
 }
 
@@ -241,21 +330,24 @@ impl Command for UpdateModel {
         model::set_facets(world, &entity, self.mesh.facets.clone());
         model::set_rev(world, &entity, self.prev_rev + 1);
         crate::mesh_solids::set(world, &entity, self.mesh.solid_ranges());
-        crate::model_fidelity::set_with_cause(world, &entity, self.coarse_mm, self.file_tolerance);
+        crate::model_fidelity::set_with_reason(world, &entity, self.coarse_mm, self.file_tolerance, self.coarse_cause);
         crate::model_fidelity::set_budget(world, &entity, self.facet_budget);
         crate::mesh_open::set(world, &entity, self.hole.as_deref());
         crate::step_source::set(world, &entity, self.step_source.as_deref());
         crate::model_source::set(world, &entity, self.source.as_ref());
+        crate::source_faces::set(world, &entity, self.source_faces.as_ref());
+        crate::brep_faces::set_read(world, &entity, self.brep_faces.as_ref());
+        self.threads.apply(world, &entity);
         // Propagation (M3.1 B): the derived stock's copy is local-frame
         // facets - the very mesh above (SetStock's copy law) - and the
         // stock's own placement is never touched: re-importing a model
         // updates the material it was cut from, it does not move the
         // setup. The re-check at apply time is for redo after a
         // DeleteEntity interleaving, exactly as the model re-spawn above.
-        if self.prev_stock.is_some() {
+        if self.prev_stocks.iter().any(|copy| copy.has_facets()) {
             for stock in stock_copies(world, &self.name) {
                 model::set_facets(world, &stock, self.mesh.facets.clone());
-                crate::model_fidelity::set_with_cause(world, &stock, self.coarse_mm, self.file_tolerance);
+                crate::model_fidelity::set_with_reason(world, &stock, self.coarse_mm, self.file_tolerance, self.coarse_cause);
                 crate::mesh_open::set(world, &stock, self.hole.as_deref());
             }
         }
@@ -266,9 +358,14 @@ impl Command for UpdateModel {
             p.1.write(world, true);
         }
         self.marks.write(world, true);
+        self.ended.write(world, true);
+        self.follow.write(world, true);
+        self.asked.write(world, true);
+        self.wcs.apply(world);
     }
 
     fn invert(&self, world: &World) {
+        self.wcs.invert(world);
         if let Some(entity) = model::find_by_name(world, &self.name) {
             match &self.prev_facets {
                 Some(tris) => model::set_facets(world, &entity, tris.clone()),
@@ -280,26 +377,23 @@ impl Command for UpdateModel {
             }
             model::set_rev(world, &entity, self.prev_rev);
             crate::mesh_solids::set(world, &entity, &self.prev_solids);
-            crate::model_fidelity::set_with_cause(world, &entity, self.prev_coarse_mm, self.prev_file_tolerance);
+            crate::model_fidelity::set_with_reason(world, &entity, self.prev_coarse_mm, self.prev_file_tolerance, self.prev_coarse_cause);
             crate::model_fidelity::set_budget(world, &entity, self.prev_facet_budget);
             crate::mesh_open::set(world, &entity, self.prev_hole.as_deref());
             crate::step_source::set(world, &entity, self.prev_step_source.as_deref());
             crate::model_source::set(world, &entity, self.prev_source.as_ref());
+            crate::source_faces::set(world, &entity, self.prev_source_faces.as_ref());
+            crate::brep_faces::set(world, &entity, self.prev_brep_faces.as_ref());
+            self.threads.invert(world, &entity);
             if let Some(p) = &self.plate {
                 entity.entity_view(world).set(p.0.clone());
                 p.1.write(world, false);
             }
         }
-        if let Some(tris) = &self.prev_stock {
-            for stock in stock_copies(world, &self.name) {
-                model::set_facets(world, &stock, tris.clone());
-                let file_tolerance = model::name_of(world, &stock).and_then(|name| {
-                    self.prev_stock_causes.iter().find(|(saved, _)| saved == &name).map(|(_, cause)| *cause)
-                }).unwrap_or(false);
-                crate::model_fidelity::set_with_cause(world, &stock, self.prev_stock_coarse_mm, file_tolerance);
-                crate::mesh_open::set(world, &stock, self.prev_stock_hole.as_deref());
-            }
-        }
+        self.restore_stock_copies(world);
         self.marks.write(world, false);
+        self.ended.write(world, false);
+        self.follow.write(world, false);
+        self.asked.write(world, false);
     }
 }

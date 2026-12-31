@@ -298,6 +298,7 @@ fn finish_parallel() -> OpParams {
         pass_start: camcraft_app::machining2d::PassStart::Auto,
         stepover: Some(2.0),
         tolerance: 0.05,
+        chord_tolerance: None, stock_to_leave: 0.0,
         clearance_z: Height::fixed(40.0),
         retract_z: None,
         top_z: Height::fixed(10.0),
@@ -313,7 +314,11 @@ fn finish_parallel() -> OpParams {
         pencil_reference: None,
         fill_openings: None,
         waterlines: true,
+        holder_tilt: None,
+        stepdown: None,
         picks: Default::default(),
+        boundary_pass: false,
+        boundary_feed: None,
     }
 }
 
@@ -350,6 +355,9 @@ fn the_finish_family_clips_its_path_to_the_boundary() {
 /// solid, no gouge, the note says the entries ramp; a piece too small
 /// for the ramp (a 5 degree ramp on an 8 mm centre area) refuses by
 /// name, as before.
+///
+/// #8417: with certified ring ramps on vertical walls, waterlines on
+/// (the default) now also succeeds and ramps its clipped row re-entries.
 #[test]
 fn a_clipped_finish_with_a_non_centre_cutting_ball_ramps_its_re_entries_or_refuses_by_name() {
     use camcraft_app::tools::Tool;
@@ -407,7 +415,7 @@ fn trace_params() -> OpParams {
         plunge_feed: 200.0,
         climb: true,
         tilt: None,
-        picks: Default::default(),
+        picks: Default::default(), edge: None,
     }
 }
 

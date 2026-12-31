@@ -14,7 +14,9 @@
 //!   and a quaternion that normalizes (`check_location`), a live setup,
 //!   a change from what is stored. `apply`/`invert` are pure writes.
 //! - **Identity is absence.** An alignment that does nothing is stored
-//!   as `None`, so "As modelled" restores the pre-#326 bytes.
+//!   as `None`, float dust of a turn and its way back included
+//!   (`setup_relative::is_still`), so "As modelled" restores the pre-#326
+//!   bytes.
 //! - **The stock follows like it follows `MoveModel`.** A stock made
 //!   from a part, or the stock of a one-part document, is re-placed by
 //!   the change and rebuilt square to the setup frame (a box or a
@@ -43,7 +45,7 @@ use flecs_ecs::prelude::World;
 
 use crate::commands::fixture::check_location;
 use crate::commands::{Command, CommandError};
-use crate::geometry::{Point3, Triangle, transform_point};
+use crate::geometry::Triangle;
 use crate::model;
 use crate::schema::{Location, SetupDef, StockDef};
 use crate::setup_align::{self, AlignPreset};
@@ -69,8 +71,8 @@ fn change_of(
         None => None,
         Some(a) => {
             let a = check_location(a, "the part alignment")?;
-            let still = a.pos == Point3::ZERO && setup_align::is_identity_rot(a.rot);
-            (!still).then_some(a)
+            // A turn and its way back leaves float dust, not a zero.
+            crate::setup_relative::normalised(a)
         }
     };
     if next == prev {
@@ -84,8 +86,21 @@ struct Step {
     setup: String,
     prev: Option<Location>,
     next: Option<Location>,
+    places: super::turn_places::Changes,
     /// The following stock: entity name, before, after.
     stock: Option<(String, StockState, StockState)>,
+}
+
+/// What the change does to a DXF profile on the setup's stock (#8412).
+fn ride_of(stock: &Option<(String, StockState, StockState)>, prev: Option<Location>, next: Option<Location>) -> Option<super::turn_places::Ride> {
+    let (_, (s0, at0, m0), (s1, at1, m1)) = stock.as_ref()?;
+    Some(super::turn_places::ride(crate::sketch::face_of(s0, *at0, m0, prev), crate::sketch::face_of(s1, *at1, m1, next)))
+}
+
+/// The stock where the change leaves it (setup frame).
+fn left_of(stock: &Option<(String, StockState, StockState)>) -> Option<super::turn_places::Left> {
+    let (name, _, (_, at, mesh)) = stock.as_ref()?;
+    Some((name.clone(), mesh.iter().map(|t| crate::fixture_clash::place(*t, *at)).collect()))
 }
 
 /// Write (or clear) a setup's part alignment.
@@ -94,61 +109,77 @@ pub struct AlignPartToSetup {
     /// #316: the setups linked below this one, re-placed with it (parents
     /// before children).
     carried: Vec<Step>,
+    /// #8281: the origins anchored on a stock that moves, moved with it.
+    follow: super::wcs_follow_stock::WcsFollow,
 }
 
 impl AlignPartToSetup {
     /// Any rigid transform document -> setup frame; `None` clears.
     pub fn new(world: &World, setup: &str, alignment: Option<Location>) -> Result<Self, CommandError> {
-        Self::build(world, setup, alignment, false)
+        Self::build(world, setup, alignment, false, None)
+    }
+
+    /// The alignment that a new link to `parent` gives (#316). The link is not
+    /// in the world yet, and it says which block the setup cuts (#8877).
+    pub(super) fn linking(world: &World, setup: &str, alignment: Option<Location>, parent: &str) -> Result<Self, CommandError> {
+        Self::build(world, setup, alignment, false, Some((setup.to_owned(), Some(parent.to_owned()))))
     }
 
     /// The alignment a locate writes (#561): this setup's square box or
     /// cylinder stock keeps its allowance on each side round the part
     /// (`crate::stock_follow`) instead of re-fitting the turned block.
     pub fn locating(world: &World, setup: &str, alignment: Option<Location>) -> Result<Self, CommandError> {
-        Self::build(world, setup, alignment, true)
+        Self::build(world, setup, alignment, true, None)
     }
 
-    fn build(world: &World, setup: &str, alignment: Option<Location>, square: bool) -> Result<Self, CommandError> {
+    fn build(world: &World, setup: &str, alignment: Option<Location>, square: bool, link: Option<super::turn_places::Link>) -> Result<Self, CommandError> {
         let (prev, next) = change_of(world, setup, alignment)?;
         let stock = following_stock(world, setup, prev, next, square)?;
-        let mut carried = Vec::new();
-        for (child, c_prev, c_next) in crate::setup_relative::carried(world, setup, prev, next) {
-            let follow = |e: CommandError| {
-                let why = match e {
-                    CommandError::Invalid(m) => m,
-                    other => other.to_string(),
-                };
-                CommandError::Invalid(format!(
-                    "setup '{child}' is placed relative to '{setup}' and must follow the change, but {why}"
-                ))
+        let follow = |child: &str, e: CommandError| {
+            let why = match e {
+                CommandError::Invalid(m) => m,
+                other => other.to_string(),
             };
-            let c_next = c_next.map(|a| check_location(a, "the carried part alignment")).transpose().map_err(follow)?;
-            let stock = following_stock(world, &child, c_prev, c_next, false).map_err(follow)?;
-            carried.push(Step { setup: child, prev: c_prev, next: c_next, stock });
+            CommandError::Invalid(format!(
+                "setup '{child}' is placed relative to '{setup}' and must follow the change, but {why}"
+            ))
+        };
+        // Each setup that turns, before any place is read: a block can come from
+        // a setup that turns in the same change (#8877).
+        let mut change = super::turn_places::Next { turned: vec![(setup.to_string(), next)], link, gone: None };
+        let mut children = Vec::new();
+        for (child, c_prev, c_next) in crate::setup_relative::carried(world, setup, prev, next) {
+            let c_next = c_next.map(|a| check_location(a, "the carried part alignment")).transpose().map_err(|e| follow(&child, e))?;
+            change.turned.push((child.clone(), c_next));
+            let stock = following_stock(world, &child, c_prev, c_next, false).map_err(|e| follow(&child, e))?;
+            children.push((child, c_prev, c_next, stock));
         }
-        Ok(AlignPartToSetup { main: Step { setup: setup.to_string(), prev, next, stock }, carried })
+        // Each stock that goes along, before any operation is asked: a setup can cut the
+        // stock of another one that turns (#10144).
+        let left: Vec<_> = std::iter::once(&stock).chain(children.iter().map(|(.., s)| s)).filter_map(left_of).collect();
+        let mut carried = Vec::new();
+        for (child, c_prev, c_next, stock) in children {
+            let places = super::turn_places::Changes::setup(world, &child, &change, ride_of(&stock, c_prev, c_next), &left).map_err(|e| follow(&child, e))?;
+            carried.push(Step { places, setup: child, prev: c_prev, next: c_next, stock });
+        }
+        let places = super::turn_places::Changes::setup(world, setup, &change, ride_of(&stock, prev, next), &left)?;
+        let main = Step { places, setup: setup.to_string(), prev, next, stock };
+        let steps = || std::iter::once(&main).chain(&carried);
+        let rehold = crate::setup_rehold::Rehold {
+            turned: steps().map(|s| (s.setup.as_str(), s.next)).collect(),
+            linked: change.link.as_ref().map(|(name, to)| (name.as_str(), to.as_deref())),
+            stocks: steps().filter_map(|s| s.stock.as_ref()).map(|(n, _, (_, at, tris))| (n.as_str(), &tris[..], *at)).collect(),
+            ..Default::default()
+        };
+        let follow = super::wcs_follow_stock::WcsFollow::after(world, &rehold)?;
+        Ok(AlignPartToSetup { main, carried, follow })
     }
 
     /// The main setup's following stock where the change leaves it
     /// (setup frame) - what a locate's interpenetration check reads.
     #[must_use]
     pub fn moved_stock(&self) -> Vec<(String, Vec<Triangle>)> {
-        self.main
-            .stock
-            .iter()
-            .map(|(name, _, (_, at, mesh))| {
-                let tris = mesh
-                    .iter()
-                    .map(|t| Triangle::new(
-                        transform_point(t.a, at.pos, at.rot),
-                        transform_point(t.b, at.pos, at.rot),
-                        transform_point(t.c, at.pos, at.rot),
-                    ))
-                    .collect();
-                (name.clone(), tris)
-            })
-            .collect()
+        left_of(&self.main.stock).into_iter().collect()
     }
 
     /// How many linked setups this change re-places with it (#316).
@@ -338,12 +369,16 @@ impl Step {
 impl Command for AlignPartToSetup {
     fn apply(&self, world: &World) {
         for step in std::iter::once(&self.main).chain(&self.carried) {
+            step.places.write(world, true);
             step.write(world, step.next, step.stock.as_ref().map(|(_, _, after)| after));
         }
+        self.follow.apply(world);
     }
 
     fn invert(&self, world: &World) {
+        self.follow.invert(world);
         for step in self.carried.iter().rev().chain(std::iter::once(&self.main)) {
+            step.places.write(world, false);
             step.write(world, step.prev, step.stock.as_ref().map(|(_, before, _)| before));
         }
     }

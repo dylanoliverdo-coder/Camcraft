@@ -13,6 +13,8 @@
 //! Each line of a work-turning rotary passes through the WCS origin
 //! (the indexed post's setup law, as the index-swing clause reads it).
 //! A stated non-zero `pivot` or `offset` moves it off: refused (#3127).
+//! Nested rotaries (C in A, #1973) are read about the point where their
+//! real lines meet, C's stated offset from A's pivot placing the A line.
 //! Decisions #3084 and #3100 have the premises and the limits.
 
 use crate::cl::{TiltedFrame, Toolpath};
@@ -45,7 +47,7 @@ fn tilts(a: &AxisLimits) -> bool {
     a.axis.is_none_or(|d| d[0].abs() > 1e-9 || d[1].abs() > 1e-9)
 }
 
-fn multi_axis(params: &OpParams) -> bool {
+pub(super) fn multi_axis(params: &OpParams) -> bool {
     let info = params.kind().info();
     info.section == Section::MultiAxis || info.mode == verify::Mode::Rotary
 }
@@ -56,6 +58,12 @@ fn multi_axis(params: &OpParams) -> bool {
 /// carries a `Tilt`), and the cross drill.
 fn posed_kind(params: &OpParams) -> bool {
     multi_axis(params) || params.tilt().is_some() || matches!(params, OpParams::Drill { cross, .. } if !cross.is_empty())
+}
+
+/// #1973: whether an operation turns the work (the [`posed_kind`]s): on
+/// nested rotaries its fixed steel is judged through the turning chain.
+pub(crate) fn turns_work(params: &OpParams) -> bool {
+    posed_kind(params)
 }
 
 /// The machine's work-turning rotaries (`turns_part == Some(true)`).
@@ -89,6 +97,19 @@ pub(super) fn turn_of(params: &OpParams, mill: bool, rotaries: Option<&[AxisLimi
         )
     };
     if turning.len() >= 2 {
+        // #1973: nested rotaries (C in A) turn the work about the point
+        // where their real lines meet, wherever C's offset puts it.
+        let all: Vec<AxisLimits> = turning.iter().map(|a| (*a).clone()).collect();
+        match crate::fixture_chain::meeting_point(&all, wcs_origin) {
+            Some(Ok(x)) => return Ok(Some(PosedTurn::About { origin: x })),
+            Some(Err(why)) => {
+                return Err(format!(
+                    "{}: {why}, so the first traverse over the work the rotaries turn cannot be judged",
+                    params.kind().info().label
+                ));
+            }
+            None => {}
+        }
         if let Some(a) = turning.iter().find(|a| off_origin(a)) {
             return Err(off(a));
         }
@@ -111,6 +132,51 @@ pub(super) fn turn_of(params: &OpParams, mill: bool, rotaries: Option<&[AxisLimi
             a.name
         )),
     }
+}
+
+/// #7971 audit: why the posed first-traverse law refuses this op's setup
+/// where it reads the turning chain, or None. The law reads the chain -
+/// the nested rotaries' meeting point, #1973 - only for a posed kind on
+/// a machine that reads as a chain (`fixture_chain::chain_of` Chain);
+/// there the work is read through poses of lines that stand for the
+/// unturned part with the zero at the platter centre, so a turned setup,
+/// or one whose zero is not known to be the platter centre
+/// (`fixture_turning::chain_refusal`), is refused by name.
+pub(super) fn chain_read_refusal(
+    world: &flecs_ecs::prelude::World,
+    setup: Option<&str>,
+    params: &OpParams,
+) -> Option<String> {
+    if !posed_kind(params) {
+        return None;
+    }
+    let m = crate::machine::of_setup(world, setup).1?;
+    if !matches!(crate::fixture_chain::chain_of(&m), crate::fixture_chain::ChainRead::Chain(_)) {
+        return None;
+    }
+    let why = crate::fixture_turning::chain_refusal(world, setup)?;
+    Some(format!(
+        "{}: {why}, so the first traverse over the work the rotaries turn cannot be judged",
+        params.kind().info().label
+    ))
+}
+
+/// [`turn_of`] with the chain's own refusal ahead of it (#7971 audit), for
+/// the two live readers that hold the world (the opening-traverse law and
+/// the live recheck); generation stores [`chain_read_refusal`] on the job
+/// at collect, where the world is read.
+pub(super) fn turn_of_chain(
+    world: &flecs_ecs::prelude::World,
+    setup: Option<&str>,
+    params: &OpParams,
+    mill: bool,
+    rotaries: Option<&[AxisLimits]>,
+    wcs_origin: [f64; 3],
+) -> Result<Option<PosedTurn>, String> {
+    if let Some(e) = mill.then(|| chain_read_refusal(world, setup, params)).flatten() {
+        return Err(e);
+    }
+    turn_of(params, mill, rotaries, wcs_origin)
 }
 
 /// #3084: whether the posed law reads this operation on its setup's
@@ -156,11 +222,11 @@ pub(super) struct PostOrder {
 pub(super) const DECLARED_NOTE: &str = "First traverse: judged at the operation's own pose, because the post script declares rotariesBeforeTraverse (it turns the rotaries at the safe Z before the first X/Y traverse) - this script's order is taken at its word";
 
 /// #3100: the setup's post's declaration, read only for an operation
-/// that the posed law would read ([`reads`]). An unknown post, a script
+/// that the posed law ([`reads`]) or the head law (#9727) would read. An unknown post, a script
 /// that does not load, or one that declares nothing reads the strict
 /// way: `first == false`, never looser.
 pub(super) fn post_order(world: &flecs_ecs::prelude::World, setup: Option<&str>, params: &OpParams) -> PostOrder {
-    if !reads(world, setup, params) {
+    if !reads(world, setup, params) && !super::first_traverse_head::tilts_head(world, setup, params) {
         return PostOrder::default();
     }
     let post = crate::setup_mount::post_of(world, setup);
@@ -168,12 +234,23 @@ pub(super) fn post_order(world: &flecs_ecs::prelude::World, setup: Option<&str>,
     PostOrder { first, custom: first && matches!(post, crate::schema::PostRef::File(_)) }
 }
 
+/// [`post_order`] for a program that the script `text` writes, not the
+/// setup's mounted post (#5769: a script given at post time). The live
+/// recheck reads that script's own declaration, so a mount that turns the
+/// rotaries first never clears a verdict for a script that does not.
+pub(super) fn post_order_through(world: &flecs_ecs::prelude::World, setup: Option<&str>, params: &OpParams, text: &str) -> PostOrder {
+    if !reads(world, setup, params) && !super::first_traverse_head::tilts_head(world, setup, params) {
+        return PostOrder::default();
+    }
+    PostOrder { first: declares_first(text), custom: false }
+}
+
 /// The most script texts [`declares_first`] keeps.
 const SEEN_MAX: usize = 32;
 
 /// The declaration of one script text, loaded once per text: the stamp
 /// asks for it on every read, and a script load runs the whole script.
-fn declares_first(text: &str) -> bool {
+pub(super) fn declares_first(text: &str) -> bool {
     use std::collections::HashMap;
     use std::hash::{Hash, Hasher};
     use std::sync::{Mutex, OnceLock};
@@ -200,12 +277,15 @@ fn declares_first(text: &str) -> bool {
 /// The height the post traverses X/Y at, in the path's frame: the higher
 /// of the clearance and the first move's own height (`traverseZ`). A
 /// rotary kind's first move is a radial pose, not that height, so it
-/// reads the clearance alone (the post never traverses under it).
+/// reads the clearance alone (the post never traverses under it). A Drill
+/// that opens with its cycle reads the clearance too (#9585).
 fn traverse_height(path: &Toolpath, params: &OpParams, clearance: f64) -> Option<f64> {
     let z = path.moves.first()?.from.z;
     let rotary = params.kind().info().mode == verify::Mode::Rotary;
+    let posted = super::first_traverse::posted_height(params, z, clearance);
     Some(match (clearance.is_finite(), rotary) {
         (true, true) => clearance,
+        (true, false) if posted < z => posted,
         (true, false) => clearance.max(z),
         (false, _) => z,
     })
@@ -258,7 +338,7 @@ pub(super) fn judge(path: &Toolpath, params: &OpParams, frame: Option<&TiltedFra
     let worked = verify::first_traverse_low_posed(height, &work, up, base, Z_TOL);
     let table = table_top(&turn, posed.fixtures, posed.names, up, base)
         .filter(|t| table_stays(posed.rotaries) && height.is_finite() && height < t - Z_TOL)
-        .map(|top_mm| Warning::FirstTraverseLow { at: 0, height_mm: height, top_mm, fixture: true, tilted: false });
+        .map(|top_mm| Warning::FirstTraverseLow { at: 0, height_mm: height, top_mm, fixture: true, tilted: false, lathe: false });
     let top_of = |w: &Option<Warning>| match w {
         Some(Warning::FirstTraverseLow { top_mm, .. }) => *top_mm,
         _ => f64::NEG_INFINITY,
@@ -277,6 +357,44 @@ pub(super) fn judge(path: &Toolpath, params: &OpParams, frame: Option<&TiltedFra
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cross_drill_enters_the_posed_law_but_an_axial_drill_does_not() {
+        use crate::drilling::{CrossHole, CycleChoice};
+        let rotaries = [AxisLimits { name: "A".into(), rotary: true, axis: Some([1.0, 0.0, 0.0]), turns_part: Some(true), ..Default::default() }];
+        let mut params = OpParams::Drill {
+            clearance_z: super::super::Height::fixed(40.0), retract_z: None,
+            top_z: super::super::Height::fixed(20.0), bottom_z: None,
+            cycle: CycleChoice::Auto, peck: 0.0, dwell: 0.0, feed: 120.0, plunge_feed: 80.0,
+            holes: vec![],
+            cross: vec![CrossHole { origin: Point3::new(10.0, 0.0, 0.0), dir: Point3::new(-1.0, 0.0, 0.0), radius: 2.0, entry_d: 0.0, floor_d: -6.0, through: false }],
+            break_through: None, break_through_from: Default::default(), picks: Default::default(), deep_peck: None,
+        };
+        assert!(!multi_axis(&params) && params.tilt().is_none(), "only the cross-drill branch can admit this kind");
+        let origin = Point3::new(2.0, 3.0, 5.0);
+        assert!(matches!(turn_of(&params, true, Some(&rotaries), [2.0, 3.0, 5.0]),
+            Ok(Some(PosedTurn::Line { origin: o, dir: [1.0, 0.0, 0.0] })) if o == origin));
+        assert!(matches!(turn_of(&params, false, Some(&rotaries), [0.0; 3]), Ok(None)), "not the mill posting order");
+        assert!(matches!(turn_of(&params, true, None, [0.0; 3]), Ok(None)), "no mounted rotary");
+        if let OpParams::Drill { cross, .. } = &mut params {
+            cross.clear();
+        }
+        assert!(matches!(turn_of(&params, true, Some(&rotaries), [0.0; 3]), Ok(None)), "an axial drill is not a posed kind");
+    }
+
+    #[test]
+    fn the_fixed_table_reads_a_single_rotary_line_in_the_paths_height_scale() {
+        // One table rotary, not the two-rotary sphere. The origin and
+        // plane base differ in X and Z; the non-unit up must normalize.
+        let turn = PosedTurn::Line { origin: Point3::new(2.0, 3.0, 5.0), dir: [1.0, 0.0, 0.0] };
+        let table = [FixtureBox { min: Point3::new(-200.0, -200.0, -1e6), max: Point3::new(200.0, 200.0, 7.0) }];
+        let names = [MACHINE_TABLE.to_string()];
+        assert_eq!(table_top(&turn, &table, &names, [0.0, 0.0, 1.0], Point3::ZERO), Some(7.0));
+        // lift = (2-8)*0.6 + (5-20)*0.8 = -15.6; top-o.z = 2.
+        let top = table_top(&turn, &table, &names, [3.0, 0.0, 4.0], Point3::new(8.0, 3.0, 20.0)).expect("table top");
+        assert!((top - (-13.6)).abs() < 1e-12, "{top}");
+        assert_eq!(table_top(&turn, &table, &["vise".into()], [0.0, 0.0, 1.0], Point3::ZERO), None);
+    }
 
     #[test]
     fn the_fixed_table_reads_its_top_in_the_paths_height_scale() {

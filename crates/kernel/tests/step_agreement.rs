@@ -14,6 +14,10 @@
 
 #[path = "step_agreement/rows.rs"]
 mod rows;
+#[path = "step_agreement/step_boundary_sheet.rs"]
+mod step_boundary_sheet;
+#[path = "step_agreement/step_face_order.rs"]
+mod step_face_order;
 mod step_util;
 #[path = "step_agreement/verdict.rs"]
 mod verdict;
@@ -31,9 +35,26 @@ fn models_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/models")
 }
 
-/// Every `.step` / `.stp` file under testdata/models, sorted by name.
-fn step_files() -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(models_dir())
+/// The subdirectories of testdata/models whose STEP files this bench reads
+/// (#4065 review: the EDM test parts; #5189: the two blocks of
+/// `hole_over_opening`), named by their path in ROWS.
+const BENCH_DIRS: &[&str] = &["edm", "hole_over_opening"];
+/// The subdirectories whose STEP files another bench pins: edge_gap is
+/// `step_edge_gap`'s (its files are made to stress one tolerance law);
+/// sheet_gap is `machining_mesh_open`'s and geometry `step_sheet_inner_gap`'s
+/// (a surface model with a crack between two faces, #2909); plate is
+/// `feature_pick`'s (the planar-top pick fixture, #6366); step_assembly is
+/// `step_placement`'s (bodies that an assembly places, #6707).
+const OTHER_BENCH_DIRS: &[&str] = &["edge_gap", "sheet_gap", "plate", "step_assembly"];
+/// Single files of another bench's folder that this bench reads as well,
+/// named by their path in ROWS (#5175 review: a new STEP fixture has its
+/// row here; its tolerance law stays in `step_edge_gap`).
+const BENCH_FILES: &[&str] = &["edge_gap/rim_0p009_inside_wall.step"];
+
+/// The `.step` / `.stp` file names in `dir` (relative to testdata/models,
+/// "" for the top), each with its directory prefix.
+fn step_files_in(dir: &str) -> Vec<String> {
+    std::fs::read_dir(models_dir().join(dir))
         .map(|rd| {
             rd.filter_map(|e| e.ok())
                 .filter_map(|e| e.file_name().into_string().ok())
@@ -41,11 +62,37 @@ fn step_files() -> Vec<String> {
                     let l = n.to_ascii_lowercase();
                     l.ends_with(".step") || l.ends_with(".stp")
                 })
+                .map(|n| if dir.is_empty() { n } else { format!("{dir}/{n}") })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Every `.step` / `.stp` file at the top of testdata/models and in
+/// `BENCH_DIRS`, and the single files of `BENCH_FILES`, sorted by path.
+fn step_files() -> Vec<String> {
+    let mut names = step_files_in("");
+    for d in BENCH_DIRS {
+        names.extend(step_files_in(d));
+    }
+    names.extend(BENCH_FILES.iter().map(|f| f.to_string()));
+    names.sort();
+    names
+}
+
+/// The subdirectories of testdata/models that hold a STEP file.
+fn step_dirs() -> Vec<String> {
+    let mut dirs: Vec<String> = std::fs::read_dir(models_dir())
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter(|e| e.path().is_dir())
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|d| !step_files_in(d).is_empty())
                 .collect()
         })
         .unwrap_or_default();
-    names.sort();
-    names
+    dirs.sort();
+    dirs
 }
 
 struct Reading {
@@ -160,10 +207,18 @@ per_file! {
     step_box => "box.step",
     step_bspline_discontinuous => "bspline_discontinuous.step",
     step_bspline_dome => "bspline_dome.step",
+    step_drum_pocket => "drum_pocket.step",
+    step_edge_gap_rim_0p009_inside_wall => "edge_gap/rim_0p009_inside_wall.step",
+    step_edm_test_2axis => "edm/edm-test-2axis.step",
+    step_edm_test_square => "edm/edm-test-square.step",
+    step_edm_test_taper => "edm/edm-test-taper.step",
     step_empty_list => "empty_list.step",
     step_fig8 => "fig8.step",
     step_fillet_corner => "fillet_corner.step",
+    step_filleted_block => "filleted_block.step",
     step_hole_on_pocket_wall => "hole_on_pocket_wall.step",
+    step_hole_over_opening_blind_over_lower_hole => "hole_over_opening/blind_over_lower_hole.step",
+    step_hole_over_opening_d_bore_through => "hole_over_opening/d_bore_through.step",
     step_lathe_holder_offset => "lathe_holder_offset.step",
     step_modular_clamp_unit => "modular_clamp_unit.step",
     step_modular_lathe_head => "modular_lathe_head.step",
@@ -180,6 +235,7 @@ per_file! {
     step_tool_csys_none => "tool_csys_none.step",
     step_twisted_flank => "twisted_flank.step",
     step_twisted_flank_off => "twisted_flank_off.step",
+    step_twisted_rotor => "twisted_rotor.step",
 }
 
 /// Every STEP fixture has exactly one pinned row, and every row has a
@@ -192,6 +248,11 @@ fn step_files_agree_or_refuse_by_name() {
     let pinned: Vec<&str> = ROWS.iter().map(|r| r.file).collect();
     assert_eq!(files, pinned, "a fixture has no row, or a row has no fixture - re-triage");
     assert_eq!(TESTED, pinned.as_slice(), "every row needs its own test in per_file!");
+    // A new subdirectory of STEP fixtures is read here or named as another bench's.
+    for d in step_dirs() {
+        assert!(BENCH_DIRS.contains(&d.as_str()) || OTHER_BENCH_DIRS.contains(&d.as_str()), "testdata/models/{d} holds STEP files that no bench pins");
+    }
+    assert!(files.iter().any(|f| f.starts_with("edm/")), "the EDM test parts are in the bench");
 }
 
 /// The recorded truck side (#2790) keeps its shape and the findings that

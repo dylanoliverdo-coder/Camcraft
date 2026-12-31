@@ -80,7 +80,7 @@ fn an_unsupported_extension_is_refused_by_name_and_changes_nothing() {
     let before = names(&h);
     let txt = temp_file("ext", "notes.txt", b"hello");
     drop_files(&mut h, &[&txt]);
-    assert!(h.state().state.status.contains("notes.txt is not a model file"), "{}", h.state().state.status);
+    assert!(h.state().state.reason_only_in_card("notes.txt is not a model file"), "{}", h.state().state.status);
     assert_eq!(names(&h), before);
 }
 
@@ -90,7 +90,7 @@ fn several_files_at_once_are_refused_and_change_nothing() {
     let before = names(&h);
     let other = temp_file("multi", "other.stl", b"x");
     drop_files(&mut h, &[&cube_path(), &other]);
-    assert!(h.state().state.status.contains("2 files were dropped"), "{}", h.state().state.status);
+    assert!(h.state().state.reason_only_in_card("2 files were dropped"), "{}", h.state().state.status);
     assert_eq!(names(&h), before);
 }
 
@@ -166,7 +166,7 @@ mod issue_2064_pins {
 
         let f1 = TempTheme::write("radius_font", r#""radius_window": 14, "font_label": 18.0"#);
         theme_set(
-            &h.state_mut().state.world,
+            &mut h.state_mut().state.session_prefs,
             &ThemeRef::File(f1.0.to_string_lossy().into_owned()),
         );
         h.input_mut().hovered_files.push(egui::HoveredFile::default());
@@ -201,7 +201,7 @@ mod issue_2064_pins {
 
         let f2 = TempTheme::write("margin14", r#""window_margin": 14.0"#);
         theme_set(
-            &h.state_mut().state.world,
+            &mut h.state_mut().state.session_prefs,
             &ThemeRef::File(f2.0.to_string_lossy().into_owned()),
         );
         h.run_steps(2);
@@ -219,7 +219,7 @@ mod issue_2064_pins {
         );
 
         h.input_mut().hovered_files.clear();
-        theme_set(&h.state_mut().state.world, &ThemeRef::Dark);
+        theme_set(&mut h.state_mut().state.session_prefs, &ThemeRef::Dark);
         h.run_steps(2);
     }
 }
@@ -272,14 +272,14 @@ fn a_bare_name_drop_with_bad_extension_or_read_error_is_refused_by_name() {
     let before = names(&h);
     drop_bare(&mut h, "notes.txt", Ok(b"hello".to_vec()));
     assert!(
-        h.state().state.status.contains("notes.txt is not a model file"),
+        h.state().state.reason_only_in_card("notes.txt is not a model file"),
         "{}",
         h.state().state.status
     );
     assert_eq!(names(&h), before);
 
     drop_bare(&mut h, "unreadable.stl", Err("browser read error".into()));
-    let said = h.state().state.status.clone();
+    let said = h.state().state.issues_view.reasons.text();
     assert!(
         said.contains("unreadable.stl") && said.contains("browser read error"),
         "{said}"

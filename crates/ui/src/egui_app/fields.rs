@@ -5,15 +5,30 @@
 //! group, and the form helpers re-exported from `layout`.
 //!
 //! Provenance: our own port of the M-c page widgets (egui DragValue /
-//! ComboBox, the vendored egui 0.36 docs); no vendor material involved.
+//! ComboBox, the vendored egui 0.36 docs; number fields since #4603 are
+//! SolidCraft's kit number field); no vendor material involved.
 
-pub(super) use egui::{ComboBox, DragValue, Ui};
+pub(super) use egui::Ui;
 pub(super) use flecs_ecs::prelude::World;
+
+#[path = "fields_numeric.rs"]
+pub(super) mod numeric;
+#[path = "fields_origin.rs"]
+pub(super) mod origin;
+#[path = "fields_owner.rs"]
+pub(super) mod owner;
+#[path = "fields_refused.rs"]
+pub(super) mod refused;
+#[path = "fields_typed_first.rs"]
+pub(super) mod typed_first;
+#[path = "fields_chain_overrides.rs"]
+mod chain_overrides;
+pub(super) use chain_overrides::{sketch_chain_overrides_closed_ui, sketch_chain_overrides_ui};
 
 pub(super) use camcraft_app::machining2d::{ARC_FIT_TOL, FaceHoles, Lead, PocketStrategy, Side};
 pub(super) use camcraft_app::model;
 pub(super) use camcraft_app::operation::{
-    self, ChainOverride, ChainSide, Height, OpParams, SrcRef, Tilt,
+    self, AutoField, ChainOverride, ChainSide, Height, OpParams, OpType, SeedInputs, SrcRef, Tilt, auto_seed,
 };
 pub(super) use camcraft_app::units::{self, Unit};
 
@@ -22,14 +37,14 @@ pub(super) use crate::operations::{
 };
 pub(super) use crate::state::State;
 
-pub(super) use super::heights_page::{HEIGHT_SRC_ID, LEVELS, corner_note, height_editor, retract_hop, retract_radius_hop, retract_note};
+pub(super) use super::heights_page::{HEIGHT_SRC_ID, LEVELS, corner_note, height_editor, radial_row, radial_rows, radius_editor, retract_hop, retract_note, retract_radius_hop};
 pub(super) use super::kind_editors::*;
 pub(super) use super::layout::{
-    CTRL_W, auto_opt, auto_value, button, check_row, consequence, group, hint, list_row, prop_row,
-    radio_pair, small_button,
+    CTRL_W, Look, Seg, auto_opt, auto_value, button, button_enabled, check_row, consequence, drag_row, drag_sized_row, group,
+    hint, list_row, list_row_truncated, prop_row, small_button, small_button_enabled, text_row, kit_segments,
 };
 pub(super) use super::lead_page;
-pub(super) use super::op_tabs::{SEC_FEEDS, SEC_GEO, SEC_HEIGHTS, SEC_LEADS, SEC_MACHINE, SEC_PASSES};
+pub(super) use super::op_tabs::{SEC_ACCURACY, SEC_FEEDS, SEC_GEO, SEC_HEIGHTS, SEC_LEADS, SEC_MACHINE, SEC_PASSES};
 pub(super) use super::params_page::Cx;
 
 /// Lead in/out combo items - the whole `Lead` vocabulary, index order
@@ -64,12 +79,31 @@ pub(crate) fn field(ui: &mut Ui, label: &str) {
     ui.label(label);
 }
 
-pub(crate) fn num(ui: &mut Ui, u: Unit, v: &mut f64) {
-    num_prec(ui, u, v, 4, u.suffix());
+/// [`field`] over one control: the caption names the seam's control that
+/// `add` draws under it (#1119). Nothing visible changes.
+pub(crate) fn captioned<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.add_space(3.0);
+    let lab = ui.label(label);
+    super::layout::named_by(ui, lab.id, add)
 }
 
-/// The unit-lens widget law (M1.1): in mm mode the historical
-/// `DragValue` (speed 0.1, default format), now with the unit as its
+pub(crate) fn num(ui: &mut Ui, u: Unit, v: &mut f64) {
+    num_rect(ui, u, v);
+}
+
+/// Like `num`, with the rectangle of the field.
+pub(super) fn num_rect(ui: &mut Ui, u: Unit, v: &mut f64) -> egui::Rect {
+    num_prec(ui, u, v, 4, u.suffix()).rect
+}
+
+/// Like `num`, with the field's text validity for explicit submit buttons.
+pub(super) fn num_valid(ui: &mut Ui, u: Unit, v: &mut f64) -> bool {
+    let response = num_prec(ui, u, v, 4, u.suffix());
+    !numeric::refused(ui, response.id)
+}
+
+/// The unit-lens widget law (M1.1): in mm mode the historical number
+/// field (speed 0.1, default format; the kit number field since #4603), with the unit as its
 /// suffix. In inch mode the widget works on a display copy -
 /// `units::from_display` puts the world value back on the micron
 /// lattice, so a typed `0.5` stores exactly `12.7`. The drag speed
@@ -78,15 +112,15 @@ pub(crate) fn num(ui: &mut Ui, u: Unit, v: &mut f64) {
 /// rounds a drag toward the nicest number of the SHOWN unit within a
 /// one-pixel radius; because of that speed law the radius is the same
 /// ±0.1 mm in both modes, so the assist is unit-fair.
-fn num_prec(ui: &mut Ui, u: Unit, v: &mut f64, prec: usize, unit: &str) {
-    num_sized(ui, u, v, prec, &format!(" {unit}"), CTRL_W);
+fn num_prec(ui: &mut Ui, u: Unit, v: &mut f64, prec: usize, unit: &str) -> egui::Response {
+    num_sized(ui, u, v, prec, &format!(" {unit}"), CTRL_W)
 }
 
 /// A narrow length field without a unit suffix, for a row of several
 /// under one caption that states the unit (a point's X, Y, Z - #361):
 /// the same lens as [`num`].
-pub(crate) fn num_narrow(ui: &mut Ui, u: Unit, v: &mut f64) {
-    num_sized(ui, u, v, 4, "", NARROW_W);
+pub(crate) fn num_narrow(ui: &mut Ui, u: Unit, v: &mut f64) -> egui::Response {
+    num_sized(ui, u, v, 4, "", NARROW_W)
 }
 
 /// Width of a [`num_narrow`] field, logical px.
@@ -94,7 +128,7 @@ const NARROW_W: f32 = 62.0;
 
 fn num_sized(ui: &mut Ui, u: Unit, v: &mut f64, prec: usize, suffix: &str, width: f32) -> egui::Response {
     let r = num_lens(ui, u, v, prec, suffix, width);
-    ring(ui, r)
+    super::layout::name_by_row(ui, ring(ui, r))
 }
 
 /// #2516: a value field joins the pane's Tab / Enter ring.
@@ -104,31 +138,34 @@ fn ring(ui: &Ui, r: egui::Response) -> egui::Response {
 }
 
 fn num_lens(ui: &mut Ui, u: Unit, v: &mut f64, prec: usize, suffix: &str, width: f32) -> egui::Response {
+    // #5962 slice 2: in a kit row the field fills its share of the column.
+    let width = super::layout::field_width(ui, width);
     let h = ui.spacing().interact_size.y;
     // Long values must overflow forward; add_sized centers overflow and moves the window's origin.
     let layout = egui::Layout::centered_and_justified(ui.layout().main_dir())
         .with_main_align(egui::Align::Min)
         .with_cross_align(egui::Align::Min);
+    let layout = super::layout::number_layout(ui, layout);
     if u == Unit::Millimeters {
+        // #4603: the SolidCraft kit's number field under CamCraft's
+        // numeric commit policy (fields_numeric).
         ui.allocate_ui_with_layout([width, h].into(), layout, |ui| {
-            ui.add(DragValue::new(v).speed(0.1).suffix(suffix))
+            numeric::add(ui, v, numeric::UNBOUNDED, numeric::Field { suffix, ..numeric::Field::new(0.1) })
         })
         .inner
     } else {
-        let mut d = units::to_display(*v, u);
-        let resp = ui.allocate_ui_with_layout([width, h].into(), layout, |ui| {
-            ui.add(
-                DragValue::new(&mut d)
-                    .speed(0.1 / 25.4)
-                    .custom_formatter(move |n, _| format!("{n:.prec$}"))
-                    .suffix(suffix),
-            )
+        origin::kept(ui, v, origin::Slot::Field, 0, |v| format!("{:.prec$}", units::to_display(v, u)), |ui, v| {
+            let mut d = units::to_display(*v, u);
+            let resp = ui.allocate_ui_with_layout([width, h].into(), layout, |ui| {
+                let field = numeric::Field { suffix, decimals: Some(prec), ..numeric::Field::new(0.1 / 25.4) };
+                numeric::add(ui, &mut d, numeric::UNBOUNDED, field)
+            })
+            .inner;
+            if resp.changed() {
+                *v = units::from_display(d, u);
+            }
+            resp
         })
-        .inner;
-        if resp.changed() {
-            *v = units::from_display(d, u);
-        }
-        resp
     }
 }
 
@@ -140,18 +177,43 @@ pub(crate) fn num_by(ui: &mut Ui, u: Unit, v: &mut f64, label: egui::Id) {
 
 /// Feed rates (mm/min stored, in/min shown): same lens, coarser text.
 pub(crate) fn num_feed(ui: &mut Ui, u: Unit, v: &mut f64) {
-    num_prec(ui, u, v, 2, u.feed_suffix());
+    let typed = feed_of_text(ui, u, |ui| {
+        num_prec(ui, u, v, 2, u.feed_suffix());
+    });
+    if let Some(typed) = typed {
+        super::feeds_page::typed_feed(ui, v, typed);
+    }
+}
+
+/// The number of the text that the user commits in the field that `draw` draws, as the field
+/// shows it, also when it is the number that stood there.
+pub(super) fn text_number(ui: &mut Ui, draw: impl FnOnce(&mut Ui)) -> Option<f64> {
+    let typed = numeric::typed_in(ui, draw);
+    numeric::typed_number(ui).filter(|_| typed)
+}
+
+/// [`text_number`] of a feed field, in mm/min. A feed that nobody gave has no number to come
+/// back to (#9636): what the user reads and commits is the feed, not the number behind it.
+pub(super) fn feed_of_text(ui: &mut Ui, u: Unit, draw: impl FnOnce(&mut Ui)) -> Option<f64> {
+    text_number(ui, draw).map(|n| if u == Unit::Millimeters { n } else { units::from_display(n, u) })
 }
 
 fn plain_drag(ui: &mut Ui, v: &mut f64) -> egui::Response {
-    let h = ui.spacing().interact_size.y;
-    let r = ui.add_sized([CTRL_W, h], DragValue::new(v).speed(0.1));
-    ring(ui, r)
+    let size = [super::layout::field_width(ui, CTRL_W), ui.spacing().interact_size.y].into();
+    let field = numeric::Field { size: Some(size), ..numeric::Field::new(0.1) };
+    let r = numeric::add(ui, v, numeric::UNBOUNDED, field);
+    super::layout::name_by_row(ui, ring(ui, r))
 }
 
 /// Rpm, counts, ratios: no lens - these were never millimeters.
 pub(crate) fn num_plain(ui: &mut Ui, v: &mut f64) {
     plain_drag(ui, v);
+}
+
+/// Like `num_plain`, with the field's text validity for explicit submit buttons.
+pub(super) fn num_plain_valid(ui: &mut Ui, v: &mut f64) -> bool {
+    let response = plain_drag(ui, v);
+    !numeric::refused(ui, response.id)
 }
 
 /// [`num`] with an accessible name (#1119), for inline fields without a
@@ -170,28 +232,20 @@ pub(crate) fn num_plain_named(ui: &mut Ui, v: &mut f64, name: &str) {
     named(plain_drag(ui, v), name);
 }
 
-/// [`num`] inside a `prop_row`, named by that row's label (#1119).
+/// [`num`] inside a `prop_row`. Since #1119 slice 3 [`num`] itself takes
+/// the open row's name, so this is the same field.
 pub(crate) fn num_row(ui: &mut Ui, u: Unit, v: &mut f64) {
-    let r = num_sized(ui, u, v, 4, &format!(" {}", u.suffix()), CTRL_W);
-    if let Some(l) = super::layout::row_label_id(ui) {
-        r.labelled_by(l);
-    }
+    num(ui, u, v);
 }
 
-/// [`num_feed`] inside a `prop_row`, named by that row's label (#1119).
+/// [`num_feed`] inside a `prop_row` (the same field, see [`num_row`]).
 pub(crate) fn num_feed_row(ui: &mut Ui, u: Unit, v: &mut f64) {
-    let r = num_sized(ui, u, v, 2, &format!(" {}", u.feed_suffix()), CTRL_W);
-    if let Some(l) = super::layout::row_label_id(ui) {
-        r.labelled_by(l);
-    }
+    num_feed(ui, u, v);
 }
 
-/// [`num_plain`] inside a `prop_row`, named by that row's label (#1119).
+/// [`num_plain`] inside a `prop_row` (the same field, see [`num_row`]).
 pub(crate) fn num_plain_row(ui: &mut Ui, v: &mut f64) {
-    let r = plain_drag(ui, v);
-    if let Some(l) = super::layout::row_label_id(ui) {
-        r.labelled_by(l);
-    }
+    plain_drag(ui, v);
 }
 
 /// Give an input with no visible label a plain-English accessible name
@@ -213,11 +267,11 @@ pub(crate) fn int_range_row<N: egui::emath::Numeric>(
     v: &mut N,
     range: std::ops::RangeInclusive<N>,
 ) {
-    let r = ui.add(DragValue::new(v).range(range));
-    let r = ring(ui, r);
-    if let Some(l) = super::layout::row_label_id(ui) {
-        r.labelled_by(l);
-    }
+    // egui's whole-number drag speed (a quarter step per point); the
+    // field fills its share of a kit row's column (#5962).
+    let size = [super::layout::field_width(ui, ui.spacing().interact_size.x), ui.spacing().interact_size.y].into();
+    let r = numeric::add(ui, v, range, numeric::Field { size: Some(size), ..numeric::Field::new(0.25) });
+    super::layout::name_by_row(ui, ring(ui, r));
 }
 
 /// A lens-free number with its unit as the suffix ("°", "s", "%").
@@ -225,12 +279,10 @@ pub(crate) fn num_unit(ui: &mut Ui, v: &mut f64, unit: &str) {
     unit_drag(ui, v, unit);
 }
 
-/// [`num_unit`] inside a `prop_row`, named by that row's label.
+/// [`num_unit`] inside a `prop_row` (the same field: `value_with_unit`
+/// takes the open row's name).
 pub(crate) fn num_unit_row(ui: &mut Ui, v: &mut f64, unit: &str) {
-    let r = unit_drag(ui, v, unit);
-    if let Some(l) = super::layout::row_label_id(ui) {
-        r.labelled_by(l);
-    }
+    unit_drag(ui, v, unit);
 }
 
 fn unit_drag(ui: &mut Ui, v: &mut f64, unit: &str) -> egui::Response {
@@ -251,6 +303,7 @@ pub(super) fn orientation_editor(ui: &mut Ui, u: Unit, tilt: &mut Option<Tilt>) 
         if let Some(t) = tilt.as_mut() {
             prop_row(ui, "Tool axis A", |ui| num_unit(ui, &mut t.a_deg, "°"));
             prop_row(ui, "Tool axis B", |ui| num_unit(ui, &mut t.b_deg, "°"));
+            super::tilt_pick_row::row(ui); // #6918: A and B from a picked face
             prop_row(ui, "Plane origin X", |ui| num(ui, u, &mut t.origin[0]));
             prop_row(ui, "Plane origin Y", |ui| num(ui, u, &mut t.origin[1]));
             prop_row(ui, "Plane origin Z", |ui| num(ui, u, &mut t.origin[2]));
@@ -262,96 +315,51 @@ pub(super) fn orientation_editor(ui: &mut Ui, u: Unit, tilt: &mut Option<Tilt>) 
 }
 
 /// Combo over `&[&str]` with a usize model (imgui's combo idiom).
-pub(crate) fn combo(ui: &mut Ui, id: &str, idx: &mut usize, names: &[&str]) {
-    let cur = names.get((*idx).min(names.len().saturating_sub(1))).copied().unwrap_or("");
-    ComboBox::from_id_salt(id).width(CTRL_W).selected_text(cur).show_ui(ui, |ui| {
-        for (i, n) in names.iter().enumerate() {
-            ui.selectable_value(idx, i, *n);
-        }
-    });
+pub(crate) fn combo(ui: &mut Ui, id: &str, idx: &mut usize, names: &[&str]) -> egui::Response {
+    combo_with_missing(ui, id, idx, names, None)
 }
+
+/// Optionally show the current label when its index is outside the options.
+/// #655: the SolidCraft kit's dropdown. An index past the list shows the
+/// `missing` label, or the last name when there is none, in egui's combo
+/// (the kit has no free text): a click on any name, the shown one
+/// included, writes its index (#5268). Only a pick writes the model, and
+/// `changed()` compares the model before and after.
+pub(super) fn combo_with_missing(ui: &mut Ui, id: &str, idx: &mut usize, names: &[&str], missing: Option<&str>) -> egui::Response {
+    let before = *idx;
+    if *idx >= names.len() {
+        let label = missing.or_else(|| names.last().copied()).unwrap_or("");
+        // As wide as the kit's dropdown, and with the whole list. A text that is cut shows in full on a hover.
+        let text = ui.painter().layout_no_wrap(label.to_owned(), egui::TextStyle::Button.resolve(ui.style()), ui.visuals().text_color()).size().x;
+        let mut r = super::layout::dropdown(ui, CTRL_W, |ui, w| {
+            let combo = egui::ComboBox::from_id_salt(id).width(w).height(f32::INFINITY).truncate().selected_text(label);
+            combo.show_ui(ui, |ui| names.iter().enumerate().for_each(|(i, n)| { ui.selectable_value(idx, i, *n); })).response
+        });
+        if *idx != before {
+            r.mark_changed();
+        }
+        let room = r.rect.width() - ui.spacing().icon_width - ui.spacing().icon_spacing - 2.0 * ui.spacing().button_padding.x;
+        if text > room {
+            r = r.on_hover_text(label);
+        }
+        return super::layout::name_by_row(ui, r);
+    }
+    let mut pick = *idx;
+    // In a card a dropdown fills the field column, as a field does.
+    let mut r = super::layout::dropdown(ui, CTRL_W, |ui, w| super::layout::kit_dropdown(ui, id, &mut pick, names, w));
+    if pick != *idx && pick < names.len() {
+        *idx = pick;
+    }
+    if *idx != before {
+        r.mark_changed();
+    }
+    super::layout::name_by_row(ui, r)
+}
+
+pub(crate) use super::fields_search::search_combo;
 
 /// Same, for owned name lists (tool/source lists built per frame).
-pub(crate) fn combo_owned(ui: &mut Ui, id: &str, idx: &mut usize, names: &[String]) {
-    let cur: String = names.get((*idx).min(names.len().saturating_sub(1))).cloned().unwrap_or_default();
-    ComboBox::from_id_salt(id).width(CTRL_W).selected_text(cur).show_ui(ui, |ui| {
-        for (i, n) in names.iter().enumerate() {
-            ui.selectable_value(idx, i, n.as_str());
-        }
-    });
-}
-
-/// #1864: Per-chain side and direction overrides for DXF sketch contours.
-pub(super) fn sketch_chain_overrides_ui(
-    ui: &mut Ui,
-    world: &World,
-    src: &SrcRef,
-    overrides: &mut Vec<ChainOverride>,
-) {
-    let infos = crate::frame_cost::time("ui/properties.op.fields.sketch_chain_overrides", || {
-        operation::sketch_chain_infos(world, src)
-    });
-    if infos.is_empty() {
-        return;
-    }
-    group(ui, "Per-chain overrides", None, |ui| {
-        hint(ui, "Override Auto side or cut direction per DXF chain");
-        for (i, info) in infos.iter().enumerate() {
-            let existing = overrides
-                .iter()
-                .position(|o| o.entity == info.entity && o.chain == info.chain);
-            let mut side = existing.and_then(|k| overrides[k].side);
-            let mut reverse = existing.is_some_and(|k| overrides[k].reverse);
-            let auto_tag = if !info.closed {
-                "Centerline"
-            } else {
-                match info.auto_side {
-                    Some(Side::Inside) => "Auto: Inside",
-                    Some(Side::Outside) => "Auto: Outside",
-                    _ => "Auto",
-                }
-            };
-            ui.horizontal(|ui| {
-                ui.label(format!("{} · {} ({auto_tag})", info.label, info.layer));
-                if info.closed {
-                    let mut idx = match side {
-                        None => 0,
-                        Some(ChainSide::Inside) => 1,
-                        Some(ChainSide::Outside) => 2,
-                    };
-                    combo(ui, &format!("c_ov_side_{i}"), &mut idx, &["Auto", "Inside", "Outside"]);
-                    side = match idx {
-                        1 => Some(ChainSide::Inside),
-                        2 => Some(ChainSide::Outside),
-                        _ => None,
-                    };
-                } else {
-                    ui.label("Centerline");
-                    if side.is_some() && small_button(ui, "Clear side").clicked() {
-                        side = None;
-                    }
-                }
-                ui.checkbox(&mut reverse, "Reverse");
-            });
-            match (existing, side, reverse) {
-                (Some(k), None, false) => {
-                    overrides.remove(k);
-                }
-                (Some(k), s, rev) => {
-                    overrides[k].side = s;
-                    overrides[k].reverse = rev;
-                }
-                (None, s, rev) => {
-                    if s.is_some() || rev {
-                        overrides.push(ChainOverride {
-                            entity: info.entity.clone(),
-                            chain: info.chain,
-                            side: s,
-                            reverse: rev,
-                        });
-                    }
-                }
-            }
-        }
-    });
+pub(crate) fn combo_owned(ui: &mut Ui, id: &str, idx: &mut usize, names: &[String]) -> egui::Response {
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    combo(ui, id, idx, &refs)
 }

@@ -180,7 +180,7 @@ pub fn judged(world: &World, entity: &Entity, skip: Option<Entity>) -> bool {
 
 /// Does the model `entity` give the verdict anything to judge - a body
 /// with facets? An empty model is no part (#1094 review).
-fn has_body(world: &World, entity: &Entity) -> bool {
+pub(crate) fn has_body(world: &World, entity: &Entity) -> bool {
     model::facets_of(world, entity).is_some_and(|f| !f.is_empty())
 }
 
@@ -200,6 +200,17 @@ pub fn nothing_judged(world: &World) -> Option<String> {
     Some(format!(
         "nothing is judged as the part: '{name}' is marked raw stock only and the document has no other model with a body - import the finished part, or untick \"{RAW_STOCK_ONLY}\" on the stock page"
     ))
+}
+
+/// Whether a cut has a part to be compared with: a non-fixture model
+/// with a body, other than a raw-stock-only source the verdict already
+/// leaves out. A document with none has no gouge check (#8772).
+#[must_use]
+pub fn has_judged_part(world: &World) -> bool {
+    let skip = stock_only_model(world);
+    model::model_entities(world)
+        .into_iter()
+        .any(|(_, entity)| judged(world, &entity, skip) && has_body(world, &entity))
 }
 
 /// Is `at` inside the model's world bounds (1 mm slack)?
@@ -251,4 +262,22 @@ pub fn gouge_hint(world: &World, at: Option<Point3>) -> Option<String> {
 pub fn raw_stock_only_of(world: &World, setup: Option<&str>) -> Option<bool> {
     let stock = model::find_by_name(world, &crate::setup::stock_entity_name(world, setup))?;
     source_of(world, &stock).map(|(_, marked)| marked)
+}
+
+/// The acknowledged source of one setup's incoming stock. The same
+/// geometry check that excludes the blank from the part verdict still
+/// has to hold, with a separate part left to judge.
+pub(crate) fn incoming_stock_source(world: &World, setup: Option<&str>) -> Option<String> {
+    let source_entity = stock_only_model(world)?;
+    let stock = model::find_by_name(world, &crate::setup::stock_entity_name(world, setup))?;
+    let (source, Mark::Holds) = mark_of(world, &stock)? else {
+        return None;
+    };
+    if model::find_by_name(world, &source) != Some(source_entity) {
+        return None;
+    }
+    let acknowledged = stock.entity_view(world)
+        .try_get::<&StockSourceOnly>(|mark| mark.incoming_stock_print)
+        .flatten()?;
+    (crate::stock_print::print_of(world, &stock) == Some(acknowledged)).then_some(source)
 }

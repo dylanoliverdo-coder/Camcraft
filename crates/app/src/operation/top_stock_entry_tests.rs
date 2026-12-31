@@ -2,7 +2,7 @@
 //! Provenance: synthetic stepped-stock fixture and the real 2D generators.
 
 use super::*;
-use crate::cl::MoveKind;
+use crate::cl::{Move, MoveKind};
 use crate::geometry::{Point3, cube};
 use crate::links::Links;
 use crate::machining2d::{
@@ -98,6 +98,8 @@ fn contour_path(region: &Region, material_top: Option<f64>) -> Toolpath {
             blend_turns: false, blend_radius: None,
             links,
             picks: Default::default(),
+            stock_footprint: None,
+            stock_solid: None,
         },
     )
     .expect("contour")
@@ -159,6 +161,44 @@ fn check_later_region(generate: fn(&Region, Option<f64>) -> Toolpath) {
     assert!(
         !dives_into(&plain, m, &stock, Some(&prior), 3.0),
         "the later entry through previously removed material stays clear"
+    );
+}
+
+/// #7212: a floor pass whose Top is below a wall. The prior stock is
+/// cut to Z0 left of X20 and stands at Z20 from X20 on (a wall, or an
+/// island, beside the pocket). A vertical rapid down to Z12 with the
+/// tool's disc tangent to the wall is the dive the rapid law convicts:
+/// the law reads the column that holds each sample, and the wall's
+/// first column centre is half a cell past the disc.
+#[test]
+fn a_rapid_down_beside_a_wall_above_top_dives_into_it() {
+    let stock = cube(Point3::ZERO, Point3::new(40.0, 40.0, 20.0)).facets.to_vec();
+    let mut prior = Dexel::block(0.0, 0.0, 40.0, 40.0, 20.0, 0.5).expect("prior grid");
+    for iy in 0..prior.ny {
+        for ix in 0..prior.nx {
+            if prior.center(ix, iy).x < 20.0 {
+                prior.lower(ix + iy * prior.nx, 0.0);
+            }
+        }
+    }
+    let down_at = |x: f64| {
+        Toolpath::new(vec![Move::new(
+            MoveKind::Rapid,
+            Point3::new(x, 20.0, 30.0),
+            Point3::new(x, 20.0, 12.0),
+            None,
+        )])
+    };
+    // Tangent: the disc of radius 6 ends at X20, the wall's first
+    // column centre is X20.25.
+    assert!(
+        dives_into(&down_at(14.0), 20.0, &stock, Some(&prior), 6.0),
+        "a rapid down beside the wall's columns is a dive"
+    );
+    // A clear gap of more than half a cell diagonal is air.
+    assert!(
+        !dives_into(&down_at(13.5), 20.0, &stock, Some(&prior), 6.0),
+        "a rapid down with a clear gap to the wall stays a rapid"
     );
 }
 

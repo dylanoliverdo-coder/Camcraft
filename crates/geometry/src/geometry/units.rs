@@ -110,6 +110,42 @@ pub fn from_display(v_shown: f64, unit: Unit) -> f64 {
     }
 }
 
+/// The shown number back to millimeters, without the micron snap of
+/// [`from_display`]: for quantities finer than the lattice and never
+/// stored as geometry, such as a feed per tooth (0.0003 in is 0.00762 mm,
+/// which the snap would round by 5 %).
+#[must_use]
+pub fn from_display_unsnapped(v_shown: f64, unit: Unit) -> f64 {
+    match unit {
+        Unit::Millimeters => v_shown,
+        Unit::Inches => v_shown * MM_PER_INCH,
+    }
+}
+
+/// Millimeters per foot (12 international inches), exact.
+const MM_PER_FOOT: f64 = 12.0 * MM_PER_INCH;
+
+/// A cutting (surface) speed in m/min as the number the widget shows:
+/// m/min in a millimeter document, surface feet per minute (SFM) in an
+/// inch one.
+#[must_use]
+pub fn cutting_speed_to_display(m_per_min: f64, unit: Unit) -> f64 {
+    match unit {
+        Unit::Millimeters => m_per_min,
+        Unit::Inches => m_per_min * 1000.0 / MM_PER_FOOT,
+    }
+}
+
+/// The shown cutting speed ([`cutting_speed_to_display`]'s unit) back to
+/// m/min.
+#[must_use]
+pub fn cutting_speed_from_display(v_shown: f64, unit: Unit) -> f64 {
+    match unit {
+        Unit::Millimeters => v_shown,
+        Unit::Inches => v_shown * MM_PER_FOOT / 1000.0,
+    }
+}
+
 /// Display string for a length, without the suffix (sites add their own).
 /// The precision law: the site's millimeter decimals are kept verbatim
 /// in mm mode - every pre-existing string stays byte-identical - and

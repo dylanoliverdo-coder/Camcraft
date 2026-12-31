@@ -38,6 +38,14 @@ fn every_asset_a_packaging_script_names_exists() {
         p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("package-") && n.ends_with(".sh"))
     }).collect();
     files.push(root.join(".github/workflows/release.yml"));
+    if let Ok(workflows) = std::fs::read_dir(root.join(".github/workflows")) {
+        for entry in workflows.flatten() {
+            let p = entry.path();
+            if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("build-") && n.ends_with(".yml")) {
+                files.push(p);
+            }
+        }
+    }
     for f in &files {
         let Ok(text) = std::fs::read_to_string(f) else { continue };
         for p in asset_paths(&text) {

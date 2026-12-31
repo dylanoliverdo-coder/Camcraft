@@ -102,6 +102,7 @@ fn create_adds_each_operation_as_one_undo_step() {
             }
         }
         assert_eq!(op.tool, TOOL);
+        assert_eq!(camcraft_app::open_feeds::of(&state.world, &e), camcraft_app::open_feeds::OpenFeeds::BOTH);
         assert!(matches!(&state.ui_target, UiTarget::Operation(n) if *n == name), "its page opens");
         state.pending.push_back(CommandKind::Undo);
         state.drain_actions();

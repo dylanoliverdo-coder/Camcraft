@@ -106,7 +106,7 @@ pub(super) fn judge_bar_feeds(params: &OpParams, path: &Toolpath, cx: &Meridian,
             v => v,
         };
         if let Some(part) = verdict {
-            warns.push(Warning::ShankHit { at: i, part });
+            warns.push(Warning::ShankHit { at: i, part, point: None, short_mm: 0.0 });
         }
     }
 }

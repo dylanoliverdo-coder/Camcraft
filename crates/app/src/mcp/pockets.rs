@@ -49,6 +49,7 @@ fn pocket_view(w: &flecs_ecs::prelude::World, model_name: &str, i: usize, p: &Po
         "area": fnum(p.area),
         "boundary": p.boundary.iter().map(|q| pt(*q)).collect::<Vec<_>>(),
         "islands": p.islands,
+        "holes": p.holes,
         "min_corner_radius": p.min_corner_radius.map(fnum),
         "open_spans": p.open_spans.iter().map(|s| json!([pt(s[0]), pt(s[1])])).collect::<Vec<_>>(),
         "slot": p.slot.map(|s| json!({
@@ -73,8 +74,8 @@ fn index_of(a: &Map<String, Value>, count: usize) -> Result<Option<usize>, Strin
 pub(super) fn detect_pockets(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> {
     let name = req_str(a, "model")?;
     req_model(env, name)?;
-    let found = recognize::pockets_of(&env.world, name)?;
-    let rows: Vec<Value> = found.iter().enumerate().map(|(i, p)| pocket_view(&env.world, name, i, p)).collect();
+    let found = recognize::pockets_of(env.session.world(), name)?;
+    let rows: Vec<Value> = found.iter().enumerate().map(|(i, p)| pocket_view(env.session.world(), name, i, p)).collect();
     let mut out = json!({ "model": name, "frame": "world", "count": found.len(), "features": rows });
     let pick = index_of(a, found.len())?;
     let tool = opt_str(a, "tool")?;
@@ -87,9 +88,9 @@ pub(super) fn detect_pockets(env: &mut Env, a: &Map<String, Value>) -> Result<Va
     };
     let tool = tool.ok_or("\"tool\" is required with \"create\"")?;
     let p = found.get(i).ok_or_else(|| format!("no recognised feature {i}"))?;
-    let plan = recognize::plan_operation(&env.world, p, tool, op_name)?;
-    let cmd = CreateOperation::new(&env.world, &plan.name, tool, plan.src, plan.params).map_err(|e| e.to_string())?;
-    env.history.execute(&env.world, cmd);
+    let plan = recognize::plan_operation(env.session.world(), p, tool, op_name)?;
+    let cmd = CreateOperation::new(env.session.world(), &plan.name, tool, plan.src, plan.params).map_err(|e| e.to_string())?;
+    env.session.execute(crate::commands::WithOpenFeeds::new(cmd, &plan.name, crate::open_feeds::OpenFeeds::BOTH));
     out["created"] = json!({ "operation": plan.name, "kind": plan.label, "feature": i, "status": "never" });
     Ok(out)
 }

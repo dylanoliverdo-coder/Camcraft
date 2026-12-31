@@ -150,9 +150,11 @@ fn arm_axis(harness: &mut Harness<'static, ShellUi>, mode: &str) {
     }
     crate::actions::target(
         &mut harness.state_mut().state,
-        UiTarget::SetupNode("Setup1".into(), crate::state::SetupPage::Settings),
+        UiTarget::Wcs,
     );
     harness.run();
+    harness.get_by_label(mode).scroll_to_me();
+    harness.run_steps(4);
     harness.get_by_label(mode).click();
     harness.run();
     assert!(crate::axis_pick::collecting(&harness.state().state), "{mode} arms +Y");
@@ -276,7 +278,7 @@ fn locate_and_points_drafts_take_box_corners_as_points() {
         st.history.execute(&st.world, tag);
     }
     show_setup(&mut harness, crate::state::SetupPage::Fixtures);
-    harness.get_by_label("Locate part…").click();
+    crate::egui_app::fixture_menu_util::item_menu(&mut harness, "vise", "Locate part…");
     harness.run();
     assert_eq!(harness.state().state.geo_pick, GeoPick::Face, "the locate draft arms in Face mode");
     // #2173: the setup has a stock, so the draft holds it by default;
@@ -293,7 +295,9 @@ fn locate_and_points_drafts_take_box_corners_as_points() {
     );
     crate::locate_pick::disarm(&mut harness.state_mut().state);
 
-    show_setup(&mut harness, crate::state::SetupPage::Settings);
+    crate::actions::target(&mut harness.state_mut().state, UiTarget::Wcs);
+    harness.run();
+    menu_acts::choose(&mut harness, "Axes", "Points");
     crate::points_pick::arm(&mut harness.state_mut().state, "Setup1");
     let geo_before = harness.state().state.op_ui.geo.clone();
     for c in [[0.0, 0.0, 30.0], [60.0, 0.0, 30.0], [60.0, 60.0, 30.0]] {

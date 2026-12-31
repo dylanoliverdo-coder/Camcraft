@@ -12,7 +12,7 @@
 
 use std::path::PathBuf;
 
-use camcraft_kernel::machining_mesh::{MeshRefusal, judge_stats, machining_mesh};
+use camcraft_kernel::machining_mesh::{MeshRefusal, judge_stats, judge_stats_within, machining_mesh};
 use camcraft_kernel::mesh_deviation::{self, analytic_distance};
 use camcraft_kernel::solidcore_impl::SolidcoreKernel;
 use camcraft_kernel::solidcore_step::{StepSolid, import_step};
@@ -156,6 +156,161 @@ fn machining_mesh_is_watertight_and_within_tolerance() {
     }
 }
 
+/// #4200: `planned()` probes a pass it could replan. A probe sweep that
+/// never stops must hand back the full sweep's figure exactly; a sweep
+/// that stops must hand back a lower bound of it, over its limit. The
+/// replan and refusal branches then take the full sweep's side.
+#[test]
+fn a_probe_sweep_matches_the_full_sweep_on_a_pass_and_bounds_it_on_a_stop() {
+    let s = solid("Milling-test.step");
+    let record = &s.record;
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for v in &record.vertices {
+        for (i, c) in v.point.into_iter().enumerate() {
+            lo[i] = lo[i].min(c);
+            hi[i] = hi[i].max(c);
+        }
+    }
+    let size = (0..3).map(|i| (hi[i] - lo[i]).powi(2)).sum::<f64>().sqrt();
+    let (plan, _stats) = solidcore_tess::plan(record, &MeshTolerance::chord(0.02), size)
+        .expect("Milling-test must plan at a 0.02 mm chord");
+    let stop = CancelToken::new();
+    let full = mesh_deviation::measure_within(&plan, record, 0.1, &stop).expect("the full sweep must measure every face");
+    let passed = mesh_deviation::measure_probe(&plan, record, 0.1, 0.05, &stop).expect("a probe that never stops must measure");
+    assert_eq!(passed, full, "a probe sweep that never stops must hand back the full figure");
+    let limit = full.largest() * 0.5;
+    // #4632: the fourth argument is the snap added before judging, not the
+    // old cutoff. `tol - snap` is the same cutoff, so this stop is unchanged.
+    let stopped = mesh_deviation::measure_probe(&plan, record, 0.1, 0.1 - limit, &stop).expect("a probe that stops must hand back its part");
+    assert!(stopped.largest() > limit, "the stop figure must be over its limit: {stopped:?}");
+    assert!(stopped.largest() <= full.largest(), "the stop figure must bound the full figure from below");
+    assert!(stopped.samples < full.samples, "the stop must spend less of the sweep: {} of {}", stopped.samples, full.samples);
+}
+
+/// #4632: `bound > tol - snap` and `bound + snap > tol` are not equivalent
+/// in floating point. At this boundary the old stop test fired, but
+/// `bound + snap` rounded to exactly `tol`, so `judged > tol` was false and
+/// the replan branch was skipped: a mesh with a partial deviation report
+/// could be handed out. The production predicate must not stop here.
+#[test]
+fn a_probe_must_not_stop_at_the_snap_rounding_boundary() {
+    let tol = 1.0_f64;
+    let snap = camcraft_kernel::mesh_weld::SNAP_MOVE_MM;
+    let cutoff = tol - snap; // 0.999999998267949164
+    let boundary = f64::from_bits(cutoff.to_bits() + 1); // 0.999999998267949275
+    assert!(boundary > cutoff, "the boundary is one ULP past the old cutoff");
+    assert_eq!(boundary + snap, tol, "the old judged test saw exactly the tolerance");
+    assert!(
+        !mesh_deviation::probe_is_over(boundary, tol, snap),
+        "the exact stop predicate must not stop at the rounding boundary"
+    );
+    assert!(
+        mesh_deviation::probe_is_over(tol + snap, tol, snap),
+        "a bound past tolerance must still stop the probe"
+    );
+}
+
+/// #4632: a face whose bound sits exactly at the tolerance, with a snap
+/// too small to change its judged figure, must not stop the probe. It must
+/// keep going to a later face whose deviation is over tolerance and stop
+/// there, with a judged figure that actually exceeds the tolerance.
+#[test]
+fn a_probe_keeps_going_to_an_over_tolerance_face_after_a_boundary_face() {
+    let s = solid("box.step");
+    let (plan, _) = solidcore_tess::plan(&s.record, &MeshTolerance::chord(TOL), 1.8)
+        .expect("box.step must plan at the app chord");
+    let mut at_tol = s.record.clone();
+    offset_plane(&mut at_tol, 0, 0.1);
+    // Measure face 0 with a loose tolerance so refinement cannot move its
+    // bound; that bound becomes this probe's tolerance.
+    let tol = mesh_deviation::measure_within(&plan, &at_tol, 10.0, &CancelToken::new())
+        .expect("boundary face must measure")
+        .largest();
+    let snap = tol * 2f64.powi(-60); // far below half an ULP of `tol`
+    assert_eq!(tol + snap, tol, "the snap must not change the judged figure");
+    assert!(!mesh_deviation::probe_is_over(tol, tol, snap), "the boundary face must not stop the probe");
+
+    let mut over = at_tol.clone();
+    offset_plane(&mut over, 5, 0.4);
+    let d = mesh_deviation::measure_probe(&plan, &over, tol, snap, &CancelToken::new())
+        .expect("the probe must measure");
+    assert!(d.largest() > tol, "the later face must stop the probe: {d:?}");
+    assert!(mesh_deviation::probe_is_over(d.largest(), tol, snap));
+    assert_eq!(d.worst_face, Some(5), "the probe must reach the over-tolerance face");
+}
+
+/// #4200 (review round 2): the probe's break on an error is the serial
+/// sweep's break condition. An error at plan index `k` is returned unless
+/// the faces before `k` already trip the acceptance expression. A face
+/// that errors at index 0 can never be absorbed by a later face's trip:
+/// the serial sweep would have met the error first. Without this, a probe
+/// could hand back `Deviation::default()` for a plan it never finished -
+/// an unmeasured mesh accepted.
+#[test]
+fn a_probe_returns_the_error_of_the_first_plan_face_even_when_a_later_face_trips() {
+    let s = solid("spline_revolved.step");
+    let (mut plan, _) = solidcore_tess::plan(&s.record, &MeshTolerance::chord(TOL), 1.8)
+        .expect("spline_revolved.step must plan at the app chord");
+    // The error face goes to plan index 0. The cheapest face to measure is
+    // picked, so its error is in hand long before the later faces reach
+    // their trip.
+    let err_at = plan
+        .faces
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, f)| f.uv.len())
+        .map(|(i, _)| i)
+        .expect("the fixture has faces");
+    plan.faces.swap(0, err_at);
+    let bad = plan.faces[0].face;
+    // Premise: on the clean plan, a later face trips the acceptance
+    // expression at this tolerance, and it is not the error face.
+    let tol = TOL;
+    let snap = camcraft_kernel::mesh_weld::SNAP_MOVE_MM;
+    let stop = CancelToken::new();
+    let trip = mesh_deviation::measure_probe(&plan, &s.record, tol, snap, &stop)
+        .expect("the clean plan must measure");
+    assert!(
+        mesh_deviation::probe_is_over(trip.largest(), tol, snap),
+        "premise: a later face must trip at this tolerance: {:?}",
+        trip
+    );
+    assert_ne!(
+        trip.worst_face,
+        Some(bad),
+        "premise: the tripping face must not be the error face"
+    );
+    // A triangle that names a node the face does not have: `BadIndex`, met
+    // at the face's first triangle, before any over flag can matter.
+    plan.faces[0].triangles[0] = [u32::MAX, 0, 1];
+    let probe = mesh_deviation::measure_probe(&plan, &s.record, tol, snap, &stop)
+        .expect_err("the probe must return the first face's error, not a partial figure");
+    let full = mesh_deviation::measure_within(&plan, &s.record, tol, &stop)
+        .expect_err("the full sweep must refuse the same plan");
+    assert_eq!(probe, full, "the probe's error is the full sweep's error");
+    assert!(
+        matches!(probe, mesh_deviation::Unmeasured::BadIndex { face } if face == bad),
+        "the error is the first plan face's BadIndex: {probe:?}"
+    );
+}
+
+/// Move one face's plane along its normal by `mm`, leaving the plan and the
+/// other record faces untouched (the analytic measure reads the record).
+fn offset_plane(record: &mut solidcore_record::brep::Brep, face: usize, mm: f64) {
+    let solidcore_record::brep::Surface::Plane { origin, u_axis, v_axis } = &mut record.faces[face].surface else {
+        panic!("box.step face {face} is not a plane")
+    };
+    let n = [
+        u_axis[1] * v_axis[2] - u_axis[2] * v_axis[1],
+        u_axis[2] * v_axis[0] - u_axis[0] * v_axis[2],
+        u_axis[0] * v_axis[1] - u_axis[1] * v_axis[0],
+    ];
+    let len = n.iter().map(|c| c * c).sum::<f64>().sqrt();
+    for i in 0..3 {
+        origin[i] += n[i] * mm / len;
+    }
+}
+
 #[test]
 fn a_bad_tolerance_or_a_spent_time_bound_is_refused_by_name() {
     let s = solid("box.step");
@@ -258,6 +413,71 @@ fn every_planner_shortfall_is_a_refusal_or_a_note() {
         Ok(notes) => assert_eq!(notes.len(), 3, "{notes:?}"),
         Err(e) => panic!("{e}"),
     }
+}
+
+/// A plan made finer than the tolerance asked for is judged against the
+/// tolerance asked: a face or an edge over the finer tolerance it was
+/// planned to is a note where it lies within the one asked, and a refusal
+/// where it does not, or where a middle could not be measured.
+#[test]
+fn a_finer_plan_is_judged_against_the_tolerance_asked() {
+    // Planned to 0.01 mm for a mesh asked at 0.02 mm; 0.012 mm off.
+    let (planned, asked) = (0.01, 0.02);
+    let face = |sag, unmeasured| OverTolerance {
+        face: 2,
+        sag,
+        unmeasured,
+        tol: planned,
+        within: false,
+        caps: vec![],
+    };
+    let edge = |sag| CappedEdge {
+        edge: 5,
+        cap: EdgeCap::Nodes,
+        sag,
+        excess: 4.0,
+        tol: planned,
+        within: false,
+    };
+    let of_face = |o| PlanStats {
+        over_tolerance: vec![o],
+        ..PlanStats::default()
+    };
+    let of_edge = |c| PlanStats {
+        edges_capped: vec![c],
+        ..PlanStats::default()
+    };
+    // Judged at its own plan tolerance, each is the refusal it always was.
+    assert!(matches!(judge_stats(&of_face(face(0.012, 0))), Err(MeshRefusal::FaceCapped { face: 2, .. })));
+    assert!(matches!(judge_stats(&of_edge(edge(0.012))), Err(MeshRefusal::EdgeCapped { edge: 5, .. })));
+    // Within the tolerance asked: a note that names the face, its sag, the
+    // chord it was planned to and the tolerance asked.
+    match judge_stats_within(&of_face(face(0.012, 0)), asked) {
+        Ok(notes) => assert_eq!(
+            notes,
+            ["face 2: 1.200e-2 mm off at the 1e-2 mm chord it was planned finer to, within the 2e-2 mm asked"]
+        ),
+        Err(e) => panic!("{e}"),
+    }
+    match judge_stats_within(&of_edge(edge(0.012)), asked) {
+        Ok(notes) => assert_eq!(notes.len(), 1, "{notes:?}"),
+        Err(e) => panic!("{e}"),
+    }
+    // Exactly the tolerance asked is within it.
+    assert!(judge_stats_within(&of_face(face(asked, 0)), asked).is_ok());
+    // Past the tolerance asked, or with a middle not measured: refused by
+    // name, with the tolerance asked - never the finer one of the plan.
+    assert!(matches!(
+        judge_stats_within(&of_face(face(0.0201, 0)), asked),
+        Err(MeshRefusal::FaceCapped { face: 2, sag, tol }) if sag == 0.0201 && tol == asked
+    ));
+    assert!(matches!(
+        judge_stats_within(&of_edge(edge(0.0201)), asked),
+        Err(MeshRefusal::EdgeCapped { edge: 5, sag, tol }) if sag == 0.0201 && tol == asked
+    ));
+    assert!(matches!(judge_stats_within(&of_face(face(0.012, 1)), asked), Err(MeshRefusal::FaceCapped { .. })));
+    // A NaN sag is never within.
+    assert!(matches!(judge_stats_within(&of_face(face(f64::NAN, 0)), asked), Err(MeshRefusal::FaceCapped { .. })));
 }
 
 /// The deviation measure sees a moved edge node (parametric) and a surface

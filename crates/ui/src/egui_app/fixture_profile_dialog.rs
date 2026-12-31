@@ -9,13 +9,12 @@ use camcraft_app::units::Unit;
 
 use crate::state::{CommandKind, FixtureProfileDraft, ProfileKindChoice};
 
-use super::fields::{num_by, num_named, num_plain_by, num_plain_named};
+use super::fields::{num_by, num_plain_row, num_row};
+use super::layout::prop_row;
 
-/// Outcome returned by [`body`] to the modal shell.
+/// Outcome returned by [`body`] to the library window.
 pub(super) enum ProfileDialogAct {
     LoadDxf,
-    Insert(Box<CommandKind>),
-    Close,
 }
 
 /// Shared axis picker (`X`, `Y`, `Z`) for extruded profiles and STEP derive.
@@ -29,6 +28,11 @@ pub(super) fn axis_picker(ui: &mut Ui, id_salt: &str, axis: &mut ExtrudeAxis) {
     });
 }
 
+/// #5960: the vertex rows on the kit `Grid`, shared by the dialog and the
+/// profile fixture's row.
+#[path = "fixture_points_grid.rs"]
+pub(crate) mod points;
+
 /// Editable table of `(z, r, bulge)` vertices for a spun half-profile.
 pub(super) fn spun_points_editor(
     ui: &mut Ui,
@@ -36,30 +40,7 @@ pub(super) fn spun_points_editor(
     id_salt: &str,
     points: &mut Vec<camcraft_app::fixture_profile::SpunPoint>,
 ) {
-    let mut remove_idx: Option<usize> = None;
-    egui::Grid::new(id_salt).num_columns(5).show(ui, |ui| {
-        ui.strong("#");
-        ui.strong("Z");
-        ui.strong("R");
-        ui.strong("Bulge");
-        ui.label("");
-        ui.end_row();
-        let can_remove = points.len() > 2;
-        for (i, pt) in points.iter_mut().enumerate() {
-            let n = i + 1;
-            ui.label(format!("{n}"));
-            num_named(ui, u, &mut pt.z, &format!("{id_salt} Z {n}"));
-            num_named(ui, u, &mut pt.r, &format!("{id_salt} R {n}"));
-            num_plain_named(ui, &mut pt.bulge, &format!("{id_salt} bulge {n}"));
-            if ui.add_enabled(can_remove, egui::Button::new("Remove").small()).clicked() {
-                remove_idx = Some(i);
-            }
-            ui.end_row();
-        }
-    });
-    if let Some(i) = remove_idx {
-        points.remove(i);
-    }
+    points::show(ui, id_salt, points, u);
     if ui.small_button("Add point").clicked() {
         let next = points.last().copied().unwrap_or(camcraft_app::fixture_profile::SpunPoint::line(0.0, 0.0));
         points.push(camcraft_app::fixture_profile::SpunPoint::line(next.z + 10.0, next.r));
@@ -73,30 +54,7 @@ pub(super) fn extruded_points_editor(
     id_salt: &str,
     points: &mut Vec<camcraft_app::fixture_profile::ProfilePoint>,
 ) {
-    let mut remove_idx: Option<usize> = None;
-    egui::Grid::new(id_salt).num_columns(5).show(ui, |ui| {
-        ui.strong("#");
-        ui.strong("U");
-        ui.strong("V");
-        ui.strong("Bulge");
-        ui.label("");
-        ui.end_row();
-        let can_remove = points.len() > 3;
-        for (i, pt) in points.iter_mut().enumerate() {
-            let n = i + 1;
-            ui.label(format!("{n}"));
-            num_named(ui, u, &mut pt.u, &format!("{id_salt} U {n}"));
-            num_named(ui, u, &mut pt.v, &format!("{id_salt} V {n}"));
-            num_plain_named(ui, &mut pt.bulge, &format!("{id_salt} bulge {n}"));
-            if ui.add_enabled(can_remove, egui::Button::new("Remove").small()).clicked() {
-                remove_idx = Some(i);
-            }
-            ui.end_row();
-        }
-    });
-    if let Some(i) = remove_idx {
-        points.remove(i);
-    }
+    points::show(ui, id_salt, points, u);
     if ui.small_button("Add point").clicked() {
         let next = points.last().copied().unwrap_or(camcraft_app::fixture_profile::ProfilePoint::line(0.0, 0.0));
         points.push(camcraft_app::fixture_profile::ProfilePoint::line(next.u + 10.0, next.v));
@@ -144,40 +102,49 @@ pub(super) fn body(
         });
     }
     ui.add_space(4.0);
-    egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| match d.kind {
+    // #5960: the kit rows are taller than the old ones; 180 hid "Add point".
+    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| match d.kind {
         ProfileKindChoice::Spun => spun_points_editor(ui, u, "profile-dlg-spun", &mut d.spun_points),
         ProfileKindChoice::Extruded => {
             extruded_points_editor(ui, u, "profile-dlg-ext", &mut d.extrude_points)
         }
     });
     ui.add_space(4.0);
-    egui::Grid::new("profile-dlg-place").num_columns(2).show(ui, |ui| {
-        for (k, axis) in ["Origin X", "Origin Y", "Origin Z"].iter().enumerate() {
-            let l = ui.label(*axis);
-            num_by(ui, u, &mut d.pos[k], l.id);
-            ui.end_row();
-        }
-        let l = ui.label("Turn about Z (yaw)");
-        num_plain_by(ui, &mut d.yaw_deg, l.id);
-        ui.end_row();
-    });
+    for (k, axis) in ["Origin X", "Origin Y", "Origin Z"].iter().enumerate() {
+        prop_row(ui, axis, |ui| num_row(ui, u, &mut d.pos[k]));
+    }
+    prop_row(ui, "Turn about Z (yaw)", |ui| num_plain_row(ui, &mut d.yaw_deg));
     if let Some(err) = &d.error {
         super::error_text::error_text(ui, ui.visuals().error_fg_color, err);
     }
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        if ui.button("Insert").clicked() {
-            act = Some(ProfileDialogAct::Insert(Box::new(CommandKind::InsertProfileFixture {
-                setup: (!d.setup.is_empty()).then(|| d.setup.clone()),
-                name: d.name.clone(),
-                profile: d.active_profile(),
-                pos: d.pos,
-                yaw_deg: d.yaw_deg,
-            })));
-        }
-        if ui.button("Cancel").clicked() {
-            act = Some(ProfileDialogAct::Close);
-        }
-    });
     act
+}
+
+/// The footer's Insert command for this draft.
+#[must_use]
+pub(crate) fn insert_command(d: &FixtureProfileDraft) -> CommandKind {
+    CommandKind::InsertProfileFixture {
+        setup: (!d.setup.is_empty()).then(|| d.setup.clone()),
+        name: d.name.clone(),
+        profile: d.active_profile(),
+        pos: d.pos,
+        yaw_deg: d.yaw_deg,
+    }
+}
+
+/// The footer's Insert, #5960: a value still being typed in a vertex cell
+/// lands as Enter would; text that is no length refuses the insert by the
+/// cell's name (the editor line of the dialog, nothing is inserted).
+pub(crate) fn settled_insert(ctx: &egui::Context, u: Unit, d: &mut FixtureProfileDraft) -> Option<CommandKind> {
+    let settled = match d.kind {
+        ProfileKindChoice::Spun => points::settle(ctx, "profile-dlg-spun", &mut d.spun_points, u),
+        ProfileKindChoice::Extruded => points::settle(ctx, "profile-dlg-ext", &mut d.extrude_points, u),
+    };
+    match settled {
+        Ok(()) => Some(insert_command(d)),
+        Err(why) => {
+            d.error = Some(format!("profile not inserted: {why}"));
+            None
+        }
+    }
 }

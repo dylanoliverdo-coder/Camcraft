@@ -3,11 +3,20 @@
 //! Provenance: our own domain model, following the same command pattern
 //! as the import/stock siblings.
 
+use camcraft_tools::tool_name::{Named, refusal_of};
 use flecs_ecs::prelude::World;
 
 use crate::commands::CommandError;
 use crate::model;
 use crate::operation::{self, OpParams, SrcRef};
+
+/// The name door (#8065): an operation has a name, with no control character.
+pub(super) fn name_gate(name: &str) -> Result<(), CommandError> {
+    if name.is_empty() {
+        return Err(CommandError::Invalid("operation name must not be empty".into()));
+    }
+    refusal_of(Named::Operation, name).map_or(Ok(()), |why| Err(CommandError::Invalid(why)))
+}
 
 /// The source door: the source names something an operation can stand
 /// on, and (#1862) the profile law has nothing against this kind on it.
@@ -16,26 +25,54 @@ pub(super) fn valid_src(world: &World, setup: Option<&str>, src: &SrcRef, params
     sketch_gate(world, setup, src, params)
 }
 
+/// Boundary features are a separate selection, never the cutting source.
+pub(super) fn valid_boundary_src(world: &World, setup: Option<&str>, src: &SrcRef, params: &OpParams) -> Result<(), CommandError> {
+    src_exists(world, setup, src)?;
+    crate::operation::boundary_sketch::gate(world, setup, src, params).map_err(CommandError::Invalid)
+}
+
 /// The profile law (#1862, `crate::sketch_model`): a DXF profile is a
 /// source for the 2D cut kinds of its own setup only, and a 3D kind
 /// refuses a setup whose model is virtual. For the doors that change the
 /// kind or the setup without a new source.
 pub(in crate::commands) fn sketch_gate(world: &World, setup: Option<&str>, src: &SrcRef, params: &OpParams) -> Result<(), CommandError> {
+    profile_gate(world, setup, src, params)?;
+    chamfer_pick_source_gate(world, src, params)
+}
+
+fn profile_gate(world: &World, setup: Option<&str>, src: &SrcRef, params: &OpParams) -> Result<(), CommandError> {
     match crate::sketch_model::source_problem(world, setup, src, params) {
         Some(why) => Err(CommandError::Invalid(why)),
         None => Ok(()),
     }
 }
 
+pub(super) fn chamfer_pick_source_gate(world: &World, src: &SrcRef, params: &OpParams) -> Result<(), CommandError> {
+    if let OpParams::Chamfer2D { picks, .. } = params
+        && !picks.is_empty()
+        && operation::is_sketch_chamfer(world, src, params)
+    {
+        return Err(CommandError::Invalid(
+            "2D Chamfer: start and exit points require closed model boundaries; clear them to cut a sketch".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn src_exists(world: &World, setup: Option<&str>, src: &SrcRef) -> Result<(), CommandError> {
     match src {
+        SrcRef::Stock if crate::setup_stock::uses_carried_stock(world, setup) => {
+            if crate::setup_stock::carried_origin_has_stock(world, setup) {
+                Ok(())
+            } else {
+                Err(CommandError::Invalid("no stock: set up stock first".into()))
+            }
+        }
         SrcRef::Stock => {
             let name = crate::setup::stock_entity_name(world, setup);
             match model::find_by_name(world, &name) {
                 Some(e) if model::is_stock(world, &e) => Ok(()),
-                Some(_) => {
-                    Err(CommandError::Invalid(format!("'{name}' exists but is not stock")))
-                }
+                Some(_) => Err(CommandError::Invalid(format!("'{name}' exists but is not stock"))),
                 None => Err(CommandError::Invalid("no stock: set up stock first".into())),
             }
         }
@@ -112,6 +149,10 @@ pub(super) fn wire_gate(world: &World, setup: Option<&str>, tool: &str, params: 
             if let Some(why) = operation::wire_sketch_arcs::lead_arc_refusal(w) {
                 return Err(CommandError::Invalid(why));
             }
+            // #4134: what the control's wire offset cannot engage on.
+            if let Some(why) = operation::wire_comp::refusal(w) {
+                return Err(CommandError::Invalid(why));
+            }
             let cond = operation::wire_op::condition_of(world, setup, tool, w).map_err(CommandError::Invalid)?;
             // #3991: the arc lead radius against the resolved kerf offset.
             if let Some(why) = operation::wire_sketch_arcs::lead_arc_radius_refusal(w, &cond) {
@@ -147,6 +188,10 @@ pub(super) fn check_tool(world: &World, tool: &str) -> Result<(), CommandError> 
 /// and the refusal names both sides by name.
 pub(super) fn family_gate(world: &World, context: Option<&str>, params: &OpParams) -> Result<(), CommandError> {
     use crate::operation::Family;
+    // #3406: a part-in-spindle setup on a mill has its own door.
+    if let Some(verdict) = crate::part_in_spindle::door(world, context, params) {
+        return verdict.map_err(CommandError::Invalid);
+    }
     let info = params.kind().info();
     let family = info.family();
     // #388: the machine of the setup the op lives in - the active one
@@ -162,6 +207,14 @@ pub(super) fn family_gate(world: &World, context: Option<&str>, params: &OpParam
     if machine == crate::machine::Kind::Plasma {
         return Err(CommandError::Invalid(format!(
             "a {} operation is {} work; the setup's machine is a plasma table, which cuts only plasma operations (a Plasma Profile)",
+            params.kind(),
+            family.work(),
+        )));
+    }
+    // #4081: a laser cutter cuts only laser work (a Laser Profile).
+    if machine == crate::machine::Kind::Laser {
+        return Err(CommandError::Invalid(format!(
+            "a {} operation is {} work; the setup's machine is a laser cutter, which cuts only laser operations (a Laser Profile)",
             params.kind(),
             family.work(),
         )));
@@ -196,6 +249,14 @@ pub(super) fn family_gate(world: &World, context: Option<&str>, params: &OpParam
     if family == Family::Waterjet {
         return Err(CommandError::Invalid(format!(
             "a {} operation is waterjet work; {clause} - mount a waterjet first",
+            params.kind(),
+        )));
+    }
+    // #4081: laser work needs a laser cutter - no mill-turn carries a
+    // beam.
+    if family == Family::Laser {
+        return Err(CommandError::Invalid(format!(
+            "a {} operation is laser cutting work; {clause} - mount a laser cutter first",
             params.kind(),
         )));
     }
@@ -239,10 +300,24 @@ pub(super) fn sinker_gate(world: &World, context: Option<&str>, params: &OpParam
 /// and setup name. Runs at construction, before any entity exists, so
 /// every surface (UI, CLI, scripts, undo replay) meets the same wall.
 pub(super) fn tool_gate(world: &World, params: &OpParams, tool: &str) -> Result<(), CommandError> {
-    if let Some(msg) = operation::tool_gate::tool_refusal(world, params.kind().info(), tool) {
+    if let Some(msg) = operation::tool_gate::tool_refusal(world, params.kind().info(), tool, operation::tool_gate::requests_reverse(params)) {
+        return Err(CommandError::Invalid(msg));
+    }
+    // #1531: a flat end mill or bull-nose cuts 3D Finish's Waterline only.
+    if let Some(msg) = operation::finish3d_tool::door(world, params, tool) {
         return Err(CommandError::Invalid(msg));
     }
     thread_gate(world, params, tool)?;
+    operation::plasma_op::torch_gate(world, params, tool).map_err(CommandError::Invalid)?;
+    operation::waterjet_op::sheet_leads_gate(world, params, tool).map_err(CommandError::Invalid)?;
+    // #6144: a probed rectangle against the mounted probe's ball.
+    operation::probe_op::rect_gate(world, params, tool).map_err(CommandError::Invalid)?;
+    rest_and_wall_gate(world, params, tool)
+}
+
+/// The rest door and #7434's wall stock door, as an edit and the tool gate ask them.
+pub(super) fn rest_and_wall_gate(world: &World, params: &OpParams, tool: &str) -> Result<(), CommandError> {
+    super::field_refusal::wall_stock_gate(world, params, tool)?;
     rest_gate(world, params, tool)
 }
 
@@ -256,7 +331,12 @@ pub(super) fn slot_gate(world: &World, setup: Option<&str>, src: &SrcRef, params
     let OpParams::Slot { width, stock_to_leave, .. } = params else {
         return Ok(());
     };
-    if !operation::slot_width_is_stated(world, setup, src, params) {
+    let stated = operation::slot_width_is_stated(world, setup, src, params);
+    // #4741: a flat floor takes a flat tool, a round floor a ball that fits it.
+    if let Some(msg) = operation::slot_floor::door(world, params, tool, stated) {
+        return Err(CommandError::Invalid(msg));
+    }
+    if !stated {
         return Ok(());
     }
     match model::find_by_name(world, tool).and_then(|e| model::tool_of(world, &e)) {
@@ -305,48 +385,7 @@ pub(super) fn thread_gate(world: &World, params: &OpParams, tool: &str) -> Resul
     }
 }
 
-/// The heights door (M11.3 A), one call for every command that writes
-/// params or a source: ordering on resolved values (an op that would cut
-/// upward), then every From: Selection height resolving against the
-/// op's own source - an empty or vanished selection refuses by name
-/// here, never reaches a generator as a silent 0 - and a trochoidal
-/// microlift that would feed above the clearance plane (#774).
-pub(super) fn heights_gate(
-    world: &World,
-    setup: Option<&str>,
-    src: &SrcRef,
-    params: &OpParams,
-) -> Result<(), CommandError> {
-    if let Some(why) = operation::selection_heights_sane(world, setup, src, params) {
-        return Err(CommandError::Invalid(why));
-    }
-    if !operation::depth_sane(world, setup, Some(src), params) {
-        return Err(CommandError::Invalid(format!(
-            "a {} operation must cut downward: its top height resolves below its bottom height (check the From references)",
-            params.kind()
-        )));
-    }
-    if let Some(why) = operation::microlift_sane(world, setup, Some(src), params) {
-        return Err(CommandError::Invalid(why));
-    }
-    Ok(())
-}
-
-/// The flat-area door: a pocket-family selection that collapses to a
-/// line seen from above (a vertical wall's rim, a non-horizontal face)
-/// is refused when it is picked or the kind is set, with the fix, not
-/// only later at Generate - which keeps the same refusal as backstop.
-pub(super) fn area_gate(
-    world: &World,
-    setup: Option<&str>,
-    src: &SrcRef,
-    params: &OpParams,
-) -> Result<(), CommandError> {
-    match operation::selection_refusal(world, setup, src, params) {
-        Some(why) => Err(CommandError::Invalid(why)),
-        None => Ok(()),
-    }
-}
+pub(super) use super::gates_heights::{area_gate, heights_gate, rotary_radial_gate};
 
 /// The threading plan's door (#416): a Threading op's infeed plan read
 /// against its numbers and the mounted insert's included angle - a
@@ -362,8 +401,13 @@ pub(super) fn infeed_plan_gate(world: &World, params: &OpParams, tool: &str) -> 
     };
     let angle = model::find_by_name(world, tool)
         .and_then(|e| model::tool_of(world, &e))
-        .filter(|t| t.kind == crate::tools::ToolKind::Thread)
-        .map_or(180.0, |t| t.tip_angle);
+        .map_or(180.0, |t| match t.kind {
+            crate::tools::ToolKind::Thread => t.tip_angle,
+            // #5566: a grooving blade has vertical flanks (0 deg half-angle),
+            // so flank/alternating infeed would gouge the groove wall.
+            crate::tools::ToolKind::Groove => 0.0,
+            _ => 180.0,
+        });
     match infeed_plan.refusal(*depth, *infeed, angle) {
         Some(why) => Err(CommandError::Invalid(format!("threading: {why}"))),
         None => Ok(()),

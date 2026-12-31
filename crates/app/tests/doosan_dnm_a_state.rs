@@ -36,7 +36,8 @@ fn plain_fourth() -> serde_json::Value {
 /// start and after every tool change, so an A0 section after an A30 one
 /// wrote no A word and cut at A30. The first A of a program and of each
 /// section is written; the modal memory is only ever an angle written.
-/// The TCP machine (G43.4) also unclamps for that turn now.
+/// The TCP machine (G43.4) also unclamps for that turn now. #9870: without
+/// TCP the A30 section is refused by name, so only its A0 is written.
 #[test]
 fn doosan_dnm_writes_a0_after_an_a30_tool() {
     let stream = "\
@@ -56,13 +57,19 @@ Feed X 0 Y 0 Z 0 F 100000 A 0
 ENDSECTION
 ";
     let options = serde_json::json!({ "rotaryBrake": true });
-    for mch in [plain_fourth(), dnm_machine()] {
+    for (mch, tcp) in [(plain_fourth(), false), (dnm_machine(), true)] {
         let out = engine::run_with(&dnm_post(), &mch, stream, &options).expect("posts");
-        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
         let lines: Vec<&str> = out.program.lines().collect();
         let t2 = lines.iter().position(|l| l.starts_with("T02")).expect("second tool change");
-        let a30 = lines.iter().position(|l| l.contains("G00") && l.contains("A30")).expect("A30 written");
-        assert!(a30 < t2, "{}", out.program);
+        let a30 = lines.iter().position(|l| l.contains("G00") && l.contains("A30"));
+        if tcp {
+            assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+            assert!(a30.is_some_and(|i| i < t2), "A30 written:\n{}", out.program);
+        } else {
+            assert_eq!(out.warnings.len(), 1, "{:?}", out.warnings);
+            assert!(out.warnings[0].contains("no tool tip control"), "{:?}", out.warnings);
+            assert!(a30.is_none(), "{}", out.program);
+        }
         let a0 = lines[t2..].iter().position(|l| l.contains("G00") && l.split(' ').any(|w| w == "A0."));
         let a0 = t2 + a0.unwrap_or_else(|| panic!("second tool writes no A0:\n{}", out.program));
         assert_eq!(lines[a0 - 1].trim(), "M11", "{}", out.program);

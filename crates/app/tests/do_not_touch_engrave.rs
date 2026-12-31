@@ -5,6 +5,8 @@
 
 mod common;
 mod do_not_touch_support;
+#[path = "do_not_touch_engrave/yaw.rs"]
+mod yaw;
 
 use camcraft_app::geometry::{Point3, Triangle};
 use camcraft_app::project;

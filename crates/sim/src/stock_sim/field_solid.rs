@@ -35,10 +35,10 @@ pub(crate) enum ToolKind {
     Shanked { r: f64, shank: f64 },
     Flat { r: f64, flank: f64 },
     Taper { r: f64, cot: f64 },
-    Drill { r: f64, cone: super::Cone, flank: f64 },
+    Drill { r: f64, cot: f64, flank: f64 },
     Bull { r: f64, corner: f64, flank: f64 },
-    /// The dovetail head's frustum (#1444), widest at the tip.
-    Dove { r: f64, cot: f64, flank: f64 },
+    /// The dovetail head (#1444, #4004), widest at `corner` above tip.
+    Dove { r: f64, cot: f64, corner: f64, flank: f64 },
     /// The turning tool's footprint (M13.1 owed; the blade's, #21):
     /// the annular-sector sweep about the lathe axis, `field_cut`'s
     /// `Sweep::Lathe`.
@@ -87,37 +87,51 @@ pub(crate) fn tool_kind(tool: &SdfTool) -> Result<ToolKind, StockError> {
             radius(r)?;
             length("cone slope", cot)?;
             length("flank length", flank)?;
-            ToolKind::Drill { r: *r, cone: super::Cone::sharp(*cot), flank: (*flank).max(*r * *cot) }
-        }
-        SdfTool::FlatTaper { r, cone, flank } => {
-            radius(r)?;
-            length("flank length", flank)?;
-            if cone.tip_radius <= 0.0 || !cone.valid(*r) || !cone.lift(*r).is_finite() {
-                return Err(StockError::Invalid("field subtract: invalid flat-tip taper".into()));
-            }
-            ToolKind::Drill { r: *r, cone: *cone, flank: (*flank).max(cone.lift(*r)) }
+            ToolKind::Drill { r: *r, cot: *cot, flank: (*flank).max(*r * *cot) }
         }
         SdfTool::BullNose { r, corner, flank } => {
             radius(r)?;
             length("corner radius", corner)?;
             length("flank length", flank)?;
-            if corner > r || flank < corner {
+            if flank < corner {
                 return Err(StockError::Invalid(format!(
-                    "field subtract: bull-nose corner {corner} must not exceed the radius {r} or the flank {flank}"
+                    "field subtract: rounded corner {corner} must not exceed the flank {flank}"
                 )));
             }
             ToolKind::Bull { r: *r, corner: *corner, flank: *flank }
         }
-        SdfTool::Dovetail { r, cot, flank } => {
+        SdfTool::Dovetail { r, cot, corner, flank } => {
             radius(r)?;
             length("dovetail flank slope", cot)?;
             length("flank length", flank)?;
-            if r - flank * cot <= 0.0 {
+            if !corner.is_finite() || *corner < 0.0 || *corner > *r {
+                return Err(StockError::Invalid(format!(
+                    "field subtract: dovetail corner radius {corner} must be in [0, {r}]"
+                )));
+            }
+            let h = 1.0_f64.hypot(*cot);
+            let arc_top = *corner * (1.0 + *cot / h);
+            if *corner > 0.0 && arc_top > *flank + 1e-9 {
+                return Err(StockError::Invalid(format!(
+                    "field subtract: dovetail corner {corner} reaches {arc_top} past flank {flank}"
+                )));
+            }
+            let top = if *corner > 0.0 {
+                *r - *corner + *corner * (h + *cot) - *flank * *cot
+            } else {
+                *r - *flank * *cot
+            };
+            if !arc_top.is_finite() || !top.is_finite() {
+                return Err(StockError::Invalid(format!(
+                    "field subtract: a dovetail of radius {r}, slope {cot}, corner {corner} has a non-finite profile"
+                )));
+            }
+            if top <= 0.0 {
                 return Err(StockError::Invalid(format!(
                     "field subtract: a dovetail of radius {r} narrows to nothing within its flank {flank} (slope {cot})"
                 )));
             }
-            ToolKind::Dove { r: *r, cot: *cot, flank: *flank }
+            ToolKind::Dove { r: *r, cot: *cot, corner: *corner, flank: *flank }
         }
         SdfTool::Lathe { profile, axis } => {
             let foot = profile.footprint()?;
@@ -194,13 +208,13 @@ pub(crate) enum RevKind {
     /// truncated cone: apex at the anchor, up to radius `r`
     Taper { r: f64, cot: f64 },
     /// twist drill (#2441): cone up to `r * cot`, then cylinder of `r` up to `flank`
-    Drill { r: f64, cone: super::Cone, flank: f64 },
+    Drill { r: f64, cot: f64, flank: f64 },
     /// bull nose (M13.1): cylinder of `r` to `flank`, its bottom edge
     /// rounded by `corner` (`field_bull`'s profile)
     Bull { r: f64, corner: f64, flank: f64 },
-    /// dovetail head (#1444): a frustum of radius `r` at the anchor that
-    /// narrows by `cot` per unit height, up to `flank`
-    Dove { r: f64, cot: f64, flank: f64 },
+    /// dovetail head (#1444, #4004): widest radius `r` at `corner` above
+    /// the anchor, narrowing by `cot` per unit height up to `flank`
+    Dove { r: f64, cot: f64, corner: f64, flank: f64 },
 }
 
 /// The distance from `q` to the tool solid sitting at anchor `t` with
@@ -232,51 +246,10 @@ pub(crate) fn pose_dist(ax: [f64; 3], t: Point3, q: Point3, kind: &RevKind) -> f
                 )
             }
         }
-        RevKind::Drill { r, cone, flank } => {
-            if cone.tip_radius > 0.0 {
-                flat_taper_dist(rho, zl, *r, *cone, *flank)
-            } else {
-                drill_dist(rho, zl, *r, cone.cot, *flank)
-            }
-        }
+        RevKind::Drill { r, cot, flank } => drill_dist(rho, zl, *r, *cot, *flank),
         RevKind::Bull { r, corner, flank } => super::field_bull::bull_dist(rho, zl, *r, *corner, *flank),
-        RevKind::Dove { r, cot, flank } => dove_dist(rho, zl, *r, *cot, *flank),
+        RevKind::Dove { r, cot, corner, flank } => super::field_dove::dove_dist(rho, zl, *r, *cot, *corner, *flank),
     }
-}
-
-/// Exact Euclidean SDF to the dovetail frustum's meridian (#1444): the
-/// convex quadrilateral (0, 0), (r, 0), (r - flank cot, flank),
-/// (0, flank) in the (rho, along-axis) half-plane. A convex profile
-/// that holds its axis revolves into a convex solid whose nearest point
-/// lies in the query's own meridian, so the 2-D distance is the 3-D one.
-fn dove_dist(rho: f64, zl: f64, r: f64, cot: f64, flank: f64) -> f64 {
-    let top = r - flank * cot;
-    // Signed distance to the flank line, positive outside.
-    let side = (rho - r + zl * cot) / (1.0 + cot * cot).sqrt();
-    if zl >= 0.0 && zl <= flank && side <= 0.0 {
-        return side.max(-zl).max(zl - flank);
-    }
-    min3(
-        dist_pt_seg2(rho, zl, 0.0, 0.0, r, 0.0),
-        dist_pt_seg2(rho, zl, r, 0.0, top, flank),
-        dist_pt_seg2(rho, zl, 0.0, flank, top, flank),
-    )
-}
-
-/// Distance to the tip face, cone flank, cylinder and end face in the meridian.
-fn flat_taper_dist(rho: f64, z: f64, r: f64, cone: super::Cone, flank: f64) -> f64 {
-    let tip = cone.tip_radius;
-    let h = cone.lift(r);
-    let side = ((rho - tip) * cone.cot - z) / cone.cot.hypot(1.0);
-    let halfspaces = side.max(-z).max(z - flank).max(rho - r);
-    if halfspaces <= 0.0 {
-        return halfspaces;
-    }
-    min3(
-        dist_pt_seg2(rho, z, 0.0, 0.0, tip, 0.0),
-        dist_pt_seg2(rho, z, tip, 0.0, r, h),
-        dist_pt_seg2(rho, z, r, h, r, flank),
-    ).min(dist_pt_seg2(rho, z, r, flank, 0.0, flank))
 }
 
 /// Exact Euclidean SDF to a twist drill profile: cone from apex `(0, 0)`
@@ -369,7 +342,7 @@ mod tests {
         let f = pose_dist(ax, p(0.0, 0.0, 0.0), p(2.0, 0.0, 2.0), &RevKind::Taper { r: 4.0, cot: 1.0 });
         assert!(f.abs() < 1e-12, "on the flank: {f}");
         // Twist drill (45-degree half angle, cone height 3, shank to z 10).
-        let drill = RevKind::Drill { r: 3.0, cone: super::super::Cone::sharp(1.0), flank: 10.0 };
+        let drill = RevKind::Drill { r: 3.0, cot: 1.0, flank: 10.0 };
         assert!(pose_dist(ax, p(0.0, 0.0, 0.0), p(2.0, 0.0, 2.0), &drill).abs() < 1e-12, "on drill cone");
         assert!(pose_dist(ax, p(0.0, 0.0, 0.0), p(3.0, 0.0, 6.0), &drill).abs() < 1e-12, "on drill flute");
         assert!((pose_dist(ax, p(0.0, 0.0, 0.0), p(4.0, 0.0, 6.0), &drill) - 1.0).abs() < 1e-12, "outside flute");

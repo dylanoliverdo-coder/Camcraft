@@ -8,13 +8,17 @@
 //! now exact (`stock_sim::dexel_arc`); this file is the issue's own
 //! repro, driven over the MCP tools the way it was reported (the
 //! planted gouges, convex and concave, live with the kernel in
-//! `crates/sim/tests/arc_sweep.rs`).
+//! `crates/sim/tests/stock_engines/arc_sweep.rs`).
 //!
 //! The part is our own geometry (the issue's XZ profile extruded
 //! y -30..30), written as an STL by the test so the fixture is the code.
 //!
 //! Gate map (M4.4): covers app::mcp, app::posting, app::posting_sim,
 //! app::stock_sim, sim::stock_sim, motion::machining2d.
+
+// #6123: the exact status word of a current operation row.
+#[path = "common/status_word.rs"]
+mod status_word;
 
 use camcraft_app::mcp::Server;
 
@@ -94,8 +98,8 @@ fn contour_job(tag: &str) -> Value {
     let add = json!({ "kind": "2D Contour", "tool": "EM-0600-4FL", "name": "Contour1", "source": "StepBlock" });
     ok(&mut s, &mut id, "add_operation", add);
     let generated = ok(&mut s, &mut id, "generate", json!({}));
-    assert_eq!(generated["generated"][0]["status"], json!("ok"), "{generated}");
     let ver = ok(&mut s, &mut id, "verify", json!({}));
+    status_word::assert_word(&generated["generated"][0], &ver);
     let _ = std::fs::remove_dir_all(&dir);
     ver
 }

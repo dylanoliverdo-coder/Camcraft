@@ -19,6 +19,7 @@ impl Planner<'_> {
         let mut dead: Vec<Point2> = Vec::new();
         let min_cells = (0.25 * s.r * s.r * s.load / (self.ras.h * self.ras.h)).max(4.0) as usize;
         for _ in 0..MAX_ROUNDS {
+            crate::cancel::check_inner()?;
             let cur = *self.walk.last().unwrap_or(&s.start);
             if self.mat.area() <= self.ras.h * self.ras.h {
                 return Ok(());

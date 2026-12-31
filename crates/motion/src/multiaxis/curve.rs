@@ -42,6 +42,7 @@ use crate::geometry::{Point3, Triangle};
 use crate::machining2d::GenError;
 
 use super::avoid::{escape_axis, shank_hits_at, Shank};
+pub use super::curve_leave::{contour_curve, LeaveStock};
 use super::retip::tip_of;
 use super::stamp::ESCAPE_CAP;
 use super::tilt::{command_axis, AxisControl};
@@ -468,13 +469,14 @@ fn rest_at(
 /// (and, with a `shank`, stage F's dodge within the cone). Moves
 /// state TIPS (each ball centre backed off `r` along its pose);
 /// rapids travel under the pose they inherit; a ring chain closes
-/// itself.
-pub fn contour_curve(
+/// itself. A leave of a leaned cut stays out of `stock`.
+pub fn contour_curve_in(
     chains: &[Vec<Point3>],
     facets: &[Triangle],
     p: &CurveParams,
     c: &AxisControl,
     shank: Option<&Shank>,
+    stock: LeaveStock<'_>,
 ) -> Result<Toolpath, GenError> {
     let r = p.tool_diameter * 0.5;
     if !(r.is_finite()
@@ -512,20 +514,16 @@ pub fn contour_curve(
                 pts.push(*q);
             }
         }
-        let ring = {
-            let e = sub(pts[0], pts[pts.len().saturating_sub(1)]);
-            pts.len() >= 3 && dot(e, e) <= eps2
-        };
-        let distinct = if ring { pts.len() - 1 } else { pts.len() };
-        if distinct < 2 {
-            tracing::warn!(
-                "multi-axis contour: drive curve {} stands on {} distinct point(s) - nothing \
-                 to walk, skipped",
+        if pts.len() < 2 {
+            return Err(GenError::Invalid(format!(
+                "picked drive curve {} needs at least two distinct points - re-pick the chain",
                 ci + 1,
-                distinct
-            );
-            continue;
+            )));
         }
+        let ring = pts.len() >= 3 && {
+            let e = sub(pts[0], pts[pts.len() - 1]);
+            dot(e, e) <= eps2
+        };
         if ring {
             pts.pop();
         }
@@ -561,6 +559,7 @@ pub fn contour_curve(
     let flip = winding_law(facets, cell);
     let band = 0.01 + 1e-6 * r;
     let hop_z = p.retract_z.unwrap_or(p.clearance_z);
+    let mut leave = super::curve_leave::Leave::new(r, hop_z, p.feed, facets, stock);
 
     // The builder wakes at the first chain's hop point, not at the
     // world origin: a path whose first rapid starts at (0, 0, 0) - a
@@ -631,6 +630,23 @@ pub fn contour_curve(
                 }
                 _ => axis,
             };
+            // #4684: the pass reaches its chains from above (a vertical
+            // descent, a vertical rise, travel on the hop plane). A pose
+            // whose spindle points below the horizontal sits under a
+            // down-facing contact: no approach from above reaches it.
+            if pose[2] < -1e-6 {
+                return Err(built(
+                    GenError::Invalid(format!(
+                        "the tool axis at drive curve {} station {} points {:.0} deg below the \
+                         horizontal - the contact faces down, and the pass reaches its chains \
+                         from above; pick a chain on a face open to the top",
+                        ci + 1,
+                        j + 1,
+                        pose[2].clamp(-1.0, 1.0).asin().abs().to_degrees()
+                    )),
+                    &builder,
+                ));
+            }
             held = pose;
             stations.push((cl, pose));
         }
@@ -647,11 +663,9 @@ pub fn contour_curve(
         if let Some((cl0, pose0)) = stations.first() {
             let t0 = tip_of(*cl0, Some(*pose0), r);
             b.set_axis(last_pose);
-            // Off the last chain straight up first (the ball leaves
-            // its contact along +Z, never sideways through the rim
-            // it rode), then across at the hop plane.
-            let at = b.at();
-            b.push(MoveKind::Rapid, Point3::new(at.x, at.y, hop_z), None);
+            // Off the last chain first (`curve_leave`), then across at
+            // the height that leave reached.
+            let hop_z = leave.lift_out(b, last_pose);
             b.push(MoveKind::Rapid, Point3::new(t0.x, t0.y, hop_z), None);
             // #3414: the rotaries swing FIRST, at a standstill on the
             // hop plane over the first station - a zero-travel rapid
@@ -679,9 +693,11 @@ pub fn contour_curve(
     let Some(mut b) = builder else {
         return Err(GenError::Empty("multi-axis contour walked no station on any chain".into()));
     };
-    let last = b.at();
     b.set_axis(last_pose);
-    b.push(MoveKind::Rapid, Point3::new(last.x, last.y, hop_z), None);
+    leave.lift_out(&mut b, last_pose);
+    // #4684: every rapid, plunge and leave is swept as the ball it carries; a
+    // link through material refuses the pass, never posts it.
+    super::curve_links::audit_links(b.moves(), &leave.fed, facets, &boxes, r, band)?;
     Ok(b.finish())
 }
 

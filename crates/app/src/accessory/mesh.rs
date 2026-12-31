@@ -110,6 +110,21 @@ pub fn steps_profile(steps: u32, rise: f64, run: f64) -> Vec<(f64, f64)> {
     poly
 }
 
+/// How far a corner of a drawn mesh can be from the corner that the sizes
+/// give (mm), when the two are one mesh.
+const SAME_MM: f64 = 1e-6;
+
+impl Accessory {
+    /// Is `drawn` the mesh that these sizes make, facet for facet? Sizes that
+    /// make no mesh are the sizes of no drawn body.
+    #[must_use]
+    pub fn is_drawn_as(&self, drawn: &[Triangle]) -> bool {
+        let near = |a: Point3, b: Point3| (a.x - b.x).abs() <= SAME_MM && (a.y - b.y).abs() <= SAME_MM && (a.z - b.z).abs() <= SAME_MM;
+        let same = |(d, m): (&Triangle, &Triangle)| near(d.a, m.a) && near(d.b, m.b) && near(d.c, m.c);
+        self.mesh().is_ok_and(|made| made.len() == drawn.len() && drawn.iter().zip(&made).all(same))
+    }
+}
+
 /// The accessory's shells in its own frame (see `accessory`'s frames).
 /// `a` is assumed checked.
 pub fn solid(a: &Accessory) -> Result<Vec<Triangle>, String> {
@@ -124,9 +139,11 @@ pub fn solid(a: &Accessory) -> Result<Vec<Triangle>, String> {
         Accessory::Block { length, width, height } => {
             cuboid(p(-0.5 * length, -0.5 * width, 0.0), p(0.5 * length, 0.5 * width, height))
         }
-        Accessory::SoftJaw { width, height, thickness } => {
-            cuboid(p(-0.5 * width, 0.0, 0.0), p(0.5 * width, thickness, height))
-        }
+        Accessory::SoftJaw { width, height, thickness, ref spec } => match &spec.nest {
+            // #1511 part 3: the nest cut down from the top.
+            Some(nest) => nest.jaw_solid(width, height, thickness)?,
+            None => cuboid(p(-0.5 * width, 0.0, 0.0), p(0.5 * width, thickness, height)),
+        },
         // The bores and bolt counterbores drawn solid: never less steel.
         Accessory::RotarySubplate { length, width, thickness, bore_x, bore_y, .. } => {
             cuboid(p(-bore_x, -bore_y, 0.0), p(length - bore_x, width - bore_y, thickness))

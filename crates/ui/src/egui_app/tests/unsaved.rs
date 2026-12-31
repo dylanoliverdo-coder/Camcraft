@@ -1,16 +1,27 @@
 //! #107's frame tests: a Quit (the window X and Ctrl+Q both queue one)
-//! or a New over unsaved changes raises the Save / Don't Save / Cancel
-//! prompt instead of discarding the document, and each answer does what
-//! it says - Cancel and a failed save keep the app open. #144 adds the
+//! or a document close over unsaved changes raises the Save / Don't Save /
+//! Cancel prompt instead of discarding the document, and each answer does
+//! what it says - Cancel and a failed save keep the app open. New preserves
+//! the dirty document in its own tab. #144 adds the
 //! OS quit (macOS Cmd+Q / app-menu Quit) routed through the same guard.
 //! Provenance: our own tests, specced from the egui_kittest vendored
 //! sources; no HSMWorks material involved.
 
 use super::*;
-use crate::unsaved::UnsavedChoice;
-
 fn temp_project(tag: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("camcraft-unsaved-{tag}-{}.camproj", std::process::id()))
+}
+
+/// Whether a rectangle filled with `fill` lies under the centre of `r` in the last frame.
+fn filled_under<S>(h: &Harness<'_, S>, r: egui::Rect, fill: egui::Color32) -> bool {
+    fn walk(s: &egui::Shape, r: egui::Rect, fill: egui::Color32) -> bool {
+        match s {
+            egui::Shape::Vec(v) => v.iter().any(|s| walk(s, r, fill)),
+            egui::Shape::Rect(x) => x.fill == fill && x.rect.contains(r.center()),
+            _ => false,
+        }
+    }
+    h.output().shapes.iter().any(|c| walk(&c.shape, r, fill))
 }
 
 fn quit(h: &mut Harness<'static, ShellUi>) {
@@ -61,7 +72,8 @@ fn save_from_the_prompt_saves_then_quits_and_a_failed_save_stays_open() {
     harness.run();
     let st = &harness.state().state;
     assert!(!st.request_quit, "a failed save must keep the app open");
-    assert!(st.status.starts_with("save failed:"), "status: {}", st.status);
+    assert!(st.status.starts_with("save failed"), "status: {}", *st.status);
+    assert!(st.issues_view.reasons.get("Save").is_some_and(|r| r.contains("does not exist")) && st.area_reason_off_bar("Save"), "the reason text is in the Issues store: {:?}", st.issues_view.reasons);
     assert!(st.history.is_dirty(), "nothing was saved");
 
     harness.state_mut().state.project_path = Some(path.clone());
@@ -82,30 +94,30 @@ fn save_from_the_prompt_saves_then_quits_and_a_failed_save_stays_open() {
 }
 
 #[test]
-fn new_over_unsaved_changes_asks_and_a_clean_document_never_does() {
+fn new_over_unsaved_changes_opens_a_tab_and_keeps_the_old_document() {
     let mut harness = shell_harness();
+    let old = harness.state().state.document_id();
     harness.state_mut().state.pending.push_back(CommandKind::NewDocument);
+    harness.run();
+    let st = &harness.state().state;
+    assert!(model::find_by_name(&st.world, "Contour1").is_none(), "the new tab is blank");
+    assert!(st.unsaved_prompt.is_none(), "New does not ask to discard a document");
+    assert!(st.status.starts_with("new document"), "{}", st.status);
+    assert!(!st.history.is_dirty());
+    assert_eq!(st.window_title(), "CamCraft - Untitled");
+    assert_eq!(st.document_count(), 2);
+    assert!(
+        st.document_summaries()
+            .iter()
+            .any(|document| document.id == old && document.dirty),
+        "the old dirty project stays parked"
+    );
+    harness.state_mut().state.activate_document(old);
     harness.run();
     assert!(
         model::find_by_name(&harness.state().state.world, "Contour1").is_some(),
-        "New over unsaved work waits for the answer"
+        "switching back restores the old World"
     );
-    harness
-        .state_mut()
-        .state
-        .pending
-        .push_back(CommandKind::ResolveUnsaved(UnsavedChoice::DontSave));
-    harness.run();
-    let st = &harness.state().state;
-    assert!(model::find_by_name(&st.world, "Contour1").is_none(), "Don't Save discarded");
-    assert_eq!(st.status, "new document");
-    assert!(!st.history.is_dirty(), "a new document is clean");
-    assert_eq!(st.window_title(), "CamCraft - Untitled");
-
-    // Clean: Quit goes straight through, no prompt.
-    quit(&mut harness);
-    let st = &harness.state().state;
-    assert!(st.unsaved_prompt.is_none() && st.request_quit, "a clean close never asks");
 }
 
 #[test]
@@ -147,4 +159,55 @@ fn os_quit_request_over_unsaved_changes_prompts_once() {
     harness.get_by_label("Don't Save").click();
     harness.run();
     assert!(harness.state().state.request_quit, "Don't Save quits");
+}
+
+#[test]
+fn unsaved_prompt_save_is_primary_enter_answers_nothing_and_escape_cancels() {
+    let mut harness = shell_harness();
+    let path = temp_project("enter-save");
+    let _ = std::fs::remove_file(&path);
+    harness.state_mut().state.project_path = Some(path.clone());
+
+    quit(&mut harness);
+    let prompt_top = harness.get_by_label("Unsaved changes").rect().top();
+    let save_rect = harness
+        .get_all_by_role_and_label(egui::accesskit::Role::Button, "Save")
+        .find(|n| n.rect().top() > prompt_top)
+        .expect("Unsaved changes Save button")
+        .rect();
+    let t = crate::egui_app::theme::current();
+    assert!(
+        filled_under(&harness, save_rect, t.accent),
+        "Save wears the accent fill"
+    );
+
+    // Esc cancels the prompt and keeps the document open.
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    let st = &harness.state().state;
+    assert!(st.unsaved_prompt.is_none() && !st.request_quit, "Esc cancels");
+    assert!(harness.query_by_label("Unsaved changes").is_none(), "prompt closed on Esc");
+
+    // #6176: Enter answers nothing - a decision prompt has no default.
+    quit(&mut harness);
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    let st = &harness.state().state;
+    assert!(!path.exists(), "Enter writes no project");
+    assert!(st.unsaved_prompt.is_some() && !st.request_quit, "Enter leaves the question open");
+    assert!(st.history.is_dirty(), "the document stays unsaved");
+
+    // A click on Save still saves and completes the held quit.
+    harness
+        .get_all_by_role_and_label(egui::accesskit::Role::Button, "Save")
+        .find(|n| n.rect().top() > prompt_top)
+        .expect("Unsaved changes Save button")
+        .click();
+    harness.run();
+    let st = &harness.state().state;
+    let written = path.exists();
+    let _ = std::fs::remove_file(&path);
+    assert!(written, "Save writes the project");
+    assert!(!st.history.is_dirty(), "saved document is clean");
+    assert!(st.request_quit, "held quit completes after Save");
 }

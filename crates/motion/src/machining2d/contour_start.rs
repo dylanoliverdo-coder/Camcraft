@@ -19,6 +19,8 @@ use super::arcs::Seg;
 use super::contour_comp;
 use super::contour_entry::{crosses, seam_leads};
 use super::contour_params::{ContourParams, Lead};
+pub(super) use super::contour_start_reach::Picked;
+use super::contour_start_reach::nearest_ring;
 use super::face::GenError;
 use super::fillet::Legal;
 use super::lead_ext::{axis_reseat, extend_leads};
@@ -42,7 +44,7 @@ fn foot(a: Point2, b: Point2, q: Point2) -> (Point2, f64) {
 /// wraps to the first): `(segment index, point, squared distance)`, the
 /// first segment winning a tie. `None` for an empty ring or a non-finite
 /// answer.
-fn nearest_on_ring(pts: &[Point2], q: Point2) -> Option<(usize, Point2, f64)> {
+pub(super) fn nearest_on_ring(pts: &[Point2], q: Point2) -> Option<(usize, Point2, f64)> {
     let n = pts.len();
     let mut best: Option<(usize, Point2, f64)> = None;
     for i in 0..n {
@@ -54,22 +56,16 @@ fn nearest_on_ring(pts: &[Point2], q: Point2) -> Option<(usize, Point2, f64)> {
     best
 }
 
-/// The farthest a pick may sit from the cutter-centre ring it starts:
-/// the wall's own offset (radius plus stock to leave) and one tool
-/// diameter of slack for a click beside the wall.
-fn reach(p: &ContourParams) -> f64 {
-    p.tool_diameter * 1.5 + p.stock_to_leave
-}
-
 /// Which ring (index into `loops`) takes the user's start point, with the
-/// pick; `Ok(None)` when no start point is set. Refused by name: a pick
-/// farther than [`reach`] from every ring. Control and wear compensation
-/// take the pick (#1473): `contour_comp_pick` proves the seam law there
-/// and refuses by name a pick it cannot hold. Tabs take the pick (#1473):
-/// [`seat`] starts the picked ring at the pick on every level, tabbed ones
-/// too, so the tab windows are measured from the picked start and the
-/// first window begins there.
-pub(super) fn pick_ring(loops: &[&Loop], p: &ContourParams) -> Result<Option<(usize, Point2)>, GenError> {
+/// pick; `Ok(None)` when no start point is set. A pick that
+/// [`nearest_ring`] cannot place is a miss, `Ok(Some(Err))`: the whole-model
+/// contour defers it to a later band (#2539), other callers refuse. Control
+/// and wear compensation take the pick (#1473): `contour_comp_pick` proves
+/// the seam law there and refuses by name a pick it cannot hold. Tabs take
+/// the pick (#1473): [`seat`] starts the picked ring at the pick on every
+/// level, tabbed ones too, so the tab windows are measured from the picked
+/// start and the first window begins there.
+pub(super) fn pick_ring(loops: &[&Loop], p: &ContourParams) -> Result<Option<Picked>, GenError> {
     let ap = &p.links.approach;
     let Some(q) = p.picks.first(PickRole::Start).map(|k| k.xy) else {
         return Ok(None);
@@ -96,38 +92,15 @@ pub(super) fn pick_ring(loops: &[&Loop], p: &ContourParams) -> Result<Option<(us
             )));
         }
     }
-    nearest_ring(loops, q, &at, "start", p).map(Some)
-}
-
-/// The ring (index into `loops`) nearest the pick `q`, refused by name
-/// when it lies farther than [`reach`] from every ring. `at` names the
-/// pick, `what` is "start" or "exit".
-fn nearest_ring(loops: &[&Loop], q: Point2, at: &str, what: &str, p: &ContourParams) -> Result<(usize, Point2), GenError> {
-    let best = loops
-        .iter()
-        .enumerate()
-        .filter_map(|(i, l)| nearest_on_ring(l.points(), q).map(|(_, _, d2)| (i, d2)))
-        .min_by(|a, b| a.1.total_cmp(&b.1));
-    let Some((i, d2)) = best else {
-        return Err(GenError::Invalid(format!("{at}: no contour ring to {what} on")));
-    };
-    let d = d2.sqrt();
-    let lim = reach(p);
-    if d.is_nan() || d > lim {
-        return Err(GenError::Invalid(format!(
-            "{at} is {d:.3} mm from the nearest cutter path, farther than the {lim:.3} mm a \
-             {what} point may sit from it - pick on or beside the wall to cut"
-        )));
-    }
-    Ok((i, q))
+    Ok(Some(nearest_ring(loops, q, &at, "start", p)))
 }
 
 /// Which ring (index into `loops`) the user's exit point (#1473) ends,
-/// with the pick; `Ok(None)` when no exit point is set. Refused by name
-/// like the start, and where the exit cannot be honoured: tabs, control
+/// with the pick; `Ok(None)` when no exit point is set. A miss like the
+/// start's; refused by name where the exit cannot be honoured: tabs, control
 /// compensation, a keep-down level link (the next level descends from
 /// the seam) and an overlap beside it (both say where the cut leaves).
-pub(super) fn pick_exit(loops: &[&Loop], p: &ContourParams) -> Result<Option<(usize, Point2)>, GenError> {
+pub(super) fn pick_exit(loops: &[&Loop], p: &ContourParams) -> Result<Option<Picked>, GenError> {
     let ap = &p.links.approach;
     let Some(q) = p.picks.first(PickRole::Exit).map(|k| k.xy) else {
         return Ok(None);
@@ -154,7 +127,7 @@ pub(super) fn pick_exit(loops: &[&Loop], p: &ContourParams) -> Result<Option<(us
                        clear one of them"
             .into());
     }
-    nearest_ring(loops, q, &at, "exit", p).map(Some)
+    Ok(Some(nearest_ring(loops, q, &at, "exit", p)))
 }
 
 /// One window of a closed ring: the polyline from the seam, the walk,

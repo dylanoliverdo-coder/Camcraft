@@ -15,16 +15,19 @@
 //!   out for an `i64` cell) is always asked, exactly as the old loop
 //!   asked it (a NaN distance passed the old `> r2` skip).
 
+#[cfg(test)]
 use std::collections::HashMap;
 
+#[cfg(test)]
 use crate::geo2d::Point2;
 
 /// Cells further out than this many cell widths are not placed: the
 /// float-to-int conversion stays far from saturation.
 const CELL_LIMIT: f64 = 1.0e12;
 /// A query box wider than this many cells scans everything instead.
-const SPAN_LIMIT: i64 = 64;
+pub(super) const SPAN_LIMIT: i64 = 64;
 
+#[cfg(test)]
 pub(super) struct SampleGrid {
     /// The distinct samples, in first-seen order.
     samples: Vec<Point2>,
@@ -34,6 +37,7 @@ pub(super) struct SampleGrid {
     always: Vec<usize>,
 }
 
+#[cfg(test)]
 impl SampleGrid {
     /// Index `raw` with square cells of width `cell` (the widest disc
     /// radius the caller asks; a bad width indexes nothing and every
@@ -50,7 +54,7 @@ impl SampleGrid {
         let mut buckets: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
         let mut always = Vec::new();
         for (k, q) in samples.iter().enumerate() {
-            match (index(q.x, cell), index(q.y, cell)) {
+            match (cell_index(q.x, cell), cell_index(q.y, cell)) {
                 (Some(ix), Some(iy)) => buckets.entry((ix, iy)).or_default().push(k),
                 _ => always.push(k),
             }
@@ -72,9 +76,9 @@ impl SampleGrid {
         // |dx|, |dy| <= rad up to a few ulps; the margin is far wider
         // than that rounding, and the float division and floor are
         // monotone, so no such sample falls outside the cells read.
-        let m = rad + 1e-9 * (rad + c.x.abs() + c.y.abs() + 1.0);
-        let lo = (index(c.x - m, self.cell), index(c.y - m, self.cell));
-        let hi = (index(c.x + m, self.cell), index(c.y + m, self.cell));
+        let m = query_margin(rad, c.x, c.y);
+        let lo = (cell_index(c.x - m, self.cell), cell_index(c.y - m, self.cell));
+        let hi = (cell_index(c.x + m, self.cell), cell_index(c.y + m, self.cell));
         let (Some(x0), Some(y0), Some(x1), Some(y1)) = (lo.0, lo.1, hi.0, hi.1) else {
             out.extend(self.samples.iter());
             return;
@@ -94,8 +98,14 @@ impl SampleGrid {
     }
 }
 
+/// The margin a range query adds around a disc of radius `rad` centered
+/// at `(x, y)`.
+pub(super) fn query_margin(rad: f64, x: f64, y: f64) -> f64 {
+    rad + 1e-9 * (rad + x.abs() + y.abs() + 1.0)
+}
+
 /// The cell of coordinate `v`, or `None` where the grid cannot place it.
-fn index(v: f64, cell: f64) -> Option<i64> {
+pub(super) fn cell_index(v: f64, cell: f64) -> Option<i64> {
     let t = (v / cell).floor();
     // A NaN `t` fails the comparison and is not placed.
     if t.abs() <= CELL_LIMIT { Some(t as i64) } else { None }

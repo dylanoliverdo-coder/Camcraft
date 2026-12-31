@@ -1,0 +1,10 @@
+# CamCraft and SolidCraft are two programs (docs/process/code.md, "Two programs").
+# Shared building blocks and file formats are welcome and need no entry here.
+# The packages below are the application SolidCraft itself: its session and commands, its window, its MCP server
+# and its command line. CamCraft does not build with them. `*` stands for any end of a name.
+# A change of this file, also `guard = off`, needs the word of the maintainer in the pull request.
+guard = on
+solidcraft-engine
+solidcraft-ui-egui
+solidcraft-mcp
+solidcraft-cli

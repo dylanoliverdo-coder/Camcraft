@@ -268,18 +268,32 @@ fn a_smoothing_ask_is_named_once_and_writes_no_tolerance_word() {
 
 #[test]
 fn feeds_that_round_to_zero_are_refused_in_each_document_unit() {
-    for (inch, bad, good, word) in [(false, 499, 500, "F1"), (true, 126, 128, "F0.01")] {
-        let m = generic();
-        let units = json!({"Units": if inch { "inch" } else { "mm" }});
-        for rate in [0, bad] {
-            let stream = STREAM.replacen("F 500000", &format!("F {rate}"), 1);
-            let out = engine::run_with(&cps(), &m, &stream, &units).expect("runs");
-            assert!(out.warnings.iter().any(|w| w.contains("feed") && w.contains("rounding")), "{:?}", out.warnings);
-            assert!(!out.program.split_whitespace().any(|w| w == "F0"), "{}", out.program);
-        }
-        let stream = STREAM.replacen("F 500000", &format!("F {good}"), 1);
-        assert!(post_with(&m, &stream, &units).split_whitespace().any(|w| w == word));
+    // #9426: the mm feed keeps three decimals, so a whole-micrometre feed
+    // no longer rounds to zero - 499 posts as F0.499, 500 as F0.5. Only a
+    // feed that formats to zero is refused by name; in mm that is 0 (a
+    // feed under the 0.001 mm step gets its own refusal issue). The inch
+    // branch still rounds at two decimals in in/min.
+    let m = generic();
+    let units = json!({"Units": "mm"});
+    let stream = STREAM.replacen("F 500000", "F 0", 1);
+    let out = engine::run_with(&cps(), &m, &stream, &units).expect("runs");
+    assert!(out.warnings.iter().any(|w| w.contains("feed") && w.contains("rounding")), "{:?}", out.warnings);
+    assert!(!out.program.split_whitespace().any(|w| w == "F0"), "{}", out.program);
+    for (rate, word) in [(499, "F0.499"), (500, "F0.5")] {
+        let stream = STREAM.replacen("F 500000", &format!("F {rate}"), 1);
+        let out = engine::run_with(&cps(), &m, &stream, &units).expect("runs");
+        assert!(!out.warnings.iter().any(|w| w.contains("feed")), "{rate}: {:?}", out.warnings);
+        assert!(out.program.split_whitespace().any(|w| w == word), "{rate}: {}", out.program);
     }
+    let units = json!({"Units": "inch"});
+    for rate in [0, 126] {
+        let stream = STREAM.replacen("F 500000", &format!("F {rate}"), 1);
+        let out = engine::run_with(&cps(), &m, &stream, &units).expect("runs");
+        assert!(out.warnings.iter().any(|w| w.contains("feed") && w.contains("rounding")), "{:?}", out.warnings);
+        assert!(!out.program.split_whitespace().any(|w| w == "F0"), "{}", out.program);
+    }
+    let stream = STREAM.replacen("F 500000", "F 128", 1);
+    assert!(post_with(&m, &stream, &units).split_whitespace().any(|w| w == "F0.01"));
     // Hostile JS inputs cannot be represented by the integer CL grammar.
     for value in ["-1", "NaN", "Infinity", "-Infinity"] {
         let script = format!("{}\nvar openSaved = onOpen; onOpen = function() {{ openSaved(); fw({value}); }};", cps());

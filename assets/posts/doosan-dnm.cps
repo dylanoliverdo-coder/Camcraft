@@ -4,6 +4,7 @@
 //   * Section 3.3 (p. 19/33, p. 20/34), Section 14.1 (p. 377-386): Machining Condition Selecting Function
 //     G5.1 Q1 Rx (R1 to R10), G5.1 Q0 (cancel). Requires Fanuc AICC I (A02B-0340-S603) or AICC II (A02B-0340-S605).
 //   * Section 3.3.2 (p. 22/36): Canned cycle cancel (G80) required, G5.1 Q0 required before drilling cycles (G73-G89).
+//   * Rigid tapping (#4350, option rigidTapM29, on by default since #8423): M29 S before G84 selects rigid mode; G80 ends it.
 //   * G-code dialect and Fanuc command structure from public ISO 6983 / RS-274.
 // - Renishaw MP700 Probe System Installation and User's Guide (H-2000-5142-02-A):
 //   * Chapter 4 (p. 4-2 to 4-17): Optical machine start / turn on sequence G65 P9832 (probe on) and G65 P9833 (probe off).
@@ -12,23 +13,38 @@
 //   Operation Manual: Introduction / Precaution / Basic Operation (Vertical Machining Center)
 //   Document No.: MV0009OPE241_v0 (Revision v0, Published 2024-06-11, Build MMYP0003)
 //   Applicable models: DNM 4000/4500/5700/6700 series (Fanuc 0i-MF / 31i-B controls):
-//   * Part 5 §3 (pp. 180–186) "M-Code List":
-//     - M10: 4th axis clamp (table clamp) (p. 180)
-//     - M11: 4th axis unclamp (table unclamp) (p. 180)
-//     - M07: Mist coolant ON (p. 180)
-//     - M08: Flood coolant ON (p. 180)
-//     - M09: Coolant OFF (p. 180)
-//     - M24: Chip conveyor run (forward) (p. 180)
-//     - M25: Chip conveyor stop (p. 180)
+//   * Part 5 "M-Code List" (printed pp. 174-175) - the source of this post's
+//     coolant words, and of M88:
+//     - M07: THROUGH THE SPINDLE COOLANT ON (p. 174-175)
+//     - M08: Flood coolant ON (p. 174-175)
+//     - M09: Coolant OFF (p. 174-175)
+//     - M12: Shower coolant ON (p. 174-175) - a separate function, never written here
+//     - M88: SPINDLE LOW CLAMP (p. 174-175) - never a coolant word (#7292)
+//     - M89: SPINDLE HIGH CLAMP (p. 174-175) - never a coolant word (#7292)
+//     - M10: 4th axis clamp (table clamp)
+//     - M11: 4th axis unclamp (table unclamp)
+//     - M24: Chip conveyor run (forward)
+//     - M25: Chip conveyor stop
 //     - (Optional custom chip conveyor / auger packages: M31 forward, M33 stop)
+//   * #7292: this post NEVER writes M88 or M89 for coolant - it refuses them.
+//     The Part 5 table above gives M88 as SPINDLE LOW CLAMP (and M89 as SPINDLE
+//     HIGH CLAMP), so a program that asked for through-tool coolant and got M88
+//     clamped the spindle low on a real DNM - a safety defect. The manual's
+//     coolant words are M07 (through the spindle on), M08 (flood on) and M09
+//     (off); M12 is shower, a different function. So a through-tool section is
+//     M07 on and M09 off, and a coolant code this control gives another function
+//     to is refused BY NAME with no word posted (coolantRefusal below) instead of
+//     being emitted. That guard is what covers a saved project or a user machine
+//     file, which carry their own copy of the machine and so keep the old
+//     `Through-tool: M88` / `Mist: M7` long after the shipped files are fixed.
+//     The manual lists no mist code either, so the shipped Doosan machine files
+//     state no Mist entry and a mist ask is refused by name, never posted as M07
+//     (which is through-the-spindle coolant on this control).
 //   * Part 8 §3 (p. 232) "Alarm List":
 //     - Alarm 2323 "4TH AXIS CLAMP/UNCLAMP ALARM": verifies M10/M11 clamp/unclamp status timer,
 //       mandating that M11 precedes rotary motion and M10 follows on separate blocks.
-//   * Part 6 §2.6 (p. 217) "Coolant Supply":
-//     - M88: High-Pressure Through-Spindle Coolant (TSC) ON
-//     - M89: High-Pressure Through-Spindle Coolant (TSC) OFF
 // - Real-world machine G-code verification:
-//   * Production sample program from @spikeypineapple (NeoTech/Camcraft#614) stored at
+//   * Production sample program from a machine owner (NeoTech/Camcraft#614) stored at
 //     docs/evidence/614-dnm5700-sample.nc, confirming G5.1 Q1 R5 / G5.1 Q0, M07, and
 //     G65 P9832 / P9833 / P9810 / P9814 on Doosan DNM 5700 (Fanuc 0i-MF).
 // Clean-Room Protocol: Original clean-room work; behavior specced only from public manuals.
@@ -48,6 +64,7 @@ workOffsetIndex = true; // reads PARAM WorkOffset as the 1-based offset number (
 workOffsetMax = 6;      // G54..G59; G54.1 P extended offsets are an option not verified here (#931)
 wcsRotation = true;        // #760: writes G68 X0. Y0. R / G69 in Control mode from PARAM WcsYaw & WcsRotationMode
 uprightReturn = true;      // #3477: uprightAfterTilt() retracts (G28 Z or G53 Z) and writes the rotaries to zero at each section after a tilted section (#3466); pinned by upright_after_tilt.rs
+toolTipControl = true;     // #9837: each tilted section is written under G43.4 (tilt()), on a machine whose rtcp is true only; the gate then lets a WCS origin off the rotary line post
 programUnits = "mm inch"; // #902: writes the document's unit (postOptions.Units), G21 / G20
 endUnits = "G20 G21";     // #2189: switches end units before M30 when asked
 
@@ -84,6 +101,9 @@ declaredOptions = {
     default: "G28",
   },
   useRadiusArcs: { type: "boolean", title: "Use radius (R) arcs", group: "Cycles & arcs", description: "Write R word instead of I/J/K arc centers", default: false },
+  // #4350, on by default since #8423: on a control without the rigid-tap parameter set, a bare G84 is a floating
+  // tap, and a tap in a rigid holder can break or strip the thread. M29 S before G84 taps rigid either way.
+  rigidTapM29: { type: "boolean", title: "Rigid tap M29 before G84", group: "Cycles & arcs", description: "Write M29 S<rpm> before each G84 cycle group, so the control taps rigid even without its rigid-tap parameter (a bare G84 is then a floating tap). On by default; turn off only for a control that must not get M29", default: true },
   rotaryBrake: { type: "boolean", title: "Use rotary brake codes", group: "Rotary & 4th axis", description: "Command default rotary clamp/unclamp M-codes around indexing moves", default: false },
   rotaryClamp: { type: "string", title: "Rotary clamp M-code", group: "Rotary & 4th axis", description: "Custom M-code to clamp rotary axis (empty uses machine default)", default: "" },
   rotaryUnclamp: { type: "string", title: "Rotary unclamp M-code", group: "Rotary & 4th axis", description: "Custom M-code to unclamp rotary axis (empty uses machine default)", default: "" },
@@ -104,6 +124,12 @@ declaredOptions = {
     ],
     default: "standard",
   },
+  // #8272 (BLOCKER 1): the kept results live in variables the user names.
+  // The fixed #500 base of the first version wrote over the probe
+  // calibration variables of the usual Renishaw package with no ask and
+  // no warning (#500-#503 hold the stylus ball radius and the X, Y
+  // offsets, Renishaw data sheet 7849 and TE415).
+  probeKeepVars: { type: "string", title: "Kept result variables", group: "Probing", description: "The first variable and the count of the kept measure-only results, as 'first,count' (for example '600,20'): each result holds its measured trip and its deviation in one pair, and the summary names the pairs. Empty: the program keeps no result values and the summary names no variable", default: "" },
 };
 
 // #1388: optional explanations; conservative house budgets, not control maxima.
@@ -135,9 +161,11 @@ var coolantOp = "";        // the section's OperationName, for refusals (#150)
 var sectionOpen = false;   // preamble written (a legacy .cl carries no SECTION)
 var wcsFlip = "";          // #1649: the flipped WCS axes ("X", "Y", "XY") - the engine mirrored the section
 var tcpmOn = false;        // G43.4 armed (stage D RTCP): re-armed at tool change
+var tcpmLeft = false;      // #4348: the last section ended with G43.4 still active (no G49 written since)
 var lastA = null, lastB = null, lastC = null; // angle words the last block commanded (deg); null: none written yet, so the next A is written (#950)
 var tiltRefused = false;   // a refusal the gate counts once, not per line
 var rotAt = { A: null, B: null, C: null }; // #885: the angles the control holds (null: not known) - never reset, a tool change turns nothing
+var heldAWord = ""; // actual A word, with the sign convention and output precision
 var compG = "";            // G41/G42/G40 pending for the next straight block (M13.11)
 var compD = "";            // the D word riding the engage block
 var compOn = false;        // compensation is engaged (G41/G42 written, no G40 yet)
@@ -156,6 +184,7 @@ var smoothingLevel = 5;          // Machining condition selection R1..R10 (defau
 var smoothingRefused = false;    // counted warning once for out-of-range smoothing level
 var probeTurnedOn = false;       // G65 P9832 optical turn-on state for Inspection Plus
 var probeStyleRefused = false;   // counted warning once for unknown probing style
+var probeMeasuredRefused = false; // #8325: counted warning once for measured Inspection Plus probing
 var chipConveyorStarted = false; // M31 chip conveyor running
 
 // ------------------------------------------------------------ helpers
@@ -190,11 +219,13 @@ function minusU(expr, v) {
   if (s === "0") return expr;
   return s.charAt(0) === "-" ? expr + "+" + s.substring(1) : expr + "-" + s;
 }
-function ff(v) {  // a feed: whole mm/min, or in/min at two decimals
+function ff(v) {  // a feed: mm/min at three decimals, or in/min at two decimals
   if (!(has(v) && v > 0)) return "0";
   // #3690: a whole inch F without a point can use 0.01 in/min units.
   // FANUC B-64604EN-2/01, section 5.2.1, Unit of F command.
-  return pt(inch ? trimNum((v / 25.4).toFixed(2)) : String(Math.round(v)));
+  // #9426: the mm feed keeps three decimals, so a low feed posts as its
+  // own value instead of a whole mm/min that rounds it to F0.
+  return pt(inch ? trimNum((v / 25.4).toFixed(2)) : trimNum(Number(v).toFixed(3)));
 }
 function eps() { return inch ? "0.0001" : "0.001"; } // one output step, the probe checks' band
 function ni(v) { return has(v) ? String(Math.round(v)) : "0"; } // integer word (rpm)
@@ -268,6 +299,7 @@ function block(words) {  // join the non-empty words onto one line
         seqNextForce = false;
       }
     }
+    if (!commentOnly) spendG43(a);  // #7647
     var line = prefix + body;
     // Omit an explanation that does not fit; never cut executable words.
     if (c && line.length + 1 + c.length <= explainBlockMax) line += " " + c;
@@ -288,6 +320,12 @@ function writeHeaderExtras() {
       note("T" + ni(pt.number) + (desc.length ? " - " + desc.join(" ") : ""));
     }
   }
+  // #8272 (BLOCKER 1): the kept range is the user's own choice
+  // (probeKeepVars) and is named here in the header. The parse refuses
+  // a malformed or unsafe range at the first lines of the program,
+  // before any cut runs (validate early, Prime Directive).
+  var kr = probeKeepRange();
+  if (kr) note("KEPT PROBE RESULTS IN #" + kr.base + "-#" + (kr.base + 2 * kr.count - 1));
 }
 function retractHome(xyToo) {
   if (optStr("safeRetract", "G28") === "G53") {
@@ -299,10 +337,35 @@ function retractHome(xyToo) {
       return;
     }
     block(["G53", "G00", w("Z", machine.safeRetractZ)]);
+    zUp = true;
     return;
   }
   block(["G91", "G28", "Z0"]);
   if (xyToo) block(["G28", "X0", "Y0"]);
+  zUp = true;
+}
+// #4341: Z stands at its safe retract height (a Go home or a setup-change
+// lift); the next preamble opens the section and clears it. tcpmLeft
+// (declared with the TCPM state, #4348) also tells the next preamble
+// that the section that ended left G43.4 armed (its G49 cancels it).
+var zUp = false;
+// #4341: a later section's preamble cancels the length offset (G49) and
+// changes the tool. A G49 block with no axis word can move Z by the offset
+// on a control of the FANUC family, so Z goes up by the safeRetract method
+// first, unless a Go home or a setup change already lifted it. A G43.4
+// left armed is cancelled first, as Go home and the setup change do.
+function retractBeforeChange() {
+  // #9963: in a new work offset the lift is written also after a setup
+  // change, because the operator may have moved Z at its stop.
+  offsetSeen();
+  if (secStarted > 0 && (!zUp || wcsNew)) {
+    if (tcpmLeft) block(["G49"]);
+    zUp = false;
+    retractHome(false);
+  }
+  tcpmLeft = false;
+  wcsLifted = zUp;
+  if (wcsNew && wcsLifted) xyUnknown = true;  // also with no TOOL record
 }
 function xyz(p) { return [wo("X", p.X, orgX), wo("Y", p.Y, orgY), wo("Z", p.Z, orgZ)]; }
 function wo(letter, v, o) { return has(v) ? letter + fu(v - o) : ""; }  // axis word, origin-relative
@@ -477,11 +540,13 @@ function disableSmoothing() {
 // #797: the machine check reads a lone rotary about X through the tool
 // axis (A0 B180 is its A180) and signs it by the stated direction (a
 // [-1,0,0] table holds the negated angle). The RTCP path below writes the
-// stream's letters as they come, never negated, so two poses the check
+// stream's letters with their sign conventions, so two poses the check
 // passes would post wrong: a B or C word on a machine with no rotary of
 // that name, and a non-zero A on a table stated along -X. Both are
-// refused by name here, as fanuc.cps does. (A [-1,0,0] rotary leans off
-// Z, so the mirror sets machine.rtcp and the indexing path never sees it.)
+// refused by name here, as fanuc.cps does.
+// #9870: on a control with no RTCP this post writes no G43.4, and it does
+// not turn the positions with the part. Thus an A or a B that turns is
+// refused by name there; only an upright A0 posts.
 function statesRotary(letter) {  // does the machine state a rotary of this name?
   var rs = (typeof machine !== "undefined" && machine.rotaries) || [];
   for (var j = 0; j < rs.length; j++) {
@@ -502,7 +567,16 @@ function missingLetter(p) {  // the first turning letter no rotary is named for,
 // stream zeros an unstated letter, and missingLetter has refused one
 // that turns, so a letter with no rotary here is a stated zero - a word
 // for it (C0 on an A/B head) is an address the control has no axis for.
-function angleWord(letter, v) { return statesRotary(letter) ? wa(letter, v) : ""; }  // degrees: never the document unit
+function angleWord(letter, v) {  // degrees: never the document unit
+  var rs = (typeof machine !== "undefined" && machine.rotaries) || [];
+  for (var j = 0; j < rs.length; j++) {
+    if (String(rs[j].name || "").toUpperCase() === letter) {
+      // #4436: the table turns opposite to the tool-relative angle.
+      return wa(letter, rs[j].signConvention === "table_rh" ? -v : v);
+    }
+  }
+  return "";
+}
 function reversedLoneXRotary() {  // the rotary's name, else ""
   var rs = (typeof machine !== "undefined" && machine.rotaries) || [];
   if (rs.length !== 1) return "";
@@ -512,12 +586,24 @@ function reversedLoneXRotary() {  // the rotary's name, else ""
   if (!(n2 > 0) || d[0] * d[0] < 0.998 * n2 || d[0] > 0) return "";
   return String(rs[0].name || "A").toUpperCase();
 }
-function tilt(p) {  // words to append, [] if none, null if refused
+function tilt(p, cutting) {  // words to append, [] if none, null if refused
   if (!has(p.A)) return [];
   if (typeof machine === "undefined" || machine.rtcp !== true) {
     var rs = (typeof machine !== "undefined" && machine.rotaries) || [];
     if (rs.length > 1) {
       if (!tiltRefused) { tiltRefused = true; msg("tilted move on a multi-axis machine without controller RTCP"); }
+      return null;
+    }
+    // #9870: before the brake codes, so that nobody declares them for a
+    // program that is refused all the same.
+    // The half turn of an A table arrives as A0 B180.
+    var lean = !(Math.abs(p.A) <= 1e-9) ? "A" : has(p.B) && !(Math.abs(p.B) <= 1e-9) ? "B" : "";
+    if (lean && rs.length) {
+      if (!tiltRefused) {
+        tiltRefused = true;
+        msg("tilted move" + (coolantOp ? " in operation " + coolantOp : "") + " to " + lean + fa(Number(p[lean])) +
+          " on a control with no tool tip control - this post tilts under G43.4 only (controller.rtcp true) and does not turn the positions with the part");
+      }
       return null;
     }
     var rc = getRotaryCodes();
@@ -547,9 +633,7 @@ function tilt(p) {  // words to append, [] if none, null if refused
     }
     var rotWords = [];
     var aChanged = !has(lastA) || p.A !== lastA;
-    if (aChanged) {
-      rotWords.push(angleWord("A", p.A));
-    }
+    if (aChanged) rotWords.push(angleWord("A", 0));  // upright: the one A that this path writes
     return rotWords;
   }
   if (inCycle) { msg("tilted move inside a canned-cycle group"); return null; }
@@ -560,12 +644,27 @@ function tilt(p) {  // words to append, [] if none, null if refused
   }
   var rev = reversedLoneXRotary();
   if (rev && Math.abs(p.A) > 1e-9) {
-    if (!tiltRefused) { tiltRefused = true; msg("tilted move on rotary " + rev + ", stated along -X - this dialect posts the stream's angle unnegated, so it would leave the travel the machine check judged"); }
+    if (!tiltRefused) { tiltRefused = true; msg("tilted move on rotary " + rev + ", stated along -X - this dialect does not reverse its angle for the stated axis direction, so it would leave the travel the machine check judged"); }
     return null;
+  }
+  // #4417: the words are the joint angles of the machine's own nest
+  // (prelude chainAngles), which the machine check judges - on a chain
+  // whose outer rotary is A they differ from the pose letters. The
+  // record takes them, so the feed cap and the held angles read them too.
+  // The joints follow the held ones; a word outside the travel and a cut
+  // with no continuous branch throw, by name (the prelude).
+  if (!p.jointAngles) {
+    var j = chainAngles(p, cutting === true);
+    if (j === null) {
+      if (!tiltRefused) { tiltRefused = true; msg(tiltChainWhy); }
+      return null;
+    }
+    p.A = j.A; p.B = j.B; p.C = j.C; p.jointAngles = true;
   }
   if (!tcpmOn) {
     block(["G43.4", "H" + pad2(tNo)]);
     tcpmOn = true;
+    g43Z = null;               // #7647: a new frame - the traverse states its height in it
     lastA = p.A; lastB = p.B; lastC = p.C;
     return [angleWord("A", p.A), angleWord("B", p.B), angleWord("C", p.C)];
   }
@@ -602,15 +701,42 @@ function compRefuse(what) {
 }
 
 // -------------------------------------------------------------- Coolant
-// Doosan DNM coolant:
+// Doosan DNM coolant, from the DN Solutions Operation Manual MV0009OPE241
+// Part 5 M-code table (printed pp. 174-175): M07 through the spindle coolant
+// ON, M08 flood ON, M09 coolant OFF, M12 shower ON (a separate function), and
+// the two clamp words M88 SPINDLE LOW CLAMP and M89 SPINDLE HIGH CLAMP - never
+// coolant words (#7292).
 // - Flood: M08 (off M09)
-// - Mist / Air blast: M07 (off M09)
-// - Through-Spindle Coolant (TSC):
-//   If machine defines through-spindle code, use it.
-//   Otherwise, if useM8ForTSC option is set, use M08.
-//   Default Doosan high-pressure TSC M-code is M88 (off M89 / M09).
+// - Mist: the table lists no mist code, so the shipped machine files state no
+//   mist entry and a mist ask is refused by name (never M07, which is
+//   through-spindle coolant on this control).
+// - Through-tool (TSC): the machine's own through-tool word - M07 on a Doosan
+//   DNM - and the stop pair is the fixed M9, which no machine file states. If
+//   the machine states no through-tool code, the ask is refused by name unless
+//   the useM8ForTSC option falls back to M08.
 var COOLANT_KINDS = ["flood", "mist", "air", "air-blast", "through-spindle", "through-tool"];
 function coolantWho() { return coolantOp ? "operation " + coolantOp + ": " : ""; }
+// #7292: the words this control gives another function to, refused by name
+// with no word posted. A project keeps its own copy of the machine, so a
+// corrected shipped file does not reach a project or a user machine file saved
+// from the old one: those still say `Through-tool: M88` and `Mist: M7`. This
+// guard is what stops them, and it is why this post writes no M88/M89 ever and
+// no M07 for a non-through-tool ask. "" means the code is safe to post.
+function coolantRefusal(code, ask) {
+  // #7292: a machine file may state the word zero-padded (M088, M089, M007) and
+  // `m_word` permits the leading zeros by design, because the control reads
+  // M088 as M88. Compare the number of the word, not its spelling.
+  var stated = String(code || "").trim().toUpperCase();
+  var w = stated.replace(/^M0+(?=[0-9])/, "M");
+  var manual = "the machine states " + stated + " as coolant, but DN Solutions Operation Manual MV0009OPE241 Part 5 (printed pp. 174-175) gives ";
+  var reload = " - no coolant is posted; load the Doosan DNM machine again";
+  if (w === "M88") return coolantWho() + manual + "M88 as SPINDLE LOW CLAMP, a clamp word, not coolant" + reload;
+  if (w === "M89") return coolantWho() + manual + "M89 as SPINDLE HIGH CLAMP, a clamp word, not coolant" + reload;
+  if (w === "M7" && ask !== "through-tool") {
+    return coolantWho() + manual + "M07 as THROUGH THE SPINDLE COOLANT ON, a different function from " + ask + reload;
+  }
+  return "";
+}
 function coolantCode() {
   var cs = (typeof machine !== "undefined" && machine.coolants) || [];
   var other = "", floodNamed = false;
@@ -626,7 +752,17 @@ function coolantCode() {
   return "M8";
 }
 
+// The coolant word a section's ask posts, or "" when it posts none. Every code
+// the machine states passes coolantRefusal first (#7292): a word this control
+// gives another function to is refused by name and posted nowhere.
 function coolantFor(ask) {
+  var code = coolantResolve(ask);
+  if (!code) return "";
+  var refusal = coolantRefusal(code, ask || "flood");
+  if (refusal) { msg(refusal); return ""; }
+  return code;
+}
+function coolantResolve(ask) {
   if (ask === "off") return "";
   if (!ask || ask === "flood") return coolantCode();
   var want = ask === "mist" ? ["mist"] : (ask === "air" ? ["air", "air-blast"] : (ask === "through-tool" ? ["through-spindle", "through-tool"] : []));
@@ -678,16 +814,21 @@ function centerWords(p) {
 }
 
 // -------------------------------------------------------------- header
+// #4349: FANUC's published operator's manuals (Series 0i-F, "program
+// number") give O0001-O9999. A number outside the range is refused by
+// name, never clamped onto another program's number.
 function oWord() {
-  var n = typeof programNumber !== "undefined" ? Math.round(Number(programNumber) || 1) : 1;
-  var t = String(Math.max(1, Math.min(n, 9999)));
+  var v = typeof programNumber !== "undefined" ? Number(programNumber) : 1;
+  var n = isNaN(v) ? 1 : Math.round(v);
+  if (n < 1 || n > 9999) throw new Error("program number " + n + " is outside O0001-O9999, the control's program numbers");
+  var t = String(n);
   while (t.length < 4) t = "0" + t;
   return "O" + t;
 }
 
 // ------------------------------------------------------------ comments
 var setupName = "", setupSaid = "", opName = "", opKind = "";
-var toolName = "", toolKind = "", toolDia = 0, toolCr = 0;
+var toolName = "", toolKind = "", toolDia = 0, toolCr = 0, toolTip = "", toolTipDia = 0, toolForm = "";
 function clean(s) {
   var t = String(s === null || s === undefined ? "" : s);
   t = t.replace(/[()%;]/g, " ").replace(/[^\x20-\x7E]/g, "?").replace(/\s+/g, " ").trim();
@@ -708,6 +849,9 @@ function commentParam(name, value) {
   else if (name === "ToolKind") { toolKind = clean(value).toUpperCase(); kindProbe = toolKind === "TOUCH PROBE"; }
   else if (name === "ToolDiameter" && has(value)) toolDia = Number(value);
   else if (name === "ToolCornerRadius" && has(value)) toolCr = Number(value);
+  else if (name === "ToolTipForm") toolTip = clean(value).toUpperCase();
+  else if (name === "ToolTipDiameter" && has(value)) toolTipDia = Number(value);
+  else if (name === "ToolFormPreset") toolForm = clean(value).toUpperCase();
 }
 function opNotes() {
   if (setupName && setupName !== setupSaid) { note("SETUP: " + setupName); setupSaid = setupName; }
@@ -718,9 +862,11 @@ function toolNote() {
   var desc = [];
   if (toolKind) desc.push(toolKind);
   if (toolDia > 0) desc.push("D" + fn(toolDia));
+  if (toolTip) desc.push(toolTip + " TIP" + (toolTipDia > 0 ? " D" + fn(toolTipDia) : ""));
   if (toolCr > 0) desc.push("R" + fn(toolCr));
+  if (toolForm) desc.push("FORM " + toolForm);
   note(joinDash(["T" + pad2(tNo) + (toolName ? " " + toolName : ""), desc.join(" ")]));
-  toolKind = ""; toolCr = 0;
+  toolKind = ""; toolCr = 0; toolTip = ""; toolTipDia = 0; toolForm = "";
 }
 function invertedNotes() {
   var a = (typeof machine !== "undefined" && machine.invertedAxes) || [];
@@ -745,7 +891,7 @@ function onOpen() {
   inch = typeof postOptions !== "undefined" && postOptions.Units === "inch";
   var nm = (typeof machine !== "undefined" && machine.name) || "DOOSAN DNM";
   writeln("%");
-  rawBlock([oWord(), "(" + nm + ")"]);
+  rawBlock([oWord(), "(" + clean(nm) + ")"]);  // #4349: no nested ( ), no %
   writeHeaderExtras();
   invertedNotes();
   unitBlock();
@@ -766,6 +912,7 @@ function offsetWord(value) {
 function onParameter(name, value) {
   if (name === "RetractPlane") hopZ = has(value) ? Number(value) : null;  // #1028
   if (name === "ClearancePlane") clearZ = has(value) ? Number(value) : null;  // #1633
+  if (name === "StartX" || name === "StartY" || name === "StartZ") statedStart[name] = has(value);  // #9963
   if (name === "Smoothing") { smoothTol = Number(value) || 0; return; }
   if (name === "SmoothingLevel") { smoothingLevel = Number(value) || 5; return; }
   commentParam(name, value);
@@ -801,6 +948,7 @@ function onToolChange(number, name) {
   toolWait = true;
   tcpmOn = false;
   lastA = null; lastB = null; lastC = null; // #950: never assume A0 - the first A after this is written
+  heldAWord = ""; // #950: and the brake is released for it
   rotaryAClamped = true;
 }
 
@@ -813,8 +961,10 @@ function onToolChange(number, name) {
 // again. A turning A is unclamped and clamped around it, as onRapid does.
 function uprightAfterTilt() {
   if (!heldRotaries().length) return;
-  retractHome(false);
-  if (optStr("safeRetract", "G28") !== "G53") block(["G90"]);
+  if (!zUp) {                // #4341: the preamble's retract already lifted Z
+    retractHome(false);
+    if (optStr("safeRetract", "G28") !== "G53") block(["G90"]);
+  }
   rotariesToZero();
   xyUnknown = true;
 }
@@ -827,16 +977,43 @@ function heldRotaries() {
   }
   return held;
 }
+// #6732: the return is one rapid from the held word to 0, so its whole
+// sweep must lie inside the rotary's stated travel. A sweep that leaves it
+// is refused by name and not written. A rotary that states no travel turns
+// continuously: the return goes back to 0 through each turn it holds.
+var zeroRefused = false;
+function zeroSweepFault(letter) {  // "" when the return to 0 stays inside the stated travel
+  var rs = (typeof machine !== "undefined" && machine.rotaries) || [];
+  for (var j = 0; j < rs.length; j++) {
+    var r = rs[j], t = r.travel;
+    if (String(r.name || "").toUpperCase() !== letter) continue;
+    if (!t || t.length !== 2 || !has(t[0]) || !has(t[1]) || !(Number(t[1]) > Number(t[0]))) return "";
+    var held = (r.signConvention === "table_rh" ? -1 : 1) * Number(rotAt[letter]);
+    if (Math.min(held, 0) >= Number(t[0]) - 1e-6 && Math.max(held, 0) <= Number(t[1]) + 1e-6) return "";
+    return letter + fa(held) + " to " + letter + "0. leaves the " + letter + " axis travel " + fa(Number(t[0])) + " to " + fa(Number(t[1])) + " degrees";
+  }
+  return "";
+}
 // One block that turns each held rotary to zero; no X/Y/Z word. A
 // turning A is unclamped before it and clamped after it.
 function rotariesToZero() {
   var held = heldRotaries(), words = [];
+  for (var k = 0; k < held.length; k++) {
+    var fault = zeroSweepFault(held[k]);
+    if (!fault) continue;
+    if (!zeroRefused) {
+      zeroRefused = true;
+      msg("rotary return to zero (" + fault + ") - the post turns the rotaries back to 0 after the last tilt and at the program end; state a travel that holds 0 in the machine file, or end the program upright");
+    }
+    return;
+  }
   for (var i = 0; i < held.length; i++) { words.push(angleWord(held[i], 0)); rotAt[held[i]] = 0; }
   if (!words.length) return;
   var turnsA = held.indexOf("A") >= 0;
   if (turnsA) ensureRotaryUnclamped();
   block(["G00"].concat(words));
   if (turnsA) ensureRotaryClamped();
+  heldAWord = ""; // #950: the next A word (the next section's first) is released for, as on main
 }
 
 // #3540: the program ends upright too, so the operator unloads at zero
@@ -862,17 +1039,26 @@ function startPreamble() {
   sectionOpen = true;
   if (optStr("showSequenceNumbers", "off") === "op-start") seqNextForce = true;
   var touchProbe = spindleWait && !(sRpm > 0);   // a stated speed of 0 (#523)
+  var stopped = false;       // #7647: the probe's M5 is written
   opNotes();
   // #1649: the operator reads why every sign on a flipped axis is the other one.
   if (wcsFlip) note("WCS " + wcsFlip.split("").join(" AND ") + " FLIPPED - PROGRAM MIRRORED");
-  block(["G90", "G17", wcsWord, "G40", "G49", "G80"]);
+  retractBeforeChange();     // #4341: the G90 below ends a G28 retract's G91
+  // #4346: a control left in G95 reads an mm/min F word as mm/rev - state G94.
+  block(["G90", "G17", "G94", wcsWord, "G40", "G49", "G80"]);
   uprightAfterTilt();
+  zUp = false;
   if (toolWait) {
     if (secStarted > 0 && optBool("optionalStop", false)) block(["M1"]);
     toolNote();
     if (optStr("showSequenceNumbers", "off") === "tool-change") seqNextForce = true;
     block(["T" + pad2(tNo), "M6"]);
-    block(["G43", "H" + pad2(tNo)]);
+    // #7647: the G43 block rapids Z, so a probe's stop comes first.
+    if (touchProbe) { block(["M5"]); spindleOn = false; stopped = true; }
+    if (wcsNew && wcsLifted) {  // #9963: after the X/Y traverse (acrossFirst)
+      liftAgain();
+      g43Wait = true;
+    } else lengthOffsetOn();   // #7647: G43 H with its Z word
     xyUnknown = true;          // #1633: the first traverse states its height again
     toolWait = false;
   }
@@ -886,7 +1072,7 @@ function startPreamble() {
   // spindleWait set) states its spindle stopped before its first move,
   // whatever the tool change did - a same-tool continuation keeps it
   // turning.
-  if (spindleWait && !(sRpm > 0)) { block(["M5"]); spindleOn = false; }
+  if (spindleWait && !(sRpm > 0) && !stopped) { block(["M5"]); spindleOn = false; }
   probeSection = touchProbe && kindProbe;
 
   // Chip conveyor start if requested
@@ -912,7 +1098,9 @@ function startPreamble() {
 
   // High-speed smoothing arm (Fanuc AICC G5.1 Q1 Rx)
   smoothingArmed = checkSmoothing();
-  if (smoothingArmed) enableSmoothing();
+  // #9963: a G43 block that waits is written with smoothing off, as in one
+  // offset; the first feed or arc then arms it.
+  if (smoothingArmed && !g43Wait) enableSmoothing();
   if (wcsRotControl()) {
     block(["G68", "X0.", "Y0.", "R" + fa(wcsYaw)]);
     wcsRotActive = true;
@@ -948,11 +1136,12 @@ function endPreamble() {
   if (!sectionOpen) return;
   restorePlane();
   ensureProbeOff();
+  // #4347: G80 closes the cycle group before any G5.1 word (B-64604EN-2/01, 3.3.2).
+  if (inCycle) block(["G80"]);
+  inCycle = false;
   disableSmoothing();
   ensureRotaryClamped();
   sectionOpen = false;
-  if (inCycle) block(["G80"]);
-  inCycle = false;
   if (wcsRotActive) { block(["G69"]); wcsRotActive = false; }
   wcsYaw = 0;
   wcsRotMode = "";
@@ -962,8 +1151,12 @@ function endPreamble() {
   }
   wearNoted = false;
   if (coolant) {
-    if (coolant === "M88") block(["M89"]); // TSC pump off (DN Solutions Operation Manual MV0009OPE241_v0 Part 6 §2.6)
-    block(["M9"]);                         // Main coolant off
+    // #7292: the stop pair is the fixed M9, which no machine file states. No
+    // pump-off word is written: a coolant code this control gives another
+    // function to (M88 / M89, the clamp words) is refused at section start, so
+    // no such pump is ever on to stop here (DN Solutions Operation Manual
+    // MV0009OPE241 Part 5, printed pp. 174-175).
+    block(["M9"]); // coolant off
   }
   coolant = "";
   coolantAsk = "flood";
@@ -972,12 +1165,16 @@ function endPreamble() {
   probeSection = false;
   kindProbe = false;         // the next section states its own tool kind
   afterOp();
+  // #4341: still armed on the control until the next preamble's G49;
+  // #4348: onClose reads it - no next preamble writes G49 there.
+  tcpmLeft = tcpmOn;
   tcpmOn = false;
   lastA = null; lastB = null; lastC = null; // #950: never assume A0 - the first A after this is written
+  heldAWord = ""; // #950: and the brake is released for it
 }
 
 function onSection() { seatKnown = false; startPreamble(); }
-function onSectionEnd() { endPreamble(); wcsFlip = ""; hopZ = null; clearZ = null; }  // #1028, #1633: the next section states its own planes
+function onSectionEnd() { endPreamble(); wcsFlip = ""; hopZ = null; clearZ = null; g43Z = null; statedStart = {}; }  // #1028, #1633: the next section states its own planes; #7647: and its own G43 height
 
 // ------------------------------------------------------------- motions
 // While a canned-cycle group is open its expanded hole chain is the
@@ -1031,12 +1228,90 @@ function probeSeat() {
 // The frame: written after the record's own tilt(), so under G43.4 when
 // that record arms it - Z is then the tip's Z in the work offset, the
 // frame the stream states its planes and its words in - and under G43
-// otherwise (the indexing path), the frame of the record's own words,
+// otherwise (no RTCP: an upright A0 only), the frame of the record's own words,
 // with the rotary still clamped. The rotaries turn only on the record
 // itself, at its target, as before.
 var clearZ = null;            // #1633: the section's ClearancePlane, null when unstated
 var xyUnknown = true;         // #1633: at the program's start and after each tool change
 var traverseRefused = false;  // #1633: once per program
+// #7647: G43 adds the H value to the end point of its own block. With no
+// axis word in that block, a FANUC 0i-MF / 31i-B with parameter 5006 bit 6
+// (TOS) = 0 moves Z by the offset itself (B-63614EN 14.1.1; B-64604EN-2,
+// 6.1 and 6.2), a move the program never states. So the offset comes on
+// in a rapid to the section's clearance height (else its retract plane)
+// in the same block, as fanuc.cps does (#6320). g43Z is that height, which
+// the first traverse then does not state a second time; any later motion
+// block (spendG43), a G43.4 arm and the section's end drop it. A tool
+// change with neither plane is refused by name: no program carries a G43
+// block without its Z word.
+var g43Z = null;
+function lengthOffsetOn() {
+  var c = traverseZ(null);
+  if (c === null) {
+    msg(coolantWho() + "tool change with no clearance height stated (no ClearancePlane or RetractPlane) - the post will not turn the length offset on (G43 H" + pad2(tNo) + ") without a Z word");
+    return;
+  }
+  block(["G00", "G43", "H" + pad2(tNo), wo("Z", c, orgZ)]);
+  g43Z = c;                  // after the block: spendG43 must not see its own Z
+}
+// #9963: the work offset changed since the last traverse. The clearance
+// height is a height of the new datum, and the tool still stands over the
+// part of the old one: down first can drive it into that part. The preamble
+// has lifted Z to the retract height, so the section's first motion goes
+// across to (x, y) there. The G43 block moves Z (#7647), so it waits for
+// that traverse. This runs before the record's own tilt(), so a G43.4
+// follows the G43 as before. Inside one offset the order above stays.
+var wcsLast = "";             // the offset word of the section before
+var wcsNew = false;           // true until the first traverse in the new offset
+var wcsLifted = false;        // this section's preamble stands at its retract height
+var g43Wait = false;          // the tool change's G43 block is not written yet
+var crossed = false;          // X/Y stand at the first motion's point already
+function offsetSeen() {
+  g43Wait = false;
+  crossed = false;
+  if (wcsLast !== "" && wcsLast !== wcsWord) wcsNew = true;
+  wcsLast = wcsWord;
+}
+// The lift again after M1 and T M6: Z can have moved at the stop or in the
+// change, and the program goes across at this height. G49 is in force here.
+function liftAgain() {
+  retractHome(false);
+  if (optStr("safeRetract", "G28") !== "G53") block(["G90"]);
+  zUp = false;
+}
+// The engine fills StartX/Y/Z with the end of the section before when the
+// section states none: a point of the old datum. A feed, an arc or a probing
+// move (`from`) that is first in the new offset is then refused by name.
+var statedStart = {};         // which of StartX, StartY and StartZ this section states
+var startRefused = false;     // once per program
+// False when refused: the caller writes nothing for its move, and the offset
+// stays new, so each later move is judged the same way.
+function acrossFirst(x, y, from) {
+  if (!wcsNew) return true;
+  if (!has(x) || !has(y) || (from && !(statedStart.StartX && statedStart.StartY && statedStart.StartZ))) {
+    if (!startRefused) {
+      startRefused = true;
+      msg(coolantWho() + "the first move after the work offset changed to " + wcsWord + " has no stated start point (StartX, StartY, StartZ) - the post will not go to a point of the offset before; state the start or begin with a rapid");
+    }
+    return false;
+  }
+  wcsNew = false;
+  if (wcsLifted) {
+    block(["G00", wo("X", x, orgX), wo("Y", y, orgY)]);
+    crossed = true;
+  }
+  if (g43Wait) { g43Wait = false; lengthOffsetOn(); }
+  return true;
+}
+var MOVE_CODES = { G00: 1, G01: 1, G02: 1, G03: 1, G0: 1, G1: 1, G2: 1, G3: 1, G28: 1, G30: 1, G31: 1, G53: 1, G91: 1,
+  G73: 1, G74: 1, G76: 1, G81: 1, G82: 1, G83: 1, G84: 1, G85: 1, G86: 1, G87: 1, G88: 1, G89: 1, G65: 1 };
+function spendG43(words) {
+  if (g43Z === null) return;
+  for (var i = 0; i < words.length; i++) {
+    var w = String(words[i]);
+    if (MOVE_CODES[w] || /^Z/.test(w)) { g43Z = null; return; }
+  }
+}
 function traverseZ(z) {
   var c = has(clearZ) ? clearZ : (has(hopZ) ? hopZ : null);
   if (c === null) return null;
@@ -1050,6 +1325,10 @@ function traverseZ(z) {
 // for any later one while X/Y stay unknown (the rest of the section) -
 // so no combined X/Y/Z rapid from an unknown height reaches the text.
 function xyFirst(x, y, z, descend) {
+  var stated = g43Z;          // #7647: good for the first motion only
+  g43Z = null;
+  var there = crossed && !tcpmOn;  // #9963: X/Y are written; under G43.4 they are stated again
+  crossed = false;
   if (!xyUnknown || !has(x) || !has(y)) return true;
   var tz = traverseZ(z);
   if (tz === null) {
@@ -1059,9 +1338,10 @@ function xyFirst(x, y, z, descend) {
     }
     return false;
   }
-  block(["G00", wo("Z", tz, orgZ)]);
+  // #7647: the G43 block already went to this height, in this frame.
+  if (stated === null || Math.abs(tz - stated) > 1e-9) block(["G00", wo("Z", tz, orgZ)]);
   // A rapid already at the clearance is the traverse itself.
-  if (descend || !has(z) || Math.abs(Number(z) - tz) > 1e-9) block(["G00", wo("X", x, orgX), wo("Y", y, orgY)]);
+  if (!there && (descend || !has(z) || Math.abs(Number(z) - tz) > 1e-9)) block(["G00", wo("X", x, orgX), wo("Y", y, orgY)]);
   if (descend && has(z) && Number(z) < tz - 1e-9) block(["G00", wo("Z", z, orgZ)]);
   xyUnknown = false;
   return true;
@@ -1069,35 +1349,32 @@ function xyFirst(x, y, z, descend) {
 function onRapid() {
   startPreamble();
   compRefuse("a rapid");
-  var aChanged = has(properties.A) && (!has(lastA) || properties.A !== lastA);
+  if (!acrossFirst(properties.X, properties.Y, false)) return;  // #9963
   var tw = tilt(properties);
   if (tw === null || chainRapid()) return;
   if (!xyFirst(properties.X, properties.Y, properties.Z, false)) return;  // #1633: refused - the move is not written
+  var aChanged = movesA(tw);
   if (aChanged) {
     ensureRotaryUnclamped();
   }
   block(["G00"].concat(xyz(properties), tw));
   heldAngles(properties, tw);
-  if (aChanged) {
-    lastA = properties.A;
-    ensureRotaryClamped();
-  }
+  if (aChanged) ensureRotaryClamped();
 }
 // #885: a feed that turns a rotary is capped at the rates the machine
 // states, read the way the control reads F (the prelude's rotaryFeed):
 // under G43.4 F is the tool tip's speed relative to the work, the
 // rotaries carried along (FANUC 30i-B operator's manual, tool center
-// point control); without it the Fanuc 0i-F times a combined block over
-// one composite length that counts the A degrees as mm (FANUC 0i-F
-// operator's manual B-64604EN, feedrate for rotation axes). Unstated
-// rates cap nothing. The F word, or null when refused by name.
+// point control). Without it no feed of this post turns A (#9870); only
+// an A0 from an angle that the post does not know is refused there.
+// Unstated rates cap nothing. The F word, or null when refused by name.
 function feedWord(p, arc) {
   // Any rotary letter on the record, not A alone: a record that turns only
   // B or C is capped the same way (#951 review).
   if (!has(p.A) && !has(p.B) && !has(p.C)) return fw(p.FeedRate);
   if (typeof rotaryFeed !== "function") return fw(p.FeedRate);
   var tcp = typeof machine !== "undefined" && machine.rtcp === true;
-  var r = rotaryFeed(p, rotAt, tcp ? ["A", "B", "C"] : ["A"], tcp ? "path" : "composite", arc, inch ? 0.00254 : 0.001, [orgX, orgY, orgZ], inch);
+  var r = rotaryFeed(p, rotAt, tcp ? ["A", "B", "C"] : ["A"], "path", arc, inch ? 0.00254 : 0.001, [orgX, orgY, orgZ], inch);
   if (r.refuse) { rotRefuse(r.refuse); return null; }
   if (!r.capped) return fw(p.FeedRate);
   var word = rotaryFeedWord(r.feed, inch);  // the post's own unit, as ff() writes F
@@ -1113,22 +1390,28 @@ function heldAngles(p, tw) {
   for (var i = 0; i < tw.length; i++) {
     var L = String(tw[i]).charAt(0);
     if ((L === "A" || L === "B" || L === "C") && has(p[L])) rotAt[L] = Number(p[L]);
+    if (L === "A") {
+      heldAWord = tw[i];
+      lastA = p.A; // the path without RTCP also uses this modal angle
+    }
   }
+}
+function movesA(tw) {
+  return tw.some(function (word) { return word.charAt(0) === "A" && word !== heldAWord; });
 }
 function onLinear() {
   startPreamble();
-  enableSmoothing();
-  var aChanged = has(properties.A) && (!has(lastA) || properties.A !== lastA);
-  var tw = tilt(properties);
+  // #4347: an open cycle group's chain is the cycle's (chainCut below),
+  // and no G5.1 word is legal while G81-G89 is modal.
+  if (!acrossFirst(properties.StartX, properties.StartY, true)) return;  // #9963: refused - the move is not written
+  if (!inCycle) enableSmoothing();
+  var tw = tilt(properties, true);
   if (tw === null || chainCut()) return;
   if (spindleStopped("feed move G01")) return;
   var fwd = feedWord(properties, false);
   if (fwd === null) return;
   if (!xyFirst(properties.StartX, properties.StartY, properties.StartZ, true)) return;  // #1633: refused - the move is not written
-  if (aChanged) {
-    ensureRotaryUnclamped();
-    lastA = properties.A;
-  }
+  if (movesA(tw)) ensureRotaryUnclamped();
   var cg = compG, cd = compD;
   compG = ""; compD = "";
   block([compPlaneWord(cg), "G01", cg].concat(xyz(properties), [cd], tw, [fwd]));
@@ -1140,20 +1423,17 @@ function onCircular() {
   // #3442: an arc whose written ends coincide is no arc block (arcFate, PRELUDE).
   var fate = arcFate(arcWord, arcIncOf(fu));  // #3474: I J K are increments from the start
   if (fate !== "arc") { if (fate === "linear") onLinear(); return; }
-  enableSmoothing();
-  var aChanged = has(properties.A) && (!has(lastA) || properties.A !== lastA);
-  var tw = tilt(properties);
+  if (!acrossFirst(properties.StartX, properties.StartY, true)) return;  // #9963: refused - the move is not written
+  if (!inCycle) enableSmoothing();  // #4347: as onLinear
+  var tw = tilt(properties, true);
   if (tw === null || chainCut()) return;
   if (spindleStopped("arc move " + (properties.CircularDirection === "CW" ? "G02" : "G03"))) return;
   var p = properties;
   var fwd = feedWord(p, true);
   if (fwd === null) return;
   if (!xyFirst(properties.StartX, properties.StartY, properties.StartZ, true)) return;  // #1633: refused - the move is not written
-  if (aChanged) {
-    ensureRotaryUnclamped();
-    lastA = properties.A;
-  }
   if (compPlaneRefuse(planeOf(p))) return;
+  if (movesA(tw)) ensureRotaryUnclamped();
   var g = p.CircularDirection === "CW" ? "G02" : "G03";
   if (optBool("useRadiusArcs", false) && emitArcWithRadius(p, g, tw, fwd)) {
     heldAngles(properties, tw);
@@ -1338,7 +1618,12 @@ function onCycle() {
     return;
   }
   if (spindleStopped("canned cycle " + g)) return;
+  if (g === "G84" && optBool("rigidTapM29", true) && !(sRpm > 0)) {
+    msg("rigid tap M29 needs the section's spindle speed - G84 is refused, not posted without M29 S");
+    return;
+  }
   if (g === "G84" && !tapPitchHolds(Number(p.FeedRate))) return;
+  if (!acrossFirst(p.X, p.Y, false)) return;  // #9963
   if (!xyFirst(p.X, p.Y, p.R, false)) return;  // #1633: refused - the move is not written
   cycleSeat(p);
   var sig = g + "|" + p.Z + "|" + p.R + "|" + p.Q;
@@ -1350,6 +1635,9 @@ function onCycle() {
   } else {
     if (inCycle) block(["G80"]);
     block(["G99"]);            // #994: each hole returns to R
+    // #4350: rigid mode (M29 S, B-64604EN-2/01 rigid tapping) ends at G80, so
+    // each G84 group states it again, with no axis move before the G84.
+    if (g === "G84" && optBool("rigidTapM29", true)) block(["M29", "S" + ni(sRpm)]);
     var words = [g, wo("X", p.X, orgX), wo("Y", p.Y, orgY), wo("Z", p.Z, orgZ), wo("R", p.R, orgZ)];
     if ((p.CycleType === "PECK" || p.CycleType === "DEEP") && has(p.Q) && p.Q > 0) {
       words.push(w("Q", p.Q));
@@ -1403,14 +1691,34 @@ function ensureProbeOff() {
   }
 }
 
+function refuseInspectionPlusMeasured(what) {
+  if (!probeMeasuredRefused) {
+    probeMeasuredRefused = true;
+    msg(
+      coolantWho() +
+        "probing style inspection-plus refuses " +
+        what +
+        " - the Inspection Plus macro output variables are not confirmed for this control; use standard (G31) probing style"
+    );
+  }
+}
+
 function onProbeMove() {
   startPreamble();
   probeSeat();               // #1028
   disableSmoothing();
   compRefuse("a probing move");
+  if (!acrossFirst(properties.StartX, properties.StartY, true)) return;  // #9963: refused - the move is not written
   if (!xyFirst(properties.StartX, properties.StartY, properties.StartZ, true)) return;  // #1633: refused - the move is not written
   var p = properties;
   if (isInspectionPlus()) {
+    // #8325: G65 P9811 does not populate #5061..#5063, and its output macro
+    // variables are not confirmed in a cited manual for this control. Refuse
+    // a measured touch instead of leaving #100.. unwritten for onProbeResult().
+    if (has(p.Measure) && p.Measure >= 0) {
+      refuseInspectionPlusMeasured("measured touch M" + p.Measure + " (G65 P9811)");
+      return;
+    }
     ensureProbeOn();
     // Renishaw Inspection Plus single surface touch macro
     var d = [Math.abs(p.X - p.ExpectX), Math.abs(p.Y - p.ExpectY), Math.abs(p.Z - p.ExpectZ)];
@@ -1443,6 +1751,7 @@ function onProbeGuard() {
   probeSeat();               // #1028
   disableSmoothing();
   compRefuse("a protected probe move");
+  if (!acrossFirst(properties.StartX, properties.StartY, true)) return;  // #9963: refused - the move is not written
   if (!xyFirst(properties.StartX, properties.StartY, properties.StartZ, true)) return;  // #1633: refused - the move is not written
   var p = properties;
   if (isInspectionPlus()) {
@@ -1450,18 +1759,35 @@ function onProbeGuard() {
     block(["G65", "P9810", wo("X", p.X, orgX), wo("Y", p.Y, orgY), wo("Z", p.Z, orgZ), fw(p.Feed)]);
     return;
   }
-  block(["G31", wo("X", p.X, orgX), wo("Y", p.Y, orgY), wo("Z", p.Z, orgZ), fw(p.Feed)]);
   var to = [p.X, p.Y, p.Z], from = [p.StartX, p.StartY, p.StartZ], org = [orgX, orgY, orgZ];
+  var moving = [];
   for (var ai = 0; ai < 3; ai++) {
-    if (has(from[ai]) && Math.abs(to[ai] - from[ai]) < 1e-6) continue;
-    block(["IF[ABS[" + minusU("#" + (5061 + ai), to[ai] - org[ai]) + "]GT" + eps() + "]THEN#3000=3(PROBE HIT ON POSITIONING)"]);
+    if (has(from[ai]) && Math.abs(to[ai] - from[ai]) < 1e-6) continue;  // an axis that holds still
+    moving.push(ai);
+  }
+  // #6755 (as #6704 for Mazak): no axis moves - the tool already stands
+  // at the target, so there is nothing to protect. A skip block here
+  // would have no check after it; neither is written.
+  if (moving.length == 0) {
+    note("PROTECTED PROBE MOVE OF NO LENGTH - NOT WRITTEN");
+    return;
+  }
+  block(["G31", wo("X", p.X, orgX), wo("Y", p.Y, orgY), wo("Z", p.Z, orgZ), fw(p.Feed)]);
+  for (var m = 0; m < moving.length; m++) {
+    var mi = moving[m];
+    block(["IF[ABS[" + minusU("#" + (5061 + mi), to[mi] - org[mi]) + "]GT" + eps() + "]THEN#3000=3(PROBE HIT ON POSITIONING)"]);
   }
 }
 function onProbeResult() {
+  if (isInspectionPlus()) {
+    refuseInspectionPlusMeasured("probe result");
+    return;
+  }
   var p = properties;
   var org = [orgX, orgY, orgZ];
   var axes = p.Axes || [];
   var dev = 190;
+  var setOffset = has(p.SetWorkOffset) && p.SetWorkOffset >= 0;  // #7135: a measure-only result is kept
   for (var i = 0; i < axes.length; i++) {
     var a = axes[i];
     var ai = a.Axis === "X" ? 0 : (a.Axis === "Y" ? 1 : 2);
@@ -1469,9 +1795,23 @@ function onProbeResult() {
     for (var k = 0; k < a.Measures.length; k++) sum.push("#" + (probeBase + 3 * a.Measures[k] + ai));
     var mean = a.Measures.length > 1 ? "[[" + sum.join("+") + "]/" + a.Measures.length + "]" : sum[0];
     block(["#" + (dev + i) + "=" + minusU(mean, a.Expected - org[ai])]);
+    if (!setOffset) probeKeep(a.Axis, mean, dev + i, a.Expected - org[ai], p.Tolerance);  // #7135
     block(["IF[ABS[#" + (dev + i) + "]GT" + fn(p.Tolerance) + "]THEN#3000=1(PROBE " + a.Axis + " OUT OF TOLERANCE)"]);
   }
-  if (has(p.SetWorkOffset) && p.SetWorkOffset >= 0) {
+  // #6669 (as #6143 in tormach.cps): a bore or a boss also keeps its
+  // diameter error on each axis that two opposite touches measure, in the
+  // next #19n after the deviations: the trip span (High - Low) minus the
+  // nominal span, in the program's unit. Kept only: no tolerance test, no
+  // offset write, and no report (macro B has no message that does not stop).
+  var sizes = p.Sizes || [];
+  var sizeVar = [];
+  for (var s = 0; s < sizes.length; s++) {
+    var z = sizes[s];
+    var zi = z.Axis === "X" ? 0 : (z.Axis === "Y" ? 1 : 2);
+    sizeVar.push("#" + (dev + axes.length + s));
+    block([sizeVar[s] + "=" + minusU("[#" + (probeBase + 3 * z.High + zi) + "-#" + (probeBase + 3 * z.Low + zi) + "]", z.Span)]);
+  }
+  if (setOffset) {
     var act = 5221 + 20 * (wcsIndex - 1);
     var words = ["G10", "L2", "P" + (Number(p.SetWorkOffset) + 1)];
     for (var j = 0; j < axes.length; j++) {
@@ -1479,9 +1819,92 @@ function onProbeResult() {
       words.push(axes[j].Axis + "[#" + (act + aj) + "+#" + (dev + j) + "]");
     }
     block(words);
+  } else if (sizes.length > 0) {
+    // #6669: the stop names the diameter errors too, within the 26
+    // characters a #3006 message holds.
+    block(["#3006=1(CHECK #" + dev + ".. DIA " + sizeVar.join(" ") + ")"]);
   } else {
     block(["#3006=1(CHECK PROBE RESULT #" + dev + "..)"]);
   }
+}
+
+// ------------------------------------------------------ probe summary
+// #7135: the #7108 summary of a measure-only program, ported to this
+// family. This control has no non-stopping display channel (macro B has
+// no message that does not stop, #575), so the summary is program text:
+// comment lines before the end word, in the #7108 line format. A comment
+// shows its text as written - the control substitutes no #n value into
+// one - so MEAS and DEV name the variables that hold the values, and the
+// operator reads them on the macro variable screen.
+// #8272 (BLOCKER 2): the post writes no PASS word. The program text
+// cannot see the measured values, and after a restart the operator can
+// reset an alarm and start at the next operation: the program then
+// reaches the end word with kept values this run did not write. The
+// line states the nominal and the limit; the operator compares them
+// with the kept value. The summary says when a kept value can be old.
+// #8272 (BLOCKER 1): the kept range is the user's own choice. The
+// fixed #500 base of the first version wrote over the probe
+// calibration variables of the usual Renishaw package (#500-#503 hold
+// the stylus ball radius and the X, Y offsets, Renishaw data sheet
+// 7849 and TE415) with no ask and no warning. probeKeepVars
+// ("first,count") names the range; empty (the default) keeps no
+// values and the summary names no variable. The header names the
+// range, and a range that does not fit is refused by name.
+var probeResults = [];     // the kept measure-only results, in order
+var probeDropped = 0;      // results past the kept count
+var probeKeepRangeCache;   // undefined: not parsed yet; null: the option is empty; else {base, count}
+// Parses the probeKeepVars option once. Refuses by name a range this
+// post must not keep results in: not two whole numbers, a count below
+// 1, a base below #200 (#100-#199 hold the trips and the deviations of
+// the probe code), or a range past #999.
+function probeKeepRange() {
+  if (probeKeepRangeCache !== undefined) return probeKeepRangeCache;
+  var s = optStr("probeKeepVars", "").trim();
+  if (s === "") { probeKeepRangeCache = null; return null; }
+  var parts = s.split(",");
+  var base = parts.length === 2 ? Number(parts[0]) : NaN;
+  var count = parts.length === 2 ? Number(parts[1]) : NaN;
+  if (parts.length !== 2 || !isFinite(base) || base !== Math.floor(base) || !isFinite(count) || count !== Math.floor(count)) {
+    throw new Error("probe: probeKeepVars '" + s + "' is not 'first,count' - two whole numbers, for example '600,20'");
+  }
+  if (count < 1) throw new Error("probe: probeKeepVars '" + s + "' asks for " + count + " kept results - the count is 1 or more");
+  if (base < 200) throw new Error("probe: probeKeepVars '" + s + "' would keep results from #" + base + " - #100-#199 hold the trips and the deviations of the probe code; the kept range starts at #200 or above");
+  if (base + 2 * count - 1 > 999) throw new Error("probe: probeKeepVars '" + s + "' would keep results past #999");
+  probeKeepRangeCache = { base: base, count: count };
+  return probeKeepRangeCache;
+}
+// Keeps one measure-only result. With a kept range it holds its
+// measured trip (the mean of its touches, section WCS, program unit)
+// and its deviation (#devVar) in the next pair; a result past the
+// count is dropped, and the summary says how many. With an empty
+// option the program writes no value and the summary names no
+// variable. The operation name goes through clean() first, so no name
+// can end the summary comment early and post stray G-code (#8272).
+function probeKeep(axis, mean, devVar, nominal, tol) {
+  var kr = probeKeepRange();
+  if (kr && probeResults.length >= kr.count) { probeDropped += 1; return; }
+  var m = kr ? kr.base + 2 * probeResults.length : -1;
+  if (kr) {
+    block(["#" + m + "=" + mean]);
+    block(["#" + (m + 1) + "=#" + devVar]);
+  }
+  probeResults.push({ op: clean(coolantOp).replace(/#/g, "").replace(/\s+/g, " ").trim() || "PROBE", axis: axis, nom: fu(nominal), tol: fu(tol), m: m });
+}
+// Writes the summary before the end word, when the program kept any
+// result: the #7108 lines with the limit in place of a verdict, then
+// the kept-count statement, then the statement that this family writes
+// no results to a file (no documented external-output word form, #7135).
+function probeSummary() {
+  if (probeResults.length === 0) return;
+  var kr = probeKeepRange();
+  note("SUMMARY OF " + probeResults.length + " PROBE RESULT" + (probeResults.length === 1 ? "" : "S") + " - " + (inch ? "IN" : "MM"));
+  for (var r = 0; r < probeResults.length; r++) {
+    var k = probeResults[r];
+    note("R" + (r + 1) + " " + k.op + " " + k.axis + " NOM " + k.nom + (kr ? " MEAS #" + k.m + " DEV #" + (k.m + 1) : "") + " LIMIT " + k.tol);
+  }
+  if (kr && probeDropped > 0) note("SUMMARY HOLDS " + kr.count + " RESULTS - " + probeDropped + " WERE NOT KEPT");
+  if (kr) note("A KEPT VALUE CAN BE OLD AFTER A RESTART");
+  note("RESULTS ARE NOT WRITTEN TO A FILE ON THIS CONTROL");
 }
 
 // ------------------------------------------------------------ footer
@@ -1504,10 +1927,14 @@ function onClose() {
     chipConveyorStarted = false;
   }
   if (!uprightAtEnd() && linesWritten() !== homedAt) {
+    // #4348: a reference return is not permitted in G43.4 mode (FANUC
+    // 30i B-63944EN/02): a section that tilted back to zero left TCPM on.
+    if (tcpmLeft) block(["G49"]);
     retractHome(true);
   }
   var u = endUnitsWord();
   if (u) block([u]);
+  probeSummary();  // #7135: the kept measure-only results, before the end word
   block(["M30"]);
   writeln("%");
 }

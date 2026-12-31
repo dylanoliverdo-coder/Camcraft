@@ -12,6 +12,7 @@
 
 use flecs_ecs::prelude::World;
 
+use super::rehearsal::after;
 use crate::commands::{Command, CommandError, InsertFixture, UpdateModel};
 use crate::fixture;
 use crate::fixture_library::FixtureEntry;
@@ -19,7 +20,8 @@ use crate::geometry::{IDENTITY_Q, Mesh, Point3};
 use crate::model;
 use crate::schema::{FixtureDef, Location};
 use crate::vise::ViseParams;
-use crate::vise_fit;
+use crate::vise_print::{Fit, Marks};
+use crate::{held_stock, vise_fit, vise_grip};
 
 /// Where a new vise goes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,10 +31,13 @@ pub enum VisePlacement {
     /// the floor or, with a grip step, at its ledge, #1274) at this pose,
     /// the opening as given.
     At(Location),
-    /// Against the setup's stock: fixed jaw on the stock's +y side,
-    /// centred in x, floor under it, the opening the stock's y extent (a
-    /// self-centering vise: centred on the stock in x and y).
+    /// Against the setup's stock at 0 degrees: fixed jaw on the stock's +y
+    /// side, centred in x, floor under it, the opening the stock's y extent
+    /// (a self-centering vise: centred on the stock in x and y).
     FitStock,
+    /// Against the setup's stock, turned by a quarter turn about +Z (0, 90,
+    /// 180 or 270 degrees).
+    FitStockTurned(f64),
 }
 
 /// Place built-in vise `params` into setup context `setup` (`None` - the
@@ -44,7 +49,8 @@ pub struct InsertVise {
 impl InsertVise {
     /// Refused when the vise breaks the vise law (named), the setup is
     /// gone, the pose is not a finite rigid frame, or - fitting - the
-    /// setup has no stock or the stock is wider than the vise opens.
+    /// setup has no stock, the turn is not a quarter turn, or the stock
+    /// does not fit the jaws.
     pub fn new(
         world: &World,
         params: &ViseParams,
@@ -54,7 +60,10 @@ impl InsertVise {
         let (params, pick) = match placement {
             VisePlacement::At(loc) => (params.clone(), loc),
             VisePlacement::FitStock => {
-                vise_fit::fit(world, params, setup).map_err(|e| CommandError::Needs(e.message().to_owned()))?
+                vise_fit::fit(world, params, setup, 0.0).map_err(|e| CommandError::Needs(e.message().to_owned()))?
+            }
+            VisePlacement::FitStockTurned(turn_deg) => {
+                vise_fit::fit(world, params, setup, turn_deg).map_err(|e| CommandError::Needs(e.message().to_owned()))?
             }
         };
         let facets = params.mesh().map_err(CommandError::Invalid)?;
@@ -67,7 +76,9 @@ impl InsertVise {
             profile: None,
         };
         let inner = InsertFixture::new(world, &entry, setup, pick)?.with_vise(params);
-        Ok(Self { inner })
+        // CamCraft put it on the stock: what stands then is on its record.
+        let fit = if matches!(placement, VisePlacement::At(_)) { None } else { Marks::of_vise(&after(world, &inner), inner.name(), true).mark(inner.name()) };
+        Ok(Self { inner: inner.with_fit(fit) })
     }
 
     /// The model name the vise lands as.
@@ -125,8 +136,14 @@ impl SetVise {
     pub fn new(world: &World, name: &str, params: ViseParams) -> Result<Self, CommandError> {
         let prev = vise_def(world, name)?;
         let facets = params.mesh().map_err(CommandError::Invalid)?;
-        let update = UpdateModel::new(world, name, Mesh::from_facets(facets))?;
-        let next = FixtureDef { vise: Some(params), ..prev.clone() };
+        let update = UpdateModel::new(world, name, Mesh::from_facets(facets))?.keeping_marks();
+        // The user set its jaws: a placement of the user (`vise_print`). It keeps its number,
+        // for the parallels that were made for it.
+        let fitted = match prev.fitted.clone() {
+            Some(Fit::Vise { id, .. }) => Some(Fit::Vise { id, placed: None }),
+            other => other,
+        };
+        let next = FixtureDef { vise: Some(params), fitted, ..prev.clone() };
         Ok(Self { name: name.to_owned(), update, prev, next })
     }
 
@@ -149,9 +166,16 @@ impl SetVise {
         let def = vise_def(world, name)?;
         let entity = model::find_by_name(world, name).ok_or_else(|| CommandError::NotFound(name.to_owned()))?;
         let pose = model::transform_of(world, &entity).unwrap_or_default();
-        let stock = model::stock_world_aabb_for(world, def.setup.as_deref())
-            .ok_or_else(|| CommandError::Invalid(format!("'{name}': its setup has no stock to open the jaws to")))?;
-        let opening = params.opening_to_stock(&pose, &stock).map_err(|e| CommandError::Invalid(format!("'{name}': {e}")))?;
+        // #8305: the machined stock, in the vise's own frame; never the raw block in its place.
+        let (at, stock) = match held_stock::held(world, def.setup.as_deref()) {
+            Ok(Some(h)) => vise_grip::as_it_stands(&h, &params, &pose).map(|b| (Location::default(), b)),
+            Ok(None) => model::stock_world_aabb_for(world, def.setup.as_deref())
+                .map(|b| (pose, b))
+                .ok_or_else(|| "its setup has no stock to open the jaws to".to_owned()),
+            Err(why) => Err(why),
+        }
+        .map_err(|e| CommandError::Invalid(format!("'{name}': {e}")))?;
+        let opening = params.opening_to_stock(&at, &stock).map_err(|e| CommandError::Invalid(format!("'{name}': {e}")))?;
         Self::new(world, name, params.with_opening(opening))
     }
 

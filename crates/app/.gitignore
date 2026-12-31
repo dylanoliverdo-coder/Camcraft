@@ -1,0 +1,4 @@
+# nc_sim MCP tests keep their fixtures in a tempfile dir under this cwd (the
+# tool scopes paths to the cwd). A run killed before Drop leaves one behind;
+# ignoring it keeps the post-merge gate tree check from voiding (#7327).
+/.tmp*

@@ -4,7 +4,9 @@
 //! and only when the cache is provably this document's: every version is
 //! one we read, the cache's SHA-256 digests match the document and the
 //! payload, and the body slice decodes. Anything else is refused by name,
-//! never shown stale or in part.
+//! never shown stale or in part. From model cache format 10, SolidCraft's
+//! name for each face of the body is read beside it (#3915, `names`); names
+//! that do not fit are dropped with a note and never refuse the import.
 //! Provenance: the container, model-cache and final-state layout are read
 //! from Solidcraft's published source and documentation (tangency-labs/
 //! solidcraft, Apache-2.0: docs/design-container.md "Model cache",
@@ -16,6 +18,7 @@
 //! material consulted.
 
 mod cache;
+mod names;
 mod sha256;
 mod zip;
 
@@ -28,6 +31,7 @@ use crate::KernelError;
 use crate::solidcore_impl::SolidcoreKernel;
 use crate::solidcore_step::{RecordSource, StepSolid, build_record};
 
+pub use names::{MAX_NAME_BYTES, NAMES_FORMAT, SourceName};
 pub use sha256::{hex_digest, Sha256};
 pub use zip::looks_like_zip;
 
@@ -56,6 +60,13 @@ pub const CACHE_PRODUCER: &str = "solidcraft-truck-adapter/4";
 /// The kernel whose bodies are read.
 pub const CACHE_KERNEL: &str = "solidcore";
 
+/// The design units of SolidCraft (`document.units`: mm, cm, m, in, ft).
+/// A design unit is a display unit: SolidCraft keeps the bodies in
+/// millimetres for each one (#6575; SolidCraft's `docs/native-brep.md`,
+/// "Units and numbers"), so the final body is read as stored. Any other
+/// unit is refused by name, never guessed.
+pub const DESIGN_UNITS: [&str; 5] = ["mm", "cm", "m", "in", "ft"];
+
 /// A Solidcraft design's final body.
 #[derive(Debug)]
 pub struct SolidcraftImport {
@@ -63,10 +74,16 @@ pub struct SolidcraftImport {
     pub solid: StepSolid,
     /// The design's own name (`document.json` `name`), may be empty.
     pub design: String,
-    /// The document's length unit (always `"mm"`: others are refused).
+    /// The document's length unit, one of [`DESIGN_UNITS`]. The body is in millimetres for each.
     pub units: String,
     /// The Solidcraft version that wrote the cache (recorded, not compared).
     pub app: String,
+    /// SolidCraft's name of each record face, in record order (`names[i]`
+    /// is `solid.record.faces[i]`), from a format-10 cache (#3915). `None`
+    /// for another format, or when the names do not fit (`names_note`).
+    pub names: Option<Vec<SourceName>>,
+    /// Why the names of a format-10 cache were not read; `None` otherwise.
+    pub names_note: Option<String>,
 }
 
 pub(crate) fn refused(detail: impl Into<String>) -> KernelError {
@@ -154,10 +171,10 @@ fn import_guarded(
         )));
     }
     let units = document.get("units").and_then(Value::as_str).unwrap_or("");
-    if units != "mm" {
+    if !DESIGN_UNITS.contains(&units) {
         return Err(refused(format!(
-            "document units '{units}': only millimetre designs are read (the format does not \
-             say how a design in other units stores its bodies)"
+            "document units '{units}': not a SolidCraft design unit (mm, cm, m, in, ft), so the \
+             reader cannot say how the design stores its bodies"
         )));
     }
     if !archive.has(cache::MANIFEST) || !archive.has(cache::PAYLOAD) {
@@ -181,8 +198,21 @@ fn import_guarded(
     if stop.is_cancelled() {
         return Err(timed_out("decoding the final body"));
     }
+    // #3915: the names never refuse the import; a misfit is a note.
+    let (names, names_note) =
+        match names::read(&manifest, body.names.as_ref(), body.record.faces.len()) {
+            Ok(names) => (names, None),
+            Err(note) => (None, Some(note)),
+        };
     let solid =
-        build_record(k, RecordSource::Solidcraft, body.name, body.record, Vec::new()).map_err(|(stage, why)| {
+        build_record(
+            k,
+            RecordSource::Solidcraft,
+            body.name,
+            body.record,
+            Vec::new(),
+            crate::step_vertex_gap::VertexGapLimit::default(),
+        ).map_err(|(stage, why)| {
             if stop.is_cancelled() {
                 timed_out("building the final body")
             } else {
@@ -206,5 +236,7 @@ fn import_guarded(
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned(),
+        names,
+        names_note,
     })
 }

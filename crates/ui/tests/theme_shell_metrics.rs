@@ -53,8 +53,8 @@ fn window_margin_comes_from_own_token_not_item_spacing() {
 
 #[test]
 fn status_h_and_ribbon_tab_keys_parse_and_clamp() {
-    assert_eq!(theme::status_h(&theme::Tokens::DARK), 22.0);
-    assert_eq!(theme::status_h(&theme::Tokens::LIGHT), 22.0);
+    assert_eq!(theme::status_h(&theme::Tokens::DARK), 24.0);
+    assert_eq!(theme::status_h(&theme::Tokens::LIGHT), 24.0);
     assert_eq!(theme::clamp::RADIUS_WINDOW, 24);
 
     let base = egui::Style::default();
@@ -114,7 +114,7 @@ fn status_h_and_ribbon_tab_keys_parse_and_clamp() {
             .join("../../assets/themes")
             .join(file);
         let parsed = theme_files::load(&path).unwrap_or_else(|e| panic!("{file}: {e}"));
-        assert_eq!(theme::status_h(&parsed.tokens), 22.0, "{file}: default status_h");
+        assert_eq!(theme::status_h(&parsed.tokens), 24.0, "{file}: default status_h");
         assert_eq!(parsed.tokens.window_margin, 6.0, "{file}: default window_margin");
     }
 }
@@ -124,7 +124,7 @@ fn merged_shell_and_main_geometry_keep_overrides_clamps_and_refusals() {
     let geometry = r#""window_margin": 11.0, "status_h": 35.0,
         "ribbon_tab_pad_x": 19.0, "ribbon_tab_gap": 7.0, "ribbon_tab_stroke": 4.0,
         "font_label": 9.0, "font_label_min": 30.0,
-        "op_tab_h": 999.0, "tree_indent": -1.0"#;
+        "tree_indent": -1.0"#;
     let parsed = theme_files::parse_text(&theme_json(geometry), "pin-merged-geometry")
         .expect("shell metrics and main geometry must parse together");
     assert!(parsed.notes.is_empty(), "unexpected notes: {:?}", parsed.notes);
@@ -135,7 +135,6 @@ fn merged_shell_and_main_geometry_keep_overrides_clamps_and_refusals() {
     assert_eq!(t.ribbon_tab_gap, 7.0);
     assert_eq!(t.ribbon_tab_stroke, 4.0);
     assert_eq!(t.font_label_min, 9.0, "minimum label font cannot exceed label font");
-    assert_eq!(t.op_tab_h, theme::clamp::CONTROL_H.1);
     assert_eq!(t.tree_indent, theme::clamp::SPACING.0);
 
     let unknown = format!(r#"{geometry}, "unknown_shell_metric": 1.0"#);

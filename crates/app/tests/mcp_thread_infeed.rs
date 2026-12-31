@@ -78,6 +78,7 @@ fn thread_infeed_edits_read_back_and_undo_redo_restores_the_plan() {
     let before = c.plan();
     assert_eq!(before["method"], "radial");
     assert_eq!(before["repeat_each_depth"], false, "defaults remain visible");
+    assert_eq!(before["starts"], 1, "a single start is visible (#4740)");
     assert!(before["dips"].is_object(), "default dips remain visible");
     let changed = c.ok("set_thread_infeed", json!({ "name": "TH1", "infeed_plan": {
         "method": "alternating", "flank_angle": 29.5, "schedule": "constant_area",
@@ -103,6 +104,13 @@ fn thread_infeed_edits_read_back_and_undo_redo_restores_the_plan() {
     assert_eq!(reset["repeat_each_depth"], false);
     assert_eq!(reset["spring_passes"], 0);
     assert_eq!(reset["method"], "alternating", "a partial edit retains other fields");
+    // #4740: the start count is a field like the others.
+    let two = c.ok("set_thread_infeed", json!({ "name": "TH1", "infeed_plan": { "starts": 2 } }))["infeed_plan"].clone();
+    assert_eq!(two["starts"], 2);
+    assert_eq!(c.plan()["starts"], 2);
+    let why = c.refused("set_thread_infeed", json!({ "name": "TH1", "infeed_plan": { "starts": 0 } }));
+    assert!(why.contains("starts"), "{why}");
+    assert_eq!(c.plan()["starts"], 2, "a refusal changes nothing");
     c.ok("set_thread_infeed", json!({ "name": "TH1", "infeed_plan": before }));
     assert_eq!(c.plan(), before, "the whole default plan can be restored");
 }
@@ -149,5 +157,27 @@ fn thread_infeed_refuses_bad_fields_and_values_without_changing_the_plan() {
             else { json!({ "name": "P1", "infeed_plan": {} }) };
         let why = c.refused(tool, args);
         assert!(why.contains("P1") && why.to_ascii_lowercase().contains("thread"), "{why}");
+    }
+}
+
+/// #5565 (review 6430117984): the taper rides the MCP plan like the other
+/// fields - read back, one undo step, and a bad taper (too steep, or too
+/// small for the program's 6 decimals) refused by name, the plan unchanged.
+#[test]
+fn thread_infeed_taper_reads_back_undoes_and_refuses_bad_values() {
+    let mut c = Client::thread();
+    let before = c.plan();
+    assert_eq!(before["taper"], 0.0, "a straight thread shows its taper");
+    let changed = c.ok("set_thread_infeed", json!({ "name": "TH1", "infeed_plan": { "taper": -0.0625 } }))["infeed_plan"].clone();
+    assert_eq!(changed["taper"], -0.0625);
+    assert_eq!(c.plan(), changed);
+    c.ok("undo", json!({}));
+    assert_eq!(c.plan(), before);
+    c.ok("redo", json!({}));
+    assert_eq!(c.plan()["taper"], -0.0625);
+    for (bad, says) in [(1.0, "too steep"), (1e-7, "too small")] {
+        let why = c.refused("set_thread_infeed", json!({ "name": "TH1", "infeed_plan": { "taper": bad } }));
+        assert!(why.contains("taper") && why.contains(says), "{bad}: {why}");
+        assert_eq!(c.plan(), changed, "a refusal changes nothing");
     }
 }

@@ -7,7 +7,7 @@
 
 use egui::{Event, Key, Modifiers, Vec2};
 use egui_kittest::kittest::Queryable;
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 
 use camcraft_app::commands::{ImportModel, TagFixture};
 use camcraft_app::fixture;
@@ -40,7 +40,7 @@ fn is_fixed(state: &State) -> bool {
 fn frame(ui: &mut egui::Ui, st: &mut State) {
     super::panes::shortcuts(ui, st);
     st.drain_actions();
-    super::pages::fixtures_section(ui, st, None);
+    super::fixtures_page::fixtures_section(ui, st, None);
 }
 
 fn section(state: State) -> Harness<'static, State> {
@@ -58,6 +58,8 @@ fn the_fixed_row_toggles_through_the_command_and_undo_walks_it_back() {
     // status line is the dispatch arm's voice: only `SetFixtureFixed`
     // through the queue writes it, so it proves the route was the
     // command, never a poke - and the undo below proves the history has it.
+    harness.get_by_label(super::fixture_rows::CHECK).click();
+    harness.run_steps(3);
     harness.get_by_label(ROW).click();
     harness.run();
     assert!(is_fixed(harness.state()), "the drain lands the flag through the command");

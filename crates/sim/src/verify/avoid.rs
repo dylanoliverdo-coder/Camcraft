@@ -7,7 +7,7 @@
 //! over `swept::Body` and `swept::pen_3d`; no vendor source consulted.
 
 use super::arc_bulge::Bulge;
-use super::avoid_poly::{add_poly_for_atoms, union_all, xy_seg_poly_dist};
+use super::avoid_poly::{add_poly_for_atoms, add_surface_poly, union_all, xy_seg_poly_dist};
 use super::midpose;
 use super::probe::{Atom, Cutter, Frame};
 use super::solid::ARC_SAG;
@@ -92,6 +92,35 @@ impl AvoidSpec {
         union_all(polys)
     }
 
+    /// 2D surface keep-out region covering protected items within `[z_lo, z_hi]`
+    /// expanded by `self.clearance` only (without tool radius), for scoping
+    /// surface verification checks to reachable, unprotected material.
+    pub fn surface_keepout_region(&self, z_lo: f64, z_hi: f64) -> Result<Region, String> {
+        if self.items.is_empty() {
+            return Ok(Region::empty());
+        }
+        if !self.clearance.is_finite() || self.clearance < 0.0 {
+            return Err("invalid clearance for 'Do not touch' protection".into());
+        }
+        let (zlo, zhi) = (z_lo.min(z_hi), z_lo.max(z_hi));
+        let mut polys: Vec<Region> = Vec::new();
+        for item in &self.items {
+            for tri in &item.tris {
+                if !(tri.a.is_finite() && tri.b.is_finite() && tri.c.is_finite()) {
+                    return Err(format!("protected item '{}' has non-finite geometry", item.label));
+                }
+                add_surface_poly(&[p2arr(tri.a), p2arr(tri.b), p2arr(tri.c)], zlo, zhi, self.clearance, &mut polys)?;
+            }
+            for &(a, b) in &item.edges {
+                if !a.into_iter().chain(b).all(f64::is_finite) {
+                    return Err(format!("protected item '{}' has non-finite edge geometry", item.label));
+                }
+                add_surface_poly(&[a, b], zlo, zhi, self.clearance, &mut polys)?;
+            }
+        }
+        union_all(polys)
+    }
+
     /// Required traverse tip height `(z_req, item_1based)` if rapid XY segment `a..b`
     /// comes within horizontal reach of any stack band above current `z_now`, else `None`.
     #[must_use]
@@ -167,11 +196,11 @@ impl AvoidSpec {
             if !grow.is_finite() {
                 return Err(format!("move {mi} has non-finite arc geometry"));
             }
-            let mut hit: Option<(usize, FixturePart, f64)> = None;
             for (ii, item) in self.items.iter().enumerate() {
+                let mut hit: Option<(FixturePart, f64)> = None;
                 for (a, b) in &segs {
                     let fr = Frame::new(*a, axis);
-                    check_frame_item(&fr, fr.local(*b), item, &atoms, req + grow, tol, fl, sl, &mut pts, ii + 1, &mut hit)?;
+                    check_frame_item(&fr, fr.local(*b), item, &atoms, req + grow, tol, fl, sl, &mut pts, &mut hit)?;
                 }
                 for iv in &mid {
                     let ax = normalize_axis(iv.am).filter(|v| *v != [0.0, 0.0, 1.0]);
@@ -192,20 +221,18 @@ impl AvoidSpec {
                         fl,
                         sl,
                         &mut pts,
-                        ii + 1,
                         &mut hit,
                     )?;
                 }
-            }
-            if let Some((item_idx, part, short_mm)) = hit {
-                let label = self.items[item_idx - 1].label.clone();
-                let w = Warning::AvoidHit {
-                    at: mi,
-                    item: item_idx as u32,
-                    part,
-                    short_mm: short_mm.max(0.0),
-                };
-                out.push((w, label));
+                if let Some((part, short_mm)) = hit {
+                    let w = Warning::AvoidHit {
+                        at: mi,
+                        item: (ii + 1) as u32,
+                        part,
+                        short_mm: short_mm.max(0.0),
+                    };
+                    out.push((w, item.label.clone()));
+                }
             }
         }
         Ok(out)
@@ -237,8 +264,7 @@ fn check_frame_item(
     fl: f64,
     sl: f64,
     pts: &mut Vec<[f64; 2]>,
-    item_idx: usize,
-    best: &mut Option<(usize, FixturePart, f64)>,
+    best: &mut Option<(FixturePart, f64)>,
 ) -> Result<(), String> {
     let part_of = |a: &Atom| {
         if a.z0 < fl {
@@ -254,8 +280,8 @@ fn check_frame_item(
             let pen = swept::pen_3d(body, atom, m, -tol, pts);
             if pen >= -tol {
                 let short = pen.max(0.0);
-                if best.is_none_or(|(_, _, prev)| short > prev) {
-                    *best = Some((item_idx, part_of(atom), short));
+                if best.is_none_or(|(_, prev)| short > prev) {
+                    *best = Some((part_of(atom), short));
                 }
             }
         }

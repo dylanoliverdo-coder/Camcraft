@@ -4,9 +4,12 @@
 
 use std::f64::consts::PI;
 
-use crate::dxf::{
-    ExportEntity, LayeredPrimitive, Primitive, TextAnnotation, Unit, Units, parse, to_text,
+use crate::dxf::{ExportEntity, parse, to_text};
+use crate::drawing::{
+    Entity2D as Primitive, LayeredEntity as LayeredPrimitive, TextAnnotation, Unit,
 };
+use crate::dxf_profile_units::dxf_scale;
+pub use crate::dxf_profile_units::{extruded_from_dxf, spun_from_dxf};
 use crate::geo2d::{COORD_LIMIT, Point2};
 use crate::profile_mesh::{spun_loop, validate_and_orient_closed};
 pub use crate::profile_derive::{derive_extruded_from_facets, derive_spun_from_facets};
@@ -63,16 +66,6 @@ impl Seg {
     }
 }
 
-fn dxf_scale(units: Units) -> Result<f64, ProfileError> {
-    match units {
-        Units::Known(u) => Ok(u.millimeters_per_unit()),
-        Units::MissingOrUnitless => Ok(1.0),
-        Units::Unsupported(code) => Err(ProfileError(format!(
-            "DXF declares unsupported $INSUNITS code {code}"
-        ))),
-    }
-}
-
 fn scale_pt(p: Point2, scale: f64) -> Result<Point2, ProfileError> {
     let x = p.x * scale;
     let y = p.y * scale;
@@ -82,7 +75,7 @@ fn scale_pt(p: Point2, scale: f64) -> Result<Point2, ProfileError> {
     Ok(Point2::new(x, y))
 }
 
-fn reject_unsupported_skipped(doc: &crate::dxf::Document) -> Result<(), ProfileError> {
+fn reject_unsupported_skipped(doc: &crate::drawing::Drawing) -> Result<(), ProfileError> {
     for (kind, count) in &doc.summary.skipped {
         if *count > 0 && !matches!(kind.as_str(), "TEXT" | "MTEXT") {
             return Err(ProfileError(format!(
@@ -127,7 +120,7 @@ fn parse_depth_token(s: &str, scale: f64) -> Option<f64> {
 }
 
 fn resolve_depth(
-    doc: &crate::dxf::Document,
+    doc: &crate::drawing::Drawing,
     scale: f64,
     explicit: Option<f64>,
 ) -> Result<f64, ProfileError> {
@@ -230,7 +223,7 @@ fn stitch_chain(mut segs: Vec<Seg>) -> Result<(Vec<ProfileVertex>, bool), Profil
     Ok((verts, closed))
 }
 
-fn pick_profile_primitives(doc: &crate::dxf::Document) -> Vec<&LayeredPrimitive> {
+fn pick_profile_primitives(doc: &crate::drawing::Drawing) -> Vec<&LayeredPrimitive> {
     let has_profile_layer = doc
         .primitives
         .iter()
@@ -248,11 +241,11 @@ fn pick_profile_primitives(doc: &crate::dxf::Document) -> Vec<&LayeredPrimitive>
     }
 }
 
-/// Extract a turning fixture spun half-profile from DXF bytes (`CENTRELINE` + half-profile).
-pub fn spun_from_dxf(bytes: &[u8]) -> Result<HalfProfile, ProfileError> {
+/// Spun half-profile from DXF bytes; `units` is the drawing unit of a file that states none.
+pub fn spun_from_dxf_with_units(bytes: &[u8], units: Option<Unit>) -> Result<HalfProfile, ProfileError> {
     let doc = parse(bytes).map_err(|e| ProfileError(e.to_string()))?;
     reject_unsupported_skipped(&doc)?;
-    let scale = dxf_scale(doc.units)?;
+    let scale = dxf_scale(doc.units, units)?;
     let centrelines: Vec<_> = doc
         .primitives
         .iter()
@@ -327,14 +320,15 @@ pub fn spun_from_dxf(bytes: &[u8]) -> Result<HalfProfile, ProfileError> {
     Ok(half)
 }
 
-/// Extract a milling extruded closed profile + depth from DXF bytes.
-pub fn extruded_from_dxf(
+/// Extruded closed profile + depth from DXF bytes; `units` is the drawing unit of a file that states none.
+pub fn extruded_from_dxf_with_units(
     bytes: &[u8],
     depth_mm: Option<f64>,
+    units: Option<Unit>,
 ) -> Result<(ClosedProfile, f64), ProfileError> {
     let doc = parse(bytes).map_err(|e| ProfileError(e.to_string()))?;
     reject_unsupported_skipped(&doc)?;
-    let scale = dxf_scale(doc.units)?;
+    let scale = dxf_scale(doc.units, units)?;
     let depth = resolve_depth(&doc, scale, depth_mm)?;
     let prof_prims = pick_profile_primitives(&doc);
     if prof_prims.is_empty() {

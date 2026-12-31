@@ -257,3 +257,52 @@ fn agie_inspection_accepts_listed_chain_and_checks_mounted_travel_in_the_wcs() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn off_stock_profile_warns_with_name_and_distance_in_import_move_and_job() {
+    let dir = tmp_dir("off-stock");
+    let mut c = Client { server: Server::new(), next: 1 };
+    c.ok("set_stock", json!({ "box": { "dx": 100.0, "dy": 50.0, "dz": 6.0 } }));
+
+    // 4 x 2 inches = 101.6 x 50.8 mm from (0, 0), on a 100 x 50 stock (X in [-50, 50], Y in [-25, 25]).
+    // Extends 51.6 mm off +X and 25.8 mm off +Y -> max distance off stock is 57.69 mm (at corner (101.6, 50.8)).
+    let inch_dxf = write_dxf(&dir, "plate.dxf", None);
+    let r = c.ok("import_dxf", json!({ "path": inch_dxf, "units": "in" }));
+    let warn = r["warning"].as_str().expect("import_dxf must warn when the profile leaves the stock top");
+    assert!(warn.contains("plate") && warn.contains("off the stock"), "{warn}");
+    assert!(warn.contains("57.69"), "expected distance off the corner: {warn}");
+    let summary = r["summary"].as_str().expect("summary");
+    assert!(summary.contains("warning:") && summary.contains("plate"), "{summary}");
+
+    // A smaller 20 x 10 mm DXF fits completely inside at [-10, -5], and warns by 10 mm at [40, 0].
+    let small_path = dir.join("small.dxf");
+    std::fs::write(
+        &small_path,
+        "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n\
+         0\nLWPOLYLINE\n8\ncut\n90\n4\n70\n1\n10\n0\n20\n0\n10\n20\n20\n0\n10\n20\n20\n10\n10\n0\n20\n10\n\
+         0\nENDSEC\n0\nEOF\n",
+    )
+    .expect("write small dxf");
+    let small = c.ok("import_dxf", json!({ "path": small_path.display().to_string() }));
+    assert!(small["warning"].is_null(), "inside stock should have no warning: {small}");
+
+    let moved_off = c.ok("move_dxf_profile", json!({ "name": "small", "position": [40.0, 0.0] }));
+    let mwarn = moved_off["warning"].as_str().expect("move_dxf_profile must warn when moved off stock");
+    assert!(mwarn.contains("small") && mwarn.contains("10 mm"), "{mwarn}");
+    let job_warning = |c: &mut Client, name: &str| {
+        let job = c.ok("get_job", json!({}));
+        let profiles = job["profiles"].as_array().cloned().unwrap_or_default();
+        let view = profiles.into_iter().find(|p| p["profile"] == name).expect("profile in get_job");
+        view["warning"].clone()
+    };
+    let jwarn = job_warning(&mut c, "small");
+    assert!(jwarn.as_str().is_some_and(|w| w.contains("small") && w.contains("10 mm")), "get_job off stock: {jwarn}");
+    let jplate = job_warning(&mut c, "plate");
+    assert!(jplate.as_str().is_some_and(|w| w.contains("57.69")), "get_job plate: {jplate}");
+
+    let moved_in = c.ok("move_dxf_profile", json!({ "name": "small", "position": [-10.0, -5.0] }));
+    assert!(moved_in["warning"].is_null(), "back inside stock clears the warning: {moved_in}");
+    assert!(job_warning(&mut c, "small").is_null(), "get_job in stock has no warning");
+
+    let _ = std::fs::remove_dir_all(dir);
+}

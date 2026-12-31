@@ -1,6 +1,7 @@
 //! #3896 (U5 of #3663): the arithmetic of the Recipes tab, over the
 //! window's draft only. Surface speed and feed per tooth are read from a
-//! row; "Suggest" and "Copy from tool" write the draft and queue nothing.
+//! row; "Suggest", "Copy from tool" and (#4337) "Add material" write the
+//! draft and queue nothing.
 //! Apply lands the draft as one `ChangeTool`, as for every other tool
 //! number.
 //! Provenance: the handbook relations Vc = pi x D x n / 1000 and
@@ -9,6 +10,7 @@
 
 use camcraft_app::cutting;
 use camcraft_app::machine::Machine;
+use camcraft_app::tool_cutting_inverse;
 use camcraft_app::tool_cutting_rows::CuttingRow;
 use camcraft_app::tools::{ToolKind, WorkMaterial};
 
@@ -31,8 +33,7 @@ pub(crate) fn rotating(kind: ToolKind) -> bool {
 /// diameter or the spindle speed is not above zero.
 #[must_use]
 pub(crate) fn surface_speed(d: f64, rpm: f64) -> Option<f64> {
-    (d > 0.0 && rpm > 0.0 && d.is_finite() && rpm.is_finite())
-        .then(|| std::f64::consts::PI * d * rpm / 1000.0)
+    (d > 0.0 && rpm > 0.0 && d.is_finite() && rpm.is_finite()).then(|| tool_cutting_inverse::surface_speed(d, rpm))
 }
 
 /// Feed per tooth, mm: fz = F / (n x z). `None` when the spindle speed
@@ -40,7 +41,7 @@ pub(crate) fn surface_speed(d: f64, rpm: f64) -> Option<f64> {
 #[must_use]
 pub(crate) fn feed_per_tooth(feed: f64, rpm: f64, flutes: Option<u32>) -> Option<f64> {
     let z = flutes.filter(|z| *z > 0)?;
-    (rpm > 0.0 && rpm.is_finite() && feed.is_finite()).then(|| feed / (rpm * f64::from(z)))
+    (rpm > 0.0 && rpm.is_finite() && feed.is_finite()).then(|| tool_cutting_inverse::feed_per_tooth(feed, rpm, z))
 }
 
 /// Whether `rows` has a plain row that names material `m`.
@@ -94,7 +95,7 @@ pub(crate) fn suggest(t: &mut ToolUi, m: WorkMaterial, machine: Option<&Machine>
     let (Some(tm), Some(z)) = (t.tool_material, t.flutes) else {
         return Err("state the tool material and the flute count first".into());
     };
-    let s = cutting::compute(&t.name, &t.to_tool(), z, tm, m, None, machine);
+    let s = cutting::compute(&t.name, &t.to_tool(), z, tm, m, None, machine)?;
     if !(s.rpm > 0.0 && s.feed > 0.0) {
         return Err(format!("the table gives no speed for {}", m.label()));
     }
@@ -106,6 +107,23 @@ pub(crate) fn suggest(t: &mut ToolUi, m: WorkMaterial, machine: Option<&Machine>
         None => t.cutting.push(CuttingRow::plain(Some(m), s.rpm, s.feed)),
     }
     Ok(())
+}
+
+/// #4337: the materials that "Add material…" offers - each one that no
+/// plain row of the draft names yet.
+pub(crate) fn addable(rows: &[CuttingRow]) -> impl Iterator<Item = WorkMaterial> + '_ {
+    WorkMaterial::ALL.into_iter().filter(|m| !names_material(rows, *m))
+}
+
+/// #4337: "Add material…": a row for `m`, starting from the draft's own
+/// spindle rpm and feed (the default row's numbers). `false` when a row
+/// names `m` already. Writes only the draft.
+pub(crate) fn add_material(t: &mut ToolUi, m: WorkMaterial) -> bool {
+    if names_material(&t.cutting, m) {
+        return false;
+    }
+    t.cutting.push(CuttingRow::plain(Some(m), t.rpm, t.feed));
+    true
 }
 
 /// The rows "Copy from tool" takes: the plain material rows. The source's
@@ -160,5 +178,16 @@ mod tests {
         assert_eq!(marks(Some(WorkMaterial::Brass)), [false, true]);
         assert_eq!(marks(Some(WorkMaterial::MildSteel)), [true, false], "no row names it: the default row runs");
         assert_eq!(marks(None), [false, false]);
+    }
+
+    #[test]
+    fn add_material_adds_one_row_for_a_new_material() {
+        let mut t = ToolUi { rpm: 9000.0, feed: 900.0, ..ToolUi::default() };
+        assert!(add_material(&mut t, WorkMaterial::Brass));
+        assert_eq!(t.cutting, [CuttingRow::plain(Some(WorkMaterial::Brass), 9000.0, 900.0)]);
+        assert!(!add_material(&mut t, WorkMaterial::Brass), "a material has one row");
+        assert_eq!(t.cutting.len(), 1);
+        assert!(addable(&t.cutting).all(|m| m != WorkMaterial::Brass));
+        assert_eq!(addable(&t.cutting).count(), WorkMaterial::ALL.len() - 1);
     }
 }

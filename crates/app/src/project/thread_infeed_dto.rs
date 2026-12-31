@@ -41,6 +41,14 @@ pub struct ThreadInfeedDto {
     /// chip-break dips - every #416 / #418 file.
     #[serde(default, skip_serializing_if = "ThreadDipsDto::is_default")]
     pub dips: ThreadDipsDto,
+    /// #4740: the number of starts; the lead is this times the pitch.
+    /// Absent - every older file - is 1; written only when more.
+    #[serde(default = "super::thread_dto::one_start", skip_serializing_if = "super::thread_dto::is_one_start")]
+    pub starts: u8,
+    /// #5565: the taper, diameter per length along the cut. Absent -
+    /// every older file - is 0, a straight thread; written only when set.
+    #[serde(default, skip_serializing_if = "super::thread_dto::is_straight")]
+    pub taper: f64,
 }
 
 /// The chip-break dips (issue #419): interval, radial height and
@@ -106,6 +114,8 @@ impl From<ThreadInfeed> for ThreadInfeedDto {
             spring_passes: p.spring_passes,
             repeat_each_depth: p.repeat_each_depth,
             dips: p.dips.into(),
+            starts: p.starts,
+            taper: p.taper,
         }
     }
 }
@@ -128,6 +138,8 @@ impl From<ThreadInfeedDto> for ThreadInfeed {
             spring_passes: d.spring_passes,
             repeat_each_depth: d.repeat_each_depth,
             dips: d.dips.into(),
+            starts: d.starts,
+            taper: d.taper,
         }
     }
 }

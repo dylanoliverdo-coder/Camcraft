@@ -32,7 +32,7 @@ and link rather than repeat:
 
 - [Order of operations](@/guide/check-and-post/order-of-operations.md)
 - [Workholding and fixtures](@/guide/set-up/workholding.md)
-- Machine types
+- [Machine types](@/guide/check-and-post/machines.md)
 - [Multi-axis operations](@/guide/multi-axis/operations-multiaxis.md)
 - [Units and coordinates](@/guide/reference/units-and-coordinates.md)
 - [Common workflows](@/guide/getting-started/workflows.md)

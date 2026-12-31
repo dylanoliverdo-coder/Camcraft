@@ -57,7 +57,7 @@ pub struct Helix {
 /// The helical surface the facets carry, or `None` when they carry
 /// none that the gates accept (a revolve, a prism, a freeform).
 pub fn helix(facets: &[Triangle]) -> Option<Helix> {
-    let (data, a_total) = data_of(facets);
+    let (data, _, a_total) = data_of(facets);
     if data.is_empty() || !(a_total > 0.0 && a_total.is_finite()) {
         return None;
     }

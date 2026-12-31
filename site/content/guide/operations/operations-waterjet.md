@@ -59,6 +59,32 @@ Without picks it cuts the through-silhouette of the model.
 kerf off the part on the waste side. One through-cut is made at the sheet
 top; there are no depth steps.
 
+**Tabs.** **Hold with tabs** leaves uncut gaps of **Tab width** that hold
+a part in the sheet. **Automatic tabs** lays a count of tabs, or a tab
+each spacing, evenly around each outer contour, clear of sharp corners.
+With a spacing, no cut between two tabs is longer than the spacing: if a
+tab must move off a corner, CamCraft adds one more tab.
+A tab position holds the contour nearest its X, Y. A contour override
+gives the contour nearest its point its own automatic tabs, or none.
+**Suppress an automatic tab** (Passes tab) leaves out the automatic tab
+nearest a point you give, within the tab width plus the kerf radius; the
+other tabs keep their places. A point that names no automatic tab, or two
+points that name the same one, are refused by name. MCP `edit_operation`
+sets the list with `{"tabs": {"suppress": [[x, y]]}}`.
+**Automatic tabs start offset** (Passes tab) moves the first automatic
+tab of each contour this far along its cut from the middle of its longest
+edge; the others follow, the count stays, and the offset wraps around the
+contour. 0 (the default) lays the tabs where they always were. MCP
+`edit_operation` sets it with `{"tabs": {"start_offset": 10}}`.
+
+**Corner loops and overcut.** As on [Plasma Profile](@/guide/operations/operations-plasma.md),
+an outside corner that turns the cut by a stated angle or more can get a
+triangle or arc loop in the scrap, and **overcut** cuts each closed contour on
+past its start. They are set through MCP (`corner_loops` and `overcut`), are
+refused with **In control** compensation, and are judged against the part
+and its neighbours with the kerf. A loop with no room is shortened, or
+refused by name.
+
 **Leads.** The pierce is made in the scrap. A lead with no room beside
 the part is shortened, and a tight hole is pierced at its centre.
 

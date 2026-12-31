@@ -18,28 +18,74 @@ refusal means in general, see [Reading a refusal](@/guide/reference/refusals.md)
 >   centre, that also mills with driven tools in its turret, usually with
 >   a C axis and sometimes a Y axis. This is the machine kind that
 >   CamCraft calls **Mill-turn**: the built-in `millturn.mch`
->   (Multitasking 5-axis) and the **Mill-turning** tab on the ribbon.
+>   (Multitasking 5-axis) and the machine type **Mill-turning**.
 > - **Turning on a mill**: a mill used as a lathe. The part turns in the
 >   mill spindle, the lathe tools stand on the table, and each tool has
->   its own work offset. CamCraft does not support this yet (#2580).
+>   its own work offset. The setup mode is available through MCP, following
+>   the research in #2580. It permits turning and an on-centre Drill, but
+>   refuses milling and cross-hole drilling. The complete UI and posting
+>   workflow is not available yet.
 >
 > In this guide, "mill-turn" always means the live-tooling kind.
 
 Lengths are in mm (inches in an inch document), feeds in mm/min (in/min).
 The defaults below are what a freshly created operation starts with:
-feed 1200, plunge feed 300, clearance 25 above the stock top, Top of
-Part Z at the model top, the low height (Bottom of Part Z, Facing Plane
-Z or Parting Plane Z) at the model bottom, and tolerance 0.05. A retyped
+the feed for one turn that the insert states, a plunge feed of half of it,
+clearance 25 above the stock top, Top of
+Part Z at the model top, the low height (Bottom of Part Z or Parting Plane
+Z) at the model bottom, and tolerance 0.05. Facing is the exception: it
+starts at the stock top and faces down to the model top. A retyped
 operation keeps the numbers it already had.
+
+The insert states its feed as a feed per revolution, or as a feed and a
+speed. CamCraft multiplies the feed per revolution by the speed that the
+operation commands, so the program has the feed that the insert states. A
+cutting-data row for the material can lower it. The feed is never more than
+1200 mm/min, and the plunge feed never more than 300 mm/min, until you type
+a higher one. When you choose another insert or another material, a feed that
+you did not type can go down. It does not go up: click **Apply suggestion**, or
+type the feed. An operation that feeds more for one turn than its insert
+states gets a warning. The warning does not stop the post.
+A groove, a part-off, a form and the infeed of a thread run at the plunge
+feed. The passes of a thread run at its pitch.
 
 Blue shows the operation travel; dashed orange shows approach and retract; gray shows the workpiece. These schematics are not generated NC paths and have no scale.
 
 ## What every turning kind shares
 
-**No picks.** A turning kind works from the model turned about its axis:
-its limit is the turned profile's own silhouette, read between the two
-heights. The Geometry tab carries only the tool, and the Boundary
-settings do not apply.
+**Start and exit points.** A turning kind works from the model turned
+about its axis: its limit is the turned profile's own silhouette, read
+between the two heights, and the Boundary settings do not apply. Every
+kind except Threading takes a **Start point** and an **Exit point** on the
+Geometry tab, each a point in the lathe (Z, X) plane (MCP: `picks`, where
+each pick states its `z`, and the radius is read about the turning axis).
+The first pass starts at the start point and the last pass leaves at the
+exit point. With no point stated the path is the same as before. Threading
+keeps its own start rule. A point that cannot be used is refused by name,
+with the operation and the point:
+
+- Facing, Profile Rough, Profile Finish, Chamfer, Taper and Multi-Pass
+  (the nose-insert kinds): the point must be in air, the rapid to and from
+  it must not cross the bar, and the feed between the point and the cut must
+  keep the nose off the part. An impossible point is refused by name.
+- Groove Rough and Groove Finish: the blade law tests the width of the
+  blade, not one circle. A point inside the bar radius or before the free
+  end of the bar by half the blade width, a rapid that crosses the bar, a
+  feed whose band touches the part plus the stock to leave (so a side of the
+  blade would pass through a groove wall), a feed that does not come along
+  the length of the blade, and a point on a blade path that has an arc are
+  all refused.
+- Part keeps the kerf centre, both blade flanks and the selected piece; the
+  final kerf check runs on the whole path. Form Turning keeps the crown
+  profile and the radial cut at each valley, and a change in Z travels in air
+  at the selected radius. Boring takes a radius on the radial approach or
+  withdrawal between the centred nose and the wall, and, at the centred nose
+  radius, a Z along the axial route. Boring checks the nose, head and shank
+  against the part, the raw stock and the completed cuts, and refuses a
+  diagonal route that it cannot prove. The check of the full insert includes
+  fixed fixtures and spinning jaws, and posting repeats it against the
+  current fixture placement. A pick can be refused beside a local step
+  because the clearance envelope of the exterior kinds is conservative.
 
 **The tool.** Each kind checks its tool kind: Facing, Profile Rough,
 Profile Finish, Chamfer, Taper and Multi-Pass take a turning insert;
@@ -68,7 +114,7 @@ swing diameter; applied, it sets the mm/min feeds that post as the
 table's feed per rev.
 
 **The rpm ceiling.** A setup can state its chuck's or collet's rated
-maximum rpm (the workholding row on the Setups page). Constant surface
+maximum rpm (the Workholding group of the setup). Constant surface
 speed is clamped to the lowest of the machine's, the tool's and that
 limit. A constant-rpm section over it is refused at the post, never
 quietly capped: "<op>: turns the work at ... rpm (G97), over setup
@@ -101,10 +147,10 @@ profiling; a profile kind turns along the bar, not across its end.
 
 | Tab | Setting | Default |
 |---|---|---|
-| Heights | Clearance Z / Top of Part Z / Facing Plane Z | 25 above stock top / model top / model bottom |
+| Heights | Clearance Z / Top of Part Z / Facing Plane Z | 25 above stock top / stock top / model top |
 | Heights | Stepdown (axial infeed per rung) | 0.5 |
 | Passes | Tolerance | 0.05 |
-| Feeds | Feed / Plunge feed | 1200 / 300 |
+| Feeds | Feed / Plunge feed | from the insert / half of the feed |
 
 The stepdown must stay under twice the insert's nose radius, or the
 ridge between rungs would stand.
@@ -136,10 +182,17 @@ Multi-Pass for roughing and finishing in one operation.
 | Heights | Stepdown (radial shell per rung) | 0.5 |
 | Heights | Stock to leave | 0.25 |
 | Passes | Tolerance | 0.05 |
-| Feeds | Feed / Plunge feed | 1200 / 300 |
+| Feeds | Feed / Plunge feed | from the insert / half of the feed |
 
 The tool plunges in at one end of the window and slides out at the
 other.
+
+Profile Rough accepts a revolved part with a cone and square shoulders. A
+generation that refused such a model because its normals shared no rotation
+axis now refits the common point of the facet normals within the usual
+distance tolerance and uses the refit only when every original contact
+stays within that tolerance. The bearing and refusal checks keep their
+limits, and a part with a large off-axis lump is still refused by name.
 
 **Common refusals:** "a stepdown of ... is past the nose's reach: a ball
 of radius ... clears a shell ... thick ... - tighten the stepdown";
@@ -165,7 +218,7 @@ Choose it after Profile Rough (or after a stock that is already close).
 |---|---|---|
 | Heights | Clearance Z / Top of Part Z / Bottom of Part Z | 25 above stock top / model top / model bottom |
 | Passes | Tolerance | 0.05 |
-| Feeds | Feed / Plunge feed | 1200 / 300 |
+| Feeds | Feed / Plunge feed | from the insert / half of the feed |
 
 There is no stepdown: one ride is the pattern.
 
@@ -298,7 +351,7 @@ runs toward the chuck.
 | Passes | Depth | 1.08 |
 | Passes | Infeed | 0.4 |
 | Passes | Hand | Right hand |
-| Feeds | Feed / Plunge feed | 1200 / 300 |
+| Feeds | Feed / Plunge feed | from the insert / half of the feed |
 
 The V's angle comes from the tool (its form angle), not the operation.
 Right hand posts under M03; left hand under M04, with the insert mounted
@@ -318,6 +371,10 @@ or a doubled flank angle outside 0, 29, 30, 55, 60 or 80 degrees. It also
 refuses a rounded-word schedule that cannot match the verified pass count.
 These are software checks; Fanuc flank G76 behavior still needs a control
 run. Read the program and confirm the control's cycle before machining.
+
+The thread kernel refuses a pitch, depth or infeed that is not finite and
+positive, and a feed or plunge feed that is not finite, by name. It does not
+write moves for them.
 
 **Common refusals:** "nothing to thread - no valley ... down from the
 bar's surface stands in the window: threading cuts a MODELED thread ...";
@@ -348,7 +405,7 @@ on its own, inside a narrow window.
 | Heights | Clearance Z / Top of Part Z / Bottom of Part Z | 25 above stock top / model top / model bottom |
 | Passes | Tolerance | 0.05 |
 | Passes | Angle from cylinder | 45° |
-| Feeds | Feed / Plunge feed | 1200 / 300 |
+| Feeds | Feed / Plunge feed | from the insert / half of the feed |
 
 **Common refusals:** "the model is not a ...-degree chamfer in this
 window - its skin stands ... off the authored cone at station ... ;
@@ -374,7 +431,7 @@ turning insert.
 | Heights | Clearance Z / Top of Part Z / Bottom of Part Z | 25 above stock top / model top / model bottom |
 | Passes | Tolerance | 0.05 |
 | Passes | Bottom Diameter / Top Diameter | 20 / 16 |
-| Feeds | Feed / Plunge feed | 1200 / 300 |
+| Feeds | Feed / Plunge feed | from the insert / half of the feed |
 
 The diameters are a promise the model must keep within the tolerance.
 
@@ -406,7 +463,7 @@ does both.
 | Passes | Stepdown | 0.5 |
 | Passes | Stock to leave | 0.25 |
 | Passes | Finishing passes | 3 |
-| Feeds | Feed / Plunge feed | 1200 / 300 |
+| Feeds | Feed / Plunge feed | from the insert / half of the feed |
 
 **Common refusals:** "multi-pass turning with no finishing ride leaves
 the stock standing - the finish owns the profile"; "... finishing rides
@@ -432,7 +489,7 @@ Rough when the floor is an arc the gauge carries.
 |---|---|---|
 | Heights | Clearance Z / Top of Part Z / Bottom of Part Z | 25 above stock top / model top / model bottom |
 | Passes | Tolerance | 0.05 |
-| Feeds | Feed / Plunge feed | 1200 / 300 |
+| Feeds | Feed / Plunge feed | from the insert / half of the feed |
 
 There is no depth to set: the model states it, and the crown comes from
 the tool.
@@ -465,7 +522,7 @@ boring does not drill.
 |---|---|---|
 | Heights | Clearance Z / Top of Part Z / Bottom of Part Z | 25 above stock top / model top / model bottom |
 | Passes | Tolerance | 0.05 |
-| Feeds | Feed / Plunge feed | 1200 / 300 |
+| Feeds | Feed / Plunge feed | from the insert / half of the feed |
 
 The size the bore holds comes from the bar's nose radius, set on the
 tool.

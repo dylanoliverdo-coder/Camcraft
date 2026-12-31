@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use super::{
-    AgieJob, AgieSide, ExportedJob, contour, export_with_review, iso, publish, valid_name,
+    AgieJob, AgieSide, AgieWork, ExportedJob, JobFiles, contour, iso, valid_name, work_files,
 };
 use crate::agie_setup::{GROUP_HEIGHT_UM, GroupPunch, MAX_PUNCH_WORKS, PunchGroup20, Quality};
 
@@ -23,7 +23,7 @@ struct Work {
     max: [f64; 2],
 }
 
-/// Publish one work as [`export_with_review`] does, or a group of two to
+/// Publish one work as [`super::export_with_review`] does, or a group of two to
 /// [`MAX_PUNCH_WORKS`] independently captured punches (#2980) or two
 /// through-openings of one retained die plate (#2977), on one 20 mm plate.
 ///
@@ -42,17 +42,16 @@ pub fn export_group_with_review(
     program: &str,
     separation_length_mm: f64,
 ) -> Result<ExportedJob, String> {
+    AgieWork::Works(jobs).export(destination, program, separation_length_mm)
+}
+
+/// The files of one work, or of a group.
+pub(super) fn files(jobs: &[AgieJob], program: &str) -> Result<JobFiles, String> {
     let first = match jobs {
         [] => return Err("The job requires an active Wire Contour".into()),
-        [job] => return export_with_review(job, destination, program, separation_length_mm),
+        [job] => return work_files(job, program),
         [first, ..] => first,
     };
-    if separation_length_mm != 1.0 {
-        return Err("Set the separation cut length (separationLengthMm) to 1.0 mm for this closed contour. A zero or unspecified separation cannot pass the control formal check".into());
-    }
-    if !valid_name(program) {
-        return Err("The job program name must be a non-reserved 1–8 character DOS name starting with a letter and using uppercase letters or digits".into());
-    }
     let height = f64::from(GROUP_HEIGHT_UM) / 1000.0;
     // All works cut the same side. A mixed group would need checks of each
     // punch against the whole retained die plate, which no control run covers.
@@ -116,11 +115,11 @@ pub fn export_group_with_review(
     // Every pair, not only neighbours in program order: the control can cut
     // all profiles before any separation, so any two works can meet (#2980).
     for (i, a) in works.iter().enumerate() {
-        for b in &works[i + 1..] {
+        for (j, b) in works.iter().enumerate().skip(i + 1) {
             if !(0..2).any(|axis| a.max[axis] < b.min[axis] || b.max[axis] < a.min[axis]) {
                 return Err(format!(
-                    "The works {} and {} share a cutting area. The work group requires a clear band along X or Y between the complete cutting areas of every pair of works: each punch or opening, threading hole, lead, rough corner and wire",
-                    a.geometry, b.geometry
+                    "The works CUT{} and CUT{} share a cutting area. The work group requires a clear band along X or Y between the complete cutting areas of every pair of works: each punch or opening, threading hole, lead, rough corner and wire",
+                    i + 1, j + 1
                 ));
             }
         }
@@ -156,8 +155,5 @@ pub fn export_group_with_review(
         .collect();
     files.push((format!("{program}.SBR"), setup.sbr));
     files.push((format!("{program}.SBL"), setup.sbl));
-    Ok(ExportedJob {
-        files: publish(destination, &files)?,
-        controller_review: setup.controller_review,
-    })
+    Ok(JobFiles { files, controller_review: setup.controller_review })
 }

@@ -5,6 +5,10 @@
 //! Gate map (M4.4): covers app::mcp (live, listen, bridge, link,
 //! link_client, link_owner) and app::cli_ui (the `--ui` lane, #3751).
 
+#[path = "mcp_live/approval_refusal.rs"]
+mod approval_refusal;
+#[path = "mcp_live/idle_timeout.rs"]
+mod idle_timeout;
 #[path = "mcp_live/ui_link.rs"]
 mod ui_link;
 #[path = "mcp_live/ui_link_owner.rs"]
@@ -355,33 +359,87 @@ fn an_idle_client_is_dropped_by_name_and_the_next_one_is_served() {
 /// keeps its session however long it runs.
 #[test]
 fn a_client_that_keeps_talking_is_never_dropped_as_idle() {
-    let window = Duration::from_millis(400);
-    let inbox = Inbox::listen_with_idle(0, Box::new(|| {}), window).expect("listen");
-    let addr = inbox.addr().expect("bound address");
-    let client = std::thread::spawn(move || -> Vec<String> {
-        let s = TcpStream::connect(addr).expect("connect");
-        s.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
-        let mut w = s.try_clone().expect("clone");
-        let mut r = BufReader::new(s);
-        let mut answers = Vec::new();
-        // Eight calls 150 ms apart: three windows long in all.
-        for id in 0..8 {
-            std::thread::sleep(Duration::from_millis(150));
-            writeln!(w, r#"{{"jsonrpc":"2.0","id":{id},"method":"ping"}}"#).expect("send");
-            let mut line = String::new();
-            r.read_line(&mut line).expect("answer");
-            answers.push(line);
-        }
-        answers
-    });
     let world = new_world();
     let mut history = History::default();
-    pump_until(&inbox, &world, &mut history, &|| client.is_finished());
-    let answers = client.join().expect("client thread");
-    assert_eq!(answers.len(), 8);
-    for (id, a) in answers.iter().enumerate() {
-        assert!(a.contains(&format!("\"id\":{id}")) && !a.contains("idle"), "call {id}: {a}");
+    // Scheduling slack, not the proof of liveness: the exchanges below
+    // must span two whole windows, and this same client must then expire.
+    let window = Duration::from_secs(2);
+    let inbox = Inbox::listen_with_idle(0, Box::new(|| {}), window).expect("listen");
+    let s = TcpStream::connect(inbox.addr().expect("bound address")).expect("connect");
+    s.set_read_timeout(Some(window * 3)).expect("read timeout");
+    s.set_write_timeout(Some(window * 3))
+        .expect("write timeout");
+    let mut w = s.try_clone().expect("clone");
+    let mut r = BufReader::new(s);
+    let ping = |id| json!({ "jsonrpc": "2.0", "id": id, "method": "ping" }).to_string();
+    let started = Instant::now();
+    writeln!(w, "{}", ping(0)).expect("first ping");
+    let mut last_answered = started;
+    for id in 0..8 {
+        let deadline = Instant::now() + window * 3;
+        let req = loop {
+            if let Some(req) = inbox.next() {
+                break req;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "call {id} did not reach the owner"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(req.line().trim(), ping(id));
+        // The listener is waiting for this answer. Queue the next complete
+        // message BEFORE releasing it: client scheduling after the reply
+        // cannot turn the next exchange into an unintended idle period.
+        if id < 7 {
+            writeln!(w, "{}", ping(id + 1)).expect("next ping");
+        }
+        // Spend time where the listener synchronizes with the owner, not
+        // in a sleeping client. Without activity refresh, it still expires
+        // at the initial window before all eight calls can complete.
+        std::thread::sleep(window / 4);
+        let answer = answer_live(&world, &mut history, None, req.line());
+        last_answered = Instant::now();
+        req.answer(answer.reply);
+        let mut line = String::new();
+        assert!(
+            r.read_line(&mut line).expect("active reply") > 0,
+            "call {id}: EOF"
+        );
+        let reply: Value = serde_json::from_str(&line).expect("JSON reply");
+        assert_eq!(reply["id"], json!(id), "call {id}: {line}");
+        assert_eq!(reply["result"], json!({}), "call {id}: {line}");
+        assert!(
+            reply.get("error").is_none() && !line.contains("idle"),
+            "call {id}: {line}"
+        );
     }
+    assert!(
+        started.elapsed() >= window * 2,
+        "the calls must outlive the initial window"
+    );
+
+    // Negative control on the identical connection and configured window:
+    // no more complete messages means an idle notice followed by EOF.
+    // The listener refreshes after writing the answer, so this timestamp
+    // precedes the refresh even if this thread reads the reply much later.
+    let mut line = String::new();
+    assert!(
+        r.read_line(&mut line)
+            .expect("idle notice after activity stops")
+            > 0
+    );
+    assert!(
+        line.contains("notifications/message") && line.contains("idle"),
+        "{line}"
+    );
+    assert!(
+        last_answered.elapsed() >= window,
+        "expired before the refreshed window: {:?}",
+        last_answered.elapsed()
+    );
+    line.clear();
+    assert_eq!(r.read_line(&mut line).expect("closed after idle notice"), 0);
 }
 
 /// #567 review (slow loris): a client trickling one byte faster than
@@ -450,94 +508,23 @@ fn a_trickling_client_is_dropped_on_the_idle_schedule() {
     }
 }
 
+/// #6894: the selection is the window's session state, so a headless
+/// session (no window) has none, whatever the document holds.
 #[test]
-fn get_selection_returns_selected_entities_and_empty_picks_headless() {
+fn get_selection_headless_has_no_window_selection_and_empty_picks() {
     let world = new_world();
     let mut history = History::default();
     face_job(&world, &mut history);
-    History::execute_ephemeral(
-        &world,
-        camcraft_app::commands::SelectEntity::new(&world, Some("Face1")),
-    );
 
     let answer = answer_live(&world, &mut history, None, &call(10, "get_selection", json!({})));
     assert_eq!(answer.tool.as_deref(), Some("get_selection"));
     let reply: Value = serde_json::from_str(&answer.reply.expect("reply")).expect("json");
     assert_eq!(reply["result"]["isError"], json!(false), "{reply}");
     let sc = &reply["result"]["structuredContent"];
-    assert_eq!(sc["selected_entities"], json!(["Face1"]));
-    assert_eq!(sc["selected_operation"], json!("Face1"));
+    assert_eq!(sc["selected_entities"], json!([]));
+    assert!(sc["selected_operation"].is_null());
     assert_eq!(sc["geometry_picks"], json!([]));
     assert!(sc["pick_mode"].is_null());
-}
-
-#[test]
-fn live_permission_gate_blocks_unapproved_post_file_writes_paths_and_machine_limits() {
-    let world = new_world();
-    let mut history = History::default();
-    face_job(&world, &mut history);
-    ok(&world, &mut history, 4, "generate", json!({}));
-    ok(&world, &mut history, 5, "add_setup", json!({ "name": "Setup1" }));
-
-    let tmp_dir = std::env::temp_dir().join(format!("camcraft-live-gate-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-    std::fs::create_dir_all(&tmp_dir).expect("temp dir");
-
-    let nc_path = tmp_dir.join("blocked.nc");
-    let proj_path = tmp_dir.join("blocked.camproj");
-    let tools_path = tmp_dir.join("blocked.camtools");
-    let dxf_path = tmp_dir.join("blocked.dxf");
-    let before_depth = history.done_len();
-
-    let blocked_calls = [
-        ("post", json!({ "output": nc_path.display().to_string() })),
-        ("save_project", json!({})),
-        ("save_project", json!({ "path": proj_path.display().to_string() })),
-        ("export_tool_library", json!({ "path": tools_path.display().to_string() })),
-        ("import_model", json!({ "path": tmp_dir.join("missing.stl").display().to_string() })),
-        ("import_tool_library", json!({ "path": tmp_dir.join("missing.camtools").display().to_string() })),
-        ("set_tool_body", json!({ "tool": "EM-0400-2FL", "path": tmp_dir.join("holder.step").display().to_string() })),
-        ("import_dxf_fixture", json!({ "kind": "extruded", "path": dxf_path.display().to_string() })),
-        ("export_fixture_dxf", json!({ "name": "MissingFixture", "path": dxf_path.display().to_string() })),
-        ("load_machine", json!({ "builtin": "VMC 3-axis" })),
-        ("edit_machine", json!({ "patch": { "model": "Injected" } })),
-        ("set_setup_post", json!({ "setup": "Setup1", "post": "Haas" })),
-        ("set_workholding_max_rpm", json!({ "setup": "Setup1", "max_rpm": 1500.0 })),
-        ("set_setup_nose_to_axis", json!({ "setup": "Setup1", "nose_to_axis": 250.0 })),
-    ];
-
-    for (idx, (tool, args)) in blocked_calls.iter().enumerate() {
-        let answer = answer_live(
-            &world,
-            &mut history,
-            Some(&proj_path),
-            &call(100 + idx as u64, tool, args.clone()),
-        );
-        let reply: Value = serde_json::from_str(&answer.reply.expect("reply")).expect("json");
-        assert_eq!(
-            reply["result"]["isError"],
-            json!(true),
-            "{tool} must be blocked without user approval: {reply}"
-        );
-        let msg = reply["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap_or_default()
-            .to_lowercase();
-        assert!(
-            msg.contains("approval"),
-            "{tool} refusal should name explicit approval requirement: {msg}"
-        );
-    }
-
-    assert_eq!(history.done_len(), before_depth, "blocked calls must not mutate history");
-    assert!(!nc_path.exists(), "blocked post must not write NC file");
-    assert!(!proj_path.exists(), "blocked save_project must not write project file");
-    assert!(!tools_path.exists(), "blocked export_tool_library must not write tool library");
-    assert!(!dxf_path.exists(), "blocked export_fixture_dxf must not write DXF");
-    assert!(camcraft_app::machine::document_of(&world).1.is_none());
-    assert!(camcraft_app::setup_workholding::of(&world, Some("Setup1")).is_none());
-    assert!(camcraft_app::rotary_stack::stated(&world, Some("Setup1")).is_none());
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[test]
@@ -545,10 +532,6 @@ fn get_selection_reads_live_ui_selection_context_and_prompt_json_treats_it_read_
     let world = new_world();
     let mut history = History::default();
     face_job(&world, &mut history);
-    History::execute_ephemeral(
-        &world,
-        camcraft_app::commands::SelectEntity::new(&world, Some("Face1")),
-    );
 
     let options = LiveOptions {
         gate: LiveGate::default(),
@@ -559,6 +542,8 @@ fn get_selection_reads_live_ui_selection_context_and_prompt_json_treats_it_read_
                 feature: FeatureSel::Chain(0xABCD),
             }],
             active_operation: Some("Face1".to_owned()),
+            // #6894: a name the document no longer has is dropped, not echoed.
+            selected_entities: vec!["Face1".to_owned(), "Gone".to_owned()],
         }),
         read_only: false,
         doc_stamp: None,

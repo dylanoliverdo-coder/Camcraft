@@ -9,10 +9,46 @@
 //!
 //! Gate map (#2463): covers app::model_source, app::commands::import_model,
 //! app::commands::update_model, app::commands::delete_entity,
+//! app::commands::linked_model_update,
 //! app::commands::model_link (SetModelSource), app::project (source_dto,
 //! v72), app::mcp::model_link_tools, app::mcp::job (get_job),
 //! app::geometry::import::sourced (#2689).
+//! #3915 (`model_link/`): a `.sc` model's picks follow SolidCraft face
+//! names at a re-import (`follow`), and the source face record rides the
+//! project file (`face_record`); the follow reads its own facet order,
+//! never a cached one (`facet_order`); covers app::commands::update_model_follow,
+//! app::commands::update_model (with_source_faces, summary), app::project
+//! (source_faces_dto), app::source_faces, app::posting (review clause).
+//! #6594 (`model_link/brep_record`): a STEP model's B-rep face table rides the
+//! project file (`brep_faces`, no version step); covers app::project
+//! (brep_faces_dto), app::brep_faces.
+//! #4215 (`model_link/chain_follow`): a chain pick follows the SolidCraft
+//! faces its edges join, in the same pass, undo step and report; covers
+//! app::commands::update_model_follow::chains, app::pick::feature_graph
+//! (feature_edges_of).
+//! #3691 (`model_link/rebase`): a save into another folder keeps each
+//! relative link on its file, through undo, redo, a failed save, a live
+//! MCP save and a symlink; covers app::commands::model_link_rebase,
+//! app::model_source (resolve), app::mcp::live.
 //! Lane shape (M4.4): all tests here run in seconds.
+
+mod area_support;
+#[path = "model_link/source_names.rs"]
+mod source_names;
+#[path = "model_link/follow.rs"]
+mod follow;
+#[path = "model_link/chain_follow.rs"]
+mod chain_follow;
+#[path = "model_link/face_record.rs"]
+mod face_record;
+#[path = "model_link/brep_record.rs"]
+mod brep_record;
+#[path = "model_link/facet_order.rs"]
+mod facet_order;
+#[path = "model_link/duplicates.rs"]
+mod duplicates;
+#[path = "model_link/rebase.rs"]
+mod rebase;
 
 use std::path::{Path, PathBuf};
 
@@ -84,8 +120,8 @@ fn an_update_trades_the_link_and_undo_restores_it() {
     let dir = Dir::new("update");
     let (world, mut h) = imported(&dir);
     let before = source_of(&world, "part").expect("linked");
-    let other = ModelSource { path: "/elsewhere/part.stl".into(), sha256: "a".repeat(64) };
-    let mesh = ImportModel::new(&testdata("cube.stl")).expect("mesh").mesh;
+    let other = ModelSource { path: "/elsewhere/part.stl".into(), sha256: "a".repeat(64), base: None };
+    let mesh = ImportModel::new(&testdata("cube.stl")).expect("mesh").mesh().clone();
     h.execute(&world, UpdateModel::new(&world, "part", mesh.clone()).expect("update").with_source(Some(other.clone())));
     assert_eq!(source_of(&world, "part"), Some(other));
     assert!(h.undo(&world));
@@ -179,7 +215,7 @@ fn the_project_file_keeps_the_link_and_a_v71_file_opens_unlinked() {
 
     let plain = new_world();
     let mut h = History::default();
-    let mesh = ImportModel::new(&testdata("cube.stl")).expect("mesh").mesh;
+    let mesh = ImportModel::new(&testdata("cube.stl")).expect("mesh").mesh().clone();
     h.execute(&plain, ImportModel::from_mesh("solid", mesh));
     assert!(!saved(&plain, &dir).contains("\"source\""), "no link, no key");
 }
@@ -278,7 +314,7 @@ fn the_link_digest_is_of_the_one_read_the_import_parsed() {
     for path in [dir.part(), binary, testdata("box.obj"), testdata("box.step")] {
         let want = camcraft_geometry::solidcraft::sha256_hex(&std::fs::read(&path).expect("read"));
         let cmd = ImportModel::new(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        assert_eq!(cmd.source.map(|s| s.sha256), Some(want.clone()), "import digest of {}", path.display());
+        assert_eq!(cmd.source().map(|s| s.sha256.clone()), Some(want.clone()), "import digest of {}", path.display());
         assert_eq!(model_source::read(&path).map(|s| s.sha256), Ok(want), "check digest of {}", path.display());
     }
 }

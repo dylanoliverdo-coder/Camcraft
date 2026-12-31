@@ -48,7 +48,7 @@ fn a_damaged_record_is_an_error() {
 fn all_lanes_green_is_a_green_verdict_that_names_each_lane() {
     let (text, ok) = verdict::verdict(&[green(2, 3, "uma"), green(1, 3, "wopr"), green(3, 3, "m3")], &[]);
     assert!(ok, "{text}");
-    assert!(text.starts_with("## Batch gate verdict: GREEN (3 of 3 lane(s) reported)"), "{text}");
+    assert!(text.starts_with("## Gate verdict: GREEN (3 of 3 lane(s) reported)"), "{text}");
     for line in [
         "| 1/3 | wopr | 12.5 min | green | 2 of 2 | `lane-1/gate-logs/batch-x/lane-result.tsv` |",
         "| 2/3 | uma | 12.5 min | green | 2 of 2 |",
@@ -64,7 +64,7 @@ fn a_red_step_is_named_with_its_lane_runner_and_note() {
     let red = rec(2, 2, "uma", vec![row(true, "app suites: lib", ""), row(false, "app suites: cmds", "failed: cmds [tests: undo_a]")]);
     let (text, ok) = verdict::verdict(&[green(1, 2, "wopr"), red], &[]);
     assert!(!ok, "{text}");
-    assert!(text.starts_with("## Batch gate verdict: RED (2 of 2 lane(s) reported)"), "{text}");
+    assert!(text.starts_with("## Gate verdict: RED (2 of 2 lane(s) reported)"), "{text}");
     assert!(text.contains("| 2/2 | uma | 12.5 min | red | 2 of 2 |"), "{text}");
     assert!(text.contains("\nRed steps:\n- lane 2/2 (uma): app suites: cmds - failed: cmds [tests: undo_a]\n"), "{text}");
 }

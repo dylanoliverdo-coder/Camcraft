@@ -34,9 +34,9 @@ pub fn declared_width(params: &OpParams) -> Option<f64> {
     }
 }
 
-/// Whether `op` breaks the STOCK's edge, not a part's (#2308): a 2D
-/// Chamfer whose source names the setup's stock (the stock itself, or
-/// picks off it). Its bevel is no part of the finished part - #1631's
+/// Whether `op` has no permission to bevel a part (#2308, #4649): a 2D
+/// Chamfer whose source names the setup's stock or a drawing (the whole
+/// profile, or picks from it). Its bevel is no part of the finished part - #1631's
 /// solid law forbids it to enter any part at all - so the program sim
 /// credits none of its records over a part's columns: a part that stands
 /// under the stock's edge (added after generation, where the op's own
@@ -47,6 +47,11 @@ pub fn declared_width(params: &OpParams) -> Option<f64> {
 /// as on a part source, and its bevel keeps the #303 credit.
 #[must_use]
 pub fn breaks_stock_edge(world: &flecs_ecs::prelude::World, op: &crate::schema::Operation) -> bool {
+    // A drawing declares no bevel on a kept part, including typed picks
+    // whose profile can no longer be resolved. Judge those parts sharp.
+    if crate::operation::is_sketch_chamfer(world, &op.src, &op.params) {
+        return true;
+    }
     let chamfer = matches!(op.params, OpParams::Chamfer2D { .. });
     if !chamfer && !matches!(op.params, OpParams::Deburr { .. } | OpParams::MultiAxisDeburr { .. }) {
         return false;
@@ -122,52 +127,4 @@ pub fn bounded(name: &str, params: &OpParams, breaks: Vec<EdgeBreak>) -> Vec<Edg
             ok
         })
         .collect()
-}
-
-/// The edge breaks the program declares, in the frame the verdict is
-/// read in: every op's when one frame holds the whole program, only
-/// the final frame's ops' when the program spans setups that hold the
-/// part differently (an earlier frame's bevel is not this frame's).
-/// #2435: a 2D Chamfer's records are credited only where the tip
-/// stands on a wall of `facets` ([`camcraft_sim::stock_sim::on_walls`]);
-/// a dropped one is logged and its columns are judged against the model
-/// as it is.
-pub(crate) fn program_breaks(
-    world: &flecs_ecs::prelude::World,
-    planned: &[super::Planned],
-    spanned: bool,
-    frame: &Option<String>,
-    facets: &[crate::geometry::Triangle],
-    tol: f64,
-) -> Vec<EdgeBreak> {
-    let mut out = Vec::new();
-    for p in planned.iter().filter(|p| !spanned || crate::setup::effective(world, p.setup.as_deref()) == *frame) {
-        if !p.walled {
-            out.extend(p.breaks.iter().cloned());
-            continue;
-        }
-        // #2596: a no-pick chamfer on a model that carries a modelled
-        // bevel has its edges drawn by the model. Its ride must cut
-        // nothing of the model, so none of its records is credited: a
-        // sharp edge it cut (a pocket rim the model leaves sharp), or a
-        // bevel cut wider than the modelled one, is a gouge.
-        if p.auto_edges && camcraft_sim::stock_sim::models_a_bevel(facets, tol, &p.breaks) {
-            tracing::warn!(
-                op = %p.name,
-                dropped = p.breaks.len(),
-                "2D Chamfer with no picks on a model with modelled chamfers - credit dropped, the ride is judged against the model (#2596)"
-            );
-            continue;
-        }
-        let kept = camcraft_sim::stock_sim::on_walls(facets, tol, p.breaks.clone());
-        if kept.len() < p.breaks.len() {
-            tracing::warn!(
-                op = %p.name,
-                dropped = p.breaks.len() - kept.len(),
-                "2D Chamfer break lies inside the part, not on a wall - credit dropped, judged against the model (#2435)"
-            );
-        }
-        out.extend(kept);
-    }
-    out
 }

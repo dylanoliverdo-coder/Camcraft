@@ -330,6 +330,8 @@ fn the_rough_finish_pair_is_driven_over_mcp_with_the_gui_commands() {
     let text = reply["result"]["content"][0]["text"].as_str().unwrap_or_default().to_owned();
     assert_eq!(reply["result"]["isError"], json!(true), "{reply}");
     assert!(text.contains("undersizes its electrode") || text.contains("under size"), "{text}");
+    // #6876: the refusal is recorded as one undo step; the next takes the edit back.
+    call(&mut s, &mut id, "undo", json!({}));
     call(&mut s, &mut id, "undo", json!({}));
     call(&mut s, &mut id, "generate", json!({ "name": "Finish" }));
 }

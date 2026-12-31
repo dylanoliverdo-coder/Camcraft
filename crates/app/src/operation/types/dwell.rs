@@ -17,9 +17,16 @@ impl OpParams {
     /// is not refused by it, so a project saved before #1445 still opens.
     #[must_use]
     pub fn dwell_refusal(&self) -> Option<String> {
-        let OpParams::Drill { dwell, .. } = self else {
+        let OpParams::Drill { dwell, cross, .. } = self else {
             return None;
         };
+        // #4756: the radial chain has no cycle record and no dwell move,
+        // so its generator refuses a dwell. The command says it first.
+        if !cross.is_empty() && *dwell > 0.0 {
+            return Some(format!(
+                "a radial (cross) hole cannot dwell: no post can write the drilling dwell {dwell} s for it - set the dwell to 0"
+            ));
+        }
         if dwell.is_finite() && (0.0..=MAX_DWELL_S).contains(dwell) {
             return None;
         }

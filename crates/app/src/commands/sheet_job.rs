@@ -16,7 +16,7 @@ use flecs_ecs::prelude::World;
 
 use crate::commands::{Command, CommandError, SetStock, SetWcsOrigin};
 use crate::model;
-use crate::schema::SetupDef;
+use crate::schema::{SetupDef, WcsStockAnchor};
 use crate::sheet_job::{self, SheetJob};
 use crate::stock::StockShape;
 
@@ -62,7 +62,10 @@ impl SetSheetJob {
         let (stock_at, origin) = sheet_job::placement(&job, cx, cy, z0);
         let shape = StockShape::Box { dx: job.length, dy: job.width, dz: job.thickness };
         let stock = SetStock::new(world, shape, stock_at)?;
-        let wcs = SetWcsOrigin::for_setup(world, Some(&setup), origin)?;
+        // #8281: the zero is a point of the new stock box - store it, so a
+        // later stock change carries the origin (and names it).
+        let anchor = WcsStockAnchor::on(crate::setup::stock_entity_name(world, Some(&setup)), sheet_job::zero_cell(&job));
+        let wcs = SetWcsOrigin::for_setup(world, Some(&setup), origin)?.anchored(anchor);
         Ok(Self { setup, steps: vec![Box::new(stock), Box::new(wcs)], prev, next: Some(job) })
     }
 

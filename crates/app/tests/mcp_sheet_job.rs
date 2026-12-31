@@ -120,6 +120,8 @@ fn sheet_doc(dir: &Path, clearance: f64) -> Client {
             "retract_z": { "reference": "top_of_stock", "offset": 2.0 },
             "top_z": { "reference": "top_of_stock", "offset": 0.0 },
             "bottom_z": { "reference": "bottom_of_stock", "offset": -INTO_SPOILBOARD_MM },
+            // #6548: the rapids across between levels exist under the clearance link, not under Auto.
+            "links": { "level": "clearance" },
         },
     }));
     c
@@ -278,7 +280,9 @@ fn bad_answers_are_refused_with_the_commands_words() {
     assert!(why.contains("add a setup first"), "{why}");
     c.ok("add_setup", json!({}));
     let why = c.refused("set_sheet_job", json!({ "length": 100.0, "width": 80.0, "thickness": 12.0, "z_zero": "top" }));
-    assert!(why.contains("\"allowance\" is required"), "the allowance is never assumed: {why}");
+    // #6877: the app's one allowance rule, the same words the UI shows.
+    assert!(why.contains("\"allowance\""), "the refusal names the argument: {why}");
+    assert!(why.contains(camcraft_app::sheet_job::ALLOWANCE_UNSTATED), "the allowance is never assumed: {why}");
     let why = c.refused("set_sheet_job", job("top", 6.0, 0.0));
     assert!(why.contains("at most 5 mm"), "{why}");
     let why = c.refused("set_sheet_job", job("middle", 0.3, 0.0));

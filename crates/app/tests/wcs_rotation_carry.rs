@@ -7,9 +7,16 @@
 //! no vendor material consulted.
 //!
 //! Gate map (#760): covers app::operation (stamp, generate/run_job, wcs_yaw),
-//! app::posting (wcs_rotation, stream_records, post_setup), post::wcs_rotate,
-//! app::machine, app::setup_sheet.
+//! app::posting (wcs_rotation, wcs_rotation_bake, stream_records, post_setup), post::wcs_rotate,
+//! app::machine, app::setup_sheet. `quarter_turn` (#5603): verify under a
+//! quarter-turned G54 (Bore rings, pocket-wall Contour).
 //! Lane shape (M4.4): all tests here run in seconds.
+
+mod common;
+#[path = "wcs_rotation_carry/grbl_bake_warning.rs"]
+mod grbl_bake_warning;
+#[path = "wcs_rotation_carry/quarter_turn.rs"]
+mod quarter_turn;
 
 use flecs_ecs::prelude::*;
 
@@ -30,6 +37,7 @@ use camcraft_app::{model, setup_sheet};
 
 fn face_params(stepover: f64, cut_z: f64, clear_z: f64) -> OpParams {
     OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         blend_turns: false, blend_radius: None,
         tilt: None,

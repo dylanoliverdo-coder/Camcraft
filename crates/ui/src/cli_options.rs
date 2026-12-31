@@ -81,6 +81,14 @@ pub const OPTIONS: &[Opt] = &[
         help: "Open the MCP server for AI agents on this local port (0 to 65535).",
     },
     Opt {
+        flag: "--mcp-idle-timeout",
+        short: None,
+        value: Some("<seconds>"),
+        env: Some("CAMCRAFT_MCP_IDLE_TIMEOUT"),
+        default: "300 seconds",
+        help: "Drop an idle live MCP client after this many whole seconds. Zero disables idle expiry; the UI link hello deadline stays in force.",
+    },
+    Opt {
         flag: "--no-activate",
         short: None,
         value: None,
@@ -165,7 +173,7 @@ fn find(name: &str) -> Option<&'static Opt> {
 }
 
 /// The `--help` lines for the file argument (#2462).
-pub const FILE_HELP: &str = "File:\n  A model file (.stl, .obj, .step, .stp, or a Solidcraft .sc) is imported into a new project.\n  A project file (.camproj) is opened.\n  Give one file at most. A file that cannot be read is refused on the status line.\n";
+pub const FILE_HELP: &str = "File:\n  A model file (.stl, .obj, .step, .stp, or a Solidcraft .sc) is imported into a new project.\n  A project file (.cc, or the old name .camproj) is opened.\n  Give one file at most. A file that cannot be read is refused on the status line.\n";
 
 /// What one walk over the arguments found.
 struct Scan {

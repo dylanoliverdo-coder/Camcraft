@@ -1,18 +1,18 @@
 //! Issue #3679: the verifier names a feed plunge that reaches deeper
 //! below the floor the levels above left under the full tool disc than
 //! one stepdown. #3678 made the 2D Contour peck its tab window dives
-//! below a ring's first level, so the catalog case `2d/contour-tabs`
-//! (the reporter's tabbed contour of #3453) now pecks each later tab
-//! window of its last level one stepdown at a time and carries no
-//! finding (#3925). The law keeps its end-to-end pin on the same case
+//! below a ring's first level; #7117 rides over each tab between two cuts
+//! just over the tab top, so the catalog case `2d/contour-tabs` (the reporter's
+//! tabbed contour of #3453) comes down one stepdown after each later tab
+//! of its last level and carries no finding (#3925). The law keeps its end-to-end pin on the same case
 //! with its top lowered 4 mm under the stock top (carried stock): the
-//! dives that land on Z 2 bite 4 mm against the 2 mm stepdown and are
+//! ring start dive to Z 2 bites 4 mm against the 2 mm stepdown and is
 //! named, advisory by the #3525 pattern - nothing gouges and nothing
 //! collides, the risk is the tool load, so the post is not held.
 //!
-//! Gate map (#3679, #3925): covers app::operation (generate, cutting_rows),
+//! Gate map (#3679, #3925, #3926): covers app::operation (generate, cutting_rows),
 //! app::model, app::project, app::commands (EditOperationParams), sim::verify,
-//! motion::machining2d (contour_peck).
+//! motion::machining2d (contour_peck, contour_tab_ride).
 //! Provenance: clean-room test over the catalog case of #3453.
 
 use camcraft_app::cl::{MoveKind, Toolpath};
@@ -22,8 +22,7 @@ use camcraft_app::verify::Warning;
 use camcraft_app::{model, operation, project, setup, world};
 use camcraft_app::schema::Toolpath as CachedToolpath;
 
-/// The case's stock top and the operation's stepdown.
-const STOCK_TOP: f64 = 6.0;
+/// The operation's stepdown.
 const STEP: f64 = 2.0;
 
 fn repo(rel: &str) -> std::path::PathBuf {
@@ -80,46 +79,52 @@ fn last_level_columns(path: &Toolpath) -> Vec<((f64, f64), Vec<f64>)> {
 }
 
 #[test]
-fn the_tabbed_contour_catalog_case_pecks_its_tab_window_dives() {
+fn the_tabbed_contour_catalog_case_comes_down_one_stepdown_after_each_tab() {
     let tp = tabbed_contour(|_| {});
 
-    // #3678 pecks each tab window dive, so the law names none.
+    // No dive goes more than one stepdown deep, so the law names none.
     let dives = plunge_findings(&tp);
-    assert!(dives.is_empty(), "the pecked tab window dives carry no finding: {:?}", tp.warnings);
+    assert!(dives.is_empty(), "the tab window dives carry no finding: {:?}", tp.warnings);
 
-    // Window 0 at the ring start dives once per level (Z 4, 2, 0); the
-    // three later windows of the last level each peck 4, 2, 0 in a row.
+    // Window 0 at the ring start dives once per level (Z 4, 2, 0). #7117:
+    // the three later windows of the last level are reached over their
+    // tabs just above the tab top (Z 2) and come down once, one stepdown
+    // below that floor, to Z 0.
     let cols = last_level_columns(&tp.path);
     assert_eq!(cols.len(), 4, "four tab window dive columns reach the last level: {cols:?}");
-    for (xy, depths) in &cols {
-        assert_eq!(depths.len(), 3, "the column at {xy:?} stops at three depths: {depths:?}");
-        let mut floor = STOCK_TOP;
-        for z in depths {
-            assert!(
-                floor - z <= STEP + 1e-9,
-                "the column at {xy:?} bites {} mm below Z {floor} (stepdown {STEP}): {depths:?}",
-                floor - z
-            );
-            floor = *z;
-        }
-        assert!(floor.abs() < 1e-9, "the column at {xy:?} ends on the last level: {depths:?}");
+    assert_eq!(cols[0].1, vec![4.0, 2.0, 0.0], "window 0 dives once per level: {cols:?}");
+    assert_rides(&tp.path, &cols[1..]);
+}
+
+/// Each later window column stops once, on the last level, by a plunge
+/// from the ride just over the tab top (Z 2, which the whole ring cut): one
+/// stepdown below that floor, so the law names none.
+fn assert_rides(path: &Toolpath, cols: &[((f64, f64), Vec<f64>)]) {
+    for (xy, depths) in cols {
+        assert_eq!(depths, &vec![0.0], "the window at {xy:?} comes down once, to the last level");
+        let from = path.moves.iter().find(|m| m.kind == MoveKind::Plunge && (m.to.x, m.to.y) == *xy).map(|m| m.from.z);
+        let ride = 2.0 + camcraft_app::machining2d::TAB_RIDE_LIFT;
+        assert_eq!(from, Some(ride), "the window at {xy:?} comes down from over the tab top");
     }
 }
 
 #[test]
 fn a_tabbed_contour_under_carried_stock_names_its_deep_dives() {
     // Top 4 mm under the stock top, levels Z 2 and Z 0. The ring start
-    // dives to its first level (Z 2), which never pecks (#3678). Each
-    // later window of the last level pecks from the floor one stepdown
-    // over the first level (Z 4), so its first peck also lands on Z 2.
-    // The stock top is Z 6: each of these four dives bites 4 mm of stock
-    // against the 2 mm stepdown.
+    // dives to its first level (Z 2), which never pecks (#3678): it bites
+    // 4 mm of the Z 6 stock against the 2 mm stepdown and is named. #7117:
+    // each later window of the last level is reached over its tab just
+    // above the tab top (Z 2), which the whole ring cut, and comes down one
+    // stepdown below that floor to Z 0; it is not named.
     let tp = tabbed_contour(|p| match p {
         OpParams::Contour { top_z, .. } => top_z.offset = -4.0,
         other => panic!("the case holds a contour, not {other:?}"),
     });
+    let cols = last_level_columns(&tp.path);
+    assert_eq!(cols.len(), 4, "four tab window dive columns reach the last level: {cols:?}");
+    assert_rides(&tp.path, &cols[1..]);
     let dives = plunge_findings(&tp);
-    assert_eq!(dives.len(), 4, "the ring start and the three later windows are named: {:?}", tp.warnings);
+    assert_eq!(dives.len(), 1, "only the ring start dive is named: {:?}", tp.warnings);
     for (at, mm, limit_mm) in &dives {
         let m = tp.path.moves.get(*at)
             .unwrap_or_else(|| panic!("finding at move {at} names no move of a {}-move path", tp.path.moves.len()));
@@ -132,7 +137,4 @@ fn a_tabbed_contour_under_carried_stock_names_its_deep_dives() {
             "a tool-load note does not hold the post"
         );
     }
-    let mut ats: Vec<usize> = dives.iter().map(|d| d.0).collect();
-    ats.dedup();
-    assert_eq!(ats.len(), 4, "each dive is named once: {dives:?}");
 }

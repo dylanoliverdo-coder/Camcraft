@@ -1,5 +1,5 @@
-//! Probing cycles (#108): face, edge, outside corner and bore / boss
-//! centre finding with a spindle touch probe, as a neutral motion
+//! Probing cycles (#108): face, edge, outside corner, bore / boss
+//! centre finding and rectangular boss / pocket centre and size (#6144) with a spindle touch probe, as a neutral motion
 //! stream - each touch a fast seek, a back-off and a slow measuring
 //! re-probe, the touches marked as [`ProbeTouch`]es the post writes as
 //! probing blocks. Provenance: NIST RS274NGC (NISTIR 6556) G38.2 probe
@@ -60,6 +60,21 @@ pub enum ProbeMode {
     Bore,
     /// A boss's centre: four touches inward from outside the boss.
     Boss,
+    /// A rectangular boss or web (#6144): two touches inward in X across
+    /// `size[0]`, two in Y across `size[1]`; a zero size skips its axis.
+    RectBoss,
+    /// A rectangular pocket or slot (#6144): entered at its centre, two
+    /// touches outward in X across `size[0]`, two in Y across `size[1]`;
+    /// a zero size skips its axis.
+    RectPocket,
+}
+
+impl ProbeMode {
+    /// The rectangular modes, which also find the size along each axis.
+    #[must_use]
+    pub fn is_rect(self) -> bool {
+        matches!(self, ProbeMode::RectBoss | ProbeMode::RectPocket)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -75,6 +90,9 @@ pub struct ProbeParams {
     pub target: Point3,
     /// Bore / boss nominal radius.
     pub radius: f64,
+    /// Rectangular boss / pocket: the nominal size along X and along Y
+    /// (0 = that axis is not probed).
+    pub size: [f64; 2],
     pub ball_diameter: f64,
     /// Stylus ball surface to part, before the seek starts.
     pub approach: f64,
@@ -108,6 +126,8 @@ impl ProbeParams {
             self.depth,
             self.inset,
             self.clearance_z,
+            self.size[0],
+            self.size[1],
         ];
         if !nums.iter().all(|v| v.is_finite()) {
             return Err(GenError::Invalid("probe parameters must be finite".into()));
@@ -153,10 +173,43 @@ impl ProbeParams {
             ProbeMode::Boss if self.radius <= 0.0 => {
                 return Err(GenError::Invalid("a boss radius must be positive".into()));
             }
+            ProbeMode::RectBoss | ProbeMode::RectPocket => self.validate_rect()?,
             _ => {}
         }
         Ok(())
     }
+
+    fn validate_rect(&self) -> Result<(), GenError> {
+        rect_refusal(self.mode, self.size, self.ball_diameter, self.backoff).map_or(Ok(()), |why| Err(GenError::Invalid(why)))
+    }
+}
+
+/// #6144: the refusal of a rectangle no cycle can probe, `None` for a
+/// sound one and for every other mode. A rectangle names a size on one
+/// axis at least; a pocket leaves room on each probed axis for the ball
+/// and its back-off, as a bore does. The one rule of the cycle and of
+/// the command doors, which ask it when the operation is made or edited.
+#[must_use]
+pub fn rect_refusal(mode: ProbeMode, size: [f64; 2], ball_diameter: f64, backoff: f64) -> Option<String> {
+    if !mode.is_rect() {
+        return None;
+    }
+    if size.iter().any(|s| *s < 0.0) {
+        return Some("a rectangular size must not be negative".into());
+    }
+    if size.iter().all(|s| *s == 0.0) {
+        return Some("a rectangular boss or pocket needs a size in X or in Y (0 skips an axis)".into());
+    }
+    if mode == ProbeMode::RectPocket {
+        for (s, a) in size.iter().zip(["X", "Y"]) {
+            if *s > 0.0 && *s * 0.5 <= ball_diameter * 0.5 + backoff {
+                return Some(format!(
+                    "a pocket {s:.3} mm wide in {a} has no room for a {ball_diameter:.3} mm stylus ball and its back-off"
+                ));
+            }
+        }
+    }
+    None
 }
 
 /// One touch: the ball contact point on the surface and the travel.
@@ -197,13 +250,28 @@ fn contacts(p: &ProbeParams) -> Vec<Contact> {
                 Contact { at: on_wall, dir }
             })
             .collect(),
+        ProbeMode::RectBoss | ProbeMode::RectPocket => {
+            let half = [p.size[0] * 0.5, p.size[0] * 0.5, p.size[1] * 0.5, p.size[1] * 0.5];
+            [ProbeDir::XPos, ProbeDir::XNeg, ProbeDir::YPos, ProbeDir::YNeg]
+                .into_iter()
+                .zip(half)
+                .filter(|(_, h)| *h > 0.0)
+                .map(|(d, h)| {
+                    let u = d.unit();
+                    let on_wall = Point3::new(t.x + u.x * h, t.y + u.y * h, z);
+                    // A pocket is touched outward, a boss inward.
+                    let dir = if p.mode == ProbeMode::RectPocket { u } else { Point3::new(-u.x, -u.y, 0.0) };
+                    Contact { at: on_wall, dir }
+                })
+                .collect()
+        }
     }
 }
 
 /// Build the probing path. Every touch: travel at the safe plane, feed
 /// down to the approach point (never a rapid below the safe plane, #570), seek fast to the expected trip, back
-/// off, re-probe slow, return to the approach point and rise. A bore
-/// is entered once at its centre and left from there.
+/// off, re-probe slow, return to the approach point and rise. A bore or
+/// a rectangular pocket is entered once at its centre and left from there.
 pub fn probe_cycle(p: &ProbeParams) -> Result<Toolpath, GenError> {
     p.validate()?;
     let r = p.ball_diameter * 0.5;
@@ -214,7 +282,8 @@ pub fn probe_cycle(p: &ProbeParams) -> Result<Toolpath, GenError> {
         .first()
         .map(|c| add(add(c.at, c.dir, -r), c.dir, -p.approach))
         .ok_or_else(|| GenError::Empty("no touch to make".into()))?;
-    let bore = p.mode == ProbeMode::Bore;
+    // A rectangular pocket is entered at its centre, as a bore is.
+    let bore = matches!(p.mode, ProbeMode::Bore | ProbeMode::RectPocket);
     let centre = Point3::new(p.target.x, p.target.y, p.target.z - p.depth);
     // The plan runs on the ball CENTRE (contact - r along the travel);
     // the path states the TIP, as every ball tool's does (the pivot

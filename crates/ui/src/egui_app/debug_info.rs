@@ -28,7 +28,7 @@ pub(super) fn button(ui: &mut Ui, icons: Option<&IconSet>) -> Response {
         }
         None => ui.small_button("Debug info"),
     };
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Debug info"));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Debug info"));
     resp
 }
 
@@ -69,23 +69,29 @@ fn report_with(state: &State, names_only: bool) -> String {
     let kind = format!("{:?}", machine::kind_of(world));
     let machine_file = if path.is_empty() { "none".to_owned() } else { shown(std::path::Path::new(&path)) };
     lines.push(match def {
-        Some(m) => format!("Machine: {} {} ({kind}, from {machine_file})", m.vendor, m.model),
+        Some(m) => format!("Machine: {} ({kind}, from {machine_file})", m.display_name()),
         None => format!("Machine: none stated ({kind})"),
     });
     let entities = model::named_entities(world);
     let models = entities.iter().filter(|(_, e)| model::is_model(world, e)).count();
     let tools = entities.iter().filter(|(_, e)| model::is_tool(world, e)).count();
     let ops: Vec<_> = entities.iter().filter(|(_, e)| model::is_operation(world, e)).collect();
-    let status = |s: operation::OpStatus| ops.iter().filter(|(_, e)| operation::status_of(world, e) == s).count();
+    // #6123: a current op the post refuses is not counted "ok"; the hold
+    // comes from the per-change cache, one word per op per frame.
+    let holds = &state.checks_cache.holds;
+    let words: Vec<&str> = ops.iter().map(|(_, e)| operation::status_word(operation::status_of(world, e), &holds.get(world, e, state.doc_version))).collect();
+    let status = |s: &str| words.iter().filter(|w| **w == s).count();
     lines.push(format!(
-        "Document: {} setup(s), {} model(s), {} tool(s), {} operation(s) ({} ok, {} stale, {} never generated)",
+        "Document: {} setup(s), {} model(s), {} tool(s), {} operation(s) ({} ok, {} post refused, {} stale, {} never generated, {} failed)",
         setup::names(world).len(),
         models,
         tools,
         ops.len(),
-        status(operation::OpStatus::Ok),
-        status(operation::OpStatus::Stale),
-        status(operation::OpStatus::Never),
+        status("ok"),
+        status("unsafe") + status("needs_review"),
+        status("stale"),
+        status("never"),
+        status("failed"),
     ));
     lines.push(state.frame_rate.report_line(camcraft_app::clock::Instant::now()));
     // The shared form scrubs the paths of the status (`shared_report`).
@@ -104,7 +110,7 @@ pub(crate) fn draw(ui: &mut Ui, state: &mut State) {
     let text = report(state);
     if ui.button("Copy").clicked() {
         ui.ctx().copy_text(text.clone());
-        state.status = "debug info copied to the clipboard".into();
+        *state.status = "debug info copied to the clipboard".into();
     }
     ui.separator();
     egui::ScrollArea::both().show(ui, |ui| {

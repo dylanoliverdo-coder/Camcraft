@@ -1,7 +1,7 @@
 //! Pure machine limit judgment over caller-provided program values (#2585).
 //! Provenance: general machine-tool practice; extracted from our app machine checks.
 
-use super::judge::{c_letter_problem, move_extremes, pose_problems, say, slowest_axis};
+use super::judge::{c_letter_problem, move_extremes, pose_problems, say};
 use super::{Kind, Machine, kind};
 use crate::cl::Toolpath;
 
@@ -18,6 +18,32 @@ fn source_name(source: Option<SourceLocation<'_>>) -> String {
         Some(SourceLocation::NcLine(line)) => format!("line {line}"),
         None => "program".into(),
     }
+}
+
+/// The fix that a spindle-range finding names (#3792).
+pub const SPINDLE_FIX: &str = "set the speed of the tool's row for the material (edit_tool), or the operation's own spindle speed, or apply_cutting_data";
+
+/// Each stated spindle limit that `rpm` is outside of, as (side, limit):
+/// the maximum first. A zero RPM is an unspun tool and is never outside.
+fn outside_spindle_range(machine: &Machine, rpm: f64) -> Vec<(&'static str, f64)> {
+    if rpm.is_nan() || rpm <= 0.0 {
+        return Vec::new();
+    }
+    let above = machine.spindle_max.filter(|hi| rpm > *hi).map(|hi| ("above", hi));
+    let below = machine.spindle_min.filter(|lo| rpm < *lo).map(|lo| ("below", lo));
+    above.into_iter().chain(below).collect()
+}
+
+/// The warning for a tool that enters a document outside the mounted
+/// machine's spindle range (#3792), in the words of the machine check.
+/// `None` inside the range, and for a machine that states no range.
+#[must_use]
+pub fn spindle_range_warning(machine: &Machine, tool_name: &str, rpm: f64) -> Option<String> {
+    let (side, limit) = outside_spindle_range(machine, rpm).into_iter().next()?;
+    Some(format!(
+        "{tool_name} runs {rpm:.0} rpm, {side} the {}'s {limit:.0} - the post will be held; {SPINDLE_FIX}",
+        machine.model
+    ))
 }
 
 /// What a program asks that the machine cannot give. Findings name the
@@ -79,7 +105,8 @@ impl MachineCheck {
         self.check_tool_size(machine, source, tool_name, len, diameter);
     }
 
-    /// A zero RPM represents an unspun tool, such as a probe.
+    /// A zero RPM represents an unspun tool, such as a probe. A finding of
+    /// an operation names the fix (#3792); an NC line has no tool to edit.
     pub fn check_spindle(
         &mut self,
         machine: &Machine,
@@ -88,29 +115,15 @@ impl MachineCheck {
         rpm: f64,
     ) {
         let name = source_name(source);
-        if rpm > 0.0 {
-            if let Some(hi) = machine.spindle_max
-                && rpm > hi
-            {
-                say(
-                    self,
-                    format!(
-                        "{name}: tool {} runs {rpm:.0} rpm, above the machine's {hi:.0}",
-                        tool_name
-                    ),
-                );
-            }
-            if let Some(lo) = machine.spindle_min
-                && rpm < lo
-            {
-                say(
-                    self,
-                    format!(
-                        "{name}: tool {} runs {rpm:.0} rpm, below the machine's {lo:.0}",
-                        tool_name
-                    ),
-                );
-            }
+        let fix = match source {
+            Some(SourceLocation::Operation(_)) => format!(" - {SPINDLE_FIX}"),
+            _ => String::new(),
+        };
+        for (side, limit) in outside_spindle_range(machine, rpm) {
+            say(
+                self,
+                format!("{name}: tool {tool_name} runs {rpm:.0} rpm, {side} the machine's {limit:.0}{fix}"),
+            );
         }
     }
 
@@ -160,8 +173,32 @@ impl MachineCheck {
         flip: [bool; 3],
         check_travel: bool,
     ) {
+        self.check_path_on(true, machine, source, path, origin, flip, check_travel);
+    }
+
+    /// [`Self::check_path`] with the caller's word on the path's frame:
+    /// `on_slides` false says its X, Y, Z are not the machine's linear
+    /// slides even on a mill (a part turned in the mill's spindle, #3406),
+    /// so every feed move keeps the slowest-axis rule (#6981). A machine
+    /// that is not a mill keeps that rule whatever the caller says.
+    #[allow(clippy::too_many_arguments)]
+    pub fn check_path_on(
+        &mut self,
+        on_slides: bool,
+        machine: &Machine,
+        source: Option<SourceLocation<'_>>,
+        path: &Toolpath,
+        origin: [f64; 3],
+        flip: [bool; 3],
+        check_travel: bool,
+    ) {
         let name = source_name(source);
         let lathe = kind(Some(machine)) == Kind::Lathe;
+        // #4417: the held angles of this path, as the post keeps them.
+        let mut track = super::tilt_chain::JointTrack::new(machine);
+        // Off the slides, or any lean or C turn in the path: the
+        // slowest-axis feed rule for all of it (#6981).
+        let slowest = !on_slides || super::path_posed(&path.moves);
         for (i, mv) in path.moves.iter().enumerate() {
             // Pose (M5.1 stage A): a move that leans the tool asks
             // the machine to hold an angle, and the machine answers
@@ -181,28 +218,14 @@ impl MachineCheck {
             {
                 // The letters (or, on a 4th-axis table, the angle about
                 // X, #797) name what the rotaries must hold (`judge`).
-                for msg in pose_problems(machine, i, a) {
+                for msg in pose_problems(machine, i, a, &mut track, mv) {
                     say(self, format!("{name}: {msg}"));
                 }
             }
-            // Feed: only stated feeds check against stated ceilings.
-            if let Some(feed) = mv.feed {
-                let d = [
-                    mv.to.x - mv.from.x,
-                    mv.to.y - mv.from.y,
-                    mv.to.z - mv.from.z,
-                ];
-                if let Some(ceil) = machine.feed_ceiling(d)
-                    && feed > ceil
-                {
-                    say(
-                        self,
-                        format!(
-                            "{name}: move {i} feeds {feed:.0} mm/min, {} tops out at {ceil:.0}",
-                            slowest_axis(&machine.axes, ceil)
-                        ),
-                    );
-                }
+            // Feed: only stated feeds check against stated ceilings, each
+            // axis against its own share of the feed (#6981, `feed_share`).
+            if let Some(msg) = super::feed_problem_in(machine, i, mv, slowest) {
+                say(self, format!("{name}: {msg}"));
             }
             if !check_travel {
                 continue; // its stroke was judged above, as posted (#647)

@@ -19,13 +19,14 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use egui::{Label, RichText, TextEdit, Ui};
+use egui::{RichText, TextEdit, Ui};
 
 use camcraft_app::machine::draft::MachineDraft;
 use camcraft_app::machine::fields;
 use camcraft_app::machine::store::SaveError;
 
-use super::layout::{group_open, prop_grid};
+use super::layout::{button, button_enabled, group_open, list_row, list_row_wrapped, prop_grid, text_field};
+use super::machine_axis_chain::{self as axis_chain, AxisForm};
 use super::theme::Tokens;
 
 /// The confirmation step a save is waiting on.
@@ -54,9 +55,21 @@ pub struct MachineFileEditor {
     /// The new coolant's M code being typed (#869): added with its name,
     /// never codeless.
     pub new_coolant_code: String,
+    /// The "add axis" form (#2756).
+    pub axis_form: AxisForm,
     pub prompt: Option<Prompt>,
     /// The last save's outcome: (it worked, the words).
     pub status: Option<(bool, String)>,
+    /// The draft's refusals as the last frame drew them (#6300): rows of
+    /// the Issues card. Replaced each frame, so it never outgrows the
+    /// draft's refusals; gone with the editor.
+    pub reasons: Vec<String>,
+    /// Why the last save did not write (#6300): the editor says only
+    /// "Save failed"; this is the Issues card row.
+    pub save_error: Option<String>,
+    /// Fields typed into in this editor (#6300): only they keep the short
+    /// refusal line; a loaded value's refusal is a word plus an Issues row.
+    pub typed: std::collections::HashSet<String>,
 }
 
 /// What a frame of the editor asks of the pane.
@@ -78,8 +91,12 @@ impl MachineFileEditor {
             save_as_name,
             new_coolant: String::new(),
             new_coolant_code: String::new(),
+            axis_form: AxisForm::default(),
             prompt: None,
             status: None,
+            reasons: Vec::new(),
+            save_error: None,
+            typed: Default::default(),
         }
     }
 }
@@ -102,71 +119,81 @@ fn finish(ed: &mut MachineFileEditor, out: &mut EditorOut, r: Result<PathBuf, Sa
     ed.prompt = None;
     match r {
         Ok(p) => {
+            ed.save_error = None;
             ed.status = Some((true, saved_words(&p)));
             out.saved = Some(p);
         }
         Err(SaveError::Exists(p)) => {
             ed.prompt = Some(Prompt::Replace(p.display().to_string()));
         }
-        Err(e) => ed.status = Some((false, e.to_string())),
+        Err(e) => {
+            ed.status = Some((false, SAVE_FAILED.to_owned()));
+            ed.save_error = Some(e.to_string());
+        }
     }
 }
+
+/// What a field shows when the refusal is of a value the file already held.
+pub(crate) const LOADED_REFUSED: &str = "Refused - see Issues";
+
+/// The one word the editor shows for a save that wrote nothing (#6300).
+pub(crate) const SAVE_FAILED: &str = "Save failed - see Issues";
 
 fn prompt(ui: &mut Ui, ed: &mut MachineFileEditor, dir: Option<&Path>, out: &mut EditorOut, pal: &Tokens) {
     let Some(p) = ed.prompt.clone() else { return };
     ui.group(|ui| match p {
         Prompt::Save(path) => {
-            ui.add(Label::new(format!("Write {}?", path.display())).wrap());
+            list_row_wrapped(ui, format!("Write {}?", path.display()));
             ui.horizontal(|ui| {
-                if ui.button("Write file").clicked() {
+                if button(ui, "Write file").clicked() {
                     let r = ed.draft.save();
                     finish(ed, out, r);
                 }
-                if ui.button("Cancel").clicked() {
+                if button(ui, "Cancel").clicked() {
                     ed.prompt = None;
                 }
             });
         }
         Prompt::SaveAs => {
             let where_ = dir.map_or_else(|| "no user machines folder".to_owned(), |d| d.display().to_string());
-            ui.add(Label::new(RichText::new(format!("Save to {where_}")).color(pal.text_dim)).wrap());
+            list_row_wrapped(ui, RichText::new(format!("Save to {where_}")).color(pal.text_dim));
             ui.horizontal(|ui| {
-                let l = ui.label("File name");
-                ui.add(TextEdit::singleline(&mut ed.save_as_name).desired_width(160.0))
+                let l = list_row(ui, "File name");
+                text_field(ui, TextEdit::singleline(&mut ed.save_as_name).desired_width(160.0))
                     .labelled_by(l.id)
                     .on_hover_text("A plain name; .mch is added");
             });
             ui.horizontal(|ui| {
-                if ui.button("Write file").clicked() {
+                if button(ui, "Write file").clicked() {
                     let name = ed.save_as_name.clone();
                     let r = ed.draft.save_as(dir, &name, false);
                     finish(ed, out, r);
                 }
-                if ui.button("Cancel").clicked() {
+                if button(ui, "Cancel").clicked() {
                     ed.prompt = None;
                 }
             });
         }
         Prompt::Replace(path) => {
-            ui.add(Label::new(format!("{path} exists. Replace it?")).wrap());
+            list_row_wrapped(ui, format!("{path} exists. Replace it?"));
             ui.horizontal(|ui| {
-                if ui.button("Replace file").clicked() {
+                if button(ui, "Replace file").clicked() {
                     let name = ed.save_as_name.clone();
                     let r = ed.draft.save_as(dir, &name, true);
                     finish(ed, out, r);
                 }
-                if ui.button("Cancel").clicked() {
+                if button(ui, "Cancel").clicked() {
                     ed.prompt = Some(Prompt::SaveAs);
                 }
             });
         }
         Prompt::Discard => {
-            ui.label("Discard the unsaved edits?");
+            list_row(ui, "Discard the unsaved edits?");
             ui.horizontal(|ui| {
-                if ui.button("Discard edits").clicked() {
+                if button(ui, "Discard edits").clicked() {
                     out.close = true;
                 }
-                if ui.button("Keep editing").clicked() {
+                if button(ui, "Keep editing").clicked() {
                     ed.prompt = None;
                 }
             });
@@ -205,34 +232,32 @@ pub(crate) fn draw(ui: &mut Ui, ed: &mut MachineFileEditor, dir: Option<&Path>, 
     let groups = ed.draft.groups();
 
     let title = if ed.draft.model().is_empty() { "(no model)".to_owned() } else { ed.draft.model() };
-    ui.add(Label::new(RichText::new(format!("Editing {title}{}", if ed.draft.dirty { " *" } else { "" })).strong()).wrap());
+    list_row_wrapped(ui, RichText::new(format!("Editing {title}{}", if ed.draft.dirty { " *" } else { "" })).strong());
     let at = match (&ed.draft.path, ed.draft.read_only) {
         (_, true) => "Shipped machine - read-only; Save As writes your own copy".to_owned(),
         (Some(p), false) => p.display().to_string(),
         (None, false) => "Not saved yet".to_owned(),
     };
-    ui.add(Label::new(RichText::new(at).small().color(pal.text_dim)).wrap());
+    list_row_wrapped(ui, RichText::new(at).small().color(pal.text_dim));
 
     ui.horizontal_wrapped(|ui| {
         let blocked = !refusals.is_empty();
-        let save = ui
-            .add_enabled(!blocked, egui::Button::new("Save machine"))
+        let save = button_enabled(ui, !blocked, "Save machine")
             .on_hover_text("Write this machine file (asks first)")
-            .on_disabled_hover_text("Fix every refusal first - a refused file is never written");
+            .on_disabled_hover_text("Save blocked - see Issues");
         if save.clicked() {
             ed.prompt = Some(match (&ed.draft.path, ed.draft.read_only) {
                 (Some(p), false) => Prompt::Save(p.clone()),
                 _ => Prompt::SaveAs,
             });
         }
-        let save_as = ui
-            .add_enabled(!blocked, egui::Button::new("Save machine as..."))
+        let save_as = button_enabled(ui, !blocked, "Save machine as...")
             .on_hover_text("Write a copy to your machines folder")
-            .on_disabled_hover_text("Fix every refusal first - a refused file is never written");
+            .on_disabled_hover_text("Save blocked - see Issues");
         if save_as.clicked() {
             ed.prompt = Some(Prompt::SaveAs);
         }
-        if ui.button("Close editor").on_hover_text("Leave the editor").clicked() {
+        if button(ui, "Close editor").on_hover_text("Leave the editor").clicked() {
             if ed.draft.dirty {
                 ed.prompt = Some(Prompt::Discard);
             } else {
@@ -243,15 +268,26 @@ pub(crate) fn draw(ui: &mut Ui, ed: &mut MachineFileEditor, dir: Option<&Path>, 
     prompt(ui, ed, dir, &mut out, pal);
     if let Some((ok, words)) = &ed.status {
         let ink = if *ok { pal.accent } else { error };
-        ui.add(Label::new(RichText::new(words.as_str()).color(ink)).wrap());
+        list_row_wrapped(ui, RichText::new(words.as_str()).color(ink));
     }
 
     let ink = if refusals.is_empty() { pal.accent } else { error };
-    ui.label(RichText::new(verdict(refusals.len())).color(ink).strong());
-    for r in fields::unplaced(&groups, &refusals) {
-        super::error_text::error_text(ui, error, &r.to_string());
+    list_row(ui, RichText::new(verdict(refusals.len())).color(ink).strong());
+    // A refusal about an axis itself shows at its row in the chain. The
+    // chain's rows, notes and keys are built once per edit (#2238).
+    let chain = crate::frame_cost::time("ui/machines.editor.axis_chain.view", || ed.draft.chain_view());
+    // A refusal that sits at no field is a row of the Issues card only
+    // (#6300); the ones at a field or an axis row stay there, as the one
+    // line for the value being typed.
+    ed.reasons = refusals.iter().map(ToString::to_string).collect();
+    if fields::unplaced(&groups, &refusals).into_iter().any(|r| !chain.at_a_row(&r.key)) {
+        list_row(ui, RichText::new("See Issues").color(pal.text_dim));
     }
     ui.add_space(4.0);
+
+    let chain_edit = crate::frame_cost::time("ui/machines.editor.axis_chain", || {
+        axis_chain::draw(ui, &chain, &mut ed.axis_form, &refusals, pal, error)
+    });
 
     let mut edits: Vec<(String, fields::FieldKind, String)> = Vec::new();
     let mut add_coolant = false;
@@ -259,27 +295,39 @@ pub(crate) fn draw(ui: &mut Ui, ed: &mut MachineFileEditor, dir: Option<&Path>, 
     for g in &groups {
         group_open(ui, &g.title, None, true, |ui| {
             if g.fields.is_empty() {
-                ui.label(RichText::new("none stated").color(pal.text_dim));
+                list_row(ui, RichText::new("none stated").color(pal.text_dim));
             }
             prop_grid(ui, &format!("machine-edit-{}", g.title), |ui| {
                 for f in &g.fields {
                     let tip = format!("Key: {}", f.key);
-                    let l = ui.label(&f.label).on_hover_text(&tip);
+                    let l = list_row(ui, &f.label).on_hover_text(&tip);
                     let buf = ed.buffers.entry(f.pointer.clone()).or_insert_with(|| f.value.clone());
+                    // The id comes from the key, not the field's place in the
+                    // frame: a refusal row that comes or goes above the field
+                    // must not take its focus mid-word.
                     let r = if f.choices.is_empty() {
-                        ui.add(TextEdit::singleline(buf).desired_width(140.0).hint_text("not stated"))
+                        let id = ("machine-field", &f.pointer);
+                        text_field(ui, TextEdit::singleline(buf).id_salt(id).desired_width(140.0).hint_text("not stated"))
                     } else {
                         choice(ui, buf, &f.choices, &f.pointer)
                     };
                     let r = r.labelled_by(l.id).on_hover_text(&tip);
                     if r.changed() {
+                        ed.typed.insert(f.pointer.clone());
                         edits.push((f.pointer.clone(), f.kind, buf.clone()));
                     }
                     ui.end_row();
-                    for refusal in f.refusals(&refusals) {
-                        ui.label("");
-                        super::error_text::error_text(ui, error, &refusal.to_string());
+                    let mine = f.refusals(&refusals);
+                    if !mine.is_empty() && !ed.typed.contains(&f.pointer) {
+                        list_row(ui, "");
+                        list_row(ui, RichText::new(LOADED_REFUSED).color(error));
                         ui.end_row();
+                    } else {
+                        for refusal in mine {
+                            list_row(ui, "");
+                            super::error_text::error_text(ui, error, &refusal.to_string());
+                            ui.end_row();
+                        }
                     }
                 }
             });
@@ -289,23 +337,23 @@ pub(crate) fn draw(ui: &mut Ui, ed: &mut MachineFileEditor, dir: Option<&Path>, 
                 ui.horizontal_wrapped(|ui| {
                     for f in &g.fields {
                         let words = format!("Remove {}", f.label.trim_end_matches(" code"));
-                        if ui.button(words).on_hover_text("Remove this coolant from the machine").clicked() {
+                        if button(ui, words).on_hover_text("Remove this coolant from the machine").clicked() {
                             remove_coolant = Some(f.pointer.clone());
                         }
                     }
                 });
                 // A new coolant is added with its code, never without.
                 prop_grid(ui, "machine-edit-new-coolant", |ui| {
-                    let l = ui.label("New coolant");
-                    ui.add(TextEdit::singleline(&mut ed.new_coolant).desired_width(100.0).hint_text("Air"))
+                    let l = list_row(ui, "New coolant");
+                    text_field(ui, TextEdit::singleline(&mut ed.new_coolant).desired_width(100.0).hint_text("Air"))
                         .labelled_by(l.id);
                     ui.end_row();
-                    let c = ui.label("New coolant code");
-                    ui.add(TextEdit::singleline(&mut ed.new_coolant_code).desired_width(100.0).hint_text("M7"))
+                    let c = list_row(ui, "New coolant code");
+                    text_field(ui, TextEdit::singleline(&mut ed.new_coolant_code).desired_width(100.0).hint_text("M7"))
                         .labelled_by(c.id);
                     ui.end_row();
                 });
-                if ui.button("Add coolant").on_hover_text("Add a coolant and its M code to the tool station").clicked() {
+                if button(ui, "Add coolant").on_hover_text("Add a coolant and its M code to the tool station").clicked() {
                     add_coolant = true;
                 }
             }
@@ -329,7 +377,21 @@ pub(crate) fn draw(ui: &mut Ui, ed: &mut MachineFileEditor, dir: Option<&Path>, 
     if let Some(pointer) = remove_coolant {
         match ed.draft.remove_coolant(&pointer) {
             // The list's indices shifted: re-seed every buffer from the file.
-            Ok(()) => ed.buffers.clear(),
+            Ok(()) => {
+                ed.buffers.clear();
+                ed.typed.clear();
+            }
+            Err(e) => ed.status = Some((false, e)),
+        }
+    }
+    // Last, so this frame's fields wrote to the pointers they drew.
+    if let Some(edit) = chain_edit {
+        match axis_chain::apply(&mut ed.draft, &mut ed.axis_form, edit) {
+            // The parts' pointers shifted: re-seed every buffer from the file.
+            Ok(()) => {
+                ed.buffers.clear();
+                ed.typed.clear();
+            }
             Err(e) => ed.status = Some((false, e)),
         }
     }

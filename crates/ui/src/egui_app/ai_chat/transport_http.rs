@@ -1,8 +1,8 @@
 //! The live provider transport (#1945): sends a chat step through
 //! `camcraft_app::ai::http` to the endpoint behind the selected preset,
 //! with the key from the environment or the OS keychain. Native only.
-//! A local Ollama preset in native-tools mode asks the model's
-//! capabilities first and refuses by name when it cannot call tools.
+//! A named Ollama model is asked for its capabilities first: they pick the
+//! mode of the turn (#3783), and a model that cannot chat is refused by name.
 //!
 //! Provenance: our own glue over camcraft-app's provider transport; no
 //! vendor material involved.
@@ -15,7 +15,7 @@ use camcraft_app::ai::{Endpoint, ProviderEndpoint, by_id, keychain, secret};
 use camcraft_app::mcp::provider::FallbackMode;
 
 use super::transport::{
-    ChatTransport, TransportOutput, TransportRequest, TurnMessage, check_offline_policy,
+    ChatTransport, ProviderPreset, TransportOutput, TransportRequest, TurnMessage, check_offline_policy,
     extract_assistant_text,
 };
 
@@ -55,6 +55,18 @@ fn to_wire(m: &TurnMessage) -> ChatMessage {
 }
 
 impl ChatTransport for HttpTransport {
+    fn mode_for(
+        &self,
+        preset: &ProviderPreset,
+        model: &str,
+        offline_only: bool,
+        cancel: &AtomicBool,
+    ) -> Result<FallbackMode, String> {
+        let def = endpoint_for(&preset.id)
+            .ok_or_else(|| format!("no endpoint is known for '{}'", preset.label))?;
+        self.mode_at(preset, model, offline_only, cancel, &Endpoint::parse(def.base_url)?)
+    }
+
     fn complete(
         &self,
         req: &TransportRequest,
@@ -90,6 +102,24 @@ impl ChatTransport for HttpTransport {
 }
 
 impl HttpTransport {
+    /// A named Ollama model is asked what it can do. An empty name picks a
+    /// tool-capable model on send, and a cloud preset has a fixed mode. A mode
+    /// that the user chose (Prompt-JSON, read-only) is never changed by a probe.
+    pub(super) fn mode_at(
+        &self,
+        preset: &ProviderPreset,
+        model: &str,
+        offline_only: bool,
+        cancel: &AtomicBool,
+        ep: &Endpoint,
+    ) -> Result<FallbackMode, String> {
+        let ollama = endpoint_for(&preset.id).is_some_and(|def| def.ollama_probe);
+        if !ollama || preset.fallback_mode != FallbackMode::Native || model.trim().is_empty() {
+            return Ok(preset.fallback_mode);
+        }
+        super::model_mode::ollama_mode(&Client::new(offline_only), ep, model, cancel)
+    }
+
     pub(super) fn complete_at(
         &self,
         req: &TransportRequest,
@@ -116,7 +146,7 @@ impl HttpTransport {
             if !caps.tools {
                 return Err(format!(
                     "model '{}' cannot call tools (Ollama lists no 'tools' capability) - \
-                     choose 'Local Prompt-JSON' or 'Local Q&A (Read-Only)' for it",
+                     send again to let CamCraft check the model, or choose another model",
                     model
                 ));
             }

@@ -3,7 +3,7 @@
 //! frames that move), and a plain line stays plain text.
 //! Provenance: our own page law.
 
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 use egui_kittest::kittest::Queryable;
 
 use super::status_banner_located;
@@ -17,7 +17,7 @@ fn banner() -> Harness<'static, Probe> {
     Harness::builder().with_size(egui::Vec2::new(480.0, 240.0)).build_ui_state(
         |ui, p: &mut Probe| {
             let details = ["warning: move 84 is warned".to_owned(), "entry: plain note".to_owned(), "warning: move 9".to_owned()];
-            if let Some(i) = status_banner_located(ui, "t", "OK · 3 warnings", egui::Color32::YELLOW, &details, &[true, false, true]) {
+            if let Some(i) = status_banner_located(ui, "t", "OK · 3 warnings", super::Tone::Warn, &details, &[true, false, true]) {
                 p.clicked = Some(i);
             }
         },

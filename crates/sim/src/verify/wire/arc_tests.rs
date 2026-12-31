@@ -48,7 +48,7 @@ fn run(tp: &Toolpath, taper: bool) -> WireVerdict {
     .expect("loop")])
     .expect("stock");
     let part = inscribed(R);
-    let sections = [0.0, 12.0].iter().map(|&z| WireSection { z, part: part.clone(), stock: Some(stock.clone()) }).collect();
+    let sections = [0.0, 12.0].iter().map(|&z| WireSection { z, part: part.clone(), stock: Some(stock.clone()), material: None, removed: None }).collect();
     judge(&WireJob {
         path: tp,
         kerf_offset: K,
@@ -112,7 +112,7 @@ fn arcs_read_from_facets_pass_under_the_model_chord_on_a_vertical_cut() {
     .expect("stock");
     let tp = circle_path(r - K, Point2::new(0.0, 0.0), false);
     let judged = |tol: f64, chord: bool| {
-        let sections = [0.0, 12.0].iter().map(|&z| WireSection { z, part: part.clone(), stock: Some(stock.clone()) }).collect();
+        let sections = [0.0, 12.0].iter().map(|&z| WireSection { z, part: part.clone(), stock: Some(stock.clone()), material: None, removed: None }).collect();
         judge(&WireJob {
             path: &tp,
             kerf_offset: K,

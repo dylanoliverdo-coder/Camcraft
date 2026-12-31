@@ -34,6 +34,7 @@
 
 use flecs_ecs::prelude::{Entity, World};
 
+use crate::commands::turn_places::{Changes, LOOSE, Placed, tagged_in, write_note};
 use crate::commands::{Command, CommandError};
 use crate::fixture::{self, MACHINE_TABLE};
 use crate::geometry::{normalize_quat, Triangle};
@@ -81,6 +82,13 @@ pub struct TagFixture {
     name: String,
     prev: Option<FixtureDef>,
     next: FixtureDef,
+    /// #8877: a setup that holds the part turned turns no fixture.
+    places: Changes,
+    /// #10060: the operations that ask for a check, because the solid of the body is in a
+    /// stock that they cut, and another check reads it from here.
+    asked: Placed,
+    /// The user names it: a vise that had it as steel is not as CamCraft placed it.
+    ended: crate::vise_print::Marks,
 }
 
 impl TagFixture {
@@ -91,6 +99,12 @@ impl TagFixture {
                 "'{name}' is not a model, so it cannot be marked as a fixture - it is a setup's stock or work offset, a setup, a tool, an operation or other CAM data"
             )));
         }
+        if let Some((group, _)) = crate::model_group::group_of_model(world, name) {
+            return Err(CommandError::Invalid(format!(
+                "'{name}' belongs to model group '{group}'; remove it from the group before using it as a fixture"
+            )));
+        }
+        crate::thread_callouts::fixture_problem(world, &entity).map_or(Ok(()), |why| Err(CommandError::Invalid(format!("'{name}' {why}"))))?;
         if let Some(s) = setup_name
             && !setup::exists(world, s)
         {
@@ -99,6 +113,9 @@ impl TagFixture {
         let prev = fixture::def_of(world, &entity);
         Ok(TagFixture {
             name: name.to_string(),
+            places: Changes::tag(world, name, true)?,
+            asked: tagged_in(world, name, setup_name),
+            ended: crate::vise_print::Marks::ended_by(world, name),
             // A re-bind keeps whether the steel turns: that is
             // [`SetFixtureFixed`]'s write, not the binding's.
             next: FixtureDef {
@@ -113,6 +130,9 @@ impl TagFixture {
                 mod_jaw: prev.as_ref().and_then(|d| d.mod_jaw.clone()),
                 accessory: prev.as_ref().and_then(|d| d.accessory.clone()),
                 profile: prev.as_ref().and_then(|d| d.profile.clone()),
+                gap_word: prev.as_ref().and_then(|d| d.gap_word.clone()),
+                hangs: None, // #8305: the word was given in the setup before
+                fitted: None, // it was put on the stock of that setup
             },
             prev,
         })
@@ -154,12 +174,18 @@ impl Command for SetFixtureFixed {
 
 impl Command for TagFixture {
     fn apply(&self, world: &World) {
+        self.ended.write(world, true);
+        self.places.write(world, true);
+        write_note(world, &self.asked, LOOSE, true);
         if let Some(entity) = model::find_by_name(world, &self.name) {
             entity.entity_view(world).set(self.next.clone());
         }
     }
 
     fn invert(&self, world: &World) {
+        self.ended.write(world, false);
+        write_note(world, &self.asked, LOOSE, false);
+        self.places.write(world, false);
         let Some(entity) = model::find_by_name(world, &self.name) else {
             return;
         };
@@ -183,6 +209,8 @@ pub struct UntagFixture {
     prev: FixtureDef,
     /// #819: an untagged plate stops being one - its riders leave it.
     riders: crate::plate::mount::Unmounts,
+    /// #8877: the setup turns the body again from here.
+    places: Changes,
 }
 
 impl UntagFixture {
@@ -194,12 +222,14 @@ impl UntagFixture {
             name: name.to_string(),
             prev,
             riders: crate::plate::mount::Unmounts::of(world, name),
+            places: Changes::tag(world, name, false)?,
         })
     }
 }
 
 impl Command for UntagFixture {
     fn apply(&self, world: &World) {
+        self.places.write(world, true);
         if let Some(entity) = model::find_by_name(world, &self.name) {
             let _ = entity
                 .entity_view(world)
@@ -213,6 +243,7 @@ impl Command for UntagFixture {
             entity.entity_view(world).set(self.prev.clone());
         }
         self.riders.write(world, false);
+        self.places.write(world, false);
     }
 }
 
@@ -231,6 +262,7 @@ pub struct DeleteFixture {
     /// #1094: a raw-stock-only mark naming this model goes with it (the
     /// print check in `stock_source` is the law; this is tidiness).
     marks: super::stock_source_only::MarkDrops,
+    ended: crate::vise_print::Marks,
 }
 
 impl DeleteFixture {
@@ -246,6 +278,7 @@ impl DeleteFixture {
             step_source: crate::step_source::of(world, &entity),
             riders: crate::plate::mount::Unmounts::of(world, name),
             marks: super::stock_source_only::MarkDrops::of(world, name),
+            ended: crate::vise_print::Marks::ended_by(world, name),
         })
     }
 }
@@ -257,6 +290,7 @@ impl Command for DeleteFixture {
         }
         self.riders.write(world, true);
         self.marks.write(world, true);
+        self.ended.write(world, true);
     }
 
     fn invert(&self, world: &World) {
@@ -270,6 +304,7 @@ impl Command for DeleteFixture {
         crate::step_source::set(world, &entity, self.step_source.as_deref());
         entity.entity_view(world).set(self.def.clone());
         self.marks.write(world, false);
+        self.ended.write(world, false);
     }
 }
 
@@ -285,6 +320,7 @@ pub struct AddFixtureModel {
     /// #864: the chord error of a mesh imported coarser than promised.
     coarse_mm: Option<f64>,
     file_tolerance: bool,
+    coarse_cause: crate::schema::CoarseCause,
     step_source: Option<String>,
 }
 
@@ -304,7 +340,7 @@ impl AddFixtureModel {
                 "'Machine/Table' names the derived machine table".into(),
             ));
         }
-        if model::find_by_name(world, name).is_some() {
+        if !model::name_is_free(world, name) {
             return Err(CommandError::NameConflict(name.to_string()));
         }
         let graded = crate::geometry::import::load_model_graded(path)?;
@@ -313,6 +349,7 @@ impl AddFixtureModel {
             facets: graded.mesh.facets,
             coarse_mm: graded.coarse_mm,
             file_tolerance: graded.file_tolerance,
+            coarse_cause: crate::schema::CoarseCause::General,
             step_source: graded.step_source,
         })
     }
@@ -331,7 +368,7 @@ impl Command for AddFixtureModel {
         let entity = model::spawn(world, &self.name);
         model::set_facets(world, &entity, self.facets.clone());
         model::set_rev(world, &entity, 1);
-        crate::model_fidelity::set_with_cause(world, &entity, self.coarse_mm, self.file_tolerance);
+        crate::model_fidelity::set_with_reason(world, &entity, self.coarse_mm, self.file_tolerance, self.coarse_cause);
         crate::step_source::set(world, &entity, self.step_source.as_deref());
         entity.entity_view(world).set(FixtureDef::default());
     }

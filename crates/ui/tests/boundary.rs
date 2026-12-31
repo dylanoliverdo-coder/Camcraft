@@ -17,10 +17,10 @@ use camcraft_app::operation::{
 use camcraft_app::stock::StockShape;
 use camcraft_app::tools::catalog;
 use camcraft_ui::interact::queue_feature_pick;
-use camcraft_ui::state::{BoundaryPick, CommandKind, OpUi, State};
+use camcraft_ui::state::{BoundaryPick, CommandKind, OpUi, State, UiTarget};
 
 fn face_params() -> OpParams {
-    OpParams::Face { holes: Default::default(),
+    OpParams::Face { floor_stock: 0.0, holes: Default::default(),
         blend_turns: false, blend_radius: None,
         tilt: None,
         stepover: 3.0,
@@ -54,6 +54,7 @@ fn face_world() -> State {
     let e = model::find_by_name(&state.world, "Face1").expect("op");
     let op = model::operation_of(&state.world, &e).expect("op");
     state.op_ui = OpUi::from_op("Face1", &op);
+    state.show(UiTarget::Operation("Face1".into()));
     state
 }
 
@@ -68,12 +69,12 @@ fn apply_commits_the_boundary_draft_as_one_undoable_edit() {
     state.op_ui.area = AreaControls { containment: Some(Containment::On), extension: 4.0, ..Default::default() };
     state.apply_operation_params("Face1");
     assert!(
-        matches!(state.pending.back(), Some(CommandKind::EditOperationBoundary { .. })),
+        matches!(state.pending.back(), Some(CommandKind::EditOperationPage { edit, .. }) if edit.area.is_some()),
         "a moved Boundary group rides the edit that carries it"
     );
     state.drain_actions();
     assert_eq!(live_area(&state), state.op_ui.area);
-    assert!(state.status.contains("boundary updated"), "{}", state.status);
+    assert!(state.status.contains("1 edit applied"), "{}", state.status);
     state.pending.push_back(CommandKind::Undo);
     state.drain_actions();
     assert_eq!(live_area(&state), AreaControls::default(), "one undo restores the identity");
@@ -86,7 +87,7 @@ fn an_untouched_boundary_queues_the_plain_parameter_edit() {
         *stepover = 2.0;
     }
     state.apply_operation_params("Face1");
-    assert!(matches!(state.pending.back(), Some(CommandKind::EditOperationParams { .. })));
+    assert!(matches!(state.pending.back(), Some(CommandKind::EditOperationPage { edit, .. }) if edit.area.is_none() && edit.params.is_some()));
 }
 
 #[test]

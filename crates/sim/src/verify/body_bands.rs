@@ -19,8 +19,8 @@
 //! - **No body, no change.** The plain holder cylinder's stack is not
 //!   carried at all, so a tool with no body reads bit-identically.
 //! - **#852: a drawn neck rides the same way** ([`NeckBands`]): the
-//!   shank bands a necked tool's drawn cutter states, never wider than
-//!   the stated shank; no neck carries nothing.
+//!   shank bands a necked tool's drawn cutter states. Tools without a
+//!   drawn neck use the stated shank cylinder.
 
 use camcraft_tools::holder_profile::{HolderBand, HolderStack, MAX_BANDS};
 
@@ -108,13 +108,15 @@ impl BodyBands {
 
 /// A necked tool's shank bands (#852), carried with the cutter the way
 /// [`BodyBands`] carries the holder - fixed capacity, so the cutter stays
-/// `Copy`. Only ever a neck that fits its tool and narrows somewhere
+/// `Copy`. Only ever a neck that fits its tool and differs from the shank
 /// (`HolderStack::shank_bands`): otherwise `None`, the stated shank
 /// cylinder, bit-identical to a tool with no drawn cutter.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NeckBands {
     n: usize,
     b: [HolderBand; MAX_BANDS],
+    cutter_radius: f64,
+    shank_radius: f64,
 }
 
 impl NeckBands {
@@ -129,11 +131,15 @@ impl NeckBands {
         if bands.len() > MAX_BANDS || bands == HolderStack::cylinder(g).shank_bands(g) {
             return None;
         }
-        let mut out = Self { n: 0, b: [HolderBand { above: 0.0, len: 0.0, r: 0.0 }; MAX_BANDS] };
+        let mut out = Self {
+            n: bands.len(),
+            b: [HolderBand { above: 0.0, len: 0.0, r: 0.0 }; MAX_BANDS],
+            cutter_radius: g.radius,
+            shank_radius: g.shank_radius,
+        };
         for (slot, band) in out.b.iter_mut().zip(&bands) {
             *slot = *band;
         }
-        out.n = bands.len();
         Some(out)
     }
 
@@ -146,6 +152,9 @@ impl NeckBands {
     /// Does this neck still fit the shank of `g` exactly as carried?
     #[must_use]
     pub fn fits(&self, g: &ToolGeom) -> bool {
+        if self.cutter_radius != g.radius || self.shank_radius != g.shank_radius {
+            return false;
+        }
         let stack = HolderStack { neck: self.bands().to_vec(), ..HolderStack::cylinder(g) };
         stack.shank_bands(g) == self.bands()
     }

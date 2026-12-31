@@ -1,0 +1,2 @@
+; haas-lathe.cps refused full_circle_raw: 1 warning(s), the program is never released
+warning: arc in G17 (XY plane) requires live tooling - not supported on a 2-axis lathe

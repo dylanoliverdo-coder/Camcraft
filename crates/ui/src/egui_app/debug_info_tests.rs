@@ -44,3 +44,17 @@ fn the_report_gives_the_frame_rate_value_then_idle_when_stale() {
     let later = state.frame_rate.report_line(t + std::time::Duration::from_secs(2));
     assert!(later.contains("idle"), "{later}");
 }
+
+/// #7016: the built-in Picomax names its vendor in its model; the report
+/// shows the vendor once.
+#[test]
+fn the_report_shows_the_machine_vendor_once() {
+    use crate::state::CommandKind;
+    let mut state = State::new();
+    state.pending.push_back(CommandKind::LoadBuiltinMachine("Fehlmann Picomax 55 (iTNC 530)".into()));
+    state.drain_actions();
+    let text = debug_info::report(&state);
+    let line = text.lines().find(|l| l.starts_with("Machine: ")).expect("machine line");
+    assert!(line.starts_with("Machine: Fehlmann Picomax 55 (iTNC 530) ("), "{line}");
+    assert!(!line.contains("Fehlmann Fehlmann"), "{line}");
+}

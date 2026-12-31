@@ -94,7 +94,7 @@ impl Client {
         self.request_json_cancellable(ep, path, &[], None, None, cancel)
     }
 
-    fn request_json_cancellable(
+    pub(super) fn request_json_cancellable(
         &self,
         ep: &Endpoint,
         path: &str,
@@ -309,9 +309,9 @@ pub fn discover_ollama_cancellable(
 }
 
 /// One discovery request (the list, or one `/api/show`) may take this long.
-const DISCOVERY_STEP: Duration = Duration::from_secs(5);
+pub(super) const DISCOVERY_STEP: Duration = Duration::from_secs(5);
 /// The whole selection over all installed models may take this long.
-const DISCOVERY_TOTAL: Duration = Duration::from_secs(20);
+pub(super) const DISCOVERY_TOTAL: Duration = Duration::from_secs(20);
 
 /// As `discover_ollama_cancellable`, with the time limit of the whole selection.
 /// Each cause has its own message: the server does not answer, no installed

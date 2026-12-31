@@ -69,10 +69,17 @@ fn bar(bar: f64) -> Tool {
 }
 
 fn params(cycle: CycleChoice, dwell: f64) -> OpParams {
+    params_at(cycle, dwell, 25.0)
+}
+
+/// #9651: the same parameters with the clearance at `clearance`. The
+/// at-R row (12.0) sets the clearance equal to `top_z` - the cycle's R
+/// plane - so the chain opens with the approach rapid at the anchor.
+fn params_at(cycle: CycleChoice, dwell: f64, clearance: f64) -> OpParams {
     OpParams::Drill {
         break_through: None,
         break_through_from: Default::default(),
-        clearance_z: Height::fixed(25.0),
+        clearance_z: Height::fixed(clearance),
         retract_z: None,
         top_z: Height::fixed(12.0),
         bottom_z: None,
@@ -90,7 +97,7 @@ fn params(cycle: CycleChoice, dwell: f64) -> OpParams {
             stepped: false,
         }],
         cross: Vec::new(),
-        picks: Default::default(),
+        picks: Default::default(), deep_peck: None,
     }
 }
 
@@ -102,9 +109,11 @@ fn fine(dx: f64, dy: f64) -> CycleChoice {
 fn world_with(tool: Tool) -> (World, History) {
     let world = new_world();
     let mut h = History::default();
-    let stock = StockShape::Cylinder { diameter: 60.0, height: 10.0 };
-    h.execute(&world, SetStock::new(&world, stock, Location::default()).expect("stock"));
     h.execute(&world, ImportModel::from_mesh("puck", puck()));
+    // #7547: the stock is the puck itself, so its bore is the hole ahead
+    // of the bar. A bar into a solid stock is refused by name.
+    let stock = StockShape::FromModel { source: "puck".into() };
+    h.execute(&world, SetStock::new(&world, stock, Location::default()).expect("stock"));
     h.execute(&world, AddTool::new(&world, TOOL, tool).expect("add bar"));
     (world, h)
 }
@@ -254,13 +263,18 @@ fn a_fine_bore_is_held_to_the_shank_fit_not_to_the_flute() {
 /// `post`, posted by the GUI's own path: the gate's answer, the machine
 /// check's problems, and whether a file was written.
 fn job(machine: impl Fn(&str) -> String, post: &str, tag: &str) -> (Result<posting::Posted, String>, Vec<String>, bool) {
+    job_at(25.0, machine, post, tag)
+}
+
+/// #9651: the same job with the clearance at `clearance` (the at-R row).
+fn job_at(clearance: f64, machine: impl Fn(&str) -> String, post: &str, tag: &str) -> (Result<posting::Posted, String>, Vec<String>, bool) {
     let (world, mut h) = world_with(bar(16.0));
     let text = machine(posting::builtin_machine_text("Haas VF-2").expect("the VF-2 file"));
     let m = camcraft_app::machine::parse_mch(&text).expect("the machine parses");
     h.execute(&world, LoadMachine::new(&world, format!("test-{tag}.mch"), Some(m)).expect("mount"));
     h.execute(&world, SelectPost::new(&world, PostRef::Named(post.into())).expect("post"));
     let src = SrcRef::Entity("puck".into());
-    h.execute(&world, CreateOperation::new(&world, OP, TOOL, src, params(fine(0.3, -0.4), 0.5)).expect("create"));
+    h.execute(&world, CreateOperation::new(&world, OP, TOOL, src, params_at(fine(0.3, -0.4), 0.5, clearance)).expect("create"));
     h.execute(&world, GenerateOperation::new(&world, OP).expect("generate"));
     let m = camcraft_app::machine::of(&world).1.expect("a machine is mounted");
     let problems = camcraft_app::machine::check_document(&world, &m).map(|c| c.problems).unwrap_or_else(|e| vec![e]);
@@ -293,6 +307,24 @@ fn haas_posts_the_generated_fine_bore_as_g76() {
     }
 }
 
+/// #9651: the same fine bore with the clearance AT the R plane (`top_z`,
+/// 12.0): the chain opens with the zero-length approach rapid at the
+/// anchor, and the Haas post must still read the shift from the chain and
+/// write its G76. Before the readers skip the opening rapid, the chain's
+/// first move is that rapid and the post refuses the cycle for want of a
+/// shift.
+#[test]
+fn haas_posts_the_fine_bore_as_g76_with_the_clearance_at_r() {
+    let (posted, problems, written) = job_at(12.0, |t| t.to_owned(), "Haas", "at-r");
+    let p = posted.unwrap_or_else(|e| panic!("at-r: {e}"));
+    assert!(written, "at-r");
+    assert!(problems.is_empty(), "at-r: {problems:?}");
+    let g76: Vec<&str> = p.program.lines().filter(|l| l.split_whitespace().any(|w| w == "G76")).collect();
+    assert_eq!(g76.len(), 1, "at-r:\n{}", p.program);
+    let has = |w: &str| g76[0].split_whitespace().any(|v| v == w);
+    assert!(has("I0.3") && has("J-0.4") && has("P500") && has("F60."), "at-r: {}", g76[0]);
+}
+
 #[test]
 fn a_fine_bore_on_a_machine_that_cannot_stop_oriented_is_refused_by_name() {
     let (posted, problems, written) = job(|t| orientation(t, "false"), "Haas", "no-orient");
@@ -308,15 +340,37 @@ fn a_fine_bore_on_a_machine_that_cannot_stop_oriented_is_refused_by_name() {
 
 #[test]
 fn a_post_that_does_not_declare_fine_boring_refuses_it_and_writes_nothing() {
-    for post in ["Fanuc", "LinuxCNC"] {
+    // #2886: Fanuc declares the cycle, but writes G76 only on a machine
+    // that states its oriented stop and shift direction; the VF-2 file
+    // states neither.
+    for (post, said) in [
+        ("Fanuc", "the machine file does not state spindle.orientation: true"),
+        ("LinuxCNC", "fine boring is not supported by this post"),
+    ] {
         let (posted, _, written) = job(|t| t.to_owned(), post, &post.to_lowercase());
         let err = match posted {
             Ok(p) => panic!("{post} must refuse a fine bore:\n{}", p.program),
             Err(e) => e,
         };
-        assert!(err.contains("fine boring is not supported by this post"), "{post}: {err}");
+        assert!(err.contains(said), "{post}: {err}");
         assert!(!written, "{post}: a refused post writes nothing");
     }
+}
+
+#[test]
+fn fanuc_reads_the_mounted_machines_shift_direction_and_refuses_a_slanted_shift() {
+    // #2886: the mounted file's spindle.fine_bore_shift reaches the Fanuc
+    // post through the app's machine mirror; this operation's (0.3, -0.4)
+    // shift is not along it, so the post refuses and writes nothing.
+    let key = r#""spindle": {"#;
+    let (posted, _, written) = job(
+        |t| t.replace(key, &format!(r#"{key} "orientation": true, "fine_bore_shift": "+X","#)),
+        "Fanuc",
+        "fanuc-x",
+    );
+    let err = posted.err().unwrap_or_default();
+    assert!(err.contains("but this control shifts G76 along +X (spindle.fine_bore_shift)"), "{err}");
+    assert!(!written, "a refused post writes nothing");
 }
 
 fn mcp_call(server: &mut Server, id: i64, name: &str, args: Value) -> (bool, Value) {

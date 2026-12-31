@@ -9,7 +9,7 @@ function pocket(name, a, b, bottom) {
   cam.call("add_operation", {
     kind: "2D Pocket", name: name, tool: "EM-0600-4FL", source: "indexed",
     params: {
-      stepover: 2.0, stock_to_leave: 0.0,
+      stock_to_leave: 0.0,
       clearance_z: { reference: "top_of_stock", offset: 25.0 },
       top_z: { reference: "top_of_stock", offset: 0.0 },
       bottom_z: bottom, stepdown: 2.0,

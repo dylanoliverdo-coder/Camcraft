@@ -4,6 +4,7 @@
 //! to an operation's picks through `SetOperationGeometry`: one undo step,
 //! the #692 one pick rule (feature chains only; nothing hidden unless
 //! `through`, the viewport's Pick through toggle, asks for it).
+//! #5176: this table holds the read-only Measure row beside it.
 //!
 //! Provenance: our own tool surface over this repo's pick commands.
 
@@ -18,12 +19,15 @@ use crate::operation::{GeoSel, SrcRef};
 use crate::pick::{BoxMode, PickKinds, box_select_top};
 use crate::script::Env;
 
-pub(super) const TOOLS: &[Tool] = &[Tool {
-    name: "pick_in_box",
-    description: "Box-select features into an operation's picks, seen from straight above (+Z, like the Top view): every visible feature edge chain (kind \"chains\", the default) or face (kind \"faces\") whose outline lies inside the world X/Y box (mode \"window\", the default) or touches it (mode \"crossing\"). Without \"through\" the box is visible-only: hidden edges and faces (under the top face) are left out; \"through\": true takes them too, like the viewport's Pick through toggle. Mesh triangulation edges are never taken. Adds to the current picks unless replace is true. One undo step.",
-    schema: s_pick_in_box,
-    run: pick_in_box,
-}];
+pub(super) const TOOLS: &[Tool] = &[
+    Tool {
+        name: "pick_in_box",
+        description: "Box-select features into an operation's picks, seen from straight above (+Z, like the Top view): every visible feature edge chain (kind \"chains\", the default) or face (kind \"faces\") whose outline lies inside the world X/Y box (mode \"window\", the default) or touches it (mode \"crossing\"). Without \"through\" the box is visible-only: hidden edges and faces (under the top face) are left out; \"through\": true takes them too, like the viewport's Pick through toggle. Mesh triangulation edges are never taken. Adds to the current picks unless replace is true. One undo step.",
+        schema: s_pick_in_box,
+        run: pick_in_box,
+    },
+    super::measure_tools::MEASURE,
+];
 
 fn num(v: Option<&Value>, k: &str) -> Result<f64, String> {
     v.and_then(Value::as_f64)
@@ -60,13 +64,13 @@ fn pick_in_box(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> {
         Some(Value::Bool(t)) => *t,
         Some(v) => return Err(format!("\"through\" must be true or false, got {v}")),
     };
-    let found = box_select_top(&env.world, corners, mode, kinds, through);
+    let found = box_select_top(env.session.world(), corners, mode, kinds, through);
     if found.is_empty() {
         let seen = if through { "" } else { "visible " };
         return Err(format!("no {seen}{what} in the box - nothing picked, nothing changed"));
     }
-    let e = model::find_by_name(&env.world, &key).ok_or_else(|| format!("no operation named '{key}'"))?;
-    let op = model::operation_of(&env.world, &e).ok_or_else(|| format!("'{key}' is not an operation"))?;
+    let e = model::find_by_name(env.session.world(), &key).ok_or_else(|| format!("no operation named '{key}'"))?;
+    let op = model::operation_of(env.session.world(), &e).ok_or_else(|| format!("'{key}' is not an operation"))?;
     let mut items: Vec<GeoSel> = match (&op.src, replace) {
         (SrcRef::Selection(items), false) => items.clone(),
         _ => Vec::new(),
@@ -81,12 +85,12 @@ fn pick_in_box(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> {
     if added == 0 && !replace {
         return Err(format!("every {what} in the box is already picked in '{key}' - nothing changed"));
     }
-    kind_door(&env.world, op.params.kind().info().label, &op.params, &items)?;
-    let cmd = SetOperationGeometry::new(&env.world, &key, items).map_err(|e| e.to_string())?;
-    env.history.execute(&env.world, cmd);
+    kind_door(env.session.world(), &op.params, &items)?;
+    let cmd = SetOperationGeometry::new(env.session.world(), &key, items).map_err(|e| e.to_string())?;
+    env.session.execute(cmd);
     let mut view = geometry_view(env, &key)?;
     if let Value::Object(m) = &mut view {
-        m.insert("boxed".into(), json!(picks_view(&env.world, &found)));
+        m.insert("boxed".into(), json!(picks_view(env.session.world(), &found)));
         m.insert("added".into(), json!(added));
     }
     Ok(view)

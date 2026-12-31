@@ -150,6 +150,7 @@ fn threading(depth: f64) -> OpParams {
         plunge_feed: 40.0,
         infeed_plan: Default::default(),
         hand: camcraft_app::cl::ThreadHand::Right,
+        thread_spec: None,
         picks: Default::default(),
     }
 }
@@ -273,11 +274,16 @@ fn rotary(coarse: Option<f64>, clearance: f64) -> World {
     let bar = revolve(&[(0.0, -16.0), (6.0, -16.0), (6.0, -2.0), (5.0, 2.0), (5.0, 16.0), (0.0, 16.0)]);
     h.execute(&world, ImportModel::from_mesh("bar", Mesh::from_facets(bar)).with_fidelity(coarse));
     let params = OpParams::RotaryContour {
+        pass_lead: Default::default(),
         tolerance: 0.1,
+        chord_tolerance: None,
         clearance_z: Height::fixed(clearance),
         retract_z: None,
         top_z: Height::fixed(14.0),
         bottom_z: Height::fixed(-14.0),
+        clearance_r: None,
+        retract_r: None,
+        top_r: None, bottom_r: None, // one line: the file holds 400 lines (#7479)
         feed: 500.0,
         plunge_feed: 100.0,
         climb: true,
@@ -310,7 +316,7 @@ fn a_rotary_contour_on_a_reduced_model_is_judged_and_past_the_bound_refused_by_n
 // ---- the registry ----------------------------------------------------------
 
 fn face() -> OpParams {
-    OpParams::Face {
+    OpParams::Face { floor_stock: 0.0,
         holes: Default::default(),
         tilt: None,
         stepover: 3.0,

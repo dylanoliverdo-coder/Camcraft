@@ -1,5 +1,7 @@
 //! Split from `stock_sim.rs` by M5.0.1; the facet gouge law is M5.2 E's.
+//! The indexed walk lives in `gouge_index` (#7090).
 
+use super::gouge_index::{facet_gouge_within, GougeBudget, GougeLattice};
 use super::kernel::StockError;
 
 use super::scan_arc::ScanArc;
@@ -36,7 +38,9 @@ use crate::geometry::{Point3, Triangle};
 /// `q.u` is within `r` of `p.u`, hence in slice `k = p`'s column's
 /// grown window; `q.v` is in that slice's marked band; and `p.v` is
 /// within `r` of `q.v`, hence in a marked cell of the column. Proved,
-/// never tuned. A model/path pair over the pop budget is a stated
+/// never tuned. Since #7090 a bin or facet whose 3-D box stands out of
+/// reach of `best` is not paid an exact distance (`gouge_index`, the
+/// same answer bit for bit). A walk over its work budget is a stated
 /// refusal (the caller turns refusals into a proves-nothing warning,
 /// never silence).
 #[allow(clippy::too_many_arguments)] // the scan's whole geometry frame, threaded once from envelope_scan
@@ -51,114 +55,9 @@ pub(super) fn facet_gouge(
     nx: usize,
     ny: usize,
 ) -> Result<(f64, Point2), StockError> {
-    const POP_BUDGET: usize = 60_000_000; // exact distances this scan will pay
-    if segs.is_empty() || facets.is_empty() {
-        return Ok((0.0, Point2::new(0.0, 0.0)));
-    }
-    let fx = |v: f64, o: f64, n: usize| {
-        ((v - o) / cell).floor().clamp(0.0, n as f64 - 1.0) as usize
-    };
-    // Facet bins: every triangle in every cell its XY bounding box
-    // touches - the `part_surface` rasterization shape, now answering
-    // "which surfaces live near this stretch of path".
-    let mut bins: Vec<Vec<u32>> = vec![Vec::new(); nx * ny];
-    for (fi, t) in facets.iter().enumerate() {
-        let (a, b, c) = (t.a, t.b, t.c);
-        if !(a.is_finite() && b.is_finite() && c.is_finite()) {
-            continue; // the scan validates the model before arriving
-        }
-        let (i0, i1) = (
-            fx(a.x.min(b.x).min(c.x), x0, nx),
-            fx(a.x.max(b.x).max(c.x), x0, nx),
-        );
-        let (j0, j1) = (
-            fx(a.y.min(b.y).min(c.y), y0, ny),
-            fx(a.y.max(b.y).max(c.y), y0, ny),
-        );
-        for iy in j0..=j1 {
-            for ix in i0..=i1 {
-                bins[ix + iy * nx].push(fi as u32);
-            }
-        }
-    }
-    let mut seen = vec![u32::MAX; facets.len()];
-    let mut best = 0.0f64;
-    let mut at = Point2::new(0.0, 0.0);
-    let mut pops = 0usize;
-    for (si, (sa, sb)) in segs.iter().enumerate() {
-        let epoch = si as u32;
-        // An XY arc piece (#413, `scan_arc`) reaches past its chord by
-        // its bulge: the walk grows by it, the distance is the arc's.
-        let arc = arcs.get(si).copied().flatten();
-        let bulge = arc.map_or(0.0, |a| a.bulge());
-        let r_walk = r + bulge;
-        // (u, v): the band walk's axes, u the one the segment runs
-        // mostly along - so slices are few and per-slice bands thin
-        // (slope at most 1, so a slice's band costs O(r/cell)).
-        let xmajor = (sb.x - sa.x).abs() >= (sb.y - sa.y).abs();
-        let (ua, va, ub, vb) = if xmajor {
-            (sa.x, sa.y, sb.x, sb.y)
-        } else {
-            (sa.y, sa.x, sb.y, sb.x)
-        };
-        let (u0, o_u, v0, o_v) = if xmajor { (x0, nx, y0, ny) } else { (y0, ny, x0, nx) };
-        let (du, dv) = (ub - ua, vb - va);
-        let (umin, umax) = (ua.min(ub), ua.max(ub));
-        // Columns whose grown window can reach the segment at all:
-        // left of these, every facet point sits farther than r from
-        // every segment point and can only contribute dev <= 0.
-        let (k0, k1) = (fx(umin - r_walk, u0, o_u), fx(umax + r_walk, u0, o_u));
-        for k in k0..=k1 {
-            let (w0, w1) = (
-                (u0 + k as f64 * cell - r_walk).max(umin),
-                (u0 + (k + 1) as f64 * cell + r_walk).min(umax),
-            );
-            if w0 > w1 {
-                continue; // outside the path's reach in u
-            }
-            let (ta, tb) = if du.abs() > f64::EPSILON {
-                (
-                    ((w0 - ua) / du).clamp(0.0, 1.0),
-                    ((w1 - ua) / du).clamp(0.0, 1.0),
-                )
-            } else {
-                (0.0, 1.0) // a plunge: the whole segment is one u
-            };
-            let (vy0, vy1) = (va + dv * ta, va + dv * tb);
-            let (l0, l1) = (fx(vy0.min(vy1) - r_walk, v0, o_v), fx(vy0.max(vy1) + r_walk, v0, o_v));
-            for l in l0..=l1 {
-                let (ix, iy) = if xmajor { (k, l) } else { (l, k) };
-                for fi in bins[ix + iy * nx].iter().copied() {
-                    if seen[fi as usize] == epoch {
-                        continue; // this facet already answered for this segment
-                    }
-                    seen[fi as usize] = epoch;
-                    pops += 1;
-                    if pops > POP_BUDGET {
-                        return Err(StockError::Invalid(format!(
-                            "envelope gouge scan needs more than {POP_BUDGET} facet/path distance evaluations; the model is too large for a verdict on this lattice"
-                        )));
-                    }
-                    let t = &facets[fi as usize];
-                    let dc = dist_seg_tri(*sa, *sb, t);
-                    let d = match arc {
-                        // A chord a bulge past the ball: the arc is too.
-                        Some(a) if dc - bulge < r => a.dist_tri(t),
-                        _ => dc,
-                    };
-                    let dev = r - d;
-                    if dev > best {
-                        best = dev;
-                        at = Point2::new(
-                            (t.a.x + t.b.x + t.c.x) / 3.0,
-                            (t.a.y + t.b.y + t.c.y) / 3.0,
-                        );
-                    }
-                }
-            }
-        }
-    }
-    Ok((best.max(0.0), at))
+    let lat = GougeLattice { x0, y0, cell, nx, ny };
+    let (gouge, at, _work) = facet_gouge_within(facets, segs, arcs, r, lat, GougeBudget::SHIPPED, true)?;
+    Ok((gouge, at))
 }
 
 /// The exact minimum distance between a segment and a triangle. The

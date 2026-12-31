@@ -42,9 +42,7 @@ fn fixtures_page() -> Harness<'static, ShellUi> {
 }
 
 fn pane(h: &Harness<'static, ShellUi>) -> egui::Rect {
-    let dock = &h.state().dock;
-    let path = dock.find_tab(&Tab::Properties).expect("properties open");
-    dock[path.node_path()].rect().expect("properties laid out")
+    h.state().dock.rect_of(&Tab::Properties).expect("properties laid out")
 }
 
 /// Every node labelled `label` that the properties pane drew (the
@@ -52,7 +50,9 @@ fn pane(h: &Harness<'static, ShellUi>) -> egui::Rect {
 fn assert_inside(h: &Harness<'static, ShellUi>, pane: egui::Rect, label: &str) {
     let nodes: Vec<egui::Rect> = h
         .query_all_by_label_contains(label)
-        .map(|n| n.rect())
+        // A node that has no rect is not drawn: it cannot spill out.
+        .filter_map(|n| n.accesskit_node().bounding_box())
+        .map(|b| egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32)))
         .filter(|r| r.min.x >= pane.min.x - 1.0)
         .collect();
     assert!(!nodes.is_empty(), "the pane draws {label:?}");
@@ -68,13 +68,12 @@ fn assert_inside(h: &Harness<'static, ShellUi>, pane: egui::Rect, label: &str) {
 fn fixture_rows_fit_the_default_pane_and_label_the_place_fields() {
     let mut h = fixtures_page();
     let pane = pane(&h);
-    assert!(h.query_by_label("Fixtures - Setup1").is_some(), "the page is open");
-    // The place fields are one click away on every row, not hidden
-    // behind clicking the name.
-    h.get_by_label("Place…").click();
-    h.run_steps(2);
+    assert!(h.query_by_label("Add workholding").is_some(), "the page is open");
+    crate::egui_app::fixture_menu_util::item_menu(&mut h, "cube", "Place…");
+    h.get_by_label(crate::egui_app::fixture_rows::CHECK).click();
+    h.run_steps(3);
     assert_eq!(h.state().state.fixture_ui.name, "cube", "Place… opens the draft");
-    for label in ["cube", "yaw", "Place…", "Locate part…", "Unmark", "Delete", FIXED, "Apply"] {
+    for label in ["cube", "Actions of fixture cube", crate::egui_app::fixture_rows::POSITION, FIXED, "Apply"] {
         assert_inside(&h, pane, label);
     }
     for label in PLACE_FIELDS {
@@ -106,19 +105,18 @@ fn fixture_rows_fit_the_default_pane_and_label_the_place_fields() {
 fn the_locate_tools_sit_on_the_fixtures_page_and_the_model_page() {
     let mut h = fixtures_page();
     let rect = pane(&h);
-    assert_inside(&h, rect, "Locate part…");
-    h.get_by_label("Locate part…").click();
-    h.run_steps(2);
+    crate::egui_app::fixture_menu_util::item_menu(&mut h, "cube", "Locate part…");
     assert!(h.state().state.locate_pick.as_ref().is_some_and(|d| d.fixture == "cube"), "the row arms the mates");
-    for label in ["Move the part", "Move the fixture", "Offset X", "Offset Y", "Offset Z", "Turn (deg)", "Apply locate", "Remove last"] {
+    for label in ["Apply locate", "Remove last"] {
         assert_inside(&h, rect, label);
     }
+    // The first line says what to pick; the fields wait for the first mate.
+    assert!(h.query_by_label_contains("Pick a face of").is_some(), "what to pick");
+    assert!(h.query_by_label("Offset X").is_none(), "no field before the first mate");
     assert!(h.get_by_label("Apply locate").accesskit_node().is_disabled(), "no mate yet");
     // #561 review: with no mate the reason stands on the page, not only
     // in the disabled button's tooltip, and the offset names its frame.
-    assert!(h.query_by_label_contains("Not yet: ").is_some(), "the why is visible");
-    assert!(h.query_by_label_contains("Offset (setup X / Y / Z)").is_some(), "the offset's frame is named");
-    assert!(h.query_by_label_contains("Turn about setup +Z (+ = counter-clockwise").is_some(), "the turn's axis and sense");
+    assert!(h.query_by_label_contains("Apply waits for the first mate").is_some(), "the why is visible");
     assert!(h.state().state.pending.is_empty(), "{:?}", h.state().state.pending);
     // The Model page of the fixture offers the same verb.
     crate::actions::target(&mut h.state_mut().state, UiTarget::Model("cube".into()));
@@ -128,12 +126,11 @@ fn the_locate_tools_sit_on_the_fixtures_page_and_the_model_page() {
     assert_inside(&h, rect, "Stop locating");
 }
 
-/// #788: the page's "Add built-in vise…" and a placed vise's opening row
-/// (Jaw opening, Set opening, Open to stock) sit inside the default pane.
+/// #788: the button of the group and a placed vise's rows sit inside the default pane.
 #[test]
 fn a_built_in_vise_row_fits_the_default_pane() {
     let mut h = fixtures_page();
-    assert_inside(&h, pane(&h), "Add built-in vise…");
+    assert_inside(&h, pane(&h), "Add workholding");
     {
         let st = &mut h.state_mut().state;
         let six = camcraft_app::vise::size("6 in").map(camcraft_app::vise::ViseSize::half_open).expect("6 in");
@@ -148,7 +145,7 @@ fn a_built_in_vise_row_fits_the_default_pane() {
     }
     h.run_steps(3);
     let rect = pane(&h);
-    for label in ["Vise 6 in", "Built-in vise 6 in", "Jaw opening", "Set opening", "Open to stock"] {
+    for label in ["Vise 6 in", "Built-in vise 6 in", "Jaw opening", "Part turned"] {
         assert_inside(&h, rect, label);
     }
     assert!(h.state().state.pending.is_empty(), "{:?}", h.state().state.pending);
@@ -159,7 +156,7 @@ fn a_built_in_vise_row_fits_the_default_pane() {
 #[test]
 fn a_fixture_plate_row_fits_the_default_pane() {
     let mut h = fixtures_page();
-    assert_inside(&h, pane(&h), "Add fixture plate…");
+    assert_inside(&h, pane(&h), "Add workholding");
     {
         let st = &mut h.state_mut().state;
         let p = camcraft_app::plate::preset("12 x 12 in").map(camcraft_app::plate::PlatePreset::params).expect("preset");
@@ -185,7 +182,7 @@ fn a_fixture_plate_row_fits_the_default_pane() {
 #[test]
 fn a_built_in_accessory_row_fits_the_default_pane() {
     let mut h = fixtures_page();
-    assert_inside(&h, pane(&h), "Add accessory…");
+    assert_inside(&h, pane(&h), "Add workholding");
     {
         let st = &mut h.state_mut().state;
         let clamp = camcraft_app::accessory::Accessory::default_of("strap_clamp").expect("clamp");
@@ -211,9 +208,13 @@ fn a_built_in_accessory_row_fits_the_default_pane() {
 #[test]
 fn the_place_draft_turns_a_fixture_by_a_quarter_about_each_axis() {
     let mut h = fixtures_page();
-    h.get_by_label("Place…").click();
-    h.run_steps(2);
+    crate::egui_app::fixture_menu_util::item_menu(&mut h, "cube", "Place…");
+    h.run_steps(6);
     let rect = pane(&h);
+    // The pane shows its scroll bar once the pointer is over it, which
+    // narrows the rows: settle in that state before a rect is read.
+    h.hover_at(rect.center());
+    h.run_steps(20);
     assert_inside(&h, rect, "Quarter-turns about world axes");
     for label in TURN_BUTTONS {
         let node = h.get_by_label(label);

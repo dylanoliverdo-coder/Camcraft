@@ -115,10 +115,16 @@ pub(super) fn cross_drill(
     // Issue #84: no hole deeper from the stock surface than the flute
     // (the wider of drill and shank sets where the stock surface is).
     let part_grow = if st.raw.is_some() { 0.0 } else { st.grow };
-    super::drill_reach::cross_reach(&local, &extra, part_grow, p.holes, p.cycle, p.tool, tool_name, unit)?;
+    // #4757: the reach reads the kernel's own through run (clearance and drill point).
+    let through_run = if local.iter().any(|h| h.through) {
+        drilling::through_tip_run(p.tool, p.cycle, p.through_clear, p.break_through_from)?
+    } else {
+        0.0
+    };
+    super::drill_reach::cross_reach(&local, &extra, part_grow, p.holes, p.cycle, through_run, p.tool, tool_name, unit)?;
     // A shank wider than the drill raises the planes to clear it.
     let (clearance_d, hop_d) = super::cross_stock::body_clear(p.clearance_d, p.hop_d, p.tool);
-    let mut t = drilling::cross_drill(&CrossParams {
+    let mut t = drilling::cross_drill_with_mesh_entry(&CrossParams {
         clearance_d,
         hop_d,
         stock_r: st.r.max(1.0),
@@ -239,6 +245,7 @@ fn in_world(e: GenError, local: &[CrossHole], world: &[CrossHole]) -> GenError {
     match e {
         GenError::Invalid(s) => GenError::Invalid(fix(s)),
         GenError::Empty(s) => GenError::Empty(fix(s)),
+        GenError::Field { msg, field } => GenError::Field { msg: fix(msg), field },
         GenError::At { msg, at } => match shift {
             Some(d) => GenError::invalid_at(fix(msg), to_world(at, d)),
             None => GenError::Invalid(fix(msg)),
@@ -296,6 +303,17 @@ mod tests {
         // No hole to read the shift from: the spot is dropped, never shown in the wrong frame.
         let lone = in_world(GenError::invalid_at("x", Point3::new(1.0, 2.0, 3.0)), &[], &[]);
         assert_eq!(lone, GenError::Invalid("x".into()));
+    }
+
+    /// #6442: a refusal that names its field keeps the field, and its
+    /// words move to the world mouth as every other refusal's do.
+    #[test]
+    fn a_field_refusal_keeps_its_field_in_the_world() {
+        let (local, world) = ([hole(20.0, 0.0)], [hole(30.0, 0.0)]);
+        let w = in_world(GenError::invalid_field("the side at (20, 0) is undecided", "Side"), &local, &world);
+        assert_eq!(w.field(), Some("Side"));
+        assert!(w.to_string().contains("at (30, 0)"), "{w}");
+        assert_eq!(w.location(), None);
     }
 
     #[test]

@@ -78,6 +78,39 @@ pub fn pocket_tool_fits(region: &Region, tool_diameter: f64, stock_to_leave: f64
     Ok(!non_sliver_center(region, tool_diameter * 0.5 + stock_to_leave)?.is_empty())
 }
 
+/// Pieces of `region` the tool cannot enter, when another piece still
+/// has a centre (#7125). Empty when every piece fits, and when none
+/// does: the caller then refuses the whole pocket with the existing
+/// words. A piece of at most 0.01 mm^2 is the sliver door, not a face.
+pub(super) fn narrow_piece_notes(region: &Region, erode: f64) -> Result<Vec<String>, GenError> {
+    let pieces = super::pocket_hsm::components(region)?;
+    if pieces.len() < 2 {
+        return Ok(Vec::new());
+    }
+    let mut missed = Vec::new();
+    let mut kept = 0usize;
+    for piece in &pieces {
+        if piece.area().abs() <= 1e-2 {
+            continue;
+        }
+        if non_sliver_center(piece, erode)?.is_empty() {
+            let Some((lo, hi)) = piece.bounds() else { continue };
+            let x = (lo.x + hi.x) * 0.5;
+            let y = (lo.y + hi.y) * 0.5;
+            missed.push(format!(
+                "a pocket piece at ({x:.3}, {y:.3}) is narrower than the tool and was left out"
+            ));
+        } else {
+            kept += 1;
+        }
+    }
+    if kept == 0 {
+        Ok(Vec::new())
+    } else {
+        Ok(missed)
+    }
+}
+
 #[cfg(test)]
 mod non_sliver_tests {
     use super::non_sliver_center;

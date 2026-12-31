@@ -180,26 +180,39 @@ pub fn is_cross_drill(params: &OpParams) -> bool {
 /// the program sim judges against (`setup_align::parts_facets_in`:
 /// fixtures and a stock-only model left out). Empty for a kind outside
 /// [`is_stock_kept_kind`], and for a part-solid source (whose own mesh
-/// its `DepthLaw` reads).
+/// its `DepthLaw` reads). The second value is the facet range of each
+/// part in the first (#6853): a law that reads one part as one solid
+/// (crossing parity) judges each range apart.
 #[must_use]
 pub(super) fn parts_in_stock(
     world: &flecs_ecs::prelude::World,
     setup: Option<&str>,
     params: &OpParams,
     part_solid: bool,
-) -> Vec<Triangle> {
+) -> (Vec<Triangle>, Vec<std::ops::Range<usize>>) {
     if part_solid || !is_stock_kept_kind(params) {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
-    if spared_stock_part(world, setup, params).is_some() {
+    let entities: Vec<_> = if spared_stock_part(world, setup, params).is_some() {
         // #2313: every part but the one the stock is.
-        return kept_models(world, setup, params, &SrcRef::Stock, false)
+        kept_models(world, setup, params, &SrcRef::Stock, false).into_iter().map(|(_, e)| e).collect()
+    } else {
+        // `setup_align::parts_facets_in`'s set, one part at a time.
+        let skip = crate::stock_source::stock_only_model(world);
+        crate::model::model_entities(world)
             .into_iter()
-            .filter_map(|(_, e)| crate::setup_align::facets_in(world, &e, setup))
-            .flatten()
-            .collect();
+            .filter(|(_, e)| crate::stock_source::judged(world, e, skip))
+            .map(|(_, e)| e)
+            .collect()
+    };
+    let mut facets = Vec::new();
+    let mut bodies = Vec::new();
+    for part in entities.iter().filter_map(|e| crate::setup_align::facets_in(world, e, setup)) {
+        let start = facets.len();
+        facets.extend(part);
+        bodies.push(start..facets.len());
     }
-    crate::setup_align::parts_facets_in(world, setup)
+    (facets, bodies)
 }
 
 /// #2313: the part a stock-source Deburr breaks the edges OF - the part

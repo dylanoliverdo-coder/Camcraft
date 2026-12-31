@@ -182,3 +182,31 @@ fn rename_keeps_the_key_and_the_order_and_round_trips() {
     assert_eq!(c.ops()[1].1, "Face2", "undoing the rename shows the key again");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// #8984: the project saved with two rows of one name and did not open,
+/// and a call by name took the first of the two rows.
+#[test]
+fn a_new_operation_skips_a_shown_name_and_the_project_opens_again() {
+    let mut c = Client::new();
+    c.ok("add_tool", json!({ "catalog": "EM-0400-2FL" }));
+    c.ok("set_stock", json!({ "box": { "dx": 60.0, "dy": 60.0, "dz": 20.0 } }));
+    let face = json!({ "kind": "Face", "tool": "EM-0400-2FL" });
+    c.ok("add_operation", face.clone());
+    c.ok("rename_operation", json!({ "name": "Face1", "new_name": "Face2" }));
+    c.ok("add_operation", face);
+    assert_eq!(c.keys(), ["Face1", "Face3"]);
+    let taken = c.refused("add_operation", json!({ "kind": "Face", "tool": "EM-0400-2FL", "name": "Face2" }));
+    assert!(taken.contains("'Face2' already exists"), "{taken}");
+
+    let dir = tmp_dir("shown-names");
+    let path = json!({ "path": dir.join("names.camproj").display().to_string() });
+    c.ok("save_project", path.clone());
+    let mut fresh = Client::new();
+    let opened = fresh.ok("open_project", path);
+    assert!(opened["notes"].is_null(), "{opened}");
+    let names: Vec<String> = fresh.ops().into_iter().map(|(_, name, _)| name).collect();
+    assert_eq!(names, ["Face2", "Face3"]);
+    fresh.ok("delete_operation", json!({ "name": "Face2" }));
+    assert_eq!(fresh.keys(), ["Face3"], "the call reached the operation that shows the name");
+    let _ = std::fs::remove_dir_all(&dir);
+}

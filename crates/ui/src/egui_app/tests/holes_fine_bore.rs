@@ -61,7 +61,7 @@ fn apply_refuses_a_fine_bore_with_no_shift_and_takes_one_with_a_shift() {
     let st = &mut h.state_mut().state;
     st.apply_operation_params(OP);
     st.drain_actions();
-    assert_eq!(st.status, format!("parameters updated for {OP}"));
+    assert_eq!(st.status, format!("{OP}: 1 edit applied"));
     let e = model::find_by_name(&st.world, OP).expect("the operation");
     match model::operation_of(&st.world, &e).expect("operation").params {
         OpParams::Drill { cycle, .. } => assert_eq!(cycle, stated),

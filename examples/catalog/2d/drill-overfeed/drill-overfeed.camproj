@@ -1,5 +1,5 @@
 {
-  "version": 73,
+  "version": 88,
   "entities": [
     {
       "name": "DR-0600",
@@ -30,7 +30,7 @@
         "holder_len": 35.0,
         "material_group": "aluminum",
         "rpm": 7500.0,
-        "feed": 115.0,
+        "feed": 620.0,
         "number": 1
       }
     },
@@ -69,8 +69,8 @@
             "cycle": "auto",
             "peck": 0.0,
             "dwell": 0.0,
-            "feed": 400.0,
-            "plunge_feed": 400.0,
+            "feed": 1000.0,
+            "plunge_feed": 1000.0,
             "holes": [
               {
                 "xy": [
@@ -98,7 +98,7 @@
             "break_through_from": "full_diameter"
           }
         },
-        "stamp": 8818662597454712547,
+        "stamp": 10612269788582361377,
         "cache": {
           "moves": [
             {
@@ -124,16 +124,16 @@
               "to": [
                 -25.0,
                 0.0,
-                -2.802582
+                -2.802581857082681
               ],
-              "feed": 400.0
+              "feed": 1000.0
             },
             {
               "kind": "rapid",
               "from": [
                 -25.0,
                 0.0,
-                -2.802582
+                -2.802581857082681
               ],
               "to": [
                 -25.0,
@@ -190,16 +190,16 @@
               "to": [
                 25.0,
                 0.0,
-                -2.802582
+                -2.802581857082681
               ],
-              "feed": 400.0
+              "feed": 1000.0
             },
             {
               "kind": "rapid",
               "from": [
                 25.0,
                 0.0,
-                -2.802582
+                -2.802581857082681
               ],
               "to": [
                 25.0,
@@ -230,7 +230,7 @@
                 0.0
               ],
               "r_z": 12.0,
-              "bottom_z": -2.802582,
+              "bottom_z": -2.802581857082681,
               "entry_z": 10.0,
               "peck": 18.0,
               "dwell": 0.0,
@@ -243,7 +243,7 @@
                 0.0
               ],
               "r_z": 12.0,
-              "bottom_z": -2.802582,
+              "bottom_z": -2.802581857082681,
               "entry_z": 10.0,
               "peck": 18.0,
               "dwell": 0.0,
@@ -251,7 +251,7 @@
             }
           ],
           "notes": [
-            "through holes run 2.803 mm past the part bottom (Break-through), the deepest to Z-2.803",
+            "through holes run 2.803 mm past the part bottom (Break-through 1.000 mm from the full diameter, plus the 1.803 mm drill point), the deepest to Z-2.803",
             "Break-through below stock: the through hole at (-25.000, 0.000) runs to Z-2.803, 2.803 mm under the stock bottom Z0.000 - whatever the stock sits on is cut there; model the parallels, spoil board or fixture under it so the fixture laws judge it, or lower the Break-through"
           ]
         }

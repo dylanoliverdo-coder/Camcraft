@@ -36,8 +36,19 @@ pub enum MirrorMode {
     GeometricMirror,
     /// The mirror image cut in the original sense: each pass reversed
     /// between its entry and its retract. Only the families that
-    /// [`PassFamily::reversible`] names.
-    PreserveClimb(PassFamily),
+    /// [`PassFamily::reversible`] names, with [`PassEnds::Symmetric`].
+    PreserveClimb(PassFamily, PassEnds),
+}
+
+/// What the caller states about the two ends of each pass: the cl layer
+/// cannot tell a lead-out from the last edge of a contour (#3697).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PassEnds {
+    /// Each pass leaves its cut as it enters it: a lead-out that matches
+    /// the lead-in, or no lead at either end.
+    Symmetric,
+    /// A pass can end without its lead-out, or the caller does not know.
+    Unstated,
 }
 
 /// The kind of path the caller mirrors: the cl layer cannot read the
@@ -78,10 +89,13 @@ impl PassFamily {
 /// Mirror the path across `plane` in `mode`.
 pub fn mirror_plane(tp: &Toolpath, plane: MirrorPlane, mode: MirrorMode) -> Result<Toolpath, TransformError> {
     let n = vertical_normal(plane)?;
-    if let MirrorMode::PreserveClimb(f) = mode
-        && let Some(why) = f.reversible()
-    {
-        return Err(TransformError::NotReversible(why.into()));
+    if let MirrorMode::PreserveClimb(family, ends) = mode {
+        let unstated = (ends == PassEnds::Unstated).then_some(
+            "no statement that each pass leaves its cut as it enters it: reversed, a pass with no lead-out would plunge on the contour",
+        );
+        if let Some(why) = family.reversible().or(unstated) {
+            return Err(TransformError::NotReversible(why.into()));
+        }
     }
     refuse_records(tp)?;
     if tp.moves.iter().any(|m| m.axis.is_some_and(|a| !is_vertical(&a))) {
@@ -97,7 +111,7 @@ pub fn mirror_plane(tp: &Toolpath, plane: MirrorPlane, mode: MirrorMode) -> Resu
     let mirrored = map_path(tp, &Rigid { m, t: [k * n[0], k * n[1], 0.0] })?;
     match mode {
         MirrorMode::GeometricMirror => Ok(mirrored),
-        MirrorMode::PreserveClimb(_) => climb::reverse_passes(mirrored),
+        MirrorMode::PreserveClimb(..) => climb::reverse_passes(mirrored),
     }
 }
 

@@ -84,6 +84,7 @@ fn tool_job(order: [&str; 2]) -> (World, History) {
         ("Face2", "EM-0600-4FL", 19.0),
     ] {
         let face = OpParams::Face {
+            floor_stock: 0.0,
             holes: Default::default(),
             blend_turns: false, blend_radius: None,
             tilt: None,
@@ -353,3 +354,6 @@ fn an_unnumbered_tool_with_no_free_number_is_refused_by_name() {
 
 #[path = "tool_numbers/stable.rs"]
 mod stable;
+
+#[path = "tool_numbers/machines.rs"]
+mod machines;

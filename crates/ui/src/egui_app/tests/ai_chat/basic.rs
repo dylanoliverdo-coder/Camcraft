@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
@@ -12,11 +12,10 @@ use serde_json::{json, Value};
 use super::super::super::ai_chat::{
     ChatTransport, EndpointKind, FallbackMode, TransportOutput,
 };
-use super::super::super::layout;
 use super::super::{shell_harness, CommandKind, Tab};
 use super::{
-    blank_harness, has_op_row, pump_until_idle, select_provider, submit_prompt,
-    toggle_ai_chat_via_view_door, BlockingTransport, ScriptedTransport,
+    blank_harness, has_op_row, pump_until_idle, pump_until_started, select_provider, submit_prompt,
+    toggle_ai_chat_via_view_door, BlockingTransport, HANG_GUARD, ScriptedTransport,
 };
 
 #[test]
@@ -24,30 +23,32 @@ fn view_door_opens_ai_chat_tab_beside_properties_with_expected_controls() {
     let mut h = blank_harness();
     h.run();
     assert!(
-        !layout::is_open(&h.state().dock, &Tab::AiChat),
+        !h.state().dock.is_open(&Tab::AiChat),
         "AI Chat pane starts closed so default 3-pane dock is unchanged"
     );
     assert!(!h.state().state.panels_open.ai_chat);
 
     toggle_ai_chat_via_view_door(&mut h);
     let dock = &h.state().dock;
-    let chat = dock.find_tab(&Tab::AiChat).expect("AI Chat opened");
-    let props = dock.find_tab(&Tab::Properties).expect("Properties still open");
-    assert_eq!(chat.node_path(), props.node_path(), "opens beside Properties");
+    assert!(dock.is_open(&Tab::AiChat), "AI Chat opened");
+    assert!(dock.is_open(&Tab::Properties), "Properties still open");
+    assert!(dock.same_pane(&Tab::AiChat, &Tab::Properties), "opens beside Properties");
     assert!(h.state().state.panels_open.ai_chat);
     assert!(h.state().state.pending.is_empty());
     assert!(h.state().state.history.is_empty());
 
     assert!(h.query_by_role_and_label(Role::ComboBox, "Provider").is_some());
     assert!(h.query_by_role_and_label(Role::TextInput, "Model").is_some());
-    assert!(h.query_by_role_and_label(Role::CheckBox, "Offline only").is_some());
+    // #4494: Offline only is in the Settings window; the chat links there.
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Offline only").is_none());
+    assert!(h.query_by_label(crate::egui_app::settings_moved::LINK_OFFLINE).is_some());
     assert!(h.query_by_role_and_label(Role::CheckBox, "Attach selection").is_some());
     assert!(h.query_by_role_and_label(Role::CheckBox, "Attach screenshot").is_some());
     assert!(h.query_by_role_and_label(Role::TextInput, "Prompt").is_some());
     assert!(h.query_by_role_and_label(Role::Button, "Send").is_some());
 
     toggle_ai_chat_via_view_door(&mut h);
-    assert!(!layout::is_open(&h.state().dock, &Tab::AiChat));
+    assert!(!h.state().dock.is_open(&Tab::AiChat));
 }
 
 #[test]
@@ -154,12 +155,7 @@ fn cancel_stops_running_worker_via_atomic_flag_and_leaves_document_unchanged() {
     let before_done = h.state().state.history.done_len();
 
     submit_prompt(&mut h, "Long running request");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !started.load(Ordering::SeqCst) {
-        assert!(Instant::now() < deadline, "worker never started");
-        std::thread::sleep(Duration::from_millis(5));
-        h.run();
-    }
+    pump_until_started(&mut h, &started, HANG_GUARD);
     assert!(h.state().state.ai_chat.is_running());
     h.get_by_role_and_label(Role::Button, "Cancel").click();
     pump_until_idle(&mut h);
@@ -167,6 +163,41 @@ fn cancel_stops_running_worker_via_atomic_flag_and_leaves_document_unchanged() {
     assert!(saw_cancel.load(Ordering::SeqCst), "Arc<AtomicBool> cancel stopped worker");
     assert!(h.query_by_label_contains("Cancelled").is_some());
     assert_eq!(h.state().state.history.done_len(), before_done);
+}
+
+#[test]
+fn cancel_after_long_ui_stall_still_reaches_blocked_worker() {
+    // Pins #4021: a slow machine can stall the UI thread between the worker start
+    // and the Cancel click. The worker must wait for the flag, not for a clock.
+    let mut h = blank_harness();
+    h.run();
+    toggle_ai_chat_via_view_door(&mut h);
+
+    let started = Arc::new(AtomicBool::new(false));
+    let saw_cancel = Arc::new(AtomicBool::new(false));
+    let transport = Arc::new(BlockingTransport {
+        started: Arc::clone(&started),
+        saw_cancel: Arc::clone(&saw_cancel),
+    });
+    h.state_mut().state.ai_chat.set_transport(transport);
+
+    submit_prompt(&mut h, "Long running request");
+    pump_until_started(&mut h, &started, HANG_GUARD);
+    std::thread::sleep(Duration::from_secs(6));
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    pump_until_idle(&mut h);
+
+    assert!(saw_cancel.load(Ordering::SeqCst), "worker saw the cancel flag");
+    assert!(h.query_by_label_contains("Cancelled").is_some());
+}
+
+#[test]
+#[should_panic(expected = "AI chat transport never started before the hang guard expired")]
+fn startup_wait_refuses_a_transport_that_never_started() {
+    let mut h = blank_harness();
+    let started = AtomicBool::new(false);
+    // Exercise the same deadline check without waiting for the full hang guard.
+    pump_until_started(&mut h, &started, Duration::ZERO);
 }
 
 #[test]
@@ -187,8 +218,15 @@ fn offline_only_blocks_cloud_providers_before_transport_and_allows_local() {
         .ai_chat
         .set_transport(Arc::clone(&transport) as Arc<dyn ChatTransport>);
 
-    // Turn on Offline only while Cloud provider is selected.
-    h.get_by_role_and_label(Role::CheckBox, "Offline only").click();
+    // Turn on Offline only while Cloud provider is selected: the chat's
+    // link opens the Settings window on the AI section (#4494).
+    h.get_by_label(crate::egui_app::settings_moved::LINK_OFFLINE).click();
+    h.run_steps(4);
+    assert_eq!(h.state().state.settings.section, crate::egui_app::settings_window::Section::Ai as usize);
+    h.get_by_label(crate::egui_app::settings_moved::OFFLINE_ONLY).click();
+    h.run_steps(2);
+    assert!(h.state().state.ai_chat.offline_only, "the Settings row turns Offline only on");
+    h.state_mut().state.settings.open = false;
     h.run_steps(2);
     select_provider(&mut h, "Anthropic (Cloud)");
 

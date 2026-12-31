@@ -9,7 +9,7 @@
 // text; original work. Where the manual leaves a hole, the post
 // refuses by name or the house style decides, and the conformance
 // goldens lock that decision, not any vendor's.
-description = "Heidenhain TNC (3-axis mill, DIN/ISO G200/G205/G206/G207 cycles and G247 presets)";
+description = "Heidenhain TNC (3-axis mill, DIN/ISO G200/G206/G207 cycles and G247 presets)";
 vendor = "CamCraft (independent, unaffiliated)";
 legal = "Original clean-room work; public documentation only";
 certificationLevel = 1;
@@ -25,6 +25,11 @@ afterModes = true; // reads PARAM AfterOperation (#110): the engine refuses a st
 floatingTapping = true; // #51: G206 requires the operation's explicit floating-holder choice
 workOffsetIndex = true; // reads PARAM WorkOffset as the 1-based offset number (#931)
 workOffsetMax = 6;      // preset rows 1..6; more rows depend on the machine's preset table, not verified here (#931)
+// #4085: on a machine whose installation states a manual change at the
+// physical upper change position, each tool change retracts with M92 and
+// stops with M6 (manualChange below). Plain "manual" states no change
+// position, so the engine refuses it for this post by name.
+manualToolChange = ["manual-retract-top"];
 // #902: millimetres only for now - the engine refuses an inch document by
 // name. The TNC runs inch (G70), but the feed unit its inch programs and
 // cycle Q feeds take was not confirmed from the public manual this post
@@ -41,6 +46,7 @@ var sRpm = 0;
 var spindleWait = false;
 var toolWait = false;
 var tNo = 0;
+var installedTool = null;  // #4085: the tool the operator installed at the last manual change
 var coolant = "";
 var coolantAsk = "flood";  // the section's PARAM Coolant (#112), flood when unstated
 var afterAsk = "";         // the section's PARAM AfterOperation (#110), none when unstated
@@ -131,6 +137,19 @@ function spindleStopped(what) {  // true: refused, nothing is posted
   }
   return true;
 }
+// #4225: this post writes F in whole mm/min, so a feed under 0.5 mm/min
+// would post as F0. Such a feed is refused by name and its move is not
+// posted. Once per program.
+var feedRefused = false;
+function feedWritesZero(v, what) {  // true: refused, nothing is posted
+  if (!has(v) || ff(v) !== "0") return false;
+  if (!feedRefused) {
+    feedRefused = true;
+    msg(coolantWho() + what + " feed " + v + " mm/min writes F0 - this post writes F in whole mm/min," +
+      " so use 0.5 mm/min or more - refused, not posted");
+  }
+  return true;
+}
 var tiltRefused = false;  // stage D: one named refusal per program, not per line
 function tiltOk(p) {  // RTCP words are Fanuc-family; this dialect refuses them
   if (!has(p.A)) return true;
@@ -191,16 +210,17 @@ function coolantFor(ask) {
 // ToolDiameter / ToolKind / ToolCornerRadius and the TOOL record's name
 // feed it; a stream without them (a legacy .cl) writes none. User text
 // is cleaned for this dialect: the block ends at * and the comment
-// opens at ;, so neither (nor %, parentheses) survives in the text; a
+// opens at ;, so neither (nor %, parentheses, or the block continuation
+// mark ~, #4225) survives in the text; a
 // comment is a numbered block of its own, `N.. ; text*`, as the TNC
 // numbers every block; the work offset is left out, since this dialect
 // posts the active preset, not a G54 word; printable ASCII only, capped
 // at 40 characters.
 var setupName = "", setupSaid = "", opName = "", opKind = "";
-var toolName = "", toolKind = "", toolDia = 0, toolCr = 0;
+var toolName = "", toolKind = "", toolDia = 0, toolCr = 0, toolTip = "", toolTipDia = 0, toolForm = "";
 function clean(s) {
   var t = String(s === null || s === undefined ? "" : s);
-  t = t.replace(/[()%;*]/g, " ").replace(/[^\x20-\x7E]/g, "?").replace(/\s+/g, " ").trim();
+  t = t.replace(/[()%;*~]/g, " ").replace(/[^\x20-\x7E]/g, "?").replace(/\s+/g, " ").trim();
   return t.length > 40 ? t.substring(0, 40).trim() : t;
 }
 function joinDash(parts) {  // the non-empty parts, " - " between
@@ -218,6 +238,9 @@ function commentParam(name, value) {
   else if (name === "ToolKind") { toolKind = clean(value).toUpperCase(); kindProbe = toolKind === "TOUCH PROBE"; }
   else if (name === "ToolDiameter" && has(value)) toolDia = Number(value);
   else if (name === "ToolCornerRadius" && has(value)) toolCr = Number(value);
+  else if (name === "ToolTipForm") toolTip = clean(value).toUpperCase();
+  else if (name === "ToolTipDiameter" && has(value)) toolTipDia = Number(value);
+  else if (name === "ToolFormPreset") toolForm = clean(value).toUpperCase();
 }
 function opNotes() {  // at the section's preamble: the setup once, the op each time
   if (setupName && setupName !== setupSaid) { note("SETUP: " + setupName); setupSaid = setupName; }
@@ -228,9 +251,11 @@ function toolNote() {  // just before the tool change it describes
   var desc = [];
   if (toolKind) desc.push(toolKind);
   if (toolDia > 0) desc.push("D" + fu(toolDia));
+  if (toolTip) desc.push(toolTip + " TIP" + (toolTipDia > 0 ? " D" + fu(toolTipDia) : ""));
   if (toolCr > 0) desc.push("R" + fu(toolCr));
+  if (toolForm) desc.push("FORM " + toolForm);
   note(joinDash(["T" + ni(tNo) + (toolName ? " " + toolName : ""), desc.join(" ")]));
-  toolKind = ""; toolCr = 0;
+  toolKind = ""; toolCr = 0; toolTip = ""; toolTipDia = 0; toolForm = "";
 }
 
 // The document's program identity (#258), from the engine's `program`
@@ -258,7 +283,9 @@ function progComment() { return clean(typeof program !== "undefined" ? program.c
 // legal file name); else the machine's, as before. A stated number the
 // name does not carry is the operator's comment block after the begin.
 function onOpen() {
-  var nm = (typeof machine !== "undefined" && machine.name) || "CAMCRAFT";
+  manualInstallation();
+  dialectCheck();
+  var nm =(typeof machine !== "undefined" && machine.name) || "CAMCRAFT";
   var said = progComment();
   if (said) pgmName = said.replace(/[^A-Za-z0-9._-]/g, "_");
   else if (progNumbered()) pgmName = String(progNo());
@@ -332,6 +359,10 @@ function onSpindleSpeed() {
 }
 
 function onToolChange(number, name) {
+  // #4087: a T number past the control's tool table alarms at the control.
+  if (typeof machine !== "undefined" && machine.toolNumberMax > 0 && number > machine.toolNumberMax) {
+    msg("tool number " + number + " is above the machine tool table maximum " + machine.toolNumberMax);
+  }
   toolName = clean(name);
   tNo = number;
   toolWait = true;
@@ -340,7 +371,8 @@ function onToolChange(number, name) {
 // The preamble closes over everything a raw motion line needs to be a
 // legal program. #50: the tool call is the T block, `T5 G17 S4500*`
 // (pp. 71, 218: number, spindle axis, speed; it applies the tool's
-// length) - M6 is machine-dependent (p. 392) and not written. A speed
+// length) - M6 is machine-dependent (p. 392) and not written, except as
+// the stop of a manual change (#4085, manualChange). A speed
 // change without a tool change is a T block of the speed only (p.
 // 201). G40 G90 ride the first positioning block. The old preamble
 // words are gone: G54 (datum shift), G80 (WORKING PLANE, p. 756) are
@@ -349,9 +381,45 @@ function onToolChange(number, name) {
 // (the stream then carries PARAM Smoothing / SmoothingMode). Heidenhain ISO G62 (the ISO form of the tolerance cycle): T the path deviation.
 // Written after the preamble, undone at the section's end so no
 // tolerance leaks into the next operation.
+// #4226: P01 is the filter mode (0 finish, 1 rough) and P02 the rotary
+// tolerance; a G62 with T only reads both as 0 (iTNC 530 ISO 533 188-23
+// and TNC 640 ISO 892909-26, cycle G62 TOLERANCE). The profile says if the control takes P01
+// and the largest T (docs/decisions/4226-g62-smoothing.md); a machine
+// with no controller identity is the TNC 640 34059x-07 level: P01, and
+// T 0 to 99999.9999. T 0 means the builder's tolerance, so a T that
+// rounds to 0 on the 1 um grid is refused, as is a T above the range.
+var G62_T_MAX_UM_SPEC = 99999999;  // TNC 640 34059x-07: 0 to 99999.9999
+function smoothRefuse(why) {
+  throw new Error("Heidenhain TNC: smoothing " + why + " - refused, not posted");
+}
 function smoothOn() {
   if (!(smoothTol > 0)) return;
-  block(["G62", "T" + fu(smoothTol)]);
+  var who = dialect ? dialectWho() : "the TNC 640 34059x-07 level of this post";
+  var maxUm = dialect ? Number(dialect.g62TMaxUm) : G62_T_MAX_UM_SPEC;
+  if (!(maxUm > 0)) smoothRefuse("tolerance " + smoothTol + " mm: " + who + " has no tolerance cycle (cycle 32 / G62)");
+  var t = fu(smoothTol);
+  if (!(Number(t) > 0)) {
+    smoothRefuse("tolerance " + smoothTol + " mm writes T0 at 0.001 mm, which " + who +
+      " reads as the machine builder's tolerance - the smallest T is 0.001 mm");
+  }
+  if (Math.round(Number(t) * 1000) > maxUm) {
+    smoothRefuse("tolerance T" + t + " mm is above the largest T of " + who + " (" + fu(maxUm / 1000) + " mm)");
+  }
+  var mode = !dialect ? "yes" : String(dialect.g62Mode);
+  var opt2 = !!(dialect && dialect.options && dialect.options.indexOf(2) >= 0);
+  if (mode === "yes" || (mode === "option2" && opt2)) {
+    if (smoothMode !== "finish" && smoothMode !== "rough") smoothRefuse("mode \"" + smoothMode + "\" is not finish or rough");
+    block(["G62", "T" + t, "P01 " + (smoothMode === "rough" ? "1" : "0"), "P02 0"]);
+  } else {
+    // No P01: the control uses its finish filter (P01 0). A rough ask
+    // is told, not hidden.
+    if (smoothMode === "rough") {
+      msg("smoothing mode rough is not written: " + who + (mode === "option2"
+        ? " takes G62 P01 only with software option 2 (HSC machining), which the machine file does not list"
+        : " has no documented G62 P01") + "; the control uses its finish filter");
+    }
+    block(["G62", "T" + t]);
+  }
   smoothActive = true;
 }
 function smoothOff() {
@@ -359,6 +427,97 @@ function smoothOff() {
   smoothActive = false;
   smoothTol = 0;
   smoothMode = "";
+}
+
+// #4085: the manual tool change, on a machine whose installation states
+// "manual-retract-top" (the Fehlmann Picomax 55, iTNC 530): a T block
+// there only gives the T number to the PLC and does not stop. The
+// machine's programming manual changes a tool with an M92 Z+0 retract
+// and an M6 move, and its machine parameters halt the program at M06.
+// The order here is: retract (G00 G90 Z+0 M92) while the OLD tool call
+// is still in force, M6, the operator checks, M0 (the stop), then the
+// new T block. So the new tool's length is never active while the old
+// tool is in the spindle, and on the verified installation (below) the
+// retract goes up to the machine-referenced change height whatever
+// length is active. The section end has already stopped the spindle
+// (M5) and the coolant (M9). At the program's start the tool in the
+// spindle is unknown: no retract, M6, the checks and M0
+// only. A repeated tool number is no change and writes no stop.
+// #4114: M6 is the change call that the machine's manual writes. M0 after
+// it is the stop: it halts whatever the M06 machine parameter says, and on
+// the Picomax it also switches the drives off (manual p. 1-17), the same
+// stop as the Klartext post.
+// docs/decisions/4085-heidenhain-din-manual-change.md records the call.
+function manualChange() {
+  var mode = (typeof machine !== "undefined" && machine) ? machine.toolChangeMode : undefined;
+  if (mode !== "manual-retract-top" || tNo === installedTool) return;
+  if (installedTool !== null) block(["G00", "G90", "Z+0", "M92"]);
+  block(["M6"]);
+  note("CHECK DRIVES OFF BEFORE TOUCHING TOOL");
+  note("CHECK QUILL AT PHYSICAL CHANGE POSITION");
+  note("ABORT IF EITHER CHECK FAILS");
+  note("THEN INSTALL TOOL " + ni(tNo) + (toolName ? " " + toolName : ""));
+  block(["M0"]);
+  installedTool = tNo;
+}
+
+// #4114, #5258: the sequence above is safe only where the M92 Z datum is
+// the upper change position and the control halts on M0. Those are
+// machine parameters of one installation, not of the control dialect, so
+// the machine file states them (tooling.manual_change_verified, the
+// owners' decision on #4095 of 2026-12-02). The post refuses each
+// "manual-retract-top" machine that does not state both as true, and
+// names each missing flag. A script error stops the post, and nothing is
+// written. The same check is in the Klartext post. A project saved before
+// #5258 keeps a copy of the machine without the field: it is refused too
+// (no flag is assumed), and the message says how to load the machine again.
+var MANUAL_FLAGS = ["m92_is_change_position", "halts_on_m0"];
+function manualInstallation() {
+  if (typeof machine === "undefined" || !machine || machine.toolChangeMode !== "manual-retract-top") return;
+  var stated = machine.manualChangeVerified;
+  var missing = [];
+  for (var i = 0; i < MANUAL_FLAGS.length; i++) {
+    if (!stated || stated[MANUAL_FLAGS[i]] !== true) missing.push("tooling.manual_change_verified." + MANUAL_FLAGS[i]);
+  }
+  if (missing.length) {
+    throw new Error("Heidenhain TNC: the manual-retract-top tool change (M92 retract, M6, M0 stop)" +
+      " needs the machine file to state " + missing.join(" and ") + " as true; the machine " +
+      String(machine.model || machine.name || "") + " does not. If its machine file states them, the project" +
+      " holds an older copy of the machine: load the machine again from the machine library or its .mch file." +
+      " Else verify the installation, or choose a post that is verified for it");
+  }
+}
+
+// #4095: the dialect of the stated control comes from the shared resolver
+// (camcraft_post::post::heidenhain_dialect, machine.heidenhainDialect;
+// docs/decisions/4095-heidenhain-dialect-resolver.md). A machine with no
+// controller identity keeps the output of today: the TNC 640 34059x-07
+// level that this post is specced from (#4094). A stated control that the
+// resolver does not know, or that has no DIN/ISO programs, is refused by
+// name: a script error stops the post, and nothing is written.
+var dialect = null;
+function dialectWho() {
+  var id = machine.controllerIdentity;
+  return String(id.model) + " NC " + String(id.nc_software) + (dialect ? " (profile " + dialect.profile + ")" : "");
+}
+function dialectCheck() {
+  if (typeof machine === "undefined" || !machine || !machine.controllerIdentity) return;
+  var d = machine.heidenhainDialect;
+  if (!d || typeof d !== "object" || d.error) {
+    throw new Error("Heidenhain TNC: " + (d && d.error ? String(d.error) : "no dialect for " + dialectWho()) +
+      " - refused, not posted");
+  }
+  dialect = d;
+  if (d.languageIso !== "yes") {
+    throw new Error("Heidenhain TNC: " + dialectWho() + (d.languageIso === "no"
+      ? " has no DIN/ISO programs" : " is not known to run DIN/ISO programs") +
+      " - choose the Klartext post; refused, not posted");
+  }
+  // fu() writes three decimals: the 1 um grid, which every profile takes.
+  if (!(d.decimals >= 3)) {
+    throw new Error("Heidenhain TNC: " + dialectWho() + " takes " + d.decimals +
+      " coordinate decimals; this post writes 3 - refused, not posted");
+  }
 }
 
 function startPreamble() {
@@ -373,12 +532,23 @@ function startPreamble() {
   modalWait = true;
   // Cycle 247 activates on definition; never call it as a hole cycle.
   // It resets coordinate transformations (892905-25 §10.4, p.275).
+  // #4095: G247 Q339 selects a preset-table row only where cycle 247 has
+  // that meaning (iTNC 530 from 340 422). Before, it sets a datum value:
+  // the same block would move the datum. Refused, never written.
   if (preset !== null && preset !== activePreset) {
-    block(["G247", "Q339=" + preset]);
+    if (dialect && dialect.cycle247 !== "presetTable") {
+      msg("G247 Q339=" + preset + " (preset-table row) cannot be written for " + dialectWho() + ": " +
+        (dialect.cycle247 === "datum" ? "its cycle 247 sets a datum value, not a preset-table row"
+          : dialect.cycle247 === "none" ? "it has no cycle 247" : "the meaning of its cycle 247 is not known") +
+        " - refused, not posted");
+    } else {
+      block(["G247", "Q339=" + preset]);
+    }
     activePreset = preset;
     cycleSig = "";
   }
   if (toolWait) {
+    manualChange();
     toolNote();
     block(["T" + ni(tNo), "G17", spindleWait && sRpm > 0 ? "S" + ff(sRpm) : ""]);
     xyUnknown = true;          // #1633: the first traverse states its height again
@@ -524,6 +694,7 @@ function onLinear() {
     return;
   }
   if (spindleStopped("feed move G01")) return;
+  if (feedWritesZero(properties.FeedRate, "feed move G01")) return;
   if (!xyFirst(properties.StartX, properties.StartY, properties.StartZ, true)) return;  // #1633: refused - the move is not written
   motion("G01", xyz(properties).concat([fw(properties.FeedRate)]));
   dwellAtBottom(properties.Z);
@@ -590,18 +761,17 @@ function onCircular() {
   // #3442: an arc whose written ends coincide is no arc block (arcFate, PRELUDE).
   var fate = arcFate(arcWord);
   if (fate !== "arc") { if (fate === "linear") onLinear(); return; }
-  if (spindleStopped("arc move " + (properties.CircularDirection === "CW" ? "G02" : "G03"))) return;
+  var arcWhat = "arc move " + (properties.CircularDirection === "CW" ? "G02" : "G03");
+  if (spindleStopped(arcWhat)) return;
+  if (feedWritesZero(properties.FeedRate, arcWhat)) return;
   if (!xyFirst(properties.StartX, properties.StartY, properties.StartZ, true)) return;  // #1633: refused - the move is not written
   var p = properties;
   if (p.CircularPlane === "XZ" || p.CircularPlane === "YZ") {
     verticalArc(p);
     return;
   }
-  // TNC 640 ISO manual 892909-25, pp. 271-272: a helix uses polar
-  // interpolation. This post has no polar helix output; Cartesian
-  // G02/G03 must stay in the working plane, including under a mirror.
-  if (!has(p.StartZ) || !has(p.Z) || p.Z !== p.StartZ) {
-    msg(coolantWho() + "Heidenhain helix requires polar interpolation - Cartesian G02/G03 with changing Z is not supported");
+  if (!has(p.StartZ) || !has(p.Z)) {
+    msg(coolantWho() + "arc without a start or end Z - refused, not guessed");
     return;
   }
   // #49: in this dialect I/J are the circle centre's Cartesian
@@ -619,6 +789,13 @@ function onCircular() {
     msg("arc without an XY centre - refused, not guessed");
     return;
   }
+  // #4095: a Z that changes on the written grid makes the arc a helix,
+  // which this dialect writes only in polar coordinates (helixBlocks).
+  // A Z change under the grid writes the G02/G03 at the start Z.
+  if (wo("Z", p.Z, orgZ) !== wo("Z", p.StartZ, orgZ)) {
+    helixBlocks(p, c);
+    return;
+  }
   block([wo("I", c.I, orgX), wo("J", c.J, orgY)]);
   motion(p.CircularDirection === "CW" ? "G02" : "G03", [
     wo("X", p.X, orgX), wo("Y", p.Y, orgY), wo("Z", p.Z, orgZ),
@@ -626,10 +803,66 @@ function onCircular() {
   ]);
 }
 
+// #4095: a helix (an XY arc whose Z changes) in polar coordinates. TNC
+// 640 ISO manual 892909-25 (9/2016) pp. 271-274 and iTNC 530 ISO manual
+// 340 490-xx (12/2005) pp. 216-217: "A helix is programmed only in polar
+// coordinates." The pole is set like a circle centre (`I.. J..`, p. 269),
+// then `G12` (CW) / `G13` (CCW) `G91 H..` (the incremental total angle,
+// the same sign as the direction) and the incremental height `Z..`.
+// G91 is modal: it holds into later blocks until a G90 (TNC 640 manual
+// p. 324: `N150 G91 X+20 M99*` / `N160 Y+20 M99*` / `N170 X-20 G90 M99*`;
+// p. 257: `N90 G90 X+60 G91 Y-10*`). So the block after the helix is `G01 G90` to the
+// path end in absolute words: no later word is read incrementally, and the
+// tool ends on the written end point. The control computes the helix end
+// from the written start, pole and H. The post computes the same point and
+// refuses the helix by name when it lies farther from the path end than
+// HELIX_END_TOL. One record is at most one turn: ends that are equal in
+// the stream are a full turn (the reading of arcFate, PRELUDE).
+// docs/decisions/4095-din-iso-helix.md records the choices.
+var HELIX_END_TOL = 0.016;  // mm; the machine's arcTolerance when it is smaller
+function helixBlocks(p, c) {
+  var tol = HELIX_END_TOL;
+  if (typeof machine !== "undefined" && machine && typeof machine.arcTolerance === "number" &&
+      machine.arcTolerance > 0 && machine.arcTolerance < tol) tol = machine.arcTolerance;
+  var cx = Number(fu(c.I - orgX)), cy = Number(fu(c.J - orgY));
+  var sx = Number(fu(p.StartX - orgX)), sy = Number(fu(p.StartY - orgY));
+  var ex = Number(fu(p.X - orgX)), ey = Number(fu(p.Y - orgY));
+  var dz = Number(fu(Number(fu(p.Z - orgZ)) - Number(fu(p.StartZ - orgZ))));
+  var sweep = _arcSweep(arcShapeOf(p), "X", "Y");
+  if (!(sweep > 0)) sweep = 2 * Math.PI;
+  var deg = Number((sweep * 180 / Math.PI).toFixed(4));
+  var cw = p.CircularDirection === "CW";
+  var h = cw ? -deg : deg;
+  var hWord = "H" + (h < 0 ? "" : "+") + h;
+  var r = Math.sqrt((sx - cx) * (sx - cx) + (sy - cy) * (sy - cy));
+  if (!(deg > 0) || deg > 360 || !(r > 0) || dz === 0 || !has(dz)) {
+    msg(coolantWho() + "helix with sweep " + deg + " degrees, radius " + fu(r) + " mm, height " + fu(dz) +
+      " mm cannot be written as one G91 H turn - refused, not guessed");
+    return;
+  }
+  var a = Math.atan2(sy - cy, sx - cx) + h * Math.PI / 180;
+  var qx = cx + r * Math.cos(a), qy = cy + r * Math.sin(a);
+  var off = Math.sqrt((qx - ex) * (qx - ex) + (qy - ey) * (qy - ey));
+  if (off > tol + 1e-9) {
+    msg(coolantWho() + "helix end point: G91 " + hWord + " ends " + off.toFixed(6) + " mm from the path end X" +
+      fu(ex) + " Y" + fu(ey) + ", limit " + tol + " mm - refused, not posted");
+    return;
+  }
+  // The helix block never carries the section's G40 G90 (modalWait): G90
+  // and G91 in one block have no defined reading. They ride a positioning
+  // block of their own at the helix start, which is where the tool stands.
+  if (modalWait) {
+    motion("G01", [wo("X", p.StartX, orgX), wo("Y", p.StartY, orgY), wo("Z", p.StartZ, orgZ), fw(p.FeedRate)]);
+  }
+  block([wo("I", c.I, orgX), wo("J", c.J, orgY)]);
+  block([cw ? "G12" : "G13", "G91", hWord, sgn("Z", dz), fw(p.FeedRate)]);
+  block(["G01", "G90", wo("X", p.X, orgX), wo("Y", p.Y, orgY), wo("Z", p.Z, orgZ), fw(p.FeedRate)]);
+}
+
 // ------------------------------------------------------------ drilling
 // #51 provenance: TNC 640 Cycle Programming, ID 892905-25, 9/2016,
 // §§3.3/3.8/4.2/4.3/10.4 (pp.81-82,95-98,111-116,275).
-// G200/G205/G206/G207 define; M99 calls ONCE, on a positioning
+// G200/G206/G207 define; M99 calls ONCE, on a positioning
 // block (§2.1 p.60). No M89 modal calls and no G80 (working plane).
 // Native cycles return to R; the expanded chain's higher lifts and
 // XY traverses remain explicit. Only its drilling moves are replaced.
@@ -637,8 +870,8 @@ var DWELL_TOL = 1e-6;
 function sameHole(p) {
   return Math.abs(p.X - cycleX) < DWELL_TOL && Math.abs(p.Y - cycleY) < DWELL_TOL;
 }
-// #3102: the top of the documented Q208 range (mm/min), the fastest retract.
-var RETRACT_FEED_MAX = 99999.999;
+// #4094: Q395 = 0, the depth is to the tool tip (the stream's own Z).
+var DEPTH_REFERENCE = 0;
 function qword(n, v) {
   // Q values may need four decimals (not integer feed rounding, which
   // would change a tap's feed/pitch relation). Numeric ranges checked below.
@@ -648,6 +881,25 @@ function qword(n, v) {
 }
 function cycleBad(why) {
   msg(coolantWho() + "Heidenhain drilling/tapping: " + why);
+}
+// #4094/#4095: the cycle 200 (DRILLING) parameter level of the stated
+// control, from the resolver's drillC200 (differences.md B2 "Cycle 200 Q
+// list", B3): "q395" writes Q211 and Q395 (iTNC 530 60642x-04, TNC 640
+// 34059x-04, TNC 620 81760x-01, TNC 320 77185x-01, TNC7); "q211" writes
+// Q211 without Q395 (iTNC 530 340 420 to 60642x-03, TNC 426/430 280 474
+// on, the TNC 640/620/320 releases before those); "base" has no Q211, which
+// this post writes, and is refused. A machine with no controller identity
+// keeps "q395", the level of the TNC 640 manual this post is specced from
+// (docs/decisions/4094-dinsio-cycle-parameter-level.md). #4224: the post
+// writes no cycle 205 (PECK and DEEP post the explicit chain).
+var drillLevelWhy = "";
+function drillLevel() {
+  if (!dialect) return "q395";
+  var level = dialect.drillC200;
+  if (level === "q395" || level === "q211") return level;
+  drillLevelWhy = "cycle 200 of " + dialectWho() + " has no Q211 (dwell at the depth)," +
+    " which this post writes - refused, not posted";
+  return null;
 }
 function onCycle() {
   startPreamble();
@@ -689,7 +941,7 @@ function onCycle() {
   if (has(p.ChainBottomZ) && Math.abs(p.ChainBottomZ - p.Z) > DWELL_TOL) {
     cycleBad("drilling dwell/depth disagrees with the expanded chain bottom"); return;
   }
-  var g = tap ? (floating ? "G206" : "G207") : (type === "PECK" ? "G205" : "G200");
+  var g = tap ? (floating ? "G206" : "G207") : "G200";
   var words = [g, qword(200, clearance), qword(201, depth)];
   if (tap) {
     if (!has(sRpm) || sRpm <= 0 || sRpm !== Math.round(sRpm)) { cycleBad("tapping needs a positive integral spindle speed to resolve pitch"); return; }
@@ -715,48 +967,60 @@ function onCycle() {
     if (type !== "SPOT" && type !== "DRILL" && type !== "PECK" && type !== "DEEP") {
       cycleBad("unsupported cycle kind " + type); return;
     }
-    var pecked = type === "PECK" || type === "DEEP";
-    // The generator counts pecks from R, the control from the surface.
-    // A nonzero gap would change the first infeed: refuse rather than
-    // silently deepen it. Single-plunge drills/taps allow that gap.
-    if (pecked && Math.abs(clearance) > DWELL_TOL) {
-      // Preserve the already-supported explicit chain when its air-gap
-      // first infeed cannot be expressed by a constant native peck.
+    // #4224: PECK and DEEP always post the expanded chain as plain moves.
+    // The native peck cycles do not do the chain's motion. Cycle 205
+    // makes a full retract after each plunging depth Q202, then moves at
+    // FMAX back to Q258 above the last depth; cycle 200 moves at FMAX to
+    // the set-up clearance Q200 above the last depth. The chain makes
+    // chip-break hops (PECK), or rapids to R and feeds down from R (DEEP).
+    // The simulation and the gouge check read the chain, so the program
+    // must do the chain: the explicit chain is the motion that was checked
+    // (docs/decisions/4224-heidenhain-peck-chain.md).
+    if (type === "PECK" || type === "DEEP") {
       inCycle = false; cycleSig = "";
       if (dwell > 0) pendingDwell = { z: Number(p.Z), s: dwell };
       return;
     }
-    var step = pecked ? Number(p.Q) : -depth;
-    if (!has(step) || step <= 0 || step > 99999.9999) { cycleBad("invalid peck/infeed depth"); return; }
-    words.push(qword(206, feed), qword(202, step));
-    if (g === "G200") words.push(qword(210, 0)); // no top-dwell intent
+    // A single plunge: the plunging depth is the whole depth.
+    words.push(qword(206, feed), qword(202, -depth), qword(210, 0)); // no top-dwell intent
   }
   words.push(qword(203, surface), qword(204, clearance));
-  if (g === "G205") {
-    // Constant chip-break pecks, no decrement or deepened start. A
-    // conservative feed re-approach avoids inventing an unverified rapid.
-    // #3102: Q208 (retraction feed) is a number, never the word FMAX. An
-    // iTNC 530 (606425 04) DIN/ISO import refuses the G205 block with
-    // Q208=FMAX. The iTNC 530 cycle manual (670388-25, cycle 205) gives
-    // the range 0..99999.999 and writes Q208=99999 in its own example;
-    // the TNC 640 manual (892905-25) takes the same number. The top of
-    // the range asks for the fastest retract that the control permits.
-    words.push(qword(212, 0), qword(205, p.Q), qword(258, 0), qword(259, 0),
-      qword(257, p.Q), qword(256, Math.min(1, p.Q)), qword(211, dwell),
-      qword(379, 0), qword(253, feed), qword(208, RETRACT_FEED_MAX), qword(395, 0));
-  } else if (g === "G200") words.push(qword(211, dwell), qword(395, 0));
+  if (g === "G200") {
+    words.push(qword(211, dwell));
+    var level = drillLevel();
+    if (!level) { cycleBad(drillLevelWhy); return; }
+    if (level === "q395") words.push(qword(395, DEPTH_REFERENCE));
+    else if (DEPTH_REFERENCE !== 0) {
+      // #4094: the 340 49x level has no Q395. The old cycle drills to the
+      // tool tip (Q395=0). Any other ask is refused.
+      cycleBad("G200 Q395=" + DEPTH_REFERENCE + " cannot be written for " +
+        String(machine.controllerIdentity.model) + " NC " + String(machine.controllerIdentity.nc_software) +
+        ": its cycle 200 has no Q395 - refused, not posted");
+      return;
+    }
+  }
   // #1359: checked last, so a tap's own named refusals (rpm, pitch)
   // still speak; inCycle stays set, so the hole's chain is swallowed too.
   if (spindleStopped("drilling cycle " + g)) return;
   var sig = words.join("|");
-  if (sig !== cycleSig) { block(words); cycleSig = sig; }
+  if (sig !== cycleSig) {
+    // #4225: Q200 = 0 leaves a rigid tap no distance to accelerate. The R
+    // plane is the user's choice, so the program says it and posts: a
+    // message() would block the whole program.
+    if (g === "G207" && qword(200, clearance) === qword(200, 0)) {
+      note("WARNING G207 Q200=+0 - NO SET-UP CLEARANCE TO ACCELERATE BEFORE THE THREAD");
+    }
+    block(words);
+    cycleSig = sig;
+  }
   // G40/G90 accompanies explicit hole positioning, never a cycle definition.
   if (!xyFirst(p.X, p.Y, p.R, false)) return;  // #1633: refused - the move is not written
   motion("G00", [wo("X", p.X, orgX), wo("Y", p.Y, orgY), wo("Z", p.R, orgZ), "M99"]);
 }
 function dwellAtBottom(z) {
   if (pendingDwell === null || !has(z) || Math.abs(z - pendingDwell.z) > DWELL_TOL) return;
-  block(["FUNCTION DWELL TIME" + fu(pendingDwell.s)]);
+  // #4093: ISO programs always use G04 F<s> (cycle 9 DWELL TIME). FUNCTION DWELL is not confirmed for ISO.
+  block(["G04", "F" + fu(pendingDwell.s)]);
   pendingDwell = null;
 }
 // A dwell whose chain never reached its bottom is refused, never lost.

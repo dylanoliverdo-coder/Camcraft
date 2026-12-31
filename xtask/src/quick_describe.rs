@@ -22,6 +22,7 @@ pub(super) fn describe(p: &Picks, heavy: bool, xtask: bool, unmapped: &[String],
         notes.push(format!("  {k}  whole suite - {why}"));
     }
     super::subs::describe(p, notes);
+    super::wide::describe(p, notes);
     let ign_note = if heavy {
         "  [ignored -> release --ignored]"
     } else {
@@ -34,7 +35,8 @@ pub(super) fn describe(p: &Picks, heavy: bool, xtask: bool, unmapped: &[String],
     both.extend(by_fn(&p.ign).into_iter().map(|(k, f)| (k, f, true)));
     both.sort_by(|a, b| ps_cmp(&a.0, &b.0).then_with(|| ps_cmp(&a.1, &b.1)));
     for (k, f, ig) in both {
-        if !p.whole.contains(&k) {
+        // A whole-suite step does not run the ignored tests of the suite.
+        if ig || !p.whole.contains(&k) {
             notes.push(format!("  {k}::{f}{}", if ig { ign_note } else { "" }));
         }
     }
@@ -47,6 +49,7 @@ pub(super) fn describe(p: &Picks, heavy: bool, xtask: bool, unmapped: &[String],
         ));
     }
     if unmapped.is_empty()
+        && p.left.is_empty()
         && p.libs.is_empty()
         && p.whole.is_empty()
         && p.fns.is_empty()

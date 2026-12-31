@@ -26,7 +26,8 @@ pub fn refuse_read_only_save(opened: Option<&Path>, read_only: bool, target: &Pa
 /// Whether two paths name one file: the same spelling, or the same file
 /// once both are made absolute and their links are followed. The Save As
 /// dialog gives an absolute path for a file opened by a relative one. A
-/// path that does not exist is compared by its spelling only.
-fn same_file(a: &Path, b: &Path) -> bool {
+/// path that does not exist is compared by its spelling only. The
+/// overwrite guard (`DiskStamp::changed`) uses the same rule (#4779).
+pub(super) fn same_file(a: &Path, b: &Path) -> bool {
     a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
 }

@@ -1,8 +1,11 @@
 //! Provenance: malformed hand-built ASCII DXF records and deterministic byte mutations.
 //! Gate map (M4.4): covers camcraft_geometry::dxf, camcraft_geometry::sketch_data.
 
-use camcraft_geometry::dxf::{Limits, parse, parse_with_limits};
+use camcraft_geometry::dxf::{parse, parse_with_limits};
+use camcraft_geometry::drawing::ImportLimits as Limits;
 
+#[path = "dxf/block_refusals.rs"]
+mod block_refusals;
 #[path = "dxf/curve_bounds.rs"]
 mod curve_bounds;
 #[path = "dxf/curve_refusals.rs"]
@@ -44,13 +47,10 @@ fn dxf_unsupported_entities_are_refused_by_name() {
     for kind in ["SPLINE", "ELLIPSE", "BLOCK", "3DFACE", "UNKNOWN"] {
         refuses(drawing(&format!("0\n{kind}\n")).as_bytes(), kind);
     }
-    // #1865: a block reference is skipped and counted; the rest of the drawing reads.
-    let insert = parse(drawing("0\nINSERT\n").as_bytes()).expect("INSERT is skipped");
-    assert_eq!(insert.summary.skipped.get("INSERT"), Some(&1));
-    refuses(
-        b"0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nb\n0\nENDBLK\n0\nENDSEC\n0\nEOF\n",
-        "BLOCK",
-    );
+    // #1865: a block reference is expanded, so one without a block name is refused.
+    refuses(drawing("0\nINSERT\n").as_bytes(), "INSERT");
+    // An empty block definition that no INSERT uses reads.
+    assert!(parse(b"0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nb\n0\nENDBLK\n0\nENDSEC\n0\nEOF\n").is_ok());
 }
 
 #[test]

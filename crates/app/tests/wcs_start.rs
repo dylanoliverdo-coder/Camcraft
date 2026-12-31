@@ -76,6 +76,7 @@ fn world_at(g54: [f64; 3]) -> (World, History) {
 
 fn face() -> OpParams {
     OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         tilt: None,
         blend_turns: false, blend_radius: None,
@@ -98,6 +99,7 @@ fn finish() -> OpParams {
         pass_start: camcraft_app::machining2d::PassStart::Auto,
         stepover: Some(2.0),
         tolerance: 0.05,
+        chord_tolerance: None, stock_to_leave: 0.0,
         clearance_z: Height::fixed(CLEAR),
         retract_z: None,
         gap_link: camcraft_motion::finishing3d::GapLink::Jump,
@@ -114,7 +116,11 @@ fn finish() -> OpParams {
         pencil_reference: None,
         fill_openings: None,
         waterlines: true,
+        holder_tilt: None,
+        stepdown: None,
         picks: Default::default(),
+        boundary_pass: false,
+        boundary_feed: None,
     }
 }
 
@@ -134,7 +140,7 @@ fn drill() -> OpParams {
         cross: Vec::new(),
         break_through: None,
         break_through_from: Default::default(),
-        picks: Default::default(),
+        picks: Default::default(), deep_peck: None,
     }
 }
 
@@ -283,7 +289,7 @@ fn a_clamp_on_the_old_origin_to_entry_line_is_judged_by_the_first_traverse_law_o
     let op = model::find_by_name(&world, "Face1").expect("op");
     assert_eq!(camcraft_app::operation::status_of(&world, &op), OpStatus::Ok);
     let cached = model::toolpath_of(&world, &op).expect("cached path");
-    let first = Warning::FirstTraverseLow { at: 0, height_mm: CLEAR, top_mm: 40.0, fixture: true, tilted: false };
+    let first = Warning::FirstTraverseLow { at: 0, height_mm: CLEAR, top_mm: 40.0, fixture: true, tilted: false, lathe: false };
     assert_eq!(cached.warnings, vec![first], "no fixture verdict on a move the machine never makes");
     assert_eq!(cached.path.moves, t.moves, "the clamp routed a link");
     let err = posting::post_setup_unwritten(&world).expect_err("the clamp over the plane holds the post");

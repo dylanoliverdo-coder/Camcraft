@@ -117,7 +117,7 @@ pub(super) fn credit_floors(
 
 /// The worst gouge after a credit moved the old one: the deepest
 /// convicted column, located at its own top.
-fn rescan_worst(dev: &mut Deviation, dex: &Dexel) {
+pub(super) fn rescan_worst(dev: &mut Deviation, dex: &Dexel) {
     dev.max_gouge = 0.0;
     dev.max_gouge_at = None;
     for iy in 0..dex.ny {

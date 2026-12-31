@@ -32,6 +32,7 @@ fn edge(dir: ProbeDir, target: Point3, depth: f64) -> ProbeParams {
         dir_y: ProbeDir::YPos,
         target,
         radius: 0.0,
+        size: [0.0, 0.0],
         ball_diameter: 4.0,
         approach: 5.0,
         overtravel: 1.0, // #570: the new-op default
@@ -80,13 +81,13 @@ fn a_stem_that_meets_an_overhang_is_a_shank_hit() {
     let (ball, reach) = judge(&t, &tool, &facets);
     assert!(ball.is_empty(), "the ball clears the lip: {ball:?}");
     assert!(
-        reach.contains(&Warning::ShankHit { at: seek(&t), part: true }),
+        reach.contains(&Warning::ShankHit { at: seek(&t), part: true, point: None, short_mm: 0.0 }),
         "the stem meets the lip on the seek - refused by name: {reach:?}"
     );
     assert!(reach.iter().all(|w| w.blocks_post()), "a shank hit holds the post");
     // The stem alone convicts: the same touch with no probe body.
     let (_, stem_only) = judge(&t, &bodyless(&tool), &facets);
-    assert!(stem_only.contains(&Warning::ShankHit { at: seek(&t), part: true }), "{stem_only:?}");
+    assert!(stem_only.contains(&Warning::ShankHit { at: seek(&t), part: true, point: None, short_mm: 0.0 }), "{stem_only:?}");
 }
 
 #[test]
@@ -101,7 +102,7 @@ fn a_body_that_meets_a_tall_wall_is_a_shank_hit() {
     let (ball, reach) = judge(&t, &tool, &facets);
     assert!(ball.is_empty(), "the ball touches tangent: {ball:?}");
     assert!(
-        reach.contains(&Warning::ShankHit { at: seek(&t), part: true }),
+        reach.contains(&Warning::ShankHit { at: seek(&t), part: true, point: None, short_mm: 0.0 }),
         "the probe body meets the wall - refused by name: {reach:?}"
     );
     // The body is what convicts: with no body, the tangent stem is clean.
@@ -163,6 +164,7 @@ fn edge_world(stylus_len: f64, depth: f64) -> (World, History) {
         dir_y: ProbeDir::YPos,
         target: [b.min.x, (b.min.y + b.max.y) * 0.5, b.max.z],
         radius: 0.0,
+        size: [0.0, 0.0],
         approach: 5.0,
         overtravel: 1.0, // #570: the new-op default
         backoff: 1.0,

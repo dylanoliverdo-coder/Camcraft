@@ -1,70 +1,30 @@
 //! Split from `stock_sim.rs` by M5.0.1; structure only.
 
-use super::kernel::{MAX_CELLS_PER_AXIS, StockError, part_surface};
+use super::kernel::{cells_across, MAX_CELLS_PER_AXIS, StockError, part_surface};
 use super::dexel::Dexel;
 
 use crate::cl::{Move, MoveKind};
 use crate::geometry::Triangle;
-
-/// A taper whose axis path is measured from the physical tip. The slope
-/// is the cotangent of its half angle. A point cone has zero tip radius.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Cone {
-    pub cot: f64,
-    pub tip_radius: f64,
-}
-
-impl Cone {
-    pub const fn sharp(cot: f64) -> Self {
-        Self { cot, tip_radius: 0.0 }
-    }
-
-    /// Cone geometry from the tool definition, including any supported tip form.
-    pub fn of(tool: &crate::tools::Tool) -> Option<Self> {
-        use crate::tools::ToolKind::{Drill, Taper};
-        let angle = tool.tip_angle;
-        if !matches!(tool.kind, Drill | Taper) || !(0.0 < angle && angle < 180.0) {
-            return None;
-        }
-        let cut = (angle.to_radians() * 0.5).tan();
-        let tip_radius = if camcraft_tools::taper::is_unread_tip(tool) {
-            camcraft_tools::taper::square_tip_radius(tool)?
-        } else {
-            0.0
-        };
-        let cone = Self { cot: 1.0 / cut, tip_radius };
-        cone.valid(tool.diameter * 0.5).then_some(cone)
-    }
-
-    pub fn lift(self, radial: f64) -> f64 {
-        self.cot * (radial - self.tip_radius).max(0.0)
-    }
-
-    pub(crate) fn valid(self, radius: f64) -> bool {
-        self.cot.is_finite() && self.cot > 0.0 && self.tip_radius.is_finite()
-            && self.tip_radius >= 0.0 && self.tip_radius < radius && self.lift(radius).is_finite()
-    }
-}
-
 /// One operation's claim on the stock: its cached moves and the tool
 /// that cut them. `ball` picks the exact sphere atom for a ball nose
 /// and leaves the flat-disc atom for everything whose final hole or
 /// groove IS its cylinder (end mills, drills, taps). `corner` picks
-/// the exact bull-nose atom (M13.1): the corner radius of a
-/// torus-cornered end mill, `0 < corner <= radius`. Before it the
-/// bull nose swept the flat disc, over-reporting removal beside every
-/// fillet wall; now the corner leaves what the real tool leaves.
+/// the rounded atom for a bull nose (M13.1) or an axial boring bar (#7452).
+/// The corner radius is positive and can extend the arc past the axis.
 /// `cone` picks the exact cone atom for a chamfer mill (M2.4 B): the
-/// profile of the cone or frustum, with moves defined at its physical
-/// tip. `ball`, `cone` and `corner`
+/// cotangent of the cone's half-angle from the axis, moves read as the
+/// path of the virtual sharp on the axis. `ball`, `cone` and `corner`
 /// are the kind's exclusive choice upstream, and `simulate` refuses
-/// any contradictory pair rather than silently preferring one atom.
+/// any contradictory pair rather than silently preferring one atom -
+/// except `cone` with `corner`, a flat- or ball-tip taper (#3371, the
+/// pair law of `taper_tip`).
 #[derive(Clone, Copy, Debug)]
 pub struct SimOp<'a> {
     pub moves: &'a [Move],
     pub radius: f64,
     pub ball: bool,
-    pub cone: Option<Cone>,
+    pub cone: Option<f64>,
+    /// Radius of the arc tangent to the wall and the programmed bottom. The arc can extend past the axis.
     pub corner: Option<f64>,
 }
 
@@ -151,8 +111,9 @@ impl Dexel {
             ));
         }
         let (x0, y0) = (bx0 - cell, by0 - cell);
-        let nx = (((bx1 - bx0) / cell).ceil() as usize + 2).max(1);
-        let ny = (((by1 - by0) / cell).ceil() as usize + 2).max(1);
+        // `cells_across` (#4012), then the one cell of margin each side.
+        let nx = cells_across(bx1 - bx0, cell) + 2;
+        let ny = cells_across(by1 - by0, cell) + 2;
         if nx > MAX_CELLS_PER_AXIS || ny > MAX_CELLS_PER_AXIS {
             return Err(StockError::Invalid(format!(
                 "grid would be {nx}x{ny} cells; at most {MAX_CELLS_PER_AXIS} per axis"
@@ -210,8 +171,12 @@ pub fn simulate(dex: &mut Dexel, ops: &[SimOp]) -> Result<(), StockError> {
                 return Ok(());
             }
             Ok(None) => {}
+            // Past the exact read's budgets (a whole-model rough leaves thousands of sweeps) the columns
+            // take the cut, as `Body::carry_side` takes the column hull at the turn: refused, the app
+            // judged every later op against the uncut block. The history keeps its cuts, unread.
+            Err(e) if e == super::carry_exact::READ_BUDGET || e == super::carry_history::RAY_SPENT => h.active = false,
             Err(e) => {
-                h.cuts.truncate(n);
+                h.truncate_cuts(n);
                 dex.history = history;
                 return Err(StockError::Invalid(e));
             }
@@ -219,17 +184,25 @@ pub fn simulate(dex: &mut Dexel, ops: &[SimOp]) -> Result<(), StockError> {
     }
     let chord_tol = (dex.cell * 0.25).max(1e-9);
     for op in ops {
-        for m in op.moves {
-            match (op.cone, op.corner) {
-                (Some(cone), _) => dex.subtract_taper(m, op.radius, cone, chord_tol),
-                (None, Some(c)) => dex.subtract_bull(m, op.radius, c, chord_tol),
-                (None, None) if op.ball => dex.subtract_ball(m, op.radius, chord_tol),
-                (None, None) => dex.subtract(m, op.radius, chord_tol),
-            }
-        }
+        subtract_moves(dex, op, op.moves, chord_tol);
     }
     dex.history = history;
     Ok(())
+}
+
+/// Subtract `moves` (a contiguous slice of `op.moves`) from `dex` using
+/// `op`'s cutter atom. Shared by `simulate` and the NC rapid-stock probe.
+pub(crate) fn subtract_moves(dex: &mut Dexel, op: &SimOp, moves: &[Move], chord_tol: f64) {
+    let tip = super::taper_tip::TaperTip::of(op);
+    for m in moves {
+        match (tip, op.cone, op.corner) {
+            (Some(t), _, _) => dex.subtract_tip(m, op.radius, t, chord_tol),
+            (None, Some(cot), _) => dex.subtract_cone(m, op.radius, cot, chord_tol),
+            (None, None, Some(c)) => dex.subtract_bull(m, op.radius, c, chord_tol),
+            (None, None, None) if op.ball => dex.subtract_ball(m, op.radius, chord_tol),
+            (None, None, None) => dex.subtract(m, op.radius, chord_tol),
+        }
+    }
 }
 
 /// The column engine's refusal of a tilted tool, said once so every
@@ -270,31 +243,92 @@ pub(crate) fn check_ops(ops: &[SimOp]) -> Result<(), StockError> {
                 "op {i} carries a non-finite move - the sim refuses instead of cutting nothing silently"
             )));
         }
-        if op.ball && op.cone.is_some() {
+        if op.ball && op.cone.is_some() && op.corner.is_none() {
             return Err(StockError::Invalid(format!(
                 "op {i} asks for a ball and a cone at once - no tool is both"
             )));
         }
-        if let Some(c) = op.corner {
-            if op.ball || op.cone.is_some() {
+        if op.cone.is_some() && op.corner.is_some() {
+            super::taper_tip::check_tip(i, op)?;
+        } else if let Some(c) = op.corner {
+            if op.ball {
                 return Err(StockError::Invalid(format!(
                     "op {i} asks for a bull-nose corner on a ball or a cone - no tool is both"
                 )));
             }
-            if !(c.is_finite() && c > 0.0 && c <= op.radius) {
+            if !(c.is_finite() && c > 0.0) {
                 return Err(StockError::Invalid(format!(
-                    "op {i} bull-nose corner radius {c} is not finite-positive within the tool radius {}",
-                    op.radius
+                    "op {i} rounded corner radius {c} is not finite-positive"
                 )));
             }
         }
-        if op.cone.is_some_and(|c| !c.valid(op.radius)) {
+        if op.cone.is_some_and(|c| !(c.is_finite() && c > 0.0)) {
             return Err(StockError::Invalid(format!(
-                "op {i} cone needs a finite positive slope and a tip radius within the tool radius: {:?}", op.cone
+                "op {i} cone slope {:?} is not finite-positive",
+                op.cone
             )));
         }
     }
     Ok(())
+}
+
+impl SimOp<'_> {
+    /// An exceptional operation needs the original batch to preserve its
+    /// diagnostic order and operation index.
+    #[must_use]
+    pub fn needs_column_batch_validation(&self) -> bool {
+        check_ops(std::slice::from_ref(self)).is_err() || first_posed(self.moves).is_some()
+    }
+}
+
+impl Dexel {
+    /// True for a lattice whose prior sweeps do not affect the next cut's
+    /// validation or geometry through a carried body.
+    #[must_use]
+    pub fn has_plain_column_history(&self) -> bool {
+        self.history.as_ref().is_none_or(|h| !h.active && h.entry.is_none() && h.mesh.is_none() && h.clips.is_empty())
+    }
+
+    /// A same-setup prior keeps no cut records (#8212): the grid tiles carry
+    /// the result of each cut. A history without records answers no exact
+    /// read - it acts as no history, and every reader falls back to the
+    /// column tops (the `record` flag guards them; a lying bar's finite
+    /// floor once reached a reader the box fixtures never did, #8703).
+    /// Later cuts still run every refusal in `add_ops`; only the storing of
+    /// a cut stops. Call on a fresh grid, before its first cut.
+    pub fn drop_cut_records(&mut self) {
+        if let Some(arc) = &mut self.history {
+            let h = std::sync::Arc::make_mut(arc);
+            h.record = false;
+            // A record-free prior is never an exact read's history: the
+            // active-filtered readers stay on the column path as well.
+            h.active = false;
+            h.cuts.clear();
+            h.reach_cache.clear();
+        }
+    }
+
+    /// Resident allocation for a plain column used by the prior cache.
+    /// Charge the full payload of each receipt even if it shares an Arc.
+    #[must_use]
+    pub fn prior_cache_bytes(&self) -> usize {
+        use super::tiles::{TILE, Tile};
+        use std::mem::size_of;
+
+        let slots = self.tiles.capacity().saturating_mul(size_of::<Option<Tile>>());
+        let cut_tiles = self.tiles.iter().filter(|t| matches!(t, Some(Tile::Cut(_)))).count();
+        let columns = cut_tiles.saturating_mul(size_of::<[f64; TILE * TILE]>());
+        let history = self.history.as_ref().map_or(0, |h| {
+            use super::carry_history::{Cut, History};
+            use super::carry_profile::Profile;
+            use super::field_sweep::Sweep;
+
+            let records = h.cuts.capacity().saturating_mul(size_of::<Cut>());
+            let payload = h.cuts.len().saturating_mul(size_of::<Profile>() + size_of::<Sweep>() + 4 * size_of::<usize>());
+            (size_of::<History>() + 2 * size_of::<usize>()).saturating_add(records).saturating_add(payload)
+        });
+        size_of::<Self>().saturating_add(slots).saturating_add(columns).saturating_add(history)
+    }
 }
 
 #[cfg(test)]

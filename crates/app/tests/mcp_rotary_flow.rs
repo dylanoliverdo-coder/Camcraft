@@ -115,3 +115,139 @@ fn rotary_flow_lists_creates_edits_and_takes_only_chain_picks() {
     assert_eq!(g["source"]["picks"][0]["id"], json!(chain), "{g}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn the_link_style_edit_sets_spiral_refuses_unknown_words_and_is_one_undo_step() {
+    // The camcraft-mcp skill row (#5084), pinned: `link_style`
+    // `"spiral"` sets the style, any other word is refused by name,
+    // and one undo step restores the Lift default (the review of
+    // PR #5090, finding 5).
+    let (mut c, dir) = job("link");
+    // An unknown word is refused by name - no edit lands in the
+    // History.
+    let why = c.refused(
+        "edit_operation",
+        json!({ "name": "F1", "params": { "link_style": "wobble" } }),
+    );
+    assert!(why.contains("unknown variant") && why.contains("wobble"), "{why}");
+    // `spiral` sets the style.
+    let edit = c.ok(
+        "edit_operation",
+        json!({ "name": "F1", "params": { "link_style": "spiral" } }),
+    );
+    assert!(
+        edit["params"].to_string().contains("\"link_style\":\"spiral\""),
+        "the edit did not set the style: {edit}"
+    );
+    // One undo step restores the Lift default: the key rides the
+    // file only for the non-default words, so the parameter read back
+    // names no link_style at all.
+    let undone = c.ok("undo", json!({}));
+    assert_eq!(undone["undone"], json!(true), "{undone}");
+    let back = c.ok("get_job", json!({})).to_string();
+    assert!(
+        !back.contains("\"link_style\""),
+        "one undo did not restore the Lift default: {back}"
+    );
+    // #5584: the lap+link ramp kept selectable edits the same way,
+    // and one undo restores the Lift default again.
+    let edit = c.ok(
+        "edit_operation",
+        json!({ "name": "F1", "params": { "link_style": "spiral_lap" } }),
+    );
+    assert!(
+        edit["params"].to_string().contains("\"link_style\":\"spiral_lap\""),
+        "the edit did not set the style: {edit}"
+    );
+    let undone = c.ok("undo", json!({}));
+    assert_eq!(undone["undone"], json!(true), "{undone}");
+    let back = c.ok("get_job", json!({})).to_string();
+    assert!(
+        !back.contains("\"link_style\""),
+        "one undo did not restore the Lift default: {back}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_lateral_shift_edits_through_mcp_and_refuses_a_fitted_axis() {
+    // #6037: `lateral_shift` edits through the generic params door, one
+    // undo step restores 0 (the key rides only when it is set), and a
+    // shift on a fitted axis is refused by name at generation - a
+    // fitted axis states no front or back.
+    let (mut c, dir) = job("shift");
+    let f = c.ok("list_features", json!({ "model": "part", "kinds": ["chains"] }));
+    let chain = f["chains"][0]["id"].as_str().expect("a chain id").to_owned();
+    c.ok("set_operation_geometry", json!({ "operation": "F1", "picks": [{ "model": "part", "id": chain }] }));
+    let edit = c.ok("edit_operation", json!({ "name": "F1", "params": { "lateral_shift": 2.5 } }));
+    assert!(edit["params"].to_string().contains("\"lateral_shift\":2.5"), "{edit}");
+    let why = c.refused("generate", json!({ "name": "F1" }));
+    assert!(why.contains("lateral shift needs a stated rotation axis"), "{why}");
+    // #6876: the refusal is recorded as one undo step, as in the app; the
+    // next undo takes the edit back.
+    c.ok("undo", json!({}));
+    let undone = c.ok("undo", json!({}));
+    assert_eq!(undone["undone"], json!(true), "{undone}");
+    let back = c.ok("get_job", json!({})).to_string();
+    assert!(!back.contains("\"lateral_shift\""), "one undo did not restore 0: {back}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_radial_stock_to_leave_rides_add_and_edit_and_refuses_a_negative() {
+    // #7409: the three rotary ball kinds list `stock_to_leave`, take it
+    // in the add patch and the edit patch, and refuse a negative value
+    // by name before anything lands in the History.
+    let (mut c, dir) = job("leave");
+    for kind in ["rotary_flow", "rotary_guided", "rotary_parallel"] {
+        let one = c.ok("list_operation_types", json!({ "kind": kind })).to_string();
+        assert!(one.contains("stock_to_leave"), "{kind} lists the allowance: {one}");
+        let name = format!("L-{kind}");
+        let add = c.ok("add_operation", json!({ "kind": kind, "tool": "BN-0600", "name": name, "source": "part",
+            "params": { "stock_to_leave": 0.4 } }));
+        assert_eq!(add["operation"], json!(name), "{add}");
+        let edit = c.ok("edit_operation", json!({ "name": name, "params": { "stock_to_leave": 0.25 } }));
+        assert!(edit["params"].to_string().contains("\"stock_to_leave\":0.25"), "{edit}");
+        let why = c.refused("edit_operation", json!({ "name": name, "params": { "stock_to_leave": -0.25 } }));
+        assert!(why.contains("stock_to_leave must be 0 or more"), "{kind}: {why}");
+        let why = c.refused("add_operation", json!({ "kind": kind, "tool": "BN-0600", "source": "part",
+            "params": { "stock_to_leave": -1.0 } }));
+        assert!(why.contains("stock_to_leave must be 0 or more"), "{kind}: {why}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_radial_stepdown_rides_add_and_edit_and_refuses_no_depth() {
+    // #7470 (Rotary Flow), #7472 (Rotary Parallel): each lists `stepdown`
+    // and `max_passes`, takes them in the add patch and the edit patch,
+    // and refuses a stepdown that is not above 0 and a cap below 1 by
+    // name before anything lands.
+    let (mut c, dir) = job("stepdown");
+    for kind in ["rotary_flow", "rotary_parallel"] {
+        let one = c.ok("list_operation_types", json!({ "kind": kind })).to_string();
+        assert!(one.contains("stepdown") && one.contains("max_passes"), "{kind} lists the ladder: {one}");
+        let name = format!("SD-{kind}");
+        let add = c.ok("add_operation", json!({ "kind": kind, "tool": "BN-0600", "name": name, "source": "part",
+            "params": { "stepdown": 1.5, "max_passes": 4 } }));
+        assert_eq!(add["operation"], json!(name), "{add}");
+        let edit = c.ok("edit_operation", json!({ "name": name, "params": { "stepdown": 0.75 } }));
+        let params = edit["params"].to_string();
+        assert!(params.contains("\"stepdown\":0.75") && params.contains("\"max_passes\":4"), "{kind}: {edit}");
+        for (patch, why) in [
+            (json!({ "stepdown": -0.5 }), "stepdown must be greater than 0"),
+            (json!({ "stepdown": 0.0 }), "stepdown must be greater than 0"),
+            (json!({ "max_passes": 0 }), "max_passes must be 1 or more"),
+        ] {
+            let edit = c.refused("edit_operation", json!({ "name": name, "params": patch }));
+            assert!(edit.contains(why), "{kind} edit: {edit}");
+            let add = c.refused("add_operation", json!({ "kind": kind, "tool": "BN-0600", "source": "part", "params": patch }));
+            assert!(add.contains(why), "{kind} add: {add}");
+        }
+        // A cap with no stepdown caps nothing: refused, never kept silent.
+        let add = c.refused("add_operation", json!({ "kind": kind, "tool": "BN-0600", "source": "part",
+            "params": { "max_passes": 3 } }));
+        assert!(add.contains("max_passes caps the stepdown's levels"), "{kind} add: {add}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

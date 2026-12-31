@@ -60,6 +60,11 @@ pub struct Edm {
     /// Wire: automatic wire threading. Unstated = not claimed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub awt: Option<bool>,
+    /// Wire: the values of this file that are examples, not the
+    /// machine's own (#3597): a subset of [`EXAMPLE_VALUES`]. A post that
+    /// uses a marked value writes a warning line. Empty = none marked.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub example_values: Vec<String>,
     /// Wire: the work cut submerged or not (#1499). Unstated = set at
     /// the control, nothing posted.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -90,7 +95,7 @@ pub struct Edm {
 }
 
 /// The keys only a wire machine states.
-pub const WIRE_KEYS: [&str; 9] = [
+pub const WIRE_KEYS: [&str; 10] = [
     "lower_guide_z",
     "upper_guide_z",
     "max_taper_deg",
@@ -100,7 +105,10 @@ pub const WIRE_KEYS: [&str; 9] = [
     "tank",
     "flushing",
     "skim_flushing",
+    "example_values",
 ];
+/// The values `edm.example_values` can mark as examples (#3597).
+pub const EXAMPLE_VALUES: [&str; 3] = ["lower_guide_z", "upper_guide_z", "awt"];
 /// The keys only a sinker machine states.
 pub const SINKER_KEYS: [&str; 3] = ["orbits", "max_orbit_radius", "pickup"];
 /// The keys either EDM kind states (`codes`: the control's own words,
@@ -144,6 +152,7 @@ impl Edm {
             && self.pickup.as_ref().is_none_or(|p| !p.trim().is_empty())
             && self.orbits.iter().all(|o| ORBIT_KINDS.contains(&o.kind.as_str()) && !o.word.trim().is_empty())
             && (self.skim_flushing.is_none() || self.flushing.is_some())
+            && self.example_values.iter().all(|v| EXAMPLE_VALUES.contains(&v.as_str()))
             && self.conditions_sane()
     }
 
@@ -157,6 +166,7 @@ impl Edm {
             || self.max_taper_deg.is_some()
             || !self.wire_diameters.is_empty()
             || self.awt.is_some()
+            || !self.example_values.is_empty()
             || self.tank.is_some()
             || self.flushing.is_some()
             || self.skim_flushing.is_some()
@@ -168,7 +178,7 @@ impl Edm {
         match k {
             Kind::WireEdm => !sinker,
             Kind::SinkerEdm => !wire,
-            Kind::Mill | Kind::Lathe | Kind::MillTurn | Kind::Plasma | Kind::Waterjet => false,
+            Kind::Mill | Kind::Lathe | Kind::MillTurn | Kind::Plasma | Kind::Waterjet | Kind::Laser => false,
         }
     }
 }
@@ -295,6 +305,22 @@ pub(super) fn parse_edm(v: Option<&Value>, f: f64, k: Option<Kind>) -> Result<Op
         None | Some(Value::Null) => {}
         Some(Value::Bool(b)) => e.awt = Some(*b),
         Some(x) => return Err(format!("machine file: edm.awt must be true or false, not {x}")),
+    }
+    match v.get("example_values") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(xs)) => {
+            for x in xs {
+                match x.as_str() {
+                    Some(n) if EXAMPLE_VALUES.contains(&n) => {
+                        if !e.example_values.iter().any(|w| w == n) {
+                            e.example_values.push(n.to_owned());
+                        }
+                    }
+                    _ => return Err(format!("machine file: edm.example_values holds {x}, not one of {}", EXAMPLE_VALUES.join(", "))),
+                }
+            }
+        }
+        Some(x) => return Err(format!("machine file: edm.example_values must be a list, not {x}")),
     }
     match v.get("pickup") {
         None | Some(Value::Null) => {}

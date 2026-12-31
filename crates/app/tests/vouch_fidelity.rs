@@ -13,6 +13,7 @@
 //!
 //! Provenance: our own pins over our own laws; no vendor material.
 
+use camcraft_app::cl::{Move, MoveKind};
 use camcraft_app::commands::{
     AddTool, CommandError, CreateOperation, DeleteEntity, GenerateOperation, History, ImportModel, SetStock, UpdateModel,
     VouchModelFidelity,
@@ -21,7 +22,7 @@ use camcraft_app::geometry::{cube, Mesh, Point3};
 use camcraft_app::mcp::Server;
 use camcraft_app::operation::{Height, HeightReference, OpParams, SrcRef};
 use camcraft_app::stock::StockShape;
-use camcraft_app::tools::catalog;
+use camcraft_app::tools::{Tool, catalog};
 use camcraft_app::world::new_world;
 use camcraft_app::{mesh_open, model, model_fidelity, model_vouch, posting, project};
 use flecs_ecs::prelude::World;
@@ -36,6 +37,7 @@ fn brick() -> Mesh {
 
 fn face() -> OpParams {
     OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         tilt: None,
         stepover: 3.0,
@@ -56,13 +58,20 @@ fn face() -> OpParams {
 /// copy carries the mark itself), and a Face op that finishes the flat
 /// top of "bar" exactly.
 fn unknown_bar() -> (World, History) {
+    unknown_bar_with(0.0, face())
+}
+
+/// [`unknown_bar`] cut as `params` say, by the same mill in a holder of
+/// `holder_d`; 0 is none.
+fn unknown_bar_with(holder_d: f64, params: OpParams) -> (World, History) {
     let world = new_world();
     let mut h = History::default();
     h.execute(&world, ImportModel::from_mesh("bar", brick()).with_fidelity(Some(model_fidelity::UNKNOWN_MM)));
     h.execute(&world, SetStock::new(&world, StockShape::FromModel { source: "bar".into() }, Default::default()).expect("stock"));
     let tool = catalog().into_iter().find(|(n, _)| *n == MILL).map(|(_, t)| t).expect("catalog mill");
+    let tool = if holder_d > 0.0 { Tool { holder_d, holder_len: 25.0, ..tool } } else { tool };
     h.execute(&world, AddTool::new(&world, MILL, tool).expect("tool"));
-    h.execute(&world, CreateOperation::new(&world, "OP", MILL, SrcRef::Entity("bar".into()), face()).expect("create"));
+    h.execute(&world, CreateOperation::new(&world, "OP", MILL, SrcRef::Entity("bar".into()), params).expect("create"));
     h.execute(&world, GenerateOperation::new(&world, "OP").expect("generate"));
     (world, h)
 }
@@ -113,6 +122,26 @@ fn a_vouched_model_passes_the_gate_and_its_undo_is_refused_again() {
     assert_eq!(chord(&world, "bar"), None);
     assert_eq!(vouched_by(&world, "bar").as_deref(), Some("M. Kinney"));
     assert_eq!(posting::verification_report(&world).problems, Vec::<String>::new());
+}
+
+/// #9001: the holder law gives an unknown chord no number, so a holder that
+/// rides high over the block has no finding in the path that the vouch frees.
+#[test]
+fn a_vouched_model_posts_with_a_holder_that_clears_the_block() {
+    let mut levels = face();
+    if let OpParams::Face { top_z, stepdown, .. } = &mut levels {
+        (*top_z, *stepdown) = (Some(Height::of(HeightReference::TopOfStock, 4.0)), Some(2.0));
+    }
+    let (world, mut h) = unknown_bar_with(40.0, levels);
+    let made = model::toolpath_of(&world, &model::find_by_name(&world, "OP").expect("op")).expect("path");
+    let travels = |m: &Move| m.kind == MoveKind::Rapid && (m.to.x - m.from.x).hypot(m.to.y - m.from.y) > 1.0;
+    assert!(made.path.moves.iter().any(travels), "a rapid carries the holder over the block");
+    assert_eq!(made.warnings, vec![]);
+    assert_eq!(posting::verification_report(&world).problems, vec![UNKNOWN_REFUSAL.to_string()]);
+    VouchModelFidelity::new(&world, "bar", "A").expect("vouch").run(&mut h, &world);
+    assert_eq!(posting::verification_report(&world).problems, Vec::<String>::new());
+    let posted = posting::post_setup_unwritten(&world).map(|_| ());
+    assert!(posted.is_ok(), "{posted:?}");
 }
 
 #[test]

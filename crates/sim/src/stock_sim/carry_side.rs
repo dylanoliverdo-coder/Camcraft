@@ -17,12 +17,23 @@
 //!   carry reads those solids through the exact signed permutation;
 //!   `carry_history` preserves cavities and never removes an unproved
 //!   interval. The column rules below remain the conservative fallback
-//!   for raw grids and stocks without that retained geometry.
+//!   for raw grids and stocks without that retained geometry - and for
+//!   retained cuts the exact read cannot finish inside its budgets
+//!   ([`READ_BUDGET`], [`RAY_SPENT`]): a whole-model rough leaves
+//!   thousands of sweeps, and a sweep along the old tool axis reaches
+//!   most of the turned columns. Refused, the app judged the next setup
+//!   against the raw block, the whole rough larger; the column hull is at
+//!   most one cell larger. It holds what the columns hold: a feather edge
+//!   thinner than a cell, between two cut column centres, is below the
+//!   grid, as it is before the turn. The hull keeps the retained cuts,
+//!   unread, and the next setup's cuts join them: the next turn reads
+//!   them all again, so a hole the hull filled is open when the program
+//!   turns back to it.
 //!
 //! - **Only the sixteen side-on quarter turns.** A rotation that is a
 //!   signed permutation of the axes and puts the old X or Y on the new
 //!   tool axis. A lattice turn (Z kept on +-Z) is `LatticeTurn`'s; every
-//!   other rotation is refused by name ([`CARRY_TURN_REFUSAL`]).
+//!   other rigid turn is `TiltTurn`'s (#5435).
 //! - **The axis that stays level is re-indexed.** The old horizontal
 //!   axis that stays horizontal keeps its cells: centre onto centre.
 //! - **The old heights become one level axis, in slabs of one cell.**
@@ -49,9 +60,13 @@
 //!   came along the tool axis.
 
 use super::carried::CarriedStock;
+use super::carry_exact::READ_BUDGET;
+use super::carry_exact::Frame;
+use super::carry_history::RAY_SPENT;
 use super::carry::{unit, Body, LatticeTurn, CARRY_TURN_REFUSAL};
+use super::carry_tilt::{TiltTurn, FIELD_TILT_CARRY_REFUSAL};
 use super::dexel::Dexel;
-use super::kernel::MAX_CELLS_PER_AXIS;
+use super::kernel::{cells_across, MAX_CELLS_PER_AXIS};
 use crate::geometry::Point3;
 
 /// The field arm's refusal of a side-on turn (the module law).
@@ -124,11 +139,13 @@ impl SideTurn {
 }
 
 /// The turn a body is carried through between two setups: a lattice
-/// turn (re-indexed), or a side-on quarter turn (the module law).
+/// turn (re-indexed), a side-on quarter turn (the module law), or any
+/// other rigid turn (`carry_tilt`, #5435).
 #[derive(Clone, Copy, PartialEq)]
 pub enum CarryTurn {
     Lattice(LatticeTurn),
     Side(SideTurn),
+    Tilted(TiltTurn),
 }
 
 /// The inner turn's own text: a lattice turn prints as it did before
@@ -138,6 +155,7 @@ impl std::fmt::Debug for CarryTurn {
         match self {
             CarryTurn::Lattice(t) => t.fmt(f),
             CarryTurn::Side(t) => t.fmt(f),
+            CarryTurn::Tilted(t) => t.fmt(f),
         }
     }
 }
@@ -148,11 +166,14 @@ impl CarryTurn {
     ///
     /// # Errors
     /// As [`LatticeTurn::from_matrix`]; a turn off the quarter turns is
-    /// [`CARRY_TURN_REFUSAL`].
+    /// [`TiltTurn::from_matrix`]'s (#5435).
     pub fn from_matrix(r: [[f64; 3]; 3], t: [f64; 3]) -> Result<Self, String> {
         match LatticeTurn::from_matrix(r, t) {
             Ok(turn) => Ok(CarryTurn::Lattice(turn)),
-            Err(e) if e == CARRY_TURN_REFUSAL => SideTurn::from_matrix(r, t).map(CarryTurn::Side),
+            Err(e) if e == CARRY_TURN_REFUSAL => match SideTurn::from_matrix(r, t) {
+                Err(e) if e == CARRY_TURN_REFUSAL => TiltTurn::from_matrix(r, t).map(CarryTurn::Tilted),
+                side => side.map(CarryTurn::Side),
+            },
             Err(e) => Err(e),
         }
     }
@@ -163,12 +184,32 @@ impl CarryTurn {
         matches!(self, CarryTurn::Side(_))
     }
 
+    /// Is the body read again along a new tool axis (a side-on or a
+    /// tilted turn), rather than re-indexed?
+    #[must_use]
+    pub fn re_read(&self) -> bool {
+        matches!(self, CarryTurn::Side(_) | CarryTurn::Tilted(_))
+    }
+
+    /// Does the old tool axis get a different direction in the part (#9331)? A
+    /// turn about it, or one that puts the part upside down, keeps each column
+    /// of the body a column.
+    #[must_use]
+    pub fn tips(&self) -> bool {
+        match self {
+            CarryTurn::Lattice(_) => false,
+            CarryTurn::Side(_) => true,
+            CarryTurn::Tilted(t) => t.r[2][2].abs() < 1.0 - 1e-12,
+        }
+    }
+
     /// Map a point.
     #[must_use]
     pub fn apply(&self, p: Point3) -> Point3 {
         match self {
             CarryTurn::Lattice(t) => t.apply(p),
             CarryTurn::Side(t) => t.apply(p),
+            CarryTurn::Tilted(t) => t.apply(p),
         }
     }
 }
@@ -177,13 +218,20 @@ impl CarriedStock {
     /// The same stock seen through `turn`, on either kind of turn.
     ///
     /// # Errors
-    /// `Body::carry`'s and `Body::carry_side`'s; a side-on turn on the
-    /// field engine ([`FIELD_SIDE_CARRY_REFUSAL`]).
+    /// `Body::carry`'s, `Body::carry_side`'s and `Body::carry_tilted`'s; a
+    /// side-on or tilted turn on the field engine
+    /// ([`FIELD_SIDE_CARRY_REFUSAL`], [`FIELD_TILT_CARRY_REFUSAL`]).
     pub fn carry_through(self, turn: &CarryTurn) -> Result<CarriedStock, String> {
         match (turn, self) {
             (CarryTurn::Lattice(t), stock) => stock.carry(t),
-            (CarryTurn::Side(t), CarriedStock::Column(b)) => b.carry_side(t).map(CarriedStock::Column),
+            (CarryTurn::Side(t), CarriedStock::Column(b)) => {
+                b.carry_side(t).map(|o| CarriedStock::Column(o.remember(b.memory_through(Frame::side(t), true))))
+            }
             (CarryTurn::Side(_), CarriedStock::Field(_)) => Err(FIELD_SIDE_CARRY_REFUSAL.into()),
+            (CarryTurn::Tilted(t), CarriedStock::Column(b)) => {
+                b.carry_tilted(t).map(|o| CarriedStock::Column(o.remember(b.memory_through(Frame::tilted(t), true))))
+            }
+            (CarryTurn::Tilted(_), CarriedStock::Field(_)) => Err(FIELD_TILT_CARRY_REFUSAL.into()),
         }
     }
 }
@@ -202,13 +250,27 @@ impl Body {
     /// The same body seen through a side-on quarter turn (the module
     /// law): never smaller than the body the columns hold, at most one
     /// cell larger on a turned face without retained cuts. Retained cuts
-    /// use their continuous geometry. The floor is not judged after it.
+    /// use their continuous geometry; past the exact read's budgets they
+    /// take the column hull, which keeps them for the next turn to read.
+    /// The floor is not judged after it.
     ///
     /// # Errors
     /// A body too tall for the turned lattice, or an exact read that
-    /// exceeds its budget or cannot prove finite bounds, by name.
+    /// cannot prove finite bounds, by name.
     pub fn carry_side(&self, turn: &SideTurn) -> Result<Body, String> {
-        if let Some(body) = self.exact_side(turn) { return body; }
+        match self.exact_side(turn) {
+            Some(Err(e)) if e == READ_BUDGET || e == RAY_SPENT => {
+                let mut hull = self.column_side(turn)?;
+                hull.dex.history = self.history_through(turn);
+                Ok(hull)
+            }
+            Some(body) => body,
+            None => self.column_side(turn),
+        }
+    }
+
+    /// The column hull of a side-on turn (the module law's column rules).
+    pub(super) fn column_side(&self, turn: &SideTurn) -> Result<Body, String> {
         let d = &self.dex;
         let c = d.cell;
         let (src, sgn) = turn.axes();
@@ -228,7 +290,9 @@ impl Body {
         }
         let any = z0.is_finite() && z1.is_finite();
         let (z0, z1) = if any { (z0, z1) } else { (0.0, 0.0) };
-        let slabs_f = ((z1 - z0) / c).ceil().max(1.0);
+        // `cells_across` (#4012): a height a few ulps over a whole number
+        // of cells is that many slabs, as the exact carry counts it.
+        let slabs_f = cells_across(z1 - z0, c).max(1) as f64;
         if !(slabs_f.is_finite() && slabs_f <= MAX_CELLS_PER_AXIS as f64) {
             return Err(format!(
                 "the machined stock is {slabs_f} cells tall - turned side-on its lattice would pass {MAX_CELLS_PER_AXIS} cells on one axis"
@@ -236,7 +300,8 @@ impl Body {
         }
         let nh = slabs_f as usize;
         // The slabs are centred on the range: each end slab's centre is
-        // inside it, and the slabs cover it whole.
+        // inside it, and the slabs cover it whole (to rounding: a range a
+        // few ulps over whole slabs is short by those ulps, never a slab).
         let z0 = z0 - 0.5 * (slabs_f * c - (z1 - z0));
         // Per new column (iu, slab): the first and last old `v` cell whose
         // span reaches into the slab.
@@ -279,3 +344,10 @@ impl Body {
         Body::from_parts(Dexel::from_grid(x0, y0, c, nx, ny, stock_z, top), floor, false)
     }
 }
+
+#[cfg(test)]
+#[path = "carry_side_tests.rs"]
+mod tests;
+#[cfg(test)]
+#[path = "carry_side_memory_tests.rs"]
+mod memory_tests;

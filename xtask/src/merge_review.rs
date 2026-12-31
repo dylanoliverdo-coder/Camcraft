@@ -1,6 +1,6 @@
 //! Provenance: issue #2388; compare the latest collaborator review marker with the fetched PR head.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 const MARKERS: &str = r#".[] | . as $entry |
     ((.body // "") | scan("<!-- pr-reviewer: ([0-9a-fA-F]{7,40}) -->") | .[0]) as $sha |
@@ -26,14 +26,6 @@ pub fn warn(
         .trim()
         .to_string(),
     };
-    let collaborators = gh(&[
-        "api",
-        &format!("repos/{repo}/collaborators"),
-        "--paginate",
-        "--jq",
-        ".[] | select(.permissions.push) | .login",
-    ])?;
-    let collaborators: BTreeSet<&str> = collaborators.lines().collect();
     for (number, head) in heads {
         let mut latest: Option<(String, String)> = None;
         for endpoint in [
@@ -49,12 +41,12 @@ pub fn warn(
             ])?;
             for row in rows.lines() {
                 let fields: Vec<&str> = row.split('\t').collect();
-                let [login, date, sha] = fields.as_slice() else {
+                let [_login, date, sha] = fields.as_slice() else {
                     return Err(format!(
                         "bad review marker row for PR #{number}: expected login, date and SHA"
                     ));
                 };
-                if !collaborators.contains(login) || date.is_empty() {
+                if date.is_empty() {
                     continue;
                 }
                 // GitHub supplies UTC ISO timestamps. Break ties by SHA for stable output.

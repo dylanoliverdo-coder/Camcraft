@@ -46,6 +46,7 @@ pub mod patch;
 mod march;
 
 pub use eikonal::Renormalized;
+pub use march::LIGHT;
 pub use pack::{pack_cut, pack_field, pack_target, DistanceLattice, FieldLattice, LatticeMeta};
 pub use patch::{pack_cut_patch, CutPatch};
 
@@ -189,6 +190,20 @@ pub fn preview(
     h: u32,
     tol: f64,
 ) -> Result<Preview, StockError> {
+    preview_lit(stock, target, cam, march::LIGHT, w, h, tol)
+}
+
+/// [`preview`] with the lamp in direction `light`, in the stock's frame: a
+/// caller that shows the part turned keeps the lamp still over it.
+pub fn preview_lit(
+    stock: &SdfField,
+    target: Option<&SdfField>,
+    cam: &PreviewCamera,
+    light: Point3,
+    w: u32,
+    h: u32,
+    tol: f64,
+) -> Result<Preview, StockError> {
     let refuse = |s: &str| Err(StockError::Invalid(format!("preview: {s}")));
     if w == 0 || h == 0 {
         return refuse("frame size must be at least 1x1");
@@ -224,7 +239,7 @@ pub fn preview(
                     let i = (py as usize) * (w as usize) + px as usize;
                     pv.depth[i] = t;
                     pv.class[i] = deviation(target, p, tol);
-                    pv.shade[i] = march::shade(&mut eye, p);
+                    pv.shade[i] = march::shade(&mut eye, p, light);
                 }
                 Seen::Unreadable => pv.unresolved += 1,
                 Seen::Empty => {}

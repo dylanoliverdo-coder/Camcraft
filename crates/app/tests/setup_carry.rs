@@ -13,7 +13,8 @@
 //!
 //! Gate map (#317): covers app::stock_sim, sim::stock_sim (simulate_document, carry,
 //! incoming_body), app::setup_relative (transform_between),
-//! app::setup_align, app::commands (AlignPartToSetup, SetSetupRelative,
+//! app::setup_align, app::setup_stock, app::operation (material),
+//! app::commands (AlignPartToSetup, SetSetupRelative,
 //! CreateSetup, SetSetupMachine), app::setup_mount (machine_of).
 //! Lane shape (M4.4): all tests here run in seconds.
 
@@ -30,7 +31,7 @@ use camcraft_app::schema::Location;
 use camcraft_app::setup_align::AlignPreset;
 use camcraft_app::setup_stock::StockSource;
 use camcraft_app::stock::StockShape;
-use camcraft_app::stock_sim::{CARRY_MACHINE_CHANGE_REFUSAL, CARRY_TURN_REFUSAL, DEV_TOL, ProgramSim, incoming_body, simulate_document};
+use camcraft_app::stock_sim::{CARRY_MACHINE_CHANGE_REFUSAL, DEV_TOL, ProgramSim, incoming_body, simulate_document};
 use camcraft_app::tools::catalog;
 use camcraft_app::world::new_world;
 
@@ -38,6 +39,7 @@ const TOOL: &str = "EM-0400-2FL";
 
 fn face(cut_z: f64) -> OpParams {
     OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         tilt: None,
         blend_turns: false, blend_radius: None,
@@ -168,20 +170,17 @@ fn a_setup_linked_same_as_the_first_carries_the_body_unchanged() {
 }
 
 #[test]
-fn a_turn_the_lattice_cannot_carry_is_refused_by_name() {
+fn a_turn_off_the_quarter_turns_carries() {
+    // #5435: Setup2 holds the part turned 30 degrees about Z. Face2 reads
+    // the program ahead (#318): the stock Setup1 left is read again along
+    // the new tool axis, so Face2 generates and the program is judged.
     let (world, mut h) = document(30.0, 30.0, -2.0, 20.0, 16.0);
     second_setup(&world, &mut h);
     let skew = AlignPartToSetup::angles(&world, "Setup2", [0.0, 0.0, 30.0]).expect("30 degrees about Z");
     h.execute(&world, skew);
-    let op = CreateOperation::new(&world, "Face2", TOOL, SrcRef::Entity("part".into()), face(16.0)).expect("create");
-    h.execute(&world, op);
-    // #318: Face2 reads the program ahead, whose stock cannot be carried
-    // in - its generation is refused by name, never cut on a guess.
-    let err = GenerateOperation::new(&world, "Face2").err().expect("generation refused").to_string();
-    assert!(err.contains("from setup 'Setup1' into setup 'Setup2'") && err.contains(CARRY_TURN_REFUSAL), "{err}");
-    // The program cannot be judged either: Face2 never generated, so the
-    // walk refuses before it reaches the carry.
-    assert!(incoming_body(&world, "Setup2").is_err());
+    add_face(&world, &mut h, "Face2", 16.0);
+    incoming_body(&world, "Setup2").expect("carried through the turn");
+    simulate_document(&world).expect("judged");
 }
 
 #[test]
@@ -288,4 +287,50 @@ fn a_flip_about_a_centre_off_the_grid_carries_whole_cells() {
     assert!(near(d.cell, first.cell, 0.0) && (d.nx, d.ny) == (first.nx, first.ny));
     let sim = simulate_document(&world).expect("judged");
     assert!(sim.dev.max_gouge <= DEV_TOL, "no material shifted into the part: {}", sim.dev.max_gouge);
+}
+
+#[test]
+fn a_mark_cut_before_a_flip_keeps_its_credit_after_the_flip() {
+    let (world, mut h) = document(15.0, 12.0, -2.0, 20.0, 16.0);
+    // Shallow engrave on Setup1's top face (Z = 16.0 -> 15.7, 0.3 mm deep <= 2.0 mm tool radius).
+    let engrave = OpParams::Engrave {
+        clearance_z: Height::fixed(30.0),
+        top_z: Height::fixed(16.0),
+        bottom_z: Height::fixed(15.7),
+        stepdown: 1.0,
+        feed: 800.0,
+        plunge_feed: 250.0,
+        climb: true,
+        retract_z: None,
+        tilt: None,
+        picks: Default::default(),
+    };
+    let op = CreateOperation::new(&world, "Mark1", TOOL, SrcRef::Entity("part".into()), engrave).expect("engrave");
+    h.execute(&world, op);
+    h.execute(&world, GenerateOperation::new(&world, "Mark1").expect("gen Mark1"));
+
+    // Flip 180 deg about X in Setup2 (from_previous) and face the former bottom (now Z = 16.0).
+    second_setup(&world, &mut h);
+    h.execute(&world, AlignPartToSetup::preset(&world, "Setup2", AlignPreset::FlipX).expect("flip"));
+    add_face(&world, &mut h, "Face2", 16.0);
+
+    let sim = simulate_document(&world).expect("judged across flip");
+    assert_eq!(
+        sim.dev.gouge_cells, 0,
+        "Op1's declared Engrave mark must remain credited on the flipped floor (worst {:.3} mm at {:?})",
+        sim.dev.max_gouge, sim.dev.max_gouge_at
+    );
+
+    // Upright carry (quarter turn about Z in Setup3) also keeps both top and underside credits.
+    let s3 = CreateSetup::new(&world, Some("Setup3"), Some("Setup2")).expect("Setup3");
+    h.execute(&world, s3);
+    h.execute(&world, SetSetupStockSource::new(&world, "Setup3", StockSource::FromPrevious).expect("from prev"));
+    h.execute(&world, AlignPartToSetup::preset(&world, "Setup3", AlignPreset::TurnZ90).expect("turn z 90"));
+    add_face(&world, &mut h, "Face3", 16.0);
+    let sim3 = simulate_document(&world).expect("judged across flip + upright turn");
+    assert_eq!(
+        sim3.dev.gouge_cells, 0,
+        "Op1's mark must stay credited after flip + Z90 carry (worst {:.3} mm at {:?})",
+        sim3.dev.max_gouge, sim3.dev.max_gouge_at
+    );
 }

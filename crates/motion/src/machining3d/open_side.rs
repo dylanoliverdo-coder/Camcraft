@@ -61,6 +61,28 @@ pub fn open_sides(silhouette: &Region, r: f64, keep_out: &Region, stock: Option<
     Ok(silhouette.union(&band)?)
 }
 
+/// The stock outlines an open-sided 3D Pocket reads (#1950, #5445).
+#[derive(Clone, Copy, Debug)]
+pub struct OpenStock<'a> {
+    /// The outline the footprint's air band was grown from (`open_sides`):
+    /// the plan reads it for the rings and passes it starts in the air.
+    pub band: &'a Region,
+    /// An outline that is never smaller than the stock at any height (its
+    /// convex hull). A plunge that skips the plunge law - a ring level
+    /// entered from the air, a ring led in from the side - is proved clear
+    /// of this one: `band` can come from slices of the stock, which miss
+    /// what stands between two of them. `None`: no such plunge on a ring
+    /// level; each one takes the tool's own entry law.
+    pub clear: Option<&'a Region>,
+}
+
+impl<'a> OpenStock<'a> {
+    /// One outline for both readings: a prism's own outline.
+    pub fn prism(outline: &'a Region) -> Self {
+        Self { band: outline, clear: Some(outline) }
+    }
+}
+
 /// The Adaptive stock band in tool radii (plus [`OPEN_SLACK`]): the
 /// tool centre reaches a full radius past the stock, the air entry disc
 /// clear of it (issue #1950).

@@ -16,6 +16,11 @@ fn passes(ty: OpType) -> Harness<'static, ShellUi> {
     assert_eq!(h.state().state.op_ui.params.kind(), ty);
     h.get_by_label("Passes").click();
     h.run_steps(2);
+    // Ops proposal 3.1: a Pocket's corner relief waits behind Advanced.
+    if h.query_all_by_label(crate::egui_app::op_page::advanced::ADVANCED).count() > 0 {
+        h.get_all_by_label(crate::egui_app::op_page::advanced::ADVANCED).for_each(|n| n.click());
+        h.run_steps(2);
+    }
     h
 }
 

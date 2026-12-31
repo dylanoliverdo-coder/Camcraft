@@ -7,6 +7,7 @@
 use std::cell::Cell;
 
 use super::params::Pocket3DParams;
+use super::rest_standing::{StockNow, feed_axial, rest_top, standing};
 use super::shell::Field;
 
 use crate::cl::{MoveKind, PathBuilder, lattice};
@@ -15,6 +16,7 @@ use crate::geo2d::{Point2, Region};
 use crate::geometry::Point3;
 use crate::machining2d::{Seg, chord_clears, push_segs};
 use crate::plunge_law;
+use crate::stock_sim::Columns;
 
 /// The level a dive lands on, bundled once per iteration for the link
 /// and substitute arms: the cutter-center region, the level's planned
@@ -30,6 +32,16 @@ pub(super) struct LevelCtx<'a> {
     /// The offset shell's memory of the model; None on the plain
     /// ladder, where every tip is the plane itself.
     pub(super) field: Option<&'a Field>,
+    /// The stock this ladder run starts from, for the plunge law
+    /// ([`rest_top`]): the rest leg's post-coarse state, or the program
+    /// ahead's mask on the coarse run; None when neither is known.
+    pub(super) rest: Option<&'a Columns<'a>>,
+    /// `rest` is the program's own stock, whose lattice holds all of it, so
+    /// a column off the lattice is air. A rest leg's grid may span only the
+    /// footprint (nothing ahead), so off it nothing is proved.
+    pub(super) rest_whole: bool,
+    /// `rest` as this run's own moves leave it (#8610); None: not asked.
+    pub(super) now: Option<&'a StockNow>,
     /// The plane this level's descent traverses at (M11.2 D): clearance
     /// (every pre-M11.2 path), the retract plane, or - after a proved
     /// keep-down link - the level above itself.
@@ -46,21 +58,31 @@ pub(super) struct LevelCtx<'a> {
     /// The HSM plan's proved arc walks per pass (M11.4, `hsm`): `None`
     /// on every other strategy, where each pass walks its points.
     pub(super) arcs: Option<&'a [Vec<Seg>]>,
+    /// Per-pass cutting feed scale (`1.0` nominal, `< 1.0` near thin walls).
+    pub(super) feed_scales: &'a [f64],
+    /// Active pass's feed scale read by `cut` while walking a pass (`1.0` default).
+    pub(super) active_feed_scale: Cell<f64>,
 }
 
 /// Traverse to `to` at the level's plane: a rapid at `tz` - or, after a
 /// keep-down link (the tool stands at depth), a hop over at the retract
-/// plane and back down, never a rapid across at depth.
-pub(super) fn traverse(b: &mut PathBuilder, lvl: &LevelCtx, to: Point2) {
+/// plane and back down, stopping at `plunge_height` over the floor there
+/// (or at the retract plane if lower). Returns `true` when it hopped.
+pub(super) fn traverse(b: &mut PathBuilder, lvl: &LevelCtx, to: Point2) -> bool {
     let at = b.at();
     if at.x == to.x && at.y == to.y {
-        return;
+        return false;
     }
     if lvl.kept {
         b.push(MoveKind::Rapid, Point3::new(at.x, at.y, lvl.hop_z), None);
         b.push(MoveKind::Rapid, Point3::new(to.x, to.y, lvl.hop_z), None);
     }
-    b.push(MoveKind::Rapid, Point3::new(to.x, to.y, lvl.tz), None);
+    // #8610: over the stock that stands at `to` (the level above may not have cut there).
+    let tz = standing(b, lvl, &[to], 0.0, lvl.tz);
+    let h = lvl.p.links.approach.plunge_height;
+    let rapid_z = if lvl.kept && h > 0.0 && h.is_finite() { (tz + h).min(lvl.hop_z.max(tz)) } else { tz };
+    b.push(MoveKind::Rapid, Point3::new(to.x, to.y, rapid_z), None);
+    lvl.kept
 }
 
 impl LevelCtx<'_> {
@@ -90,7 +112,7 @@ fn hop_over_leg(b: &mut PathBuilder, lvl: &LevelCtx, q: Point2, zq: f64) {
     b.push(MoveKind::Rapid, Point3::new(at.x, at.y, lvl.hop_z), None);
     b.push(MoveKind::Rapid, Point3::new(q.x, q.y, lvl.hop_z), None);
     let h = lvl.p.links.approach.plunge_height;
-    let top = lvl.p.top_z;
+    let top = lvl.p.material_top();
     let hz = (top + h).min(lvl.hop_z.max(top));
     if h > 0.0 && hz.is_finite() && hz < b.at().z && hz > zq {
         b.push(MoveKind::Rapid, Point3::new(q.x, q.y, hz), None);
@@ -103,7 +125,7 @@ fn hop_over_leg(b: &mut PathBuilder, lvl: &LevelCtx, q: Point2, zq: f64) {
         lvl.p.tool_diameter * 0.5,
         q,
         zq,
-        top,
+        rest_top(lvl, q, zq, top),
         "a crossing hop",
     );
     b.push(MoveKind::Plunge, Point3::new(q.x, q.y, zq), Some(lvl.p.plunge_feed));
@@ -160,7 +182,7 @@ pub(super) fn feed_leg(b: &mut PathBuilder, lvl: &LevelCtx, to: Point2, extra: f
 /// split: a new vertex would need its own tip) is slowed whole, never
 /// faster than asked (a chord is at most the tool radius long).
 fn cut(b: &mut PathBuilder, lvl: &LevelCtx, q: Point2, zq: f64, split: bool) {
-    let feed = lvl.p.feed;
+    let feed = lvl.p.feed * lvl.active_feed_scale.get().clamp(0.1, 1.0);
     let left = lvl.settle.get();
     if left.is_nan() || left <= 0.0 {
         b.push(MoveKind::Feed, Point3::new(q.x, q.y, zq), Some(feed));
@@ -191,12 +213,16 @@ fn cut(b: &mut PathBuilder, lvl: &LevelCtx, q: Point2, zq: f64, split: bool) {
 
 /// The link from a dive that just finished at `d` up on plane `z` to
 /// the pass start `e`: feed it when the chord is proven (inside this
-/// level's center, crossing none of the level's planned paths), fly it
-/// over - hop, traverse, dive - when it is not. Shared by every entry
+/// level's center, crossing none of the level's planned paths and none
+/// of its feeds at this depth so far), fly it over - hop, traverse,
+/// dive - when it is not. Shared by every entry
 /// arm so the law reads once (the 3-D seat of the proof; the 2-D
 /// ladder runs the same law in `machining2d::levels`).
 pub(super) fn dive_link(b: &mut PathBuilder, lvl: &LevelCtx, d: Point2, e: Point2) {
-    if chord_clears(lvl.cen, d, e) && !chord_hits_plan(d, e, lvl.passes) {
+    // A restart's link can cross a join this level already fed; a shell
+    // leg hops each crossing chord itself (`feed_leg`).
+    let fed = lvl.field.is_none() && crate::machining2d::seg_crosses_prior(d, e, lvl.z, lvl.z, b.moves());
+    if chord_clears(lvl.cen, d, e) && !chord_hits_plan(d, e, lvl.passes) && !fed {
         feed_leg(b, lvl, e, 0.0);
     } else {
         // M11.3: the second dive is named, never silent.
@@ -216,21 +242,22 @@ pub(super) fn dive_link(b: &mut PathBuilder, lvl: &LevelCtx, d: Point2, e: Point
 }
 
 /// The axial feed onto `xy`'s tip (M11.3): a rapid first to the plunge
-/// height over the top of the cut - air by the generator's contract -
+/// height over the top of the material (the carried stock's top where it
+/// stands over Top Z, #4749) - air by the generator's contract -
 /// held under the retract plane, then the feed.
 pub(super) fn plunge_from_top(b: &mut PathBuilder, lvl: &LevelCtx, xy: Point2, feed: f64) {
     let z = lvl.tip(xy, 0.0);
     let h = lvl.p.links.approach.plunge_height;
-    let top = lvl.p.top_z;
-    let hz = (top + h).min(lvl.hop_z.max(top));
+    let top = lvl.p.material_top();
+    let hz = standing(b, lvl, &[xy], 0.0, (top + h).min(lvl.hop_z.max(top)));
     if h > 0.0 && hz.is_finite() && hz < b.at().z && hz > z {
         b.push(MoveKind::Rapid, Point3::new(xy.x, xy.y, hz), None);
     }
     // The centre-cutting law (`plunge_law`): the top of the cut is the
     // highest the material can stand, so the check errs to solid.
     let cc = lvl.p.links.approach.center_cutting;
-    plunge_law::guard(b, cc, lvl.p.tool_diameter * 0.5, xy, z, top, "a plunge");
-    b.push(MoveKind::Plunge, Point3::new(xy.x, xy.y, z), Some(feed));
+    plunge_law::guard(b, cc, lvl.p.tool_diameter * 0.5, xy, z, rest_top(lvl, xy, z, top), "a plunge");
+    feed_axial(b, lvl, xy, z, feed);
 }
 
 /// The entry arm's honorable failure (M8.1): the stated motion could
@@ -260,8 +287,9 @@ pub(super) fn substituted_dive(b: &mut PathBuilder, lvl: &LevelCtx, e: Point2, a
             b.note(format!(
                 "entry: {why} - the floor has no dive room either; dived at the pass start"
             ));
-            traverse(b, lvl, e);
-            b.push(MoveKind::Rapid, Point3::new(e.x, e.y, lvl.tz), None);
+            if !traverse(b, lvl, e) {
+                b.push(MoveKind::Rapid, Point3::new(e.x, e.y, lvl.tz), None);
+            }
             plunge_from_top(b, lvl, e, pf);
             None
         }
@@ -342,15 +370,18 @@ fn seg_reach(a: Point2, b: Point2, c: Point2) -> f64 {
 /// level rides its proved arcs (M11.4) on the plain ladder once the
 /// engagement limit's settling stretch is spent; the points otherwise.
 pub(super) fn walk_pass(b: &mut PathBuilder, pass: &[Point2], lvl: &LevelCtx, pi: usize, skip_first: bool) {
+    let scale = lvl.feed_scales.get(pi).copied().unwrap_or(1.0).clamp(0.1, 1.0);
     if skip_first
         && lvl.field.is_none()
         && lvl.settle.get() <= 0.0
         && let Some(segs) = lvl.arcs.and_then(|a| a.get(pi))
     {
-        push_segs(b, segs, lvl.z, lvl.p.feed);
+        push_segs(b, segs, lvl.z, lvl.p.feed * scale);
         return;
     }
+    let prev_scale = lvl.active_feed_scale.replace(scale);
     for q in pass.iter().skip(if skip_first { 1 } else { 0 }) {
         feed_leg(b, lvl, *q, 0.0);
     }
+    lvl.active_feed_scale.set(prev_scale);
 }

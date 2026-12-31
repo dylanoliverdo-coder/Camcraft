@@ -92,11 +92,18 @@ pub(super) fn sample_engagement(top: impl Fn(Point2) -> Option<f64>, from: Point
 /// strategy's nominal load, that is what runs at the programmed feed,
 /// and only the peaks (full bites, corners, the first ring of a
 /// level) are slowed. Never faster, never past the programmed feed -
-/// within tool limits, where the op's feed word is the limit. The
+/// within tool limits, where the op's feed word is the limit. A move
+/// with a slower feed of its own (the ring law of an adaptive level, a
+/// thin wall, the settling stretch) keeps it as its top: the pass writes
+/// the lower of the two. The
 /// geometry is untouched: same moves, same order, same points; a
 /// law test pins that. Vertical feeds (plunges, ramps, helices) keep
 /// their `plunge_feed`/`feed` as assigned - axial engagement is a
 /// different curve we do not model here (decision, RECOMMENDED).
+/// The sim sweeps each move with the tip that the level fit reads
+/// (`links.approach.tool_corner`, #6182): a ball or a bull nose leaves
+/// its cusps standing for the next read, and a corner of 0 is the flat
+/// sweep as before.
 pub fn optimize_feed(
     path: &Toolpath,
     facets: &[Triangle],
@@ -124,7 +131,9 @@ pub fn optimize_feed(
                 ),
             ));
         }
-        dex.subtract_flat(m, r, CHORD_TOL)?;
+        // #6182: the tip that the level fit reads (0 is the flat call),
+        // so a ball or a bull nose leaves its cusps for the next read.
+        dex.subtract_tip(m, r, p.links.approach.tool_corner, CHORD_TOL)?;
     }
     if !bites.is_empty() {
         // The anchor is the median of the *loaded* bites only: an
@@ -148,7 +157,8 @@ pub fn optimize_feed(
             };
             for &(i, a) in &bites {
                 let ratio = if a <= EPS { 1.0 } else { (median / a).clamp(FFO_FLOOR, 1.0) };
-                moves[i].feed = Some(p.feed * ratio);
+                let own = moves[i].feed.unwrap_or(p.feed);
+                moves[i].feed = Some(own.min(p.feed * ratio));
             }
         }
     }
@@ -161,6 +171,8 @@ pub fn optimize_feed(
         probes: path.probes.clone(),
         breaks: path.breaks.clone(),
         plasma: path.plasma.clone(),
+        skipped: path.skipped,
+        lost: path.lost.clone(),
     };
     if !out.all_finite() {
         return Err(GenError::Invalid("feed modulation broke the finite horizon".into()));
@@ -228,12 +240,14 @@ pub(super) fn refuse_posed(moves: &[Move]) -> Result<(), GenError> {
     }
 }
 
-/// Lower `dex` by every move of `moves` with the upright flat tool of
-/// radius `r`, after [`refuse_posed`] - the only way motion subtracts.
-pub(super) fn subtract_upright(dex: &mut Stock, moves: &[Move], r: f64) -> Result<(), GenError> {
+/// Lower `dex` by every move of `moves` with the upright tool of radius
+/// `r` and corner radius `c` (0 is a flat end), after [`refuse_posed`].
+/// #4967: `c` is the tip that the level fit reads, so a ball never takes
+/// the material that only a flat end reaches.
+pub(super) fn subtract_upright(dex: &mut Stock, moves: &[Move], r: f64, c: f64) -> Result<(), GenError> {
     refuse_posed(moves)?;
     for m in moves {
-        dex.subtract_flat(m, r, CHORD_TOL)?;
+        dex.subtract_tip(m, r, c, CHORD_TOL)?;
     }
     Ok(())
 }

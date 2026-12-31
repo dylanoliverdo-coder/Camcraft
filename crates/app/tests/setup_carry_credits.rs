@@ -1,6 +1,8 @@
 //! #1806: retained verdicts credit only the earlier setup's declared cuts.
+//! #7130: a declared cut is credited in a later setup that holds the part
+//! the same way, and only while its cut is in the block that is judged.
 //! Provenance: our own finished-block fixtures and cached-path fault injection.
-//! Gate map: covers app::stock_sim (carry::walk, simulate_document, marks).
+//! Gate map: covers app::stock_sim (carry::walk, simulate_document, carry_credits).
 
 use camcraft_app::commands::{
     AddTool, AlignPartToSetup, CreateOperation, CreateSetup, GenerateOperation, History,
@@ -21,6 +23,7 @@ const MILL: &str = "EM-0600-4FL";
 
 fn face(z: f64) -> OpParams {
     OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None, stepover: 3.0,
         clearance_z: Height::fixed(50.0), cut_z: Height::fixed(z), top_z: None,
         stepdown: None, feed: 1200.0, plunge_feed: 300.0, climb: true,
@@ -41,6 +44,7 @@ fn params(kind: OpType) -> OpParams {
             top_z: Height::fixed(16.0), bottom_z: Height::fixed(15.7),
             stepdown: 1.0, feed: 800.0, plunge_feed: 200.0, climb: true, tilt: None,
             picks: Default::default(),
+            edge: None,
         },
         _ => operation::retype_params(&face(16.0), kind.ordinal()),
     }
@@ -52,6 +56,14 @@ fn add_op(world: &World, h: &mut History, name: &str, tool: &str, params: OpPara
 }
 
 fn job(kind: OpType, excess: f64, side_on: bool) -> World {
+    let (world, mut h) = first_setup(kind, excess, side_on);
+    second_setup(&world, &mut h, side_on);
+    world
+}
+
+/// Setup1 with one declared cut, clean on its own; `excess` then cuts it
+/// that much deeper than it declares.
+fn first_setup(kind: OpType, excess: f64, side_on: bool) -> (World, History) {
     let world = new_world();
     let mut h = History::default();
     h.execute(&world, ImportModel::from_mesh("part", cube(Point3::new(-30.0, -30.0, 0.0), Point3::new(30.0, 30.0, 16.0))));
@@ -90,19 +102,22 @@ fn job(kind: OpType, excess: f64, side_on: bool) -> World {
         }
         e.entity_view(&world).set(schema::Toolpath::new(cached.path, cached.warnings));
     }
-    h.execute(&world, CreateSetup::new(&world, None, Some("Setup1")).expect("Setup2"));
+    (world, h)
+}
+
+fn second_setup(world: &World, h: &mut History, side_on: bool) {
+    h.execute(world, CreateSetup::new(world, None, Some("Setup1")).expect("Setup2"));
     let turn = if side_on {
-        AlignPartToSetup::angles(&world, "Setup2", [-90.0, 0.0, 0.0]).expect("side-on")
+        AlignPartToSetup::angles(world, "Setup2", [-90.0, 0.0, 0.0]).expect("side-on")
     } else {
-        AlignPartToSetup::preset(&world, "Setup2", AlignPreset::FlipX).expect("flip")
+        AlignPartToSetup::preset(world, "Setup2", AlignPreset::FlipX).expect("flip")
     };
-    h.execute(&world, turn);
+    h.execute(world, turn);
     if !side_on {
-        h.execute(&world, SetSetupStockSource::new(&world, "Setup2", StockSource::Own).expect("new block"));
+        h.execute(world, SetSetupStockSource::new(world, "Setup2", StockSource::Own).expect("new block"));
     }
-    let top = parts_facets_in(&world, Some("Setup2")).iter().flat_map(|t| [t.a.z, t.b.z, t.c.z]).fold(f64::NEG_INFINITY, f64::max);
-    add_op(&world, &mut h, "Face2", MILL, face(top));
-    world
+    let top = parts_facets_in(world, Some("Setup2")).iter().flat_map(|t| [t.a.z, t.b.z, t.c.z]).fold(f64::NEG_INFINITY, f64::max);
+    add_op(world, h, "Face2", MILL, face(top));
 }
 
 fn clean(kind: OpType, side_on: bool) {
@@ -214,4 +229,77 @@ fn retained_top_credit_preserves_the_underside_gouge() {
     assert_eq!(dev.gouge_cells, underside.gouge_cells, "count only the real underside damage");
     assert!((dev.gouge_volume - underside.gouge_volume).abs() < 1e-6);
     assert!(!dev.is_clean(), "retained underside damage cannot be clean");
+}
+
+/// The same toolpath as `Cut1`, under an operation that declares nothing.
+fn cut_the_marks_path(world: &World, op: &str) {
+    let cut = model::find_by_name(world, "Cut1").expect("first op");
+    let path = model::toolpath_of(world, &cut).expect("mark path");
+    model::find_by_name(world, op).expect("later op").entity_view(world).set(path);
+}
+
+/// `Setup3` back in Setup1's hold with a Face, on its own `new_block` or
+/// on the body Setup2 leaves (the rule for a different hold).
+fn back_to_the_first_hold(world: &World, h: &mut History, new_block: bool) {
+    h.execute(world, CreateSetup::new(world, None, Some("Setup2")).expect("Setup3"));
+    h.execute(world, AlignPartToSetup::preset(world, "Setup3", AlignPreset::AsModelled).expect("turn back"));
+    if new_block {
+        h.execute(world, SetSetupStockSource::new(world, "Setup3", StockSource::Own).expect("new block"));
+    }
+    add_op(world, h, "Face3", MILL, face(16.0));
+}
+
+#[test]
+fn a_declared_cut_stays_credited_in_a_datum_copy_with_an_operation() {
+    // #7130: the copy clips the same block in the same coordinates, so
+    // the cut is in the judged stock. Its excess is still a gouge.
+    for kind in [OpType::Engrave, OpType::Trace, OpType::Chamfer2D, OpType::Deburr] {
+        for excess in [0.0, 0.3] {
+            let (world, mut h) = first_setup(kind, excess, false);
+            h.execute(&world, CreateSetup::new(&world, None, Some("Setup1")).expect("Setup2"));
+            add_op(&world, &mut h, "Face2", MILL, face(16.0));
+            let dev = simulate_document(&world).expect("two setup verdict").dev;
+            assert!((dev.max_gouge - excess).abs() < 1e-6, "{kind:?} cut {excess} too deep: worst {} at {:?}", dev.max_gouge, dev.max_gouge_at);
+            assert_eq!(dev.gouge_cells > 0, excess > 0.0, "{kind:?} cut {excess} too deep: {} cell(s)", dev.gouge_cells);
+            let out = std::env::temp_dir().join(format!("camcraft-carry-credits-{kind:?}-{excess}-{}.nc", std::process::id()));
+            let posted = camcraft_app::posting::post_setup(&world, &out).map(|_| ());
+            let _ = std::fs::remove_file(&out);
+            assert_eq!(posted.is_ok(), excess == 0.0, "{kind:?} cut {excess} too deep: {posted:?}");
+        }
+    }
+}
+
+#[test]
+fn a_mark_in_a_block_left_behind_cannot_credit_the_same_hold_on_a_new_block() {
+    // The review of #7273: Setup3 holds the part as Setup1 does, on its
+    // own new block. Setup1's mark is not cut in that block, so a Face
+    // along the mark's path gouges it.
+    let world = job(OpType::Trace, 0.0, false);
+    let mut h = History::default();
+    back_to_the_first_hold(&world, &mut h, true);
+    assert_eq!(simulate_document(&world).expect("clean").dev.gouge_cells, 0, "the job is clean before the bad cut");
+    cut_the_marks_path(&world, "Face3");
+    let dev = simulate_document(&world).expect("three setup verdict").dev;
+    assert!(dev.gouge_cells > 0, "Setup1's mark forgave a gouge in Setup3's block");
+    assert!((dev.max_gouge - 0.3).abs() < 1e-6, "the uncredited cut: {}", dev.max_gouge);
+}
+
+#[test]
+fn a_mark_cannot_credit_a_gouge_in_a_flipped_second_setup() {
+    let world = job(OpType::Trace, 0.0, false);
+    cut_the_marks_path(&world, "Face2");
+    let dev = simulate_document(&world).expect("two setup verdict").dev;
+    assert!(dev.gouge_cells > 0, "Setup1's mark forgave a gouge in the flipped setup");
+}
+
+#[test]
+fn a_mark_stays_credited_when_the_same_body_is_flipped_and_flipped_back() {
+    // The body is carried through both turns, so the mark is in it.
+    let world = job(OpType::Trace, 0.0, false);
+    let mut h = History::default();
+    h.execute(&world, SetSetupStockSource::new(&world, "Setup2", StockSource::FromPrevious).expect("carry"));
+    h.execute(&world, GenerateOperation::new(&world, "Face2").expect("regenerate on the carried stock"));
+    back_to_the_first_hold(&world, &mut h, false);
+    let dev = simulate_document(&world).expect("three setup verdict").dev;
+    assert_eq!(dev.gouge_cells, 0, "worst {} at {:?}", dev.max_gouge, dev.max_gouge_at);
 }

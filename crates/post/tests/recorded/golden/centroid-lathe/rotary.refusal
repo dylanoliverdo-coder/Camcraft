@@ -1,0 +1,7 @@
+; centroid-lathe.cps refused rotary: 6 warning(s), the program is never released
+warning: operation Index: rotary, tilted, or live-tool C-axis motion is not supported in Centroid CNC12 lathe v1
+warning: operation Index: rotary, tilted, or live-tool C-axis motion is not supported in Centroid CNC12 lathe v1
+warning: operation Index: rotary, tilted, or live-tool C-axis motion is not supported in Centroid CNC12 lathe v1
+warning: operation Index: rotary, tilted, or live-tool C-axis motion is not supported in Centroid CNC12 lathe v1
+warning: operation Index: rotary, tilted, or live-tool C-axis motion is not supported in Centroid CNC12 lathe v1
+warning: operation Index: rapid leaves every meridian (X=20, Y=20) - milling work is refused on Centroid CNC12 lathe

@@ -21,7 +21,9 @@ pub enum BreakProfile {
 
 /// A finite cap swept along a polyline. The actual part clips the cap:
 /// at across coordinate s, only 0 <= inward <= profile_depth(s) is
-/// declared. End planes stop at the selected segment endpoints.
+/// declared. End planes stop at the selected segment endpoints. Where
+/// two flat caps follow each other at a vertex, the corner between
+/// their end planes is declared too (`edge_volume_joint`, #5636, #5943).
 #[derive(Clone, Debug, PartialEq)]
 pub struct EdgeBreakVolume {
     pub width: f64,
@@ -84,6 +86,19 @@ impl EdgeBreakVolume {
         let mut spans = Vec::new();
         for (seg, f) in edge.windows(2).zip(&self.frames) {
             self.column_spans(seg[0], seg[1], *f, depth, top, &mut spans);
+        }
+        let n = self.frames.len();
+        if self.profile == BreakProfile::Flat && edge.len() == n + 1 {
+            let ring = n >= 3 && {
+                let d = edge[n] - edge[0];
+                d.x.hypot(d.y).hypot(d.z) <= GAP
+            };
+            for i in 0..n {
+                let j = if i + 1 < n { i + 1 } else { 0 };
+                if j > i || ring {
+                    self.joint_spans((edge[i], edge[i + 1], self.frames[i]), (edge[j], edge[j + 1], self.frames[j]), depth, top, &mut spans);
+                }
+            }
         }
         // Each span is used at its certain part only: it joins where even
         // its latest possible start is within GAP of material already
@@ -199,16 +214,16 @@ impl EdgeBreakVolume {
 
 /// The certain part of one column interval inside a cap: its latest
 /// possible start and its earliest possible end, as depths below the top.
-struct Span {
-    start: f64,
-    end: f64,
+pub(super) struct Span {
+    pub(super) start: f64,
+    pub(super) end: f64,
 }
 
 fn unit(v: [f64; 3]) -> bool {
     v.iter().all(|x| x.is_finite()) && (dot(v, v) - 1.0).abs() <= 1e-9
 }
 
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(super) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
@@ -222,28 +237,29 @@ fn sag(s: f64, radius: f64) -> f64 {
 /// largest roundoff an interval end may carry before its segment is
 /// refused. An absolute length: it does not grow with world position,
 /// width or depth.
-const GAP: f64 = 1e-9;
+pub(super) const GAP: f64 = 1e-9;
 
 /// Roundoff of a three-term dot product of a rounded difference, with margin.
 const ROUND: f64 = 16.0 * f64::EPSILON;
 
 /// Size of the terms summed in `dot(q, v)`: what its roundoff scales with.
 /// `q` is the offset from the edge to the column, so this is local.
-fn reach(q: [f64; 3], v: [f64; 3]) -> f64 {
+pub(super) fn reach(q: [f64; 3], v: [f64; 3]) -> f64 {
     (q[0] * v[0]).abs() + (q[1] * v[1]).abs() + (q[2] * v[2]).abs()
 }
 
 /// Column heights inside one slab, each end with a bound on its roundoff.
-struct Slab {
-    lo: f64,
-    hi: f64,
-    lo_error: f64,
-    hi_error: f64,
+#[derive(Clone, Copy)]
+pub(super) struct Slab {
+    pub(super) lo: f64,
+    pub(super) hi: f64,
+    pub(super) lo_error: f64,
+    pub(super) hi_error: f64,
 }
 
 /// Heights where `min <= value + rate * h <= max`. `None` outside the
 /// slab, or where the answer is too uncertain to grant credit.
-fn slab(value: f64, reach: f64, rate: f64, min: f64, max: f64) -> Option<Slab> {
+pub(super) fn slab(value: f64, reach: f64, rate: f64, min: f64, max: f64) -> Option<Slab> {
     if !value.is_finite() || !reach.is_finite() {
         return None;
     }

@@ -53,7 +53,9 @@ impl CutIndex {
             return idx; // no finite chord: nothing ever clears
         }
         let span = (x1 - x0).max(y1 - y0);
-        let cell = (2.0 * r).max(span / MAX_SIDE).max(1e-3);
+        // #9327: a cell files each chord in reach of any of its points. At the
+        // tool's width that was six times the chords that reach one of them.
+        let cell = r.max(span / MAX_SIDE).max(1e-3);
         let nx = (((x1 - x0) / cell).ceil() as usize).clamp(1, MAX_SIDE as usize + 1);
         let ny = (((y1 - y0) / cell).ceil() as usize).clamp(1, MAX_SIDE as usize + 1);
         idx.cell = cell;
@@ -97,17 +99,7 @@ impl CutIndex {
     /// ascending (deepest plane first). Outside the grid no chord
     /// reaches q, so the list is empty there.
     pub(super) fn near(&self, q: Point2, from: usize) -> impl Iterator<Item = usize> + '_ {
-        let inside = self.nx > 0
-            && q.x >= self.x0
-            && q.y >= self.y0
-            && q.x <= self.x0 + self.nx as f64 * self.cell
-            && q.y <= self.y0 + self.ny as f64 * self.cell;
-        let (a, b): (&[usize], &[usize]) = if inside {
-            let (ix, iy) = self.cell_of(q.x, q.y);
-            (self.cells.get(iy * self.nx + ix).map_or(&[][..], |v| v.as_slice()), &self.wide)
-        } else {
-            (&[], &[])
-        };
+        let (a, b) = self.lists(q);
         let mut i = a.partition_point(|&k| k < from);
         let mut j = b.partition_point(|&k| k < from);
         std::iter::from_fn(move || match (a.get(i), b.get(j)) {
@@ -125,5 +117,66 @@ impl CutIndex {
             }
             (None, None) => None,
         })
+    }
+
+    /// The indices of [`Self::near`] from `from` up to, not with, `end`, descending.
+    pub(super) fn near_down(&self, q: Point2, from: usize, end: usize) -> impl Iterator<Item = usize> + '_ {
+        let cut = |l: &'_ [usize]| (l.partition_point(|&k| k < from), l.partition_point(|&k| k < end));
+        let (a, b) = self.lists(q);
+        let ((a0, a1), (b0, b1)) = (cut(a), cut(b));
+        let (mut a, mut b) = (a.get(a0..a1).unwrap_or(&[]), b.get(b0..b1).unwrap_or(&[]));
+        std::iter::from_fn(move || {
+            let list = if a.last() > b.last() { &mut a } else { &mut b };
+            let (&k, rest) = list.split_last()?;
+            *list = rest;
+            Some(k)
+        })
+    }
+
+    /// The chords filed for q's cell, and the wide ones: two ascending lists. Both are empty outside the grid.
+    fn lists(&self, q: Point2) -> (&[usize], &[usize]) {
+        let inside = self.nx > 0
+            && q.x >= self.x0
+            && q.y >= self.y0
+            && q.x <= self.x0 + self.nx as f64 * self.cell
+            && q.y <= self.y0 + self.ny as f64 * self.cell;
+        if inside {
+            let (ix, iy) = self.cell_of(q.x, q.y);
+            (self.cells.get(iy * self.nx + ix).map_or(&[][..], |v| v.as_slice()), &self.wide)
+        } else {
+            (&[], &[])
+        }
+    }
+
+    /// Every chord index whose cell box overlaps the capsule of radius `d`
+    /// about `a -> b`. Contains every chord that can reach any point in the
+    /// capsule; the caller filters by move index, height and exact reach.
+    pub(super) fn near_capsule(&self, a: Point2, b: Point2, d: f64) -> Vec<usize> {
+        if self.nx == 0 || self.ny == 0 || !d.is_finite() {
+            return Vec::new();
+        }
+        let d = d.max(0.0);
+        let (ix0, iy0) = self.cell_of(a.x.min(b.x) - d, a.y.min(b.y) - d);
+        let (ix1, iy1) = self.cell_of(a.x.max(b.x) + d, a.y.max(b.y) + d);
+        let reach = d + self.cell * std::f64::consts::FRAC_1_SQRT_2;
+        let reach2 = reach * reach;
+        let mut out = Vec::new();
+        for iy in iy0..=iy1 {
+            for ix in ix0..=ix1 {
+                let centre = Point2::new(
+                    self.x0 + (ix as f64 + 0.5) * self.cell,
+                    self.y0 + (iy as f64 + 0.5) * self.cell,
+                );
+                if dist2_seg(centre, a, b) <= reach2
+                    && let Some(list) = self.cells.get(iy * self.nx + ix)
+                {
+                    out.extend_from_slice(list);
+                }
+            }
+        }
+        out.extend_from_slice(&self.wide);
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 }

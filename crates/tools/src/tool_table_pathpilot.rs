@@ -156,7 +156,10 @@ fn parse_data_row(
 
     let name = if desc.is_empty() { format!("Tool T{number}") } else { desc.to_owned() };
     let tool = tool_from_description(&name, dia_mm, max_rpm, unit, line_no)?;
-    if let Some(why) = tool.why_not_sane() {
+    // #7153: the PathPilot format has no pitch column, so a thread-mill
+    // row imports with its pitch not set; the operation that uses the
+    // mill asks for the pitch. Every other rule still refuses.
+    if let Some(why) = tool.why_not_sane_with_the_pitch_unknown() {
         return Err(format!("PathPilot row {line_no} tool '{name}': {why}"));
     }
     Ok(Some(ToolTableEntry { number, name, tool }))
@@ -186,6 +189,15 @@ pub(crate) fn export(rows: &[ToolTableExportRow<'_>], unit: Unit) -> Result<Stri
             return Err(format!(
                 "tool '{}': {} cannot be exported to a PathPilot mill tool table",
                 row.name, row.tool.kind
+            ));
+        }
+        // #3372: the table holds a description and a diameter, no tool
+        // type and no tip radius, so a flat or ball tip has nowhere to go.
+        if crate::taper::is_unread_tip(row.tool) {
+            return Err(format!(
+                "tool '{}': a {} with a {} tip cannot be exported to a PathPilot mill tool table - \
+                 its rows hold a description and a diameter, not the tip; use .camtools",
+                row.name, row.tool.kind, row.tool.tip_form
             ));
         }
         if !(1..=MAX_TOOL_NUMBER).contains(&row.number) {
@@ -231,6 +243,7 @@ fn same_geometry(a: &crate::tools::Tool, b: &crate::tools::Tool) -> bool {
         (a.holder_len, b.holder_len),
     ];
     a.kind == b.kind
+        && a.tip_form == b.tip_form
         && a.center_cutting == b.center_cutting
         && a.thread_hand == b.thread_hand
         && a.orientation == b.orientation

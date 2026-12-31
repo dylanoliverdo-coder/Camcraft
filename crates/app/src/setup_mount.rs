@@ -31,7 +31,7 @@ use flecs_ecs::prelude::World;
 
 use crate::machine::Machine;
 use crate::model;
-use crate::schema::{MachineDef, PostRef};
+use crate::schema::{ActiveSetup, MachineDef, Name, PostRef, SetupDef};
 use crate::setup;
 
 /// The document's machine as stored (the singleton), what setups that
@@ -60,6 +60,21 @@ pub fn machine_of(world: &World, declared: Option<&str>) -> (String, Option<Mach
     }
 }
 
+/// Borrow the machine a declared setup context mounts without cloning
+/// the document singleton on the common path.
+pub fn with_machine_of<R>(
+    world: &World,
+    declared: Option<&str>,
+    mut f: impl FnMut(Option<&Machine>) -> R,
+) -> R {
+    if let Some(own) = own_machine(world, declared) {
+        return f(own.machine.as_ref());
+    }
+    world
+        .try_get::<&MachineDef>(|d| f(d.machine.as_ref()))
+        .unwrap_or_else(|| f(None))
+}
+
 /// The post a declared setup context runs: its own, else the document's.
 #[must_use]
 pub fn post_of(world: &World, declared: Option<&str>) -> PostRef {
@@ -78,6 +93,19 @@ pub fn kind_of_setup(world: &World, declared: Option<&str>) -> crate::machine::K
     world
         .try_get::<&MachineDef>(|d| crate::machine::kind(d.machine.as_ref()))
         .unwrap_or(crate::machine::Kind::Mill)
+}
+
+/// Whether the machine of a declared setup context states a rotary axis:
+/// only then can it turn the part or lean the tool, which the multi-axis
+/// kinds need. No machine states none. Reads the singleton without a clone,
+/// as [`kind_of_setup`] does; the ribbon asks on each frame.
+#[must_use]
+pub fn has_rotary(world: &World, declared: Option<&str>) -> bool {
+    let turns = |m: Option<&Machine>| m.is_some_and(|m| m.axes.iter().any(|a| a.rotary));
+    if let Some(own) = own_machine(world, declared) {
+        return turns(own.machine.as_ref());
+    }
+    world.try_get::<&MachineDef>(|d| turns(d.machine.as_ref())).unwrap_or(false)
 }
 
 /// The setup's own machine, `None` when it follows the document.
@@ -165,4 +193,53 @@ pub fn program_mounts(world: &World, by_post: bool) -> Vec<Mount> {
         }
     }
     out
+}
+
+/// The machine files that the document uses (#6570), with the facts that
+/// decide them: the stored active setup, the document's machine path, and
+/// each setup's name, order and own machine path. A view keeps one and asks
+/// [`MachineUse::holds`] on each frame, so a still frame reads nothing again.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MachineUse {
+    /// The path of the active setup's machine (`""` - none).
+    pub mounted: String,
+    /// The document's machine, then each setup's own.
+    pub paths: Vec<String>,
+    active: Option<String>,
+    document: String,
+    setups: Vec<(String, Option<u32>, Option<String>)>,
+}
+
+impl MachineUse {
+    /// Read the facts from `world`.
+    #[must_use]
+    pub fn read(world: &World) -> Self {
+        let document = document_machine(world).0;
+        let mut setups = Vec::new();
+        world.each_entity::<(&Name, &SetupDef)>(|_, (name, def)| {
+            setups.push((name.0.clone(), def.order, def.machine.as_ref().map(|m| m.path.clone())));
+        });
+        let own = setups.iter().filter_map(|(_, _, path)| path.clone());
+        let paths = std::iter::once(document.clone()).chain(own).filter(|p| !p.is_empty()).collect();
+        Self { mounted: crate::machine::of(world).0, paths, active: setup::stored_active(world), document, setups }
+    }
+
+    /// Whether `world` still states the same facts. Compares in place:
+    /// nothing is copied.
+    #[must_use]
+    pub fn holds(&self, world: &World) -> bool {
+        let active = world.try_get::<&ActiveSetup>(|a| a.0 == self.active).unwrap_or(self.active.is_none());
+        let document = world.try_get::<&MachineDef>(|d| d.path == self.document).unwrap_or(self.document.is_empty());
+        if !(active && document) {
+            return false;
+        }
+        let (mut at, mut same) = (0usize, true);
+        world.each_entity::<(&Name, &SetupDef)>(|_, (name, def)| {
+            same &= self.setups.get(at).is_some_and(|(n, order, path)| {
+                *n == name.0 && *order == def.order && path.as_deref() == def.machine.as_ref().map(|m| m.path.as_str())
+            });
+            at += 1;
+        });
+        same && at == self.setups.len()
+    }
 }

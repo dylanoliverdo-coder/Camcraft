@@ -84,6 +84,6 @@ impl State {
             Draft::None => {}
         }
         let words = crate::egui_app::align_text(setup_align::stored(&self.world, &setup));
-        self.status = format!("{setup} {done}: {words}");
+        *self.status = format!("{setup} {done}: {words}");
     }
 }

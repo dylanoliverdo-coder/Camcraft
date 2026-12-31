@@ -13,10 +13,11 @@
 //! line "CLI: headless project processing and regression runs".
 //! Clean-room, public sources only.
 
+use crate::cli_run::process_script;
+pub(crate) use crate::cli_run::report;
 use crate::posting;
 use crate::script;
 
-use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "\
@@ -24,12 +25,13 @@ camcraft-cli - CamCraft headless batch lane (clean-room)
 
 USAGE:
     camcraft-cli script   <job.js|job.camscript>
-    camcraft-cli process  <job.camproj> [-o <out.nc>] [--cps <name|file.cps>]
-    camcraft-cli mcp      [--connect <host:port>]
+    camcraft-cli process  <job.cc> [-o <out.nc>] [--cps <name|file.cps>]
+    camcraft-cli sim-job  <job.cc> [--setup <name>] -o <directory>
+    camcraft-cli mcp      [--allow-post-save | --connect <host:port>]
     camcraft-cli help
     camcraft-cli version
     camcraft-cli <command> --help    the flags of one command
-    camcraft-cli --ui [--window <pid|project>] <call <tool> [<json>] | mcp | windows>
+    camcraft-cli --ui [--window <pid|project>] <call <tool> [<json>] | script <job.js> | mcp | windows>
     camcraft-cli --skill <folder|claude|copilot> install [--dir <path>] [--user] [--force]
 
 COMMANDS:
@@ -37,6 +39,7 @@ COMMANDS:
               cam.d.ts types them; every world write rides the commands)
     process   headless project processing: load, generate, and - with
               -o - post; verify's verdict is the exit code
+    sim-job   write one setup's sim job (part, stock, tools, planned paths)
     export-agie-inspection    write one zero-step Classic 2S inspection setup
     mcp       a Model Context Protocol server on stdio (JSON-RPC 2.0):
               an AI agent drives one headless document through tools;
@@ -53,7 +56,8 @@ AI SKILL:
               Code, GitHub Copilot or a folder (camcraft-cli --skill --help)
 
 A clean run prints its logs, then the last verb's JSON answer on
-stdout; refusals print on stderr. Exit: 0 stood, 1 refused, 2 usage.
+stdout; refusals print on stderr. A refused post also prints its
+findings as one JSON line on stdout. Exit: 0 stood, 1 refused, 2 usage.
 ";
 
 /// Per-command usage (`camcraft-cli <command> --help` or `-h`): printed
@@ -75,44 +79,52 @@ Exit: 0 stood, 1 refused, 2 usage.
 ";
 
 const PROCESS_USAGE: &str = "\
-camcraft-cli process <job.camproj> [-o <out.nc>] [--cps <name|file.cps>] [--post-option <k=v>]...
+camcraft-cli process <job.cc> [-o <out.nc>] [--cps <name|file.cps>] [--post-option <k=v>]... [--planner <v1|v2>]
 
     headless project processing: load, generate, and - with -o - post;
-    verify's verdict is the exit code
+    verify's verdict is the exit code. The JSON answer is verify's
+    report; with -o its post_findings lists the post's own warnings. A
+    refused post prints {reason, findings} as one JSON line instead
 
 ARGUMENTS:
-    <job.camproj>     the project to bring current
+    <job.cc>          the project to bring current
 
 OPTIONS:
     -o, --out <out.nc>          post the program to this file
     --cps <name|file.cps>       the post to use (takes effect with -o)
     --post-option <k=v>         override a post script option (repeatable; with -o)
+    --planner <v1|v2>           the planner of this run (default v1; v2: DEBUGGING V2 PATHS)
     -h, --help                  print this usage and exit 0
 
 Exit: 0 stood, 1 refused, 2 usage.
 ";
 
 const MCP_USAGE: &str = "\
-camcraft-cli mcp [--connect <host:port> | reference | prompt]
+camcraft-cli mcp [--allow-post-save | --connect <host:port> | reference | prompt | --schemas]
 
     a Model Context Protocol server on stdio (JSON-RPC 2.0): an AI agent
     drives one headless document through tools. Stdout carries the
     protocol, so --help prints here and does not start the server.
 
 OPTIONS:
+    --allow-post-save       let the agent save post scripts (.cps) in the
+                            user posts folder; without it save_post_script
+                            is refused, as a post script writes the G-code
     --connect <host:port>   bridge stdio to a running app started with
                             --mcp-port (the agent drives the open window)
     reference               print the Markdown tool reference, generated
                             from the live tool table, and exit 0
     prompt                  print the compact prompt for a local model
                             (rules and one line per tool), and exit 0
+    --schemas               print each tool with its input and output
+                            schemas as one JSON document, and exit 0
     -h, --help              print this usage and exit 0
 
 Exit: 0 stood, 1 session ended with an error, 2 usage.
 ";
 
 const AGIE_INSPECTION_USAGE: &str = "\
-camcraft-cli export-agie-inspection <job.camproj> <operation> <new-directory>
+camcraft-cli export-agie-inspection <job.cc> <operation> <new-directory>
 
     Export one nominal 10 mm die opening with a 3 mm threading hole and zero working steps.
     Physical stock XY is unknown. Native length and width are zero.
@@ -125,9 +137,10 @@ OPTIONS:
 /// text. The one list `command_usage` reads and the help test walks,
 /// so a lane added here is checked and a lane added elsewhere is
 /// caught by the test's cross-check against the top-level COMMANDS.
-pub const HELP_LANES: [(&str, &str); 6] = [
+pub const HELP_LANES: [(&str, &str); 7] = [
     ("script", SCRIPT_USAGE),
     ("process", PROCESS_USAGE),
+    ("sim-job", crate::cli_exports::SIM_JOB_USAGE),
     ("mcp", MCP_USAGE),
     ("export-agie-inspection", AGIE_INSPECTION_USAGE),
     ("--ui", crate::cli_ui::UI_USAGE),
@@ -144,58 +157,6 @@ fn command_usage(cmd: &str) -> Option<&'static str> {
         .iter()
         .find(|(name, _)| *name == cmd)
         .map(|(_, text)| *text)
-}
-
-/// The process lane's generated job: the verbs a headless project
-/// run always means, spelled exactly as a hand-written script would.
-/// No second code path: the CLI's project processing IS a script run.
-fn process_script(
-    proj: &Path,
-    out: Option<&Path>,
-    cps: Option<&str>,
-    post_options: &Map<String, Value>,
-) -> String {
-    let mut opts = json!({ "to": out.map(|p| p.display().to_string()) });
-    if let Some(c) = cps {
-        opts["cps"] = json!(c);
-    }
-    if !post_options.is_empty() {
-        opts["options"] = Value::Object(post_options.clone());
-    }
-    let mut s = format!(
-        "cam.load({});\ncam.generate();\n",
-        json!(proj.display().to_string())
-    );
-    if out.is_some() {
-        s.push_str(&format!("cam.post({opts});\n"));
-    }
-    s.push_str("cam.verify()");
-    s
-}
-
-/// One finished run on the streams: logs, then the parked answer
-/// (stdout), refusals (stderr). The returned code is the verdict.
-fn report(out: &script::ScriptOutcome, post_requested: bool) -> i32 {
-    for line in &out.logs {
-        println!("{line}");
-    }
-    for line in &out.errors {
-        eprintln!("camcraft-cli: {line}");
-    }
-    if !out.result.is_null() {
-        println!("{}", out.result);
-    }
-    if !out.ok {
-        return 1;
-    }
-    // No post asked for: the verify report is the verdict, and a
-    // stale or gated job does not exit clean (verify is a question,
-    // the CLI's contract is the answer).
-    if !post_requested && out.result.get("ok") == Some(&json!(false)) {
-        eprintln!("camcraft-cli: the job is not clean - see the verify report");
-        return 1;
-    }
-    0
 }
 
 /// The argv entry: `main` hands this everything after the program
@@ -218,7 +179,7 @@ pub fn run(args: &[String]) -> i32 {
         "--ui" => crate::cli_ui::run(&args[1..]),
         // #3751 part 2: write the AI agent skill for this CLI.
         "--skill" => crate::cli_skill::run(&args[1..]),
-        // Any position: `process x.camproj --help` answers too. Checked
+        // Any position: `process x.cc --help` answers too. Checked
         // before the lane parses, so no lane starts (or reads stdin).
         lane => match command_usage(lane) {
             Some(text) if args[1..].iter().any(|a| a == "--help" || a == "-h") => {
@@ -228,7 +189,8 @@ pub fn run(args: &[String]) -> i32 {
             _ => match lane {
                 "script" => lane_script(&args[1..]),
                 "process" => lane_process(&args[1..]),
-                "export-agie-inspection" => lane_agie_inspection(&args[1..]),
+                "sim-job" => crate::cli_exports::sim_job(&args[1..]),
+                "export-agie-inspection" => crate::cli_exports::agie_inspection(&args[1..]),
                 "mcp" => lane_mcp(&args[1..]),
                 other => {
                     eprintln!("camcraft-cli: unknown command {other:?} (try help)");
@@ -239,17 +201,7 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-fn lane_agie_inspection(args: &[String]) -> i32 {
-    let [project, operation, directory] = args else {
-        eprintln!("Use export-agie-inspection <job.camproj> <operation> <new-directory>");
-        return 2;
-    };
-    let call = json!({"operation":operation, "directory":directory});
-    let source = format!("cam.load({});\ncam.call(\"export_agie_inspection\", {call})", json!(project));
-    report(&script::run(&source), true)
-}
-
-fn read_source(path: &Path) -> Option<String> {
+pub(crate) fn read_source(path: &Path) -> Option<String> {
     match std::fs::read_to_string(path) {
         Ok(s) => Some(s),
         Err(e) => {
@@ -281,6 +233,7 @@ fn lane_process(args: &[String]) -> i32 {
     let mut out: Option<PathBuf> = None;
     let mut cps: Option<String> = None;
     let mut post_opt_specs: Vec<String> = Vec::new();
+    let mut planner: Option<&str> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -303,19 +256,19 @@ fn lane_process(args: &[String]) -> i32 {
                     eprintln!("camcraft-cli: --post-option needs key=value");
                     return 2;
                 };
-                match spec.split_once('=') {
-                    Some((k, _)) if !k.trim().is_empty() => {}
-                    Some(_) => {
-                        eprintln!("camcraft-cli: --post-option key must not be empty in '{spec}'");
-                        return 2;
-                    }
-                    None => {
-                        eprintln!("camcraft-cli: --post-option expects key=value, got '{spec}'");
-                        return 2;
-                    }
+                if let Err(e) = posting::split_cli_post_option(spec) {
+                    eprintln!("camcraft-cli: {e}");
+                    return 2;
                 }
                 post_opt_specs.push(spec.clone());
             }
+            "--planner" => match it.next().map(String::as_str) {
+                Some(p @ ("v1" | "v2")) => planner = Some(p),
+                _ => {
+                    eprintln!("camcraft-cli: --planner needs v1 or v2");
+                    return 2;
+                }
+            },
             other if other.starts_with('-') => {
                 eprintln!("camcraft-cli: unknown option {other:?} (try help)");
                 return 2;
@@ -330,11 +283,11 @@ fn lane_process(args: &[String]) -> i32 {
         }
     }
     let Some(path) = proj else {
-        eprintln!("camcraft-cli: process needs a .camproj project");
+        eprintln!("camcraft-cli: process needs a .cc (or .camproj) project");
         return 2;
     };
-    if path.extension().is_none_or(|e| !e.eq_ignore_ascii_case("camproj")) {
-        eprintln!("camcraft-cli: {} is not a .camproj project", path.display());
+    if !crate::project::extension::is_project_path(&path) {
+        eprintln!("camcraft-cli: {} is not a .cc or .camproj project", path.display());
         return 2;
     }
     if out.is_none() && !post_opt_specs.is_empty() {
@@ -348,7 +301,7 @@ fn lane_process(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let source = process_script(&path, out.as_deref(), cps.as_deref(), &post_options);
+    let source = process_script(&path, out.as_deref(), cps.as_deref(), &post_options, planner);
     report(&script::run(&source), out.is_some())
 }
 
@@ -356,15 +309,14 @@ fn lane_process(args: &[String]) -> i32 {
 /// may print on stdout; a broken pipe or unreadable input ends the
 /// session with exit 1 and the reason on stderr.
 fn lane_mcp(args: &[String]) -> i32 {
+    let mut server = crate::mcp::Server::new();
     match args {
         [] => {}
-        // #1947: the generated agent docs, from the same tool table.
-        [word] if word == "reference" => {
-            print!("{}", crate::mcp::catalog::reference_markdown());
-            return 0;
-        }
-        [word] if word == "prompt" => {
-            print!("{}", crate::mcp::catalog::local_prompt());
+        // #4688: the person who starts the server opts in to post file writes.
+        [flag] if flag == "--allow-post-save" => server.allow_post_save(),
+        // #1947, #4445: the generated agent docs and schemas, from the same tool table.
+        [word] if crate::mcp::catalog::document(word).is_some() => {
+            print!("{}", crate::mcp::catalog::document(word).unwrap_or_default());
             return 0;
         }
         // #183: bridge stdio to a running app's live session.
@@ -378,12 +330,12 @@ fn lane_mcp(args: &[String]) -> i32 {
             };
         }
         _ => {
-            eprintln!("camcraft-cli: mcp takes no arguments, --connect <host:port>, reference or prompt");
+            eprintln!("camcraft-cli: mcp takes no arguments, --allow-post-save, --connect <host:port>, reference, prompt or --schemas");
             return 2;
         }
     }
     // #3035: the stdin reader runs on its own thread, so it takes a Send handle.
-    match crate::mcp::serve(std::io::BufReader::new(std::io::stdin()), std::io::stdout().lock()) {
+    match crate::mcp::serve_with(server, std::io::BufReader::new(std::io::stdin()), std::io::stdout().lock()) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("camcraft-cli: mcp session ended: {e}");

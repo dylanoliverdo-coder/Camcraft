@@ -15,9 +15,11 @@ use crate::geometry::{Point3, Triangle};
 
 use super::halves::chords;
 
-/// Samples per chord are capped: a corrupt chord of huge length costs a
-/// bounded walk, never a hang.
-const MAX_SAMPLES: usize = 4096;
+/// Samples per chord (`MAX_SAMPLES`) and total samples per `Cover`
+/// (`MAX_TOTAL_SAMPLES`) are capped: a corrupt chord or path of huge
+/// length costs a bounded walk and bounded memory, never a hang or OOM.
+const MAX_SAMPLES: usize = 1_000_000;
+const MAX_TOTAL_SAMPLES: usize = 2_000_000;
 /// The station x angle grid of the reach reading: fixed, so its cost
 /// does not grow with the path.
 const MAX_STATIONS: usize = 48;
@@ -35,10 +37,21 @@ impl Cover {
     pub(super) fn of(base: &Toolpath, r: f64, d: f64) -> Cover {
         let d = if d.is_finite() && d > 1e-6 { d } else { 1.0 };
         let mut cover = Cover { d, map: HashMap::new() };
+        let mut total = 0usize;
         for m in base.moves.iter().filter(|m| m.kind == MoveKind::Feed) {
             for (a, b) in chords(m) {
+                let remaining = MAX_TOTAL_SAMPLES.saturating_sub(total);
+                if remaining == 0 {
+                    return cover;
+                }
                 let len = (b - a).dot(b - a).sqrt();
-                let n = if len.is_finite() { ((2.0 * len / d).ceil() as usize).clamp(1, MAX_SAMPLES) } else { 1 };
+                // #3658: scale sample count with chord length up to MAX_SAMPLES and MAX_TOTAL_SAMPLES.
+                let n = if len.is_finite() {
+                    ((2.0 * len / d).ceil() as usize).clamp(1, MAX_SAMPLES.min(remaining))
+                } else {
+                    1
+                };
+                total += n + 1;
                 for i in 0..=n {
                     let t = i as f64 / n as f64;
                     let c = Point3::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t + r);

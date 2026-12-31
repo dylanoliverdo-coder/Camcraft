@@ -34,7 +34,7 @@ fn part_on_setups_page() -> Harness<'static, ShellUi> {
         st.drain_actions();
         crate::actions::frame_all(st);
         st.drain_actions();
-        crate::actions::target(st, UiTarget::SetupNode("Setup1".into(), crate::state::SetupPage::Settings));
+        crate::actions::target(st, UiTarget::Wcs);
     }
     h.run_steps(3);
     h
@@ -83,6 +83,8 @@ fn mark_centres(st: &State) -> Vec<egui::Pos2> {
 #[test]
 fn both_points_of_a_two_point_axis_stay_marked_on_the_users_part() {
     let mut h = part_on_setups_page();
+    h.get_by_label("+Y by Two points").scroll_to_me();
+    h.run_steps(4);
     h.get_by_label("+Y by Two points").click();
     h.run();
     assert!(crate::axis_pick::collecting(&h.state().state), "+Y by Two points arms the pick");

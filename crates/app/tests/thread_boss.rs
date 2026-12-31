@@ -10,7 +10,7 @@
 //! handbook thread milling; our own fixtures.
 //!
 //! Gate map (M4.4): covers app::operation (thread_boss, thread_entry,
-//! thread_op, material::detect_holes), camcraft_motion::drilling (recognize_bosses),
+//! thread_op, material::detect_holes, wcs_yaw), camcraft_motion::drilling (recognize_bosses),
 //! camcraft_motion::machining2d (thread_mill), app::commands (operation gates),
 //! app::posting, app::project (params DTO).
 //! Lane shape (M4.4): all tests here run in seconds.
@@ -31,7 +31,10 @@ use camcraft_app::posting;
 use camcraft_app::world::new_world;
 
 use thread_support::boss::*;
-use thread_support::{MULTI, SINGLE, assert_clean, blocking};
+use thread_support::{
+    DRILL_FLOOR, MULTI, R_M8, SINGLE, assert_clean, bare_world, blocking, catalog_tool, drill_ahead, regen_paired,
+    tap_drill_for, thread,
+};
 
 /// Create "Thread1" and generate it: the refusal's words, or empty.
 fn try_thread(world: &World, history: &mut History, tool: &str, params: OpParams) -> String {
@@ -73,6 +76,34 @@ fn status(world: &World, name: &str) -> OpStatus {
 fn thread_params(world: &World) -> OpParams {
     let e = model::find_by_name(world, "Thread1").expect("op");
     model::operation_of(world, &e).expect("operation").params
+}
+
+/// #8954: turn the work offset `deg` degrees about Z, origin (7, 5).
+/// Call this before the drill or the roughing is generated.
+fn turn_wcs(world: &World, history: &mut History, deg: f64) {
+    use camcraft_app::commands::SetWcsOrigin;
+    use camcraft_app::geometry::quat_from_euler;
+    use camcraft_app::schema::Location;
+    let placement = Location {
+        pos: Point3::new(7.0, 5.0, 0.0),
+        rot: quat_from_euler(0.0, 0.0, deg.to_radians()),
+    };
+    history.execute(world, SetWcsOrigin::new(world, placement).expect("turn the WCS about Z"));
+}
+
+/// An internal thread on the disc (the model entity is "disc", not "stud").
+fn try_disc(world: &World, history: &mut History) -> String {
+    let params = thread(R_M8, None, ThreadHand::Right, true);
+    let op = CreateOperation::new(world, "Thread1", MULTI, SrcRef::Entity("disc".into()), params);
+    history.execute(world, op.expect("an undrilled thread is a valid operation to make"));
+    regen_paired(world, history, "Drill1");
+    match GenerateOperation::new(world, "Thread1") {
+        Ok(cmd) => {
+            history.execute(world, cmd);
+            String::new()
+        }
+        Err(e) => e.to_string(),
+    }
 }
 
 #[test]
@@ -323,4 +354,46 @@ fn the_external_flag_edits_undoes_and_round_trips_the_project_file() {
     camcraft_app::project::load(&loaded, &path).expect("load");
     let _ = std::fs::remove_file(&path);
     assert_eq!(thread_params(&loaded), params);
+}
+
+#[test]
+fn a_turned_wcs_threads_a_cleared_boss_and_refuses_an_uncleared_one() {
+    // #8954: the turn is set before the roughing. A cleared boss still threads.
+    // An uncleared boss is still refused by name.
+    for deg in [30.0, 90.0] {
+        let (world, mut history) = stud_bare(stud(4.0, Vec::new()));
+        turn_wcs(&world, &mut history, deg);
+        clear_around(&world, &mut history, SHOULDER, 0.0);
+        let msg = try_thread(&world, &mut history, MULTI, external(vec![boss(4.0)], None, ThreadHand::Right, true));
+        assert_eq!(msg, "", "a {deg} degree WCS still threads the cleared boss: {msg}");
+        assert_eq!(status(&world, "Thread1"), OpStatus::Ok);
+        assert_clean(&world);
+
+        let (world, mut history) = stud_bare(stud(4.0, Vec::new()));
+        turn_wcs(&world, &mut history, deg);
+        let msg = try_thread(&world, &mut history, MULTI, external(vec![boss(4.0)], None, ThreadHand::Right, true));
+        assert!(msg.contains("the boss at (0.000, 0.000) is not cleared"), "{deg}: {msg}");
+        assert_eq!(status(&world, "Thread1"), OpStatus::Never);
+    }
+}
+
+#[test]
+fn a_turned_wcs_threads_a_drilled_hole_and_refuses_an_undrilled_one() {
+    // The internal row lives in this file: thread_entry.rs is at the line cap,
+    // and a new file under tests/ is shared input to every app suite.
+    for deg in [30.0, 90.0] {
+        let (world, mut history) = bare_world(R_M8, &[(MULTI, catalog_tool(MULTI))]);
+        turn_wcs(&world, &mut history, deg);
+        drill_ahead(&world, &mut history, tap_drill_for(R_M8), DRILL_FLOOR);
+        let msg = try_disc(&world, &mut history);
+        assert_eq!(msg, "", "a {deg} degree WCS still threads the drilled hole: {msg}");
+        assert_eq!(status(&world, "Thread1"), OpStatus::Ok);
+        assert_clean(&world);
+
+        let (world, mut history) = bare_world(R_M8, &[(MULTI, catalog_tool(MULTI))]);
+        turn_wcs(&world, &mut history, deg);
+        let msg = try_disc(&world, &mut history);
+        assert!(msg.contains("the hole at (0.000, 0.000) is not drilled yet"), "{deg}: {msg}");
+        assert_eq!(status(&world, "Thread1"), OpStatus::Never);
+    }
 }

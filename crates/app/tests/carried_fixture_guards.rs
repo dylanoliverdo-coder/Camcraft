@@ -8,9 +8,10 @@
 //! the box.
 //! Provenance: our own geometry.
 //!
-//! Gate map (#1530): covers app::fixture_carried (mesh_penetration,
-//! penetration), sim::fixture_mesh::column (steel_on_line),
-//! sim::fixture_mesh::prism (steel_in_prism).
+//! Gate map (#1530, #8432): covers app::fixture_carried (mesh_penetration,
+//! penetration), app::fixture_carried_mesh (mesh_penetration,
+//! mesh_penetration_within, MESH_VISIT_BUDGET), sim::fixture_mesh::column
+//! (steel_on_line), sim::fixture_mesh::prism (steel_in_prism).
 //! Lane shape (M4.4): all tests here run in milliseconds.
 
 use camcraft_app::fixture::FixtureBox;

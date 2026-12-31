@@ -7,7 +7,7 @@
 
 use egui::{Event, Key, Modifiers, Vec2};
 use egui_kittest::kittest::{NodeT, Queryable};
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 
 use camcraft_app::commands::ImportModel;
 use camcraft_app::geometry::{Point3, cube, feature, quat_rotate_point};
@@ -346,4 +346,21 @@ fn both_picked_points_keep_their_markers() {
     h.run();
     let two = crate::interact::selection_feature_lines(h.state()).len();
     assert_eq!(two, 2 * one, "two points: two crosses, the second as visible as the first");
+}
+
+/// #6302: each Primary option writes its own axis into the draft.
+#[test]
+fn each_primary_option_writes_its_own_axis() {
+    let mut h = harness();
+    h.get_by_label("Pick +Y edge").click();
+    h.run();
+    let (edge, _) = front_top_edge(h.state());
+    crate::axis_pick::take(h.state_mut(), edge);
+    h.run();
+    let primary = |h: &Harness<'static, State>| h.state().axis_pick.as_ref().map(|d| d.axes.primary);
+    assert_eq!(primary(&h), Some(InPlaneAxis::Y), "Primary starts on +Y");
+    h.pick_choice("Primary axis", "+X");
+    assert_eq!(primary(&h), Some(InPlaneAxis::X), "+X");
+    h.pick_choice("Primary axis", "+Y");
+    assert_eq!(primary(&h), Some(InPlaneAxis::Y), "+Y");
 }

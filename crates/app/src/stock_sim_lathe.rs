@@ -80,26 +80,8 @@ fn arcs_about(axis: &LatheAxis, m: &crate::cl::Move) -> bool {
     (n.x * d[0] + n.y * d[1] + n.z * d[2]).abs() > 1e-9
 }
 
-/// What a turning op's plan carries into the field: the footprint
-/// its moves sweep and the spindle line it revolves about.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LathePlan {
-    pub profile: LatheProfile,
-    pub axis: LatheAxis,
-}
-
-impl LathePlan {
-    /// The footprint's finest cutting feature, the radius the display
-    /// cell law (`auto_cell`) sizes the picture by: the nose, or half
-    /// a blade's band.
-    #[must_use]
-    pub fn feature(&self) -> f64 {
-        match self.profile {
-            LatheProfile::Nose { radius } => radius,
-            LatheProfile::Blade { width, .. } | LatheProfile::Thread { width, .. } | LatheProfile::Form { width, .. } => 0.5 * width,
-        }
-    }
-}
+// #2268: the plan is plain data the playback in camcraft-sim holds.
+pub use camcraft_sim::stock_sim::LathePlan;
 
 /// The footprint `tool` cuts with: `None` for a tool that is no
 /// turning steel. `pub(crate)`: #369's holder law credits the same cut.
@@ -154,10 +136,41 @@ pub(crate) fn lathe_plan(
     // arcs) is no meridian chord: it is refused here by name, never
     // as a "skewed chord" deep in the field walk (the law above).
     if moves.iter().any(|m| arcs_about(&axis, m)) {
-        return Err(match profile {
-            LatheProfile::Thread { .. } => format!("{name}: {LATHE_THREAD_REFUSAL}"),
-            _ => format!("{name}: {LATHE_HELIX_REFUSAL}"),
+        return Err(if matches!(profile, LatheProfile::Thread { .. })
+            || matches!(op.params, crate::operation::OpParams::Threading { .. })
+        {
+            format!("{name}: {LATHE_THREAD_REFUSAL}")
+        } else {
+            format!("{name}: {LATHE_HELIX_REFUSAL}")
         });
     }
     Ok(Some(LathePlan { profile, axis }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #8424: a blade the rack accepts is a blade outline the lathe
+    /// stock field can build, and the field's refusal of a corner over
+    /// half the width or the height is the rack's refusal too.
+    #[test]
+    fn a_sane_blade_is_a_blade_outline_the_field_builds() {
+        let (_, base) = crate::tools::catalog().into_iter().find(|(n, _)| *n == "GT-0300").expect("the 3 mm blade");
+        let mut judged = 0;
+        for width in [1.0, 2.0, 3.0, 4.0] {
+            for corner_r in [0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5] {
+                for flute_len in [0.5, 1.0, 2.0, 3.0, 8.0] {
+                    let t = Tool { diameter: 20.0, width, corner_r, flute_len, ..base.clone() };
+                    let outline = profile_of(&t).expect("a blade profile").validate();
+                    assert_eq!(t.is_sane(), outline.is_ok(), "{t:?}: rack {:?}, field {outline:?}", t.why_not_sane());
+                    judged += 1;
+                }
+            }
+        }
+        assert_eq!(judged, 160);
+        for (name, t) in crate::tools::catalog().into_iter().filter(|(_, t)| t.kind == ToolKind::Groove) {
+            assert!(profile_of(&t).expect("a blade profile").validate().is_ok(), "{name}");
+        }
+    }
 }

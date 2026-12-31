@@ -1,0 +1,130 @@
+# Build Windows portable zip and Inno Setup installer (#5844).
+# Optional code-signing secrets are passed by name (never secrets: inherit);
+# absent, scripts/sign.ps1 prints a notice and produces unsigned packages.
+name: Build Windows
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref (branch, tag, or commit SHA) to build (empty for caller ref)
+        required: false
+        type: string
+        default: ''
+      runner:
+        description: Runner label(s) as JSON (string or array)
+        required: false
+        type: string
+        default: '"windows-latest"'
+    secrets:
+      CAMCRAFT_SIGN_CERT_BASE64:
+        required: false
+      CAMCRAFT_SIGN_CERT_PASSWORD:
+        required: false
+    outputs:
+      version:
+        description: Version read from the built post.exe binary
+        value: ${{ jobs.build.outputs.version }}
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Git ref (branch, tag, or commit SHA) to build (empty for dispatched ref)
+        required: false
+        type: string
+        default: ''
+      runner:
+        description: Runner label(s) as JSON (string or array)
+        required: false
+        type: string
+        default: '"windows-latest"'
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ fromJSON(inputs.runner || '"windows-latest"') }}
+    permissions:
+      contents: read
+    env:
+      RUSTC_WRAPPER: sccache
+      CARGO_INCREMENTAL: "0"
+      SCCACHE_GHA_ENABLED: "true"
+    outputs:
+      version: ${{ steps.zip.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.21.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binaries
+        shell: bash
+        run: cargo build --release -p camcraft-ui -p camcraft-app -p camcraft-post -p camcraft-simview
+      - name: Sign release binaries (no-op without a certificate secret)
+        shell: pwsh
+        # Optional repository secrets: CAMCRAFT_SIGN_CERT_BASE64 (a PFX,
+        # base64-encoded) and CAMCRAFT_SIGN_CERT_PASSWORD. Absent, sign.ps1
+        # prints "unsigned: no certificate configured" and the release goes
+        # on. The PFX exists only in RUNNER_TEMP and is deleted below.
+        env:
+          CAMCRAFT_SIGN_CERT_BASE64: ${{ secrets.CAMCRAFT_SIGN_CERT_BASE64 }}
+          CAMCRAFT_SIGN_CERT_PASSWORD: ${{ secrets.CAMCRAFT_SIGN_CERT_PASSWORD }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ($env:CAMCRAFT_SIGN_CERT_BASE64) {
+            $pfx = Join-Path $env:RUNNER_TEMP "camcraft-sign.pfx"
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CAMCRAFT_SIGN_CERT_BASE64))
+            $env:CAMCRAFT_SIGN_CERT_PATH = $pfx
+            "CAMCRAFT_SIGN_CERT_PATH=$pfx" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          }
+          & scripts/sign.ps1 -Path target/release/camcraft-ui.exe, target/release/camcraft-cli.exe, target/release/camcraft-sim.exe, target/release/post.exe
+          if ($LASTEXITCODE -ne 0) { throw "sign.ps1 exited with $LASTEXITCODE" }
+      - name: Assemble portable zip
+        id: zip
+        shell: bash
+        # The layout lives once, in xtask (xtask/src/release_pack.rs, #752):
+        # the same staging `cargo xtask release` uses locally. The version's
+        # single truth is the binary we ship - xtask reads it from post.exe
+        # --version - and goes to $GITHUB_OUTPUT (version, stage, zip) and
+        # $GITHUB_ENV (CAMCRAFT_VERSION) for the steps below.
+        run: |
+          cargo xtask package --bin-dir target/release --out dist
+          ls dist
+      - name: Build installer (Inno Setup, same staged tree as the zip)
+        shell: pwsh
+        # windows-latest ships Inno Setup 6; -Required makes a missing ISCC
+        # an error here (locally it is a named skip). With the certificate
+        # secret set, installer.ps1 has ISCC sign the setup exe and the
+        # uninstaller it embeds through sign.ps1 (CAMCRAFT_SIGN_CERT_PATH
+        # comes from GITHUB_ENV, the password from this step's env).
+        env:
+          CAMCRAFT_SIGN_CERT_PASSWORD: ${{ secrets.CAMCRAFT_SIGN_CERT_PASSWORD }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          & scripts/installer.ps1 -Version $env:CAMCRAFT_VERSION -Stage "${{ steps.zip.outputs.stage }}" -Required
+          if ($LASTEXITCODE -ne 0) { throw "installer.ps1 exited with $LASTEXITCODE" }
+          Get-ChildItem dist
+      - name: Remove the signing certificate from the runner
+        if: always()
+        shell: pwsh
+        run: |
+          if ($env:CAMCRAFT_SIGN_CERT_PATH -and (Test-Path $env:CAMCRAFT_SIGN_CERT_PATH)) {
+            Remove-Item -Force $env:CAMCRAFT_SIGN_CERT_PATH
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portable-zip
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: dist/*-setup.exe
+          if-no-files-found: error
+          retention-days: 7

@@ -37,7 +37,9 @@ fn the_stock_export_refuses_by_name_and_writes_nothing_without_stock() {
     let path = std::env::temp_dir().join(format!("camcraft-no-stock-{}.stl", std::process::id()));
     state.pending.push_back(crate::state::CommandKind::ExportStockFile(path.clone()));
     state.drain_actions();
-    assert!(state.status.starts_with("stock export refused:"), "{}", state.status);
+    assert!(state.status.starts_with("stock export refused"), "{}", *state.status);
+    assert!(state.area_reason_off_bar("Export"), "the reason is in the Issues store, not on the bar");
+    assert!(state.issues_view.reasons.get("Export").is_some_and(|r| r == "no operations to post"), "{:?}", state.issues_view.reasons);
     assert!(!path.exists(), "a refusal writes no file");
 }
 

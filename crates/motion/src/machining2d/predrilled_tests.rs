@@ -28,7 +28,7 @@ fn motion(holes: &[PreHole]) -> Motion {
 fn served(passes: &[Vec<Point2>], hole: Point2) -> bool {
     let r = area();
     let cen = Cert::Region(&r);
-    let l = Lvl { cen: &cen, passes, pass: &passes[0], walk: None, mat_top: 0.0 };
+    let l = Lvl { cen: &cen, passes, pass: &passes[0], walk: None, mat_top: 0.0, lift_mat_top: 0.0 };
     entry(&l, -4.0, &motion(&[PreHole { at: hole, floor: -10.0 }])).is_some()
 }
 

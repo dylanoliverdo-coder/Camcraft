@@ -120,11 +120,18 @@ fn every_rows_remove_button_is_in_reach_at_the_default_window_size() {
         assert_eq!(hovered(&harness), Some(chips[i].sel.clone()), "remove button of row {i}");
     }
     // Clicking the face row's button removes the face pick, as it does at
-    // any width.
+    // any width. The document has the face and the chain here: a contour takes
+    // no vertex, and the document refuses the edits that it cannot hold.
+    let two: Vec<_> = harness.state().state.op_ui.geo.iter().take(2).cloned().collect();
+    let st = &mut harness.state_mut().state;
+    st.discard_page_edits();
+    st.run(CommandKind::SetOperationGeometry { name: "Contour1".into(), items: two });
+    harness.run_steps(2);
+    assert_eq!(harness.state().state.op_ui.geo.len(), 2, "{}", *harness.state().state.status);
     harness.get_all_by_label("×").min_by(|a, b| a.rect().min.y.total_cmp(&b.rect().min.y)).expect("a remove button").click();
     harness.run_steps(2);
     let left: Vec<_> = harness.state().state.op_ui.geo.iter().map(|g| g.feature.clone()).collect();
-    assert_eq!(left.len(), 2, "one pick removed: {left:?}");
+    assert_eq!(left.len(), 1, "one pick removed: {left:?}");
     assert!(!left.contains(&chips[0].sel.feature), "the face row's pick is the one removed");
 }
 

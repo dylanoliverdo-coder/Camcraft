@@ -17,7 +17,7 @@ use crate::interact::push_line;
 use crate::state::State;
 
 /// Outline colour: a faint steel blue that stays behind the toolpaths.
-pub(crate) const ENVELOPE_RGB: [f32; 3] = [0.35, 0.55, 0.70];
+pub(crate) const ENVELOPE_RGB: [f32; 3] = crate::egui_app::theme::LineInks::DARK_GROUND.envelope;
 /// Segments of a lathe envelope's end circles.
 const RING_SEGMENTS: usize = 48;
 

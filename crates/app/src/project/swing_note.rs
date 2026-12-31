@@ -11,11 +11,9 @@
 use super::ProjectFile;
 use crate::posting::index_swing::{RotaryLine, rotary_line};
 
-/// One note per embedded machine (the document's, then each setup's own)
-/// holding a rotary whose index could swing the work up (any line but a
-/// vertical one: a level, leaning or unknown line) whose kind - turning
-/// the work or the tool - the file never stated.
-pub(super) fn notes(file: &ProjectFile) -> Vec<String> {
+/// Each machine that the project file embeds with its owner in words: the
+/// document's, then each setup's own.
+pub(super) fn embedded_machines(file: &ProjectFile) -> Vec<(String, &crate::machine::Machine)> {
     let mut machines: Vec<(String, &crate::machine::Machine)> = Vec::new();
     if let Some(m) = &file.machine {
         machines.push(("the document".to_owned(), &m.machine));
@@ -26,6 +24,13 @@ pub(super) fn notes(file: &ProjectFile) -> Vec<String> {
         }
     }
     machines
+}
+
+/// One note per embedded machine holding a rotary whose index could swing
+/// the work up (any line but a vertical one: a level, leaning or unknown
+/// line) whose kind - turning the work or the tool - the file never stated.
+pub(super) fn notes(file: &ProjectFile) -> Vec<String> {
+    embedded_machines(file)
         .into_iter()
         .filter_map(|(owner, m)| {
             let unknown: Vec<&str> = m

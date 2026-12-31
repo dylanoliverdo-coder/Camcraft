@@ -2,13 +2,15 @@
 //! import waits on `state.step_units_ask`. The file states no length unit,
 //! so the user states the unit that it was drawn in; the answer goes
 //! through the command queue (`CommandKind::ResolveStepUnits`) and imports
-//! the file again in that unit. Escape or a click on the backdrop is
-//! Cancel, which imports nothing.
-//! Provenance: our own layout over egui's `Modal` container, the same as
+//! the file again in that unit. Escape or the close button is
+//! Cancel, which imports nothing. Enter answers nothing: a unit is a safety
+//! choice (a wrong one scales the part), so only a click picks it. Drawn by the kit `Confirm` (`kit_prompt`, #5958).
+//! Provenance: our own layout over the kit's `Confirm`, the same as
 //! the unsaved-changes prompt. No HSMWorks material consulted.
 
 use camcraft_app::units::Unit;
-use egui::{Id, Modal};
+use egui::Id;
+use solidcraft_ui_kit::{Action, Tone};
 
 use crate::state::{CommandKind, State};
 
@@ -27,29 +29,17 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut State) {
         .path
         .file_name()
         .map_or_else(|| ask.path.display().to_string(), |n| n.to_string_lossy().into_owned());
-    let mut answer: Option<Option<Unit>> = None;
-    let response = Modal::new(Id::new("step-units-prompt")).show(ctx, |ui| {
-        ui.set_max_width(380.0);
-        ui.heading(TITLE);
-        ui.label(format!("{name} states no length unit."));
-        ui.label("Choose the unit that the model was drawn in. CamCraft does not guess the unit.");
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if ui.button(MILLIMETERS).clicked() {
-                answer = Some(Some(Unit::Millimeters));
-            }
-            if ui.button(INCHES).clicked() {
-                answer = Some(Some(Unit::Inches));
-            }
-            if ui.button(CANCEL).clicked() {
-                answer = Some(None);
-            }
-        });
+    let labels = super::kit_prompt::Labels { ok: MILLIMETERS, left: Some(INCHES), cancel: CANCEL };
+    let answer = super::kit_prompt::ask(ctx, Id::unique("step-units-prompt"), ("help", TITLE, Tone::Info), &labels, super::kit_prompt::takes_keys(state, super::kit_prompt::Prompt::StepUnits), |ui| {
+        super::kit_prompt::message(ui, format!("{name} states no length unit."));
+        super::kit_prompt::message(ui, "Choose the unit that the model was drawn in. CamCraft does not guess the unit.");
     });
-    if answer.is_none() && response.should_close() {
-        answer = Some(None);
-    }
-    if let Some(unit) = answer {
+    if let Some(action) = answer {
+        let unit = match action {
+            Action::Ok => Some(Unit::Millimeters),
+            Action::Apply => Some(Unit::Inches),
+            _ => None,
+        };
         state.pending.push_back(CommandKind::ResolveStepUnits(unit));
     }
 }

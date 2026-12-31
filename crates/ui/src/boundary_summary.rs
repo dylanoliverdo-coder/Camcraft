@@ -84,12 +84,11 @@ pub fn side_word(d: Point2) -> Option<&'static str> {
 /// draft's preview area - the arrows' own law, so words and arrows agree.
 #[must_use]
 pub fn open_side_word(state: &State) -> Option<&'static str> {
-    let region = state.boundary_view.preview.as_ref()?.region.as_ref()?;
     let chain = boundary_draft::entries(state).into_iter().find_map(|e| match (e.role.is_open(), e.shape) {
         (true, Some(PickShape::Open { chain, .. })) => Some(chain),
         _ => None,
     })?;
-    let arrows = crate::boundary_viz::side_arrows(&chain, region);
+    let arrows = crate::boundary_viz::open_arrows(state, &chain);
     let (sx, sy) = arrows.iter().fold((0.0, 0.0), |(x, y), (_, d)| (x + d.x, y + d.y));
     side_word(Point2::new(sx, sy))
 }
@@ -150,6 +149,12 @@ pub fn summarize(state: &State) -> Summary {
     let a = &state.op_ui.area;
     let u = state.units();
     let mut out = Summary::default();
+    if let Some(open) = &a.open
+        && !open.side.is_material_side()
+    {
+        out.lines.push(format!("{} is an open sketch Contour side, not a Boundary material side; choose side A or B.", open.side.word()));
+        return out;
+    }
     let what = what(state, fam);
     let len = |v: f64| format!("{} {}", units::len(v, u, 3), u.suffix());
     let signed = |v: f64| format!("{} {}", units::len_signed(v, u, 3), u.suffix());
@@ -157,7 +162,8 @@ pub fn summarize(state: &State) -> Summary {
     // 1. The area: the open boundary's side, or the selection's area with
     //    its includes and excludes.
     let includes = a.extra.iter().filter(|b| b.mode == BoundaryMode::Include).count();
-    let excludes = a.extra.len() - includes;
+    let limits = a.extra.iter().filter(|b| b.mode == BoundaryMode::Limit).count();
+    let excludes = a.extra.len() - includes - limits;
     match &a.open {
         Some(o) if fam == Family::Contour => {
             let side = if o.side == ChainSide::Inside { "side A, the side holding more of" } else { "side B, the side holding less of" };
@@ -195,6 +201,12 @@ pub fn summarize(state: &State) -> Summary {
             }
             if excludes > 0 {
                 s.push_str(&format!(", keeping the whole tool out of {excludes} excluded boundar{}", if excludes == 1 { "y" } else { "ies" }));
+            }
+            if limits > 0 {
+                s.push_str(&format!(
+                    ", cut only inside {limits} limit boundar{} (a ring that crosses one is cut open there, its ends led in and out)",
+                    if limits == 1 { "y" } else { "ies" }
+                ));
             }
             s.push('.');
             out.lines.push(s);

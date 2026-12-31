@@ -169,6 +169,76 @@ fn a_file_over_the_size_cap_is_refused_by_name() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn bounded_regular_read_checks_type_and_byte_limit() {
+    let dir = tempfile::tempdir().expect("scratch directory");
+    let path = dir.path().join("input.nc");
+    std::fs::write(&path, b"G21").expect("write input");
+    assert_eq!(read_bounded_regular_file(&path, 3).expect("at the limit"), b"G21");
+    assert!(matches!(read_bounded_regular_file(&path, 2), Err(RegularFileReadError::TooLarge)));
+    assert!(matches!(read_bounded_regular_file(dir.path(), 3), Err(RegularFileReadError::NotRegular)));
+}
+
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+#[test]
+fn bounded_regular_read_rejects_a_final_symlink() {
+    let dir = tempfile::tempdir().expect("scratch directory");
+    let path = dir.path().join("input.nc");
+    let link = dir.path().join("link.nc");
+    std::fs::write(&path, b"G21").expect("write input");
+    std::os::unix::fs::symlink(&path, &link).expect("link to a regular file");
+    let err = read_bounded_regular_file(&link, 3).expect_err("final symlink refused at open");
+    let RegularFileReadError::Io(err) = err else { panic!("expected an open error, got {err}") };
+    assert_eq!(err.raw_os_error(), Some(rustix::io::Errno::LOOP.raw_os_error()));
+}
+
+/// #8341: a post, a machine, a library or a project behind a link still opens.
+#[cfg(unix)]
+#[test]
+fn a_user_selected_link_is_followed_with_the_same_limits() {
+    let dir = tempfile::tempdir().expect("scratch directory");
+    let path = dir.path().join("real.cps");
+    let link = dir.path().join("link.cps");
+    std::fs::write(&path, b"G21").expect("write input");
+    std::os::unix::fs::symlink(&path, &link).expect("link to a regular file");
+    assert_eq!(read_bounded_text(&link, 3).expect("a link to a valid file"), "G21");
+    let name = link.to_str().expect("utf8");
+    assert_eq!(crate::session_files::read_post(name).expect("a linked post"), "G21");
+    assert_eq!(crate::session_files::read_machine(&link).expect("a linked machine"), "G21");
+    let over = read_bounded_text(&link, 2).expect_err("the limit holds behind a link").to_string();
+    assert!(over.contains("link.cps") && over.contains("byte limit"), "{over}");
+    let folder = dir.path().join("folder.cps");
+    std::os::unix::fs::symlink(dir.path(), &folder).expect("link to a folder");
+    let odd = read_bounded_text(&folder, 3).expect_err("a link to a folder").to_string();
+    assert!(odd.contains("regular file"), "{odd}");
+    let gone = read_bounded_text(&dir.path().join("gone.cps"), 3).expect_err("no file");
+    assert_eq!(gone.kind(), std::io::ErrorKind::NotFound);
+    assert!(gone.to_string().contains("gone.cps"), "{gone}");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn bounded_regular_read_opens_nonblocking_and_refuses_a_fifo() {
+    use rustix::fs::{Mode, OFlags, fcntl_getfl, open};
+
+    let dir = tempfile::tempdir().expect("scratch directory");
+    let fifo = dir.path().join("pipe.nc");
+    #[cfg(target_os = "linux")]
+    rustix::fs::mkfifoat(rustix::fs::CWD, &fifo, Mode::RUSR | Mode::WUSR).expect("create FIFO");
+    #[cfg(target_os = "macos")]
+    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().expect("run mkfifo").success());
+
+    // Keep both ends open so an accidental blocking open cannot hang the test.
+    let _reader = open(&fifo, OFlags::RDONLY | OFlags::NONBLOCK, Mode::empty()).expect("FIFO reader");
+    let writer = open(&fifo, OFlags::WRONLY | OFlags::NONBLOCK, Mode::empty()).expect("FIFO writer");
+    let file = open_for_bounded_read(&fifo, FinalLink::Refuse).expect("open FIFO");
+    assert!(fcntl_getfl(&file).expect("open flags").contains(OFlags::NONBLOCK));
+    // A regression that skips both type checks can reach the read cap.
+    assert_eq!(rustix::io::write(&writer, b"G21\n").expect("write FIFO fixture"), 4);
+    assert!(matches!(read_bounded_regular_file(&fifo, 3), Err(RegularFileReadError::NotRegular)));
+}
+
 /// #3028: an install folder with the exe and `assets/posts`, and a
 /// `bin` folder beside it, for the link and the copy.
 fn install_tree(tag: &str) -> (PathBuf, PathBuf, PathBuf) {

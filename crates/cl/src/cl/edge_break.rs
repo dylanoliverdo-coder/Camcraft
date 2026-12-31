@@ -38,7 +38,7 @@ impl EdgeBreak {
     /// plan width at the edge's level (`depth / slope`).
     #[must_use]
     pub fn width(&self) -> f64 {
-        self.volume.as_ref().map_or_else(|| self.depth / self.slope, |v| v.width)
+        self.volume.as_ref().map_or(self.depth / self.slope, |v| v.width)
     }
 
     /// Finite positive dimensions and points, and a valid legacy slope

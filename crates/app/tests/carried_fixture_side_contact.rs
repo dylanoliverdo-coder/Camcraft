@@ -2,9 +2,10 @@
 //! must not pass as contact, while true contact within tolerance holds.
 //! Provenance: our own box, cylinder, model, flipped-hat, and side-turned
 //! fixtures across sub-pitch grid phases.
-//! Gate map (#1580): covers app::fixture_carried (penetration, mesh_penetration,
-//! carried_fixture_problems), sim::stock_sim (carry_history, carry_exact, carry),
-//! sim::fixture_mesh (prism, column).
+//! Gate map (#1580, #8432): covers app::fixture_carried (penetration,
+//! mesh_penetration, carried_fixture_problems), app::fixture_carried_mesh
+//! (mesh_penetration, mesh_penetration_within), sim::stock_sim
+//! (carry_history, carry_exact, carry), sim::fixture_mesh (prism, column).
 
 use flecs_ecs::prelude::World;
 
@@ -117,6 +118,7 @@ fn model_stock_refuses_sub_pitch_side_face_overlap_at_four_grid_phases() {
 
 fn contour() -> OpParams {
     OpParams::Contour {
+        floor_stock: 0.0,
         tilt: None,
         stock_to_leave: 0.0,
         clearance_z: Height::fixed(20.0),
@@ -138,12 +140,15 @@ fn contour() -> OpParams {
         blend_turns: false, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: Default::default(),
     }
 }
 
 fn face_op(cut_z: f64) -> OpParams {
     OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         tilt: None,
         blend_turns: false, blend_radius: None,
@@ -327,3 +332,7 @@ fn step_face_refuses_sub_pitch_overlap_and_clears_recessed_jaw() {
         "recessed mesh jaw clearing the step must pass"
     );
 }
+
+// #7363: a contoured part carried flipped and turned on its side.
+#[path = "carried_fixture_side_contact/contour_wall.rs"]
+mod contour_wall;

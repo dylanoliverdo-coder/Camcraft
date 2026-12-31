@@ -57,10 +57,22 @@ impl PathBuilder {
     /// start IS the seed (a zero-length move), and the first motion would
     /// then be a feed out of the tool-change position; so if the first
     /// move is not a rapid, a zero-length rapid at the seed is stated
-    /// ahead of it. It lands before any move is recorded, so no cycle,
-    /// comp span or note index ever shifts.
+    /// ahead of it. It lands before any move is recorded, so no comp span
+    /// or note index ever shifts. The cycle's own indices do move in the
+    /// drill chain: `first_move` is taken before the first push, so the
+    /// rapid is move 0 of the first cycle and the cut is move 1 -
+    /// `Cycle::cut` is the reader that steps past the opening rapid
+    /// (#9651).
     pub fn approached(at: Point3) -> Self {
         PathBuilder { approach: true, ..Self::new(at) }
+    }
+
+    /// State a move that ends where it starts, which [`push`](Self::push) drops (#9060): the
+    /// reader of a program knows that such a block moves the machine.
+    pub fn push_standing(&mut self, kind: MoveKind, feed: Option<f64>) {
+        self.open(kind);
+        self.moves.push(Move::new(kind, self.at, self.at, feed).attach_axis(self.axis));
+        self.at_pose = self.axis;
     }
 
     /// The approach law of [`approached`](Self::approached), run before

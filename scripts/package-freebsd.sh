@@ -12,7 +12,7 @@ fi
 
 bin_dir=${CAMCRAFT_BIN_DIR:-target/release}
 dist=${CAMCRAFT_DIST_DIR:-dist}
-for binary in camcraft-ui camcraft-cli post; do
+for binary in camcraft-ui camcraft-cli camcraft-sim post; do
     if [[ ! -x "$bin_dir/$binary" ]]; then
         echo "package-freebsd: missing executable $bin_dir/$binary" >&2
         exit 1
@@ -32,7 +32,7 @@ trap 'rm -rf "$work"' EXIT
 stage="$work/$name"
 mkdir -p "$stage/assets"
 
-for binary in camcraft-ui camcraft-cli post; do
+for binary in camcraft-ui camcraft-cli camcraft-sim post; do
     install -m 755 "$bin_dir/$binary" "$stage/$binary"
 done
 for asset in posts machines ui scripts themes; do

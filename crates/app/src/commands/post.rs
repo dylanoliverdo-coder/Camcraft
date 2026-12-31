@@ -11,12 +11,14 @@ use flecs_ecs::prelude::World;
 
 use crate::commands::{Command, CommandError};
 use crate::post::engine;
+use crate::post_source::{self, PostSource};
 use crate::posting;
 use crate::schema::PostRef;
 
 #[derive(Debug)]
 pub struct SelectPost {
     prev: PostRef,
+    prev_source: PostSource,
     next: PostRef,
 }
 
@@ -29,15 +31,17 @@ impl SelectPost {
     /// real names, so a stranger is a corrupt project, and a corrupt
     /// project's post choice is refused the same way.
     pub fn new(world: &World, next: PostRef) -> Result<Self, CommandError> {
-        let next = posting::agie::current_ref(next);
+        let next = posting::aliases::current_ref(next);
         validate(&next)?;
         let prev = posting::document_post_of(world);
-        if prev == next {
+        let prev_source = post_source::document(world);
+        // #6542: picking the post a machine chose is still a pick: it becomes the user's.
+        if prev == next && prev_source != PostSource::Machine {
             return Err(CommandError::Invalid(
                 "that post is already selected".to_owned(),
             ));
         }
-        Ok(Self { prev, next })
+        Ok(Self { prev, prev_source, next })
     }
 }
 
@@ -67,9 +71,11 @@ pub(crate) fn validate(next: &PostRef) -> Result<(), CommandError> {
 impl Command for SelectPost {
     fn apply(&self, world: &World) {
         posting::post_set(world, &self.next);
+        post_source::document_set(world, PostSource::User);
     }
 
     fn invert(&self, world: &World) {
         posting::post_set(world, &self.prev);
+        post_source::document_set(world, self.prev_source);
     }
 }

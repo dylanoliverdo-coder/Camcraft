@@ -1,0 +1,455 @@
+{
+  "version": 88,
+  "machine": {
+    "path": "built-in: EMCO VMC-200",
+    "machine": {
+      "model": "EMCO VMC-200",
+      "vendor": "Camcraft",
+      "spindle_min": 50.0,
+      "spindle_max": 4500.0,
+      "axes": [
+        {
+          "name": "X",
+          "feed": 4000.0,
+          "rapid": 10500.0,
+          "travel": [
+            -420.0,
+            420.0
+          ],
+          "stroke": 420.0
+        },
+        {
+          "name": "Y",
+          "feed": 4000.0,
+          "rapid": 10500.0,
+          "travel": [
+            -330.0,
+            330.0
+          ],
+          "stroke": 330.0
+        },
+        {
+          "name": "Z",
+          "feed": 4000.0,
+          "rapid": 10500.0,
+          "travel": [
+            -240.0,
+            240.0
+          ],
+          "stroke": 240.0
+        }
+      ],
+      "max_tool_length": null,
+      "max_tool_diameter": null,
+      "spindle_d": null,
+      "spindle_len": null,
+      "kind": "mill",
+      "tool_count": 12,
+      "coolants": [
+        {
+          "name": "Flood",
+          "mCode": "M8"
+        }
+      ],
+      "spindles": 1,
+      "safe_retract_z": 0.0,
+      "post": "Siemens 810M"
+    }
+  },
+  "post": {
+    "named": "Haas"
+  },
+  "entities": [
+    {
+      "name": "5MM DRILL",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "kind": "tool",
+      "tool": {
+        "kind": "drill",
+        "diameter": 5.0,
+        "corner_r": 0.0,
+        "tip_angle": 118.0,
+        "pitch": 0.0,
+        "nose_radius": 0.0,
+        "width": 0.0,
+        "flute_len": 40.0,
+        "shank_d": 5.0,
+        "shank_len": 40.0,
+        "holder_d": 44.0,
+        "holder_len": 35.0,
+        "material_group": "aluminum",
+        "rpm": 1800.0,
+        "feed": 180.0,
+        "number": 1
+      }
+    },
+    {
+      "name": "DO",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "kind": "operation",
+      "operation": {
+        "order": 2,
+        "tool": "5MM DRILL",
+        "src": "stock",
+        "params": {
+          "drill": {
+            "clearance_z": {
+              "reference": "fixed",
+              "offset": 60.0
+            },
+            "top_z": {
+              "reference": "fixed",
+              "offset": 50.0
+            },
+            "bottom_z": {
+              "reference": "fixed",
+              "offset": 10.0
+            },
+            "cycle": "drill",
+            "peck": 0.0,
+            "dwell": 0.0,
+            "feed": 180.0,
+            "plunge_feed": 100.0,
+            "holes": [
+              {
+                "xy": [
+                  20.0,
+                  20.0
+                ],
+                "radius": 2.5,
+                "entry_z": 40.0,
+                "floor_z": 10.0,
+                "through": false,
+                "stepped": false
+              }
+            ],
+            "break_through_from": "full_diameter"
+          }
+        },
+        "stamp": 11597629285031243210,
+        "cache": {
+          "moves": [
+            {
+              "kind": "rapid",
+              "from": [
+                20.0,
+                20.0,
+                60.0
+              ],
+              "to": [
+                20.0,
+                20.0,
+                50.0
+              ]
+            },
+            {
+              "kind": "plunge",
+              "from": [
+                20.0,
+                20.0,
+                50.0
+              ],
+              "to": [
+                20.0,
+                20.0,
+                10.0
+              ],
+              "feed": 100.0
+            },
+            {
+              "kind": "rapid",
+              "from": [
+                20.0,
+                20.0,
+                10.0
+              ],
+              "to": [
+                20.0,
+                20.0,
+                50.0
+              ]
+            },
+            {
+              "kind": "rapid",
+              "from": [
+                20.0,
+                20.0,
+                50.0
+              ],
+              "to": [
+                20.0,
+                20.0,
+                60.0
+              ]
+            }
+          ],
+          "warnings": [],
+          "cycles": [
+            {
+              "kind": "drill",
+              "xy": [
+                20.0,
+                20.0
+              ],
+              "r_z": 50.0,
+              "bottom_z": 10.0,
+              "entry_z": 40.0,
+              "peck": 0.0,
+              "dwell": 0.0,
+              "first_move": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "DR",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "kind": "operation",
+      "operation": {
+        "order": 0,
+        "tool": "5MM DRILL",
+        "src": "stock",
+        "params": {
+          "drill": {
+            "clearance_z": {
+              "reference": "fixed",
+              "offset": 50.0
+            },
+            "top_z": {
+              "reference": "fixed",
+              "offset": 50.0
+            },
+            "bottom_z": {
+              "reference": "fixed",
+              "offset": 10.0
+            },
+            "cycle": "drill",
+            "peck": 0.0,
+            "dwell": 0.0,
+            "feed": 180.0,
+            "plunge_feed": 100.0,
+            "holes": [
+              {
+                "xy": [
+                  20.0,
+                  20.0
+                ],
+                "radius": 2.5,
+                "entry_z": 40.0,
+                "floor_z": 10.0,
+                "through": false,
+                "stepped": false
+              }
+            ],
+            "break_through_from": "full_diameter"
+          }
+        },
+        "stamp": 7412754615736477057,
+        "cache": {
+          "moves": [
+            {
+              "kind": "plunge",
+              "from": [
+                20.0,
+                20.0,
+                50.0
+              ],
+              "to": [
+                20.0,
+                20.0,
+                10.0
+              ],
+              "feed": 100.0
+            },
+            {
+              "kind": "rapid",
+              "from": [
+                20.0,
+                20.0,
+                10.0
+              ],
+              "to": [
+                20.0,
+                20.0,
+                50.0
+              ]
+            }
+          ],
+          "warnings": [],
+          "cycles": [
+            {
+              "kind": "drill",
+              "xy": [
+                20.0,
+                20.0
+              ],
+              "r_z": 50.0,
+              "bottom_z": 10.0,
+              "entry_z": 40.0,
+              "peck": 0.0,
+              "dwell": 0.0,
+              "first_move": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "DU",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "kind": "operation",
+      "operation": {
+        "order": 1,
+        "tool": "5MM DRILL",
+        "src": "stock",
+        "params": {
+          "drill": {
+            "clearance_z": {
+              "reference": "fixed",
+              "offset": 45.0
+            },
+            "top_z": {
+              "reference": "fixed",
+              "offset": 50.0
+            },
+            "bottom_z": {
+              "reference": "fixed",
+              "offset": 10.0
+            },
+            "cycle": "drill",
+            "peck": 0.0,
+            "dwell": 0.0,
+            "feed": 180.0,
+            "plunge_feed": 100.0,
+            "holes": [
+              {
+                "xy": [
+                  20.0,
+                  20.0
+                ],
+                "radius": 2.5,
+                "entry_z": 40.0,
+                "floor_z": 10.0,
+                "through": false,
+                "stepped": false
+              }
+            ],
+            "break_through_from": "full_diameter"
+          }
+        },
+        "stamp": 17271343920972491758,
+        "cache": {
+          "moves": [
+            {
+              "kind": "plunge",
+              "from": [
+                20.0,
+                20.0,
+                50.0
+              ],
+              "to": [
+                20.0,
+                20.0,
+                10.0
+              ],
+              "feed": 100.0
+            },
+            {
+              "kind": "rapid",
+              "from": [
+                20.0,
+                20.0,
+                10.0
+              ],
+              "to": [
+                20.0,
+                20.0,
+                50.0
+              ]
+            }
+          ],
+          "warnings": [],
+          "cycles": [
+            {
+              "kind": "drill",
+              "xy": [
+                20.0,
+                20.0
+              ],
+              "r_z": 50.0,
+              "bottom_z": 10.0,
+              "entry_z": 40.0,
+              "peck": 0.0,
+              "dwell": 0.0,
+              "first_move": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Stock",
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "rev": 1,
+      "kind": "stock",
+      "stock": {
+        "box": {
+          "dx": 60.0,
+          "dy": 40.0,
+          "dz": 40.0
+        }
+      }
+    }
+  ]
+}

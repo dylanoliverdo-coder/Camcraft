@@ -32,6 +32,29 @@ pub(super) struct SavedS {
     pub params: OpParams,
     pub keep_parts: Vec<Triangle>,
     pub neighbour_parts: Vec<Triangle>,
+    pub avoid_spec: Option<crate::verify::AvoidSpec>,
+}
+
+/// A turn this close to a quarter turn (radians) is that quarter turn.
+const QUARTER_SNAP: f64 = 1e-9;
+
+/// `sin_cos` of a turn, exact at the quarter turns (#5603). f64 cannot hold
+/// pi/2, so the cosine of a quarter turn reads 6e-17: carried through it, a
+/// path vertex that touches another move exactly (a ring starting on the
+/// keep-down link back to the centre) lands a rounding off that move's
+/// line, and the crossing law reads the touch as a crossing.
+fn sin_cos_exact(angle_rad: f64) -> (f64, f64) {
+    let quarters = (angle_rad / std::f64::consts::FRAC_PI_2).round();
+    // A non-finite turn never compares near, so it keeps `sin_cos`.
+    if (angle_rad - quarters * std::f64::consts::FRAC_PI_2).abs() <= QUARTER_SNAP {
+        return match quarters.rem_euclid(4.0) as u8 {
+            0 => (0.0, 1.0),
+            1 => (1.0, 0.0),
+            2 => (0.0, -1.0),
+            _ => (-1.0, 0.0),
+        };
+    }
+    angle_rad.sin_cos()
 }
 
 pub(super) struct Rot2 {
@@ -43,7 +66,7 @@ pub(super) struct Rot2 {
 
 impl Rot2 {
     fn new(origin: [f64; 2], angle_rad: f64) -> Self {
-        let (s, c) = angle_rad.sin_cos();
+        let (s, c) = sin_cos_exact(angle_rad);
         Self { ox: origin[0], oy: origin[1], s, c }
     }
 
@@ -162,6 +185,8 @@ impl Rot2 {
             probes: path.probes.clone(),
             breaks,
             plasma: path.plasma.clone(),
+            skipped: path.skipped,
+            lost: path.lost.clone(),
         }
     }
 }
@@ -206,6 +231,26 @@ impl WcsYaw {
         Some(Self { origin: [origin[0], origin[1]], yaw_rad: deg.to_radians() })
     }
 
+    /// Facets carried into `W_gen` the way [`Self::enter`] carries the stock
+    /// (#5438: the carried dive cover, which rides beside `stock_facets`).
+    pub(super) fn enter_facets(self, facets: &[Triangle]) -> Vec<Triangle> {
+        Rot2::new(self.origin, -self.yaw_rad).facets(facets)
+    }
+
+    /// One Setup `S` point carried into `W_gen` the way [`Self::enter`]
+    /// carries the picks (#5781: the typed pre-drilled entry point, which
+    /// stays in `S` for its messages and its keep-out check).
+    pub(super) fn enter_xy(self, p: Point2) -> Point2 {
+        Rot2::new(self.origin, -self.yaw_rad).p2(p)
+    }
+
+    /// Moves of Setup `S` carried into `W_gen` the way [`Self::enter`]
+    /// carries the picks (#7781: the wall passes of a V2 2D Contour).
+    pub(super) fn enter_moves(self, moves: &[Move]) -> Vec<Move> {
+        let r = Rot2::new(self.origin, -self.yaw_rad);
+        moves.iter().map(|m| r.mv_xy(m)).collect()
+    }
+
     /// Transform generation inputs into `W_gen` (`-yaw` about `origin`) and
     /// return the unmodified `S` copies for post-generation checks.
     #[allow(clippy::too_many_arguments)]
@@ -225,6 +270,7 @@ impl WcsYaw {
         keep_parts: &mut Vec<Triangle>,
         neighbour_parts: &mut Vec<Triangle>,
         area: &mut Option<Result<AreaCtx, GenError>>,
+        avoid_spec: &mut Option<crate::verify::AvoidSpec>,
         params: &mut OpParams,
     ) -> Result<SavedS, GenError> {
         let saved = SavedS {
@@ -233,6 +279,7 @@ impl WcsYaw {
             params: params.clone(),
             keep_parts: keep_parts.clone(),
             neighbour_parts: neighbour_parts.clone(),
+            avoid_spec: avoid_spec.clone(),
         };
         let r = Rot2::new(self.origin, -self.yaw_rad);
         let o2 = Point2::new(self.origin[0], self.origin[1]);
@@ -304,6 +351,9 @@ impl WcsYaw {
                 *l = r.region(l)?;
             }
         }
+        if let Some(spec) = avoid_spec {
+            super::avoid::transform_spec(spec, |p| r.p3(p));
+        }
         rotate_params(&r, params);
         Ok(saved)
     }
@@ -339,38 +389,11 @@ impl WcsYaw {
     }
 }
 
-fn rotate_params(r: &Rot2, params: &mut OpParams) {
-    match params {
-        OpParams::Circular { center, .. } => *center = r.p2(*center),
-        OpParams::Pocket { corner_relief, .. }
-        | OpParams::Adaptive2D { corner_relief, .. }
-        | OpParams::Offset2D { corner_relief, .. } => {
-            for ov in &mut corner_relief.overrides {
-                ov.at = r.p2(ov.at);
-            }
-        }
-        OpParams::Slot { a, b, .. } | OpParams::TrochoidalSlot { a, b, .. } => {
-            *a = r.p2(*a);
-            *b = r.p2(*b);
-        }
-        OpParams::Drill { holes, .. } | OpParams::Bore { holes, .. } | OpParams::Thread { holes, .. } => {
-            for h in holes {
-                h.xy = r.p2(h.xy);
-            }
-        }
-        _ => {}
-    }
-    // #3326 review: each start and exit pick is stated in Setup `S` and
-    // enters `W_gen` with the geometry that it names, for every kind. This is
-    // the one place that turns a pick (the Slot of #3325 included): a second
-    // loop in a kind's arm turns its picks two times. The stored picks stay in
-    // model coordinates; these are the temporary generation-frame points.
-    if let Some(picks) = params.path_picks_mut() {
-        for k in picks.start.iter_mut().chain(&mut picks.exit) {
-            k.xy = r.p2(k.xy);
-        }
-    }
-}
+// #6509 review: the typed points each kind carries turn in their own
+// file (the 400-line law).
+#[path = "wcs_yaw_params.rs"]
+mod params;
+use params::rotate_params;
 
 #[cfg(test)]
 #[path = "wcs_yaw_tests.rs"]

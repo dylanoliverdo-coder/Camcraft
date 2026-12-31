@@ -16,7 +16,7 @@ use flecs_ecs::prelude::World;
 
 use camcraft_app::accessory::Accessory;
 use camcraft_app::commands::{
-    AccessoryPlacement, AddTool, AlignPartToSetup, CreateOperation, CreateSetup, GenerateOperation, History, ImportModel,
+    AccessoryPlacement, AddTool, AlignPartToSetup, ConfirmHang, CreateOperation, CreateSetup, GenerateOperation, History, ImportModel,
     InsertAccessory, InsertPlate, InsertVise, PlatePlacement, SetStock, TagFixture, VisePlacement,
 };
 use camcraft_app::geometry::{IDENTITY_Q, Point3, cube};
@@ -43,6 +43,7 @@ fn at(x: f64, y: f64, z: f64) -> Location {
 
 fn contour(bottom_z: Height) -> OpParams {
     OpParams::Contour {
+        floor_stock: 0.0,
         stock_to_leave: 0.0,
         clearance_z: Height::fixed(30.0),
         retract_z: Height::fixed(20.0),
@@ -64,6 +65,8 @@ fn contour(bottom_z: Height) -> OpParams {
         tilt: None,
         links: camcraft_app::links::Links::PLANAR,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: Default::default(),
     }
 }
@@ -74,7 +77,8 @@ fn document(bottom_z: Height) -> (World, History) {
     let world = new_world();
     let mut h = History::default();
     h.execute(&world, ImportModel::from_mesh("block", cube(Point3::new(2.5, 2.5, PART_BOTTOM), Point3::new(52.5, 52.5, PART_TOP))));
-    h.execute(&world, SetStock::new(&world, StockShape::Box { dx: 55.0, dy: 55.0, dz: 11.0 }, Location::default()).expect("stock"));
+    // A box stock is centred on its place: round the block, X and Y 0..55.
+    h.execute(&world, SetStock::new(&world, StockShape::Box { dx: 55.0, dy: 55.0, dz: 11.0 }, at(27.5, 27.5, 0.0)).expect("stock"));
     let tool = catalog().into_iter().find(|(n, _)| *n == TOOL).map(|(_, t)| t).expect("tool");
     h.execute(&world, AddTool::new(&world, TOOL, tool).expect("tool"));
     let op = CreateOperation::new(&world, "Op", TOOL, SrcRef::Entity("block".into()), contour(bottom_z));
@@ -194,10 +198,17 @@ fn the_collision_check_passes_the_bare_contour_with_the_vise_under_the_part() {
     // The no-vise control of the pin above: at Bottom of Model the
     // contour stops at Z 4, clear of the jaw tops at Z 2, so generate and
     // post agree - the verification gate holds nothing.
+    // The stock stands between the jaws (X and Y 0..55), held by its lowest
+    // 2 mm with nothing under it: the user says so, or the seat holds (#8378).
     let (world, mut h) = default_document();
-    vise_below(&world, &mut h, None);
+    let between = SetStock::new(&world, StockShape::Box { dx: 55.0, dy: 55.0, dz: 11.0 }, at(27.5, 27.5, 0.0));
+    h.execute(&world, between.expect("stock"));
+    let vise = vise_below(&world, &mut h, None);
     let (_, low) = generated(&world, &mut h);
     assert!((low - PART_BOTTOM).abs() < 1e-6, "{low}");
+    let problems = posting::verification_gate(&world);
+    assert!(problems.len() == 1 && problems[0].contains("over its floor"), "only the seat: {problems:?}");
+    h.execute(&world, ConfirmHang::new(&world, &vise).expect("the jaws touch it"));
     let problems = posting::verification_gate(&world);
     assert!(problems.is_empty(), "{problems:?}");
 }

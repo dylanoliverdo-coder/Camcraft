@@ -20,6 +20,46 @@
 
 use egui::{ColorImage, Context, TextureHandle, TextureOptions};
 
+/// The glyphs that SolidCraft's kit paints inside its own controls (#655,
+/// #5268): the drop-down chevron and the closed disclosure chevron, by the
+/// names the kit asks for. They are not textures of this set: their SVG
+/// masters (Tabler geometry, assets/ui/LICENSES.md) are in
+/// `layout/kit_icons.rs`, and `ensure_kit_icons` installs them into the kit.
+pub(crate) const KIT_GLYPHS: [&str; 26] = [
+    "chevron",
+    "chevron_right",
+    "home",
+    "settings",
+    "help",
+    "bug_report",
+    "heart",
+    "close",
+    "status_warning",
+    // #5952: the kit Browser row's eye and state marks.
+    "eye",
+    "suppress",
+    "row_warning",
+    "error",
+    "new",
+    "folder",
+    "warning",
+    "delete",
+    "copy",
+    "status_pin",
+    // #6570: the kit search box's glass and the library's Refresh.
+    "zoom",
+    "refresh",
+    // #6570: the library's star, off and on.
+    "star",
+    "star_filled",
+    // Flow slice 10: the menu button of a Browser row.
+    "dots",
+    "plus",
+    // #7556: the view compass's turn-around button.
+    "turn_around",
+];
+pub(crate) use super::layout::ensure_kit_icons;
+
 /// One table row per slot: the variant, its PNG stem under assets/ui/
 /// (an `op-*` stem has an SVG master under assets/ui/svg/), and its egui
 /// texture key - stable per slot, never reused for other pixels (a rename
@@ -61,10 +101,8 @@ icon_table! {
     OpenModel => "folder-open", "icon-open-model";
     OpenProject => "file-import", "icon-open-project";
     Save => "device-floppy", "icon-save";
-    /// The project's donation link: Tabler's heart outline (MIT).
-    Donate => "heart", "icon-donate";
-    /// The start page (#2384): Tabler's home outline (MIT).
-    Home => "home", "icon-home";
+    // #5232: Donate and Home moved to the application bar, which draws
+    // the kit's glyphs (`layout/kit_icons.rs`); their PNG slots are gone.
     // The CamCraft actions and tree rows (#661 slice 2): original SVG
     // masters too - `act-*` for the actions, `tree-*` for the browser's
     // setup rows.
@@ -106,6 +144,12 @@ icon_table! {
     /// A waterjet profile (#1883): the nozzle and its straight jet
     /// through the sheet.
     WaterjetProfile => "op-waterjet-profile", "icon-waterjet-profile";
+    /// A laser profile (#4081): the laser head, its thin beam and the
+    /// kerf it burns through the sheet.
+    LaserProfile => "op-laser-profile", "icon-laser-profile";
+    /// A center punch (#4587): the torch tip over a circle and the
+    /// mark at its centre.
+    CenterPunch => "op-center-punch", "icon-center-punch";
     // Holes and probing:
     Drill => "op-drill", "icon-drill";
     Bore => "op-bore", "icon-bore";
@@ -129,6 +173,9 @@ icon_table! {
     /// flow lines crossing it - the helical band the picked chains
     /// span.
     RotaryFlow => "op-rotary-flow", "icon-rotary-flow";
+    /// Rotary Guided (#6463): the bar with two passes running its
+    /// length, both bent the same way by the guide they follow.
+    RotaryGuided => "op-rotary-guided", "icon-rotary-guided";
     MultiAxisRough => "op-multiaxis-rough", "icon-multiaxis-rough";
     Flow5D => "op-flow5d", "icon-flow5d";
     MultiAxisContour => "op-multiaxis-contour", "icon-multiaxis-contour";
@@ -175,6 +222,10 @@ icon_table! {
     BadgeOk => "badge-ok", "icon-badge-ok";
     BadgeStale => "badge-stale", "icon-badge-stale";
     BadgeWarning => "badge-warning", "icon-badge-warning";
+    /// Refused (barred circle), failed (crossed circle), suppressed (minus).
+    BadgeRefused => "badge-refused", "icon-badge-refused";
+    BadgeFailed => "badge-failed", "icon-badge-failed";
+    BadgeSuppressed => "badge-suppressed", "icon-badge-suppressed";
     // Tool kinds (#661 section 4), one per `ToolKind`, drawn from the
     // cutter's silhouette: mill tools hang from a solid holder block,
     // lathe tools run left from a solid tool-post block at the right.
@@ -192,6 +243,8 @@ icon_table! {
     ToolProbe => "tool-probe", "icon-tool-probe";
     ToolTorch => "tool-torch", "icon-tool-torch";
     ToolWaterjet => "tool-waterjet", "icon-tool-waterjet";
+    // #4081: the laser head - a head, its beam and the burst on the sheet.
+    ToolLaser => "tool-laser", "icon-tool-laser";
     ToolElectrode => "tool-electrode", "icon-tool-electrode";
     ToolWire => "tool-wire", "icon-tool-wire";
     // #894: the thread mills - a neck over a toothed head (multi-form)
@@ -207,14 +260,14 @@ icon_table! {
     // #3369: a router bit - a cutter body with a concave form over a
     // pilot bearing.
     ToolFormMill => "tool-form-mill", "icon-tool-form-mill";
-    // The operation page's section tabs (M1.4's named sections), one
-    // per tab the page shows; drawn from what each section is.
-    SecGeometry => "sec-geometry", "icon-sec-geometry";
-    SecHeights => "sec-heights", "icon-sec-heights";
-    SecPasses => "sec-passes", "icon-sec-passes";
-    SecLeads => "sec-leads", "icon-sec-leads";
-    SecFeeds => "sec-feeds", "icon-sec-feeds";
-    SecMachine => "sec-machine", "icon-sec-machine";
+    // #3573: a reamer - a straight fluted body with a chamfered front -
+    // and a counterbore - a wide flat cutter over a narrow pilot.
+    ToolReamer => "tool-reamer", "icon-tool-reamer";
+    ToolCounterbore => "tool-counterbore", "icon-tool-counterbore";
+    // #897: a spot drill - a stubby 90 degree point - and a center drill -
+    // a narrow pilot under a cone.
+    ToolSpotDrill => "tool-spot-drill", "icon-tool-spot-drill";
+    ToolCenterDrill => "tool-center-drill", "icon-tool-center-drill";
 }
 
 /// Upload edge: 2x the token's `glyph_px` (20 display px at the dark
@@ -234,7 +287,7 @@ pub(crate) struct IconSet {
 /// pixels) for panes that are not handed one: the property pages draw the
 /// tool kind glyphs through it (#661).
 fn ctx_key() -> egui::Id {
-    egui::Id::new("camcraft-icon-set")
+    egui::Id::unique("camcraft-icon-set")
 }
 
 impl IconSet {

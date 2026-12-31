@@ -27,6 +27,7 @@ pub(super) fn settle(entities: &mut [EntityDto], from: u32) -> Vec<String> {
             continue;
         };
         let ParamsDto::Pocket {
+            floor_stock,
             links,
             stepover,
             stock_to_leave,
@@ -58,18 +59,30 @@ pub(super) fn settle(entities: &mut [EntityDto], from: u32) -> Vec<String> {
         };
 
         let mut dropped = Vec::new();
+        if floor_stock != 0.0 {
+            dropped.push("floor stock (2D Adaptive does not support this setting)".to_owned());
+        }
         let mut next_links = links;
         if let Some(l) = next_links.as_mut()
             && let Some(a) = l.approach.as_mut()
-            && a.predrilled.is_some()
+            && (a.predrilled.is_some() || a.predrilled_only.is_some() || a.retract_feed.is_some())
         {
             if a.predrilled == Some(true) {
                 dropped.push(
-                    "pre-drilled entry (2D Adaptive does not support pre-drilled entry yet)"
+                    "pre-drilled entry (not carried over - set it again on the 2D Adaptive)"
+                        .to_owned(),
+                );
+            }
+            if a.retract_feed.is_some() {
+                dropped.push(
+                    "retract feed (2D Adaptive does not support fed vertical retract yet)"
                         .to_owned(),
                 );
             }
             a.predrilled = None;
+            // #1449: "pre-drilled only" goes with the entry it limits.
+            a.predrilled_only = None;
+            a.retract_feed = None;
             if *a == ApproachDto::default() {
                 l.approach = None;
             }

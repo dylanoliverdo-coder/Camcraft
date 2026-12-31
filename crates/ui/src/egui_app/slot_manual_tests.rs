@@ -38,7 +38,7 @@ fn the_hand_typed_ends_sit_in_a_manual_section() {
     for f in ["A X", "A Y", "B X", "B Y"] {
         assert!(top(f) > manual, "{f} stands under the Manual header");
     }
-    assert!(top("Selection") < manual, "Manual is its own section after Selection");
+    assert!(top("Click selects:") < manual, "Manual is its own section after the picks");
     assert!(top("Slot width") > top("B Y"), "the width stays outside the point rows");
 }
 
@@ -123,9 +123,11 @@ fn tilted_draft_marks_shift_resolved_height_before_the_world_transform() {
 #[test]
 fn no_marks_with_a_selection_or_off_the_geometry_tab() {
     let mut state = opened();
-    state.op_tab = super::op_tabs::SEC_HEIGHTS;
-    assert!(slot_marks(&state, 1.5).is_empty(), "only the Geometry tab shows them");
-    state.op_tab = super::op_tabs::SEC_GEO;
+    // Flow slice 18a: the Slot is on the operation page; its groups fold.
+    let kind = state.op_ui.params.kind();
+    state.op_groups.show_only(kind, super::op_tabs::SEC_HEIGHTS);
+    assert!(slot_marks(&state, 1.5).is_empty(), "only the Geometry group shows them");
+    state.op_groups.show_only(kind, super::op_tabs::SEC_GEO);
     assert!(!slot_marks(&state, 1.5).is_empty());
     state.op_ui.geo.push(camcraft_app::operation::GeoSel {
         entity: "part".into(),
@@ -141,7 +143,7 @@ fn no_marks_after_switching_to_a_tool_or_setup_page() {
     let mut state = opened();
     for target in [
         UiTarget::Tool(String::new()),
-        UiTarget::Setups,
+        UiTarget::Wcs,
         UiTarget::SetupNode(String::new(), SetupPage::Settings),
     ] {
         state.ui_target = UiTarget::Operation("Op".into());
@@ -190,12 +192,20 @@ fn no_marks_when_properties_is_closed_or_hidden() {
 #[test]
 fn shell_updates_slot_marks_when_properties_is_hidden_and_closed() {
     use super::shell::Tab;
+    use super::workspace::Workspace;
     use crate::state::{LayoutRequest, Panel};
 
-    let mut harness = egui_kittest::Harness::builder()
+    // The view compass paints axis letters in the kit's bold face, so the theme (its fonts) is
+    // applied on the first frame, as the shell's own frame does.
+    let mut themed = false;
+    let mut harness = crate::egui_app::test_harness::Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
         .build_ui_state(
-            |ui, (state, dock): &mut (State, egui_dock::DockState<Tab>)| {
+            |ui, (state, dock): &mut (State, super::workspace::Workspace)| {
+                if !themed {
+                    super::theme::apply(&ui.ctx().clone());
+                    themed = true;
+                }
                 super::shell::shell_layout(
                     ui,
                     state,
@@ -206,28 +216,24 @@ fn shell_updates_slot_marks_when_properties_is_hidden_and_closed() {
                     &mut None,
                 );
             },
-            (opened(), super::layout::build_dock()),
+            (opened(), Workspace::default_layout()),
         );
     harness.run();
     assert!(!slot_marks(&harness.state().0, 1.5).is_empty());
     {
         let (state, dock) = harness.state_mut();
-        let props = dock.find_tab(&Tab::Properties).expect("Properties tab");
-        dock.leaf_mut(props.node_path())
-            .expect("Properties leaf")
-            .append_tab(Tab::Machines);
+        dock.add_tab_beside(&Tab::Properties, Tab::AiChat);
         state.properties_shown = true;
     }
     harness.run();
     assert!(
         !harness.state().0.properties_shown,
-        "the shell sees Properties behind Machines"
+        "the shell sees Properties behind AI Chat"
     );
     assert!(slot_marks(&harness.state().0, 1.5).is_empty());
     {
         let (_, dock) = harness.state_mut();
-        let props = dock.find_tab(&Tab::Properties).expect("Properties tab");
-        dock.leaf_mut(props.node_path()).expect("Properties leaf").active = props.tab;
+        dock.activate(&Tab::Properties);
     }
     harness.run();
     assert!(!slot_marks(&harness.state().0, 1.5).is_empty());

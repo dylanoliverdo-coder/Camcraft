@@ -174,9 +174,9 @@ mod tests {
 
     fn plane() -> EvalSurface {
         EvalSurface::Plane {
-            origin: solidcore_tess::vec3(Vec3::new(0.0, 0.0, 0.0)),
-            du: solidcore_tess::vec3(Vec3::new(1.0, 0.0, 0.0)),
-            dv: solidcore_tess::vec3(Vec3::new(0.0, 1.0, 0.0)),
+            origin: Vec3::new(0.0, 0.0, 0.0),
+            du: Vec3::new(1.0, 0.0, 0.0),
+            dv: Vec3::new(0.0, 1.0, 0.0),
         }
     }
 

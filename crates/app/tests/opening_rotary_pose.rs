@@ -159,7 +159,7 @@ fn box_stock() -> (StockShape, Location) {
 fn contour5d_opening_states_rotaries_before_the_fanuc_tilted_feed() {
     let (top_z, bottom_z) = finish5d_heights();
     let params = OpParams::Contour5D {
-        tolerance: 0.1, clearance_z: Height::fixed(20.0), retract_z: None, top_z, bottom_z,
+        tolerance: 0.1, chord_tolerance: None, clearance_z: Height::fixed(20.0), retract_z: None, top_z, bottom_z,
         feed: 500.0, plunge_feed: 100.0, climb: true, lead_deg: 15.0, lag_deg: 0.0, max_tilt_deg: 60.0, shank_avoid: false,
         picks: Default::default(),
     };
@@ -172,7 +172,7 @@ fn contour5d_opening_states_rotaries_before_the_fanuc_tilted_feed() {
 fn flow5d_opening_states_rotaries_before_the_fanuc_tilted_feed() {
     let (top_z, bottom_z) = finish5d_heights();
     let params = OpParams::Flow5D {
-        tolerance: 0.1, stepover: Some(3.0), clearance_z: Height::fixed(20.0), retract_z: None, top_z, bottom_z,
+        tolerance: 0.1, chord_tolerance: None, stepover: Some(3.0), clearance_z: Height::fixed(20.0), retract_z: None, top_z, bottom_z,
         feed: 500.0, plunge_feed: 100.0, climb: true, lead_deg: 15.0, lag_deg: 0.0, max_tilt_deg: 60.0, shank_avoid: false,
         picks: Default::default(),
     };
@@ -188,7 +188,7 @@ fn swarf_opening_states_rotaries_before_the_fanuc_tilted_feed() {
         Location { pos: Point3::new(-24.0, 0.0, 0.0), rot: quat_from_axis_angle(1, std::f64::consts::FRAC_PI_2) },
     );
     let params = OpParams::Swarf {
-        tolerance: 0.1, stepover: Some(2.0), clearance_z: Height::fixed(25.0), retract_z: None,
+        tolerance: 0.1, chord_tolerance: None, stepover: Some(2.0), clearance_z: Height::fixed(25.0), retract_z: None,
         top_z: Height::fixed(11.0), bottom_z: Height::fixed(5.0), feed: 500.0, plunge_feed: 100.0,
         climb: true, lead_deg: 15.0, lag_deg: 0.0, max_tilt_deg: 60.0,
         picks: Default::default(),

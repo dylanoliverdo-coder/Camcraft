@@ -12,6 +12,7 @@
 //! visible and current), specced from the panes' contract.
 
 use camcraft_app::operation::{AreaControls, OpParams};
+use camcraft_app::world::World;
 
 use crate::state::{ErrorScope, State, UiTarget};
 
@@ -84,7 +85,7 @@ impl State {
         if let Some((_, msg)) = self.feedback.take()
             && self.status == msg
         {
-            self.status = String::from("ready");
+            *self.status = String::from("ready");
         }
         self.feedback_ctx = None;
         self.feedback_at = None;
@@ -127,9 +128,17 @@ pub fn apply_hint(live: Option<&OpParams>, draft: &OpParams, unchanged: bool) ->
                 .to_owned(),
         );
     }
+    apply_refusal(live, draft).map(|why| format!("Apply will be refused: {why}"))
+}
+
+/// Why the door will refuse the draft on Apply (#6300: this reason is an
+/// Issues row; the page shows the state word `APPLY_REFUSED`). `None` when
+/// the draft is usable.
+#[must_use]
+pub fn apply_refusal(live: Option<&OpParams>, draft: &OpParams) -> Option<String> {
     if let Some(why) = draft.named_refusal() {
         let end = if why.ends_with('.') { "" } else { "." };
-        return Some(format!("Apply will be refused: {why}{end}"));
+        return Some(format!("{why}{end}"));
     }
     if draft.is_sane() {
         return None;
@@ -137,14 +146,27 @@ pub fn apply_hint(live: Option<&OpParams>, draft: &OpParams, unchanged: bool) ->
     let kind = draft.kind();
     let fields = live.map(|l| changed_fields(l, draft)).unwrap_or_default();
     Some(if fields.is_empty() {
-        format!("Apply will be refused: a value is not usable for a {kind} operation (non-finite, or a feed/step that must be positive).")
+        format!("a value is not usable for a {kind} operation (non-finite, or a feed/step that must be positive).")
     } else {
-        format!(
-            "Apply will be refused: check {} - the value is not usable for a {kind} operation.",
-            fields.join(", ")
-        )
+        format!("check {} - the value is not usable for a {kind} operation.", fields.join(", "))
     })
 }
+
+/// A Face whose first level lies below its cut, in the numbers of the page:
+/// the document's own sentence has the planes of the part, which the page
+/// does not show.
+pub(crate) fn face_order(world: &World, setup: Option<&str>, page: &crate::state::OpUi) -> Option<String> {
+    use crate::egui_app::heights_row::note_z;
+    let OpParams::Face { .. } = &page.params else { return None };
+    let at = camcraft_app::operation::resolve_params(world, setup, Some(&page.src()), &page.params).ok()?;
+    let (top, cut) = at.face_top.zip(at.bottom).filter(|(top, cut)| top < cut)?;
+    let z = |z: f64| note_z(world, setup, page.params.tilt(), z).ok();
+    Some(format!("Top Z (first cut level) at {} is below Cut Z at {}. Raise Top Z or lower Cut Z.", z(top)?, z(cut)?))
+}
+
+/// The state word on the operation page and the Apply hover when the door
+/// will refuse the draft; the reason is an Issues row.
+pub const APPLY_REFUSED: &str = "Apply will be refused - see Issues";
 
 /// The draft fields that differ from the stored operation, by their
 /// parameter names made readable (`plunge_feed` -> "plunge feed"). Read

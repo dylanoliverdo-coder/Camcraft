@@ -152,13 +152,18 @@ pub struct FoundAxisRec {
 
 /// The probing result: set work offset `set_wcs` (0..=5, G54..G59) by
 /// the deviation, or (None) report it and stop for the operator; in
-/// both cases a deviation past `tol_mm` stops the program.
+/// both cases a deviation past `tol_mm` stops the program. `sizes`
+/// (#6143) are the spans that opposite touches measure (a bore's or a
+/// boss's diameter), reported only.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FoundRec {
     pub set_wcs: Option<u8>,
     pub tol_mm: f64,
     pub axes: Vec<FoundAxisRec>,
+    pub sizes: Vec<FoundSizeRec>,
 }
+
+pub use super::probe_size::{found_sizes, FoundSizeRec};
 
 /// What the op asks of its measurements (the dump's context).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -197,6 +202,9 @@ impl FoundRec {
             .map(|a| json!({"Axis": AXES.get(a.axis).copied().unwrap_or("X"), "Expected": a.expected, "Measures": a.measures}))
             .collect();
         m.insert("Axes".into(), Value::Array(axes));
+        if !self.sizes.is_empty() {
+            m.insert("Sizes".into(), super::probe_size::props(&self.sizes));
+        }
         m
     }
 }
@@ -269,6 +277,7 @@ pub(super) fn write_found(f: &FoundRec) -> String {
             s.push_str(&format!(" {k}"));
         }
     }
+    s.push_str(&super::probe_size::write(&f.sizes, q));
     s.push('\n');
     s
 }
@@ -307,7 +316,7 @@ pub(super) fn parse_touch<'a>(it: &mut impl Iterator<Item = &'a str>) -> Result<
     Ok(TouchRec { target, expect, feed, measure })
 }
 
-/// `FOUND SET n|CONFIRM TOL tol (AXIS X|Y|Z expected k...)*`.
+/// `FOUND SET n|CONFIRM TOL tol (AXIS X|Y|Z expected k...)* (SIZE X|Y|Z span low high)*`.
 pub(super) fn parse_found<'a>(it: &mut std::iter::Peekable<impl Iterator<Item = &'a str>>) -> Result<FoundRec, String> {
     let set_wcs = match it.next() {
         Some("SET") => {
@@ -329,9 +338,14 @@ pub(super) fn parse_found<'a>(it: &mut std::iter::Peekable<impl Iterator<Item = 
         return Err("a FOUND tolerance must be positive".into());
     }
     let mut axes = Vec::new();
+    let mut sizes = Vec::new();
     while let Some(w) = it.next() {
-        if w != "AXIS" {
-            return Err(format!("FOUND expected AXIS, found {w:?}"));
+        if w == "SIZE" {
+            sizes.push(super::probe_size::parse(it, |t| um(t, "FOUND SIZE span"))?);
+            continue;
+        }
+        if w != "AXIS" || !sizes.is_empty() {
+            return Err(format!("FOUND expected AXIS or SIZE, found {w:?}"));
         }
         let name = it.next().ok_or("FOUND AXIS needs a letter")?;
         let axis = AXES.iter().position(|a| *a == name).ok_or_else(|| format!("FOUND AXIS {name:?}"))?;
@@ -349,5 +363,6 @@ pub(super) fn parse_found<'a>(it: &mut std::iter::Peekable<impl Iterator<Item = 
     if axes.is_empty() {
         return Err("FOUND finds no axis".into());
     }
-    Ok(FoundRec { set_wcs, tol_mm, axes })
+    super::probe_size::check(&sizes, &axes)?;
+    Ok(FoundRec { set_wcs, tol_mm, axes, sizes })
 }

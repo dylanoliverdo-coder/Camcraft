@@ -11,6 +11,7 @@
 
 use serde_json::Value;
 
+use camcraft_post::machine::AxisLimits;
 use super::validate::{axis_parts, head_parts};
 use super::{Kind, Machine};
 
@@ -33,6 +34,32 @@ impl PropGroup {
 }
 
 const UNSTATED: &str = "not stated";
+
+/// A stated list of three lengths (#1970) as `[0, 0, 150] mm`; anything
+/// else as its JSON, so a malformed value is visible as itself.
+fn vector(v: &Value, unit: &str) -> String {
+    match v.as_array().map(|a| a.iter().map(Value::as_f64).collect::<Option<Vec<f64>>>()) {
+        Some(Some(xs)) => format!("[{}] {unit}", xs.iter().map(|x| format!("{x}")).collect::<Vec<_>>().join(", ")),
+        _ => v.to_string(),
+    }
+}
+
+/// A stated true/false, in words (#1970).
+fn yes_no(v: &Value) -> String {
+    match v.as_bool() {
+        Some(true) => "yes".to_owned(),
+        Some(false) => "no".to_owned(),
+        None => v.to_string(),
+    }
+}
+
+/// The axis as the file states its stroke, for the one readout wording.
+/// Only a millimetre file: the wording names mm, and the sheet shows the
+/// file's own unit.
+fn stated_axis(name: &str, part: &Value, rotary: bool, len: &str) -> Option<AxisLimits> {
+    let a = AxisLimits { name: name.to_owned(), rotary, stroke: part.get("stroke").and_then(Value::as_f64), ..Default::default() };
+    (len == "mm" && a.shown_stroke().is_some()).then_some(a)
+}
 
 /// A stated value as text: a number plainly, anything else as its JSON
 /// (so a malformed value is visible as itself), absence as "not stated".
@@ -84,6 +111,12 @@ pub(crate) fn groups(raw: &Value, m: &Machine, k: Option<Kind>, posts: &[&str]) 
             super::ToolChangeMode::Changer => "Automatic tool changer",
         });
     }
+    if let Some(rule) = m.d_number {
+        g.row("D number", match rule {
+            super::DNumberRule::FirstEdge => "First cutting edge (D1)",
+            super::DNumberRule::ToolNumber => "Equal to the tool number",
+        });
+    }
     let declared = raw.pointer("/general/kind").and_then(Value::as_str).filter(|w| !w.is_empty());
     g.row(
         "Kind",
@@ -96,6 +129,11 @@ pub(crate) fn groups(raw: &Value, m: &Machine, k: Option<Kind>, posts: &[&str]) 
     g.row("Length unit", val(raw.pointer("/kinematics/default/units/length"), ""));
     g.row("Angle unit", val(raw.pointer("/kinematics/default/units/angle"), ""));
     g.row("Spindles", m.spindles.map_or_else(|| UNSTATED.to_owned(), |n| n.to_string()));
+    // #1970: the control's tool-tip control, on a machine with a rotary.
+    let rtcp = raw.pointer("/controller/rtcp").filter(|v| !v.is_null());
+    if rtcp.is_some() || m.axes.iter().any(|a| a.rotary) {
+        g.row("Tool-tip control (RTCP)", rtcp.map_or_else(|| UNSTATED.to_owned(), yes_no));
+    }
     out.push(g);
 
     let mut g = PropGroup::new("Axes");
@@ -103,19 +141,35 @@ pub(crate) fn groups(raw: &Value, m: &Machine, k: Option<Kind>, posts: &[&str]) 
     for (name, part, rotary) in axis_parts(raw) {
         let (dist, rate) = if rotary { ("deg", "deg/min") } else { (len, if len == "in" { "in/min" } else { "mm/min" }) };
         let t = part.get("travel");
-        let travel = match (t.and_then(|t| t.get("min")), t.and_then(|t| t.get("max"))) {
-            (None, None) => UNSTATED.to_owned(),
-            (lo, hi) => format!("{} .. {}", val(lo, ""), val(hi, dist)),
+        let travel = match stated_axis(&name, part, rotary, len) {
+            // #6595: a stroke reads as the stroke, with the derived band explained.
+            Some(a) => format!("{} ({})", a.readout(), a.readout_detail()),
+            None => match (t.and_then(|t| t.get("min")), t.and_then(|t| t.get("max"))) {
+                (None, None) => format!("travel {UNSTATED}"),
+                (lo, hi) => format!("travel {} .. {}", val(lo, ""), val(hi, dist)),
+            },
         };
         let c = ctrl.and_then(|c| c.get(name.as_str()));
         let mut s = format!(
-            "{}, travel {travel}, feed {}, rapid {}",
+            "{}, {travel}, feed {}, rapid {}",
             if rotary { "rotary" } else { "linear" },
             val(c.and_then(|c| c.get("max_normal_speed")), rate),
             val(c.and_then(|c| c.get("max_rapid_speed")), rate),
         );
         if rotary {
             s.push_str(&format!(", about {}", val(part.get("axis"), "")));
+            // #1970: the trunnion keys of #1962, each only where stated.
+            for key in ["pivot", "offset"] {
+                if let Some(v) = part.get(key).filter(|v| !v.is_null()) {
+                    s.push_str(&format!(", {key} {}", vector(v, len)));
+                }
+            }
+            if let Some(v) = part.get("zero_offset").filter(|v| !v.is_null()) {
+                s.push_str(&format!(", zero offset {}", val(Some(v), "deg")));
+            }
+            if let Some(v) = part.get("rollover").filter(|v| !v.is_null()) {
+                s.push_str(&format!(", rollover {}", yes_no(v)));
+            }
         }
         g.row(name, s);
     }

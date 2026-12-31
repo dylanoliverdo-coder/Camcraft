@@ -39,7 +39,7 @@ pub struct SlotMark {
 
 /// Points A and B with the Z they stand at, when the marks draw this
 /// frame: an open Slot operation, no picked selection, the Geometry tab
-/// shown, finite coordinates, a resolvable top Z.
+/// or group shown, finite coordinates, a resolvable top Z.
 #[must_use]
 pub fn draft_points(state: &State) -> Option<([f64; 3], [f64; 3])> {
     if !state.panels_open.properties
@@ -47,7 +47,7 @@ pub fn draft_points(state: &State) -> Option<([f64; 3], [f64; 3])> {
         || state.pane_target() != UiTarget::Operation(state.op_ui.name.clone())
         || state.op_ui.name.is_empty()
         || !state.op_ui.geo.is_empty()
-        || state.op_tab != SEC_GEO
+        || !state.section_shown(SEC_GEO)
     {
         return None;
     }

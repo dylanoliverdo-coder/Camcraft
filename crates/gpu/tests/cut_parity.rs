@@ -1,9 +1,12 @@
 //! Parity of the stock removal kernel (#2627) with the f32 cut twin of
 //! camcraft-sim (#2626) and with the f64 field cut, read from the
 //! fixtures that camcraft-sim records (`fixtures/cut_twin_*_2627.txt`,
-//! written by `stock_cut_twin::the_gpu_kernel_fixtures_match_the_twin`).
+//! written by `stock_cut_twin::gpu_fixtures::the_gpu_kernel_fixtures_match_the_twin`).
 //! The CPU law always runs; the GPU path runs when the machine has an
 //! adapter with compute, and the test prints which path ran.
+//! The `*_arc_2628` fixtures are XY arcs cut as chords (#2628): their
+//! margins carry each piece's chord bound (about its sagitta), so their lag under
+//! the f64 cut may reach twice the largest margin.
 //! Gate map: covers camcraft_gpu::cut, camcraft_gpu::cut_gpu,
 //! camcraft_gpu::cut_run. Our own tests.
 
@@ -11,77 +14,25 @@ use std::time::Instant;
 
 use camcraft_gpu::{
     cut_cpu, cut_or_cpu, cut_or_cpu_on, gpu_required, shared_device, spot_check, spot_probes, CutError, CutGrid,
-    CutInput, CutItem, CutKernel, CutPath, CUT_WAIT,
+    CutInput, CutItem, CutKernel, CutPath, CUT_UP, CUT_WAIT, KIND_BALL, KIND_BULL, KIND_DOVE, KIND_DRILL, KIND_FLAT,
+    KIND_LATHE, KIND_SHANKED,
+    KIND_TAPER,
 };
 
-const BALL: &str = include_str!("fixtures/cut_twin_ball_2627.txt");
-const FLAT: &str = include_str!("fixtures/cut_twin_flat_2627.txt");
-
-struct Fixture {
-    input: CutInput,
-    /// FNV-1a 64 of the sim twin's layer bits.
-    twin: u64,
-    reference: Vec<f32>,
-}
-
-fn fnv(layer: &[f32]) -> u64 {
-    layer.iter().flat_map(|v| v.to_bits().to_le_bytes()).fold(0xcbf2_9ce4_8422_2325u64, |acc, b| {
-        (acc ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
-    })
-}
-
-fn hex(t: &str) -> f32 {
-    f32::from_bits(u32::from_str_radix(t, 16).unwrap_or_else(|_| panic!("bad hex {t}")))
-}
-
-fn int<T: std::str::FromStr>(t: &str) -> T {
-    t.parse().unwrap_or_else(|_| panic!("bad number {t}"))
-}
-
-fn fixture(text: &str) -> Fixture {
-    let mut grid = None;
-    let mut items = Vec::new();
-    let mut tex = Vec::new();
-    let mut twin = None;
-    let mut slot = 0;
-    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-        let t: Vec<&str> = line.split_whitespace().collect();
-        match t[0] {
-            "grid" => grid = Some(CutGrid { dims: [int(t[1]), int(t[2]), int(t[3])], cell: hex(t[4]), cap: hex(t[5]) }),
-            "item" => items.push(CutItem {
-                a: [hex(t[1]), hex(t[2]), hex(t[3])],
-                b: [hex(t[4]), hex(t[5]), hex(t[6])],
-                r: hex(t[7]),
-                flank: hex(t[8]),
-                margin: hex(t[9]),
-                ball: t[10] == "1",
-                base: [int(t[11]), int(t[12]), int(t[13])],
-                lo: [int(t[14]), int(t[15]), int(t[16])],
-                hi: [int(t[17]), int(t[18]), int(t[19])],
-            }),
-            "twin" => twin = Some(u64::from_str_radix(t[1], 16).unwrap_or_else(|_| panic!("bad hash {line}"))),
-            "t" => {
-                slot += int::<usize>(t[1]);
-                tex.push((slot, hex(t[2])));
-            }
-            _ => panic!("unknown fixture line: {line}"),
-        }
-    }
-    let grid = grid.expect("the fixture has a grid line");
-    let n = grid.texels().expect("the fixture grid is good");
-    let mut reference = vec![-4.0 * grid.cap; n];
-    for (s, w) in tex {
-        reference[s] = w;
-    }
-    Fixture { input: CutInput { grid, items }, twin: twin.expect("the fixture has a twin line"), reference }
-}
+#[path = "cut_parity/fixtures.rs"]
+mod fixtures;
+use fixtures::{fixture, fnv, Fixture, BALL, FIXTURES, FLAT};
+#[path = "cut_parity/turning_refusals.rs"]
+mod turning_refusals;
 
 /// The one-sided law of `stock_cut_twin::parity`, the same tolerance:
 /// never more removal than the f64 cut, never more than `tol` less.
+/// An arc fixture (#2628) may lag by twice its largest margin more.
 /// Returns the largest lag under the f64 cut.
-fn one_sided(got: &[f32], f: &Fixture, path: &str) -> f32 {
+fn one_sided(got: &[f32], f: &Fixture, path: &str, arc: bool) -> f32 {
     let cap = f.input.grid.cap;
-    let tol = 96.0 * f32::EPSILON * 64.0 + 1e-4;
+    let slack = if arc { 2.0 * f.input.items.iter().map(|i| i.margin).fold(0.0f32, f32::max) } else { 0.0 };
+    let tol = 96.0 * f32::EPSILON * 64.0 + 1e-4 + slack;
     let (mut claimed, mut lag) = (0, 0.0f32);
     assert_eq!(got.len(), f.reference.len(), "{path}: texel count");
     for (n, (g, w)) in got.iter().zip(f.reference.iter()).enumerate() {
@@ -102,11 +53,11 @@ fn max_gap(a: &[f32], b: &[f32], cap: f32) -> f32 {
 
 #[test]
 fn the_cpu_law_answers_the_sim_twin_bit_for_bit() {
-    for (text, name) in [(BALL, "ball"), (FLAT, "flat")] {
+    for (text, name, arc) in FIXTURES {
         let f = fixture(text);
         let got = cut_cpu(&f.input).expect("the CPU law cuts");
         assert_eq!(fnv(&got), f.twin, "{name}: the CPU law's layer is not the sim twin's, bit for bit");
-        let lag = one_sided(&got, &f, name);
+        let lag = one_sided(&got, &f, name, arc);
         eprintln!("cut_parity: CPU law ({name}): {} items, {} texels, lag under f64 {lag:e}", f.input.items.len(), got.len());
     }
 }
@@ -155,7 +106,13 @@ fn an_edge_only_chord_is_checked_at_its_deepest_cell() {
             r: 0.6,
             flank: 0.0,
             margin: 0.05,
-            ball: true,
+            kind: KIND_BALL,
+            cot: 0.0,
+            corner: 0.0,
+            shank: 0.0,
+            axis: CUT_UP,
+            hull: [[0.0; 2]; 10],
+            hull_n: 0,
             base: [8, 8, 8],
             lo: [0, 0, 0],
             hi: [7, 7, 7],
@@ -190,7 +147,13 @@ fn a_wrong_texel_at_a_fixed_lattice_place_fails_the_spot_check() {
             r: 0.6,
             flank: 0.0,
             margin: 0.05,
-            ball: true,
+            kind: KIND_BALL,
+            cot: 0.0,
+            corner: 0.0,
+            shank: 0.0,
+            axis: CUT_UP,
+            hull: [[0.0; 2]; 10],
+            hull_n: 0,
             base: [2, 2, 2],
             lo: [0, 0, 0],
             hi: [1, 1, 1],
@@ -236,6 +199,21 @@ fn bad_input_refuses_by_name() {
     refuse(&|i| i.items[0].b[2] = 2.0e6, "not finite or past");
     refuse(&|i| i.items[0].r = 0.0, "not a tool size");
     refuse(&|i| i.items[0].flank = 0.0, "no flank");
+    refuse(&|i| { i.items[0].kind = KIND_TAPER; i.items[0].cot = 0.0; }, "no cone");
+    refuse(&|i| { i.items[0].kind = KIND_DRILL; i.items[0].cot = 0.0; }, "no cone");
+    refuse(&|i| { i.items[0].kind = KIND_DRILL; i.items[0].cot = 0.6; i.items[0].flank = 0.0; }, "no flute");
+    refuse(&|i| { i.items[0].kind = KIND_BULL; i.items[0].corner = 0.0; }, "corner");
+    refuse(&|i| { i.items[0].kind = KIND_BULL; i.items[0].corner = i.items[0].r + 0.5; }, "corner");
+    refuse(&|i| { i.items[0].kind = KIND_BULL; i.items[0].corner = 2.0; i.items[0].flank = 1.0; }, "flank");
+    refuse(&|i| { i.items[0].kind = KIND_SHANKED; i.items[0].shank = 0.0; }, "no shank");
+    refuse(&|i| i.items[0].cot = -0.1, "not tool sizes");
+    refuse(&|i| i.items[0].corner = f32::NAN, "not tool sizes");
+    refuse(&|i| i.items[0].shank = -1.0, "not tool sizes");
+    // #2628 S4: the tool axis must be a finite unit direction
+    refuse(&|i| i.items[0].axis = [0.0, 0.0, 0.0], "not a unit direction");
+    refuse(&|i| i.items[0].axis = [f32::NAN, 0.0, 1.0], "not a unit direction");
+    refuse(&|i| i.items[0].axis = [0.0, 0.0, 2.0], "not a unit direction");
+    refuse(&|i| i.items[0].kind = 99, "not a tool the kernel cuts");
     refuse(&|i| i.items[0].margin = -1.0, "margin");
     refuse(&|i| (i.items[0].lo[1], i.items[0].hi[1]) = (5, 4), "not inside one brick");
     refuse(&|i| i.items[0].hi[0] = 8, "not inside one brick");
@@ -244,6 +222,42 @@ fn bad_input_refuses_by_name() {
     refuse(&|i| i.grid.dims = [0, 4, 4], "texel budget");
     refuse(&|i| i.grid.dims = [4096, 4096, 4096], "texel budget");
     refuse(&|i| i.grid.cap = f32::INFINITY, "positive finite");
+    // #2628: the dovetail's top is read with its corner arc. A rounded
+    // head (r 5, slope 1, corner 2, flank 6) is legal although its sharp
+    // cone would close at r - flank * cot = -1; the same head made sharp
+    // is refused, as is one whose rounded top closes too (flank 7.9).
+    let dove = |i: &mut CutInput, corner: f32, flank: f32| {
+        let it = &mut i.items[0];
+        (it.kind, it.r, it.cot, it.corner, it.flank) = (KIND_DOVE, 5.0, 1.0, corner, flank);
+    };
+    let mut rounded = f.input.clone();
+    dove(&mut rounded, 2.0, 6.0);
+    assert!(cut_cpu(&rounded).is_ok(), "a rounded dovetail whose top stays open is cut");
+    refuse(&|i| dove(i, 0.0, 6.0), "not a head that narrows to a top");
+    refuse(&|i| dove(i, 2.0, 7.9), "not a head that narrows to a top");
+    // a corner arc that reaches past the flank (r 6, slope 2, corner 2,
+    // flank 3: the arc tops out near 3.79), as `tool_kind` refuses
+    refuse(
+        &|i| {
+            dove(i, 2.0, 3.0);
+            (i.items[0].r, i.items[0].cot) = (6.0, 2.0);
+        },
+        "not a head that narrows to a top",
+    );
+    // a turning item: 1 to 10 finite hull vertices; it alone may have r 0
+    // (a sharp blade), which every other kind refuses (r 0 above)
+    let lathe = |i: &mut CutInput, n: u32| {
+        let it = &mut i.items[0];
+        (it.kind, it.r, it.hull_n) = (KIND_LATHE, 0.0, n);
+        it.hull[..4].copy_from_slice(&[[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]);
+    };
+    let mut turning = f.input.clone();
+    lathe(&mut turning, 4);
+    assert!(cut_cpu(&turning).is_ok(), "a sharp turning item with a 4-point hull is cut");
+    let hull = "not 1 to 10 finite points";
+    refuse(&|i| lathe(i, 0), hull);
+    refuse(&|i| lathe(i, 11), hull);
+    refuse(&|i| { lathe(i, 4); i.items[0].hull[2][1] = f32::NAN; }, hull);
 }
 
 /// A larger batch for the timing: eight ramps of `ball` or flat tools
@@ -284,7 +298,13 @@ fn synthetic(ball: bool) -> CutInput {
                         r: r as f32,
                         flank: flank as f32,
                         margin: (margin as f32) * (1.0 + f32::EPSILON),
-                        ball,
+                        kind: if ball { KIND_BALL } else { KIND_FLAT },
+                        cot: 0.0,
+                        corner: 0.0,
+                        shank: 0.0,
+                        axis: CUT_UP,
+                        hull: [[0.0; 2]; 10],
+                        hull_n: 0,
                         base: bk.map(|v| (v * 8) as i32),
                         lo: std::array::from_fn(|i| local(i, c[i].0)),
                         hi: std::array::from_fn(|i| local(i, c[i].1)),
@@ -348,14 +368,14 @@ fn the_gpu_cut_never_removes_more_than_the_f64_cut_when_an_adapter_exists() {
     let t0 = Instant::now();
     let kernel = CutKernel::new(&gpu.device).unwrap_or_else(|e| panic!("the kernel builds on {}: {e}", gpu.name));
     let build = t0.elapsed();
-    for (text, name) in [(BALL, "ball"), (FLAT, "flat")] {
+    for (text, name, arc) in FIXTURES {
         let f = fixture(text);
         let t1 = Instant::now();
         let first = kernel.run(&gpu.device, &gpu.queue, compute, &f.input).unwrap_or_else(|e| panic!("{name} on {}: {e}", gpu.name));
         let gpu_time = t1.elapsed();
         let again = kernel.run(&gpu.device, &gpu.queue, compute, &f.input).expect("the second run");
         assert!(first.iter().zip(&again).all(|(a, b)| a.to_bits() == b.to_bits()), "{name}: two runs differ");
-        let lag = one_sided(&first, &f, name);
+        let lag = one_sided(&first, &f, name, arc);
         let twin = cut_cpu(&f.input).expect("the CPU law cuts");
         assert_eq!(fnv(&twin), f.twin, "{name}: the CPU law is the twin");
         let gap = max_gap(&first, &twin, f.input.grid.cap);

@@ -38,7 +38,7 @@ declaredOptions = {
     ],
     default: "off",
   },
-  sequenceNumberStart: { type: "integer", title: "First sequence number", group: "Format", description: "Starting N number", min: 1, max: 999999, default: 10 },
+  sequenceNumberStart: { type: "integer", title: "First sequence number", group: "Format", description: "Starting N number", min: 1, max: 99999, default: 10 },
   sequenceNumberIncrement: { type: "integer", title: "Sequence number increment", group: "Format", description: "Step between sequence numbers", min: 1, max: 10000, default: 10 },
   separateWordsWithSpace: { type: "boolean", title: "Separate words with space", group: "Format", description: "Insert a space between G-code words on a block", default: true },
   writeMachine: { type: "boolean", title: "Write machine header", group: "Header & comments", description: "Emit a comment naming the machine in the header", default: false },
@@ -57,6 +57,27 @@ declaredOptions = {
     default: "G28",
   },
   useRadiusArcs: { type: "boolean", title: "Use radius (R) arcs", group: "Cycles & arcs", description: "Write R word instead of I/J/K arc centers", default: false },
+  // #4569: a G84 block without H leaves the tapping mode to a control
+  // parameter, and the mode decides what F means. The post cannot read
+  // that parameter, so the user states it, or every G84 is refused.
+  tapMode: {
+    type: "enum",
+    title: "G84 tapping mode",
+    group: "Cycles & arcs",
+    description: "The tapping mode that the control parameter selects for a G84 block without H. Not stated: G84 is refused",
+    choices: [
+      { id: "unstated", title: "Not stated (G84 refused)" },
+      { id: "asynchronous", title: "Asynchronous (F = feed per minute)" },
+      { id: "synchronous", title: "Synchronous (F = thread pitch)" },
+    ],
+    default: "unstated",
+  },
+  // #8272 (BLOCKER 1): the kept results live in variables the user names.
+  // The fixed #500 base of the first version wrote over the probe
+  // calibration variables of the usual Renishaw package with no ask and
+  // no warning (#500-#503 hold the stylus ball radius and the X, Y
+  // offsets, Renishaw data sheet 7849 and TE415).
+  probeKeepVars: { type: "string", title: "Kept result variables", group: "Probing", description: "The first variable and the count of the kept measure-only results, as 'first,count' (for example '600,20'): each result holds its measured trip and its deviation in one pair, and the summary names the pairs. Empty: the program keeps no result values and the summary names no variable", default: "" },
 };
 millSpindleReverse = true; // reads PARAM MillSpindle (#988, #1411): M4 for a left-hand-cut mill; the engine refuses a reverse mill spindle for a post without it
 
@@ -125,11 +146,13 @@ function fn(v) {  // a length as text (comments): mm at three decimals, or inch 
 }
 function fu(v) { return pt(fn(v)); }  // a length word, with its point
 function fa(v) { return pt(has(v) ? trimNum(Number(v).toFixed(3)) : "0"); }  // angle (deg) at 3 decimals with point
-function ff(v) {  // a feed: whole mm/min, or in/min at two decimals
+function ff(v) {  // a feed: mm/min at three decimals, or in/min at two decimals
   if (!(has(v) && v > 0)) return "0";
   // #3690: a whole inch F without a point can use 0.01 in/min units.
   // MAZATROL MATRIX EIA/ISO programming manual, sections 7-2 and 7-3.
-  return pt(inch ? trimNum((v / 25.4).toFixed(2)) : String(Math.round(v)));
+  // #9426: the mm feed keeps three decimals, so a low feed posts as its
+  // own value instead of a whole mm/min that rounds it to F0.
+  return pt(inch ? trimNum((v / 25.4).toFixed(2)) : trimNum(Number(v).toFixed(3)));
 }
 function eps() { return inch ? "0.0001" : "0.001"; } // one output step, the probe checks' band
 function ni(v) { return has(v) ? String(Math.round(v)) : "0"; }
@@ -152,8 +175,41 @@ function tapPitchHolds(feed) {
   }
   return true;
 }
+// #4569: a G84 block without H leaves the tapping mode to a control
+// parameter. Asynchronous tapping reads F as the feed per minute; the
+// synchronous mode reads F as the thread pitch. The program states the
+// mode by the tapMode option, or the tap is refused by name.
+function tapMode() {
+  var m = optStr("tapMode", "unstated");
+  return m === "asynchronous" || m === "synchronous" ? m : "";
+}
+// The thread pitch F / S of a synchronous tap: mm at four decimals, or
+// inch at six, with its point.
+function tapPitch(feed) {
+  var mm = sRpm > 0 ? feed / sRpm : 0;
+  return pt(trimNum(Number(inch ? mm / 25.4 : mm).toFixed(inch ? 6 : 4)));
+}
+function tapPitchFits(feed) {
+  var want = sRpm > 0 ? feed / sRpm : 0;
+  var got = Number(tapPitch(feed)) * (inch ? 25.4 : 1);
+  if (!(want > 0 && got > 0 && Math.abs(got - want) / want <= 1e-4)) {
+    msg("canned cycle G84 (tap)" + (coolantOp ? " in operation " + coolantOp : "") + " pitch " + want + " mm posts as F" +
+      tapPitch(feed) + " - refused: the written pitch differs by more than 0.01 percent");
+    return false;
+  }
+  return true;
+}
+function tapModeKnown() {
+  if (tapMode()) return true;
+  msg("canned cycle G84 (tap)" + (coolantOp ? " in operation " + coolantOp : "") +
+    " - refused: the Mazak G84 tapping mode is not established. Without H, a control parameter selects" +
+    " if F is the feed per minute or the thread pitch; set the post option tapMode to the mode of the control");
+  return false;
+}
+function tapWord(feed) { return "F" + (tapMode() === "synchronous" ? tapPitch(feed) : tapFeed(feed)); }
 var seqNum = 0;
 var seqNextForce = false;
+var usedBlockNumbers = {};
 var secStarted = 0;
 var safeRetractRefused = false;
 function optBool(k, def) {
@@ -165,40 +221,83 @@ function optInt(k, def) {
 function optStr(k, def) {
   return typeof postOptions !== "undefined" && postOptions && typeof postOptions[k] === "string" ? postOptions[k] : def;
 }
+// #4344: the N word of the Mazak EIA/ISO format has five digits
+// (N1-N99999; MAZATROL MATRIX EIA/ISO programming manual, the sequence
+// number). A block number past it is refused by name, once, and never
+// written; it does not wrap, so each probe label stays a unique target.
+var N_MAX = 99999;
+var nRefused = false;
+function nPast(n) {
+  if (n <= N_MAX) return false;
+  if (!nRefused) {
+    nRefused = true;
+    msg("block number N" + n + " is past N99999 - the Mazak N word has five digits; refused: turn block numbers off, or lower the first number or the step");
+  }
+  return true;
+}
 function nextSeq() {
-  if (seqNum <= 0) seqNum = optInt("sequenceNumberStart", 10);
-  else seqNum += optInt("sequenceNumberIncrement", 10);
-  return "N" + seqNum;
+  var increment = optInt("sequenceNumberIncrement", 10);
+  if (increment <= 0) throw new Error("sequence number increment must be positive");
+  var next = seqNum;
+  do {
+    var previous = next;
+    next = next <= 0 ? optInt("sequenceNumberStart", 10) : next + increment;
+    if (!isFinite(next) || next <= previous) throw new Error("cannot advance sequence number safely");
+  } while (usedBlockNumbers[next]);
+  seqNum = next;
+  usedBlockNumbers[seqNum] = true;
+  return nPast(seqNum) ? "" : "N" + seqNum;
 }
 function isCommentOnly(a) {
   return a.length === 1 && String(a[0]).charAt(0) === "(" && String(a[0]).charAt(String(a[0]).length - 1) === ")";
 }
+// #4531: the ISO tape code table of the control has upper case letters
+// only, and a character outside it is an input error on tape or RS-232C
+// (MAZATROL MATRIX EIA/ISO programming manual, pdf p23, p26-p27). So the
+// text of every comment is written in upper case, and the characters
+// ! _ \ { } | ~ become spaces. clean() has already removed ( ) % ; and
+// the characters outside printable ASCII.
+function isoComment(w) {
+  var s = String(w), i = s.indexOf("(");
+  if (i < 0) return s;
+  var close = s.lastIndexOf(")");
+  var inner = close > i ? s.substring(i + 1, close) : s.substring(i + 1);
+  inner = inner.toUpperCase().replace(/[!_\\{}|~]/g, " ").replace(/\s+/g, " ").trim();
+  return s.substring(0, i + 1) + inner + (close > i ? s.substring(close) : "");
+}
 function rawBlock(words) {
   var a = [];
   for (var i = 0; i < words.length; i++) {
-    if (words[i] !== "" && words[i] !== null && words[i] !== undefined) a.push(words[i]);
+    if (words[i] !== "" && words[i] !== null && words[i] !== undefined) a.push(isoComment(words[i]));
   }
   if (a.length > 0) {
     var line = a.join(" "), c = explain(a);
+    if (c) c = isoComment(c);
     if (c && line.length + 1 + c.length <= explainBlockMax) line += " " + c;
     writeln(line);
   }
 }
+// #4531: the group 01 mode (G00 G01 G02 G03) the program left modal;
+// "" until the first motion word.
+var motionG = "";
 function block(words) {  // join the non-empty words onto one line
   var a = [];
   for (var i = 0; i < words.length; i++) {
-    if (words[i] !== "" && words[i] !== null && words[i] !== undefined) a.push(words[i]);
+    if (words[i] !== "" && words[i] !== null && words[i] !== undefined) a.push(isoComment(words[i]));
   }
+  for (var m = 0; m < a.length; m++) if (/^G0[0-3]$/.test(a[m])) motionG = a[m];
   if (a.length > 0) {
     var commentOnly = isCommentOnly(a);
     var sep = !commentOnly && !optBool("separateWordsWithSpace", true) ? "" : " ";
     var body = a.join(sep);
     var c = explain(a);
+    if (c) c = isoComment(c);
     var prefix = "";
     if (!commentOnly) {
       var mode = optStr("showSequenceNumbers", "off");
       if (mode === "every-block" || ((mode === "tool-change" || mode === "op-start") && seqNextForce)) {
-        prefix = nextSeq() + " ";
+        var n = nextSeq();
+        prefix = n ? n + " " : "";
         seqNextForce = false;
       }
     }
@@ -222,6 +321,12 @@ function writeHeaderExtras() {
       note("T" + ni(pt.number) + (desc.length ? " - " + desc.join(" ") : ""));
     }
   }
+  // #8272 (BLOCKER 1): the kept range is the user's own choice
+  // (probeKeepVars) and is named here in the header. The parse refuses
+  // a malformed or unsafe range at the first lines of the program,
+  // before any cut runs (validate early, Prime Directive).
+  var kr = probeKeepRange();
+  if (kr) note("KEPT PROBE RESULTS IN #" + kr.base + "-#" + (kr.base + 2 * kr.count - 1));
 }
 function retractHome(xyToo) {
   if (optStr("safeRetract", "G28") === "G53") {
@@ -233,11 +338,16 @@ function retractHome(xyToo) {
       return;
     }
     block(["G53", "G00", w("Z", machine.safeRetractZ)]);
+    zUp = true;
     return;
   }
   block(["G91", "G28", "Z0"]);
   if (xyToo) block(["G28", "X0", "Y0"]);
+  zUp = true;
 }
+// #4341: Z stands at its safe retract height (a Go home or a setup-change
+// lift); the next preamble opens the section and clears it.
+var zUp = false;
 function xyz(p) { return [wo("X", p.X, orgX), wo("Y", p.Y, orgY), wo("Z", p.Z, orgZ)]; }
 function wo(letter, v, o) { return has(v) ? letter + fu(v - o) : ""; }  // axis word, origin-relative
 function arcWord(k, v) { return wo(k, v, k === "X" ? orgX : (k === "Y" ? orgY : orgZ)); }  // #3442: a position word as written, for arcFate
@@ -245,9 +355,9 @@ function msg(s) {  // counted warning where the host offers message()
   if (typeof message === "function") message(s); else writeln("; " + s);
 }
 
-// #1359 (from #1357): a cut needs a turning spindle. spindleOn is true
-// from the preamble's spindle start (S.. M3 / M4) to the next M5 (every
-// section end, and a touch probe's stop). A touch probe's section feeds
+// #1359 (from #1357): a cut needs a turning spindle. spindleStart holds
+// the preamble's M3 or M4 until the next M5 (every section end, and a
+// touch probe's stop). A touch probe's section feeds
 // its stylus with the spindle stopped on purpose: a section is a
 // probe's only when it states 0 rpm (#574) AND its tool is a touch
 // probe (PARAM ToolKind) - a cutter whose speed reads 0 is a stopped
@@ -255,12 +365,12 @@ function msg(s) {  // counted warning where the host offers message()
 // anywhere else is refused by name and not posted: a stream that states
 // no spindle speed would otherwise drag a stopped cutter through the
 // part. Once per program.
-var spindleOn = false;
+var spindleStart = "";
 var probeSection = false;
 var kindProbe = false;    // this section's PARAM ToolKind names a touch probe
 var spindleRefused = false;
 function spindleStopped(what) {  // true: refused, nothing is posted
-  if (spindleOn || probeSection) return false;
+  if (spindleStart || probeSection) return false;
   if (!spindleRefused) {
     spindleRefused = true;
     msg(what + " with the spindle stopped - no spindle start (S.. M3) precedes it; state the operation's spindle speed");
@@ -399,7 +509,7 @@ function oWord() {
 // controls, so all three become spaces; printable ASCII only, capped at
 // 40 characters.
 var setupName = "", setupSaid = "", opName = "", opKind = "";
-var toolName = "", toolKind = "", toolDia = 0, toolCr = 0;
+var toolName = "", toolKind = "", toolDia = 0, toolCr = 0, toolTip = "", toolTipDia = 0, toolForm = "";
 function clean(s) {
   var t = String(s === null || s === undefined ? "" : s);
   t = t.replace(/[()%;]/g, " ").replace(/[^\x20-\x7E]/g, "?").replace(/\s+/g, " ").trim();
@@ -420,6 +530,9 @@ function commentParam(name, value) {
   else if (name === "ToolKind") { toolKind = clean(value).toUpperCase(); kindProbe = toolKind === "TOUCH PROBE"; }
   else if (name === "ToolDiameter" && has(value)) toolDia = Number(value);
   else if (name === "ToolCornerRadius" && has(value)) toolCr = Number(value);
+  else if (name === "ToolTipForm") toolTip = clean(value).toUpperCase();
+  else if (name === "ToolTipDiameter" && has(value)) toolTipDia = Number(value);
+  else if (name === "ToolFormPreset") toolForm = clean(value).toUpperCase();
 }
 function opNotes() {  // at the section's preamble: the setup once, the op each time
   if (setupName && setupName !== setupSaid) { note("SETUP: " + setupName); setupSaid = setupName; }
@@ -430,9 +543,11 @@ function toolNote() {  // just before the tool change it describes
   var desc = [];
   if (toolKind) desc.push(toolKind);
   if (toolDia > 0) desc.push("D" + fn(toolDia));
+  if (toolTip) desc.push(toolTip + " TIP" + (toolTipDia > 0 ? " D" + fn(toolTipDia) : ""));
   if (toolCr > 0) desc.push("R" + fn(toolCr));
+  if (toolForm) desc.push("FORM " + toolForm);
   note(joinDash(["T" + ni(tNo) + (toolName ? " " + toolName : ""), desc.join(" ")]));
-  toolKind = ""; toolCr = 0;
+  toolKind = ""; toolCr = 0; toolTip = ""; toolTipDia = 0; toolForm = "";
 }
 
 // #901: the unit this post writes stated in a block of its own before
@@ -578,6 +693,7 @@ function smoothOff() {
   smoothMode = "";
 }
 
+var noToolRefused = false;  // #4531: once per program
 function startPreamble() {
   if (sectionOpen) return;
   sectionOpen = true;
@@ -588,24 +704,56 @@ function startPreamble() {
   opNotes();
   // #1649: the operator reads why every sign on a flipped axis is the other one.
   if (wcsFlip) note("WCS " + wcsFlip.split("").join(" AND ") + " FLIPPED - PROGRAM MIRRORED");
-  block(["G17", "G90", wcsWord, "G40", "G49", "G80"]);
+  // #4341: G49 moves Z to remove the length offset (MAZATROL MATRIX
+  // EIA/ISO programming manual, tool length offset cancel), and T M6
+  // follows. A later section first lifts Z by the safeRetract method,
+  // unless a Go home or a setup change already did. The G90 below ends
+  // the G28 retract's G91.
+  // #9963: in a new work offset the lift is written here also after a setup
+  // change, because the operator may have moved Z at its stop.
+  offsetSeen();
+  if (secStarted > 0 && (!zUp || wcsNew)) { zUp = false; retractHome(false); }
+  wcsLifted = zUp;
+  if (wcsNew && wcsLifted) xyUnknown = true;  // also with no TOOL record
+  zUp = false;
+  // #4343: every F word is a feed per minute, so the preamble states G94.
+  // A control left in G95 (feed per revolution) by an earlier program or
+  // MDI would read F1200 as 1200 per revolution.
+  block(["G17", "G90", "G94", wcsWord, "G40", "G49", "G80"]);
   planeG = 17;              // the preamble states the plane
   if (toolWait) {
     if (secStarted > 0 && optBool("optionalStop", false)) block(["M1"]);
     toolNote();
     if (optStr("showSequenceNumbers", "off") === "tool-change") seqNextForce = true;
     block(["T" + ni(tNo), "M6"]);
+    // #9963: the lift again, because Z can have moved at M1 or in the change
+    // and the program goes across at this height. Before the G43: a G28
+    // retract cancels the length offset (#4531).
+    if (wcsNew && wcsLifted) {
+      retractHome(false);
+      if (optStr("safeRetract", "G28") !== "G53") block(["G90"]);
+      zUp = false;
+    }
     block(["G43", "H" + ni(tNo)]);
     xyUnknown = true;          // #1633: the first traverse states its height again
     toolWait = false;
+  } else if (tNo > 0) {
+    // #4531: the G49 above (and a G28 retract) cancels the length offset
+    // (MAZATROL MATRIX EIA/ISO programming manual, pdf p127-p128, p307).
+    // A section with no TOOL record of its own runs on with the tool in
+    // the spindle, so its offset is stated again before any move.
+    block(["G43", "H" + ni(tNo)]);
+  } else if (!noToolRefused) {
+    noToolRefused = true;
+    msg(coolantWho() + "no tool is called before the section - no tool length offset (G43 H) to state; the post will not cut with the offset cancelled");
   }
   secStarted += 1;
   if (spindleWait && sRpm > 0) {   // a touch probe (#173) states no spindle
-    block(["S" + ni(sRpm), spinRev ? "M4" : "M3"]);
-    spindleOn = true;
+    spindleStart = spinRev ? "M4" : "M3";
+    block(["S" + ni(sRpm), spindleStart]);
     spindleWait = false;
   }
-  if (probeStop) { block(["M5"]); spindleOn = false; }
+  if (probeStop) { block(["M5"]); spindleStart = ""; }
   probeSection = probeStop && kindProbe;
   // #995: a touch probe section starts no coolant, whatever its ask -
   // fluid on the stylus and the measured faces spoils the reading.
@@ -664,7 +812,7 @@ function endPreamble() {
   coolant = "";
   coolantAsk = "flood";      // the next section states its own ask
   block(["M5"]);
-  spindleOn = false;
+  spindleStart = "";
   probeSection = false;
   kindProbe = false;         // the next section states its own tool kind
   afterOp();
@@ -728,6 +876,18 @@ function probeSeat() {
 var clearZ = null;            // #1633: the section's ClearancePlane, null when unstated
 var xyUnknown = true;         // #1633: at the program's start and after each tool change
 var traverseRefused = false;  // #1633: once per program
+// #9963: the work offset changed since the last traverse. The clearance
+// height is a height of the new datum, and the tool still stands over the
+// part of the old one: down first can drive it into that part. The preamble
+// has lifted Z to the retract height, so xyFirst goes across there and only
+// then comes down. Inside one offset the order above stays.
+var wcsLast = "";             // the offset word of the section before
+var wcsNew = false;           // true until the first traverse in the new offset
+var wcsLifted = false;        // this section's preamble stands at its retract height
+function offsetSeen() {
+  if (wcsLast !== "" && wcsLast !== wcsWord) wcsNew = true;
+  wcsLast = wcsWord;
+}
 function traverseZ(z) {
   var c = has(clearZ) ? clearZ : (has(hopZ) ? hopZ : null);
   if (c === null) return null;
@@ -750,10 +910,17 @@ function xyFirst(x, y, z, descend) {
     }
     return false;
   }
-  block(["G00", wo("Z", tz, orgZ)]);
-  // A rapid already at the clearance is the traverse itself.
-  if (descend || !has(z) || Math.abs(Number(z) - tz) > 1e-9) block(["G00", wo("X", x, orgX), wo("Y", y, orgY)]);
+  if (wcsNew && wcsLifted) {  // #9963: across at the retract height, then down
+    block(["G00", wo("X", x, orgX), wo("Y", y, orgY)]);
+    // A rapid (or a cycle's R) at the clearance is the Z move itself.
+    if (descend || !has(z) || Math.abs(Number(z) - tz) > 1e-9) block(["G00", wo("Z", tz, orgZ)]);
+  } else {
+    block(["G00", wo("Z", tz, orgZ)]);
+    // A rapid already at the clearance is the traverse itself.
+    if (descend || !has(z) || Math.abs(Number(z) - tz) > 1e-9) block(["G00", wo("X", x, orgX), wo("Y", y, orgY)]);
+  }
   if (descend && has(z) && Number(z) < tz - 1e-9) block(["G00", wo("Z", z, orgZ)]);
+  wcsNew = false;
   xyUnknown = false;
   return true;
 }
@@ -933,6 +1100,12 @@ function onCycle() {
     msg("canned cycle " + p.CycleType + " is not known to this post - refused, not posted as another cycle");
     return;
   }
+  // #4529: MAZATROL MATRIX EIA/ISO MC, H740PB0041E §13-2-17 (MEP154),
+  // shows an M03 restart at the return level. It does not show an M04 restart.
+  // Fail the post so the expanded bore moves cannot reach the output either.
+  if (g === "G86" && spindleStart === "M4") {
+    throw new Error(coolantWho() + "Mazak G86 (bore) does not support a reverse spindle (M4); the Matrix manual shows an M03 restart");
+  }
   // #1357: a canned cycle feeds at its own F word. Without one the
   // control drills at whatever feed was last modal (or alarms on a zero
   // feed), so a cycle the stream gives no positive feed is refused by name.
@@ -961,26 +1134,40 @@ function onCycle() {
     msg("canned cycle " + g + " dwell is not supported by this post - a " + p.P + " s dwell is refused, not dropped; set the dwell to 0");
     return;
   }
+  // #4531: Q is mandatory on G73 and G83, and Q0 gives alarm 809
+  // (MAZATROL MATRIX EIA/ISO programming manual, pdf p207, p215): a peck
+  // with no positive depth is refused by name, never posted without Q.
+  if ((g === "G73" || g === "G83") && !(has(p.Q) && p.Q > 0)) {
+    msg("canned cycle " + g + (coolantOp ? " in operation " + coolantOp : "") + " has no positive peck depth Q - refused: Q is mandatory on " + g + " and Q0 is alarm 809");
+    return;
+  }
   if (spindleStopped("canned cycle " + g)) return;
-  if (g === "G84" && !tapPitchHolds(Number(p.FeedRate))) return;
+  if (g === "G84" && !tapModeKnown()) return;
+  if (g === "G84" && !(tapMode() === "synchronous" ? tapPitchFits(Number(p.FeedRate)) : tapPitchHolds(Number(p.FeedRate)))) return;
   if (!xyFirst(p.X, p.Y, p.R, false)) return;  // #1633: refused - the move is not written
   cycleSeat(p);
-  var sig = g + "|" + p.Z + "|" + p.R + "|" + p.Q;
+  var feedWord = g === "G84" ? tapWord(Number(p.FeedRate)) : fw(p.FeedRate);
   // #2360 (as #2350 for Haas): P is modal in the dwell cycles, so a
   // changed dwell reopens the cycle and each hole posts its own P.
-  if (g === "G82" || g === "G89") sig += "|" + ms;
+  // #4531: all hole data is modal (MAZATROL MATRIX EIA/ISO programming
+  // manual, pdf p201-p203, p217), so the dwell and the F word as written
+  // are part of every cycle's signature: a hole that changes either
+  // reopens the group and states its own words.
+  var sig = g + "|" + p.Z + "|" + p.R + "|" + p.Q + "|" + ms + "|" + feedWord;
   if (inCycle && sig === cycleSig) {
     block([wo("X", p.X, orgX), wo("Y", p.Y, orgY)]);
   } else {
     if (inCycle) block(["G80"]);
-    block(["G99"]);            // #994: each hole returns to R
+    // #994: each hole returns to R. #4531: a cycle positions X/Y in the
+    // group 01 mode (MAZATROL MATRIX EIA/ISO programming manual, pdf
+    // p204), so after a G01/G02/G03 the block states G00 first, and the
+    // moves between holes are rapids, not feeds.
+    block([motionG === "G00" ? "" : "G00", "G99"]);
     // Q is an increment (peck depth), not a position: no origin shift.
     var words = [g, wo("X", p.X, orgX), wo("Y", p.Y, orgY), wo("Z", p.Z, orgZ), wo("R", p.R, orgZ)];
-    if ((p.CycleType === "PECK" || p.CycleType === "DEEP") && has(p.Q) && p.Q > 0) {
-      words.push(w("Q", p.Q));
-    }
+    if (g === "G73" || g === "G83") words.push(w("Q", p.Q));  // #4531: positive, checked above
     if (ms > 0 && g !== "G73" && g !== "G84") words.push("P" + ms);
-    words.push(g === "G84" ? "F" + tapFeed(p.FeedRate) : fw(p.FeedRate));
+    words.push(feedWord);
     block(words);
     cycleSig = sig;
   }
@@ -1009,27 +1196,60 @@ function travelAxis(p) {  // where the target and the nominal trip differ most
   var d = [Math.abs(p.X - p.ExpectX), Math.abs(p.Y - p.ExpectY), Math.abs(p.Z - p.ExpectZ)];
   return d[0] >= d[1] && d[0] >= d[2] ? 0 : (d[1] >= d[2] ? 1 : 2);
 }
-function alarmUnless(cond, n, text) {  // alarm #3000=n unless cond holds
-  probeLabel += 1;
-  block(["IF[" + cond + "]GOTO" + probeLabel]);
+// #4344: the alarm numbers. #3000 = 1 to 20 shows a fixed message of the
+// control, not the text of the block (MAZATROL MATRIX EIA/ISO
+// programming manual, the alarm macro variable #3000), so each probe
+// alarm uses a number of 21 or more, one for each kind.
+var ALARM_TOLERANCE = 21, ALARM_NO_CONTACT = 22, ALARM_GUARD_HIT = 23;
+// #4344: a label past N99999 cannot be written. So the k labels of a
+// probe move's (or result's) alarms are taken before its first block:
+// if the last one is past N99999, the move is refused by name and none
+// of its blocks is written - a G31 never runs without its check.
+function probeLabels(k, what) {
+  var labels = [], n = probeLabel;
+  for (var i = 0; i < k; i++) {
+    do { n += 1; } while (usedBlockNumbers[n]);
+    labels.push(n);
+  }
+  if (n > N_MAX) {
+    msg(coolantWho() + what + ": its alarm label N" + n + " is past N99999 - the Mazak N word has five digits; refused, not written: split the program, or turn block numbers off or lower the first number or the step");
+    return null;
+  }
+  probeLabel = n;
+  for (var j = 0; j < k; j++) usedBlockNumbers[labels[j]] = true;
+  return labels;
+}
+function alarmUnless(cond, n, text, label) {  // alarm #3000=n unless cond holds
+  block(["IF[" + cond + "]GOTO" + label]);
   block(["#3000=" + n + "(" + text + ")"]);
-  block(["N" + probeLabel]);
+  rawBlock(["N" + label]);
 }
 function minusU(expr, v) {  // expr - v, the sign folded into the operator
   var s = fn(v);  // macro-B text: a constant is not scaled by DPI (#1836)
   if (s === "0") return expr;
   return s.charAt(0) === "-" ? expr + "+" + s.substring(1) : expr + "-" + s;
 }
+// #4531: a G31 block with cutter compensation engaged is a program error
+// (MAZATROL MATRIX EIA/ISO programming manual, pdf p351): refused by
+// name, and the skip block is not written.
+function probeCompRefused(what) {
+  if (!compOn) return false;
+  msg(what + " (G31) while cutter compensation is engaged - refused: cancel compensation (G40) before the probe moves");
+  return true;
+}
 function onProbeMove() {
   startPreamble();
   probeSeat();               // #1028
   compRefuse("a probing move");
+  if (probeCompRefused("a probing move")) return;
   if (!xyFirst(properties.StartX, properties.StartY, properties.StartZ, true)) return;  // #1633: refused - the move is not written
   var p = properties;
+  var label = probeLabels(1, "a probing move (G31)");
+  if (!label) return;
   block(["G31", wo("X", p.X, orgX), wo("Y", p.Y, orgY), wo("Z", p.Z, orgZ), fw(p.Feed)]);
   var ai = travelAxis(p);
   var tgt = [p.X - orgX, p.Y - orgY, p.Z - orgZ][ai];
-  alarmUnless("ABS[" + minusU("#" + (5061 + ai), tgt) + "]GE" + eps(), 2, "PROBE NO CONTACT");
+  alarmUnless("ABS[" + minusU("#" + (5061 + ai), tgt) + "]GE" + eps(), ALARM_NO_CONTACT, "PROBE NO CONTACT", label[0]);
   if (has(p.Measure) && p.Measure >= 0) {
     var b = probeBase + 3 * p.Measure;
     block(["#" + b + "=#5061"]);
@@ -1048,21 +1268,36 @@ function onProbeRetreat() {
 // other way round (Mazak EIA/ISO manual, as above): with no skip signal
 // the block ends at its target and #5061-#5063 hold that end point; a
 // trip on the way stops it short, so any moving axis whose skip
-// position is not the target alarms (#3000=3, distinct from
-// no-contact's 2), in the same IF[..]GOTOn form - an obstacle where the
+// position is not the target alarms (#3000=23, distinct from
+// no-contact's 22, #4344), in the same IF[..]GOTOn form - an obstacle where the
 // model has none stops the program instead of the stylus being driven
 // into it.
 function onProbeGuard() {
   startPreamble();
   probeSeat();               // #1028
   compRefuse("a protected probe move");
+  if (probeCompRefused("a protected probe move")) return;
   if (!xyFirst(properties.StartX, properties.StartY, properties.StartZ, true)) return;  // #1633: refused - the move is not written
   var p = properties;
-  block(["G31", wo("X", p.X, orgX), wo("Y", p.Y, orgY), wo("Z", p.Z, orgZ), fw(p.Feed)]);
   var to = [p.X, p.Y, p.Z], from = [p.StartX, p.StartY, p.StartZ], org = [orgX, orgY, orgZ];
+  var moving = [];
   for (var ai = 0; ai < 3; ai++) {
     if (has(from[ai]) && Math.abs(to[ai] - from[ai]) < 1e-6) continue;  // an axis that holds still
-    alarmUnless("ABS[" + minusU("#" + (5061 + ai), to[ai] - org[ai]) + "]LE" + eps(), 3, "PROBE HIT ON POSITIONING");
+    moving.push(ai);
+  }
+  // #6704: no axis moves - the tool already stands at the target, so
+  // there is nothing to protect. A G31 here would be the one skip block
+  // with no IF..GOTO check; none is written, and no label is taken.
+  if (moving.length == 0) {
+    note("PROTECTED PROBE MOVE OF NO LENGTH - NOT WRITTEN");
+    return;
+  }
+  var labels = probeLabels(moving.length, "a protected probe move (G31)");
+  if (!labels) return;
+  block(["G31", wo("X", p.X, orgX), wo("Y", p.Y, orgY), wo("Z", p.Z, orgZ), fw(p.Feed)]);
+  for (var m = 0; m < moving.length; m++) {
+    var mi = moving[m];
+    alarmUnless("ABS[" + minusU("#" + (5061 + mi), to[mi] - org[mi]) + "]LE" + eps(), ALARM_GUARD_HIT, "PROBE HIT ON POSITIONING", labels[m]);
   }
 }
 function onProbeResult() {
@@ -1070,6 +1305,9 @@ function onProbeResult() {
   var org = [orgX, orgY, orgZ];
   var axes = p.Axes || [];
   var dev = 190;  // #190.. hold each axis's deviation, found - expected
+  var setOffset = has(p.SetWorkOffset) && p.SetWorkOffset >= 0;  // #7135: a measure-only result is kept
+  var labels = probeLabels(axes.length, "a probe result");
+  if (!labels) return;  // no deviation, check or work offset is written
   for (var i = 0; i < axes.length; i++) {
     var a = axes[i];
     var ai = axisIx(a.Axis);
@@ -1081,9 +1319,23 @@ function onProbeResult() {
     var ex = a.Expected - org[ai];
     var op = ex < 0 ? "+" : "-";
     block(["#" + (dev + i) + "=" + mean + op + fn(Math.abs(ex))]);
-    alarmUnless("ABS[#" + (dev + i) + "]LE" + fu(p.Tolerance), 1, "PROBE " + a.Axis + " OUT OF TOLERANCE");
+    if (!setOffset) probeKeep(a.Axis, mean, dev + i, ex, p.Tolerance);  // #7135
+    alarmUnless("ABS[#" + (dev + i) + "]LE" + fu(p.Tolerance), ALARM_TOLERANCE, "PROBE " + a.Axis + " OUT OF TOLERANCE", labels[i]);
   }
-  if (has(p.SetWorkOffset) && p.SetWorkOffset >= 0) {
+  // #6669 (as #6143 in tormach.cps): a bore or a boss also keeps its
+  // diameter error on each axis that two opposite touches measure, in the
+  // next #19n after the deviations: the trip span (High - Low) minus the
+  // nominal span, in the program's unit. Kept only: no tolerance test, no
+  // offset write, and no report (this post's messages stop: #3000, M00).
+  var sizes = p.Sizes || [];
+  var sizeVar = [];
+  for (var s = 0; s < sizes.length; s++) {
+    var z = sizes[s];
+    var zi = axisIx(z.Axis);
+    sizeVar.push("#" + (dev + axes.length + s));
+    block([sizeVar[s] + "=" + minusU("[#" + (probeBase + 3 * z.High + zi) + "-#" + (probeBase + 3 * z.Low + zi) + "]", z.Span)]);
+  }
+  if (setOffset) {
     var act = 5221 + 20 * (wcsIndex - 1);
     var words = ["G10", "L2", "P" + (Number(p.SetWorkOffset) + 1)];
     for (var j = 0; j < axes.length; j++) {
@@ -1091,10 +1343,92 @@ function onProbeResult() {
       words.push(axes[j].Axis + "[#" + (act + aj) + "+#" + (dev + j) + "]");
     }
     block(words);
+  } else if (sizes.length > 0) {
+    block(["(CHECK PROBE RESULT #" + dev + ".. DIA ERROR " + sizeVar.join(" ") + ")"]);
+    block(["M00"]);
   } else {
     block(["(CHECK PROBE RESULT #" + dev + "..)"]);
     block(["M00"]);
   }
+}
+
+// ------------------------------------------------------ probe summary
+// #7135: the #7108 summary of a measure-only program, ported to this
+// family. This control has no non-stopping display channel (this post's
+// messages stop: #3000, M00), so the summary is program text: comment
+// lines before the end word, in the #7108 line format. A comment shows
+// its text as written - the control substitutes no #n value into one -
+// so MEAS and DEV name the variables that hold the values, and the
+// operator reads them on the macro variable screen.
+// #8272 (BLOCKER 2): the post writes no PASS word. The program text
+// cannot see the measured values, and after a restart the operator can
+// reset an alarm and start at the next operation: the program then
+// reaches the end word with kept values this run did not write. The
+// line states the nominal and the limit; the operator compares them
+// with the kept value. The summary says when a kept value can be old.
+// #8272 (BLOCKER 1): the kept range is the user's own choice. The
+// fixed #500 base of the first version wrote over the probe
+// calibration variables of the usual Renishaw package (#500-#503 hold
+// the stylus ball radius and the X, Y offsets, Renishaw data sheet
+// 7849 and TE415) with no ask and no warning. probeKeepVars
+// ("first,count") names the range; empty (the default) keeps no
+// values and the summary names no variable. The header names the
+// range, and a range that does not fit is refused by name.
+var probeResults = [];     // the kept measure-only results, in order
+var probeDropped = 0;      // results past the kept count
+var probeKeepRangeCache;   // undefined: not parsed yet; null: the option is empty; else {base, count}
+// Parses the probeKeepVars option once. Refuses by name a range this
+// post must not keep results in: not two whole numbers, a count below
+// 1, a base below #200 (#100-#199 hold the trips and the deviations of
+// the probe code), or a range past #999.
+function probeKeepRange() {
+  if (probeKeepRangeCache !== undefined) return probeKeepRangeCache;
+  var s = optStr("probeKeepVars", "").trim();
+  if (s === "") { probeKeepRangeCache = null; return null; }
+  var parts = s.split(",");
+  var base = parts.length === 2 ? Number(parts[0]) : NaN;
+  var count = parts.length === 2 ? Number(parts[1]) : NaN;
+  if (parts.length !== 2 || !isFinite(base) || base !== Math.floor(base) || !isFinite(count) || count !== Math.floor(count)) {
+    throw new Error("probe: probeKeepVars '" + s + "' is not 'first,count' - two whole numbers, for example '600,20'");
+  }
+  if (count < 1) throw new Error("probe: probeKeepVars '" + s + "' asks for " + count + " kept results - the count is 1 or more");
+  if (base < 200) throw new Error("probe: probeKeepVars '" + s + "' would keep results from #" + base + " - #100-#199 hold the trips and the deviations of the probe code; the kept range starts at #200 or above");
+  if (base + 2 * count - 1 > 999) throw new Error("probe: probeKeepVars '" + s + "' would keep results past #999");
+  probeKeepRangeCache = { base: base, count: count };
+  return probeKeepRangeCache;
+}
+// Keeps one measure-only result. With a kept range it holds its
+// measured trip (the mean of its touches, section WCS, program unit)
+// and its deviation (#devVar) in the next pair; a result past the
+// count is dropped, and the summary says how many. With an empty
+// option the program writes no value and the summary names no
+// variable. The operation name goes through clean() first, so no name
+// can end the summary comment early and post stray G-code (#8272).
+function probeKeep(axis, mean, devVar, nominal, tol) {
+  var kr = probeKeepRange();
+  if (kr && probeResults.length >= kr.count) { probeDropped += 1; return; }
+  var m = kr ? kr.base + 2 * probeResults.length : -1;
+  if (kr) {
+    block(["#" + m + "=" + mean]);
+    block(["#" + (m + 1) + "=#" + devVar]);
+  }
+  probeResults.push({ op: clean(coolantOp).replace(/#/g, "").replace(/\s+/g, " ").trim() || "PROBE", axis: axis, nom: fu(nominal), tol: fu(tol), m: m });
+}
+// Writes the summary before the end word, when the program kept any
+// result: the #7108 lines with the limit in place of a verdict, then
+// the kept-count statement, then the statement that this family writes
+// no results to a file (no documented external-output word form, #7135).
+function probeSummary() {
+  if (probeResults.length === 0) return;
+  var kr = probeKeepRange();
+  note("SUMMARY OF " + probeResults.length + " PROBE RESULT" + (probeResults.length === 1 ? "" : "S") + " - " + (inch ? "IN" : "MM"));
+  for (var r = 0; r < probeResults.length; r++) {
+    var k = probeResults[r];
+    note("R" + (r + 1) + " " + k.op + " " + k.axis + " NOM " + k.nom + (kr ? " MEAS #" + k.m + " DEV #" + (k.m + 1) : "") + " LIMIT " + k.tol);
+  }
+  if (kr && probeDropped > 0) note("SUMMARY HOLDS " + kr.count + " RESULTS - " + probeDropped + " WERE NOT KEPT");
+  if (kr) note("A KEPT VALUE CAN BE OLD AFTER A RESTART");
+  note("RESULTS ARE NOT WRITTEN TO A FILE ON THIS CONTROL");
 }
 
 // ------------------------------------------------------------ footer
@@ -1115,6 +1449,7 @@ function onClose() {
   }
   var u = endUnitsWord();
   if (u) block([u]);
+  probeSummary();  // #7135: the kept measure-only results, before the end word
   block(["M30"]);
   writeln("%");
 }

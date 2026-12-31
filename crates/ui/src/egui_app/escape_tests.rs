@@ -1,7 +1,7 @@
 //! #1256: Escape closes the topmost modal dialog without applying its draft
 //! (the same path as its Cancel), one dialog per press. The fixture library
-//! dialogs and the unsaved-changes prompt are egui `Modal`s; egui consumes
-//! Escape for the topmost one. Driven by real key events in a kittest
+//! dialogs are egui `Modal`s and the unsaved-changes prompt is the kit's
+//! `Confirm` (#5958); each consumes Escape for the topmost one. Driven by real key events in a kittest
 //! harness; the harness drains the command queue at the start of each frame,
 //! as `shell_web` does, so a Cancel queued by Escape lands on the next frame.
 //! No pixels (the snapshot lane is release).
@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 
 use egui::{Event, Key, Modifiers, Vec2};
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 
 use crate::state::{CommandKind, FixtureLibDialog, State};
 
@@ -34,6 +34,12 @@ fn press_escape(h: &mut Harness<'static, State>) {
 fn harness(state: State) -> Harness<'static, State> {
     Harness::builder().with_size(Vec2::new(900.0, 900.0)).build_ui_state(
         |ui, st: &mut State| {
+            // The kit prompt draws kit faces: install them once per context.
+            let fonts = egui::Id::unique("escape-tests-fonts");
+            if ui.ctx().data(|d| d.get_temp::<bool>(fonts)).is_none() {
+                super::theme::apply(ui.ctx());
+                ui.ctx().data_mut(|d| d.insert_temp(fonts, true));
+            }
             st.drain_actions();
             fixture_library_dialog::window(ui.ctx(), st);
             unsaved_prompt::window(ui.ctx(), st);

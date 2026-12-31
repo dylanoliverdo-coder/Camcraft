@@ -6,6 +6,12 @@
 //! minimum per pass), the finish allowance the finishing pass takes,
 //! and the spring passes at full depth after it.
 //!
+//! Starts (#4740): a multi-start thread's lead is `starts x pitch`
+//! (Machinery's Handbook, "Screw thread systems"); every start takes
+//! this same plan, begun one pitch further along the axis - the
+//! start-point shift public lathe programming references give for a
+//! multi-start thread (Smid, "CNC Programming Handbook").
+//!
 //! The safety law is containment: every pass's V must stand inside the
 //! finished V, or a roughing pass cuts flank the finishing pass was
 //! meant to leave. A pass `h` above the root, shifted `h * tan(theta)`
@@ -29,7 +35,7 @@
 //! containment proof and the pass layout are our own. No vendor
 //! strategy, post or output consulted.
 
-use crate::machining2d::GenError;
+use crate::machining2d::{GenError, MAX_THREAD_STARTS};
 
 use super::blade;
 pub use super::thread_dips::ThreadDips;
@@ -91,6 +97,15 @@ pub struct ThreadInfeed {
     /// by default. G32 passes on a post that declares continuous
     /// threading only.
     pub dips: ThreadDips,
+    /// The number of starts (#4740): the lead is `starts x pitch`, and
+    /// each start is the same pass ladder begun one pitch further along
+    /// the axis. 1 is every thread before the field existed.
+    pub starts: u8,
+    /// The thread's taper (#5565): diameter change per unit of axial
+    /// length along the cut, positive growing toward the chuck; 0 - every
+    /// thread before the field existed - is straight. See
+    /// [`super::thread_taper`].
+    pub taper: f64,
 }
 
 impl Default for ThreadInfeed {
@@ -108,6 +123,8 @@ impl Default for ThreadInfeed {
             spring_passes: 0,
             repeat_each_depth: false,
             dips: ThreadDips::default(),
+            starts: 1,
+            taper: 0.0,
         }
     }
 }
@@ -130,9 +147,12 @@ impl ThreadInfeed {
     /// operation commands and the kernel both ask.
     #[must_use]
     pub fn refusal(&self, depth: f64, first_depth: f64, form_angle: f64) -> Option<String> {
-        let a = self.allowance_refusal(depth);
+        let a = self.starts_refusal().or_else(|| self.allowance_refusal(depth));
         if a.is_some() {
             return a;
+        }
+        if let Some(why) = super::thread_taper::refusal(self.taper, self.dips.is_on()) {
+            return Some(why);
         }
         if let Some(why) = self.dips.refusal(first_depth) {
             return Some(why);
@@ -168,7 +188,14 @@ impl ThreadInfeed {
                     self.flank_angle
                 ));
             }
-            if !(half.is_finite() && half > 0.0) || self.flank_angle > half + 1e-9 {
+            if !(half.is_finite() && half > 0.0) {
+                return Some(format!(
+                    "a flank infeed angle of {:.2} degrees does not fit a flat grooving blade \
+                     (vertical flanks, 0 degree half-angle) - use radial infeed",
+                    self.flank_angle
+                ));
+            }
+            if self.flank_angle > half + 1e-9 {
                 return Some(format!(
                     "a flank infeed angle of {:.2} degrees does not fit a {:.1} degree insert - past \
                      its {:.2} degree half-angle the trailing flank would cut the finished thread's \
@@ -176,6 +203,30 @@ impl ThreadInfeed {
                     self.flank_angle, form_angle, half, half
                 ));
             }
+        }
+        None
+    }
+
+    /// The start count (#4740), by name: at least 1, at most
+    /// [`MAX_THREAD_STARTS`], and no chip-break dips on a multi-start
+    /// thread - a dip's interval and ramps are laid against the
+    /// single-start lead.
+    fn starts_refusal(&self) -> Option<String> {
+        if self.starts == 0 {
+            return Some("0 starts asked - a thread needs at least 1 start (1 is a single-start thread)".into());
+        }
+        if self.starts > MAX_THREAD_STARTS {
+            return Some(format!(
+                "{} starts asked - at most {MAX_THREAD_STARTS} starts stand on one thread",
+                self.starts
+            ));
+        }
+        if self.starts > 1 && self.dips.is_on() {
+            return Some(format!(
+                "chip-break dips are laid against a single-start lead - a thread of {} starts \
+                 cannot carry them; turn the dips off, or cut one start",
+                self.starts
+            ));
         }
         None
     }
@@ -212,6 +263,10 @@ impl ThreadInfeed {
             && self.finish_allowance >= 0.0
             && self.spring_passes <= MAX_SPRING_PASSES
             && self.dips.is_sane()
+            && (1..=MAX_THREAD_STARTS).contains(&self.starts)
+            && self.taper.is_finite()
+            && self.taper.abs() < super::thread_taper::MAX_TAPER
+            && (self.taper == 0.0 || self.taper.abs() >= super::thread_taper::MIN_TAPER)
     }
 
     /// The pass list from the crest `ref_top` down to the `root`, the

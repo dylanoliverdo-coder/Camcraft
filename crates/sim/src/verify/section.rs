@@ -8,6 +8,7 @@ use super::types::{Mode, VerifyContext, Warning};
 use crate::cl::{Move, MoveKind, Toolpath};
 use crate::geo2d::{Loop, Point2};
 
+mod cone;
 mod radius;
 pub(super) mod wall;
 
@@ -47,12 +48,12 @@ const ARC_READ_SHARE: f64 = 0.25;
 /// loop it rules (d = 0 by construction) and a deburr's tip
 /// stands inside the corner material the ride exists to remove -
 /// both facts are the generatrix law, not near misses. The reach
-/// laws stay, unlike Engrave's: the cone's shank is wider than
+/// laws stay, unlike a mark's: the cone's shank is wider than
 /// the cone and the wall beside the edge is steel.
 pub(super) fn judged(mode: Mode) -> bool {
     !matches!(
         mode,
-        Mode::Engrave | Mode::Carve | Mode::Envelope | Mode::Revolve | Mode::Radial | Mode::Cone | Mode::Rotary | Mode::Undercut
+        Mode::Engrave | Mode::Mark | Mode::Carve | Mode::Envelope | Mode::Revolve | Mode::Radial | Mode::Cone | Mode::Rotary | Mode::Undercut
     )
 }
 
@@ -94,12 +95,15 @@ pub(super) fn tangency(
             continue;
         }
         let r = radius.at(m);
+        // #7129: the loops this move leaves to the solid law - those the
+        // region traces wholly inside a finished countersink mouth
+        // (`cone::exempt`). A zero floor reads them never-near.
+        let exempt = cone::exempt(cx, &radius, m, r, &rims);
         let (tight, plain) = ((r - leave - cx.tightened(cx.gouge_tol)).max(0.0), (r - leave - cx.gouge_tol).max(0.0));
-        let floor_of = |l: &Loop| if rims.iter().any(|x| std::ptr::eq(*x, l)) { plain } else { tight };
-        let section = cx.model.map(|f| rest.islands_at(f, m.from.z.min(m.to.z) + lift));
+        let floor_of = |l: &Loop| cone::floor_of(l, &exempt, &rims, plain, tight);
+        let section = cx.model.map(|f| rest.islands_at(f, m.from.z.min(m.to.z) + lift, i));
         if let Some(None) = section {
-            warns.push(Warning::Gouge { at: i }); // cannot prove the slice
-            continue;
+            return; // #7677: stand down for the path; Rest records the failed slice
         }
         let section = section.flatten();
         let on_relief = !zones.is_empty() && m.arc.is_none() && {

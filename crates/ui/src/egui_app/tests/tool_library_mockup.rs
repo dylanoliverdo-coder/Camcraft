@@ -7,12 +7,10 @@
 //! Gate map: covers ui::egui_app::tool_library_dialog, ui::state.
 //! Provenance: our own structural tests; no HSMWorks material involved.
 
-use camcraft_app::units::{self, Unit};
-use egui::accesskit::Role;
 
 use super::tool_library_editor::{H, click_window_button, library_window, open_in_window};
 use super::*;
-use crate::egui_app::tool_library_dialog::{self as dialog, categories, list, preview, recipes_tab, side_view, thumbs};
+use crate::egui_app::tool_library_dialog::{self as dialog, preview, recipes_tab, side_view};
 
 fn painted_texts(h: &H) -> Vec<String> {
     super::structural::painted(h).into_iter().map(|(t, _)| t).collect()
@@ -61,7 +59,7 @@ fn the_preview_toggles_hide_the_dimension_lines_and_the_holder() {
     assert!(face(&h).dims && face(&h).holder, "both toggles start on");
     assert!(has(&h, "dimensions in") && has(&h, "holder Ø"), "the side view dimensions the holder: {:?}", painted_texts(&h));
     let done = h.state().state.history.done_len();
-    library_window(&h).get_by_label(preview::HOLDER).click();
+    library_window(&h).get_by_role_and_label(egui::accesskit::Role::CheckBox, preview::HOLDER).click();
     h.run_steps(2);
     assert!(!face(&h).holder, "the Holder toggle is off");
     assert!(has(&h, "dimensions in") && !has(&h, "holder Ø"), "no holder, no holder dimension");
@@ -77,75 +75,53 @@ fn the_preview_toggles_hide_the_dimension_lines_and_the_holder() {
     assert!(st.pending.is_empty(), "and queues none");
 }
 
+/// Flow v2 slice 34a: the detail card shows the selected tool to scale, with
+/// its holder and its gauge length; the drawing is built once.
 #[test]
-fn a_document_row_has_a_cached_drawing_and_its_gauge_length() {
+fn the_detail_card_draws_the_selected_tool_once_and_says_its_gauge_length() {
     let mut h = shell_harness();
     h.run_steps(2);
     let name = seeded_in_holder(&mut h);
-    h.get_by_role_and_label(Role::Button, "Tools").click();
+    crate::egui_app::tests::view_menu::open_tools(&mut h);
     h.run_steps(2);
     h.state_mut().state.close_tool_in_library();
+    if let Some(v) = h.state_mut().state.tool_library.as_mut() {
+        v.shelf.document.selected = Some(name.clone());
+    }
     h.run_steps(3);
     let st = &h.state().state;
     let r = model::find_by_name(&st.world, &name)
         .and_then(|e| camcraft_app::tool_body::body_of(&st.world, &e))
         .and_then(|b| b.library)
         .unwrap_or_else(|| panic!("{name} is in a library holder"));
-    let gauge = units::len(r.gauge_len + r.projection, st.units(), 2);
-    let win = library_window(&h);
-    assert!(win.query_all_by_label(list::GAUGE).next().is_some(), "the list has a Gauge length column");
-    assert!(win.query_all_by_label(&gauge).next().is_some(), "the row shows the gauge length {gauge}");
-    let b = thumbs::builds();
+    let gauge = dialog::list::compact(r.gauge_len + r.projection, st.units());
+    let held = format!("{HOLDER} x {gauge}");
+    let gauge = format!("{gauge} mm");
+    let has = |h: &H, words: &str| library_window(h).query_all_by_label(words).next().is_some();
+    assert!(has(&h, &gauge) && has(&h, &held), "the card says the holder and the gauge length {gauge}");
+    let (drawn, _) = side_view::drawn();
+    let b = dialog::model::builds();
     h.run_steps(3);
-    assert_eq!(thumbs::builds(), b, "a still frame builds no row drawing");
+    assert!(side_view::drawn().0 > drawn, "the card draws the tool");
+    assert_eq!(dialog::model::builds(), b, "a still frame builds no drawing");
     let mut t = st_tool(&h, &name);
     t.diameter += 1.0;
     h.state_mut().state.pending.push_back(CommandKind::ChangeTool { name: name.clone(), tool: t });
-    h.run_steps(2);
-    let b1 = thumbs::builds();
+    h.run_steps(3);
+    let b1 = dialog::model::builds();
     assert_eq!(b1, b + 1, "a changed tool builds its drawing once");
     h.run_steps(3);
-    assert_eq!(thumbs::builds(), b1, "and then holds");
+    assert_eq!(dialog::model::builds(), b1, "and then holds");
 }
 
 fn st_tool(h: &H, name: &str) -> camcraft_app::tools::Tool {
     super::tool_library_editor::tool(h, name)
 }
 
+/// The last column of the cutting data table needs no horizontal scroll at the
+/// size of the window, and stands left of the drawing.
 #[test]
-fn the_categories_filter_the_list() {
-    let mut h = shell_harness();
-    h.run_steps(2);
-    h.get_by_role_and_label(Role::Button, "Tools").click();
-    h.run_steps(2);
-    h.state_mut().state.close_tool_in_library();
-    if let Some(v) = h.state_mut().state.tool_library.as_mut() {
-        v.source = crate::state::ToolSource::Catalog;
-    }
-    h.run_steps(3);
-    let offered: Vec<(String, camcraft_app::tools::Tool)> = {
-        let st = &h.state().state;
-        camcraft_app::tools::catalog()
-            .into_iter()
-            .filter(|(_, t)| crate::machine_modes::tool_kind_offered(&st.world, t.kind))
-            .map(|(n, t)| (n.to_owned(), t))
-            .collect()
-    };
-    let pick = |want: crate::state::ToolCategory| offered.iter().find(|(_, t)| categories::category_of(t.kind) == want).map(|(n, _)| n.clone());
-    let (Some(drill), Some(mill)) = (pick(crate::state::ToolCategory::Drills), pick(crate::state::ToolCategory::FlatEndMills)) else {
-        panic!("the catalog offers a drill and an end mill");
-    };
-    let row = |h: &H, n: &str| library_window(h).query_all_by_label_contains(n).next().is_some();
-    assert!(row(&h, &drill) && row(&h, &mill), "all tools show");
-    click_window_button(&mut h, categories::label(crate::state::ToolCategory::Drills));
-    assert!(row(&h, &drill) && !row(&h, &mill), "Drills shows the drills only");
-    click_window_button(&mut h, categories::ALL);
-    assert!(row(&h, &mill), "All shows them again");
-    assert!(h.state().state.pending.is_empty(), "a category pick queues no command");
-}
-
-#[test]
-fn the_window_shows_the_recipes_table_and_the_preview_side_by_side() {
+fn the_cutting_data_table_fits_the_editor() {
     let mut h = wide_harness();
     h.run_steps(2);
     let Some(name) = h.state().state.tool_names().into_iter().next() else {
@@ -154,21 +130,17 @@ fn the_window_shows_the_recipes_table_and_the_preview_side_by_side() {
     open_in_window(&mut h, &name);
     click_window_button(&mut h, recipes_tab::TAB);
     let win = library_window(&h).rect();
-    assert!(win.width() >= dialog::WIDE_W - 1.0, "the window {win:?} opens {} wide", dialog::WIDE_W);
-    let fz = if h.state().state.units() == Unit::Inches { "fz (in)" } else { "fz (mm)" };
+    // #4337: Stepover is the table's last column of numbers.
+    let fz = "Stepover";
     let node = library_window(&h);
     let rect = |l: &str| node.query_all_by_label(l).next().unwrap_or_else(|| panic!("no {l:?} in the window")).rect();
-    let (head, view) = (rect(fz), rect("3D"));
-    assert!(head.right() <= view.left(), "the table's {fz} column {head:?} stands left of the preview {view:?}");
-    assert!(win.expand(1.0).contains_rect(head) && win.expand(1.0).contains_rect(view), "both stay in the window {win:?}");
-    // A narrow screen: the window stays left of the Properties pane.
-    let narrow = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(1280.0, 720.0));
-    let (w, left) = dialog::width(narrow);
-    assert!(left >= 8.0 && left + w <= 1280.0 * 0.77, "{w} from {left} keeps left of Properties");
+    let head = rect(fz);
+    assert!(head.right() <= win.right() - 16.0, "the {fz} column {head:?} stays in the window {win:?}");
+    assert!(head.right() <= rect("3D").left(), "the {fz} column {head:?} stands left of the drawing");
 }
 
 /// A shell on a 960 px screen (the #3943 review): the window is narrower
-/// than [`dialog::WIDE_W`], with the seeded tool in a holder and open in
+/// than its full size, with the seeded tool in a holder and open in
 /// the window's Side view.
 fn narrow_side() -> H {
     let mut h = Harness::builder().with_size(egui::Vec2::new(960.0, 720.0)).build_ui_state(frame, ShellUi::seeded());
@@ -195,15 +167,14 @@ fn draws(h: &mut H) -> egui::Vec2 {
 fn the_side_view_draws_the_tool_on_a_960_px_screen() {
     let mut h = narrow_side();
     let win = library_window(&h).rect();
-    assert!(win.width() < dialog::WIDE_W, "the window {win:?} is narrow");
-    assert!(win.expand(1.0).contains_rect(library_window(&h).get_by_label(preview::HOLDER).rect()), "the toggles stay in the window");
+    assert!(win.width() < 960.0, "the window {win:?} is narrow");
+    assert!(win.expand(1.0).contains_rect(library_window(&h).get_by_role_and_label(egui::accesskit::Role::CheckBox, preview::HOLDER).rect()), "the toggles stay in the window");
     draws(&mut h);
-    // The layout rule: the rail folds, and the preview keeps its least width.
-    assert!(dialog::rail_w(win.width()) < dialog::rail_w(dialog::WIDE_W), "the rail folds on a narrow window");
-    for avail in [420.0, 560.0, 700.0, 1100.0] {
-        let (rows, preview) = dialog::columns(avail);
-        assert!(preview >= 160.0 && rows >= 200.0, "{avail}: rows {rows}, preview {preview}");
-        assert!(avail < 560.0 || preview >= dialog::PREVIEW_MIN, "{avail}: the preview {preview} keeps {}", dialog::PREVIEW_MIN);
+    // The layout rule: beside the rows, or under them on a narrow page.
+    assert!(dialog::whole::columns(420.0, false).is_none(), "a narrow editor puts the drawing under the rows");
+    for avail in [dialog::whole::BESIDE, 700.0, 1100.0] {
+        let (rows, preview) = dialog::whole::columns(avail, false).expect("beside the rows");
+        assert!(preview >= 320.0 && rows >= 300.0, "{avail}: rows {rows}, preview {preview}");
     }
     assert!(painted_texts(&h).iter().any(|t| t.starts_with("dimensions in")), "the dimension lines stay on");
 }

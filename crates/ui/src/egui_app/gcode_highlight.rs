@@ -143,7 +143,7 @@ pub(crate) fn program_key(program: &str) -> u64 {
 /// Tokenize the program once per program (not per frame), cached in
 /// the egui context's temp memory.
 pub(crate) fn spans_for(ctx: &egui::Context, program: &str) -> Spans {
-    let id = egui::Id::new("gcode-highlight-cache");
+    let id = egui::Id::unique("gcode-highlight-cache");
     let key = program_key(program);
     if let Some((k, s)) = ctx.data(|d| d.get_temp::<(u64, Spans)>(id))
         && k == key

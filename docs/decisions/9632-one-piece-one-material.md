@@ -1,0 +1,28 @@
+## #9632 - One piece with two materials holds the post
+
+**What was decided:** a piece is a setup with its own living block and each setup after it that takes over what the one before leaves behind. The post is held if and only if a setup of a piece has a cut that is not suppressed, and its stated material differs from the reference of the piece, or from the stated material of another setup of the piece that has a cut. The reference is the setup of the block if it states a material, else the first setup of the piece that does, with a cut or without. The hold names the setups, the materials and each way out. No command, no reader and no writer of a material changes, so each other program is byte for byte the one of before.
+
+**Why:** a setup that takes over a stock has a stock of its own with its own word for the material. Nothing kept the two words equal, so steel could run at the speed of brass with no message. A first form gave the piece one material and moved the words and the feeds. Each new sequence of commands found a new way in which an old word came back. The program cannot know which word is right. The user can.
+
+- **Nothing is stored.** The check is worked out at each reading of the document (`stock_one_piece::pieces`). It has no component, no key in the project file and no mark in the history. An undo, a save, a proposal that follows a part, or a file by hand cannot go round it.
+- **The piece is the one that the pages name.** From "What Setup1 leaves behind" the check goes back to the first setup with "Its own stock". It does not follow the way of the simulation (`stock_sim::route`). That one goes from cut to cut, and it passes a setup that has its own stock and no cut when the block has the same size. The size is not the metal: when the user says that Setup2 has its own stock of brass, and Setup3 takes what Setup2 leaves behind, brass is in the machine.
+- **A piece starts at the first setup that has a stock.** When Setup1 has none, it leaves no block behind. Then the metal is the one of Setup2. Most operations of such a job get no path, but not each kind reads the stock, so the check does not rely on that.
+- **An empty setup with an old word is quiet** when it is not the reference: Setup1 steel, Setup2 brass with no cut, Setup3 steel. Nothing cuts in brass. The hold comes with the first cut in Setup2.
+- **A cut** is each operation that takes material away. A laser, a torch, a wire and a jet count also, although the stock simulation does not judge them. A probe and the mark of a center punch do not count. Only a mill carries a stock from setup to setup, so a laser or a wire setup that takes a stock over gets no path, as before: there the hold stands beside that refusal.
+- **Only one of the two states a material:** no hold. A job with the material on the first stock alone is very common. A review row and a warning (`one_piece_no_material`) say that the tools of the other setup do not take their numbers for that material. The text says no more, because a typed number stays. The row offers the material of the reference only. Each file of a post by operation and the preview have the warning too.
+- **The common gate asks** (`posting::verification_report_by`, gate kind `one_piece_two_materials`), so each door of the post has the hold: one file, all setups, one file for each operation, the CLI, a script, MCP, the live session, the window, the preview, `verify` and the native Agie job. The setup sheets and the Agie inspection files are made as before, as they are for each other hold of this gate.
+- **One row for each piece** in Issues, not one for each pair: with three setups the answer is for the piece, and two rows with the same buttons say less. The row lists each setup of the piece that states a material.
+- **The answers are commands that exist**, one undo step each (`commands::piece_material`): the pick of the stock page on each stock of the piece by name, or the own stock for a setup. The last one is for a second loose part in another hold, where nobody picked a source: neither material is true for both there.
+- **No answer changes anything beside the piece.** A setup with no stock of its own reads the document, and a pick in it is refused. An answer does not write the document there, because that moves feeds of other setups: the row offers the other material and the way to the stock. A stock that a setup beside the piece has too (a file) gets no answer, and the row says why.
+- **After each answer the piece has no pair.** So a material goes on each stock of the piece whose word differs, also of an empty setup, and "its own stock" is only there when both parts agree after it.
+- **The pieces are read one time for a post** (`GateReport::one_piece`), in one walk over the setups and one over the operations.
+- **An answer names what the user saw**, with the shape and the place of each stock. The live session can change the document between the drawing and the click. Then the command is refused with a sentence, and nothing is written.
+
+**Considered and dropped:**
+- A comparison with each earlier setup of the piece, with a cut or without. It holds a job for the old word of an empty setup.
+- One material for the piece, with the words and the feeds moved by the program. It guesses, and each guess had a sequence that made it wrong.
+- A mark or a confirmed material beside the document. It gets old itself.
+- A warning in the place of the hold. The wrong speed would still go to the machine.
+- A look at the speeds of the tools: the hold also comes where both materials give the same S and F. The rule stays short, and one click ends the hold.
+
+**Cost to change later:** the conditions are in `differing` and `Piece::silent` of `stock_one_piece.rs`.

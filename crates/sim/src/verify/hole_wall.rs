@@ -15,6 +15,16 @@
 //! hole; it let a thread mill cut 0.32 mm into an octagon's flats with no
 //! warning. The excuse kept is never larger than that bound.
 //!
+//! A second excuse (#7027): an XY arc is swept as chords with the tool
+//! widened by their sagitta, and a coarse vertex stands inside the
+//! declared radius. Both are excused when every vertex the widened tool
+//! reaches stands within [`WALL_SAG`] of that radius and on or above the
+//! floor, and the facet's sagitta about the axis is at most [`WALL_SAG`].
+//! A tool that passes the declared cylinder by more than the allowance
+//! still holds the post, and so does a round wall further inside the
+//! declared hole: that is a model hole narrower than the declared one,
+//! and the tool cuts the steel behind it.
+//!
 //! Provenance: chord sagitta and point-to-segment distance from
 //! elementary geometry; the cap is our own design (decision record
 //! `docs/decisions/1205-hole-wall-nearest-point.md`). No vendor source.
@@ -31,18 +41,40 @@ pub const WALL_SAG: f64 = 0.05;
 
 /// One hole the operation declares: a point on its axis and the axis
 /// direction (any length; a zero or non-finite one excuses nothing).
+/// `radius` and `floor_z` name the hole the cutter is finishing: they
+/// place the wall whose arc-sample widening is excused (#7027). The
+/// sagitta excuse (#1205) does not read them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HoleAxis {
     pub at: Point3,
     pub dir: [f64; 3],
+    /// Declared radius, mm. Not positive: no arc-sample excuse.
+    pub radius: f64,
+    /// Floor of the declared hole, world Z, mm.
+    pub floor_z: f64,
 }
 
 impl HoleAxis {
-    /// A hole whose axis is the Z line through `(x, y)`.
+    /// A hole whose axis is the Z line through `(x, y)`. No radius, so
+    /// the arc-sample widening is not excused.
     #[must_use]
     pub fn vertical(x: f64, y: f64) -> Self {
-        Self { at: Point3::new(x, y, 0.0), dir: [0.0, 0.0, 1.0] }
+        Self { at: Point3::new(x, y, 0.0), dir: [0.0, 0.0, 1.0], radius: 0.0, floor_z: f64::NEG_INFINITY }
     }
+
+    /// The hole a containment op finishes: axis, radius and floor.
+    #[must_use]
+    pub fn declared(x: f64, y: f64, radius: f64, floor_z: f64) -> Self {
+        Self { radius, floor_z, ..Self::vertical(x, y) }
+    }
+}
+
+/// One declared hole in the tool frame: axis XY, radius, floor height.
+#[derive(Clone, Copy)]
+pub(super) struct WallGrant {
+    pub xy: [f64; 2],
+    pub radius: f64,
+    pub floor_z: f64,
 }
 
 /// The penetration excused on facet `t` (tool frame, the atom's axis
@@ -51,19 +83,26 @@ impl HoleAxis {
 /// vertex stands outside the atom's reach along the move and the facet
 /// is a round wall of one of the holes (sagitta at most [`WALL_SAG`]);
 /// then the smaller of that sagitta and the facet edges' dip into the
-/// atom's disc - never more than the pre-#1205 excuse.
-pub(super) fn wall_excuse(t: &[[f64; 3]; 3], d: [f64; 3], atom: &Atom, allow: f64, grow: f64, axes: &[[f64; 2]]) -> f64 {
+/// atom's disc - never more than the pre-#1205 excuse. On top of that,
+/// the arc-sample widening is excused on the declared wall
+/// ([`arc_pad`], #7027).
+pub(super) fn wall_excuse(t: &[[f64; 3]; 3], d: [f64; 3], atom: &Atom, allow: f64, grow: f64, axes: &[WallGrant]) -> f64 {
     if axes.is_empty() {
         return 0.0;
     }
+    let grow = if grow.is_finite() { grow.max(0.0) } else { 0.0 };
     let rho = atom.rho_max() + grow;
-    let out = t.iter().all(|p| seg_dist([p[0], p[1]], [0.0, 0.0], [d[0], d[1]]) >= rho - allow);
-    if !(out && rho.is_finite()) {
+    if !rho.is_finite() {
         return 0.0;
     }
-    let sag = axes.iter().filter_map(|&c| facet_sag(t, c)).filter(|&s| s <= WALL_SAG).fold(f64::NEG_INFINITY, f64::max);
+    let pad = arc_pad(t, d, rho, grow, axes);
+    let out = t.iter().all(|p| seg_dist([p[0], p[1]], [0.0, 0.0], [d[0], d[1]]) >= rho - allow);
+    if !out {
+        return pad;
+    }
+    let sag = axes.iter().filter_map(|ax| facet_sag(t, ax.xy)).filter(|&s| s <= WALL_SAG).fold(f64::NEG_INFINITY, f64::max);
     if !sag.is_finite() {
-        return 0.0; // no axis reads the facet as its round wall
+        return pad; // no axis reads the facet as its round wall
     }
     let mut dip = 0.0f64;
     for k in 0..3 {
@@ -73,7 +112,51 @@ pub(super) fn wall_excuse(t: &[[f64; 3]; 3], d: [f64; 3], atom: &Atom, allow: f6
             dip = dip.max(rho - (rho * rho - half * half).sqrt());
         }
     }
-    sag.min(dip).max(0.0)
+    sag.min(dip).max(0.0).max(pad)
+}
+
+/// How far an arc sample may enter a declared wall without being a cut
+/// (#7027). The tool is widened by `grow` so a chord encloses the arc,
+/// and a coarse vertex stands inside the declared radius. The sum of
+/// that widening and the deepest reached vertex's inset is tessellation
+/// of the wall the bore is finishing. Zero when `grow` is not a positive
+/// widening, when the tool reaches no vertex, or when a reached vertex
+/// is off the wall band (a boss, the opening, a flat, a floor, the
+/// annulus below the floor). The caller still adds the gouge allowance,
+/// so a tool that passes the declared cylinder by more than that still
+/// holds the post.
+fn arc_pad(t: &[[f64; 3]; 3], d: [f64; 3], rho: f64, grow: f64, axes: &[WallGrant]) -> f64 {
+    if grow.is_nan() || grow <= 0.0 {
+        return 0.0;
+    }
+    let dist = |p: [f64; 3]| seg_dist([p[0], p[1]], [0.0, 0.0], [d[0], d[1]]);
+    let hit: Vec<[f64; 3]> = t.iter().copied().filter(|p| dist(*p) < rho).collect();
+    if hit.is_empty() {
+        return 0.0;
+    }
+    let mut best = 0.0f64;
+    for ax in axes {
+        if !ax.radius.is_finite() || ax.radius <= WALL_SAG || !ax.floor_z.is_finite() {
+            continue;
+        }
+        if facet_sag(t, ax.xy).is_none_or(|s| s > WALL_SAG) {
+            continue;
+        }
+        let mut inset = 0.0f64;
+        let mut on_wall = true;
+        for p in &hit {
+            let r = (p[0] - ax.xy[0]).hypot(p[1] - ax.xy[1]);
+            if (r - ax.radius).abs() > WALL_SAG || p[2] < ax.floor_z {
+                on_wall = false;
+                break;
+            }
+            inset = inset.max(ax.radius - r);
+        }
+        if on_wall {
+            best = best.max(inset.max(0.0) + grow);
+        }
+    }
+    best
 }
 
 /// The facet's sagitta about the axis through `c` (square to the XY
@@ -182,5 +265,93 @@ mod tests {
         assert!(hole_is_round(&ring(5.0, 8), [0.0, 0.0], 4.5, 0.0, 5.0), "flats out of reach");
         assert!(hole_is_round(&ring(5.0, 8), [0.0, 0.0], 5.0, 6.0, 9.0), "flats out of the span");
         assert!(!hole_is_round(&ring(5.0, 32), [f64::NAN, 0.0], 5.0, 0.0, 5.0));
+    }
+
+    fn tri(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> Triangle {
+        Triangle::new(Point3::new(a[0], a[1], a[2]), Point3::new(b[0], b[1], b[2]), Point3::new(c[0], c[1], c[2]))
+    }
+
+    /// A wall facet facing the axis, `r` from it, above the floor at z 10.
+    fn inward(r: f64) -> Triangle {
+        tri([r, -0.15, 10.2], [r, 0.0, 12.0], [r, 0.15, 10.2])
+    }
+
+    /// The review of #7073 (B1): the model hole is narrower than the
+    /// declared one, and the bore to the declared radius cuts its wall.
+    /// The declaration excuses none of it, near or deep.
+    #[test]
+    fn a_narrower_wall_inside_the_declared_hole_is_a_cut() {
+        use super::super::probe::Cutter;
+        use super::super::solid::{SolidLaw, solid_hits_walled};
+        use super::super::types::{ToolGeom, Warning};
+        use crate::cl::{Move, MoveKind, Toolpath};
+
+        let geom = ToolGeom {
+            radius: 3.0,
+            nose_radius: 0.0,
+            flute_len: 22.0,
+            shank_radius: 4.0,
+            shank_len: 20.0,
+            holder_radius: 10.0,
+            holder_len: 30.0,
+        };
+        let law = SolidLaw { step: 0.25, allow: 0.01, hole_walls: true };
+        let hole = HoleAxis::declared(0.0, 0.0, 4.5, 10.0);
+        let gouges = |x: f64, z: f64, mesh: &[Triangle]| {
+            let feed = Move::new(MoveKind::Feed, Point3::new(x, -1.0, z), Point3::new(x, 1.0, z), Some(300.0));
+            solid_hits_walled(&Toolpath::new(vec![feed]), mesh, &Cutter::flat(&geom), &law, &[hole])
+                .iter()
+                .any(|w| matches!(w, Warning::Gouge { .. }))
+        };
+        // The finish rides the declared wall and the step: no cut.
+        let step = tri([3.2, -0.4, 10.0], [4.2, -0.4, 10.0], [3.6, 0.4, 10.0]);
+        let own = [inward(4.5), step];
+        assert!(!gouges(1.5, 10.0, &own), "the finish stays in the counterbore");
+        assert!(gouges(1.5, 9.0, &own), "a tip through the step");
+        assert!(gouges(2.2, 10.0, &own), "a cutter past the counterbore wall");
+        for inset in [0.06, 0.1, 0.5, 0.75, 1.0, 1.75] {
+            assert!(gouges(1.5, 10.0, &[inward(4.5 - inset)]), "a wall {inset} mm inside the declared radius");
+        }
+        let boss = tri([1.0, -0.15, 11.0], [1.0, 0.15, 11.0], [1.0, 0.0, 12.0]);
+        assert!(gouges(1.5, 10.0, &[boss]), "a boss inside the hole");
+    }
+
+    /// The plate's move 42 (#7027): the widened flute meets coarse
+    /// triangles whose reached vertices lie inside the 9 mm wall.
+    /// Measured penetrations were 0.0069 and 0.0075 against an allowance
+    /// of 0.005. The through-hole radius and a boss take nothing.
+    #[test]
+    fn an_arc_widened_flute_on_the_counterbore_wall_is_not_a_cut() {
+        use super::super::probe::Prof;
+        let d = [0.1501, -0.0132, 0.0];
+        let atom = Atom { z0: 0.0, z1: 22.0, prof: Prof::Flat(3.0), cap: false, seat: false };
+        let wall = WallGrant { xy: [0.206, 1.486], radius: 4.5, floor_z: 0.0 };
+        let triangles = [
+            (
+                [
+                    [0.04976418662655391, -3.007042283653284, 4.146653195532144],
+                    [-0.019611507426368746, -3.1327193913689015, 4.220246892909861],
+                    [-0.15307998254405675, -2.9966891237920734, 4.140695072428677],
+                ],
+                0.0069,
+            ),
+            (
+                [
+                    [0.25338180976703484, -3.008606311667343, 4.140324061093411],
+                    [0.12715977499323827, -3.1225963687792913, 4.211582969497748],
+                    [0.04976418662655391, -3.007042283653284, 4.146653195532144],
+                ],
+                0.0075,
+            ),
+        ];
+        for (t, pen) in triangles {
+            let ex = wall_excuse(&t, d, &atom, 0.005, 0.002, &[wall]);
+            assert!(pen <= ex + 0.005, "pen {pen} stays inside the allowance, excuse {ex}");
+        }
+        let opening = WallGrant { xy: [0.206, 1.486], radius: 2.75, floor_z: 0.0 };
+        assert_eq!(wall_excuse(&triangles[0].0, d, &atom, 0.005, 0.002, &[opening]), 0.0, "the through hole is not this wall");
+        let boss = [[1.0, -0.15, 11.0], [1.0, 0.15, 11.0], [1.0, 0.0, 12.0]];
+        assert_eq!(wall_excuse(&boss, d, &atom, 0.005, 0.002, &[wall]), 0.0, "a boss is not the wall");
+        assert!(wall_excuse(&triangles[0].0, d, &atom, 0.005, 0.0, &[wall]) < 0.002, "a straight sweep widens nothing");
     }
 }

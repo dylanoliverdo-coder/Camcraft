@@ -118,6 +118,8 @@ fn a_deburr_refuses_its_tool_after_a_flat_tip_edit() {
     assert!(text.contains("'CM-0600-90' has a flat tip"), "generation names the tip (error {err}): {text}");
     let job = c.ok("get_job", json!({}));
     assert_ne!(job["operations"][0]["status"], json!("ok"), "no toolpath for a flat tip: {job}");
+    // #6876: the refusal is recorded as one undo step; the next takes the edit back.
+    c.ok("undo", json!({}));
     c.ok("undo", json!({}));
     let (err, body) = c.call("generate", json!({ "name": "D1" }));
     assert!(!body.to_string().contains("has a flat tip"), "the sharp tip generates (error {err}): {body}");

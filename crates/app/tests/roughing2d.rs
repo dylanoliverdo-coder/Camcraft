@@ -109,7 +109,7 @@ fn text_hsm(params: OpParams, tag: &str) -> String {
 /// have, held equal so the ONLY differences are the kind tag and
 /// whatever the pin replaces.
 fn pocket(strategy: PocketStrategy, eng: f64) -> OpParams {
-    OpParams::Pocket { pass_start: Default::default(), rest: None,
+    OpParams::Pocket { floor_stock: 0.0, pass_start: Default::default(), rest: None,
         blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         stepover: 3.0,
@@ -312,7 +312,7 @@ fn the_twins_inherit_the_closed_chain_law() {
             area: Default::default(),
             coolant: Default::default(),
             after: Default::default(),
-            suppressed: false,
+            suppressed: false, spindle_rpm: None,
         };
         let err = match operation::generate(&world, &op, "") {
             Ok((path, _)) => panic!("{name} generated from an open run: {} moves", path.moves.len()),

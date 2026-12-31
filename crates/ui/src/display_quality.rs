@@ -1,8 +1,9 @@
-//! The quality presets of the Display menu (#2834): "Performance" and
-//! "Quality". A preset is a set of values for the shading switches. No
-//! preset is stored: the active preset is the one whose values the
-//! switches have now, so a switch changed by hand leaves no preset active
-//! and the menu can never show a preset that the view does not have.
+//! The quality presets of the Settings window's Graphics section (#2834,
+//! moved there by #5534): "Performance" and "Quality". A preset is a set
+//! of values for the shading switches. No preset is stored: the active
+//! preset is the one whose values the switches have now, so a switch
+//! changed by hand leaves no preset active and the page can never show a
+//! preset that the view does not have.
 //! Provenance: our own wording and our own preset contents; no vendor text.
 
 use crate::draw_list::Effects;

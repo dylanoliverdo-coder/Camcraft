@@ -36,8 +36,9 @@
 //!   of the bore radius of steel missing - which is the unsafe side. The
 //!   price is that the drawn steel stands up to that sag into the bore,
 //!   the work's own room: a part or stock exactly at the bore can read as
-//!   sunk into it by that sag (the clash check's warning, never a
-//!   refusal, counts only past `PENETRATION_MM`).
+//!   sunk into it by that sag. The warning at a move accepts that; the
+//!   check that holds the post (#9034) reads `solid_open`, where the flats
+//!   of the bore touch its circle.
 //! - **Shells touch, never overlap.** The jaws stand on the body face and
 //!   the nose on the body, each a closed shell of its own, so the mesh
 //!   law's ray-crossing test reads one inside per point.
@@ -157,7 +158,19 @@ impl JawChuck {
     /// The chuck's shells for `jaws` jaws (`self` assumed checked).
     #[must_use]
     pub fn solid(&self, jaws: u32) -> Vec<Triangle> {
-        let mut t = ring(0.5 * self.bore_diameter, 0.5 * self.body_diameter, -self.body_length, 0.0);
+        self.shells(jaws, 0.5 * self.bore_diameter)
+    }
+
+    /// [`Self::solid`] with the flats of the through bore on its circle, not
+    /// inside it: no drawn steel in the room of the work (#9034). Only for
+    /// the question "does the work stand in the steel"; never for a tool.
+    #[must_use]
+    pub fn solid_open(&self, jaws: u32) -> Vec<Triangle> {
+        self.shells(jaws, flats_on(0.5 * self.bore_diameter))
+    }
+
+    fn shells(&self, jaws: u32, bore: f64) -> Vec<Triangle> {
+        let mut t = ring(bore, 0.5 * self.body_diameter, -self.body_length, 0.0);
         for k in 0..jaws {
             t.extend(jaw::shells(self, std::f64::consts::TAU * f64::from(k) / f64::from(jaws)));
         }
@@ -212,7 +225,17 @@ impl ColletChuck {
     /// The chuck's shells (`self` assumed checked).
     #[must_use]
     pub fn solid(&self) -> Vec<Triangle> {
-        let r = 0.5 * self.collet_bore;
+        self.shells(0.5 * self.collet_bore)
+    }
+
+    /// [`Self::solid`] with the flats of the collet bore on its circle
+    /// ([`JawChuck::solid_open`]).
+    #[must_use]
+    pub fn solid_open(&self) -> Vec<Triangle> {
+        self.shells(flats_on(0.5 * self.collet_bore))
+    }
+
+    fn shells(&self, r: f64) -> Vec<Triangle> {
         let mut t = ring(r, 0.5 * self.nose_diameter, -self.nose_length, 0.0);
         t.extend(ring(r, 0.5 * self.body_diameter, -self.nose_length - self.body_length, -self.nose_length));
         t

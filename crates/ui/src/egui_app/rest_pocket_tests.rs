@@ -8,7 +8,7 @@
 use egui::Vec2;
 use egui::accesskit::{Role, Toggled};
 use egui_kittest::kittest::{NodeT, Queryable};
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 
 use camcraft_app::commands::{AddTool, CreateOperation, ImportModel, SetUnits};
 use camcraft_app::geometry::{Point3, cube};
@@ -18,7 +18,7 @@ use camcraft_app::model;
 use camcraft_app::operation::{Height, KindInfo, OpParams, OpType, REST_PREDRILLED, SrcRef};
 use camcraft_app::stock::StockShape;
 use camcraft_app::tools::catalog;
-use camcraft_app::units::Unit;
+use camcraft_app::units::{self, Unit};
 
 use super::op_tabs::SECTIONS;
 use crate::state::{CommandKind, ErrorScope, State, UiTarget};
@@ -39,7 +39,7 @@ fn sec_index(name: &str) -> usize {
 }
 
 fn pocket(strategy: PocketStrategy, rest: Option<RestParams>) -> OpParams {
-    OpParams::Pocket { pass_start: Default::default(),
+    OpParams::Pocket { floor_stock: 0.0, pass_start: Default::default(),
         links: camcraft_app::links::Links::PLANAR,
         stepover: 1.5,
         stock_to_leave: 0.0,
@@ -132,6 +132,9 @@ fn set_row_number(h: &mut Harness<'static, State>, label: &str, text: &str) {
         .expect("editing spin button")
         .type_text(text);
     h.run();
+    // Commit without Tab-ring navigation pre-focusing the next field.
+    h.get_by_role_and_label(Role::Label, label).click();
+    h.run_steps(2);
 }
 
 fn click_apply(h: &mut Harness<'static, State>) {
@@ -156,13 +159,24 @@ fn rest_group_defaults_off_on_pocket_passes_only_and_hides_fields_when_off() {
     }
 
     for tab in ["Geometry", "Heights", "Lead in / Lead out", "Feeds"] {
-        h.state_mut().op_tab = sec_index(tab);
+        { let st = h.state_mut(); st.op_tab = sec_index(tab); st.op_groups.show_only(st.op_ui.params.kind(), st.op_tab); } // slice 14: one group open
         h.run();
         assert!(h.query_by_label("Rest machining").is_none(), "Rest machining must not appear on {tab}");
     }
 
     h.state_mut().op_tab = sec_index("Passes");
-    for ty in [OpType::Face, OpType::Adaptive2D, OpType::Offset2D] {
+    // #2884: 2D Adaptive carries its own rest group now - off by
+    // default, its own seed and refusals (rest_adaptive_tests.rs). The
+    // Pocket's group must not leak into it, but the label is there.
+    let cur = h.state().op_ui.params.clone();
+    h.state_mut().op_ui.params = crate::operations::retype(&cur, kind_index(OpType::Adaptive2D));
+    h.run();
+    assert_eq!(
+        on_row(&h, "Rest machining", Role::CheckBox).accesskit_node().toggled(),
+        Some(Toggled::False),
+        "2D Adaptive shows its own rest group, off by default"
+    );
+    for ty in [OpType::Face, OpType::Offset2D] {
         let cur = h.state().op_ui.params.clone();
         h.state_mut().op_ui.params = crate::operations::retype(&cur, kind_index(ty));
         h.run();
@@ -202,7 +216,7 @@ fn rest_group_toggles_edits_draft_commits_via_apply_and_undoes() {
     }
 
     for tab in ["Geometry", "Heights", "Lead in / Lead out", "Feeds"] {
-        h.state_mut().op_tab = sec_index(tab);
+        { let st = h.state_mut(); st.op_tab = sec_index(tab); st.op_groups.show_only(st.op_ui.params.kind(), st.op_tab); } // slice 14: one group open
         h.run();
         assert!(h.query_by_label("Rest machining").is_none(), "Rest machining must not appear on {tab} even when active");
         for field in REST_FIELDS {
@@ -268,7 +282,7 @@ fn rest_group_refuses_non_larger_previous_tool_by_name_on_apply() {
     let err = h.state().error_for(ErrorScope::Operation).expect("refusal message on Operation scope");
     assert!(err.contains("larger") && err.contains("4 mm"), "refusal names tool comparison: {err}");
     assert!(
-        h.query_by_label_contains("parameters not updated").is_some()
+        h.query_by_label_contains("the edits of P1 are not applied").is_some()
             && h.query_by_label_contains("larger").is_some(),
         "refusal line renders in the page action area: {err}"
     );
@@ -302,14 +316,15 @@ fn rest_group_warns_and_refuses_incompatible_strategy_and_predrilled_on_apply() 
     h.run();
     let adaptive_refusal = h.state().op_ui.params.named_refusal().expect("Adaptive draft refusal");
     assert!(adaptive_refusal.contains("Adaptive"), "{adaptive_refusal}");
-    assert!(h.query_by_label_contains("not available with the Adaptive strategy").is_some(), "main's rest-specific refusal stays visible");
+    assert!(h.query_by_label(super::issues_card::tool_library_reasons::DRAFT_REFUSED).is_some(), "rest-pocket page shows the state word only");
+    assert!(h.query_by_label_contains("not available with the Adaptive strategy").is_none(), "rest-pocket page shows no reason text");
+    assert!(h.query_by_label(&adaptive_refusal).is_none(), "rest-pocket page shows no adaptive reason text");
+    let rows: Vec<_> = super::issues_card::rows::collect(h.state()).into_iter().map(|r| r.cause).collect();
+    assert!(rows.iter().any(|c| c.contains("not available with the Adaptive strategy")), "Issues card shows rest refusal: {rows:?}");
+    assert!(rows.iter().any(|c| c == &adaptive_refusal), "Issues card shows adaptive refusal: {rows:?}");
     assert!(
-        h.query_by_label(&adaptive_refusal).is_some(),
-        "consequence warns when Adaptive is active with rest machining"
-    );
-    assert!(
-        h.query_by_label(&format!("Apply will be refused: {adaptive_refusal}.")).is_some(),
-        "Apply hint also names the Adaptive refusal"
+        h.query_by_label(crate::feedback::APPLY_REFUSED).is_some(),
+        "Apply hint shows the state word for the Adaptive refusal"
     );
     click_apply(&mut h);
     assert_eq!(live_strategy(h.state()), Some(PocketStrategy::Zigzag), "Adaptive + rest refuses on Apply");
@@ -322,18 +337,17 @@ fn rest_group_warns_and_refuses_incompatible_strategy_and_predrilled_on_apply() 
         links.approach.predrilled = true;
     }
     h.run();
+    assert!(h.query_by_label(super::issues_card::tool_library_reasons::DRAFT_REFUSED).is_some(), "rest-pocket page shows Refused for predrilled + rest");
+    assert!(h.query_by_label(REST_PREDRILLED).is_none(), "rest-pocket page shows no predrilled reason text");
+    assert!(super::issues_card::rows::collect(h.state()).iter().any(|r| r.cause == REST_PREDRILLED), "Issues card shows REST_PREDRILLED");
     assert!(
-        h.query_by_label(REST_PREDRILLED).is_some(),
-        "consequence warns when pre-drilled entry is on with rest machining"
-    );
-    assert!(
-        h.query_by_label(&format!("Apply will be refused: {REST_PREDRILLED}.")).is_some(),
-        "Apply hint also names the pre-drilled refusal"
+        h.query_by_label(crate::feedback::APPLY_REFUSED).is_some(),
+        "Apply hint shows the state word for the pre-drilled refusal"
     );
     click_apply(&mut h);
     assert_eq!(live_strategy(h.state()), Some(PocketStrategy::Zigzag), "predrilled + rest refuses on Apply");
     let msg = h.state().error_for(ErrorScope::Operation).expect("predrilled refusal");
-    assert_eq!(msg, format!("parameters not updated: invalid parameters: {REST_PREDRILLED}"));
+    assert_eq!(msg, format!("the edits of P1 are not applied - {REST_PREDRILLED}"));
 }
 
 #[test]

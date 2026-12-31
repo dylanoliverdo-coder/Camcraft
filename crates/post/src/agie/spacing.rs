@@ -27,7 +27,7 @@ pub(super) fn check_feature_spacing(ring: &[Point], clearance: i64) -> Result<()
         // The two joins on a short face could meet before full rough offset.
         if dot(edge, edge) <= clearance2 {
             return Err(
-                "The rough corner joins cannot be separated on a short reentrant profile segment"
+                "The rough corner joins cannot be separated on a short profile segment"
                     .into(),
             );
         }

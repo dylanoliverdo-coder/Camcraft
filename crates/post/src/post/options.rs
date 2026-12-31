@@ -11,7 +11,8 @@ use serde_json::{json, Map, Number, Value};
 use std::collections::BTreeMap;
 
 pub use super::options_parse::{
-    declared_options, parse_cli_override, parse_json_overrides, validate_overrides, validate_value,
+    declared_options, declared_options_from, parse_cli_override, parse_json_overrides,
+    validate_overrides, validate_value,
 };
 
 /// Built-in `postOptions` keys controlled by the host (`Units`, `Threading`,
@@ -125,9 +126,14 @@ pub(super) fn program_tools_js(records: &[Record]) -> Result<String, PostError> 
     let mut kind: Option<String> = None;
     let mut tools: BTreeMap<u32, Value> = BTreeMap::new();
     let mut current_tool: Option<u32> = None;
+    let mut by_hand = false;
 
     for r in records {
         match r {
+            // #9867: the mark stands before its `TOOL` record.
+            Record::Param { name, value } if name == super::manual_load::PARAM => {
+                by_hand = super::manual_load::says_by_hand(value);
+            }
             Record::Param { name, value } if name == "ToolDiameter" => {
                 dia = value.as_f64().filter(|v| v.is_finite());
                 if let Some(n) = current_tool
@@ -149,7 +155,7 @@ pub(super) fn program_tools_js(records: &[Record]) -> Result<String, PostError> 
             }
             Record::Tool { number, name } => {
                 current_tool = Some(*number);
-                tools.entry(*number).or_insert_with(|| {
+                let tool = tools.entry(*number).or_insert_with(|| {
                     json!({
                         "number": number,
                         "name": name,
@@ -157,6 +163,11 @@ pub(super) fn program_tools_js(records: &[Record]) -> Result<String, PostError> 
                         "kind": kind.as_deref(),
                     })
                 });
+                if std::mem::take(&mut by_hand)
+                    && let Value::Object(obj) = tool
+                {
+                    obj.insert("manual".into(), Value::Bool(true));
+                }
             }
             Record::Section { begin: false } => {
                 dia = None;

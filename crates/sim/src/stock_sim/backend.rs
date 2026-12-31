@@ -216,6 +216,20 @@ impl Stock {
         h: u32,
         tol: f64,
     ) -> Result<super::preview::Preview, StockError> {
+        self.preview_lit(target, cam, super::preview::LIGHT, w, h, tol)
+    }
+
+    /// [`Stock::preview`] with the lamp in direction `light`, in this
+    /// stock's frame.
+    pub fn preview_lit(
+        &self,
+        target: Option<&Stock>,
+        cam: &super::preview::PreviewCamera,
+        light: crate::geometry::Point3,
+        w: u32,
+        h: u32,
+        tol: f64,
+    ) -> Result<super::preview::Preview, StockError> {
         let f = self
             .field()
             .ok_or_else(|| StockError::Invalid("the column arm previews through its sheet mesh; the ray march needs the field arm".into()))?;
@@ -226,7 +240,7 @@ impl Stock {
                     .ok_or_else(|| StockError::Invalid("the deviation target must be a field: the model needs a signed distance, not a height field".into()))?,
             );
         }
-        super::preview::preview(f, tf, cam, w, h, tol)
+        super::preview::preview_lit(f, tf, cam, light, w, h, tol)
     }
 }
 
@@ -256,13 +270,11 @@ pub(crate) fn op_sdf_tool(op: &SimOp, flank: f64, shanked_ball: bool, drill: boo
         } else {
             SdfTool::Ball { r: op.radius }
         }
-    } else if let Some(cone) = op.cone {
-        if cone.tip_radius > 0.0 {
-            SdfTool::FlatTaper { r: op.radius, cone, flank }
-        } else if drill {
-            SdfTool::Drill { r: op.radius, cot: cone.cot, flank: flank.max(cone.lift(op.radius)) }
+    } else if let Some(cot) = op.cone {
+        if drill {
+            SdfTool::Drill { r: op.radius, cot, flank: flank.max(op.radius * cot) }
         } else {
-            SdfTool::Taper { r: op.radius, cot: cone.cot }
+            SdfTool::Taper { r: op.radius, cot }
         }
     } else if let Some(corner) = op.corner {
         SdfTool::BullNose { r: op.radius, corner, flank: flank.max(corner) }
@@ -277,12 +289,13 @@ pub(crate) fn op_sdf_tool(op: &SimOp, flank: f64, shanked_ball: bool, drill: boo
 /// against the solid `spanning_flank` gives the column's reach.
 pub(crate) fn simulate_field_with(f: &mut SdfField, ops: &[SimOp], drill: bool) -> Result<(), StockError> {
     check_ops(ops)?;
+    super::taper_tip::field_refusal(ops)?;
     let chord_tol = (f.cell() * 0.25).max(1e-9);
     let flank = spanning_flank(f);
     for (i, op) in ops.iter().enumerate() {
         let tool = op_sdf_tool(op, flank, true, drill);
         for chunk in op.moves.chunks(super::field_batch::BATCH_MOVES) {
-            f.subtract_batch(chunk, &tool, chord_tol).map_err(|e| named_op(i, e))?;
+            f.subtract_batch_fitted(chunk, &tool, chord_tol).map_err(|e| named_op(i, e))?;
         }
     }
     Ok(())

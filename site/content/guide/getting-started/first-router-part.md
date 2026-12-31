@@ -18,6 +18,25 @@ You can open it in the app with **Open**, or run it headlessly via the
 camcraft-cli process examples/first-router-part.camproj -o first-router-part.nc
 ```
 
+## Walkthrough: from a 2D drawing to a router program
+
+The sections below walk through the companion project part in detail. The same
+steps generalize to any sheet part cut from a 2D drawing:
+
+1. **Set up the sheet and machine.** Load your router machine (for example
+   **Tormach 24R** or **Sienci AltMill 4x4**), set a **Box** stock matching
+   your sheet thickness and dimensions on the **Stock** page, and import your
+   2D DXF profile onto the stock top.
+2. **Cut the outline with holding tabs.** Add a **2D Contour** operation on
+   the outer profile chain, pick a flat endmill (for example `EM-0400-2FL`),
+   and on the **Passes** tab set **Tab count**, **Tab width** and **Tab
+   height** so the part stays held to the sheet at the bottom pass. Tabs are
+   on when `Tab count` is greater than `0`; there is no separate toggle.
+   Click **Generate** and inspect the toolpath in the viewport.
+3. **Post and air-cut.** Click **Post** to write the G-code file for your
+   router controller. Always run a dry air-cut above the spoilboard before
+   cutting material.
+
 ## Machine, sheet stock and corner G54
 
 1. **Select the router profile and post.** Open the machine picker and choose
@@ -25,7 +44,7 @@ camcraft-cli process examples/first-router-part.camproj -o first-router-part.nc
    `1200–24000 RPM`). Set the post processor to **grblHAL** (`grblhal.cps`).
    See [Machines](@/guide/check-and-post/machines.md) for how CamCraft models
    routers under the `mill` machine kind.
-2. **Define sheet stock (`Setup > Stock`).** Use a `Box` stock of
+2. **Define sheet stock (the `Stock` row of the setup in the Browser).** Use a `Box` stock of
    `200 × 160 × 12 mm` around the `140 × 100 × 12 mm` model. That leaves a
    `30 mm` hold-down border on all four sides for perimeter clamps, brass
    screws, or double-sided tape on top of your MDF spoilboard.
@@ -33,7 +52,7 @@ camcraft-cli process examples/first-router-part.camproj -o first-router-part.nc
    spoilboard, vacuum table or clamp generator for routers yet — model physical
    clamps as fixtures (see [Workholding](@/guide/set-up/workholding.md)) or
    keep retract height safely above fastener heads.
-4. **Set a corner work offset (`G54`).** In **Setup > Origin**, put `G54` at
+4. **Set a corner work offset (`G54`).** In the Browser, click **Work zero** under the setup and put `G54` at
    the **front-left top corner** of the sheet stock (`X = -100`, `Y = -80`,
    `Z = 12` in document coordinates). In posted G-code (`G54`), every X/Y
    coordinate stays positive inside `0..200 mm × 0..160 mm`. Cutting depths
@@ -45,16 +64,18 @@ camcraft-cli process examples/first-router-part.camproj -o first-router-part.nc
 
 ## Tool selection (flat end mill and drill)
 
-Open **Setup > Tools** and add two catalog cutters:
+Open **Library > Tools…** and add two catalog cutters:
 
 - **Flat end mill (`EM-0600-4FL`):** `6 mm` diameter, `0 mm` corner radius,
   `15 mm` flute length, `8 mm` shank diameter, `9500 RPM`, `1800 mm/min` feed.
+  The flat end cuts the pocket floor and the outside profile with the same tool.
   Always compare usable flute length to sheet thickness before profiling: here
   `15 mm` flutes clear the `12 mm` sheet with margin, whereas an `18 mm` sheet
   would push the wider `8 mm` shank against uncut stock wall and trip a reach
   refusal.
 - **Drill (`DR-0600`):** `6 mm` twist drill (`18 mm` flute length, `7500 RPM`,
-  `115 mm/min` feed) for the four `Ø6.2 mm` corner mounting holes.
+  `620 mm/min` feed) for the four `Ø6.2 mm` corner mounting holes.
+  The twist drill makes the through-holes before the milling cuts loosen the part.
 
 On dry wood, MDF or plywood, set **Coolant = Off** in each operation so the
 post does not switch on flood coolant (`M8`). See
@@ -67,7 +88,7 @@ part rigid until the very last cut (see
 [Order of operations](@/guide/check-and-post/order-of-operations.md) and
 [2D operations](@/guide/operations/operations-2d.md)):
 
-1. **`Drill1` (Drilling > Drill).** Click **Detect holes** on `router-part` to
+1. **`Drill1` (Drill tab > Drill).** Click **Detect holes** on `router-part` to
    populate the four through-holes while the sheet is completely intact. Leave
    **Cycle** on `Auto` (`grblhal.cps` posts `G73` chip-break peck when a `4 mm`
    peck is set), **Clearance** at `Top of stock + 15 mm`, **Retract** at
@@ -76,18 +97,18 @@ part rigid until the very last cut (see
    drill point) below the `12 mm` stock: the posted drill bottom is
    `-14.803 mm` in `G54` (`G73 X53 Y50 Z-14.803 R0 Q4 F115` for the
    first hole). Check this depth before running the drill.
-2. **`2D Pocket1` (Milling 2D > 2D Pocket).** Pick the floor face of the
+2. **`2D Pocket1` (2D tab > Pocket).** Pick the floor face of the
    `50 × 30 × 4 mm` central recess using `EM-0600-4FL`. Use `Waterline`
    strategy, **Entry = Helix** (`1.2 mm` helix radius), `3 mm` stepover,
    `2 mm` stepdown, `400 mm/min` plunge feed, and **Coolant = Off**.
-3. **`2D Contour1` (Milling 2D > 2D Contour — last, with holding tabs).** Pick
+3. **`2D Contour1` (2D tab > Contour — last, with holding tabs).** Pick
    the outer bottom edge chains of `router-part` using the same `EM-0600-4FL`
    flat end mill so `Drill` -> `Pocket` -> `Contour` performs only one manual
    tool change (`T1 M6` -> `T2 M6`):
    - Keep **Side = Outside** and cutter compensation **In computer** (`G40`).
    - Set **Top** to `Top of stock (0 mm)`, **Bottom** to `Bottom of stock (0 mm)`,
      and **Stepdown** to `4 mm` (three depth passes: `-4`, `-8`, `-12 mm`).
-   - On the **Lead in / Lead out** tab, enable holding tabs: **`Tab count = 4`**,
+   - On the **Passes** tab, set the holding tabs: **`Tab count = 4`**,
      **`Tab width = 8.0`**, **`Tab height = 3.0`**. On the final full-depth
      pass, the cutter bridges four `8 mm` tabs on the perimeter so the finished
      bracket stays secured to the sheet instead of tearing loose into the bit.
@@ -148,17 +169,21 @@ Several safety doors protect router jobs before a `.nc` file is written (see
 
 ## Shop routers with RichAuto DSP A11
 
-CamCraft's dedicated `richauto.cps` post processor and Laguna / Grizzly router
-machine profiles are tracked separately (`#1914`, `#1915`, `#1916`) and are not
-on `main` yet. Until those ship, follow these controller-preparation practices
-from public RichAuto DSP A11 OEM operator manuals when running shop routers
-equipped with a RichAuto A11 handheld pendant:
+CamCraft ships the dedicated `richauto.cps` post for **RichAuto DSP A11**.
+It writes metric `.mmg` files. The Laguna and Grizzly machine profiles do not
+ship yet; configure and check a machine file for your router. The grblHAL
+program above is not a RichAuto program.
+
+The RichAuto post defaults to one tool per program. A manual change within a
+program requires the `ReadT` post option, a pendant set to Read T, and a machine
+file that states manual tool changes. Follow these controller-preparation
+practices from public RichAuto DSP A11 OEM operator manuals:
 
 - **USB stick formatting (`FAT16` / `FAT32`) and `8.3` filenames:** Format the
   USB flash drive as **`FAT32`** (or `FAT16`; `2–8 GB` drives are typically
   most reliable — avoid exFAT or NTFS) and name every file using strict **`8.3`**
-  uppercase ASCII filenames without spaces (for example, `DRILL1.NC`,
-  `MILL1.NC`, `PART01.NC`). Copy programs larger than a few hundred kilobytes
+  uppercase ASCII filenames without spaces (for example, `DRILL1.MMG`,
+  `MILL1.MMG`, `PART01.MMG`). Copy programs larger than a few hundred kilobytes
   from `U-Disk` into internal DSP memory (`512 MB`) before pressing start so USB
   disconnects cannot stall motion mid-cut.
 - **Verify `G Code Setup` (`MENU -> Auto Pro Setup -> G Code Setup`):**
@@ -177,17 +202,18 @@ equipped with a RichAuto A11 handheld pendant:
   Place the puck flat on the sheet surface under the bit (attach the ground
   clip if required), and press **`ON/OFF + MENU`** to auto-zero Z (or use a
   paper feeler touch-off and zero Z manually).
-- **Use a single-tool `.nc` file per bit:** Manual-collet DSP routers without an
-  ATC often pause unexpectedly or alarm on `T<n> M6` when `Read T` is active.
-  Suppress the other tool's operations in CamCraft and post one **single-tool**
-  `.nc` file per cutter (`DRILL1.NC` for `DR-0600`, then `MILL1.NC` for
-  `EM-0600-4FL`), inspect any remaining `T<n> M6` / `G53` header lines, and run
-  a quick high **air cut** above the workpiece before lowering Z zero to stock
-  top.
+- **Use one `.mmg` file per bit with the default post settings.** Suppress the
+  other tool's operations in CamCraft, select the RichAuto DSP A11 post and
+  post one **single-tool** file per cutter: `DRILL1.MMG` for `DR-0600`, then
+  `MILL1.MMG` for `EM-0600-4FL`. Check the program and pendant settings for
+  the intended work origin and clearance before an **air cut** above the
+  workpiece. The conditions for a manual change within one program are
+  stated above.
 
-## Screenshot checklist (`#1902`)
+## Screenshot checklist
 
-Once headless UI capture (`#1902`) lands on `main`, add renders for:
+Headless UI capture is available. The following guide images still need to be
+captured and checked:
 
 - Stock box (`200 × 160 × 12 mm`), bracket model, and front-left `G54` origin
 - `2D Pocket1` helical ramp and concentric waterline passes inside the central recess

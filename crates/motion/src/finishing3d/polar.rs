@@ -5,10 +5,12 @@ use crate::geo2d::Point2;
 use crate::geometry::{Point3, Triangle};
 use crate::machining2d::GenError;
 
-use super::params::{Finish3DParams, refinement_floor, scallop_stepdown, scallop_stepover, validate};
+use super::params::{Finish3DParams, march_chord_budget, refinement_floor, scallop_stepdown, scallop_stepover, validate};
 use super::support::{build_sups, plunge_support, plunge_support_grad};
 use super::march::{emit_runs, march_curve, march_curve_blind};
-use super::raster::{placement_guard, rings_and_tail, shallow_footprint};
+use super::grid::SupSet;
+use super::raster::rings_and_tail;
+use super::raster_guard::placement_guard;
 /// Radial finishing (M2.2d): `N = ceil(PI·R/s)` CHORDS through the
 /// shallow terrain's footprint center, each rotated `PI/N` from the
 /// last - so arc spacing at the rim meets the cos-law stepover, and
@@ -46,6 +48,7 @@ pub fn radial(facets: &[Triangle], p: &Finish3DParams) -> Result<Toolpath, GenEr
         };
         let mut runs: Vec<Vec<(Point2, f64)>> = Vec::new();
         for k in 0..n as i64 {
+            crate::cancel::check()?;
             let th = std::f64::consts::PI * k as f64 / n;
             let (dx, dy) = (th.cos(), th.sin());
             let pos = |t: f64| Point2::new(c.x + t * dx, c.y + t * dy);
@@ -58,7 +61,7 @@ pub fn radial(facets: &[Triangle], p: &Finish3DParams) -> Result<Toolpath, GenEr
                 &sup,
                 delta0,
                 p.tolerance,
-                p.tolerance * 0.25,
+                march_chord_budget(p),
                 refinement_floor(delta0, p.min_step),
             );
             if k % 2 == 1 {
@@ -73,7 +76,7 @@ pub fn radial(facets: &[Triangle], p: &Finish3DParams) -> Result<Toolpath, GenEr
             emitted = true;
         }
         if trimmed.get() > 0 {
-            b.note(format!(
+            b.note_lost(format!(
                 "radial: {} ground samples refused - their plunge column from clearance crosses the solid; what hides there stands as rest, reported not cut",
                 trimmed.get()
             ));
@@ -131,6 +134,7 @@ pub fn spiral(facets: &[Triangle], p: &Finish3DParams) -> Result<Toolpath, GenEr
             (pb.x - pa.x).hypot(pb.y - pa.y)
         };
         let unit = |th: f64| 1.0 / r_of(th).max(4.0 * delta0);
+        crate::cancel::check()?;
         let pieces = march_curve_blind(
             0.0,
             th_end,
@@ -140,7 +144,7 @@ pub fn spiral(facets: &[Triangle], p: &Finish3DParams) -> Result<Toolpath, GenEr
             &sup,
             delta0,
             p.tolerance,
-            p.tolerance * 0.25,
+            march_chord_budget(p),
             refinement_floor(delta0, p.min_step),
         );
         if !pieces.is_empty() {
@@ -148,7 +152,7 @@ pub fn spiral(facets: &[Triangle], p: &Finish3DParams) -> Result<Toolpath, GenEr
             emitted = true;
         }
         if trimmed.get() > 0 {
-            b.note(format!(
+            b.note_lost(format!(
                 "spiral: {} ground samples refused - their plunge column from clearance crosses the solid; what hides there stands as rest, reported not cut",
                 trimmed.get()
             ));
@@ -206,6 +210,7 @@ pub fn morphed_spiral(facets: &[Triangle], p: &Finish3DParams) -> Result<Toolpat
         let mut rr = rad;
         tab.push((th, rr));
         while rr > step * 0.5 && tab.len() < (MAX_TURNS * PER_TURN as f64) as usize + 2 {
+            crate::cancel::check()?;
             // The ground's radial gradient AT the node: the slope of
             // the support function where its answer comes from one
             // facet plane, -(m_xy . ray)/m_z (the same currency the
@@ -286,7 +291,7 @@ pub fn morphed_spiral(facets: &[Triangle], p: &Finish3DParams) -> Result<Toolpat
             &sup,
             delta0,
             p.tolerance,
-            p.tolerance * 0.25,
+            march_chord_budget(p),
             refinement_floor(delta0, p.min_step),
         );
         if !pieces.is_empty() {
@@ -294,7 +299,7 @@ pub fn morphed_spiral(facets: &[Triangle], p: &Finish3DParams) -> Result<Toolpat
             emitted = true;
         }
         if trimmed.get() > 0 {
-            b.note(format!(
+            b.note_lost(format!(
                 "morphed spiral: {} ground samples refused - their plunge column from clearance crosses the solid; what hides there stands as rest, reported not cut",
                 trimmed.get()
             ));
@@ -335,10 +340,34 @@ impl HoleCount {
     }
     fn note(&self, b: &mut PathBuilder, family: &str) {
         if self.n.get() > 0 {
-            b.note(format!(
+            b.note_lost(format!(
                 "{family}: {} bands where no facet plane rests a ball - the contact straddles a fold of the mesh; those bands stand as rest, reported not cut (a finer mesh, or offset-surface support, closes them)",
                 self.n.get()
             ));
         }
     }
+}
+
+/// The shallow terrain's polar stage: its footprint center, the
+/// circumscribed radius over the bbox corner (one stepover of
+/// margin added by the caller, so the rim's ground is reached),
+/// and the smallest shallow tilt - the cos-law's `m_z`. `None`
+/// when every facet is steep: the rings alone carry the model,
+/// exactly as the raster answers to that case.
+pub(super) fn shallow_footprint(sups: &SupSet) -> Option<(Point2, f64, f64)> {
+    let (mut x0, mut x1, mut y0, mut y1) =
+        (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+    let mut mz = 1.0f64;
+    for s in sups.iter().filter(|s| s.shallow) {
+        x0 = x0.min(s.xmin);
+        x1 = x1.max(s.xmax);
+        y0 = y0.min(s.ymin);
+        y1 = y1.max(s.ymax);
+        mz = mz.min(s.m.z);
+    }
+    if x0 > x1 {
+        return None;
+    }
+    let c = Point2::new((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+    Some((c, (x1 - c.x).hypot(y1 - c.y), mz))
 }

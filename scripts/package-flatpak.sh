@@ -63,6 +63,7 @@ modules:
     build-commands:
       - install -Dm755 camcraft-ui /app/bin/camcraft-ui
       - install -Dm755 camcraft-cli /app/bin/camcraft-cli
+      - install -Dm755 camcraft-sim /app/bin/camcraft-sim
       - install -Dm755 post /app/bin/post
       - cp -a assets /app/bin/assets
       - cp -a examples /app/bin/examples

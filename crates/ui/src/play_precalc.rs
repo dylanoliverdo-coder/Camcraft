@@ -1,13 +1,18 @@
 //! The transport's line for the stock removal calculated before
 //! playback (#2181): progress while it runs, a Cancel button, and the
 //! word "incomplete" when it stopped early; and the line that names the
-//! operation the stock simulation stops before (#2280). Provenance: our own
+//! operation the stock simulation stops before (#2280); the line that
+//! says the stock is hidden (#3315); the line that says a program of
+//! several setups is drawn on the uncut stock (#8226); and the line that
+//! says the replay timeline is cut short (#5741). Provenance: our own
 //! transport bar (`egui_app::shell`); nothing from vendor binaries.
 //!
 //! The line is display state only: no command, nothing undoable, and
 //! nothing that the Deviate verdict or the post gate reads.
 
+use camcraft_app::sim::Script;
 use camcraft_app::stock_play::Precalc;
+use camcraft_app::stock_view::MULTI_SETUP_REFUSAL;
 
 use crate::state::State;
 
@@ -64,8 +69,83 @@ pub(crate) fn advance_playhead(state: &mut State, dt: f64, total: f64) {
     }
 }
 
-/// Draw the line under the transport bar, when there is one.
-pub(crate) fn transport_row(ui: &mut egui::Ui, state: &State) {
+/// The line when the active setup's stock is hidden (#3315): the
+/// simulation draws no stock body then, so the user is told why.
+pub const STOCK_HIDDEN_NOTE: &str =
+    "The stock is hidden, so the material removal is not shown. Use Show stock in the menu of the setup in the Browser to see it.";
+
+/// `STOCK_HIDDEN_NOTE` while the active stock is hidden, else `None`.
+#[must_use]
+pub fn stock_hidden_note(state: &State) -> Option<&'static str> {
+    state.active_stock_hidden().then_some(STOCK_HIDDEN_NOTE)
+}
+
+/// The playback card's words while the block on screen is uncut (#8226).
+pub const UNCUT_STOCK_WORDS: &str = "Uncut stock shown (display only)";
+
+/// True while the picture shows the raw stock block of the active setup:
+/// the stock is not hidden, and neither the Deviate sheet nor the traced
+/// stock is drawn in its place.
+#[must_use]
+pub fn stock_drawn_uncut(state: &State) -> bool {
+    crate::play_setup::verdict(state).is_none() && !matches!(state.field_view, Some(Ok(_))) && !state.active_stock_hidden()
+}
+
+/// The refusal of a program that crosses setups, while the simulation
+/// shows the uncut block for it (#8226), else `None`.
+fn uncut_across_setups(state: &State) -> Option<&str> {
+    match &state.field_view {
+        Some(Err(why)) if why.starts_with(MULTI_SETUP_REFUSAL) && stock_drawn_uncut(state) => Some(why),
+        _ => None,
+    }
+}
+
+/// The line that says the drawn stock is uncut and which stock the
+/// operations use (#8226), else `None`.
+#[must_use]
+pub fn uncut_stock_note(state: &State) -> Option<String> {
+    uncut_across_setups(state).map(|why| format!("The simulation shows the uncut stock, for display only: {why}."))
+}
+
+/// `UNCUT_STOCK_WORDS` whenever `uncut_stock_note` has a line.
+#[must_use]
+pub fn uncut_stock_words(state: &State) -> Option<&'static str> {
+    uncut_across_setups(state).map(|_| UNCUT_STOCK_WORDS)
+}
+
+/// The line while the replay timeline is cut short (#5741).
+pub const TRUNCATED_NOTE: &str = "Replay incomplete: the timeline stops early (too many moves, or too long to time). \
+     The tool and the stock after that point are not shown.";
+
+/// `TRUNCATED_NOTE` whenever the timeline is truncated - empty, zero
+/// long or a playable prefix alike - else `None`.
+#[must_use]
+pub fn truncated_note(sc: &Script) -> Option<&'static str> {
+    sc.truncated.then_some(TRUNCATED_NOTE)
+}
+
+/// Draw `truncated_note` as its own line, when there is one.
+pub(crate) fn truncated_row(ui: &mut egui::Ui, sc: &Script) {
+    if let Some(note) = truncated_note(sc) {
+        ui.label(note);
+    }
+}
+
+/// Draw the lines under the transport bar, when there are any.
+pub(crate) fn transport_row(ui: &mut egui::Ui, state: &State, sc: &Script) {
+    // #5741: before everything - the replay is cut short whether or not
+    // the stock is shown or calculated.
+    truncated_row(ui, sc);
+    skipped_row(ui, state, sc);
+    // #3315: before the worker check - a hidden stock is said whether
+    // or not the stock removal is being calculated.
+    if let Some(note) = stock_hidden_note(state) {
+        ui.label(note);
+    }
+    // #8226: before the worker check too - a refused picture has no worker.
+    if let Some(note) = uncut_stock_note(state) {
+        ui.label(note);
+    }
     let Some(play) = state.field_play.as_ref() else {
         return;
     };
@@ -91,4 +171,54 @@ pub(crate) fn precalc_row(ui: &mut egui::Ui, p: &Precalc) -> bool {
             && ui.button(CANCEL).on_hover_text("Stop the calculation and calculate the stock during playback").clicked()
     })
     .inner
+}
+
+/// The line that names what the run leaves out (the walk of 22 Dec: Simulate
+/// played Face1 alone and said nothing of the two failed operations):
+/// `Simulating Face1; not in the run: Pocket1 (failed), Drill2 (suppressed).`
+/// The run walks the operations of every setup in tree order, so each one of
+/// the document that it does not play is named, with why: suppressed, no
+/// toolpath (its state word), or past the size limit of the timeline.
+/// `None` when every operation plays.
+#[must_use]
+pub(crate) fn skipped_note(state: &State, sc: &Script) -> Option<String> {
+    let w = &state.world;
+    let mut out = Vec::new();
+    for (name, e) in camcraft_app::setup::operation_order(w) {
+        if sc.ops.contains(&name) {
+            continue;
+        }
+        let why = if camcraft_app::active_program::is_suppressed(w, &e) {
+            "suppressed".to_owned()
+        } else if sc.truncated && camcraft_app::model::toolpath_of(w, &e).is_some() {
+            "past the size limit of the timeline".to_owned()
+        } else {
+            crate::operation_state::OperationState::read(state, &e).word.text().to_lowercase()
+        };
+        out.push(format!("{name} ({why})"));
+    }
+    if out.is_empty() {
+        return None;
+    }
+    let playing = if sc.ops.is_empty() { "nothing".to_owned() } else { sc.ops.join(", ") };
+    Some(format!("Simulating {playing}; not in the run: {}.", out.join(", ")))
+}
+
+/// Draw `skipped_note` as its own line. The text is kept per script and
+/// document version, so a still frame builds nothing.
+fn skipped_row(ui: &mut egui::Ui, state: &State, sc: &Script) {
+    let id = egui::Id::unique("sim_skipped_note");
+    let key = (std::ptr::from_ref(sc) as usize, state.doc_version, sc.ops.len());
+    let kept: Option<((usize, u64, usize), Option<String>)> = ui.ctx().data(|d| d.get_temp(id));
+    let note = match kept {
+        Some((k, note)) if k == key => note,
+        _ => {
+            let note = skipped_note(state, sc);
+            ui.ctx().data_mut(|d| d.insert_temp(id, (key, note.clone())));
+            note
+        }
+    };
+    if let Some(note) = note {
+        ui.add(egui::Label::new(note).wrap());
+    }
 }

@@ -22,7 +22,7 @@
 
 use camcraft_app::cl::{MoveKind, Toolpath};
 use camcraft_app::commands::{AddTool, AlignPartToSetup, CreateOperation, CreateSetup, GenerateOperation, History, ImportModel, SetStock};
-use camcraft_app::geometry::{Mesh, Point3, Triangle, feature, transform_point};
+use camcraft_app::geometry::{Mesh, Point3, Triangle, cube, feature, transform_point};
 use camcraft_app::machining2d::Side;
 use camcraft_app::operation::{self, FeatureSel, GeoSel, Height, HeightReference, OpParams, SrcRef};
 use camcraft_app::schema::Location;
@@ -235,11 +235,65 @@ fn unaligned_chamfer_rides_the_modelled_top() {
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     };
     assert_eq!(setup_align::generation_problem(&world, &op), None, "no alignment, no door");
     let (path, _) = generate_on(Case::Modelled).unwrap_or_else(|e| panic!("2D Chamfer generates as modelled: {e}"));
     let pts = cuts(&path, 10.0);
     assert!(!pts.is_empty(), "the ride cuts below the L top");
     assert!(pts.iter().all(|p| p.z > 10.0 - 3.0 - 1e-6 && p.x > -3.0 - 1e-6 && p.x < 33.0 + 1e-6), "{pts:?}");
+}
+
+/// #6536: a sharp box rotated 90 degrees in a setup alignment so a non-dyadic
+/// face sits at `Z = 10.1` has +/-1 ULP scatter across its top corners. A no-pick
+/// 2D Chamfer at `top_z = 10.1` must generate around all four sides instead of
+/// refusing as partly bevelled from a torn diagonal slice.
+#[test]
+fn rotated_sharp_box_with_non_dyadic_top_z_chamfers_without_partly_bevelled_refusal() {
+    let world = new_world();
+    let mut h = History::default();
+    let m = cube(Point3::ZERO, Point3::new(10.1, 12.3, 17.3));
+    h.execute(&world, ImportModel::from_mesh("box", m));
+    let tool = catalog().into_iter().find(|(n, _)| *n == TOOL).map(|(_, t)| t).expect("chamfer mill");
+    h.execute(&world, AddTool::new(&world, TOOL, tool).expect("add tool"));
+    h.execute(&world, CreateSetup::new(&world, None, None).expect("Setup1"));
+    let align = Location { pos: Point3::ZERO, rot: [-0.5, -0.5, -0.5, 0.5] };
+    h.execute(&world, AlignPartToSetup::new(&world, "Setup1", Some(align)).expect("align"));
+    let at = Location { pos: Point3::new(6.15, 8.65, -0.5), ..Default::default() };
+    let stock = StockShape::Box { dx: 16.0, dy: 21.0, dz: 11.0 };
+    h.execute(&world, SetStock::new(&world, stock, at).expect("stock"));
+
+    let params = OpParams::Chamfer2D {
+        width: 0.5,
+        angle_deg: 45.0,
+        minimum_cone_radius: 0.0,
+        clearance_z: Height::fixed(25.0),
+        retract_z: Some(Height::fixed(15.0)),
+        top_z: Height::fixed(10.1),
+        feed: 500.0,
+        plunge_feed: 200.0,
+        climb: true,
+        side: Side::Outside,
+        tolerance: 0.01,
+        tilt: None,
+        picks: Default::default(),
+    };
+    h.execute(&world, CreateOperation::new(&world, "Chamf", TOOL, SrcRef::Entity("box".into()), params).expect("create"));
+    let cmd = GenerateOperation::new(&world, "Chamf").expect("sharp rotated box must generate without partly_bevelled refusal");
+    h.execute(&world, cmd);
+    let entity = model::find_by_name(&world, "Chamf").expect("op");
+    let cached = model::toolpath_of(&world, &entity).expect("toolpath");
+    assert!(!cached.warnings.iter().any(|w| w.blocks_post()), "blocking warnings: {:?}", cached.warnings);
+    let sim = camcraft_app::stock_sim::simulate_document(&world).expect("stock sim judges the chamfer");
+    assert_eq!(sim.dev.gouge_cells, 0, "gouge {} at {:?}", sim.dev.max_gouge, sim.dev.max_gouge_at);
+    let pts = cuts(&cached.path, 10.1);
+    assert!(!pts.is_empty(), "chamfer cuts below top");
+    let (mut min_x, mut max_x, mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+    for p in &pts {
+        min_x = min_x.min(p.x);
+        max_x = max_x.max(p.x);
+        min_y = min_y.min(p.y);
+        max_y = max_y.max(p.y);
+    }
+    assert!(max_x - min_x > 12.0 && max_y - min_y > 17.0, "chamfer must cover all four edges: X[{min_x:.3},{max_x:.3}] Y[{min_y:.3},{max_y:.3}]");
 }

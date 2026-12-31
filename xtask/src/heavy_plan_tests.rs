@@ -44,11 +44,18 @@ fn reach_follows_the_crate_dependencies() {
     let reach = heavy::reach(&root()).expect("manifests");
     assert_eq!(reach["app"], set(&["app", "ui"]));
     assert_eq!(reach["motion"], set(&["app", "motion", "ui"]));
-    assert_eq!(reach["geometry"], set(&["app", "cl", "gcode", "geometry", "motion", "post", "sim", "tools", "ui"]));
-    // gpu (#2620) has no camcraft-* dependency: the kernel reaches every crate but it.
-    let all_but_gpu = plan::ALL_CRATES.iter().filter(|d| **d != "gpu").map(|d| (*d).to_string());
+    assert_eq!(
+        reach["geometry"],
+        set(&["app", "cl", "gcode", "geometry", "motion", "pathkernel", "post", "sim", "simview", "tools", "ui"])
+    );
+    // #4055: the path kernel sits between geometry and motion; it reaches motion, app and ui only.
+    assert_eq!(reach["pathkernel"], set(&["app", "motion", "pathkernel", "ui"]));
+    // gpu (#2620) and ui-kit (#4394) have no camcraft-* dependency: the kernel reaches every crate but them.
+    // gpu (#2620), ui-kit (#4394), i18n (#853) and nclint (#6873) have no camcraft-* dependency; the kernel reaches every other crate.
+    let all_but_gpu = plan::ALL_CRATES.iter().filter(|d| !matches!(**d, "gpu" | "ui-kit" | "i18n" | "nclint")).map(|d| (*d).to_string());
     assert_eq!(reach["kernel"], all_but_gpu.collect::<BTreeSet<_>>());
     assert_eq!(reach["gpu"], set(&["gpu", "ui"]));
+    assert_eq!(reach["ui-kit"], set(&["ui", "ui-kit"]));
 }
 
 #[test]
@@ -59,7 +66,7 @@ fn a_motion_source_change_reaches_the_motion_and_app_heavy_lanes() {
     let want: Vec<Step> = plan::heavy_steps(&root())
         .into_iter()
         .skip(1)
-        .filter(|s| !s.args.contains(&"camcraft-kernel".to_string()))
+        .filter(|s| s.args.windows(2).any(|w| w == ["-p", "camcraft-motion"] || w == ["-p", "camcraft-app"]))
         .collect();
     assert_eq!(p.steps[1..], want[..]);
     let n = names(&p);
@@ -93,8 +100,47 @@ fn a_kernel_or_workspace_change_reaches_every_heavy_lane() {
     for f in ["crates/kernel/src/lib.rs", "Cargo.lock", "Cargo.toml", ".cargo/config.toml", "rust-toolchain.toml"] {
         assert_eq!(heavy_plan(&[f]).steps, all, "{f}");
     }
-    // geometry sits above kernel: it reaches motion and app, not the kernel lanes.
-    assert_eq!(built(&heavy_plan(&["crates/geometry/src/lib.rs"])), ["camcraft-motion", "camcraft-app"]);
+    // Geometry reaches its own lanes and its dependents, but not kernel.
+    assert_eq!(
+        built(&heavy_plan(&["crates/geometry/src/lib.rs"])),
+        ["camcraft-geometry", "camcraft-pathkernel", "camcraft-post", "camcraft-sim", "camcraft-motion", "camcraft-app"]
+    );
+    let pathkernel = heavy_plan(&["crates/pathkernel/src/lib.rs"]);
+    assert_eq!(built(&pathkernel), ["camcraft-pathkernel", "camcraft-motion", "camcraft-app"]);
+    assert!(names(&pathkernel).contains(&"pathkernel heavy: lib"), "{:?}", names(&pathkernel));
+}
+
+#[test]
+fn sim_and_post_changes_reach_their_heavy_lanes() {
+    let post = heavy_plan(&["crates/post/src/lib.rs"]);
+    assert_eq!(built(&post), ["camcraft-post", "camcraft-app"]);
+    assert!(names(&post).contains(&"post heavy: script_probe"), "{:?}", names(&post));
+    assert_eq!(
+        names(&heavy_plan(&["crates/post/tests/script_probe/mazak_probe_guards.rs"])),
+        ["heavy build (release --no-run)", "post heavy: script_probe"]
+    );
+
+    let sim = heavy_plan(&["crates/sim/src/lib.rs"]);
+    assert_eq!(built(&sim), ["camcraft-sim", "camcraft-motion", "camcraft-app"]);
+    for want in ["sim heavy: fixture_laws", "sim heavy: gouge_laws", "sim heavy: rest_credit", "sim heavy: stock_field"] {
+        assert!(names(&sim).contains(&want), "{want} missing in {:?}", names(&sim));
+    }
+    assert_eq!(
+        names(&heavy_plan(&["crates/sim/tests/gouge_laws/envelope_unjudged.rs"])),
+        ["heavy build (release --no-run)", "sim heavy: gouge_laws"]
+    );
+}
+
+#[test]
+fn release_schedules_the_ignored_geometry_sweep() {
+    let release = plan::release_with(&root(), false);
+    let build = release.steps.iter().find(|s| s.name == "heavy build (release --no-run)").expect("heavy prebuild");
+    assert!(build.args.windows(2).any(|w| w == ["-p", "camcraft-geometry"]));
+    let step = release.steps.iter().find(|s| s.name == "geometry heavy: slice_shadow_sliver").expect("geometry sweep");
+    assert_eq!(step.args, [
+        "test", "--release", "-j", plan::J, "-p", "camcraft-geometry", "--no-fail-fast",
+        "--test", "slice_shadow_sliver", "--", plan::T, "--ignored",
+    ]);
 }
 
 #[test]
@@ -156,7 +202,7 @@ fn review_requires_targeted_heavy_tests_on_both_paths() {
         "no PR is \"owed heavy\"",
         "**Owed heavy result** is retired",
         "Example catalog: if the diff changes a post or a toolpath",
-        "Light lane: run `cargo xtask gate light` once",
+        "Light lane: do not run it, at each level",
         "`P1` under the safety floor (wrong output): one targeted heavy step",
         "cargo xtask gate heavy --base <main ref> --only \"<crate> heavy: <target>\"",
         "Never run the whole lane.",
@@ -182,22 +228,15 @@ fn review_requires_targeted_heavy_tests_on_both_paths() {
 }
 
 #[test]
-fn review_report_always_has_a_light_lane_result_row() {
-    // #3846: mentioning the light lane in prose did not keep it in reports.
-    let policy = include_str!("../../.claude/agents/PR-reviewer.md");
-    let report = policy
-        .split("7. **Post the review**")
-        .nth(1)
-        .and_then(|s| s.split("8. **Label**").next())
-        .expect("review report template");
-    for required in [
-        "| Step | Result | Head | Evidence |",
-        "| Light lane (`cargo xtask gate light`) | <PASS / FAIL / Not run> | `<headRefOid>` | <where; counts and log/run URL, or reason not run> |",
-        "Include this fixed row in every review comment, also when not built.",
-        "never leave the result blank",
-        "A red light run stays a note, not a blocker by itself.",
-    ] {
-        assert!(report.contains(required), "review report must keep: {required}");
+fn no_review_runs_the_light_lane() {
+    // #6194: the maintainer removed the light lane from the review evidence.
+    let agent = include_str!("../../.claude/agents/PR-reviewer.md");
+    let review = include_str!("../../docs/process/review.md");
+    let skill = include_str!("../../.claude/skills/review-prs/SKILL.md");
+    for (name, text) in [("PR-reviewer.md", agent), ("review.md", review), ("review-prs", skill)] {
+        for retired in ["and the light lane |", "| Light lane (`cargo xtask gate light`) |", "Light lane: run `cargo xtask gate light`", "it also runs the light lane"] {
+            assert!(!text.contains(retired), "{name} must not ask for the light lane: {retired}");
+        }
     }
 }
 
@@ -224,8 +263,9 @@ fn an_owed_heavy_result_is_allowed_for_p3_and_lower_only() {
         assert!(!common.contains(retired), "the retired owed rule must not return: {retired}");
     }
 
-    let law = include_str!("../../AGENTS.md");
-    let rule = law.split("**Owed heavy result** (#3467)").nth(1).expect("AGENTS.md retirement");
+    // The testing rules moved to their layer (AGENTS.md **Process layers**, #5359).
+    let law = include_str!("../../docs/process/testing.md");
+    let rule = law.split("**Owed heavy result** (#3467)").nth(1).expect("docs/process/testing.md retirement");
     let rule = rule.split("\n- **").next().expect("rule end");
     for required in [
         "is retired (#3556)",
@@ -244,4 +284,23 @@ fn an_owed_heavy_result_is_allowed_for_p3_and_lower_only() {
     for retired in ["owed to the wave run before merge", "never merge a PR whose review says \"not"] {
         assert!(!merge.contains(retired), "the retired owed refusal must not return: {retired}");
     }
+}
+
+#[test]
+fn suites_with_no_ignored_tests_get_no_heavy_step_even_with_path_or_ignore_words() {
+    // #7384: `app:mcp_setup` uses `#[path = "setups/..."]` and `motion:holes` mentions "ignore" in
+    // comments/fn names; neither has an `#[ignore]` test, so neither gets a heavy step.
+    let all: Vec<String> = plan::heavy_steps(&root()).into_iter().map(|s| s.name).collect();
+    assert!(!all.contains(&"app heavy: mcp_setup".to_string()), "{all:?}");
+    assert!(!all.contains(&"motion heavy: holes".to_string()), "{all:?}");
+
+    let p = heavy_plan(&["crates/app/src/mcp/setup_tools.rs"]);
+    assert!(!names(&p).contains(&"app heavy: mcp_setup"), "{:?}", names(&p));
+    assert!(
+        p.notes
+            .iter()
+            .any(|l| l.contains("app heavy: mcp_setup -") && l.contains("[no #[ignore]d test: no step]")),
+        "{:#?}",
+        p.notes
+    );
 }

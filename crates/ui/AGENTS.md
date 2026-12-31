@@ -5,6 +5,11 @@ UI rules in one place for work under `crates/ui/`. It restates existing rules
 and links back to where each comes from; it adds no new rule. Where this file
 and the root file differ, the root file wins.
 
+For which UI surface shows what, see `docs/ui/structure.md`.
+
+A change of look or layout follows `docs/ui/design.md` and needs the
+OK of a UI owner before it merges (`docs/process/merge.md`, **UI owners see the look**).
+
 ## Layering
 
 - ui → app → flecs. Panels, widgets and dialogs do not call `sys_*` or
@@ -22,10 +27,11 @@ and the root file differ, the root file wins.
 
 ## Where a setup's controls live
 
-- Controls that act on one setup live on that setup's own page (`Setup<n>`,
-  `crates/ui/src/egui_app/setup_pages.rs`). The Setups list page keeps the
-  setup list, New setup and the export button only. (#1104, maintainer
-  decision on the question dialog, 2026-11-12.)
+- Controls that act on one setup live on that setup's own page, the Setup
+  home (`crates/ui/src/egui_app/setup_home.rs` and `setup_home/`). (#1104,
+  maintainer decision on the question dialog, 2026-11-12.) There is no
+  Setups list page since #9495: the Browser has the setup list, and the
+  "Setup actions" menu has New setup and the export of the setup sheets.
 
 ## Form seam (in progress)
 
@@ -85,7 +91,8 @@ and the root file differ, the root file wins.
   attribution. Tabler Icons (MIT) is the primary source. Keep each set's
   licence text in `assets/ui/LICENSES.md`. Nothing is adapted from HSMWorks or
   Fusion material. (Root `AGENTS.md`, "Assets" and "Clean-Room Protocol"; #661.)
-- Nothing is taken from SolidCraft without recorded permission. Its brand
-  licence (`LICENSE-BRAND`, added 2026-11-10) asks for written permission before
-  its look or theme is used in another app. (#661; the licence finding in the
-  #655 estimate, 2026-11-12.)
+- Only SolidCraft's Brand Material needs its written permission: the icon
+  artwork, the app icon, the name and logo, and the brand kit
+  (`LICENSE-BRAND`, clauses 1 and 3). The UI kit, themes, design tokens and
+  look are used under MIT OR Apache-2.0. (#661; the licence finding
+  in the #655 estimate, 2026-11-12; #5968.)

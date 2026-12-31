@@ -37,6 +37,7 @@ fn brick() -> Mesh {
 
 fn face() -> OpParams {
     OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         tilt: None,
         stepover: 3.0,
@@ -54,9 +55,9 @@ fn face() -> OpParams {
 }
 
 fn incomplete(name: &str) -> ImportModel {
-    let mut cmd = ImportModel::from_mesh(name, brick()).with_fidelity(Some(model_fidelity::UNKNOWN_MM));
-    cmd.hole = Some(HOLE.to_string());
-    cmd
+    ImportModel::from_mesh(name, brick())
+        .with_fidelity(Some(model_fidelity::UNKNOWN_MM))
+        .with_hole(Some(HOLE.to_string()))
 }
 
 fn hole(world: &World, name: &str) -> Option<String> {

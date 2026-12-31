@@ -14,7 +14,10 @@ use crate::schema::{MachineDef, PostRef};
 /// A setup's own machine: the `.mch` path it was loaded from (display
 /// only) and the parsed definition; `machine` absent is a setup that
 /// deliberately mounts NO machine while the document has one.
+/// #8342: an unknown key refuses the record by name; a misspelled `machine`
+/// never opens as a setup that mounts no machine.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct SetupMachineDto {
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -67,7 +70,7 @@ impl SetupPostDto {
     pub fn to_ref(&self) -> PostRef {
         match self {
             SetupPostDto::Builtin => PostRef::Builtin,
-            SetupPostDto::Named(n) => crate::posting::agie::current_ref(PostRef::Named(n.clone())),
+            SetupPostDto::Named(n) => crate::posting::aliases::current_ref(PostRef::Named(n.clone())),
             SetupPostDto::File(f) => PostRef::File(f.clone()),
         }
     }

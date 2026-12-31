@@ -6,7 +6,7 @@
 use super::backend::{Backend, Stock};
 use super::dexel::Dexel;
 use super::field::SdfField;
-use super::kernel::{MAX_CELLS_PER_AXIS, StockError};
+use super::kernel::{cells_across, MAX_CELLS_PER_AXIS, StockError};
 use crate::geometry::{Point3, Triangle};
 use crate::stock::{stock_mesh, StockShape};
 
@@ -18,6 +18,21 @@ impl Stock {
             Backend::Column => Ok(Stock::Column(Dexel::block(x0, y0, x1, y1, top_z, cell)?)),
             Backend::Field { band } => Ok(Stock::Field(block_field(x0, y0, x1, y1, top_z, cell, band)?)),
         }
+    }
+
+    /// A field for a finite box, with all six stock faces explicitly stated.
+    pub fn field_box(lo: Point3, hi: Point3, cell: f64, band: u32) -> Result<Self, StockError> {
+        if !(lo.is_finite() && hi.is_finite() && cell.is_finite() && cell > 0.0) {
+            return Err(StockError::Invalid("stock box and cell must be finite, box non-empty, cell positive".into()));
+        }
+        let span = hi - lo;
+        if !(span.x > 0.0 && span.y > 0.0 && span.z > 0.0) {
+            return Err(StockError::Invalid("stock box must have positive dimensions".into()));
+        }
+        if [span.x, span.y, span.z].into_iter().any(|d| cells_across(d, cell) > MAX_CELLS_PER_AXIS) {
+            return Err(StockError::Invalid(format!("stock box grid exceeds {MAX_CELLS_PER_AXIS} cells per axis")));
+        }
+        SdfField::from_box(lo, hi, cell, band).map(Self::Field)
     }
 
     /// Parametric stock: box and cylinder on either arm, model stock
@@ -54,7 +69,9 @@ impl Stock {
                         if !cell.is_finite() || cell <= 0.0 {
                             return Err(StockError::Invalid("stock box and cell must be finite, box non-empty, cell positive".into()));
                         }
-                        let n = (*diameter / cell).ceil() as usize;
+                        // The same count as the column arm's block
+                        // over the circumscribed square (#4012).
+                        let n = cells_across(*diameter, cell);
                         if n == 0 || n > MAX_CELLS_PER_AXIS {
                             return Err(StockError::Invalid(format!(
                                 "grid would be {n}x{n} cells; at most {MAX_CELLS_PER_AXIS} per axis"
@@ -62,7 +79,11 @@ impl Stock {
                         }
                         let facets = stock_mesh(shape)
                             .ok_or_else(|| StockError::Invalid("cylinder stock meshed empty - the field refuses instead of guessing".into()))?;
-                        Ok(Stock::Field(SdfField::from_mesh(&facets, cell, band)?))
+                        // #4047: closed-form distance, as the block's
+                        // (#633). A mesh seed scan met its per-facet cell
+                        // budget on the long cap facets of a round over
+                        // about 1000 cells, a refusal the column never says.
+                        Ok(Stock::Field(SdfField::from_prism(&facets, cell, band)?))
                     }
                     S::FromModel { .. } => Err(StockError::Invalid(
                         "model stock builds from its facets: Dexel::from_facets".into(),
@@ -101,8 +122,9 @@ impl Stock {
                         "stock mesh is empty or flat in XY: nothing to simulate against".into(),
                     ));
                 }
-                let nx = (((bx1 - bx0) / cell).ceil() as usize + 2).max(1);
-                let ny = (((by1 - by0) / cell).ceil() as usize + 2).max(1);
+                // The column arm's count (`Dexel::from_facets`, #4012).
+                let nx = cells_across(bx1 - bx0, cell) + 2;
+                let ny = cells_across(by1 - by0, cell) + 2;
                 if nx > MAX_CELLS_PER_AXIS || ny > MAX_CELLS_PER_AXIS {
                     return Err(StockError::Invalid(format!(
                         "grid would be {nx}x{ny} cells; at most {MAX_CELLS_PER_AXIS} per axis"
@@ -135,8 +157,7 @@ fn block_field(
     {
         return Err(StockError::Invalid("stock box and cell must be finite, box non-empty, cell positive".into()));
     }
-    let nx = ((x1 - x0) / cell).ceil() as usize;
-    let ny = ((y1 - y0) / cell).ceil() as usize;
+    let (nx, ny) = (cells_across(x1 - x0, cell), cells_across(y1 - y0, cell));
     if nx == 0 || ny == 0 || nx > MAX_CELLS_PER_AXIS || ny > MAX_CELLS_PER_AXIS {
         return Err(StockError::Invalid(format!(
             "grid would be {nx}x{ny} cells; at most {MAX_CELLS_PER_AXIS} per axis"

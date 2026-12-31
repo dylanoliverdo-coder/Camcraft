@@ -73,7 +73,13 @@ pub fn check_options(options: &ParseOptions) -> Result<(), GcodeError> {
     for (i, o) in r.wcs_origins.iter().enumerate() {
         point_option(&format!("references.wcs_origins[{i}]"), *o)?;
     }
-    Ok(())
+    if options.continuous_a && options.indexed_a.is_none() {
+        return Err(GcodeError::InvalidOptions {
+            field: "continuous_a".to_string(),
+            message: "needs indexed_a, which states the sense of the A axis".to_string(),
+        });
+    }
+    crate::passive_m::check_passive_m(options)
 }
 
 fn point_option(field: &str, p: Option<Point3>) -> Result<(), GcodeError> {

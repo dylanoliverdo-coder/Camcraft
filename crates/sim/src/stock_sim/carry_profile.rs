@@ -11,15 +11,27 @@ use crate::geometry::Point3;
 pub(super) struct Profile {
     pub(super) motion: Move,
     pub(super) radius: f64,
-    pub(super) cone: Option<super::Cone>,
+    pub(super) cone: Option<f64>,
     pub(super) ball: bool,
-    corner: Option<f64>,
+    pub(super) corner: Option<f64>,
     pub(super) chord_tol: f64,
 }
 
 impl Profile {
     pub(super) fn flat_endmill(&self) -> bool {
         !self.ball && self.cone.is_none() && self.corner.is_none()
+    }
+
+    /// The radius of the level part of the tip: none for a ball or a cone.
+    pub(super) fn core(&self) -> f64 {
+        if self.ball || self.cone.is_some() { 0.0 } else { self.radius - self.corner.unwrap_or(0.0) }
+    }
+
+    /// The corner radius of a bull or ball mill; `None` for each other cutter, and for a
+    /// corner larger than the cutter.
+    pub(super) fn round_corner(&self) -> Option<f64> {
+        let corner = self.corner.or(self.ball.then_some(self.radius))?;
+        (self.cone.is_none() && corner > 0.0 && corner <= self.radius).then_some(corner)
     }
 
     pub(super) fn straight_flat(&self) -> bool {
@@ -77,10 +89,13 @@ impl Profile {
             }
             Some(_) => {}
         }
-        let mut d = Dexel::probe_column(x, y, f64::INFINITY);
-        match (self.cone, self.corner) {
-            (Some(cone), _) => d.subtract_taper(&self.motion, self.radius, cone, self.chord_tol),
-            (None, Some(c)) => d.subtract_bull(&self.motion, self.radius, c, self.chord_tol),
+        let mut d = Dexel::from_grid(x - 0.5, y - 0.5, 1.0, 1, 1, f64::INFINITY, vec![f64::INFINITY]);
+        // #3371: a tapered tip is read as the columns cut it.
+        let tip = super::taper_tip::TaperTip::from_parts(self.ball, self.cone, self.corner);
+        match (tip, self.cone, self.corner) {
+            (Some(t), _, _) => d.subtract_tip(&self.motion, self.radius, t, self.chord_tol),
+            (None, Some(cot), _) => d.subtract_cone(&self.motion, self.radius, cot, self.chord_tol),
+            (None, None, Some(c)) => d.subtract_bull(&self.motion, self.radius, c, self.chord_tol),
             _ if self.ball => d.subtract_ball(&self.motion, self.radius, self.chord_tol),
             _ => d.subtract(&self.motion, self.radius, self.chord_tol),
         }
@@ -89,14 +104,11 @@ impl Profile {
 
     /// A 1-Lipschitz implicit cone with an unlimited cylindrical shank.
     /// No internal cap exists where the cone reaches its full radius.
-    pub(super) fn cone_distance(&self, p: Point3, cone: super::Cone) -> (f64, f64) {
-        let cot = cone.cot;
+    pub(super) fn cone_distance(&self, p: Point3, cot: f64) -> (f64, f64) {
         let pose = |a: Point3| {
             let rho = (p.x - a.x).hypot(p.y - a.y);
             let norm = cot.hypot(1.0);
-            let z = p.z - a.z;
-            let side = (rho - self.radius).max((rho - cone.tip_radius) * (cot / norm) - z / norm);
-            if cone.tip_radius > 0.0 { side.max(-z) } else { side }
+            (rho - self.radius).max(rho * (cot / norm) - (p.z - a.z) / norm)
         };
         let m = &self.motion;
         if let Some(sw) = m.arc.filter(|a| a.plane.is_xy()).and_then(|a| ArcSweep::of(m, a)) {

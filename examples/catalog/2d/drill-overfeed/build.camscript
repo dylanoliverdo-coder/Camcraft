@@ -26,8 +26,8 @@ cam.call("add_operation", {
     cycle: "auto",
     peck: 0.0,
     dwell: 0.0,
-    feed: 400.0,
-    plunge_feed: 400.0,
+    feed: 1000.0,
+    plunge_feed: 1000.0,
     holes: [
       { xy: [-25.0, 0.0], radius: 3.0, entry_z: 10.0, floor_z: 0.0, through: true, stepped: false },
       { xy: [25.0, 0.0], radius: 3.0, entry_z: 10.0, floor_z: 0.0, through: true, stepped: false }

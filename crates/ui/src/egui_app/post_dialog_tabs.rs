@@ -3,19 +3,42 @@
 //! Provenance: our own design split from `post_dialog` at the 400-line law.
 
 use camcraft_app::schema::{BetweenSetups, EndUnits, ThreadingOutput};
-use camcraft_app::{model, operation, posting, setup, setup_post_options};
-use egui::{ComboBox, RichText, TextEdit, Ui, WidgetInfo, WidgetType};
+use camcraft_app::{model, posting, setup, setup_post_options};
+use egui::{RichText, Role, TextEdit, Ui, WidgetInfo};
 
-use super::colorvision::text_inks;
+use super::kit_rows::{self, Row, Section, Spec};
 use super::fields;
-use super::layout::{check_row, group, hint, prop_row, prop_row_hint};
+use super::layout::{Look, Seg, button, check_row, group, kit_segments, prop_row, prop_row_hint, text_field};
 use super::post_dialog::PostDialogState;
+use post_verdict::Verdict;
+use crate::operation_state::OperationState;
 use crate::state::State;
+
+pub(crate) mod post_verdict;
+
+/// The header's scope. One file per setup names every file in this post
+/// (#7053). Any other choice keeps the active setup's line (#2292).
+pub(super) fn scope_line(state: &State, dlg: &PostDialogState, post_label: &str) -> String {
+    if dlg.options.between_setups == BetweenSetups::FilePerSetup
+        && let Some(active) = dlg.setup_target.as_deref()
+        && let Some(line) = setup_post_options::file_per_setup_scope(
+            active,
+            post_label,
+            &setup_post_options::export_setups(&state.world),
+        )
+    {
+        return line;
+    }
+    match &dlg.setup_target {
+        Some(s) => format!("Setup: {s} ({post_label})"),
+        None => post_label.to_string(),
+    }
+}
 
 pub(super) fn draw_output_section(ui: &mut Ui, dlg: &mut PostDialogState) {
     group(ui, "Output target", None, |ui| {
         prop_row(ui, "Output folder", |ui| {
-            if ui.button("Browse…").clicked()
+            if button(ui, "Browse…").clicked()
                 && let Some(dir) = crate::file_dialog::FileDialog::new()
                     .set_title("Choose NC output folder")
                     .pick_folder()
@@ -23,7 +46,8 @@ pub(super) fn draw_output_section(ui: &mut Ui, dlg: &mut PostDialogState) {
                 dlg.target_dir = dir.display().to_string();
             }
             fields::named(
-                ui.add(
+                text_field(
+                    ui,
                     TextEdit::singleline(&mut dlg.target_dir)
                         .desired_width(210.0)
                         .hint_text("ask on Post…"),
@@ -33,10 +57,10 @@ pub(super) fn draw_output_section(ui: &mut Ui, dlg: &mut PostDialogState) {
         });
         let agie = posting::agie::is_native(&dlg.post);
         if agie {
-            ui.label("A new job folder will contain the native controller files.");
+            ui.label("A new job folder will contain the AgieVision job files (ISO, SBR, SBL).");
             ui.label("AGIE_QN2 · Cold die steel 0001 · Berco Cut 0.25 mm · Requested finish: Fine Ra 0.30 µm");
-            ui.label("Check the effective work quality on the control before assigning cutting steps.");
-            ui.label("The control applies wire compensation and selects trim passes. Predrill the 2 mm start hole.");
+            ui.label("Check the effective work quality on the AgieVision control before assigning cutting steps.");
+            ui.label("The AgieVision control applies wire compensation and selects trim passes. Predrill the 2 mm start hole.");
         }
         let name_label = if agie {
             "Job folder name"
@@ -47,67 +71,96 @@ pub(super) fn draw_output_section(ui: &mut Ui, dlg: &mut PostDialogState) {
         };
         prop_row(ui, name_label, |ui| {
             fields::named(
-                ui.add(TextEdit::singleline(&mut dlg.file_name).desired_width(210.0)),
+                text_field(ui, TextEdit::singleline(&mut dlg.file_name).desired_width(210.0)),
                 name_label,
             );
         });
     });
 }
 
+const NAME_HINT: &str = "What the post writes after BEGIN PGM and END PGM: the program number, or CAMCRAFT when blank. Not the file name and not the comment. With one file per setup or per operation: the first program; later ones count up (CAMCRAFT2, CAMCRAFT3 when blank)";
+const COMMENT_HINT: &str = "A header comment. The Heidenhain ISO and SINUMERIK posts also use it as the program name; Heidenhain Klartext does not";
+
+/// The Program comment's empty-field hint (the walk of 22 Dec: "machine
+/// name" read as a field for the machine). Blank, the post writes the
+/// machine's name there.
+pub(crate) const COMMENT_PLACEHOLDER: &str = "shown at the top of the program";
+
+/// The walk of 22 Dec: one line that says which of the file name, the
+/// program name and the comment the control shows.
+pub(crate) fn lands_line(begin_pgm: Option<&str>) -> String {
+    match begin_pgm {
+        Some(name) => format!("On the control: listed by its file name; BEGIN PGM writes {name} inside it; the comment is a note at the top."),
+        None => "The file name names the file on disk; the program number and the comment are written inside the program.".to_owned(),
+    }
+}
+
+/// #7014: the `BEGIN PGM` name of the Klartext post for the typed number; `None` for another post or a
+/// number the rules refuse (the Apply button refuses it by name).
+fn klartext_name_text(dlg: &PostDialogState) -> Option<String> {
+    let info = camcraft_app::schema::ProgramInfo { number: posting::parse_program_number(&dlg.program_number).ok()?, comment: None };
+    posting::posted_program_name(&dlg.post, &info, 1).ok().flatten()
+}
+
 pub(super) fn draw_program_section(ui: &mut Ui, dlg: &mut PostDialogState) {
     group(ui, "Program", None, |ui| {
-        prop_row_hint(ui, "Program number", "O0001 when blank (1 to 9999)", |ui| {
+        let default_name = posting::posted_program_name(&dlg.post, &Default::default(), 1).ok().flatten();
+        let number_hint = match &default_name {
+            Some(name) => format!("{name} when blank (1 to 9999)."),
+            None => "The post uses its own default when blank (1 to 9999).".to_owned(),
+        };
+        prop_row_hint(ui, "Program number", &number_hint, |ui| {
             fields::named(
-                ui.add(
+                text_field(
+                    ui,
                     TextEdit::singleline(&mut dlg.program_number)
                         .desired_width(90.0)
-                        .hint_text("1"),
+                        .hint_text(default_name.as_deref().unwrap_or("Post default")),
                 ),
                 "Program number",
             );
         });
+        if let Some(name) = klartext_name_text(dlg) {
+            prop_row_hint(ui, "Program name on control", NAME_HINT, |ui| {
+                fields::named(ui.label(RichText::new(name).monospace()), "Program name on control");
+            });
+        }
         prop_row_hint(
             ui,
             "Program comment",
-            "Header comment or program name on Heidenhain/SINUMERIK",
+            COMMENT_HINT,
             |ui| {
                 fields::named(
-                    ui.add(
+                    text_field(
+                        ui,
                         TextEdit::singleline(&mut dlg.program_comment)
                             .desired_width(210.0)
-                            .hint_text("machine name"),
+                            .hint_text(COMMENT_PLACEHOLDER),
                     ),
                     "Program comment",
                 );
             },
         );
-        prop_row(ui, "Output", |ui| {
-            let text = if dlg.options.per_op {
-                "One file per operation"
-            } else {
-                "One program"
+        ui.label(RichText::new(lands_line(klartext_name_text(dlg).as_deref())).weak());
+        if default_name.is_some() {
+            let info = camcraft_app::schema::ProgramInfo {
+                number: None,
+                comment: Some(dlg.program_comment.clone()),
             };
-            let cb = ComboBox::from_id_salt("post_dlg_output")
-                .selected_text(text)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut dlg.options.per_op, false, "One program");
-                    ui.selectable_value(
-                        &mut dlg.options.per_op,
-                        true,
-                        "One file per operation",
-                    );
+            if let Ok(Some(comment)) = posting::klartext_program_comment(&info) {
+                let shown = if comment.is_empty() { "(empty comment)" } else { &comment };
+                prop_row(ui, "Program comment on control", |ui| {
+                    super::layout::list_row_wrapped(ui, format!("Will post: {shown}"));
                 });
-            fields::named(cb.response, "Output");
+            }
+        }
+        prop_row(ui, "Output", |ui| {
+            let opts = [Seg::new(false, "One program"), Seg::new(true, "One file per operation")];
+            kit_segments(ui, "Output", &mut dlg.options.per_op, &opts, Look::Menu);
         });
         prop_row(ui, "Between setups", |ui| {
-            let cb = ComboBox::from_id_salt("post_dlg_between")
-                .selected_text(dlg.options.between_setups.label())
-                .show_ui(ui, |ui| {
-                    for b in BetweenSetups::ALL {
-                        ui.selectable_value(&mut dlg.options.between_setups, b, b.label());
-                    }
-                });
-            fields::named(cb.response, "Between setups");
+            let opts: Vec<_> = BetweenSetups::ALL.iter().map(|b| Seg::new(*b, b.label())).collect();
+            kit_segments(ui, "Between setups", &mut dlg.options.between_setups, &opts, Look::Menu);
         });
         if let Some((inch_word, mm_word)) = &dlg.end_units_words {
             prop_row(ui, "End units", |ui| {
@@ -118,14 +171,8 @@ pub(super) fn draw_program_section(ui: &mut Ui, dlg: &mut PostDialogState) {
                     EndUnits::Inch => inch_label.as_str(),
                     EndUnits::Millimeters => mm_label.as_str(),
                 };
-                let cb = ComboBox::from_id_salt("post_dlg_end_units")
-                    .selected_text(eu_label(dlg.options.end_units))
-                    .show_ui(ui, |ui| {
-                        for u in [EndUnits::Leave, EndUnits::Inch, EndUnits::Millimeters] {
-                            ui.selectable_value(&mut dlg.options.end_units, u, eu_label(u));
-                        }
-                    });
-                fields::named(cb.response, "End units");
+                let opts = [EndUnits::Leave, EndUnits::Inch, EndUnits::Millimeters].map(|u| Seg::new(u, eu_label(u)));
+                kit_segments(ui, "End units", &mut dlg.options.end_units, &opts, Look::Menu);
             });
         } else if let Some(asked) = match dlg.options.end_units {
             EndUnits::Inch => Some("Inch"),
@@ -134,7 +181,7 @@ pub(super) fn draw_program_section(ui: &mut Ui, dlg: &mut PostDialogState) {
         } {
             prop_row(ui, "End units", |ui| {
                 ui.label(format!("{asked} (not supported by this post)"));
-                if ui.button("Clear to Leave modal").clicked() {
+                if button(ui, "Clear to Leave modal").clicked() {
                     dlg.options.end_units = EndUnits::Leave;
                 }
             });
@@ -146,21 +193,8 @@ pub(super) fn draw_program_section(ui: &mut Ui, dlg: &mut PostDialogState) {
                     ThreadingOutput::G32Passes => passes.as_str(),
                     ThreadingOutput::G76Cycle => "G76 cycle",
                 };
-                let cb = ComboBox::from_id_salt("post_dlg_threading")
-                    .selected_text(th_label(dlg.options.threading))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut dlg.options.threading,
-                            ThreadingOutput::G32Passes,
-                            th_label(ThreadingOutput::G32Passes),
-                        );
-                        ui.selectable_value(
-                            &mut dlg.options.threading,
-                            ThreadingOutput::G76Cycle,
-                            th_label(ThreadingOutput::G76Cycle),
-                        );
-                    });
-                fields::named(cb.response, "Threading");
+                let opts = [ThreadingOutput::G32Passes, ThreadingOutput::G76Cycle].map(|t| Seg::new(t, th_label(t)));
+                kit_segments(ui, "Threading", &mut dlg.options.threading, &opts, Look::Menu);
             });
         }
 
@@ -172,11 +206,10 @@ pub(super) fn draw_program_section(ui: &mut Ui, dlg: &mut PostDialogState) {
 
 fn labeled_check(ui: &mut Ui, label: &str, v: &mut bool) {
     let r = check_row(ui, label, v);
-    r.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), *v, label));
+    r.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *v, label));
 }
 
-pub(super) fn draw_operations_tab(ui: &mut Ui, state: &State) {
-    let inks = text_inks(ui, &state.world);
+pub(super) fn draw_operations_tab(ui: &mut Ui, state: &mut State, verdict: &Verdict) {
     ui.label(
         RichText::new(format!(
             "Post: {}",
@@ -184,46 +217,86 @@ pub(super) fn draw_operations_tab(ui: &mut Ui, state: &State) {
         ))
         .strong(),
     );
-    let problems = setup_post_options::program_problems(&state.world);
-    for p in &problems {
-        ui.colored_label(inks.error, p);
-    }
     ui.separator();
-    let ops = setup::operation_order(&state.world);
-    if ops.is_empty() {
-        hint(ui, "No operations in the program.");
-        return;
+    post_verdict::show(ui, state, verdict);
+    // #5960: the kit rows. A row is read-only: a click, Enter or Space
+    // on it picks nothing (the kit row is a button and a Tab stop).
+    let spec = Spec { id: "post_dlg_ops", heads: &OPS_HEADS, selected: None, hint: "", empty: NO_OPS };
+    let _ = kit_rows::rows(ui, &spec, &[Section::plain(op_rows(state))]);
+}
+
+/// The heads of the Operations tab's table; the operation's name heads
+/// each row, as it names the row.
+pub(super) const OPS_HEADS: [&str; 4] = ["Operation", "Setup", "Kind", "Status"];
+/// What the Operations tab says when the program has no operation.
+pub(super) const NO_OPS: &str = "No operations in the program.";
+
+/// One row for each operation, in program order.
+fn op_rows(state: &State) -> Vec<Row> {
+    setup::operation_order(&state.world)
+        .into_iter()
+        .filter_map(|(name, e)| {
+            let op = model::operation_of(&state.world, &e)?;
+            let setup_name = setup::effective(&state.world, op.setup.as_deref()).unwrap_or_else(|| "Default".to_owned());
+            let status = op_status_label(state, &e);
+            Some(Row { id: name.clone(), cells: vec![name, setup_name, op.params.kind().to_string(), status.to_owned()] })
+        })
+        .collect()
+}
+
+/// The Status column of one operation (#6123): the state word of the shared
+/// `OperationState` (the per-change hold cache), the same word as on the
+/// Browser row and the operation page. It claims no check: whether the
+/// program passed its verification is the line above the table (#7037).
+pub(super) fn op_status_label(state: &State, e: &flecs_ecs::prelude::Entity) -> &'static str {
+    OperationState::read(state, e).headline()
+}
+
+#[cfg(test)]
+mod lands_tests {
+    use super::{COMMENT_PLACEHOLDER, lands_line};
+
+    /// The walk of 22 Dec: the Program group says what the control shows,
+    /// and the comment's hint is not a machine field.
+    #[test]
+    fn the_program_group_says_what_lands_on_the_control() {
+        assert!(lands_line(Some("CAMCRAFT")).contains("BEGIN PGM writes CAMCRAFT"));
+        assert!(lands_line(None).contains("file name names the file on disk"));
+        assert!(!COMMENT_PLACEHOLDER.contains("machine"));
     }
-    egui::Grid::new("post_dlg_ops")
-        .num_columns(4)
-        .striped(true)
-        .spacing([12.0, 4.0])
-        .show(ui, |ui| {
-            ui.label(RichText::new("Setup").strong());
-            ui.label(RichText::new("Operation").strong());
-            ui.label(RichText::new("Kind").strong());
-            ui.label(RichText::new("Status").strong());
-            ui.end_row();
-            for (name, e) in ops {
-                let Some(op) = model::operation_of(&state.world, &e) else {
-                    continue;
-                };
-                let setup_name = setup::effective(&state.world, op.setup.as_deref())
-                    .unwrap_or_else(|| "Default".to_owned());
-                let status = if op.suppressed {
-                    "Suppressed"
-                } else {
-                    match operation::status_of(&state.world, &e) {
-                        operation::OpStatus::Ok => "Ready",
-                        operation::OpStatus::Stale => "Stale",
-                        operation::OpStatus::Never => "Ungenerated",
-                    }
-                };
-                ui.label(setup_name);
-                ui.label(name);
-                ui.label(op.params.kind().to_string());
-                ui.label(status);
-                ui.end_row();
-            }
-        });
+}
+
+#[cfg(test)]
+mod program_group_tests {
+    use super::{draw_program_section, PostDialogState};
+    use crate::{egui_app::test_harness::Harness, state::State};
+    use camcraft_app::schema::PostRef;
+    use egui::{Vec2, accesskit::Role};
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    fn klartext_program(comment: &str) -> Harness<'static, PostDialogState> {
+        let mut dlg = PostDialogState::open(&State::new());
+        dlg.post = PostRef::Named("Heidenhain Klartext".to_owned());
+        dlg.program_number.clear();
+        dlg.program_comment = comment.to_owned();
+        let mut h = Harness::builder()
+            .with_size(Vec2::new(700.0, 900.0))
+            .build_ui_state(draw_program_section, dlg);
+        h.run();
+        h
+    }
+
+    #[test]
+    fn fix_page_n1_blank_klartext_number_names_the_actual_default() {
+        let h = klartext_program("");
+        let number = h.get_by_role_and_label(Role::TextInput, "Program number");
+        assert_eq!(number.accesskit_node().placeholder(), Some("CAMCRAFT"));
+    }
+
+    #[test]
+    fn fix_page_s5_klartext_comment_previews_the_written_text() {
+        let h = klartext_program("ALLOWANCE 0,5 MM");
+        assert!(h.query_by_label_contains("Will post: ALLOWANCE 0 5 MM").is_some());
+        assert_eq!(h.state().program_comment, "ALLOWANCE 0,5 MM");
+    }
 }

@@ -45,7 +45,8 @@ fn a_rotor_floor_band_flows_multi_turn_without_gouge() {
         path.notes
     );
     // The passes run MULTI-TURN: the first pass's centers wind the
-    // groove's whole three turns about the stated axis.
+    // groove's whole three turns about the stated axis - -theta, the
+    // climb walk of this +v band (#6288).
     let centers = first_pass_centers(&path, 14.0, 1.0);
     assert!(
         centers.len() > 10,
@@ -54,7 +55,7 @@ fn a_rotor_floor_band_flows_multi_turn_without_gouge() {
     );
     let span = wound(&centers);
     assert!(
-        (span - TAU * TURNS as f64).abs() < 0.3,
+        (span + TAU * TURNS as f64).abs() < 0.3,
         "the first pass winds {span:.3} rad, not the groove's {:.3}",
         TAU * TURNS as f64
     );
@@ -120,6 +121,82 @@ fn a_pair_straddling_the_branch_aligns_by_a_whole_turn() {
         straddle.notes.iter().any(|n| n.contains("of whole-turn alignment")),
         "the notes do not state the alignment: {:?}",
         straddle.notes
+    );
+}
+
+#[test]
+fn the_spiral_link_flows_the_groove_without_a_hop() {
+    // #5084 on the multi-turn groove (an OPEN pair: the lap seam
+    // carries the chain's own end-to-start offset, so the seam is the
+    // straight diagonal across the band): one continuous cut per
+    // pass family, no retract inside the band; where a seam cannot
+    // stay on the surface the hop stands and the notes say so - and
+    // the swept-ball guard judges the ramp like every other move.
+    let facets = groove(N_CIRC, TURNS, 0.0);
+    let chains = root_pair(N_CIRC, TURNS, 0.0);
+    let tool = ball(2.0);
+    let mut q = params(&tool, Some(0.9));
+    q.link_style = camcraft_motion::multiaxis::RotaryLinkStyle::Spiral;
+    let path = rotary_flow(&chains, &facets, &stated_axis(), &q, &AxisControl::default()).unwrap();
+    no_gouge(&path, &facets, 1.0);
+    no_swept_gouge(&path, &facets, 1.0);
+    // THIS fixture must SPIRAL: the groove's straight diagonal seam
+    // certifies at every seam, so the whole band is one continuous
+    // cut - exactly one plunge, and no fallback note. A pin that
+    // accepted the fallback too would stay green while the spiral
+    // never works (the #5090 review, mutations A and C).
+    let plunges = path
+        .moves
+        .iter()
+        .filter(|m| m.kind == MoveKind::Plunge)
+        .count();
+    assert_eq!(
+        plunges, 1,
+        "the spiral groove re-entered the band: {:?}",
+        path.notes
+    );
+    assert!(
+        !path.notes.iter().any(|n| n.contains("takes the retract hop")),
+        "the spiral groove fell back to the hop without a change to the fixture: {:?}",
+        path.notes
+    );
+    // The passes still wind the groove's whole three turns: the ramp
+    // changed the links, never the passes.
+    let centers = first_pass_centers(&path, 14.0, 1.0);
+    let span = wound(&centers);
+    assert!(
+        (span + TAU * TURNS as f64).abs() < 0.3,
+        "the first pass winds {span:.3} rad, not the groove's {:.3}",
+        TAU * TURNS as f64
+    );
+}
+
+/// The full-envelope scan of the SPIRAL lap (#5084): the same fine
+/// rotor at the scallop law's own stepover, the links ridden on the
+/// band surface, every station AND every swept move judged against
+/// every facet - the envelope verdict the scallop law's bound pins.
+#[test]
+#[ignore = "heavy lane: release --ignored (the 4-turn fine rotor envelope scanned station by station, minutes in debug)"]
+fn the_rotor_envelope_stays_gouge_free_on_the_spiral_lap() {
+    let (n_circ, turns) = (120usize, 4usize);
+    let facets = groove(n_circ, turns, 0.0);
+    let chains = root_pair(n_circ, turns, 0.0);
+    let tool = ball(2.0);
+    let mut q = params(&tool, None);
+    q.link_style = camcraft_motion::multiaxis::RotaryLinkStyle::Spiral;
+    let path = rotary_flow(&chains, &facets, &stated_axis(), &q, &AxisControl::default()).unwrap();
+    no_gouge(&path, &facets, 1.0);
+    no_swept_gouge(&path, &facets, 1.0);
+    // The scallop verdict: the pass count is the scallop law's own -
+    // the spiral changed the links, never the pitch's author. The
+    // band still divides at sqrt(8 * r * tol) = 0.63 mm over the
+    // 4.0 mm width, ceilinged to whole spans.
+    let step = (8.0 * 1.0 * 0.05f64).sqrt();
+    let want = (W_V / step).ceil() as usize + 1;
+    assert!(
+        path.notes.iter().any(|n| n.contains(&format!("{want} flow passes"))),
+        "the scallop law did not author the spiral's pitch: {:?}",
+        path.notes
     );
 }
 

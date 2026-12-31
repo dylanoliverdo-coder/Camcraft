@@ -155,6 +155,23 @@ fn fixtures_alone_are_nothing_to_fit_and_a_bad_side_is_refused() {
     assert!(err.contains("allowance must be zero or more"), "{err}");
 }
 
+#[test]
+fn a_margin_that_is_no_finite_number_is_refused_by_the_fit_door() {
+    // #6883: the finite-margin check is the fit's own, not a copy in MCP.
+    let (bw, _) = bare();
+    for kind in [FitKind::Box(f64::NAN), FitKind::Cylinder(f64::INFINITY), FitKind::Box(f64::NEG_INFINITY)] {
+        let err = stock_fit::fit_command(&bw, kind).err().expect("refused");
+        assert!(err.starts_with("stock fit refused: the margin must be zero or more (got "), "{kind:?}: {err}");
+    }
+    // MCP parses the argument only; the door's words come through as they are.
+    let mut s = Server::new();
+    let text = call(&mut s, 1, "fit_stock", json!({ "margin": "2" })).expect_err("not a number");
+    assert_eq!(text, "fit_stock: \"margin\" must be a finite number");
+    let door = stock_fit::fit_command(&new_world(), FitKind::Box(-1.0)).err().expect("refused");
+    let neg = call(&mut s, 2, "fit_stock", json!({ "margin": -1.0 })).expect_err("refused");
+    assert_eq!(neg, format!("fit_stock: {door}"));
+}
+
 // ---- over MCP ----------------------------------------------------------
 
 fn call(server: &mut Server, id: i64, name: &str, args: Value) -> Result<Value, String> {

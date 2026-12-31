@@ -16,7 +16,8 @@
 use flecs_ecs::prelude::World;
 
 use camcraft_app::commands::{
-    AddTool, CreateOperation, GenerateOperation, History, ImportModel, SetStock, SetWorkMaterial,
+    AddTool, AlignPartToSetup, CreateOperation, CreateSetup, GenerateOperation, History,
+    ImportModel, SetStock, SetWorkMaterial,
 };
 use camcraft_app::geometry::{Point3, cube};
 use camcraft_app::machining2d::{Lead, Side};
@@ -30,6 +31,7 @@ use camcraft_app::tools::{WorkMaterial, catalog};
 /// plunge-height rapid lands at Z 7, beside the box.
 fn contour() -> OpParams {
     OpParams::Contour {
+        floor_stock: 0.0,
         tilt: None,
         stock_to_leave: 0.0,
         clearance_z: Height::fixed(10.0),
@@ -51,6 +53,8 @@ fn contour() -> OpParams {
         blend_turns: false, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: Default::default(),
     }
 }
@@ -117,6 +121,59 @@ fn undoing_the_stock_edit_returns_the_contour_to_ok() {
     assert!(h.undo(&world), "the stock edit undoes");
     assert_eq!(status(&world), OpStatus::Ok, "the stock the verdict read is back");
     assert!(post(&world, "undone").is_ok(), "and the program posts again");
+}
+
+/// #5787: a project saved straight after Generate opens with nothing
+/// Stale. The load puts each placement back through `set_transform`, which
+/// normalises the rotation again; a stock turned each whole degree about Z
+/// must read back to the exact bits that the stamp digested.
+#[test]
+fn a_turned_stock_saved_after_generate_reopens_ok() {
+    let (world, mut h) = generated();
+    let mut stale = Vec::new();
+    for d in 1..=89 {
+        let rot = camcraft_app::geometry::quat_from_yaw(f64::from(d).to_radians());
+        let at = camcraft_app::schema::Location { rot, ..Default::default() };
+        h.execute(&world, SetStock::new(&world, block(5.0), at).expect("turned stock"));
+        h.execute(&world, GenerateOperation::new(&world, "Contour1").expect("generate"));
+        assert_eq!(status(&world), OpStatus::Ok, "{d} deg: generated Ok");
+        let text = camcraft_app::project::save_text(&world).expect("save");
+        let loaded = camcraft_app::world::new_world();
+        camcraft_app::project::open(&loaded, &text).expect("open");
+        if status(&loaded) != OpStatus::Ok {
+            stale.push(d);
+        }
+    }
+    assert!(stale.is_empty(), "turns that reopen Stale after a save straight after Generate: {stale:?}");
+}
+
+/// #5787, the route of the report: the setup's stock is taken from the part,
+/// and the part is turned (Turn part), so the stock turns with it.
+#[test]
+fn a_turned_part_saved_after_generate_reopens_ok() {
+    let world = camcraft_app::world::new_world();
+    let mut h = History::default();
+    h.execute(&world, ImportModel::from_mesh("part", cube(Point3::ZERO, Point3::new(10.0, 10.0, 5.0))));
+    h.execute(&world, CreateSetup::new(&world, None, None).expect("Setup1"));
+    let from_part = StockShape::FromModel { source: "part".into() };
+    h.execute(&world, SetStock::new(&world, from_part, Default::default()).expect("stock from the part"));
+    let tool = catalog().into_iter().find(|(n, _)| *n == "EM-0600-4FL").map(|(_, t)| t).expect("catalog");
+    h.execute(&world, AddTool::new(&world, "EM-0600-4FL", tool).expect("tool"));
+    let cmd = CreateOperation::new(&world, "Contour1", "EM-0600-4FL", SrcRef::Entity("part".into()), contour());
+    h.execute(&world, cmd.expect("create contour"));
+    let mut stale = Vec::new();
+    for d in 1..=89 {
+        h.execute(&world, AlignPartToSetup::angles(&world, "Setup1", [0.0, 0.0, f64::from(d)]).expect("turn part"));
+        h.execute(&world, GenerateOperation::new(&world, "Contour1").expect("generate"));
+        assert_eq!(status(&world), OpStatus::Ok, "{d} deg: generated Ok");
+        let text = camcraft_app::project::save_text(&world).expect("save");
+        let loaded = camcraft_app::world::new_world();
+        camcraft_app::project::open(&loaded, &text).expect("open");
+        if status(&loaded) != OpStatus::Ok {
+            stale.push(d);
+        }
+    }
+    assert!(stale.is_empty(), "part turns that reopen Stale after a save straight after Generate: {stale:?}");
 }
 
 #[test]

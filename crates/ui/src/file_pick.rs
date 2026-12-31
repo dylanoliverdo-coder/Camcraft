@@ -18,6 +18,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 
 use crate::file_dialog::FileDialog;
+use crate::state::DocumentId;
 
 #[path = "file_pick_budget.rs"]
 mod budget;
@@ -49,6 +50,9 @@ pub enum PickFor {
 /// browser could not read it.
 pub struct PickedFile {
     pub purpose: PickFor,
+    /// The document that asked for this file. A late answer returns to its
+    /// owner instead of landing in a different open tab.
+    pub owner: Option<DocumentId>,
     /// The file's name as the browser gives it (no folder).
     pub name: String,
     pub bytes: Result<Vec<u8>, String>,
@@ -63,6 +67,7 @@ impl std::fmt::Debug for PickedFile {
         };
         f.debug_struct("PickedFile")
             .field("purpose", &self.purpose)
+            .field("owner", &self.owner)
             .field("name", &self.name)
             .field("bytes", &bytes)
             .finish()
@@ -144,13 +149,23 @@ pub fn is_setup_file(name: &str) -> bool {
 /// Why a file of `size` bytes is not read, or `None` when it may be.
 #[must_use]
 pub fn too_big(name: &str, size: f64) -> Option<String> {
-    // 256 MiB is exact in an f64.
-    let limit = BROWSER_READ_LIMIT as f64;
-    (!size.is_finite() || size < 0.0 || size > limit).then(|| {
+    too_big_with_limit(name, size, BROWSER_READ_LIMIT)
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn too_big_for_pick(purpose: PickFor, name: &str, size: f64) -> Option<String> {
+    match purpose {
+        PickFor::Machine | PickFor::Post => too_big_with_limit(name, size, budget::BATCH_READ_LIMIT),
+        PickFor::Model | PickFor::Project | PickFor::Folder => too_big(name, size),
+    }
+}
+
+fn too_big_with_limit(name: &str, size: f64, limit: u64) -> Option<String> {
+    (!size.is_finite() || size < 0.0 || size > limit as f64).then(|| {
         format!(
             "{name} is {:.0} MiB, over the browser build's {} MiB read limit - open it in the desktop app",
             size / 1_048_576.0,
-            BROWSER_READ_LIMIT >> 20
+            limit >> 20
         )
     })
 }
@@ -166,8 +181,9 @@ mod web {
     use wasm_bindgen::closure::Closure;
     use wasm_bindgen::{JsCast as _, JsValue};
 
-    use super::{PickFor, PickedFile, ReadBudget, accept_attr, deliver, is_setup_file, too_big};
+    use super::{PickFor, PickedFile, ReadBudget, accept_attr, deliver, is_setup_file, too_big_for_pick};
     use crate::file_dialog::FileDialog;
+    use crate::state::DocumentId;
 
     /// The open picker: its input and the change handler the input calls.
     /// Held, never leaked: a cancelled picker never fires, so it stays
@@ -204,16 +220,16 @@ mod web {
     /// Ask the browser for one file; returns at once. The file (or why it
     /// could not be read) reaches the inbox when the user has chosen;
     /// a cancelled picker delivers nothing, as a cancelled dialog does.
-    pub fn open(dialog: &FileDialog, purpose: PickFor) {
-        if let Err(why) = try_open(dialog, purpose) {
+    pub fn open(dialog: &FileDialog, purpose: PickFor, owner: DocumentId) {
+        if let Err(why) = try_open(dialog, purpose, owner) {
             let name = dialog.title.clone().unwrap_or_else(|| "the file".to_string());
             diag_warn!("file picker: {why}");
-            deliver(PickedFile { purpose, name, bytes: Err(why) });
+            deliver(PickedFile { purpose, owner: Some(owner), name, bytes: Err(why) });
             repaint();
         }
     }
 
-    fn try_open(dialog: &FileDialog, purpose: PickFor) -> Result<(), String> {
+    fn try_open(dialog: &FileDialog, purpose: PickFor, owner: DocumentId) -> Result<(), String> {
         let document = web_sys::window()
             .and_then(|w| w.document())
             .ok_or_else(|| "this page has no document to open a file picker in".to_string())?;
@@ -250,9 +266,9 @@ mod web {
             if purpose == PickFor::Folder {
                 let files: Vec<web_sys::File> =
                     (0..list.length()).filter_map(|i| list.get(i)).filter(|f| is_setup_file(&f.name())).collect();
-                wasm_bindgen_futures::spawn_local(read_folder(files));
+                wasm_bindgen_futures::spawn_local(read_folder(files, owner));
             } else if let Some(file) = list.get(0) {
-                wasm_bindgen_futures::spawn_local(read(file, purpose));
+                wasm_bindgen_futures::spawn_local(read(file, purpose, owner));
             }
         });
         input.set_onchange(Some(on_change.as_ref().unchecked_ref()));
@@ -277,17 +293,17 @@ mod web {
         Ok(())
     }
 
-    async fn read(file: web_sys::File, purpose: PickFor) {
-        deliver(read_one(file, purpose).await);
+    async fn read(file: web_sys::File, purpose: PickFor, owner: DocumentId) {
+        deliver(read_one(file, purpose, owner).await);
         repaint();
     }
 
     /// Every `.mch` / `.cps` file of a folder pick, read in turn and handed
     /// over together, so one frame lands them with one status line.
-    async fn read_folder(files: Vec<web_sys::File>) {
+    async fn read_folder(files: Vec<web_sys::File>, owner: DocumentId) {
         if files.is_empty() {
             let why = "it holds no .mch or .cps file".to_string();
-            deliver(PickedFile { purpose: PickFor::Folder, name: "the folder".to_string(), bytes: Err(why) });
+            deliver(PickedFile { purpose: PickFor::Folder, owner: Some(owner), name: "the folder".to_string(), bytes: Err(why) });
         }
         // Plan every size before starting any read. Rejected files keep
         // their names and never allocate an ArrayBuffer.
@@ -299,8 +315,8 @@ mod web {
         let mut done = Vec::with_capacity(plan.len());
         for (file, allowed) in plan {
             done.push(match allowed {
-                Ok(()) => read_one(file, PickFor::Folder).await,
-                Err(why) => PickedFile { purpose: PickFor::Folder, name: file.name(), bytes: Err(why) },
+                Ok(()) => read_one(file, PickFor::Folder, owner).await,
+                Err(why) => PickedFile { purpose: PickFor::Folder, owner: Some(owner), name: file.name(), bytes: Err(why) },
             });
         }
         for file in done {
@@ -309,9 +325,9 @@ mod web {
         repaint();
     }
 
-    async fn read_one(file: web_sys::File, purpose: PickFor) -> PickedFile {
+    async fn read_one(file: web_sys::File, purpose: PickFor, owner: DocumentId) -> PickedFile {
         let name = file.name();
-        let bytes = match too_big(&name, file.size()) {
+        let bytes = match too_big_for_pick(purpose, &name, file.size()) {
             Some(why) => Err(why),
             None => wasm_bindgen_futures::JsFuture::from(file.array_buffer())
                 .await
@@ -321,7 +337,7 @@ mod web {
         if let Err(why) = &bytes {
             diag_warn!("file picker: {name}: {why}");
         }
-        PickedFile { purpose, name, bytes }
+        PickedFile { purpose, owner: Some(owner), name, bytes }
     }
 
     fn said(what: &str, err: &JsValue) -> String {

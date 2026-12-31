@@ -39,7 +39,7 @@ fn the_machine_page_shows_the_rotary_rows_and_states_the_figure() {
     harness.run_steps(2);
     assert!(harness.query_by_label(crate::egui_app::setup_rotary_page::HEADING).is_some(), "the section is drawn");
     assert!(harness.query_by_label("No rotary subplate in this setup: judged on the machine's figure.").is_some());
-    let file_row = format!("Machine file: A spindle nose to rotary centerline {NOSE:.4} mm");
+    let file_row = format!("A spindle nose to rotary centerline {NOSE:.4} mm");
     assert!(harness.query_by_label(&file_row).is_some(), "plain words, not the file key: {file_row}");
     // The plain-words rows wrap: bring the checkbox into view first.
     harness.get_by_label(crate::egui_app::setup_rotary_page::STATE_OWN).scroll_to_me();
@@ -59,4 +59,54 @@ fn a_machine_without_a_work_turning_rotary_draws_no_rotary_rows() {
     crate::actions::target(&mut harness.state_mut().state, UiTarget::SetupNode("Setup1".into(), SetupPage::Machine));
     harness.run_steps(2);
     assert!(harness.query_by_label(crate::egui_app::setup_rotary_page::HEADING).is_none());
+}
+
+/// #5038: the stated nose figure, in an inch document, clicked in and left
+/// by Tab without typing: no `SetupNoseToAxis`, the figure keeps its bits.
+#[test]
+fn the_stated_nose_left_untouched_sends_no_command() {
+    const STATED: f64 = 254.123_456_789;
+    let mut h = shell_harness();
+    let pending = &mut h.state_mut().state.pending;
+    pending.push_back(CommandKind::LoadBuiltinMachine(ARC4.into()));
+    pending.push_back(CommandKind::CreateSetup { name: None, datum_from: None });
+    pending.push_back(CommandKind::SetUnits(Unit::Inches));
+    pending.push_back(CommandKind::SetupNoseToAxis { setup: "Setup1".into(), value: Some(STATED) });
+    h.run_steps(2);
+    crate::actions::target(&mut h.state_mut().state, UiTarget::SetupNode("Setup1".into(), SetupPage::Machine));
+    h.run_steps(3);
+    let done = h.state().state.history.done_len();
+    super::untouched_fields::click_in_and_out(&mut h, "spindle nose to rotary centerline", 0, super::untouched_fields::Leave::Tab, "");
+    assert_eq!(h.state().state.history.done_len(), done, "no command");
+    let stated = rotary_stack::stated(&h.state().state.world, Some("Setup1"));
+    assert_eq!(stated.map(f64::to_bits), Some(STATED.to_bits()));
+}
+
+/// #5465 delta review: an arrow step in the stated nose field commits at
+/// once (the seam field writes a step while it has focus); before, the
+/// step was held as a draft and dropped on Enter.
+#[test]
+fn an_arrow_step_in_the_nose_field_commits_at_once() {
+    const STATED: f64 = 250.0;
+    let mut h = Harness::builder().with_size(Vec2::new(1280.0, 1000.0)).build_ui_state(frame, ShellUi::seeded());
+    let pending = &mut h.state_mut().state.pending;
+    pending.push_back(CommandKind::LoadBuiltinMachine(ARC4.into()));
+    pending.push_back(CommandKind::CreateSetup { name: None, datum_from: None });
+    pending.push_back(CommandKind::SetupNoseToAxis { setup: "Setup1".into(), value: Some(STATED) });
+    h.run_steps(2);
+    crate::actions::target(&mut h.state_mut().state, UiTarget::SetupNode("Setup1".into(), SetupPage::Machine));
+    h.run_steps(3);
+    let before = h.state().state.history.done_len();
+    let nose = egui::accesskit::Role::SpinButton;
+    h.get_by_role_and_label(nose, "spindle nose to rotary centerline").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_role_and_label(nose, "spindle nose to rotary centerline").click();
+    h.run();
+    h.key_press(Key::ArrowUp);
+    h.run();
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    let stated = rotary_stack::stated(&h.state().state.world, Some("Setup1")).unwrap_or_default();
+    assert!((stated - (STATED + 0.1)).abs() < 1e-9, "the step lands: {stated}");
+    assert_eq!(h.state().state.history.done_len(), before + 1, "one command");
 }

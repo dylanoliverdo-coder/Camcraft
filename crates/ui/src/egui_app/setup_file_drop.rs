@@ -35,11 +35,12 @@ pub(super) fn take(ui: &Ui, state: &mut State) -> bool {
     if !files.iter().any(|f| file_pick::is_setup_file(&name_of(f.path()))) {
         return false;
     }
+    state.clear_reason("Drop");
     #[cfg(not(target_arch = "wasm32"))]
     if files.iter().all(|f| f.path().is_file()) {
         let [one] = files.as_slice() else {
-            state.refuse_drop(format!(
-                "drop refused: {} files were dropped; on the desktop drop one machine or post file at a time",
+            state.fail("Drop", "drop refused", format!(
+                "{} files were dropped; on the desktop drop one machine or post file at a time",
                 files.len()
             ));
             return true;
@@ -56,7 +57,7 @@ pub(super) fn take(ui: &Ui, state: &mut State) -> bool {
         [one] => purpose_of(&name_of(one.path())),
         _ => PickFor::Folder,
     };
-    state.status = format!("reading {} dropped file{}…", files.len(), if files.len() == 1 { "" } else { "s" });
+    *state.status = format!("reading {} dropped file{}…", files.len(), if files.len() == 1 { "" } else { "s" });
     #[cfg(not(target_arch = "wasm32"))]
     {
         let mut budget = file_pick::ReadBudget::default();
@@ -66,7 +67,7 @@ pub(super) fn take(ui: &Ui, state: &mut State) -> bool {
                 budget.reserve(&name, data.len() as f64)?;
                 Ok(data)
             });
-            file_pick::deliver(PickedFile { purpose, name, bytes });
+            file_pick::deliver(PickedFile { purpose, owner: None, name, bytes });
         }
         ui.ctx().request_repaint();
     }
@@ -92,7 +93,7 @@ pub(super) fn take(ui: &Ui, state: &mut State) -> bool {
                 if let Err(why) = &bytes {
                     diag_warn!("file drop: {name}: {why}");
                 }
-                read.push(PickedFile { purpose, name, bytes });
+                read.push(PickedFile { purpose, owner: None, name, bytes });
             }
             for file in read {
                 file_pick::deliver(file);

@@ -32,6 +32,10 @@ pub(crate) fn zones_for_op(world: &World, op: &Operation, op_name: &str) -> Vec<
     if relief_off || !matches!(op.src, SrcRef::Selection(_)) {
         return Vec::new();
     }
+    // #7754: no preview for a kind that v2 does not plan.
+    if super::planner_choice::check_world(world, op.params.kind()).is_err() {
+        return Vec::new();
+    }
     let Ok(mut job) = collect_job(world, op, op_name) else {
         return Vec::new();
     };
@@ -41,6 +45,17 @@ pub(crate) fn zones_for_op(world: &World, op: &Operation, op_name: &str) -> Vec<
     {
         return Vec::new();
     }
+    // #3035: the rest grid, cut here as the yaw turn below reads it.
+    job.settle_prior();
+    let cutter = crate::verify::Cutter::of(&job.tool).with_body(
+        &job.tool.geom(),
+        &crate::tool_body::stack(&job.tool.geom(), job.body.as_ref()).with_neck(job.neck.clone()),
+    );
+    let mut avoid_spec = match job.avoid.take().transpose() {
+        Ok(Some((items, cl))) => Some(super::avoid::spec_of(items, cl, &job.params, cutter)),
+        Ok(None) => None,
+        Err(_) => return Vec::new(),
+    };
     let yaw = job.wcs_yaw.take();
     if let Some(yw) = yaw
         && yw
@@ -55,10 +70,11 @@ pub(crate) fn zones_for_op(world: &World, op: &Operation, op_name: &str) -> Vec<
                 &mut job.drive_chains,
                 &mut job.slot_bound,
                 &mut job.prior,
-                &mut job.drills_ahead,
+                &mut job.drills_ahead.common,
                 &mut job.keep_parts,
                 &mut job.neighbour_parts,
                 &mut job.area,
+                &mut avoid_spec,
                 &mut job.params,
             )
             .is_err()
@@ -96,15 +112,6 @@ pub(crate) fn zones_for_op(world: &World, op: &Operation, op_name: &str) -> Vec<
         .as_deref()
         .and_then(|f| slice::project(f, FOOTPRINT_SAMPLES).ok())
         .filter(|r| !r.is_empty());
-    let cutter = crate::verify::Cutter::of(&job.tool).with_body(
-        &job.tool.geom(),
-        &crate::tool_body::stack(&job.tool.geom(), job.body.as_ref()).with_neck(job.neck.clone()),
-    );
-    let avoid_spec = match job.avoid.take().transpose() {
-        Ok(Some((items, cl))) => Some(super::avoid::spec_of(items, cl, &job.params, cutter)),
-        Ok(None) => None,
-        Err(_) => return Vec::new(),
-    };
     let check = ReliefCheck {
         region: &applied.region,
         tool_diameter: job.tool.diameter,

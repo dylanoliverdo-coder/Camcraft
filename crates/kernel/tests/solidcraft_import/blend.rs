@@ -19,7 +19,7 @@ use crate::sc_util::Parts;
 /// law from 2 mm (at y = 0) to 5 mm (at y = 20): a variable round, which
 /// the record keeps as a procedural blend definition, as Solidcraft writes
 /// its fillets.
-fn filleted_block() -> (Record, f64) {
+pub(super) fn filleted_block() -> (Record, f64) {
     solidcore_ops::session::set_thread_fixes(UpstreamFixes::NAMES.iter().copied())
         .expect("every fix on, as Solidcraft runs");
     let b = solidcore_ops::make_box([0.0; 3], [10.0, 20.0, 30.0]).expect("block");
@@ -41,8 +41,8 @@ fn filleted_block() -> (Record, f64) {
     (record, volume)
 }
 
-/// The sample design with `record` as its final body, re-keyed.
-fn design_with(record: Record) -> Vec<u8> {
+/// The encoded body bytes of `record`, as the cache stores them.
+pub(super) fn encoded(record: Record) -> Vec<u8> {
     let saved = Saved {
         solid: record,
         metadata: envelope::Metadata {
@@ -59,7 +59,11 @@ fn design_with(record: Record) -> Vec<u8> {
             coarse_missing: None,
         },
     };
-    let body = native::encode(&saved).expect("encode the filleted body");
+    native::encode(&saved).expect("encode the filleted body")
+}
+
+/// The sample design with the encoded body `body` as its final body, re-keyed.
+pub(super) fn design_with_body(body: Vec<u8>) -> Vec<u8> {
     let mut p = Parts::sample();
     let (at, _) = last_slice(&p);
     let mut payload = p.get("cache/bodies.bin");
@@ -69,6 +73,11 @@ fn design_with(record: Record) -> Vec<u8> {
     p.manifest(|m| m["slices"][13][1] = json!(body.len()));
     p.rekey();
     p.build()
+}
+
+/// The sample design with `record` as its final body, re-keyed.
+fn design_with(record: Record) -> Vec<u8> {
+    design_with_body(encoded(record))
 }
 
 #[test]

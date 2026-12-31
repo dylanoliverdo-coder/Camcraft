@@ -25,6 +25,10 @@ pub(super) const PNG_KEY: &str = "_png_base64";
 const BACKGROUND: [u8; 3] = [236, 238, 241];
 /// Paints by deviation class: clean, rest, gouge, unjudged.
 const CLASS_PAINT: [[u8; 3]; 4] = [[150, 170, 196], [235, 170, 50], [220, 45, 45], [165, 150, 200]];
+/// #7052: what `clean` covers, said in the result itself.
+const CLEAN_SCOPE: &str = "clean = no rest and no gouge against the model surface (judged_cells), and no material \
+above the model's lowest point where the model has no surface (off_part: outside the footprint or in a through opening). \
+Material below the model's lowest point is not judged.";
 const RAPID: [u8; 3] = [210, 40, 40];
 const FEED: [u8; 3] = [20, 110, 230];
 const PLUNGE: [u8; 3] = [230, 160, 0];
@@ -70,10 +74,11 @@ pub(super) fn render_stock(env: &mut Env, a: &Map<String, Value>) -> Result<Valu
         Some(Value::Bool(b)) => *b,
         Some(other) => return Err(format!("\"toolpath\" must be a boolean, got {other}")),
     };
-    let w = &env.world;
+    let w = env.session.world();
     let sim = crate::stock_sim::simulate_document(w).map_err(|e| format!("no stock simulation to render: {e}"))?;
-    let floor = crate::model::stock_world_aabb_for(w, crate::setup::active(w).as_deref()).map(|b| b.min.z);
-    let tris = scene(&sim.surface, floor, sim.dev.cell);
+    // #7379: the walls run down to the bottom of the stock the sim
+    // reads, not the active setup's declared box.
+    let tris = scene(&sim.surface, sim.stock_floor, sim.dev.cell);
     if tris.is_empty() {
         return Err("the simulated stock has no surface to render (no material stands above the stock floor)".into());
     }
@@ -125,17 +130,25 @@ fn at(p: Option<Point3>) -> Value {
 /// what stands (the drawn solid's bounds, skirt to the floor included)
 /// and where the rest is seen from above (`top_bounds`: the sheet over
 /// rest columns - the rest itself runs down from there by up to `max`).
+/// #7052: `clean` also needs `off_part` clear - the material in the
+/// lilac columns, where the model has no surface, judged against the
+/// model's lowest point; `surface_clean` is the model-surface verdict alone.
 fn summary(sim: &ProgramSim, tris: &[([Point3; 3], f32)]) -> Value {
     let s = &sim.surface;
     let d = &sim.dev;
+    let o = &sim.off_part;
     let rest_pts = s.tris.iter().filter(|t| class_of(s, t) == 1.0).flat_map(|t| t.iter().filter_map(|&i| s.verts.get(i as usize).copied()));
     json!({
-        "clean": d.is_clean(),
+        "clean": sim.is_clean(),
+        "surface_clean": d.is_clean(),
+        "scope": CLEAN_SCOPE,
         "cell": fnum(d.cell),
         "tolerance": fnum(d.tol),
         "judged_cells": d.dev.iter().filter(|v| v.is_finite()).count(),
         "rest": { "cells": d.rest_cells, "volume": fnum(d.rest_volume), "max": fnum(d.max_rest), "max_at": at(d.max_rest_at), "top_bounds": bounds(rest_pts) },
         "gouge": { "cells": d.gouge_cells, "volume": fnum(d.gouge_volume), "max": fnum(d.max_gouge), "max_at": at(d.max_gouge_at) },
+        "off_part": { "judged": o.floor.is_some(), "floor": o.floor.map(fnum), "cells": o.cells, "volume": fnum(o.volume),
+            "max": fnum(o.max), "max_at": at(o.max_at), "xy_bounds": o.bounds.map(|b| b.map(fnum)) },
         "stock_bounds": bounds(tris.iter().flat_map(|(t, _)| t.iter().copied())),
         "legend": { "clean": "blue-grey", "rest": "amber", "gouge": "red", "unjudged": "lilac" },
     })
@@ -244,4 +257,27 @@ pub(super) fn base64(bytes: &[u8]) -> String {
         s.push(if ch.len() > 2 { sym(0) } else { '=' });
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #8962: a stock column cut to or below the floor is air, not a flat
+    /// sheet clamped up to the floor.
+    #[test]
+    fn scene_drops_columns_at_or_below_floor() {
+        let quad = |z: f64| SimSurface {
+            verts: vec![
+                Point3::new(0.0, 0.0, z),
+                Point3::new(1.0, 0.0, z),
+                Point3::new(1.0, 1.0, z),
+                Point3::new(0.0, 1.0, z),
+            ],
+            vcls: vec![0.0; 4],
+            tris: vec![[0, 1, 2], [0, 2, 3]],
+        };
+        assert!(scene(&quad(-2.0), Some(0.0), 1.0).is_empty());
+        assert!(scene(&quad(0.0), Some(0.0), 1.0).is_empty());
+    }
 }

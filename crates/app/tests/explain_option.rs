@@ -82,3 +82,27 @@ fn every_builtin_explains_or_is_refused_by_name() {
         }
     }
 }
+
+#[test]
+fn mach3_writes_explanatory_comments_when_explain_is_on() {
+    use camcraft_app::cl::{Move, MoveKind, Toolpath};
+    use camcraft_app::geometry::Point3;
+    use camcraft_app::post::{cnc, dump, Dump};
+
+    let on = posting::options_value(PostOptions { explain: true, ..PostOptions::default() });
+    let (_, cps) = camcraft_app::posting::shipped_posts()
+        .expect("shipped posts")
+        .iter()
+        .find(|(n, _)| n.contains("Mach3"))
+        .copied()
+        .expect("Mach3");
+    let tp = Toolpath::new(vec![
+        Move::new(MoveKind::Rapid, Point3::new(0.0, 0.0, 25.0), Point3::new(10.0, 0.0, 25.0), None),
+        Move::new(MoveKind::Feed, Point3::new(10.0, 0.0, 25.0), Point3::new(10.0, 0.0, 0.0), Some(500.0)),
+    ]);
+    let records = dump(&tp, &Dump { op_name: "Op", tool_number: 1, tool_diameter: 6.0, rpm: 9500.0, ..Default::default() });
+    let stream = cnc::serialize(&records);
+    let out = engine::run_with(cps, &Value::Null, &stream, &on).expect("Mach3 posts with Explain on");
+    assert!(out.program.contains("(RAPID MOVE)"), "expected (RAPID MOVE) in:\n{}", out.program);
+    assert!(out.program.contains("SPINDLE ON CLOCKWISE"), "expected SPINDLE ON CLOCKWISE in:\n{}", out.program);
+}

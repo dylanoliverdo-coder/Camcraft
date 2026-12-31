@@ -74,3 +74,43 @@ pub fn angles_to_axis(deg: [f64; 3]) -> Option<[f64; 3]> {
     let (sc, cc) = deg[2].to_radians().sin_cos();
     normalize_axis([ca * sb * cc + sa * sc, ca * sb * sc - sa * cc, ca * cb])
 }
+
+/// A component this small is float dust, not a lean: the same floor the
+/// frame basis ignores (`TiltedFrame`, basis version 1).
+const TILT_DUST: f64 = 1e-12;
+
+/// The rebuilt axis must lie on the asked one this closely (rad).
+const TILT_LAND_RAD: f64 = 1e-9;
+
+/// The 3+2 letters [A, B] (degrees) that stand the tool along `axis`
+/// (#6918: a picked face's outward normal): the exact inverse of
+/// [`angles_to_axis`] with C at zero, in the form a stored tilt keeps -
+/// A in [-90, 90], B in (-180, 180]. Two rules on top of
+/// [`axis_to_angles`]: a component under float dust reads as a positive
+/// zero (no B of 1e-15 degrees, an axis along +-Y holds B 0 rather than
+/// an angle atan2 draws from dust, and the face opposite the top reads
+/// B 180, never the -180 of atan2(-0, -1)); and no letter is a negative
+/// zero. None when `axis` states no direction, or when the
+/// letters would not rebuild it (`angles_to_axis` of the result lies
+/// off `axis` by more than 1e-9 rad): never letters that tilt the cut
+/// away from what was asked.
+#[must_use]
+pub fn tilt_letters(axis: [f64; 3]) -> Option<[f64; 2]> {
+    let n = normalize_axis(axis)?.map(|v| if v.abs() < TILT_DUST { 0.0 } else { v });
+    let [a, b, _] = axis_to_angles(n);
+    // + 0.0 turns a negative zero positive and leaves every other value.
+    let letters = [a + 0.0, b + 0.0];
+    let back = angles_to_axis([letters[0], letters[1], 0.0])?;
+    let along = back[0] * n[0] + back[1] * n[1] + back[2] * n[2];
+    let off = [
+        back[1] * n[2] - back[2] * n[1],
+        back[2] * n[0] - back[0] * n[2],
+        back[0] * n[1] - back[1] * n[0],
+    ];
+    let miss = (off[0] * off[0] + off[1] * off[1] + off[2] * off[2]).sqrt();
+    (along > 0.0 && miss <= TILT_LAND_RAD).then_some(letters)
+}
+
+#[cfg(test)]
+#[path = "pose_tests.rs"]
+mod tests;

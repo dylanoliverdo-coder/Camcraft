@@ -7,15 +7,16 @@
 //! Provenance: our own widget over `camcraft_tools::turning_data`
 //! (machine-tool handbook turning relations); no vendor material.
 
-use egui::{DragValue, Ui};
+use egui::Ui;
 
 use camcraft_app::cutting_turn;
 use camcraft_app::tools::TurningData;
+use camcraft_app::turning_data::{MAX_FEED_PER_REV, MAX_RPM_CLAMP, MAX_VC};
 use camcraft_app::units::{MM_PER_INCH, Unit};
 
 use crate::state::State;
 
-use super::layout::{check_row, consequence, prop_row, row_label_id};
+use super::layout::{check_row, checkbox, consequence, drag_row, list_row, prop_row};
 
 /// m per foot, for the ft/min lens of an inch document.
 const M_PER_FT: f64 = 0.3048;
@@ -30,42 +31,86 @@ pub(super) fn turning_rows(ui: &mut Ui, state: &mut State) {
     check_row(ui, "Constant surface speed (G96 + feed per rev)", &mut on);
     if !on {
         state.tool_ui.turning = None;
-        consequence(ui, "unstated: the turning operations post this tool's rpm (G97)");
+        consequence(
+            ui,
+            "unstated: the turning operations post this tool's rpm (G97)",
+        );
         return;
     }
-    let t = state.tool_ui.turning.get_or_insert(TurningData { vc: 150.0, feed_per_rev: 0.15, max_rpm: None });
+    let t = state.tool_ui.turning.get_or_insert(TurningData {
+        vc: 150.0,
+        feed_per_rev: 0.15,
+        max_rpm: None,
+    });
     let inch = u == Unit::Inches;
-    let (vs, ls) = if inch { (1.0 / M_PER_FT, 1.0 / MM_PER_INCH) } else { (1.0, 1.0) };
-    let mut vc = t.vc * vs;
+    let (vs, ls) = if inch {
+        (1.0 / M_PER_FT, 1.0 / MM_PER_INCH)
+    } else {
+        (1.0, 1.0)
+    };
     prop_row(ui, "Surface speed", |ui| {
-        let mut r = ui.add(DragValue::new(&mut vc).range(1.0..=6000.0).speed(1.0).max_decimals(0).suffix(if inch { " ft/min" } else { " m/min" }));
-        if let Some(l) = row_label_id(ui) {
-            r = r.labelled_by(l);
-        }
-        r
+        turning_value(
+            ui,
+            &mut t.vc,
+            vs,
+            MAX_VC,
+            1.0,
+            0,
+            if inch { " ft/min" } else { " m/min" },
+        );
     });
-    t.vc = vc / vs;
-    let mut f = t.feed_per_rev * ls;
     prop_row(ui, "Feed per rev", |ui| {
-        let mut r = ui.add(DragValue::new(&mut f).range(0.0001..=3.0).speed(0.001).max_decimals(4).suffix(if inch { " in/rev" } else { " mm/rev" }));
-        if let Some(l) = row_label_id(ui) {
-            r = r.labelled_by(l);
-        }
-        r
+        turning_value(
+            ui,
+            &mut t.feed_per_rev,
+            ls,
+            MAX_FEED_PER_REV,
+            0.001,
+            4,
+            if inch { " in/rev" } else { " mm/rev" },
+        );
     });
-    t.feed_per_rev = f / ls;
     let mut capped = t.max_rpm.is_some();
     prop_row(ui, "Max rpm", |ui| {
-        ui.checkbox(&mut capped, "");
+        super::fields::named(checkbox(ui, &mut capped, ""), "Limit max rpm");
         if capped {
             let m = t.max_rpm.get_or_insert(3000.0);
-            ui.add(DragValue::new(m).range(1.0..=100_000.0).speed(10.0).max_decimals(0).suffix(" rpm"));
+            turning_value(ui, m, 1.0, MAX_RPM_CLAMP, 10.0, 0, " rpm");
         } else {
             t.max_rpm = None;
-            ui.label("the machine's maximum alone");
+            list_row(ui, "the machine's maximum alone");
         }
     });
-    consequence(ui, "G96 needs a clamp: the lower of this and the machine's spindle maximum - with neither stated the post refuses");
+    consequence(
+        ui,
+        "G96 needs a clamp: the lower of this and the machine's spindle maximum - with neither stated the post refuses",
+    );
+}
+
+/// Display units are a lens. Only an edit converts back; 0 is left to
+/// the command's positive-value validation.
+fn turning_value(
+    ui: &mut Ui,
+    stored: &mut f64,
+    scale: f64,
+    max: f64,
+    speed: f64,
+    decimals: usize,
+    suffix: &str,
+) {
+    let mut shown = *stored * scale;
+    let upper = max * scale;
+    let field = super::fields::numeric::Field {
+        suffix,
+        max_decimals: Some(decimals),
+        ..super::fields::numeric::Field::new(speed)
+    };
+    if drag_row(ui, &mut shown, 0.0..=upper, field).changed() {
+        // Keyboard and accessibility edits can go past DragValue's range
+        // when its passive clamp is disabled.
+        let edited = shown.clamp(0.0, upper);
+        *stored = if edited == upper { max } else { edited / scale };
+    }
 }
 
 #[cfg(test)]

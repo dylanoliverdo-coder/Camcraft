@@ -87,6 +87,12 @@ pub(super) fn judge_axial_rapids(
         return;
     }
     let Ok(frame) = Frame::about(cx.part) else { return };
+    let bore_links = match params {
+        OpParams::BoringTurning { .. } => super::turning_pick_verdict::Links::of(params, path, &frame),
+        _ => None,
+    };
+    let proof = super::turning_pick_verdict::boring_rapids(params, path, &frame);
+    let path = proof.as_ref();
     let sm = SignedMeridian::of(&frame, path);
     // Judged here (#103, #159): EVERY rapid of the turned family that
     // stands in its turning plane - axial, radial or both. The column
@@ -109,13 +115,18 @@ pub(super) fn judge_axial_rapids(
     };
     warns.retain(|w| !matches!(*w, Warning::RapidInStock { at } if axial(at)));
     let mut cap: Option<Option<f64>> = None; // the faced end, read once
+    // The selected bore approach and withdrawal must clear the entire
+    // nose, head and shank. No gouge allowance buys air at a picked point.
+    let exact = Meridian { margin: 0.0, ..*cx };
     for (i, m) in path.moves.iter().enumerate() {
         if !axial(i) {
             continue;
         }
+        let picked_bore = bore_links.as_ref().is_some_and(|links| links.role(i).is_some());
+        let cx = if picked_bore { &exact } else { cx };
         let (a, b) = (sm.sr(m.from), sm.sr(m.to));
         let hit = |cap: Option<f64>| {
-            enters(a, b, i, path, &sm, &part, stock.as_ref(), cap, cx)
+            enters(a, b, i, path, &sm, &part, stock.as_ref(), cap, cx, picked_bore)
         };
         if !hit(None) {
             continue;
@@ -219,6 +230,7 @@ fn enters(
     stock: Option<&Revolved>,
     cap: Option<f64>,
     cx: &Meridian,
+    picked_bore: bool,
 ) -> bool {
     let rn = if cx.nose.is_finite() && cx.nose > 0.0 { cx.nose } else { 0.0 };
     let rd = (rn - cx.margin).max(0.0);
@@ -285,6 +297,13 @@ fn enters(
         // band is no measure of what another tool cut.
         let kerf = |p: (f64, f64), q: (f64, f64), reach: f64, mine: bool| {
             let width = if mine { band } else { 0.0 };
+            // A point on a previously cut nose disc can round to the
+            // next float outside it (e.g. (5.6 + 0.4) - 5.6). Admit only
+            // that arithmetic error in the selected bore's own cut credit.
+            let reach = if picked_bore && mine {
+                let scale = s.abs().max(r).max(p.0.abs()).max(p.1.abs()).max(q.0.abs()).max(q.1.abs()).max(reach);
+                reach + 8.0 * f64::EPSILON * scale
+            } else { reach };
             spread(width).chain(std::iter::once(0.0)).any(|u| {
                 seg_dist((s + u, rho), p, q) <= reach || seg_dist((s + u, -rho), p, q) <= reach
             })

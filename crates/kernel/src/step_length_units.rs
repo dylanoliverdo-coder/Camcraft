@@ -27,9 +27,22 @@ pub(crate) struct LengthUnits {
     /// entity id that lists it, and each piece split from a surface model
     /// in that model's context (the reader's own rules).
     context_of: HashMap<u64, u64>,
+    /// Every context of each representation item: the contexts of all the
+    /// representations that list it, and a split piece's those of its
+    /// surface model (#6655). The length unit keeps `context_of`.
+    contexts_of: HashMap<u64, Vec<u64>>,
 }
 
 impl LengthUnits {
+    /// Every representation context that item `item` is stated in: the
+    /// contexts of all the representations that list it, or of its
+    /// surface model's (#6655). Empty when no representation gives the
+    /// item a context. Not the length unit's rule, which takes only the
+    /// first representation by entity id.
+    pub(crate) fn contexts(&self, item: u64) -> &[u64] {
+        self.contexts_of.get(&item).map_or(&[], Vec::as_slice)
+    }
+
     /// Why item `item` (a solid, a sheet, or a piece split from a surface
     /// model) must be refused: the reader takes 1 mm per unit for this
     /// item, but the file states a different length unit, so the item
@@ -72,6 +85,10 @@ pub(crate) fn read(ex: &Exchange) -> Result<LengthUnits, String> {
         if let Some((items, Some(ctx))) = representation(e) {
             for item in items {
                 out.context_of.entry(item).or_insert(ctx);
+                let all = out.contexts_of.entry(item).or_default();
+                if !all.contains(&ctx) {
+                    all.push(ctx);
+                }
             }
         }
         let Some(list) = e
@@ -105,7 +122,7 @@ pub(crate) fn read(ex: &Exchange) -> Result<LengthUnits, String> {
             out.mm.push(len);
         }
     }
-    split_pieces(ex, &ids, &mut out.context_of);
+    split_pieces(ex, &ids, &mut out.context_of, &mut out.contexts_of);
     if out.mm.is_empty()
         && let Some(u) = unstated_length_unit(ex)
     {
@@ -121,16 +138,24 @@ pub(crate) fn read(ex: &Exchange) -> Result<LengthUnits, String> {
 /// The pieces that the topology reader splits from a surface model (each
 /// closed shell and each open shell of a mixed model, #2919 review) sit in
 /// the model's context: the reader's own rule, so that each piece is
-/// judged in the context that the reader reads it in.
-fn split_pieces(ex: &Exchange, ids: &[u64], context_of: &mut HashMap<u64, u64>) {
+/// judged in the context that the reader reads it in. Each piece is also
+/// stated in every context of its model (#6655).
+fn split_pieces(
+    ex: &Exchange,
+    ids: &[u64],
+    context_of: &mut HashMap<u64, u64>,
+    contexts_of: &mut HashMap<u64, Vec<u64>>,
+) {
     for &id in ids {
         if !ex.get(id).is_some_and(|e| topology::is_solid_item(e.name())) {
             continue;
         }
         let Some(ctx) = context_of.get(&id).copied() else { continue };
+        let all = contexts_of.get(&id).cloned().unwrap_or_default();
         for piece in topology::items(ex, id) {
             if piece != id {
                 context_of.insert(piece, ctx);
+                contexts_of.insert(piece, all.clone());
             }
         }
     }

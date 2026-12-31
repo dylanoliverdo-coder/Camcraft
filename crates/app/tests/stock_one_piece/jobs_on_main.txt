@@ -1,0 +1,79 @@
+the issue | S1500 F300. F120. S4000 F300. F1200. S4000 F300. F1200. | 88c33db958005c57
+steel picked in Setup1, no next step | S4000 F300. F1200. | 21a4573b3d2fc4b2
+steel picked in Setup1, Setup1 is deleted | S4000 F300. F1200. | 21a4573b3d2fc4b2
+steel picked in Setup1, Setup2 to its own stock | S4000 F300. F1200. | 21a4573b3d2fc4b2
+steel picked in Setup1, a new Setup3 with the datum of Setup2 | S4000 F300. F1200. S4000 F300. F1200. | a6237f9618a0614e
+steel picked in Setup1, that Setup3 takes the stock over | S4000 F300. F1200. S4000 F300. F1200. | a6237f9618a0614e
+steel picked in Setup1, undone | S4000 F300. F1200. | 21a4573b3d2fc4b2
+steel picked in Setup1, no material for each stock | S4000 F300. F1200. | 21a4573b3d2fc4b2
+steel picked in Setup1, brass picked last | S4000 F300. F1200. | 21a4573b3d2fc4b2
+steel picked in Setup2, no next step | S1500 F300. F120. | 583278cc7ff662fc
+steel picked in Setup2, Setup1 is deleted | S1500 F300. F120. | 583278cc7ff662fc
+steel picked in Setup2, Setup2 to its own stock | S1500 F300. F120. | 583278cc7ff662fc
+steel picked in Setup2, a new Setup3 with the datum of Setup2 | S1500 F300. F120. S1500 F300. F120. | bf1b803e5c39983e
+steel picked in Setup2, that Setup3 takes the stock over | S1500 F300. F120. S1500 F300. F120. | bf1b803e5c39983e
+steel picked in Setup2, undone | S4000 F300. F1200. | 21a4573b3d2fc4b2
+steel picked in Setup2, no material for each stock | S4000 F300. F120. | 1c3b12251e9dfbfe
+steel picked in Setup2, brass picked last | S4000 F300. F1200. | 21a4573b3d2fc4b2
+a project of before with steel and brass | S1500 F300. F120. S4000 F300. F1200. | 54f4557ef308e911
+a project of before, steel is picked in Setup2, then its own stock | S1500 F300. F120. S1500 F300. F120. | 164b69b7968f2c89
+a block made again, document Some(MildSteel), pick Some(Brass) | S1500 F300. F120. S4000 F300. F1200. | 54f4557ef308e911
+a block made again, document Some(Brass), pick Some(MildSteel) | S4000 F300. F1200. S1500 F300. F120. | 4bb9835523c5b70f
+a block made again, document None, pick Some(MildSteel) | S4000 F300. F1200. S1500 F300. F120. | 4bb9835523c5b70f
+a block made again, document Some(MildSteel), pick Some(MildSteel) | S1500 F300. F120. S1500 F300. F120. | 164b69b7968f2c89
+a block made again, steel picked in Setup2 between | S1500 F300. F120. S1500 F300. F120. | 164b69b7968f2c89
+a block made again, two new setups with the old names | S1500 F300. F120. S1500 F300. F120. | 164b69b7968f2c89
+a block made again, the brass was undone | S1500 F300. F120. S1500 F300. F120. | 164b69b7968f2c89
+a block made again, Setup2 takes over from a setup without a stock | S1500 F300. F120. S1500 F300. F120. | 164b69b7968f2c89
+a new stock, Setup2 comes back to a new stock | S1500 F300. F120. S1500 F300. F120. | bf1b803e5c39983e
+a block made again, stainless for the document, undone | S4000 F300. F1200. S1500 F300. F120. | 4bb9835523c5b70f
+a block made again, saved and opened | S4000 F300. F1200. S1500 F300. F120. | 4bb9835523c5b70f
+a block made again, both setups are deleted | S1500 F300. F120. | a5b36d9b55616a22
+steel for the document after brass, still taken over, Face first: false | S1500 F300. F120. | 583278cc7ff662fc
+steel for the document after brass, then its own stock, Face first: false | S1500 F300. F120. | 583278cc7ff662fc
+steel for the document after brass, still taken over, Face first: true | S1500 F300. F120. | 583278cc7ff662fc
+steel for the document after brass, then its own stock, Face first: true | S1500 F300. F120. | 583278cc7ff662fc
+steel for the document after brass, its own stock, saved and opened | S1500 F300. F120. | 583278cc7ff662fc
+steel for the document after brass, Setup1 is deleted | S1500 F300. F120. | 583278cc7ff662fc
+steel for the document after brass, Setup2 gets its first stock on the brass | S1500 F300. F120. | 583278cc7ff662fc
+a proposal, a proposed stock follows a part | S1500 F300. F120. F300. F120. F300. F120. F300. F120. F300. F120. F300. F120. F300. F120. F300. F120. F300. F120. F300. F120. | fa23856a87005f0b
+a tool with no row for steel | S4000 F300. F1200. | 21a4573b3d2fc4b2
+three setups, 1: steel picked in the last one | S1500 F300. F120. | 2417163c0ec4ab02
+three setups, 2: saved with two words | S1500 F300. F120. | 2417163c0ec4ab02
+three setups, 3: a copy of Setup3 | S1500 F300. F120. | 4169ae679b514b78
+two setups, the first stock outlives its setup | S1500 F300. F120. | a5b36d9b55616a22
+two setups, before the stock is deleted | S1500 F300. F120. | 583278cc7ff662fc
+two setups, the stock of Setup2 is made again | S4000 F300. F120. | 1c3b12251e9dfbfe
+three setups, 4: the setup before is deleted | S4000 F300. F1200. S4000 F300. F1200. | a6237f9618a0614e
+steel, brass, steel: as the file is | S4000 F300. F1200. S1500 F300. F120. | 721ede835514feb0
+steel, brass, steel: Setup1 is deleted | S4000 F300. F1200. S1500 F300. F120. | 721ede835514feb0
+steel, brass, steel: Setup2 to its own stock | S4000 F300. F1200. S1500 F300. F120. | 721ede835514feb0
+a copy without a cut between | S1500 F300. F120. S4000 F300. F1200. | a39847704d13c01e
+none, steel, brass: cuts in the last two | S1500 F300. F120. S4000 F300. F1200. | c280f97fea5324b8
+none, steel with no cut, brass | S4000 F300. F1200. | 2310f29212bd8694
+steel, an empty brass, steel | S1500 F300. F120. S1500 F300. F120. | 55156b28df12e0c0
+steel, brass with its first cut, steel | S1500 F300. F120. S4000 F300. F1200. S1500 F300. F120. | e000dd4efd3562cb
+steel, brass with its cut off, steel | S1500 F300. F120. S1500 F300. F120. | 55156b28df12e0c0
+two parts, held in the same way | S1500 F300. F120. S4000 F300. F1200. | 54f4557ef308e911
+two parts, the second one turned | S1500 F300. F120. F300. F120. F300. F120. F300. F120. F300. F120. F300. F120. F300. F120. F300. F120. F300. F120. F300. F120. S4000 F300. F1200. | 0fb66e499010a1a3
+two parts, the second one turned, its own stock | S1500 F300. F120. F300. F120. F300. F120. F300. F120. F300. F120. F300. F120. F300. F120. F300. F120. F300. F120. F300. F120. S4000 F300. F1200. | 0fb66e499010a1a3
+a copy in the same hold | S1500 F300. F120. F300. F120. S4000 F300. F1200. F300. F1200. F300. F1200. F300. F1200. | 89d9985a73f457af
+a copy in the same hold, saved and opened | S1500 F300. F120. F300. F120. S4000 F300. F1200. F300. F1200. F300. F1200. F300. F1200. | 89d9985a73f457af
+a copy in the same hold, each its own stock | S1500 F300. F120. F300. F120. S4000 F300. F1200. F300. F1200. F300. F1200. F300. F1200. | 89d9985a73f457af
+an equal second block by hand | S1500 F300. F120. F300. F120. S4000 F300. F1200. F300. F1200. F300. F1200. F300. F1200. | 89d9985a73f457af
+an equal second block by hand, saved and opened | S1500 F300. F120. F300. F120. S4000 F300. F1200. F300. F1200. F300. F1200. F300. F1200. | 89d9985a73f457af
+an equal second block by hand, each its own stock | S1500 F300. F120. F300. F120. S4000 F300. F1200. F300. F1200. F300. F1200. F300. F1200. | 89d9985a73f457af
+a higher second block | S1500 F300. F120. F300. F120. S4000 F300. F1200. F300. F1200. F300. F1200. F300. F1200. | f11ce56f96d2149f
+a higher second block, saved and opened | S1500 F300. F120. F300. F120. S4000 F300. F1200. F300. F1200. F300. F1200. F300. F1200. | f11ce56f96d2149f
+a higher second block, each its own stock | S1500 F300. F120. F300. F120. S4000 F300. F1200. F300. F1200. F300. F1200. F300. F1200. | f11ce56f96d2149f
+a second block beside the first one | S1500 F300. F120. F300. F120. S4000 F300. F1200. F300. F1200. F300. F1200. F300. F1200. | b1944bf9936197b1
+a second block beside the first one, saved and opened | S1500 F300. F120. F300. F120. S4000 F300. F1200. F300. F1200. F300. F1200. F300. F1200. | b1944bf9936197b1
+a second block beside the first one, each its own stock | S1500 F300. F120. F300. F120. S4000 F300. F1200. F300. F1200. F300. F1200. F300. F1200. | b1944bf9936197b1
+Setup3 is a copy of Setup2 | S1500 F300. F120. F300. F120. S1500 F300. F120. F300. F120. S4000 F300. F1200. F300. F1200. F300. F1200. F300. F1200. F300. F1200. F300. F1200. | 400a6f75503de5af
+Setup3 is a copy of Setup2, saved and opened | S1500 F300. F120. F300. F120. S1500 F300. F120. F300. F120. S4000 F300. F1200. F300. F1200. F300. F1200. F300. F1200. F300. F1200. F300. F1200. | 400a6f75503de5af
+Setup3 is a copy of Setup2, each its own stock | S1500 F300. F120. F300. F120. S1500 F300. F120. F300. F120. F300. F120. F300. F120. S4000 F300. F1200. F300. F1200. F300. F1200. F300. F1200. F300. F1200. F300. F1200. | ba60eaae2f531deb
+three metals in one hold | S1500 F300. F120. S4000 F300. F1200. S4000 F300. F1200. | 88c33db958005c57
+three metals in one hold, saved and opened | S1500 F300. F120. S4000 F300. F1200. S4000 F300. F1200. | 88c33db958005c57
+three metals in one hold, each its own stock | S1500 F300. F120. S4000 F300. F1200. S4000 F300. F1200. | 88c33db958005c57
+a copy in the same hold, the same material | S1500 F300. F120. F300. F120. S1500 F300. F120. F300. F120. F300. F120. F300. F120. | 9dfa46b504d68ec3
+a copy in the same hold, its material is gone | S1500 F300. F120. F300. F120. S4000 F300. F1200. F300. F1200. F300. F1200. F300. F1200. | 89d9985a73f457af

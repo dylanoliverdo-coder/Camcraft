@@ -14,6 +14,10 @@
 //! motion::probing, post::probe_rec, cl::touch.
 
 mod common;
+#[path = "probe_op/bore_reach.rs"]
+mod bore_reach; // #7133: a bore touch that cannot reach a wall
+#[path = "probe_op/rect.rs"]
+mod rect; // #6144: the rectangular boss and pocket modes
 
 use flecs_ecs::prelude::World;
 
@@ -41,6 +45,7 @@ fn cycle(mode: ProbeMode, dir: ProbeDir, dir_y: ProbeDir, target: Point3, radius
         dir_y,
         target,
         radius,
+        size: [0.0, 0.0],
         ball_diameter: 4.0,
         approach: 5.0,
         overtravel: 5.0,
@@ -203,6 +208,7 @@ fn face_params(_top: Height) -> OpParams {
             dir_y: ProbeDir::YPos,
             target: [0.0; 3],
             radius: 0.0,
+            size: [0.0, 0.0],
             approach: 5.0,
             overtravel: 5.0,
             backoff: 1.0,
@@ -345,15 +351,15 @@ fn a_probe_param_edit_undoes_and_redoes() {
 }
 
 #[test]
-fn the_probe_row_appends_and_lists_in_drilling() {
+fn the_probe_row_appends_and_lists_in_probing() {
     use camcraft_app::operation::{KindInfo, Section};
-    // Appended: stored kind ids never move; the menu lists it under
-    // Drilling by display order.
+    // Appended: stored kind ids never move; the menu lists it in its
+    // own Probing section (#6648), no longer under Drilling.
     assert_eq!(KindInfo::ALL[38].ty, OpType::Probe);
     // #670 appended the plasma profile behind it - the probe's id held.
     assert_eq!(KindInfo::ALL[39].ty, OpType::PlasmaProfile);
     assert_eq!(KindInfo::ALL[13].ty, OpType::Pocket3D);
-    assert_eq!(OpType::Probe.info().section, Section::Drilling);
+    assert_eq!(OpType::Probe.info().section, Section::Probing);
     assert_eq!(OpType::Probe.info().tool_kinds, &[camcraft_app::tools::ToolKind::Probe]);
 }
 

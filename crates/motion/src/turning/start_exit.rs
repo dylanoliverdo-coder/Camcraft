@@ -49,10 +49,10 @@ const LIFT_RUN: f64 = 1.0;
 /// proportion for a shorter move: a climb of about 6 degrees or more.
 const LIFT_MIN: f64 = 0.1;
 /// Float slack of the comparisons (mm).
-const EPS: f64 = 1e-9;
+pub(super) const EPS: f64 = 1e-9;
 
 /// A point of the meridian plane: (station, radius).
-type Sr = (f64, f64);
+pub(super) type Sr = (f64, f64);
 
 /// `path` with the start and exit picks of `picks` laid on. No pick gives
 /// the path back unchanged. `stock` is the setup's stock, read in the
@@ -146,24 +146,32 @@ fn leave_word(law: &PickLaw) -> &'static str {
 }
 
 /// The point as the refusals say it: world Z and the radius.
-fn said(f: &Frame, p: Sr) -> String {
+pub(super) fn said(f: &Frame, p: Sr) -> String {
     format!("(Z {:.3}, radius {:.3})", f.height_of(p.0), p.1)
 }
 
 /// The bar that a rapid must not enter: every point inside the stock's
 /// radius and below its free end, each grown by the nose radius. It has
 /// no lower end: behind the bar stands the chuck.
-struct Bar {
+pub(super) struct Bar {
     /// The radius a nose centre must reach to be outside (mm).
     r: f64,
     /// The station a nose centre must reach to be past the free end.
     s_top: f64,
     /// The bar's chuck end: the lowest station of the part or the stock.
     s_bot: f64,
+    /// What the bar is grown by, as the refusal says it.
+    by: &'static str,
 }
 
 impl Bar {
     fn of(facets: &[Triangle], stock: Option<&[Triangle]>, f: &Frame, nose: f64) -> Result<Bar, GenError> {
+        Bar::grown(facets, stock, f, (nose, nose), "the nose radius")
+    }
+
+    /// The bar grown by `grow.0` in radius and by `grow.1` past its free
+    /// end; `by` names the growth in the refusal.
+    pub(super) fn grown(facets: &[Triangle], stock: Option<&[Triangle]>, f: &Frame, grow: (f64, f64), by: &'static str) -> Result<Bar, GenError> {
         let all = || facets.iter().chain(stock.unwrap_or(&[]));
         let mut prof = profile::profile_of(facets, f)?;
         if let Some(s) = stock.filter(|s| !s.is_empty()) {
@@ -172,7 +180,7 @@ impl Bar {
             prof.z_top = prof.z_top.max(sp.z_top);
         }
         let s_bot = all().flat_map(|t| [t.a, t.b, t.c]).map(|q| f.sr(q).0).fold(f64::INFINITY, f64::min);
-        Ok(Bar { r: prof.r_max + nose, s_top: prof.z_top + nose, s_bot })
+        Ok(Bar { r: prof.r_max + grow.0, s_top: prof.z_top + grow.1, s_bot, by })
     }
 
     fn holds(&self, p: Sr) -> bool {
@@ -180,7 +188,7 @@ impl Bar {
     }
 
     /// The pick in the meridian plane, or its refusal: no Z, or not in air.
-    fn in_air(&self, f: &Frame, pick: PathPick, what: &str) -> Result<Sr, String> {
+    pub(super) fn in_air(&self, f: &Frame, pick: PathPick, what: &str) -> Result<Sr, String> {
         let Some(z) = pick.z else {
             return Err(format!("the {what} needs a Z - a turning point is a point in the lathe (Z, X) plane; state its Z or clear it"));
         };
@@ -193,21 +201,28 @@ impl Bar {
         }
         let where_ = if p.0 < self.s_bot { "on the chuck side of the bar, inside its radius" } else { "inside the stock" };
         Err(format!(
-            "the {what} {} is {where_} - a turning {what} stands in air, outside the bar or past its free end by the nose radius; move it or clear it",
-            said(f, p)
+            "the {what} {} is {where_} - a turning {what} stands in air, outside the bar or past its free end by {}; move it or clear it",
+            said(f, p),
+            self.by
         ))
     }
 
     /// Does the straight move `a -> b` enter the bar? The bar is the
     /// meet of two half-planes, so the move is clipped against each.
-    fn crossed(&self, a: Sr, b: Sr) -> bool {
+    pub(super) fn crossed(&self, a: Sr, b: Sr) -> bool {
+        self.inside(a, b).is_some()
+    }
+
+    /// The stretch `(t0, t1)` of the straight move `a -> b`, with t in
+    /// [0, 1], that lies inside the bar; `None` when the move stays out.
+    pub(super) fn inside(&self, a: Sr, b: Sr) -> Option<(f64, f64)> {
         let (mut lo, mut hi) = (0.0f64, 1.0f64);
         for (v0, v1, cap) in [(a.1, b.1, self.r - EPS), (a.0, b.0, self.s_top - EPS)] {
             // The stretch of t in [0, 1] where v0 + t (v1 - v0) < cap.
             let d = v1 - v0;
             if d.abs() <= f64::EPSILON {
                 if v0 >= cap {
-                    return false;
+                    return None;
                 }
             } else if d > 0.0 {
                 hi = hi.min((cap - v0) / d);
@@ -215,7 +230,7 @@ impl Bar {
                 lo = lo.max((cap - v0) / d);
             }
         }
-        lo < hi
+        (lo < hi).then_some((lo, hi))
     }
 }
 

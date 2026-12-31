@@ -1,7 +1,7 @@
 //! The operator side of the work envelope (#2632): an arrow at the edge
 //! of the envelope that points out of it toward the operator, and the
 //! text "Operator side" at its tip. Drawn only with the envelope, and only
-//! while the View door's "Show operator side" box is on. Display only -
+//! while the Display menu's "Show operator side" row is on. Display only -
 //! view state, never a command, never saved; nothing that checks or posts
 //! reads it.
 //!
@@ -22,8 +22,8 @@ use crate::work_envelope::ENVELOPE_RGB;
 
 /// The text at the arrow: plain English, the same in each view.
 pub(crate) const LABEL: &str = "Operator side";
-/// The label of the switch in the View door.
-pub(crate) const SWITCH: &str = "Show operator side";
+/// The label of the switch in the Display menu.
+pub(crate) const SWITCH: &str = "Operator side";
 /// The tooltip of the switch.
 pub(crate) const TIP: &str = "An arrow at the work envelope points to the operator. The side comes from the machine file (general.operator_side), or from the machine type.";
 /// The tooltip of the switch while the envelope is not shown.

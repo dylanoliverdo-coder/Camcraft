@@ -8,7 +8,10 @@
 //!
 //! Gate map (#3127): covers app::posting (index_swing, verification_gate).
 
-use camcraft_app::commands::{AddTool, CreateOperation, GenerateOperation, History, LoadMachine, SelectPost, SetStock};
+use camcraft_app::commands::{
+    AddTool, CreateOperation, CreateSetup, GenerateOperation, History, LoadMachine, SelectPost, SetSetupWcsFromPivot,
+    SetStock,
+};
 use camcraft_app::geo2d::Point2;
 use camcraft_app::geometry::Point3;
 use camcraft_app::machine::{Machine, parse_mch};
@@ -46,6 +49,9 @@ fn doc(machine: Machine) -> World {
     h.execute(&world, ok(SelectPost::new(&world, PostRef::Named("Tormach PathPilot".into())), "post"));
     let at = Location { pos: Point3::new(-STICK / 2.0, 0.0, -R), ..Location::default() };
     h.execute(&world, ok(SetStock::new(&world, StockShape::Box { dx: STICK, dy: 2.0 * R, dz: 2.0 * R }, at), "stock"));
+    // #5455: the bar is centred on the A line, so the WCS origin is on it.
+    h.execute(&world, ok(CreateSetup::new(&world, None, None), "setup"));
+    h.execute(&world, ok(SetSetupWcsFromPivot::new(&world, "Setup1", Some([0.0; 3])), "pivot"));
     let mut t = catalog().into_iter().find(|(n, _)| *n == "EM-0600-4FL").map(|(_, t)| t).expect("catalog");
     t.diameter = 0.25 * IN;
     t.shank_d = t.diameter;
@@ -75,6 +81,7 @@ fn doc(machine: Machine) -> World {
         tilt: Some(Tilt { basis_version: 1, a_deg: 90.0, b_deg: 0.0, origin: [0.0; 3] }),
         extend_start: 0.0,
         extend_end: 0.0,
+        floor_radius: 0.0,
         picks: Default::default(),
     };
     h.execute(&world, ok(CreateOperation::new(&world, "FLAT", "EM 1/4", SrcRef::Stock, flat), "op"));
@@ -86,10 +93,16 @@ fn off_line(world: &World) -> Vec<String> {
     verification_gate(world).into_iter().filter(|p| p.contains("pivot or offset")).collect()
 }
 
+/// The lines of the index-swing clause alone. The clause for a fixture that
+/// stands still refuses the same job by a line of its own (#9844).
+fn swing_lines(world: &World) -> Vec<String> {
+    off_line(world).into_iter().filter(|p| p.contains("index swing is not judged")).collect()
+}
+
 #[test]
 fn a_pivot_off_the_wcs_origin_refuses_the_index_swing_by_name() {
     let world = doc(microarc(Some([0.0, 0.0, 40.0]), None));
-    let lines = off_line(&world);
+    let lines = swing_lines(&world);
     assert_eq!(lines.len(), 1, "{:?}", verification_gate(&world));
     let l = &lines[0];
     for text in ["FLAT:", "rotary A", "off the WCS origin", "index swing is not judged"] {
@@ -100,7 +113,7 @@ fn a_pivot_off_the_wcs_origin_refuses_the_index_swing_by_name() {
 #[test]
 fn an_offset_off_the_wcs_origin_refuses_the_index_swing_by_name() {
     let world = doc(microarc(None, Some([0.0, 25.0, 0.0])));
-    assert_eq!(off_line(&world).len(), 1, "{:?}", verification_gate(&world));
+    assert_eq!(swing_lines(&world).len(), 1, "{:?}", verification_gate(&world));
 }
 
 #[test]

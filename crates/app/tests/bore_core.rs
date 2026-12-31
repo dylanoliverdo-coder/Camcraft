@@ -270,3 +270,21 @@ fn an_edited_hole_floor_off_the_lattice_reopens_ok_and_posts_the_same() {
     assert_eq!(before, after, "the reopened job posts the program it saved");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// #7047: the 4 mm tool (0.1 mm stock to leave) keeps the Ø6 hole and
+/// skips the Ø3 hole. The skip note names the place and both sizes and
+/// asks for a smaller tool, not a larger one.
+#[test]
+fn detect_holes_skips_a_hole_narrower_than_the_tool_with_a_smaller_tool_note() {
+    let mut c = setup("narrow", &[SMALL_R, 1.5]);
+    let got = c.ok("detect_holes", json!({ "name": "B" }));
+    assert_eq!(got["holes"], json!(1), "{got}");
+    let kept = holes(&mut c);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!((kept[0]["xy"][0].as_f64().unwrap_or(0.0) + 50.0).abs() < 1e-6, "the Ø6 hole stays: {kept:?}");
+    let skipped = got["skipped"].as_array().cloned().unwrap_or_default();
+    assert_eq!(skipped.len(), 1, "{got}");
+    let note = skipped[0].as_str().unwrap_or("");
+    assert!(note.contains("hole at (50.000, 0.000) was skipped: a 4.000 mm tool with 0.100 mm stock to leave"), "{note}");
+    assert!(note.contains("use a tool smaller than") && !note.contains("larger tool"), "{note}");
+}

@@ -73,14 +73,14 @@ fn op() -> Operation {
             plunge_feed: 80.0,
             holes: vec![],
             cross: holes(),
-            picks: Default::default(),
+            picks: Default::default(), deep_peck: None,
         },
         stamp: None,
         setup: None,
         area: Default::default(),
         coolant: Default::default(),
         after: Default::default(),
-        suppressed: false,
+        suppressed: false, spindle_rpm: None,
     }
 }
 

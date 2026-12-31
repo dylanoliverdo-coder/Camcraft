@@ -31,18 +31,22 @@ face.
 
 ## What CamCraft does
 
-- **Tolerance** is a setting on the milling operations. In the 3D finish
+- **Cusp height** is a setting on the milling operations. In the 3D finish
   kinds it is the finish budget: lines and levels are spaced from it, so the
-  cusp stays within it. Where the stepover is **Auto**, CamCraft computes it
-  from the tolerance and the tool by the scallop law; a stated stepover
+  cusp is about the cusp height (a little more at a coarse cusp height). Where the stepover is **Auto**, CamCraft computes it
+  from the cusp height and the tool by the scallop law; a stated stepover
   overrides it.
+- **Chord tolerance** is available on the 3D finish patterns that offer
+  fitted lines and arcs. It limits the chord error when those moves follow
+  the model. **Auto** uses a quarter of the cusp height. This controls curve
+  approximation, separately from the ridge height between passes.
 - **A scallop check** on the 3D finish reports a ridge that stands outside
   the tolerance. It is shown and named on the operation, but it is a
   quality note and never blocks the post (it is neither a gouge nor a
   collision).
 - **Stock to leave** is the finish allowance.
-- **Setups** carry stock and the work offset between setups (**Carry stock
-  and WCS over**), and a later setup can see the material an earlier one
+- **Setups** carry stock and the work offset between setups (**New setup
+  with this stock and work zero**), and a later setup can see the material an earlier one
   left. See [Setups](@/guide/set-up/setups.md).
 
 CamCraft does not read tolerances from the model, and it does not check a

@@ -15,94 +15,153 @@ use crate::shortcut_keys::{chord, command_key};
 use crate::state::{CommandKind, ErrorScope, GeoPick, State};
 
 use super::colorvision::text_inks;
-use super::layout::group;
+use super::layout::{Look, Seg, group, kit_segments, list_row, list_row_truncated, list_row_wrapped, small_button, small_button_enabled};
 use super::theme::{Tokens, clamp};
 
 /// The Edge mode's one-line hint: how a loop gets closed. The add key is
 /// the platform command key (Cmd on macOS), the one the pick reads
-/// (`mods.command`, #1238).
+/// (`mods.command`, #1238). Shift adds and removes too, and a double-click
+/// takes the loop, as in SolidCraft (#7559).
 pub fn edge_hint() -> String {
-    format!("{} adds an edge · Shift+click picks the whole loop", chord("click"))
+    format!("{} adds or removes an edge (Shift+click too) · Double-click picks the whole loop", chord("click"))
+}
+
+/// The Face mode's one-line hint (#5890): what a plain and a double click take.
+pub fn face_hint() -> String {
+    "Click: one face · Double-click: tangent faces".to_owned()
 }
 
 /// The "Click selects" hover: what each modifier does to a viewport pick.
 pub fn click_selects_hint() -> String {
     format!(
-        "Click in the viewport - {key} adds; in Edge mode Shift takes the whole loop and Alt one edge. \
-         {key}+drag adds every visible edge (Edge) or face (Face) in a box - hidden ones too with Pick through on: drag right for what lies inside it, left for what it touches.",
+        "Click in the viewport - {key} adds or removes, and Shift does the same; in Edge mode a double-click takes the whole loop and Alt one edge; a double-click on a face takes the tangent faces. \
+         {key}+drag adds every visible edge (Edge) or face (Face) in a box - hidden ones too with Pick through on: drag right for what lies inside it, left for what it touches. \
+         With a mouse mapping shared with SolidCraft, a plain drag on empty space draws the box too.",
         key = command_key()
     )
 }
 
-/// #1514: the plain "picking on / off" line under the tab bar. On: viewport
-/// clicks edit this operation's picks (the Geometry tab, or a boundary row
-/// armed). Off: every other tab - the selection is locked, clicks do nothing.
-pub(super) fn pick_mode_line(ui: &mut Ui, state: &State) {
+/// The line while a click in the view picks geometry for the operation.
+pub(super) const PICKING_ON: &str = "Click the model to add or remove geometry";
+
+/// #1514 / #7628: the plain "picking on" line under the tab bar, and only
+/// when a viewport click can edit the selection (the Geometry tab, or a
+/// pick row armed). A tab with no pick control draws nothing. The
+/// selection stays locked (`op_pick_locked`); only the line is gone.
+pub(super) fn pick_mode_line(ui: &mut Ui, state: &mut State) {
     if crate::interact::op_pick_locked(state) {
-        ui.label(RichText::new("Picking off - selection locked").weak());
-    } else {
-        ui.label(RichText::new("Picking on - clicks edit the selection").strong());
+        return;
     }
+    // A click for an operation of another setup is refused: the page says it before.
+    if let Some(why) = crate::pick_home::other_setup(state) {
+        super::error_text::error_text(ui, super::colorvision::text_inks(ui, &state.session_prefs).warn, &why);
+        // What the radio of the setup does; the operation stays open.
+        if let Some(setup) = crate::pick_home::setup_to_activate(state)
+            && super::layout::button(ui, format!("Make {setup} active")).on_hover_text("The picks in the view work then").clicked()
+        {
+            super::browser_pane::focus(state, &setup);
+        }
+        return;
+    }
+    list_row(ui, RichText::new(PICKING_ON).strong());
 }
 
 pub(super) fn pick_block(ui: &mut Ui, state: &mut State, target: &str, live_setup: Option<&str>, pal: &Tokens) {
-    group(ui, "Selection", None, |ui| body(ui, state, target, live_setup, pal));
+    group(ui, "Selection", None, |ui| body(ui, state, target, live_setup, pal, true));
 }
 
-fn body(ui: &mut Ui, state: &mut State, target: &str, live_setup: Option<&str>, pal: &Tokens) {
+/// The picks inside the operation page's Geometry group, with no header of
+/// their own (the walk of 22 Dec: a fresh page opened Geometry and Selection
+/// both; the owner wants one group open). The walk of 22 Dec: the operation
+/// page offers no work-origin acts on its picks (Set origin, Align WCS);
+/// they are the setup's, and a pick's name stands whole.
+pub(super) fn pick_rows(ui: &mut Ui, state: &mut State, target: &str, live_setup: Option<&str>, pal: &Tokens) {
+    body(ui, state, target, live_setup, pal, origin_mode(state));
+}
+
+/// Whether a pick for the work origin is in progress (the setup page's
+/// origin or WCS-from-features pick): only then does the operation page
+/// offer the origin acts on its picks.
+fn origin_mode(state: &State) -> bool {
+    state.origin_pick.is_some() || state.wcs_pick.is_some()
+}
+
+/// `origin_acts`: offer the work-origin acts beside the picks.
+fn body(ui: &mut Ui, state: &mut State, target: &str, live_setup: Option<&str>, pal: &Tokens, origin_acts: bool) {
+    // #7308: a kind whose picks are not what they look like says first
+    // what to pick (Rotary Guided: edges along the part, not end loops).
+    super::rotary_guided_page::pick_row(ui, &state.op_ui.params);
     // Viewport pick mode - transient view state: the mode itself is not
     // undoable; what a Face/Edge click changes is.
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Click selects:").on_hover_text(click_selects_hint());
-        let mut pick_mode = match state.geo_pick {
-            GeoPick::Model => 0,
-            GeoPick::Face => 1,
-            GeoPick::Edge => 2,
-            GeoPick::Vertex => 3,
-        };
-        ui.radio_value(&mut pick_mode, 0, "Models");
-        ui.radio_value(&mut pick_mode, 1, "Faces");
-        ui.radio_value(&mut pick_mode, 2, "Edges");
-        ui.radio_value(&mut pick_mode, 3, "Vertices");
-        state.geo_pick = match pick_mode {
-            1 => GeoPick::Face,
-            2 => GeoPick::Edge,
-            3 => GeoPick::Vertex,
-            _ => GeoPick::Model,
-        };
-    });
+    list_row(ui, "Click selects:").on_hover_text(click_selects_hint());
+    let opts = [
+        Seg::new(GeoPick::Model, "Models"),
+        Seg::new(GeoPick::Face, "Faces"),
+        Seg::new(GeoPick::Edge, "Edges"),
+        Seg::new(GeoPick::Vertex, "Vertices"),
+    ];
+    kit_segments(ui, "Click selects", &mut state.geo_pick, &opts, Look::Inline);
+    if state.geo_pick != GeoPick::Model
+        && small_button(ui, "Select all")
+            .on_hover_text(format!(
+                "select every visible {} - {}+click one to remove it",
+                match state.geo_pick {
+                    GeoPick::Face => "face",
+                    GeoPick::Edge => "edge",
+                    GeoPick::Vertex => "vertex",
+                    GeoPick::Model => "item",
+                },
+                command_key()
+            ))
+            .clicked()
+    {
+        crate::geo_pick_toggle::select_all(state);
+    }
     if state.geo_pick == GeoPick::Edge {
         // Multi-select was there but nobody could find it (user hand
         // test 2026-11-06): say it where the mode is chosen.
-        ui.label(RichText::new(edge_hint()).weak());
+        list_row(ui, RichText::new(edge_hint()).weak());
+    }
+    if state.geo_pick == GeoPick::Face {
+        // #5890: a plain click takes the one face; say where the tangent
+        // faces are, in view and not only in a tooltip.
+        list_row(ui, RichText::new(face_hint()).weak());
     }
     if state.op_ui.src_kind == 2 {
-        crate::frame_cost::time("ui/properties.op.picks.chips", || chips(ui, state, target, pal));
-        // #187: the 3-2-1 alignment reads the picks as datums - a flat
-        // face for Z, a straight edge for X, a vertex or bore for the
-        // origin. The app builds the frame (or names what to re-pick).
-        let aligned = crate::frame_cost::time("ui/properties.op.picks.align_321", || {
-            crate::vertex_pick::wcs_321_checked(state)
-        });
-        let tip = match &aligned {
-            Ok(_) => "place the WCS slot chosen in the WCS pane: Z out of the picked flat face, X along the picked \
-                      edge, origin at the picked vertex or bore (else the edge's end), on the face"
-                .to_owned(),
-            Err(why) => format!("3-2-1 alignment: {why}"),
-        };
-        if ui.add_enabled(aligned.is_ok(), egui::Button::new("Align WCS (3-2-1)").small())
-            .on_hover_text(&tip)
-            .on_disabled_hover_text(&tip)
-            .clicked()
-        {
-            crate::vertex_pick::queue_wcs_321(state);
+        crate::frame_cost::time("ui/properties.op.picks.chips", || chips(ui, state, target, pal, origin_acts));
+        // #187, #5270: the 3-2-1 alignment reads the picks as datums - a
+        // flat face for Z, a straight edge for X, a vertex or bore for
+        // the origin. The app builds the frame (or names what to
+        // re-pick). The kinds whose walk takes no datum picks (the guide
+        // chains of the flow band and the drive-curve contour, the
+        // wire's chains and profiles, the sinker electrode's faces)
+        // render no button - it could never leave the dark - but they
+        // keep the chips above: the pick list, the × remove and the
+        // hover light stay in reach for every Selection source.
+        if origin_acts && state.op_ui.params.kind().info().takes_wcs_datums() {
+            let aligned = crate::frame_cost::time("ui/properties.op.picks.align_321", || {
+                crate::vertex_pick::wcs_321_checked(state)
+            });
+            let tip = match &aligned {
+                Ok(_) => "place the WCS slot chosen in the WCS pane: Z out of the picked flat face, X along the picked \
+                          edge, origin at the picked vertex or bore (else the edge's end), on the face"
+                    .to_owned(),
+                Err(why) => format!("3-2-1 alignment: {why}"),
+            };
+            if small_button_enabled(ui, aligned.is_ok(), "Align WCS (3-2-1)")
+                .on_hover_text(&tip)
+                .on_disabled_hover_text(&tip)
+                .clicked()
+            {
+                crate::vertex_pick::queue_wcs_321(state);
+            }
         }
     }
     let (notes, refusal) = crate::frame_cost::time("ui/properties.op.picks.selection_account", || {
         operation::selection_account(&state.world, live_setup, &state.op_ui.geo.clone(), &state.op_ui.params.clone())
     });
     for note in notes {
-        ui.label(RichText::new(note).weak());
+        list_row(ui, RichText::new(note).weak());
     }
     // The pick's own refusal, under the picks it is about: the stored
     // selection's (the walk Generate would refuse), else the pick door's
@@ -112,13 +171,13 @@ fn body(ui: &mut Ui, state: &mut State, target: &str, live_setup: Option<&str>, 
         .filter(|m| m.starts_with("geometry selection not updated") || m.starts_with("links not updated"))
         .map(str::to_owned);
     if let Some(msg) = refusal.or(door) {
-        super::error_text::error_text(ui, text_inks(ui, &state.world).error, &msg);
+        super::error_text::error_text(ui, text_inks(ui, &state.session_prefs).error, &msg);
     }
     if state.op_ui.src_kind == 1 && !state.op_ui.src_name.is_empty() {
         let n = state.op_ui.src_name.clone();
-        ui.label(format!("Whole of '{n}' - the first pick replaces this."));
+        list_row(ui, format!("Whole of '{n}' - the first pick replaces this."));
     } else if state.op_ui.src_kind != 2 {
-        ui.label("Whole stock contour (default) - picks bound the operation.");
+        list_row(ui, "Whole stock contour (default) - picks bound the operation.");
     }
     let sketches = camcraft_app::sketch::placed_in(&state.world, live_setup);
     if !sketches.is_empty() {
@@ -136,7 +195,7 @@ fn sketch_layer_picks(ui: &mut Ui, state: &mut State, target: &str, sketches: &[
     ui.add_space(4.0);
     for group in groups.iter() {
         ui.horizontal_wrapped(|ui| {
-            ui.label(format!("Sketch '{}' layers:", group.entity));
+            list_row(ui, format!("Sketch '{}' layers:", group.entity));
             for entry in &group.layers {
                 let sel = GeoSel {
                     entity: group.entity.clone(),
@@ -169,8 +228,7 @@ fn sketch_layer_picks(ui: &mut Ui, state: &mut State, target: &str, sketches: &[
                             src: Some(SrcRef::Stock),
                         });
                     } else {
-                        state.op_ui.geo = items.clone();
-                        state.op_ui.src_kind = 2;
+                        // The pick is one command: in the draft too it would be a second step.
                         state.pending.push_back(CommandKind::SetOperationGeometry {
                             name: target.to_owned(),
                             items,
@@ -185,18 +243,18 @@ fn sketch_layer_picks(ui: &mut Ui, state: &mut State, target: &str, sketches: &[
 /// The picked features, one chip each: hovering lights the feature in
 /// the viewport (the shared interact law), x removes it - the last one
 /// falls back to the stock source.
-fn chips(ui: &mut Ui, state: &mut State, target: &str, pal: &Tokens) {
+fn chips(ui: &mut Ui, state: &mut State, target: &str, pal: &Tokens, origin_acts: bool) {
     let chips: Vec<(String, bool, GeoSel)> =
         state.geo_chips().into_iter().map(|c| (c.label, c.missing, c.sel)).collect();
     for (i, (label, missing, sel)) in chips.into_iter().enumerate() {
         let vertex = match &sel.feature {
-            FeatureSel::Vertex(id) if !missing => Some((sel.entity.clone(), *id)),
+            FeatureSel::Vertex(id) if !missing && origin_acts => Some((sel.entity.clone(), *id)),
             _ => None,
         };
         // A picked face (or welded curved wall) offers its centroid; a
         // flat one also offers Z only. The targets are the app's to say.
         let face = match &sel.feature {
-            FeatureSel::Face(_) | FeatureSel::Patch(_) if !missing => {
+            FeatureSel::Face(_) | FeatureSel::Patch(_) if !missing && origin_acts => {
                 camcraft_app::pick::face_origin(&state.world, &sel.entity, sel.feature.clone())
                     .ok()
                     .map(|t| (sel.entity.clone(), sel.feature.clone(), t))
@@ -207,11 +265,11 @@ fn chips(ui: &mut Ui, state: &mut State, target: &str, pal: &Tokens) {
             .horizontal(|ui| {
                 // #1688: the remove button comes first, so it stays in reach
                 // however long the label is or however narrow the panel.
-                let x = ui.small_button("×").on_hover_text("remove this pick");
+                let x = small_button(ui, "×").on_hover_text("remove this pick");
                 // M13.4 stage 2 hook: a picked corner can place the WCS
                 // slot chosen in the WCS pane, through SetWcsOrigin.
                 if let Some((entity, id)) = &vertex
-                    && ui.small_button("Set origin").on_hover_text("set the work origin at this vertex").clicked()
+                    && small_button(ui, "Set origin").on_hover_text("set the work origin at this vertex").clicked()
                 {
                     crate::vertex_pick::queue_origin_at_vertex(state, entity, *id);
                 }
@@ -221,12 +279,11 @@ fn chips(ui: &mut Ui, state: &mut State, target: &str, pal: &Tokens) {
                     } else {
                         "set the work origin at this curved face's centroid (a full bore: its axis at mid-height)"
                     };
-                    if ui.small_button("Set origin").on_hover_text(tip).clicked() {
+                    if small_button(ui, "Set origin").on_hover_text(tip).clicked() {
                         crate::vertex_pick::queue_origin_at_face(state, entity, feat.clone(), false);
                     }
                     if t.plane_z.is_some()
-                        && ui
-                            .small_button("Set origin (Z only)")
+                        && small_button(ui, "Set origin (Z only)")
                             .on_hover_text("keep the origin's X and Y; move Z to this flat face")
                             .clicked()
                     {
@@ -236,11 +293,11 @@ fn chips(ui: &mut Ui, state: &mut State, target: &str, pal: &Tokens) {
                 // The label takes the width left and is shortened to fit
                 // (#1688); hovering a shortened label shows it whole.
                 let text = if missing {
-                    RichText::new(&label).color(text_inks(ui, &state.world).missing)
+                    RichText::new(&label).color(text_inks(ui, &state.session_prefs).missing)
                 } else {
                     RichText::new(&label)
                 };
-                let resp = ui.add(egui::Label::new(text).truncate());
+                let resp = if origin_acts { list_row_truncated(ui, text) } else { list_row_wrapped(ui, text) };
                 // #1507: the label, the remove button and the row's other
                 // buttons all light the pick: "which one am I removing?".
                 if resp.hovered() || x.hovered() {
@@ -274,13 +331,12 @@ fn chips(ui: &mut Ui, state: &mut State, target: &str, pal: &Tokens) {
                         src: Some(SrcRef::Stock),
                     });
                 } else {
-                    state.op_ui.geo = rest.clone();
                     state.pending.push_back(CommandKind::SetOperationGeometry { name: target.to_owned(), items: rest });
                 }
             }
         }
     }
-    if ui.small_button("Clear").on_hover_text("drop every pick - the stock bounds the operation again").clicked() {
+    if small_button(ui, "Clear").on_hover_text("drop every pick - the stock bounds the operation again").clicked() {
         state.pending.push_back(CommandKind::EditOperationLinks {
             name: target.to_owned(),
             tool: None,

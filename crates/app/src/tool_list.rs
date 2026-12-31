@@ -11,12 +11,14 @@
 //! ## The laws here
 //!
 //! - **One order law, by call.** The walk is
-//!   [`crate::setup::operation_order`] - the same sequence the post
-//!   ([`crate::posting::program_ops`]), re-machining and the document
-//!   sim use - sliced to one setup by the rank equality the ordering
-//!   itself uses. A declared setup name that no longer exists ranks 0,
-//!   exactly as [`crate::setup::rank`] decides, so the list and the
-//!   post can never disagree about which program they are summarizing.
+//!   [`crate::active_program::active`] - the operations of the program
+//!   that posts, in the one program order
+//!   ([`crate::setup::operation_order`]) - sliced to one setup by the
+//!   rank equality the ordering itself uses. A suppressed operation is
+//!   not in that program, so it adds no row, no travel, no time and no
+//!   tool change (#8818). A declared setup name that no longer exists
+//!   ranks 0, exactly as [`crate::setup::rank`] decides, so the list and
+//!   the post read the same operations in the same order.
 //! - **First-use order.** Rows appear in the order each tool first
 //!   enters the spindle in that slice of the program - the order the
 //!   magazine actually sees.
@@ -44,6 +46,9 @@
 //!   `sim::move_secs`. Rapids travel at [`RAPID_MM_S`]. Cycle dwells
 //!   are the one non-motion time the representation carries (seconds
 //!   at a hole bottom the move chain cannot express) and are added.
+//!   One exception (#7235): in a deep (G83) cycle the chain feeds each
+//!   peck from R, but the control returns to the depth already cut at
+//!   rapid, so that re-approach counts as rapid, not feed.
 //!   Each change adds [`TOOL_CHANGE_S`] seconds to its tool's row, so
 //!   summing the rows' minutes is the setup's estimate.
 //! - **Raw numbers only.** No rounding here - floats are for the
@@ -58,12 +63,15 @@
 
 use flecs_ecs::prelude::World;
 
-use crate::cl::{Cycle, Move, MoveKind};
+use crate::cl::{Cycle, CycleKind, Move, MoveKind};
 use crate::geo2d::Point2;
 use crate::geometry::Point3;
+use crate::machine::Machine;
 use crate::model;
 use crate::schema::Operation;
 use crate::setup;
+
+pub(crate) mod rotary;
 
 /// The G0 rate this estimate travels rapids at, mm/s. 6000 mm/min -
 /// the shipped 3-axis VMC's XY rapid, the same number
@@ -96,11 +104,18 @@ pub struct ToolRow {
     pub cut_mm: f64,
     /// Rapid travel, mm, from the cached paths.
     pub rapid_mm: f64,
+    /// Cutting minutes (feed and plunge moves, cycle dwells) - the
+    /// air-free part of `minutes` (#6108).
+    pub cut_min: f64,
+    /// Rapid minutes - the air time of `minutes` (#6108).
+    pub rapid_min: f64,
     /// Estimated run minutes: move times by the time law above,
     /// cycle dwells, plus [`TOOL_CHANGE_S`] per load of this tool.
     pub minutes: f64,
     /// Times this tool enters the spindle in this slice.
     pub changes: usize,
+    /// True when any operation on this row turns a rotary with no stated rate (#9207).
+    pub rotary_rate_missing: bool,
 }
 
 /// The tool list for one setup's slice of the program. `None` (and a
@@ -114,7 +129,7 @@ pub fn for_setup(world: &World, setup_name: Option<&str>) -> Vec<ToolRow> {
     rows(world, move |op| setup::rank(&order, op.setup.as_deref()) == want)
 }
 
-/// The whole-program roll-up: every operation, setup boundaries
+/// The whole-program roll-up: every operation that posts, setup boundaries
 /// included, changes counted across the full program order.
 #[must_use]
 pub fn program(world: &World) -> Vec<ToolRow> {
@@ -145,7 +160,7 @@ where
 {
     let mut out: Vec<ToolRow> = Vec::new();
     let mut prev_tool: Option<String> = None;
-    for (name, e) in setup::operation_order(world) {
+    for (name, e) in crate::active_program::active(world) {
         let Some(op) = model::operation_of(world, &e) else {
             continue; // is_operation said yes; a lost component skips, never panics
         };
@@ -171,12 +186,15 @@ where
         }
         prev_tool = Some(op.tool.clone());
         out[idx].ops.push(name);
-        if let Some(cache) = model::toolpath_of(world, &e) {
-            let (cut, rap, secs) = tally(&cache.path.moves, &cache.path.cycles);
+        // #6108: the one per-operation law, [`crate::op_time::cached`].
+        if let Some(t) = crate::op_time::cached(world, &e) {
             let row = &mut out[idx];
-            row.cut_mm += cut;
-            row.rapid_mm += rap;
-            row.minutes += secs / 60.0;
+            row.cut_mm += t.cut_mm;
+            row.rapid_mm += t.rapid_mm;
+            row.cut_min += t.cut_s / 60.0;
+            row.rapid_min += t.rapid_s / 60.0;
+            row.minutes += t.secs() / 60.0;
+            row.rotary_rate_missing |= t.rotary_rate_missing;
         }
     }
     // The change allowance last, so the travel sums above never pay
@@ -185,36 +203,69 @@ where
         row.minutes += row.changes as f64 * TOOL_CHANGE_S / 60.0;
         clamp_finite(&mut row.cut_mm);
         clamp_finite(&mut row.rapid_mm);
+        clamp_finite(&mut row.cut_min);
+        clamp_finite(&mut row.rapid_min);
         clamp_finite(&mut row.minutes);
     }
     out
 }
 
+/// The raw output of [`tally_with_machine`]: lengths (mm), times (s),
+/// and whether any cutting move turned a rotary axis whose rate is not
+/// stated in the machine file (#9099).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Tally {
+    pub cut_mm: f64,
+    pub rapid_mm: f64,
+    pub cut_s: f64,
+    pub rapid_s: f64,
+    pub rotary_rate_missing: bool,
+}
+
 /// The per-move law of the module header: cutting and rapid travel in
-/// mm, and the move/cycle time in seconds. Non-finite move lengths
+/// mm, and the cutting (move and dwell) and rapid times in seconds, as
+/// `(cut_mm, rapid_mm, cut_s, rapid_s)`. Non-finite move lengths
 /// contribute nothing (a corrupt cache reads as a shorter estimate
 /// plus a listed op, never as NaN).
-fn tally(moves: &[Move], cycles: &[Cycle]) -> (f64, f64, f64) {
+pub(crate) fn tally(moves: &[Move], cycles: &[Cycle]) -> (f64, f64, f64, f64) {
+    let t = tally_with_machine(moves, cycles, None);
+    (t.cut_mm, t.rapid_mm, t.cut_s, t.rapid_s)
+}
+
+/// [`tally`] with the mounted machine's rotary axis rates (#9099): a
+/// cutting move that turns a rotary axis takes the longer of its linear
+/// feed time and its rotary turn time at the stated rate.
+pub(crate) fn tally_with_machine(
+    moves: &[Move],
+    cycles: &[Cycle],
+    machine: Option<&Machine>,
+) -> Tally {
     let mut cut = 0.0f64;
     let mut rap = 0.0f64;
     let mut secs = 0.0f64;
+    let mut rap_secs = 0.0f64;
+    let mut rot = rotary::RotaryTracker::new(machine);
     for m in moves {
+        let rot_s = rot.step(m);
         let l = move_len(m);
-        if !l.is_finite() || l <= 0.0 {
-            continue;
-        }
+        let lin_ok = l.is_finite() && l > 0.0;
         match m.kind {
             MoveKind::Rapid => {
-                rap += l;
-                secs += l / RAPID_MM_S;
+                if lin_ok {
+                    rap += l;
+                    rap_secs += l / RAPID_MM_S;
+                }
             }
             MoveKind::Feed | MoveKind::Plunge => {
-                cut += l;
-                match m.feed {
-                    Some(f) if f.is_finite() && f > 0.0 => secs += 60.0 * l / f,
-                    // No usable feed where a feed belongs: the rapid
-                    // law, `sim::move_secs`' fallback, never zero.
-                    _ => secs += l / RAPID_MM_S,
+                let lin_s = if lin_ok {
+                    cut += l;
+                    feed_secs(l, m.feed)
+                } else {
+                    0.0
+                };
+                let dt = lin_s.max(rot_s);
+                if dt.is_finite() && dt > 0.0 {
+                    secs += dt;
                 }
             }
         }
@@ -224,7 +275,71 @@ fn tally(moves: &[Move], cycles: &[Cycle]) -> (f64, f64, f64) {
             secs += c.dwell;
         }
     }
-    (cut, rap, secs)
+    // #7235: a G83 peck returns to the depth already cut at rapid.
+    let re = deep_reapproach(moves, cycles);
+    cut -= re.0;
+    secs -= re.1;
+    rap += re.0;
+    rap_secs += re.0 / RAPID_MM_S;
+    Tally {
+        cut_mm: cut.max(0.0),
+        rapid_mm: rap,
+        cut_s: secs.max(0.0),
+        rapid_s: rap_secs,
+        rotary_rate_missing: rot.rotary_rate_missing(),
+    }
+}
+
+/// Seconds for `l` mm at the move's feed (mm/min). No usable feed where
+/// a feed belongs: the rapid law, `sim::move_secs`' fallback, never zero.
+fn feed_secs(l: f64, feed: Option<f64>) -> f64 {
+    match feed {
+        Some(f) if f.is_finite() && f > 0.0 => 60.0 * l / f,
+        _ => l / RAPID_MM_S,
+    }
+}
+
+/// #7235: the re-approach of each deep (G83) cycle, as `(mm, feed
+/// seconds)` that [`tally`] counted as feed. The chain feeds every peck
+/// from R; the control returns to the depth already cut at rapid and
+/// feeds only the new depth (RS-274 G83, LinuxCNC's G-code reference).
+/// A deep cycle that states the pecking group is not a G83: its chain
+/// feeds the advance stop and each chip-break hop, so it is skipped here.
+/// A peck's plunge in a deep cycle's moves (`first_move` up to the next
+/// cycle's) is re-approach above the deepest Z the cycle has reached.
+fn deep_reapproach(moves: &[Move], cycles: &[Cycle]) -> (f64, f64) {
+    let mut starts: Vec<usize> = cycles.iter().map(|c| c.first_move).collect();
+    starts.sort_unstable();
+    let (mut mm, mut s) = (0.0f64, 0.0f64);
+    for c in cycles.iter().filter(|c| c.kind == CycleKind::Deep && c.deep.is_none()) {
+        let end = starts
+            .iter()
+            .copied()
+            .find(|&f| f > c.first_move)
+            .unwrap_or(moves.len())
+            .min(moves.len());
+        let Some(span) = moves.get(c.first_move.min(end)..end) else {
+            continue;
+        };
+        let mut deepest = c.r_z;
+        for m in span {
+            let vertical = m.arc.is_none()
+                && (m.from.x - c.xy.x).abs() < 1e-6
+                && (m.from.y - c.xy.y).abs() < 1e-6
+                && (m.to.x - c.xy.x).abs() < 1e-6
+                && (m.to.y - c.xy.y).abs() < 1e-6;
+            if m.kind != MoveKind::Plunge || !vertical || m.to.z >= m.from.z {
+                continue;
+            }
+            let re = (m.from.z - deepest.max(m.to.z)).clamp(0.0, m.from.z - m.to.z);
+            if re.is_finite() && re > 0.0 {
+                mm += re;
+                s += feed_secs(re, m.feed);
+            }
+            deepest = deepest.min(m.to.z);
+        }
+    }
+    (mm, s)
 }
 
 /// A move's distance: exact arc length over Z, or the straight 3-D
@@ -276,3 +391,6 @@ fn clamp_finite(v: &mut f64) {
         *v = f64::MAX;
     }
 }
+
+#[cfg(test)]
+mod deep_tests; // #4095: the time of a chain with the pecking group

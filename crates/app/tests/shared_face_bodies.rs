@@ -16,6 +16,11 @@
 //! refusal (a closed shell welded to another along one vertical edge).
 
 use camcraft_app::mcp::Server;
+// #6123: the exact status word of a current operation row.
+#[path = "common/status_word.rs"]
+mod status_word;
+#[path = "shared_face_bodies/near_contact.rs"]
+mod near_contact; // #8062
 use serde_json::{Value, json};
 
 struct Client {
@@ -96,17 +101,40 @@ fn gate_problems(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The gouge depth (mm) that a finish-envelope finding states. The text has
+/// two forms (#7088): "...: <g> mm gouge, <r> mm rest", and the rest-only
+/// "...: <r> mm rest left at X.. Y.. (gouge <g> mm, inside tolerance)".
+/// An unknown form reads as infinite, so the caller's check fails.
+fn envelope_gouge_mm(msg: &str) -> f64 {
+    let rest_only = msg
+        .split("(gouge ")
+        .nth(1)
+        .and_then(|r| r.split(" mm").next())
+        .and_then(|n| n.trim().parse().ok());
+    let gouge_first = || {
+        msg.split(": ")
+            .nth(1)
+            .and_then(|r| r.split(" mm gouge").next())
+            .and_then(|n| n.trim().parse().ok())
+    };
+    rest_only.or_else(gouge_first).unwrap_or(f64::INFINITY)
+}
+
 #[test]
+#[ignore = "heavy lane (#1407 sample laid flat): 3D Pocket R1 and 3D Finish S1 on sample_ap214.step run past the 60 s debug budget (118-129 s on this host; 310-640 s in issue #6849 quick gates) - run with --release -- --ignored"]
 fn the_sample_laid_flat_generates_3d_finish_and_pocket_with_no_gouge() {
     let mut c = sample_job(true);
     let generated = c.ok("generate", json!({}));
     let st = statuses(&generated);
     assert_eq!(st.len(), 2, "{generated}");
     for (name, status, row) in &st {
-        assert_eq!(status, "ok", "{name} must generate: {row}");
+        assert!(!status.is_empty() && status != "failed", "{name} must generate: {row}");
         assert!(!row.contains("non-manifold") && !row.contains("machining parameters"), "{row}");
     }
     let v = c.ok("verify", json!({}));
+    for row in generated["generated"].as_array().into_iter().flatten() {
+        status_word::assert_word(row, &v);
+    }
     // The program's stock sim: nothing cut below the model.
     assert_eq!(v["gate"]["ok"], json!(true), "{v}");
     let problems = gate_problems(&v);
@@ -119,12 +147,82 @@ fn the_sample_laid_flat_generates_3d_finish_and_pocket_with_no_gouge() {
         assert_ne!(f["kind"], json!("gouge"), "{f}");
         if f["kind"] == json!("envelope") {
             let msg = f["message"].as_str().unwrap_or_default();
-            let mm: f64 = msg
-                .split(": ")
-                .nth(1)
-                .and_then(|r| r.split(" mm gouge").next())
-                .and_then(|n| n.trim().parse().ok())
-                .unwrap_or(f64::INFINITY);
+            let mm = envelope_gouge_mm(msg);
+            assert!(mm < 0.01, "envelope gouge {mm} mm: {msg}");
+        }
+    }
+}
+
+/// Fast quick-gate twin of `the_sample_laid_flat_generates_3d_finish_and_pocket_with_no_gouge`:
+/// three closed outward solids centered in the box stock where two overlapping lower
+/// solids share walls (`x = -8`, `y = -6`) and vertical edges so slicing triggers
+/// `slice_bodies::union_section`, followed by rest-aware 3D Pocket `R1`,
+/// 3D Finish `S1`, and `verify` no-gouge checks.
+#[test]
+fn the_stacked_shared_wall_solids_generate_3d_finish_and_pocket_with_no_gouge() {
+    use camcraft_app::geometry::{Point3, Triangle, cube, slice};
+    let mut facets: Vec<Triangle> = Vec::new();
+    for (p0, p1) in [
+        (Point3::new(-8.0, -6.0, 0.0), Point3::new(4.0, 6.0, 4.0)),
+        (Point3::new(-8.0, -6.0, 0.0), Point3::new(8.0, 2.0, 4.0)),
+        (Point3::new(-6.0, -4.0, 4.0), Point3::new(2.0, 0.0, 6.0)),
+    ] {
+        facets.extend(cube(p0, p1).facets.iter().copied());
+    }
+    // Confirm the horizontal band hits the union fallback (L-shape area 176 > 144).
+    let section = slice::slice(&facets, 2.0).expect("shared-wall solids slice via union fallback");
+    assert!(section.area() > 144.0 + 1e-3, "expected union section area > 144, got {}", section.area());
+
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = TempDir(std::env::temp_dir().join(format!("camcraft-6849-{}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).expect("temp dir");
+    let path = dir.0.join("stacked_shared_wall.stl");
+    let mut stl = String::from("solid stacked\n");
+    for t in &facets {
+        stl.push_str("facet normal 0 0 0\nouter loop\n");
+        for p in [t.a, t.b, t.c] {
+            stl.push_str(&format!("vertex {} {} {}\n", p.x, p.y, p.z));
+        }
+        stl.push_str("endloop\nendfacet\n");
+    }
+    stl.push_str("endsolid stacked\n");
+    std::fs::write(&path, stl).expect("write stl");
+
+    let mut c = Client::new();
+    c.ok("import_model", json!({ "path": path.to_string_lossy(), "name": "stacked" }));
+    drop(dir);
+    c.ok("set_stock", json!({ "box": { "dx": 22.0, "dy": 18.0, "dz": 7.0 } }));
+    c.ok("add_tool", json!({ "catalog": "BN-0600" }));
+    c.ok("add_tool", json!({ "catalog": "EM-0600-4FL" }));
+    c.ok("add_operation", json!({ "kind": "pocket3d", "tool": "EM-0600-4FL", "name": "R1", "source": "stacked" }));
+    c.ok("add_operation", json!({ "kind": "finish3d", "tool": "BN-0600", "name": "S1", "source": "stacked" }));
+
+    let generated = c.ok("generate", json!({}));
+    let st = statuses(&generated);
+    assert_eq!(st.len(), 2, "{generated}");
+    for (name, status, row) in &st {
+        assert!(!status.is_empty() && status != "failed", "{name} must generate: {row}");
+        assert!(!row.contains("non-manifold") && !row.contains("machining parameters"), "{row}");
+    }
+    let v = c.ok("verify", json!({}));
+    for row in generated["generated"].as_array().into_iter().flatten() {
+        status_word::assert_word(row, &v);
+    }
+    assert!(v["gate"]["skipped"].is_null(), "verify gate skipped: {v}");
+    assert!(v["gate"]["not_judged"].is_null(), "stock sim did not judge: {v}");
+    assert_eq!(v["gate"]["ok"], json!(true), "{v}");
+    let problems = gate_problems(&v);
+    assert!(problems.iter().all(|p| !p.starts_with("gouge")), "no gouge: {problems:?}\n{v}");
+    for f in v["findings"].as_array().into_iter().flatten() {
+        assert_ne!(f["kind"], json!("gouge"), "{f}");
+        if f["kind"] == json!("envelope") {
+            let msg = f["message"].as_str().unwrap_or_default();
+            let mm = envelope_gouge_mm(msg);
             assert!(mm < 0.01, "envelope gouge {mm} mm: {msg}");
         }
     }

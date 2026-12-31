@@ -74,7 +74,7 @@ impl Fixture {
         let verdict = self.run(&["gate-verdict", logs.to_str().unwrap()]);
         assert_eq!(verdict.status.code(), Some(1), "{verdict:?}");
         let text = String::from_utf8_lossy(&verdict.stdout);
-        assert!(text.contains("Batch gate verdict: RED"), "{text}");
+        assert!(text.contains("Gate verdict: RED"), "{text}");
         assert!(text.contains("the other steps did not run"), "{text}");
         let run = fs::read_dir(logs).unwrap().next().unwrap().unwrap().path();
         let record = fs::read_to_string(run.join("lane-result.tsv")).unwrap();
@@ -131,6 +131,6 @@ fn an_empty_lane_record_cannot_give_a_green_verdict() {
     let verdict = fixture.run(&["gate-verdict", records.to_str().unwrap()]);
     assert_eq!(verdict.status.code(), Some(1), "{verdict:?}");
     let text = String::from_utf8_lossy(&verdict.stdout);
-    assert!(text.contains("Batch gate verdict: RED"), "{text}");
+    assert!(text.contains("Gate verdict: RED"), "{text}");
     assert!(text.contains("empty lane is incomplete"), "{text}");
 }

@@ -28,29 +28,17 @@ pub(super) fn each_theme() -> [(&'static str, Tokens); 2] {
 }
 
 #[test]
-fn each_theme_has_the_ribbon_rows_of_the_table_or_larger() {
-    for (name, t) in each_theme() {
-        assert!(t.ribbon_tab_h >= 24.0, "{name}: tab row {}", t.ribbon_tab_h);
-        assert!(t.ribbon_cell_top_gap >= 4.0, "{name}: cell top gap");
-        assert!(t.ribbon_caption_gap >= 8.0, "{name}: caption gap");
-        assert!(t.ribbon_caption_row_h >= 18.0, "{name}: caption row");
-        assert!(t.ribbon_bottom_gap >= 4.0, "{name}: bottom gap");
-        assert!(ribbon_h(&t) >= 88.0, "{name}: ribbon {} px", ribbon_h(&t));
-    }
-}
-
-#[test]
 fn tab_text_and_caption_text_fit_their_rows_in_each_theme() {
     for (name, t) in each_theme() {
-        // One tab line with 4 px clear above and below.
-        assert!(t.ribbon_tab_h >= line_h(t.font_label) + 8.0, "{name}: tab text does not fit its row");
+        // One line of the folded row with 4 px clear above and below.
+        assert!(t.ribbon_tab_h >= line_h(t.font_label) + 8.0, "{name}: the folded row does not fit its text");
         // One caption line with 2 px clear above and below.
         assert!(t.ribbon_caption_row_h >= line_h(t.font_caption) + 4.0, "{name}: caption text does not fit its row");
         // The caption row starts clear of the button label under the glyph.
         let label_bottom = t.glyph_px + 2.0 + line_h(t.font_label);
         assert!(t.cell_h + t.ribbon_caption_gap >= label_bottom + 2.0, "{name}: caption touches the button label");
-        // The rows stack inside the strip: the sum is the ribbon height.
-        let rows_end = t.ribbon_tab_h + t.ribbon_cell_top_gap + t.cell_h + t.ribbon_caption_gap + t.ribbon_caption_row_h;
+        // The rows stack inside the open ribbon: the sum is its height.
+        let rows_end = t.ribbon_cell_top_gap + t.cell_h + t.ribbon_caption_gap + t.ribbon_caption_row_h;
         assert!((ribbon_h(&t) - (rows_end + t.ribbon_bottom_gap)).abs() < f32::EPSILON, "{name}: stray ribbon space");
     }
 }
@@ -77,17 +65,15 @@ fn a_theme_with_unreadable_ribbon_ink_is_refused() {
 
 #[test]
 fn ribbon_text_rows_stack_top_to_bottom() {
-    let mut h = shell_harness();
+    let mut h = Harness::builder().with_size(Vec2::new(1920.0, 1080.0)).build_ui_state(frame, ShellUi::seeded());
     h.run_steps(3);
     let texts = painted(&h);
-    let find = |want: &str| texts.iter().find(|(t, _)| t == want).map(|(_, p)| *p);
-    let tab_caption = crate::machine_modes::MACHINE_MODES[0].1.to_uppercase();
-    let tab = find(&tab_caption).expect("the first machine tab paints its caption");
-    let new = find("New").expect("the New cell paints its label");
-    let caption = find("FILE").expect("the FILE caption paints");
+    // The group labels paint after the application bar's menus of the same names.
+    let find = |want: &str| texts.iter().rev().find(|(t, _)| t == want).map(|(_, p)| *p);
+    let face = find("Face").expect("the Face button paints its label");
+    let caption = find("2D").expect("the 2D group label paints");
     let pal = theme::current();
-    assert!(new.y - tab.y >= line_h(pal.font_label), "tab text runs into the button labels");
-    assert!(caption.y - new.y >= line_h(pal.font_label) + 2.0, "caption touches the button label");
+    assert!(caption.y - face.y >= line_h(pal.font_label) + 2.0, "caption touches the button label");
 }
 
 
@@ -131,15 +117,15 @@ mod issue_2064_pins {
         }
     }
 
-    fn apply_geom(h: &mut egui_kittest::Harness<'static, super::super::ShellUi>, tag: &str, geom: &str) -> TempTheme {
+    fn apply_geom(h: &mut crate::egui_app::test_harness::Harness<'static, super::super::ShellUi>, tag: &str, geom: &str) -> TempTheme {
         let f = TempTheme::write(tag, geom);
         let p = f.0.to_string_lossy().into_owned();
-        theme_set(&h.state_mut().state.world, &ThemeRef::File(p));
+        theme_set(&mut h.state_mut().state.session_prefs, &ThemeRef::File(p));
         h.run_steps(3);
         f
     }
 
-    fn find_text_x(h: &egui_kittest::Harness<'static, super::super::ShellUi>, needle: &str) -> f32 {
+    fn find_text_x(h: &crate::egui_app::test_harness::Harness<'static, super::super::ShellUi>, needle: &str) -> f32 {
         super::super::structural::painted(h)
             .into_iter()
             .find(|(text, _)| text == needle)
@@ -148,28 +134,12 @@ mod issue_2064_pins {
             .x
     }
 
-    fn walk_accent_lines(shape: &egui::Shape, accent: egui::Color32, out: &mut Vec<f32>) {
-        match shape {
-            egui::Shape::LineSegment { points, stroke }
-                if stroke.color == accent && points[0].y < 60.0 && (points[0].y - points[1].y).abs() < 1.0 =>
-            {
-                out.push(stroke.width);
-            }
-            egui::Shape::Vec(v) => {
-                for s in v {
-                    walk_accent_lines(s, accent, out);
-                }
-            }
-            _ => {}
-        }
-    }
-
     fn walk_status_rects(
         shape: &egui::Shape,
         center_y: f32,
         width: f32,
         strip_fill: egui::Color32,
-        out: &mut Vec<f32>,
+        out: &mut Vec<(f32, f32)>,
     ) {
         match shape {
             egui::Shape::Rect(r)
@@ -179,7 +149,7 @@ mod issue_2064_pins {
                     && r.rect.height() >= 8.0
                     && r.rect.height() <= 120.0 =>
             {
-                out.push(r.rect.height());
+                out.push((r.rect.top(), r.rect.height()));
             }
             egui::Shape::Vec(v) => {
                 for s in v {
@@ -190,14 +160,15 @@ mod issue_2064_pins {
         }
     }
 
-    fn bottom_strip_height(h: &egui_kittest::Harness<'static, super::super::ShellUi>) -> f32 {
+    fn bottom_strip_height(h: &crate::egui_app::test_harness::Harness<'static, super::super::ShellUi>) -> f32 {
         let cr = h.ctx.content_rect();
-        let strip_fill: egui::Color32 = super::super::theme::current().strip_fill();
+        // #5233: the status strip is on the panel ground (`ink`), as in revD.
+        let strip_fill: egui::Color32 = super::super::theme::current().ink;
         let mut heights = Vec::new();
         for c in &h.output().shapes {
             walk_status_rects(&c.shape, cr.center().y, cr.width(), strip_fill, &mut heights);
         }
-        heights.into_iter().next().expect("status strip background rect must paint")
+        heights.into_iter().max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, h)| h).expect("status strip background rect must paint")
     }
 
     #[test]
@@ -224,100 +195,46 @@ mod issue_2064_pins {
         let _t3 = apply_geom(&mut h, "status_h_direct", r#""status_h": 42.0"#);
         let explicit_strip = bottom_strip_height(&h);
         assert!(
-            (explicit_strip - base_strip - 20.0).abs() <= 1.5,
-            "status_h=42 should grow status bar by 20px from 22 (delta = {})",
+            (explicit_strip - base_strip - 18.0).abs() <= 1.5,
+            "status_h=42 should grow status bar by 18px from 24 (delta = {})",
             explicit_strip - base_strip
         );
 
-        theme_set(&h.state_mut().state.world, &ThemeRef::Dark);
+        theme_set(&mut h.state_mut().state.session_prefs, &ThemeRef::Dark);
         h.run_steps(2);
     }
 
     #[test]
-    fn ribbon_tabs_follow_theme_spacing_pad_gap_and_stroke() {
+    fn the_machine_type_button_follows_theme_pad_and_gap() {
+        // The machine type button stands left of the Setup group. Its
+        // padding is `ribbon_tab_pad_x` (half on each side of its text, half
+        // again after its mark), and `ribbon_tab_gap` stands between the
+        // button and the group.
         let _g = super::super::snapshot_guard();
         let mut h = super::super::shell_harness();
         h.run_steps(3);
-        let base_milling = find_text_x(&h, "MILLING");
-        let base_turning = find_text_x(&h, "TURNING");
-
-        let _t1 = apply_geom(&mut h, "tab_inset", r#""item_spacing_x": 20.0"#);
-        let inset_milling = find_text_x(&h, "MILLING");
+        let base_mode = find_text_x(&h, "Milling");
+        let base_setup = find_text_x(&h, "Setup");
+        let _t2 = apply_geom(&mut h, "tab_metrics", r#""ribbon_tab_pad_x": 22.0, "ribbon_tab_gap": 10.0"#);
+        let pad_mode = find_text_x(&h, "Milling");
+        let pad_setup = find_text_x(&h, "Setup");
+        let dt = crate::egui_app::theme::Tokens::DARK;
+        let want_mode = (22.0 - dt.ribbon_tab_pad_x) * 0.5;
         assert!(
-            (inset_milling - base_milling - 12.0).abs() <= 1.5,
-            "increasing item_spacing_x from 8 to 20 must shift first tab right by 12px (got {})",
-            inset_milling - base_milling
+            (pad_mode - base_mode - want_mode).abs() <= 1.5,
+            "ribbon_tab_pad_x 22 must shift the mode text right by {want_mode}px (got {})",
+            pad_mode - base_mode
         );
-
-        let _t2 = apply_geom(
-            &mut h,
-            "tab_metrics",
-            r#""ribbon_tab_pad_x": 22.0, "ribbon_tab_gap": 10.0, "ribbon_tab_stroke": 5.0"#,
-        );
-        let pad_milling = find_text_x(&h, "MILLING");
-        let pad_turning = find_text_x(&h, "TURNING");
-        let pitch_delta = (pad_turning - pad_milling) - (base_turning - base_milling);
+        let want_setup = (22.0 - dt.ribbon_tab_pad_x) * 1.5 + (10.0 - dt.ribbon_tab_gap);
         assert!(
-            (pad_milling - base_milling - 10.0).abs() <= 1.5,
-            "increasing ribbon_tab_pad_x from 12 to 22 must shift centered MILLING right by 10px (got {})",
-            pad_milling - base_milling
+            (pad_setup - base_setup - want_setup).abs() <= 1.5,
+            "pad_x and gap must shift the Setup group right by {want_setup}px (got {})",
+            pad_setup - base_setup
         );
-        assert!(
-            (pitch_delta - 28.0).abs() <= 1.5,
-            "pad_x +10/side and gap +8 must widen tab pitch by 28px (got {pitch_delta})"
-        );
-
-        let accent = super::super::theme::Tokens::DARK.accent;
-        let mut widths = Vec::new();
-        for c in &h.output().shapes {
-            walk_accent_lines(&c.shape, accent, &mut widths);
-        }
-        assert!(
-            widths.iter().any(|w| (*w - 5.0).abs() <= 0.1),
-            "active tab underline stroke must read ribbon_tab_stroke=5.0, got {widths:?}"
-        );
-
-        theme_set(&h.state_mut().state.world, &ThemeRef::Dark);
+        theme_set(&mut h.state_mut().state.session_prefs, &ThemeRef::Dark);
         h.run_steps(2);
     }
 }
-#[derive(Clone, Copy)]
-struct CaptionProbe {
-    font_caption: f32,
-    painted: bool,
-}
-
-fn caption_job(shape: &egui::Shape) -> Option<std::sync::Arc<egui::text::LayoutJob>> {
-    match shape {
-        egui::Shape::Text(t) if t.galley.text() == "GROUP" => Some(t.galley.job.clone()),
-        egui::Shape::Vec(v) => v.iter().find_map(caption_job),
-        _ => None,
-    }
-}
-
-fn painted_caption_size(font_caption: f32) -> f32 {
-    let strip = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(400.0, 120.0));
-    let mut h = Harness::builder()
-        .with_size(strip.size())
-        .build_ui_state(
-            move |ui, st: &mut CaptionProbe| {
-                let mut t = Tokens::DARK;
-                t.font_caption = st.font_caption;
-                st.painted = super::super::painted::caption(ui, 200.0, 360.0, "Group", strip, &t, 12.0);
-            },
-            CaptionProbe { font_caption, painted: false },
-        );
-    h.run();
-    assert!(h.state().painted, "caption must fit inside 360 px span");
-    let job = h
-        .output()
-        .shapes
-        .iter()
-        .find_map(|c| caption_job(&c.shape))
-        .expect("GROUP caption galley painted");
-    job.sections[0].format.font_id.size
-}
-
 #[test]
 fn builtin_caption_font_fits_caption_row() {
     for (name, t) in [("DARK", Tokens::DARK), ("LIGHT", Tokens::LIGHT)] {
@@ -330,17 +247,23 @@ fn builtin_caption_font_fits_caption_row() {
     }
 }
 
+/// #9760: at 1280 and at 1366 points the machine type button and the three
+/// Run buttons stand whole in the window, and the button does not overlap the
+/// first group.
 #[test]
-fn caption_uses_font_caption_token() {
-    assert_eq!(painted_caption_size(16.0), 16.0);
-    assert_eq!(painted_caption_size(7.0), 7.0);
-}
-
-#[test]
-fn caption_clamps_out_of_range_font_caption() {
-    let lo = crate::egui_app::theme::clamp::FONT.0;
-    let hi = crate::egui_app::theme::clamp::FONT.1;
-    assert_eq!(painted_caption_size(1.0), lo);
-    assert_eq!(painted_caption_size(100.0), hi);
-    assert_eq!(painted_caption_size(f32::NAN), lo);
+fn the_machine_type_button_and_the_run_buttons_are_whole_at_1280_and_1366() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    for width in [1280.0_f32, 1366.0] {
+        let mut h = Harness::builder().with_size(Vec2::new(width, 768.0)).build_ui_state(frame, ShellUi::seeded());
+        h.run_steps(4);
+        let mode = h.get_by_role_and_label(Role::Button, &format!("{}: Milling", super::super::panes::MODE_NAME)).rect();
+        assert!(mode.left() >= 0.0 && mode.width() > 20.0, "{width}: the button is whole: {mode:?}");
+        let setup = h.get_by_role_and_label(Role::Button, "Setup").rect();
+        assert!(mode.right() <= setup.left() + 1.0, "{width}: the button {mode:?} is left of Setup {setup:?}");
+        for run in ["Generate", "Simulate", "Post"] {
+            let r = h.query_all_by_label(run).filter_map(|n| n.accesskit_node().bounding_box()).map(|b| egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32))).find(|r| r.width() > 20.0).unwrap_or_else(|| panic!("{width}: the {run} button"));
+            assert!(r.right() <= width && r.width() > 20.0, "{width}: {run} is whole: {r:?}");
+        }
+    }
 }

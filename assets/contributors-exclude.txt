@@ -1,0 +1,2 @@
+# GitHub logins to omit from Settings > About, one per line.
+# Logins match without regard to case. Lines that start with # are comments.

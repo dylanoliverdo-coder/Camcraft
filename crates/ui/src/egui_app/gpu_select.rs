@@ -94,17 +94,28 @@ fn type_rank(t: wgpu::DeviceType) -> u8 {
     }
 }
 
+/// PCI vendor id of AMD, as wgpu reports it for the GPU on DXGI and Vulkan.
+const AMD_VENDOR: u32 = 0x1002;
+
 /// The platform's native presentation API first: on Windows DX12 presents
-/// through DXGI on hybrid laptops without a Vulkan cross-adapter blit.
-fn backend_rank(b: wgpu::Backend) -> u8 {
-    let native = if cfg!(target_os = "windows") {
+/// through DXGI on hybrid laptops without a Vulkan cross-adapter blit (#74).
+/// One exception (#8396): an integrated AMD adapter on Windows is tried on
+/// Vulkan before Direct3D 12. A missing vendor id keeps the native order.
+/// `os` is `std::env::consts::OS`, so the Windows order has a test on any host.
+fn backend_rank_for(desc: &AdapterDesc, os: &str) -> u8 {
+    let amd_igpu = os == "windows"
+        && desc.device_type == wgpu::DeviceType::IntegratedGpu
+        && desc.vendor == AMD_VENDOR;
+    let native = if amd_igpu {
+        wgpu::Backend::Vulkan
+    } else if os == "windows" {
         wgpu::Backend::Dx12
-    } else if cfg!(any(target_os = "macos", target_os = "ios")) {
+    } else if os == "macos" || os == "ios" {
         wgpu::Backend::Metal
     } else {
         wgpu::Backend::Vulkan
     };
-    match b {
+    match desc.backend {
         b if b == native => 0,
         wgpu::Backend::Vulkan | wgpu::Backend::Dx12 | wgpu::Backend::Metal => 1,
         wgpu::Backend::Gl => 2,
@@ -118,16 +129,47 @@ pub fn wanted(desc: &AdapterDesc, want: &str) -> bool {
     !w.is_empty() && desc.name.to_ascii_lowercase().contains(&w)
 }
 
+/// The log hint for an automatic choice that is a discrete GPU while another
+/// real GPU that can present to this window exists. On Linux, some Wayland
+/// compositors fail to import frames from a GPU that drives no monitor (KWin
+/// 6.8 with a discrete Intel Arc on a desktop, #6622) and the desktop can
+/// misbehave; the hint names the `--gpu` way out. It changes nothing about
+/// the choice. `None` when there is nothing to say.
+pub fn multi_gpu_hint(chosen: &AdapterDesc, seen: &[AdapterDesc]) -> Option<String> {
+    if chosen.device_type != wgpu::DeviceType::DiscreteGpu {
+        return None;
+    }
+    let other = seen.iter().find(|a| {
+        a.surface_ok
+            && !a.same_gpu(chosen)
+            && matches!(a.device_type, wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu)
+    })?;
+    Some(format!(
+        "gpu: drawing on the discrete \"{}\"; if the window or the desktop misbehaves, start with --gpu \"{}\" (or set CAMCRAFT_GPU) to draw on that GPU instead",
+        chosen.name, other.name
+    ))
+}
+
 /// The order to try adapters in (indices into `adapters`), plus a note for
 /// every adapter left out. Order: a user-named adapter, then the GPU wgpu's
 /// HighPerformance request answered with (on its best backend), then every
 /// other surface-compatible adapter - discrete, integrated, virtual,
-/// other, cpu - native backend first, enumeration order last. Adapters
-/// that cannot present to the window are skipped by name.
+/// other, cpu - native backend first (Vulkan first for an integrated AMD
+/// adapter on Windows), enumeration order last. Adapters that cannot
+/// present to the window are skipped by name.
 pub fn order(
     adapters: &[AdapterDesc],
     want: Option<&str>,
     high_perf: Option<&AdapterDesc>,
+) -> (Vec<usize>, Vec<String>) {
+    order_on(adapters, want, high_perf, std::env::consts::OS)
+}
+
+fn order_on(
+    adapters: &[AdapterDesc],
+    want: Option<&str>,
+    high_perf: Option<&AdapterDesc>,
+    os: &str,
 ) -> (Vec<usize>, Vec<String>) {
     let mut notes = Vec::new();
     let mut idx: Vec<usize> = Vec::new();
@@ -152,7 +194,7 @@ pub fn order(
         let a = &adapters[i];
         let user = !want.is_some_and(|w| wanted(a, w));
         let hp = !high_perf.is_some_and(|h| h.same_gpu(a));
-        (user, hp, type_rank(a.device_type), backend_rank(a.backend), i)
+        (user, hp, type_rank(a.device_type), backend_rank_for(a, os), i)
     });
     (idx, notes)
 }
@@ -213,6 +255,19 @@ pub fn refusal(failures: &[String], skipped: &[String]) -> String {
     }
     s.push_str("; try --gpu-backend dx12, --gpu-backend vulkan or --gpu-backend gl");
     s
+}
+
+/// #8320: the line to log when a backend the user asked for was not the one
+/// that answered; `None` when nothing was asked for or it was used.
+pub fn backend_fallback_note(pick: &super::gpu::GpuPick, used: wgpu::Backend) -> Option<String> {
+    let super::gpu::GpuPick::Prefer(asked) = *pick else { return None };
+    (asked != used).then(|| {
+        format!(
+            "gpu: the {} backend was asked for (--gpu-backend / CAMCRAFT_GPU_BACKEND) but was not used; using {} instead",
+            super::gpu::backend_name(asked),
+            super::gpu::backend_name(used)
+        )
+    })
 }
 
 #[cfg(test)]

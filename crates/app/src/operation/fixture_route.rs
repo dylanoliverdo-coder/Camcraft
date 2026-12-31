@@ -123,7 +123,7 @@ pub fn plan_links(
             }
         }
     }
-    let mut out = splice(path, swaps);
+    let (mut out, _) = splice(path, swaps);
     if let Some((a, h, k)) = first {
         let name = steel.boxes.get(k).map_or("?", |(n, _)| n.as_str());
         out.notes.push(format!(
@@ -145,7 +145,7 @@ pub fn plan_links(
 /// The planner reads only upright, C-flat paths with no record whose
 /// indices it would have to carry (a canned cycle's holes are posted
 /// as the cycle, not as these moves).
-fn routable(path: &Toolpath) -> bool {
+pub(super) fn routable(path: &Toolpath) -> bool {
     path.cycles.is_empty()
         && path.threads.is_empty()
         && path.probes.is_empty()
@@ -156,7 +156,7 @@ fn routable(path: &Toolpath) -> bool {
 }
 
 /// Every maximal run `i..=j` of straight rapids.
-fn rapid_runs(path: &Toolpath) -> Vec<(usize, usize)> {
+pub(super) fn rapid_runs(path: &Toolpath) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut start = None;
     for (k, m) in path.moves.iter().enumerate() {
@@ -208,6 +208,14 @@ fn plan(run: &[Move], steel: &LinkSteel<'_>) -> Plan {
         h = cap.max(own_top);
     }
     let h = lattice(h);
+    Plan::Raised(up_across_down(run, h), h, k_top)
+}
+
+/// The link of `run` at the height `h`: straight up, across, and straight
+/// down to its own end point.
+pub(super) fn up_across_down(run: &[Move], h: f64) -> Vec<Move> {
+    let (Some(&like), Some(last)) = (run.first(), run.last()) else { return Vec::new() };
+    let (a, b) = (like.from, last.to);
     let rapid = |from: Point3, to: Point3| {
         Move::new(MoveKind::Rapid, from, to, None).attach_axis(like.axis)
     };
@@ -222,18 +230,17 @@ fn plan(run: &[Move], steel: &LinkSteel<'_>) -> Plan {
     if b.z < h {
         moves.push(rapid(moves.last().map_or(a, |m| m.to), b));
     }
-    let moves = moves.into_iter().map(|m| match like.rotary {
-        Some(c) => m.with_rotary(c),
-        None => m,
-    });
-    Plan::Raised(moves.collect(), h, k_top)
+    let turned = |m: Move| like.rotary.map_or(m, |c| m.with_rotary(c));
+    moves.into_iter().map(turned).collect()
 }
 
 /// `path` with each `i..=j` replaced, compensated spans re-indexed (no
-/// span overlaps a replaced run - those runs were skipped).
-fn splice(mut path: Toolpath, swaps: Vec<(usize, usize, Vec<Move>)>) -> Toolpath {
+/// span overlaps a replaced run - those runs were skipped), and the new
+/// index of each old move (in a replaced run: of the first new one).
+pub(super) fn splice(mut path: Toolpath, swaps: Vec<(usize, usize, Vec<Move>)>) -> (Toolpath, Vec<usize>) {
     if swaps.is_empty() {
-        return path;
+        let same = (0..path.moves.len()).collect();
+        return (path, same);
     }
     let old = std::mem::take(&mut path.moves);
     let mut index = vec![0usize; old.len()];
@@ -265,5 +272,5 @@ fn splice(mut path: Toolpath, swaps: Vec<(usize, usize, Vec<Move>)>) -> Toolpath
         c.last = index.get(c.last).copied().unwrap_or(c.last);
     }
     path.moves = moves;
-    path
+    (path, index)
 }

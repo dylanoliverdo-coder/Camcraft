@@ -3,12 +3,12 @@
 //! the plane by its Z - with the planner's reason. Our own regression;
 //! no vendor material consulted.
 
-use super::{Seam, plan_level, rings_tag};
+use super::{Seam, air_at, plan_level, rings_tag};
 use crate::cl::{MoveKind, PathBuilder};
 use crate::entry::Entry3D;
 use crate::geo2d::{Loop, Point2, Region};
 use crate::geometry::Point3;
-use crate::machining2d::PocketStrategy;
+use crate::machining2d::{PassStart, PocketStrategy, plan_passes, rings_fallbacks};
 use crate::machining3d::Pocket3DParams;
 
 /// A 4 mm channel round a 70 x 60 core (adaptive_band's user band
@@ -47,7 +47,7 @@ fn params(z: f64) -> Pocket3DParams {
 /// The level's notes and whether the HSM plan planned it.
 fn plan(z: f64, seam: Option<&Seam>) -> (Vec<String>, bool, usize) {
     let mut b = PathBuilder::new(Point3::new(0.0, 0.0, z + 5.0));
-    let lp = match plan_level(&mut b, &channel(), &params(z), z, z + 1.0, false, false, seam, None) {
+    let lp = match plan_level(&mut b, &channel(), &params(z), z, z + 1.0, false, false, seam, None, None) {
         Ok(lp) => lp,
         Err(e) => panic!("the level is cut: {e}"),
     };
@@ -81,7 +81,7 @@ fn a_refused_level_counts_as_one_rings_fallback() {
     let (notes, hsm, _) = plan(-2.0, None);
     assert!(!hsm, "{notes:?}");
     assert_eq!(crate::machining2d::rings_fallbacks(&notes), 1, "{notes:?}");
-    let kept = ["adaptive: the level is entered by a plunge in the air outside the stock".to_owned()];
+    let kept = [super::AIR_ENTRY.to_owned()];
     assert_eq!(crate::machining2d::rings_fallbacks(&kept), 0);
 }
 
@@ -95,7 +95,8 @@ fn a_developed_level_the_seam_cuts_is_named_by_its_radius() {
     assert!(notes.iter().any(|n| n.starts_with(super::SEAM_RINGS) && n.ends_with(&tag)), "{notes:?}");
 }
 
-/// Issue #2468: the air-entry note must follow the tool entry law.
+/// Issue #2468: the air-entry note must follow the tool entry law - and
+/// the law lets every tool take the air entry, so every tool gets it.
 #[test]
 fn air_entry_note_matches_center_cutting_tool() {
     let pt = |x, y| Point2::new(x, y);
@@ -107,9 +108,10 @@ fn air_entry_note_matches_center_cutting_tool() {
         let mut p = params(-2.0);
         p.links.approach.center_cutting = center_cutting;
         let mut b = PathBuilder::approached(Point3::new(0.0, 0.0, p.clearance_z));
-        let lp = plan_level(&mut b, &center, &p, -2.0, 1.0, false, false, None, Some(&stock))
+        let lp = plan_level(&mut b, &center, &p, -2.0, 1.0, false, false, None, Some(&stock), Some(&stock))
             .expect("air-side HSM plan");
         assert!(lp.hsm && lp.air_entry, "fixture must plan an air entry");
+        assert!(air_at(&mut b, lp.air_entry, Some(&stock), lp.passes[0][0], p.tool_diameter * 0.5), "the plan's own start is in the air");
         b.push(MoveKind::Plunge, Point3::new(0.0, 0.0, -2.0), Some(p.plunge_feed));
         let path = b.finish();
         assert_eq!(path.moves[0].kind, MoveKind::Rapid, "air-entry fixture must obey the approach law");
@@ -117,7 +119,70 @@ fn air_entry_note_matches_center_cutting_tool() {
         assert_eq!(path.moves[0].to, Point3::new(0.0, 0.0, p.clearance_z));
         assert!(path.is_chained());
         let notes = path.notes;
-        assert_eq!(notes.iter().any(|n| n == super::AIR_ENTRY), center_cutting,
+        assert!(notes.iter().any(|n| n == super::AIR_ENTRY),
             "air-entry note must match the entry law for center_cutting={center_cutting}: {notes:?}");
+    }
+}
+
+/// #5173: a pick can seat the level's start off the plan's air point. The
+/// air entry is proved again at the seated start, and not said when the
+/// disc there meets the stock.
+#[test]
+fn an_air_entry_is_proved_at_the_seated_start() {
+    let pt = |x, y| Point2::new(x, y);
+    let stock = Region::new(vec![Loop::new(vec![
+        pt(-10.0, -10.0), pt(10.0, -10.0), pt(10.0, 10.0), pt(-10.0, 10.0),
+    ]).expect("stock loop")]).expect("stock region");
+    let mut b = PathBuilder::approached(Point3::new(0.0, 0.0, 10.0));
+    assert!(!air_at(&mut b, true, Some(&stock), pt(8.0, 0.0), 5.0), "a start whose disc meets the stock is no air entry");
+    assert!(!air_at(&mut b, false, Some(&stock), pt(16.0, 0.0), 5.0), "nor is one that the plan did not make");
+    assert!(b.finish().notes.iter().all(|n| n != super::AIR_ENTRY), "and the note is not said");
+    let mut b = PathBuilder::approached(Point3::new(0.0, 0.0, 10.0));
+    assert!(air_at(&mut b, true, Some(&stock), pt(16.0, 0.0), 5.0), "a planned start clear of the stock is");
+    assert!(b.finish().notes.iter().any(|n| n == super::AIR_ENTRY));
+}
+
+/// The planar level of `channel()` under `start`: its ring passes and
+/// its notes. The HSM plan refuses the channel, so the rings cut it.
+fn fallen(start: PassStart) -> (Vec<Vec<Point2>>, Vec<String>) {
+    let z = -2.0;
+    let p = Pocket3DParams { pass_start: start, ..params(z) };
+    let mut b = PathBuilder::new(Point3::new(0.0, 0.0, z + 5.0));
+    let lp = match plan_level(&mut b, &channel(), &p, z, z + 1.0, false, false, None, None, None) {
+        Ok(lp) => lp,
+        Err(e) => panic!("{start:?}: the level is cut: {e}"),
+    };
+    assert!(!lp.hsm && !lp.air_entry, "{start:?}: the rings cut the level, with no stock outline to enter from");
+    (lp.passes, b.finish().notes)
+}
+
+/// How far `q` stands inside the outer edge of `channel()`: 0 on that
+/// edge, 4 on the edge of its hole.
+fn depth(q: Point2) -> f64 {
+    (q.x + 9.0).min(69.0 - q.x).min(q.y + 9.0).min(59.0 - q.y)
+}
+
+/// #3616 (moved to #3754): a level that the HSM plan hands to the Offset
+/// rings takes the level's start side. Outside starts on the outer edge
+/// and ends on the hole; Inside starts on the hole and ends on the outer
+/// edge. Auto keeps the rings of the fallback byte for byte.
+#[test]
+fn a_fallback_level_orders_its_rings_from_the_start_side() {
+    let (auto, auto_notes) = fallen(PassStart::Auto);
+    let step = crate::load::load_step(10.0, crate::load::DEFAULT_OPTIMAL_LOAD);
+    let Ok(old) = plan_passes(&channel(), step, true, PocketStrategy::OffsetRings) else { panic!("the Auto rings") };
+    assert_eq!(auto, old, "Auto keeps the fallback's own rings");
+    assert_eq!(rings_fallbacks(&auto_notes), 1, "{auto_notes:?}");
+    for (start, first, last) in [(PassStart::Outside, 0.0, 4.0), (PassStart::Inside, 4.0, 0.0)] {
+        let (passes, notes) = fallen(start);
+        let ends = passes.first().and_then(|w| w.first()).zip(passes.last().and_then(|w| w.last()));
+        let Some((&a, &b)) = ends else { panic!("{start:?}: no pass") };
+        assert!((depth(a) - first).abs() < 0.05, "{start:?}: the first ring starts {} mm inside the outer edge, not {first}", depth(a));
+        assert!((depth(b) - last).abs() < 0.05, "{start:?}: the last ring ends {} mm inside the outer edge, not {last}", depth(b));
+        assert_ne!(passes, auto, "{start:?}: the order is not the Auto order");
+        // #3622: the level fell back one time, so it counts one time.
+        assert_eq!(rings_fallbacks(&notes), 1, "{start:?}: {notes:?}");
+        let said = format!("Z -2.000: Pass start {}: ", start.label());
+        assert!(notes.iter().any(|n| n.starts_with(&said)), "{start:?}: the order is said for its level: {notes:?}");
     }
 }

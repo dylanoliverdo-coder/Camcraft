@@ -8,14 +8,26 @@
 //! Provenance: our own command and MCP contract.
 
 mod common;
+#[path = "cut_recipe/floor_stock.rs"]
+mod floor_stock;
+#[path = "cut_recipe/live_gate.rs"]
+mod live_gate;
 #[path = "cut_recipe/picks.rs"]
 mod picks;
 #[path = "cut_recipe/relief.rs"]
 mod relief;
+#[path = "cut_recipe/rename_delete.rs"]
+mod rename_delete;
 #[path = "cut_recipe/safety.rs"]
 mod safety;
+#[path = "cut_recipe/spindle_rpm.rs"]
+mod spindle_rpm;
+#[path = "cut_recipe/typed_hole.rs"]
+mod typed_hole;
 #[path = "cut_recipe/waterjet.rs"]
 mod waterjet;
+#[path = "cut_recipe/waterjet_recipe.rs"]
+mod waterjet_recipe;
 
 use camcraft_app::commands::{
     AddTool, ApplyCutRecipe, CreateOperation, GenerateOperation, History, SetStock, SetStockMaterial,
@@ -34,6 +46,7 @@ const TOOL: &str = "EM-0600-4FL";
 
 fn face_params() -> OpParams {
     OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         blend_turns: false,
         blend_radius: None,

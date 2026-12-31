@@ -3,37 +3,65 @@
 //! `SetWcsOrigin`; `CommandKind::SetWcsCircle` (#739, the "Circle centre"
 //! anchor) as one `SetWcsAtCircleCentre` on a picked circular edge. A
 //! refusal names itself on the status line and lands nothing.
-//! `CommandKind::SetWcsFlip` (#1720) lands one `SetWcsFlip`.
+//! `CommandKind::SetWcsFlip` (#1720) lands one `SetWcsFlip`;
+//! `CommandKind::PlaceSetupOrigin` (#771) one `SetWcsOrigin::moved_for_setup`.
 //! Provenance: our own routing over our own commands; no vendor material.
 
-use camcraft_app::commands::{SetWcsAtCircleCentre, SetWcsFlip, SetWcsOrigin};
-use camcraft_app::geometry::{Point3, quat_from_euler};
+use camcraft_app::commands::{SetWcsAtCircleCentre, SetWcsFlip, SetWcsOrigin, from_euler_degrees};
+use camcraft_app::geometry::Point3;
 use camcraft_app::operation::GeoSel;
 use camcraft_app::schema::Location;
 use camcraft_app::units;
 
 use super::{ErrorScope, State};
 
-/// Roll, pitch, yaw degrees as the world's quaternion; `None` when any
-/// angle is not finite (the axis-angle builders would quietly substitute
-/// identity - refused instead, Prime Directive).
-fn rotation(rpy_deg: [f64; 3]) -> Option<[f64; 4]> {
-    let [r, p, y] = rpy_deg;
-    (r.is_finite() && p.is_finite() && y.is_finite())
-        .then(|| quat_from_euler(r.to_radians(), p.to_radians(), y.to_radians()))
+/// #2497: a display cache, never an input to validation or posting.
+/// All document writers (including undo, redo, New and Open) bump the
+/// revision; the active setup is also part of the input identity.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FlipNote {
+    key: Option<(u64, Option<String>)>,
+    refusal: Option<String>,
+    #[cfg(test)]
+    pub(crate) refreshes: usize,
 }
 
 impl State {
+    /// Read the existing post refusal once per document/setup change.
+    /// The state owns the cache; neither a widget nor the post gate does.
+    pub(crate) fn wcs_flip_refusal(&mut self) -> Option<&str> {
+        let active = camcraft_app::setup::active(&self.world);
+        let key = (self.doc_version, active);
+        if self.wcs_ui.flip_note.key.as_ref() != Some(&key) {
+            let _span = crate::frame_cost::span("display/wcs.flip_refusal");
+            let active = key.1.as_deref();
+            self.wcs_ui.flip_note.refusal = camcraft_app::setup_wcs_flip::of_setup(&self.world, active)
+                .iter().any(|f| *f).then(|| {
+                    camcraft_app::setup_wcs_flip::setup_problem(&self.world, active).or_else(|| {
+                        let ops = camcraft_app::setup_wcs_flip::setup_post_problems(&self.world, active);
+                        (!ops.is_empty()).then(|| ops.join("; "))
+                    })
+                }).flatten();
+            self.wcs_ui.flip_note.key = Some(key);
+            #[cfg(test)]
+            {
+                self.wcs_ui.flip_note.refreshes += 1;
+            }
+        }
+        self.wcs_ui.flip_note.refusal.as_deref()
+    }
+
     fn wcs_placed_status(&mut self) {
         self.doc_version += 1;
         let active = camcraft_app::setup::active(&self.world);
-        self.status = format!("{} origin set", camcraft_app::setup::wcs_label(&self.world, active.as_deref()));
+        *self.status = format!("{} origin set", camcraft_app::setup::wcs_label(&self.world, active.as_deref()));
     }
 
     pub(super) fn dispatch_set_wcs(&mut self, pos: [f64; 3], rpy_deg: [f64; 3]) {
-        let Some(rot) = rotation(rpy_deg) else {
-            self.refuse(ErrorScope::Setup, "WCS not set: rotation angles must be finite".to_owned());
-            return;
+        // #6884: the finite-angle law is the app's, not a copy kept here.
+        let rot = match from_euler_degrees(rpy_deg) {
+            Ok(rot) => rot,
+            Err(err) => return self.refuse(ErrorScope::Setup, format!("WCS not set: {err}")),
         };
         let location = Location { pos: Point3::new(pos[0], pos[1], pos[2]), rot };
         match SetWcsOrigin::new(&self.world, location) {
@@ -46,10 +74,47 @@ impl State {
         }
     }
 
+    /// #8281: one `SetWcsOrigin` on a stock point that the origin keeps
+    /// following; an index above 2 or a setup without stock is refused.
+    pub(super) fn dispatch_set_wcs_stock_cell(&mut self, cell: [usize; 3], rpy_deg: [f64; 3]) {
+        let rot = match from_euler_degrees(rpy_deg) {
+            Ok(rot) => rot,
+            Err(err) => return self.refuse(ErrorScope::Setup, format!("WCS not set: {err}")),
+        };
+        let Some(cell) = camcraft_app::wcs_stock_anchor::cell(cell) else {
+            return self.refuse(ErrorScope::Setup, format!("WCS not set: {cell:?} is not a stock box point"));
+        };
+        match SetWcsOrigin::on_stock_point(&self.world, None, cell, rot) {
+            Ok(command) => {
+                self.history.execute(&self.world, command);
+                self.wcs_pick = None; // #701: a landed frame ends the role draft
+                self.wcs_placed_status();
+            }
+            Err(err) => self.refuse(ErrorScope::Setup, format!("WCS not set: {err}")),
+        }
+    }
+
+    /// #771 / #8281: the Setups page's origin placement (a picked vertex or
+    /// a box point) as one `SetWcsOrigin::moved_for_setup`; a stock box
+    /// point stores its anchor there.
+    pub(super) fn dispatch_place_setup_origin(&mut self, setup: &str, at: &camcraft_app::commands::OriginAt) {
+        match SetWcsOrigin::moved_for_setup(&self.world, setup, at) {
+            Ok(command) => {
+                let p = command.location().pos;
+                let label = camcraft_app::setup::wcs_label(&self.world, Some(setup));
+                self.history.execute(&self.world, command);
+                self.doc_version += 1;
+                *self.status = format!("{setup} {label} origin placed: {:.3} {:.3} {:.3} (rotation kept)", p.x, p.y, p.z);
+            }
+            Err(err) => self.refuse(ErrorScope::Setup, format!("origin not placed: {err}")),
+        }
+    }
+
     pub(super) fn dispatch_set_wcs_circle(&mut self, pick: &GeoSel, rpy_deg: [f64; 3]) {
-        let Some(rot) = rotation(rpy_deg) else {
-            self.refuse(ErrorScope::Setup, "WCS not set: rotation angles must be finite".to_owned());
-            return;
+        // #6884: the finite-angle law is the app's, not a copy kept here.
+        let rot = match from_euler_degrees(rpy_deg) {
+            Ok(rot) => rot,
+            Err(err) => return self.refuse(ErrorScope::Setup, format!("WCS not set: {err}")),
         };
         match SetWcsAtCircleCentre::new(&self.world, pick, rot) {
             Ok(command) => {
@@ -60,7 +125,7 @@ impl State {
                 self.wcs_pick = None; // #701: a landed frame ends the role draft
                 self.wcs_placed_status();
                 let u = self.units();
-                self.status = format!(
+                *self.status = format!(
                     "{} on the centre of {} {} {}",
                     self.status,
                     if c.closed { "circle Ø" } else { "arc Ø" },
@@ -87,17 +152,9 @@ impl State {
                 let active = camcraft_app::setup::active(&self.world);
                 let label = camcraft_app::setup::wcs_label(&self.world, active.as_deref());
                 let axes = camcraft_app::setup_wcs_flip::axes_text(flip);
-                // #1649 review: say "mirrored" only when the post carries
-                // it; else name the refusal (once per click, not per frame).
-                let refused = (!axes.is_empty())
-                    .then(|| {
-                        camcraft_app::setup_wcs_flip::setup_problem(&self.world, active.as_deref()).or_else(|| {
-                            let ops = camcraft_app::setup_wcs_flip::setup_post_problems(&self.world, active.as_deref());
-                            (!ops.is_empty()).then(|| ops.join("; "))
-                        })
-                    })
-                    .flatten();
-                self.status = if axes.is_empty() {
+                // Share the existing refusal with the page, not its post gate.
+                let refused = self.wcs_flip_refusal();
+                *self.status = if axes.is_empty() {
                     format!("{label}: no axis flipped")
                 } else if let Some(why) = refused {
                     format!("{label}: {axes} flipped - the post refuses it: {why}")
@@ -109,3 +166,7 @@ impl State {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "state_wcs_tests.rs"]
+mod tests;

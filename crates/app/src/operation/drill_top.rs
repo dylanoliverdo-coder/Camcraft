@@ -22,7 +22,7 @@ use crate::machining2d::GenError;
 /// is the surface the setup's earlier operations left over the same
 /// disk (issue #89, read conservatively by the caller): the stock
 /// stands no higher than it. `None` is the raw stock.
-pub(super) fn top_over(
+pub(in crate::operation) fn top_over(
     part: &[Triangle],
     stock: &[Triangle],
     cx: f64,
@@ -40,12 +40,26 @@ pub(super) fn top_over(
 
 /// A raw height `z` under the prior surface (issue #89): the lower of
 /// the two when the prior is a number, the raw height otherwise - an
-/// unknown prior is the raw stock, never air.
+/// unknown prior is the raw stock, never air. A prior of minus infinity
+/// is not unknown (#9103): it is the turned grid's own reading that no
+/// material stands over the disk, and air cuts a finite raw height
+/// away. A non-finite raw height stays: the laws still refuse it.
 pub(super) fn cut_by(z: Option<f64>, prior: Option<f64>) -> Option<f64> {
     match (z, prior.filter(|p| !p.is_nan())) {
         // `NaN.min(p)` is `p`: a non-finite raw height stays NaN so the
         // laws refuse it (#89 review).
         (Some(z), _) if z.is_nan() => Some(z),
+        // #9103: the turned grid holds no source cell under the disk -
+        // a confident "no material here", not an unknown. Air cuts a
+        // finite raw height away; a non-finite raw height (a corrupt
+        // facet, a degenerate parameter) stays and the laws refuse it.
+        (Some(z), Some(p)) if p.is_infinite() && p.is_sign_negative() => {
+            if z.is_finite() {
+                None
+            } else {
+                Some(z)
+            }
+        }
         (Some(z), Some(p)) => Some(z.min(p)),
         (z, _) => z,
     }
@@ -102,20 +116,25 @@ pub(super) fn facet_top(t: &Triangle, cx: f64, cy: f64, r: f64) -> f64 {
 /// material may stand above R over the tool's body disk at the hole -
 /// the rapid would cross it (a collision no feed law sees). Material is
 /// the part (its facets and the hole's entry surface) and the stock
-/// together - the part alone when there is no stock, or the stock is
-/// the op's own source; the message names whichever stands higher.
+/// together - the part alone when there is no stock; when the stock is
+/// the op's own source the caller passes no part and the stock as stock
+/// (#7436); the message names whichever stands higher.
 /// Removal by the setup's earlier operations (`prior`, issue #89: the
 /// surface they left over the disk, `None` when unknown) lowers the
 /// stock and the hole's own mouth - a faced or pocketed top is air; an
-/// unknown prior leaves both at their raw heights. A non-finite height
-/// is refused, never waved through.
+/// unknown prior leaves both at their raw heights. The turned grid's
+/// no-stock reading (minus infinity, #9103) is air: it cuts a finite
+/// raw height away instead of refusing with a top that is not a
+/// number. A non-finite height is refused, never waved through, and
+/// the refusal names it in words (#9103: no message of this law shows
+/// "-inf").
 pub(super) fn r_plane_clear(
     part: &[Triangle],
     stock: &[Triangle],
     c: &Cycle,
     body: f64,
     prior: Option<f64>,
-) -> Result<(), GenError> {
+) -> Result<f64, GenError> {
     // The part as it stands before this cycle: its facets over the disk,
     // and the hole's own mouth - the modelled hole is what the cycle
     // cuts, so its bore is not yet air (unless an earlier op cut it).
@@ -126,14 +145,26 @@ pub(super) fn r_plane_clear(
         _ => (p, "part"),
     };
     if top.is_finite() && c.entry_z.is_finite() && c.r_z.is_finite() && c.r_z >= top - TOL {
-        return Ok(());
+        return Ok(top);
     }
     // #677: the spot is the material top over the hole (the entry when
     // the top is unknown); a non-finite one is dropped by `invalid_at`.
     let z = if top.is_finite() { top } else { c.entry_z };
+    // #9103: a non-finite top is named in words, never printed as
+    // "-inf" or "inf" - the sentinel no longer reaches this law, and a
+    // corrupt or degenerate height is told from a number.
+    let top_text = if top.is_nan() {
+        "not a number".to_string()
+    } else if top.is_infinite() && top.is_sign_negative() {
+        "minus infinity".to_string()
+    } else if top.is_infinite() {
+        "plus infinity".to_string()
+    } else {
+        format!("{top:.3}")
+    };
     Err(GenError::invalid_at(
         format!(
-            "R plane Z {:.3} is below the {what} top Z {top:.3} over the hole at ({:.3}, {:.3}) - the rapid down to R \
+            "R plane Z {:.3} is below the {what} top Z {top_text} over the hole at ({:.3}, {:.3}) - the rapid down to R \
              would cross uncut stock (a collision); raise Top of Part Z (the R plane) to the {what} top or above \
              (an earlier operation's removal counts only once that operation is generated, upright, in this setup)",
             c.r_z, c.xy.x, c.xy.y

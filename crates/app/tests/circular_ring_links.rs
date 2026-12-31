@@ -256,6 +256,27 @@ fn assert_clear_transfers(moves: &[Move], passes: &[Pass]) {
     }
 }
 
+/// #3755: the links of a flat Circular. Between two rings of one level
+/// the tool feeds in the plane of the cut. Between two levels each
+/// lateral rapid stays over clearance.
+fn assert_flat_links(moves: &[Move], passes: &[Pass]) {
+    for w in passes.windows(2) {
+        let link = &moves[w[0].last + 1..w[1].first];
+        if (w[0].z - w[1].z).abs() < EPS {
+            assert!(!link.is_empty(), "a step to the next ring: {w:?}");
+            assert!(
+                link.iter().all(|m| m.kind == MoveKind::Feed && (m.from.z - w[0].z).abs() < EPS && (m.to.z - w[0].z).abs() < EPS),
+                "the link between the rings of a level stays at depth: {link:?}"
+            );
+        } else {
+            assert!(
+                link.iter().filter(|m| m.kind == MoveKind::Rapid && lateral(m)).all(|m| m.from.z >= CLEAR - EPS && m.to.z >= CLEAR - EPS),
+                "every lateral rapid between levels stays over clearance: {link:?}"
+            );
+        }
+    }
+}
+
 fn assert_first_entry(moves: &[Move], first: &Pass, entry: &str) {
     let descents: Vec<_> = moves[..first.first].iter()
         .filter(|m| m.kind != MoveKind::Rapid && m.from.z - m.to.z > EPS)
@@ -295,11 +316,12 @@ fn circular_flat_pass_start_controls_every_ring_for_each_entry() {
             let t = generated(&world, &mut h, circular(entry, false, start));
             let moves = &t.path.moves;
             let actual = passes(moves);
-            let expected: Vec<_> = radii.into_iter()
-                .flat_map(|r| (0..10).rev().map(move |z| (r, STEPDOWN * f64::from(z))))
+            // #3755: level-major - each level cuts all its rings in order.
+            let expected: Vec<_> = (0..10).rev()
+                .flat_map(|z| radii.into_iter().map(move |r| (r, STEPDOWN * f64::from(z))))
                 .collect();
             assert_passes(&actual, &expected);
-            assert_clear_transfers(moves, &actual);
+            assert_flat_links(moves, &actual);
             assert_first_entry(moves, &actual[0], entry);
             assert!(!t.warnings.iter().any(|w| w.blocks_post()), "{entry}/{start:?}: {:?}", t.warnings);
             if start == Some("inside") {
@@ -334,10 +356,18 @@ fn circular_vault_inside_cuts_full_ladders_to_the_existing_ring_floors() {
             let last = ring.last().expect("floor pass");
             assert!((first.radius - radius).abs() < EPS, "expected R{radius}, found {ring:?}");
             assert!((last.z - bowl_at(radius + 3.0)).abs() < EPS, "the ring must reach its band's floor: {ring:?}");
-            if start == Some("inside") {
-                // The full stock includes the axis and the material
-                // outside every previously cut smaller ring.
+            if start.is_none() || start == Some("inside") {
+                // #9237: Auto and Inside meet uncut stock, so the first pass stays within one stepdown.
                 assert!((0.0..=STEPDOWN + EPS).contains(&(TOP - first.z)), "first cut into uncut stock: {first:?}");
+            }
+            if start.is_none() {
+                let opening = bowl_at((radius + 5.0).min(10.0));
+                if opening < TOP - EPS {
+                    assert!(
+                        ring.iter().any(|p| (p.z - opening).abs() < EPS),
+                        "the outer neighbor's floor stays a level: {ring:?}"
+                    );
+                }
             }
             for levels in ring.windows(2) {
                 let step = levels[0].z - levels[1].z;
@@ -352,14 +382,7 @@ fn circular_vault_inside_cuts_full_ladders_to_the_existing_ring_floors() {
             }
         }
         assert!(!t.warnings.iter().any(|w| w.blocks_post()), "{entry}/{start:?}: {:?}", t.warnings);
-        if start.is_none() {
-            // Auto retains its former opening at the outer neighbor's floor.
-            assert_passes(&actual, &[
-                (5.0, 18.0), (5.0, 16.0), (5.0, 14.0), (5.0, 12.8),
-                (3.0, 12.8), (3.0, 10.8), (3.0, 8.8), (3.0, 7.2),
-                (1.0, 7.2), (1.0, 5.2), (1.0, 3.2),
-            ]);
-        } else if start == Some("inside") && entry == "plunge" {
+        if start == Some("inside") && entry == "plunge" {
             assert_posts(&world, &t);
         }
     }

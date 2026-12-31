@@ -49,6 +49,8 @@ pub fn contour5d_seamed(
     shank: Option<&Shank>,
     seam: &finishing3d::RingSeam,
 ) -> Result<Toolpath, GenError> {
-    let base = finishing3d::waterline_seamed(facets, p, seam)?;
+    // #5643: the ladder rides the outside only; a band in an open hole
+    // or window is refused by name, never answered `ok` uncut.
+    let base = finishing3d::waterline_outside_seamed(facets, p, seam, "5-Axis Contour")?;
     stamp_axes(&base, facets, p.tool_diameter * 0.5, c, shank)
 }

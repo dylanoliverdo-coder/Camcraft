@@ -16,6 +16,7 @@ use camcraft_app::stock::StockShape;
 use flecs_ecs::prelude::World;
 use std::{collections::BTreeMap, fs};
 
+#[path = "agie_native/cobra.rs"] mod cobra;
 #[path = "agie_native/cutoff.rs"]
 mod cutoff;
 #[path = "agie_native/die.rs"]
@@ -24,10 +25,18 @@ mod die;
 mod dxf;
 #[path = "agie_native/group.rs"]
 mod group;
+#[path = "agie_native/hold.rs"] mod hold;
+#[path = "agie_native/hold_writer.rs"] mod hold_writer;
+#[path = "agie_native/legacy_name.rs"]
+mod legacy_name;
+#[path = "agie_native/opening.rs"]
+mod opening;
 #[path = "agie_native/quality.rs"]
 mod quality;
 #[path = "agie_native/reentrant.rs"]
 mod reentrant;
+#[path = "agie_native/solid_window.rs"]
+mod solid_window;
 #[path = "agie_native/tangent.rs"]
 mod tangent;
 
@@ -98,13 +107,14 @@ fn punch_setup(
     );
     let wire = WireContourOp {
         lead_arc_radius: None,
+        compensation: Default::default(),
         top_z: Height::fixed(height),
         bottom_z: Height::fixed(0.0),
         condition: "AGIE_QN2".into(),
         side: WireSide::Punch,
         picks: camcraft_app::path_picks::PathPicks {
             start: vec![camcraft_app::path_picks::PathPick::xy(camcraft_app::geo2d::Point2::new(start[0], start[1]))],
-            exit: Vec::new(),
+            exit: Vec::new(), tabs: Vec::new(),
         },
         capture: true,
         both_pieces_restrained: false,
@@ -116,6 +126,7 @@ fn punch_setup(
         skims: Vec::new(),
         four_axis: None,
         sharp_corners: false,
+        overlap: 0.0,
     };
     h.execute(
         &world,
@@ -315,7 +326,7 @@ fn smoothing_blocks_the_native_agie_job_before_publication() {
     let temp = tempfile::tempdir().unwrap();
     let dest = temp.path().join("SMOOTH");
     let error = posting::post_mounts_with_script_options(&world, &dest, Some(&separation(1.0))).unwrap_err();
-    assert_eq!(error, "Native wire EDM jobs require default post options and One program output");
+    assert_eq!(error, "Agie Wire EDM jobs require default post options and One program output");
     assert!(!dest.exists());
 }
 
@@ -373,18 +384,18 @@ fn script_post_reports_the_required_control_review_and_zero_working_steps() {
     let temp = tempfile::tempdir().unwrap();
     let example = temp.path().join("examples/agie");
     fs::create_dir_all(&example).unwrap();
-    fs::write(
-        example.join("punch.obj"),
-        include_bytes!("../../../examples/agie/punch.obj"),
-    )
-    .unwrap();
+    let model = include_bytes!("../../../examples/agie/punch.obj");
+    fs::write(example.join("punch.obj"), model).unwrap();
     let mut script = include_str!("../../../examples/agie/punch.camscript")
         .replace("cam.post(", "const receipt = cam.post(");
     script.push_str(
         r#"if (receipt.working_steps_generated !== false ||
               !receipt.controller_review.includes("CCB030") ||
               !receipt.controller_review.includes("245, 155, 140 and 134") ||
-              receipt.files.length !== 3) {
+              receipt.files.length !== 3 ||
+              receipt.readback.verdict !== "not-checked" ||
+              receipt.readback.findings[0].rule !== "read-back" ||
+              !receipt.readback.findings[0].message.includes("native multi-file post")) {
             throw new Error("Expected a setup-only job and the effective work checks");
         }"#,
     );

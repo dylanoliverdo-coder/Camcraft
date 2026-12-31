@@ -11,8 +11,8 @@
 //! app::posting, cl::frame, post::post (tormach.cps).
 
 use camcraft_app::commands::{
-    AddTool, CreateOperation, EditOperationParams, GenerateOperation, History, LoadMachine,
-    SelectPost, SetStock,
+    AddTool, CreateOperation, CreateSetup, EditOperationParams, GenerateOperation, History, LoadMachine,
+    SelectPost, SetSetupWcsFromPivot, SetStock,
 };
 use camcraft_app::geo2d::Point2;
 use camcraft_app::geometry::Point3;
@@ -50,6 +50,7 @@ fn slot(tilt: Option<Tilt>) -> OpParams {
         tilt,
         extend_start: 0.0,
         extend_end: 0.0,
+        floor_radius: 0.0,
         picks: Default::default(),
     }
 }
@@ -74,6 +75,9 @@ fn bar_world() -> (World, History) {
     )
     .expect("stock");
     h.execute(&world, stock);
+    // #5455: the bar is centred on the A line, so the WCS origin is on the pivot.
+    h.execute(&world, CreateSetup::new(&world, None, None).expect("setup"));
+    h.execute(&world, SetSetupWcsFromPivot::new(&world, "Setup1", Some([0.0; 3])).expect("pivot"));
     let (_, mut t) = catalog().into_iter().next().expect("catalog tool");
     t.diameter = 6.0;
     t.shank_d = 6.0;
@@ -124,9 +128,9 @@ fn posted_xy(program: &str) -> Vec<(String, Vec<(String, String)>)> {
 /// Each section posts the untilted section's XY, and that XY runs the
 /// slot from X10 Y0 to X30 Y0.
 fn assert_same_local_xy(world: &World) {
-    let out = std::env::temp_dir().join(format!("camcraft_2599_{}.nc", std::process::id()));
-    let posted = posting::post_setup(world, &out).expect("posts on microARC 4");
-    let _ = std::fs::remove_file(&out);
+    // #8377: a folder of this call's own; three tests of one process call this.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let posted = posting::post_setup(world, &dir.path().join("post.nc")).expect("posts on microARC 4");
     let sections = posted_xy(&posted.program);
     let Some((_, reference)) = sections.iter().find(|(n, _)| n == "A0") else {
         panic!("no A0 section in:
@@ -150,6 +154,22 @@ fn a0_a90_a_minus_90_and_a0_b180_post_the_same_local_xy() {
     create(&world, &mut h, "A0B180", tilt(1, 0.0, 180.0));
     generate_all(&world, &mut h);
     assert_same_local_xy(&world);
+}
+
+/// #8377: three tests of this process call the check. A folder now holds
+/// the temp name that they once shared, and the check still posts: each
+/// call posts into a folder of its own, so no other test can remove or
+/// take its destination.
+#[test]
+fn the_local_xy_check_posts_to_a_file_that_no_other_test_names() {
+    let shared = std::env::temp_dir().join(format!("camcraft_2599_{}.nc", std::process::id()));
+    std::fs::create_dir_all(&shared).expect("hold the old shared name");
+    let (world, mut h) = bar_world();
+    create(&world, &mut h, "A0", None);
+    create(&world, &mut h, "A90", tilt(1, 90.0, 0.0));
+    generate_all(&world, &mut h);
+    assert_same_local_xy(&world);
+    let _ = std::fs::remove_dir(&shared);
 }
 
 /// A saved project whose `Legacy` tilt has no `basis_version`: the file

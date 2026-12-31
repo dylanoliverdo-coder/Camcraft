@@ -9,13 +9,14 @@
 
 use flecs_ecs::prelude::World;
 
-use camcraft_app::commands::{AddTool, CreateOperation, GenerateOperation, History, ImportModel};
+use camcraft_app::commands::{AddTool, CreateOperation, GenerateOperation, History, ImportModel, SetStock};
 use camcraft_app::drilling::{CycleChoice, Hole};
 use camcraft_app::geo2d::Point2;
 use camcraft_app::geometry::{Mesh, Point3, Triangle, cube};
 use camcraft_app::model;
 use camcraft_app::operation::{self, Height, OpParams, SrcRef};
-use camcraft_app::schema::Operation;
+use camcraft_app::schema::{Location, Operation};
+use camcraft_app::stock::StockShape;
 use camcraft_app::tools::{Tool, catalog};
 use camcraft_app::world::new_world;
 
@@ -80,7 +81,7 @@ fn params(radius: f64, cycle: CycleChoice) -> OpParams {
         plunge_feed: 80.0,
         holes: vec![hole],
         cross: vec![],
-        picks: Default::default(),
+        picks: Default::default(), deep_peck: None,
     }
 }
 
@@ -100,13 +101,17 @@ fn posts(world: &World, history: &mut History, name: &str, tool: &str, p: OpPara
 }
 
 fn raw_op(tool: &str, p: OpParams) -> Operation {
-    Operation { tool: tool.into(), src: SrcRef::Entity("block".into()), params: p, stamp: None, setup: None, area: Default::default(), coolant: Default::default(), after: Default::default(), suppressed: false }
+    Operation { tool: tool.into(), src: SrcRef::Entity("block".into()), params: p, stamp: None, setup: None, area: Default::default(), coolant: Default::default(), after: Default::default(), suppressed: false, spindle_rpm: None }
 }
 
 #[test]
 fn a_bore_past_its_flute_in_a_pre_drilled_hole_posts() {
     // BR-1000: 20 mm flute on a Ø10 shank, in a Ø12 hole 25 mm deep.
     let (world, mut h) = world_with(6.0, "BR-1000", tool("BR-1000", |_| {}));
+    // #7547 (by design): the stock is the block itself, so its hole is
+    // open to the bar; a setup with no stock is never air to a bar.
+    let stock = SetStock::new(&world, StockShape::FromModel { source: "block".into() }, Location::default());
+    h.execute(&world, stock.expect("stock from the block"));
     let r = posts(&world, &mut h, "B1", "BR-1000", params(6.0, CycleChoice::Bore));
     assert!(r.is_ok(), "the Ø10 shank fits the Ø12 hole: {r:?}");
 }
@@ -115,13 +120,20 @@ fn a_bore_past_its_flute_in_a_pre_drilled_hole_posts() {
 fn a_tap_past_its_flute_in_an_existing_hole_posts() {
     // TAP-M4: 18 mm flute on a Ø4.5 shank, in a Ø6 hole 25 mm deep.
     let (world, mut h) = world_with(3.0, "TAP-M4", tool("TAP-M4", |_| {}));
+    // #5180 (by design): the stock is the block itself, so its hole is
+    // open to the tap; a setup with no stock is never air to a tap.
+    let stock = SetStock::new(&world, StockShape::FromModel { source: "block".into() }, Location::default());
+    h.execute(&world, stock.expect("stock from the block"));
     let r = posts(&world, &mut h, "T1", "TAP-M4", params(3.0, CycleChoice::Tap));
     assert!(r.is_ok(), "the Ø4.5 shank fits the Ø6 hole: {r:?}");
 }
 
 #[test]
 fn a_bore_bar_whose_shank_is_wider_than_the_hole_is_refused_by_name() {
-    let (world, _h) = world_with(6.0, "BR-1000", tool("BR-1000", |t| t.shank_d = 14.0));
+    let (world, mut h) = world_with(6.0, "BR-1000", tool("BR-1000", |t| t.shank_d = 14.0));
+    // #7547: the hole is the stock's own, so the bar has a hole ahead.
+    let stock = SetStock::new(&world, StockShape::FromModel { source: "block".into() }, Location::default());
+    h.execute(&world, stock.expect("stock from the block"));
     let e = operation::generate(&world, &raw_op("BR-1000", params(6.0, CycleChoice::Bore)), "").err();
     // #677: the refusal marks the hole it speaks of, on its material top.
     let at = e.as_ref().and_then(|e| e.location());

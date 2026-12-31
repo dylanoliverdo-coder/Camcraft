@@ -8,7 +8,7 @@
 //! Provenance: our own tests over our own shell.
 
 use egui::Vec2;
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 use egui_kittest::kittest::Queryable;
 
 use camcraft_app::commands::SetStock;
@@ -22,7 +22,7 @@ use crate::state::{CommandKind, FixtureLibDialog, State, TreeMenuTarget};
 use super::fixture_library_dialog::window;
 use super::fixture_menu::menu_rows;
 
-fn with_stock() -> State {
+pub(in crate::egui_app) fn with_stock() -> State {
     let mut state = State::new();
     let cmd = SetStock::new(&state.world, StockShape::Box { dx: 60.0, dy: 40.0, dz: 20.0 }, Location::default());
     state.history.execute(&state.world, cmd.expect("stock"));
@@ -56,10 +56,9 @@ fn the_menu_and_the_page_offer_add_built_in_vise() {
 
     let mut h = Harness::builder()
         .with_size(Vec2::new(600.0, 400.0))
-        .build_ui_state(|ui, st: &mut State| super::pages::fixtures_section(ui, st, None), State::new());
+        .build_ui_state(|ui, st: &mut State| super::fixtures_page::fixtures_section(ui, st, None), State::new());
     h.run();
-    h.get_by_label("Add built-in vise…").click();
-    h.run();
+    super::fixture_menu_util::add(&mut h, "Add built-in vise…");
     assert!(matches!(h.state().pending.back(), Some(CommandKind::BuiltinViseDialog(s)) if s.is_empty()));
 }
 
@@ -70,7 +69,8 @@ fn the_dialog_places_a_fitted_vise_in_one_undoable_step() {
     let mut h = dialog(state);
     h.run();
     for label in ["Add built-in vise", "3 in", "8 in", "100 mm", "200 mm", "Jaw height", "Max opening", "Place"] {
-        assert!(h.query_by_label(label).is_some(), "the dialog shows {label}");
+        // The kit window's title is both a window and a label node (#5958).
+        assert!(h.query_all_by_label(label).next().is_some(), "the dialog shows {label}");
     }
     let Some(FixtureLibDialog::Vise(d)) = &h.state().fixture_lib else { panic!("vise dialog open") };
     assert_eq!(d.params.size, "150 mm", "a mm document starts on 150 mm");
@@ -101,91 +101,80 @@ fn a_vise_row_sets_its_opening_and_opens_to_the_stock() {
     let name = "Vise 150 mm";
     assert_eq!(opening(&state, name), Some(40.0));
 
-    let mut h = Harness::builder().with_size(Vec2::new(600.0, 600.0)).build_ui_state(
-        |ui, st: &mut State| {
-            st.drain_actions();
-            super::pages::fixtures_section(ui, st, None);
-        },
-        state,
-    );
-    h.run();
+    let mut h = page_of(state, None);
     assert!(h.query_by_label("Jaw opening").is_some(), "the row offers the opening");
-    let live = opening(h.state(), name).expect("placed");
-    *h.state_mut().vise_opening_draft(name, live) = 90.0;
-    h.get_by_label("Set opening").click();
-    h.run();
-    h.run();
-    assert_eq!(opening(h.state(), name), Some(90.0), "Set lands through SetVise");
-    h.get_by_label("Open to stock").click();
-    h.run();
-    h.run();
+    assert!(h.query_by_label("Open to stock").is_none(), "the vise is closed on the stock");
+    type_in(&mut h, "Jaw opening", 0, "90");
+    assert_eq!(opening(h.state(), name), Some(90.0), "the number lands when its field is left");
+    assert!(h.query_by_label_contains("The stock is 40.000 mm wide").is_some());
+    // The check of the seat holds a jaw off the stock: its button closes the jaws too.
+    h.get_by_label(super::fixture_says::PUT_IN_VISE).click();
+    h.run_steps(3);
     assert_eq!(opening(h.state(), name), Some(40.0), "back against the stock");
     let st = h.state_mut();
     assert!(st.history.undo(&st.world));
+    st.doc_version += 1;
     assert_eq!(opening(st, name), Some(90.0), "each edit is one undo");
-    h.run();
-    let shown = h.state().vise_opening.get(name).map(|d| d.value);
-    assert_eq!(shown, Some(90.0), "the field follows the undo, never a stale draft");
+    h.run_steps(3);
+    assert!(h.query_by_label(super::fixture_says::PUT_IN_VISE).is_some(), "the rows follow the undo");
 }
 
-/// Review of PR #802: two vise rows on one page each keep their own
-/// jaw-opening draft. A value typed into the first row's field survives
-/// the next frame (the second row no longer resets it), the first
-/// "Set opening" lands it, and the second vise is untouched.
-#[test]
-fn two_vise_rows_keep_their_own_opening_drafts() {
-    let mut state = with_stock();
-    let six = camcraft_app::vise::size("6 in").map(camcraft_app::vise::ViseSize::half_open).expect("6 in");
-    for y in [200.0, 400.0] {
-        state.pending.push_back(CommandKind::InsertBuiltinVise {
-            setup: None,
-            params: six.clone(),
-            fit_stock: false,
-            pos: [0.0, y, 0.0],
-            yaw_deg: 0.0,
-        });
-    }
-    state.drain_actions();
-    let (a, b) = ("Vise 6 in", "Vise 6 in (2)");
-    let before_b = opening(&state, b).expect("the second vise is placed");
-    assert!(opening(&state, a).is_some(), "the first vise is placed");
+/// Type `text` in the `nth` field `label`, and leave it with Enter.
+pub(in crate::egui_app) fn type_in(h: &mut Harness<'static, State>, label: &str, nth: usize, text: &str) {
+    let mut at: Vec<egui::Rect> = h.query_all_by_role_and_label(egui::accesskit::Role::SpinButton, label).map(|n| n.rect()).collect();
+    at.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    let at = at.get(nth).unwrap_or_else(|| panic!("no field {label} {nth}")).center();
+    h.drag_at(at);
+    h.drop_at(at);
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+}
 
-    let mut h = Harness::builder().with_size(Vec2::new(600.0, 900.0)).build_ui_state(
-        |ui, st: &mut State| {
+/// The Workholding group as the setup page draws it.
+pub(in crate::egui_app) fn page_of(state: State, setup: Option<&'static str>) -> Harness<'static, State> {
+    let mut h = Harness::builder().with_size(Vec2::new(420.0, 1200.0)).build_ui_state(
+        move |ui, st: &mut State| {
             st.drain_actions();
-            super::pages::fixtures_section(ui, st, None);
+            let page = ui.max_rect();
+            super::setup_home::said(ui, st, crate::setup_groups::HomeGroup::Workholding);
+            super::layout::card(ui, |ui| super::fixtures_page::fixtures_section(ui, st, setup));
+            super::vise_card::settle(ui, st, page);
         },
         state,
     );
-    h.run();
-    let topmost = |h: &Harness<'static, State>, label: &str| {
-        h.query_all_by_label(label).map(|n| n.rect()).min_by(|p, q| p.top().total_cmp(&q.top())).expect(label)
-    };
-    let field_row = topmost(&h, "Jaw opening");
-    let spin = h
-        .query_all_by(|n| n.role() == egui::accesskit::Role::SpinButton)
-        .map(|n| n.rect())
-        .find(|r| (r.center().y - field_row.center().y).abs() < 12.0)
-        .expect("the first row's opening field");
-    h.query_all_by(|n| n.role() == egui::accesskit::Role::SpinButton)
-        .find(|n| n.rect() == spin)
-        .expect("spin")
-        .click();
-    h.run();
-    h.query_all_by(|n| n.role() == egui::accesskit::Role::SpinButton)
-        .find(|n| (n.rect().top() - spin.top()).abs() < 1.0)
-        .expect("editing")
-        .type_text("90");
-    h.run();
-    let set = topmost(&h, "Set opening");
-    h.query_all_by_label("Set opening").find(|n| n.rect() == set).expect("first Set").click();
-    h.run();
-    h.run();
-    assert_eq!(opening(h.state(), a), Some(90.0), "the first Set lands the typed opening");
-    assert_eq!(opening(h.state(), b), Some(before_b), "the second vise is untouched");
+    h.run_steps(3);
+    h
+}
+
+/// Two vise rows with one opening each: a number typed in the first is of the first,
+/// whatever stands under it, and nothing of it is left when that vise is gone.
+#[test]
+fn a_number_typed_in_one_vise_row_is_of_that_vise() {
+    let mut state = with_stock();
+    let six = camcraft_app::vise::size("6 in").map(camcraft_app::vise::ViseSize::half_open).expect("6 in");
+    for y in [200.0, 400.0] {
+        state.pending.push_back(CommandKind::InsertBuiltinVise { setup: None, params: six.clone(), fit_stock: false, pos: [0.0, y, 0.0], yaw_deg: 0.0 });
+    }
+    state.drain_actions();
+    let (a, b) = ("Vise 6 in", "Vise 6 in (2)");
+    let both = opening(&state, b).expect("the second vise is placed");
+    assert_eq!(opening(&state, a), Some(both));
+    let mut h = page_of(state, None);
+    type_in(&mut h, "Jaw opening", 0, "90");
+    assert_eq!((opening(h.state(), a), opening(h.state(), b)), (Some(90.0), Some(both)));
+    type_in(&mut h, "Jaw opening", 1, "70");
+    assert_eq!((opening(h.state(), a), opening(h.state(), b)), (Some(90.0), Some(70.0)));
+    // A number that the vise refuses is said, and the field goes back.
+    type_in(&mut h, "Jaw opening", 0, "900");
+    assert_eq!(opening(h.state(), a), Some(90.0));
+    assert!(h.state().status.contains("vise not changed"), "{}", *h.state().status);
+    assert!(h.state().holding.edit.is_none());
     h.state_mut().pending.push_back(CommandKind::DeleteFixture(a.to_owned()));
-    h.run();
-    h.run();
-    assert!(!h.state().vise_opening.contains_key(a), "a deleted vise's draft retires with it");
-    assert!(h.state().vise_opening.contains_key(b), "the other row keeps its own");
+    h.run_steps(3);
+    assert_eq!(opening(h.state(), b), Some(70.0));
 }

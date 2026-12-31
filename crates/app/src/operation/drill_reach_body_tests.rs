@@ -53,13 +53,15 @@ fn cycle_to(bottom: f64) -> Toolpath {
         entry_z: -30.0,
         peck: 0.0,
         dwell: 0.0,
-        first_move: 0,
+        first_move: 0, deep: None,
     };
     Toolpath { cycles: vec![c], ..Toolpath::default() }
 }
 
 fn axial(bottom: f64, body: Option<&BodyBands>) -> Result<(), String> {
-    axial_reach(&cycle_to(bottom), &[], &slab_and_wall(), None, None, (&drill(), body), "T1", Unit::Millimeters).map_err(|e| e.to_string())
+    axial_reach(&cycle_to(bottom), &[], &slab_and_wall(), None, None, (&drill(), body), "T1", Unit::Millimeters)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 #[test]

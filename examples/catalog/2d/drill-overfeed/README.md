@@ -5,8 +5,8 @@ This case shows a refusal: CamCraft does not post the program.
 
 ## What it shows
 
-1. **Drill (`Drill1`, `DR-0600`):** The operation drills the two holes. Its feed and plunge feed are 400 mm/min.
-   That is above the feed that the tool states for the work material (#2598).
+1. **Drill (`Drill1`, `DR-0600`):** The operation drills the two holes. Its feed and plunge feed are 1000 mm/min (0.133 mm/rev at 7500 rpm).
+   That is above the 620 mm/min that the tool states for the work material (#2598, #7200).
 2. The operation generates. The post refuses the program and names the operation and the feed.
    No NC program is written.
 

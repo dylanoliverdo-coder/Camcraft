@@ -6,30 +6,19 @@
 use crate::cl::{MoveKind, PathBuilder, Toolpath};
 use crate::machining2d::GenError;
 
+use crate::turning::cut_way::{ride, CutWay, Ends};
 use crate::turning::{offset, prof, profile, StockEnv};
 
-/// The station equality hair: the door skips samples AT the window
-/// ends (they are the corners and the end faces the authored line
-/// says nothing about), and equality lives at this scale.
+/// Station equality tolerance for the anchor lookup and window clipping.
 const EPS_S: f64 = 1e-9;
 
-/// The hair a station counts as "at" a window end for the radius
-/// read, and the reach scale the door's inside-the-window reading
-/// lives at: a ride sample within a nose and this of a window end
-/// belongs to the end face the tool visits tangentially, not to
-/// the face the parameters promise.
-const S_IN: f64 = 0.1;
-
-/// The silhouette's radius at a station: the largest among samples
-/// standing there (a corner pair states the surface, the faces
-/// below it state other features), and between samples the
-/// chord the silhouette itself drew. The window ends the setup
-/// quotes are always inside the sampled domain, so the fallback
-/// answers a question that cannot be asked.
+/// The silhouette's radius at a window end. Take the outermost radius
+/// at a sampled corner, or interpolate the silhouette between samples.
+/// Setup clamps the window ends to the sampled domain.
 pub(super) fn r_at(pts: &[(f64, f64)], s: f64) -> f64 {
     let mut best = f64::NEG_INFINITY;
     for q in pts {
-        if (q.0 - s).abs() <= S_IN && q.1 > best {
+        if (q.0 - s).abs() <= EPS_S && q.1 > best {
             best = q.1;
         }
     }
@@ -103,7 +92,8 @@ pub(super) fn worst_dev(
 /// nose's offset walk along the model's own skin inside the window,
 /// lead in radially, slide out radially, rapids clear of every CL
 /// point by the tolerance - [`prof::profile_finish`]'s construction
-/// stated once so the contour kinds cannot drift from it.
+/// stated once so the contour kinds cannot drift from it - cut `way`
+/// (#8351).
 #[allow(clippy::too_many_arguments)] // the ride's whole frame (window, nose, feed, clear) - a struct would only rename the threading
 pub(super) fn face_ride(
     f: &profile::Frame,
@@ -115,13 +105,15 @@ pub(super) fn face_ride(
     feed: f64,
     plunge_feed: f64,
     stock: Option<StockEnv>,
+    way: CutWay,
 ) -> Result<Toolpath, GenError> {
     let cl = offset::profile_offset(pts, nose, tol * 0.25, win.0, win.1)?;
     let rho_clear = cl.iter().map(|q| q.1).fold(0.0f64, f64::max) + tol;
     let part_r = pts.iter().map(|q| q.1).fold(0.0f64, f64::max);
     let rho_clear = StockEnv::rapid_radius(stock, part_r, rho_clear, nose);
     let mut b = PathBuilder::new(f.point(rho_clear, f.station_of(clearance_z)));
-    prof::ride(&mut b, f, &cl, rho_clear, feed, plunge_feed, prof::Exit::inside(stock, win.1));
+    let ends = Ends::of(way, stock, win.1, prof::part_end(pts), nose + tol);
+    ride(&mut b, f, &cl, rho_clear, feed, plunge_feed, ends);
     b.push(
         MoveKind::Rapid,
         f.point(rho_clear, f.station_of(clearance_z)),

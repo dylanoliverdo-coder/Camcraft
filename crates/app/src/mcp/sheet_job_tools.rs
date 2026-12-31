@@ -15,7 +15,7 @@ use serde_json::{json, Map, Value};
 
 pub(super) const TOOLS: &[Tool] = &[Tool {
     name: "set_sheet_job",
-    description: "Set up the active setup as a flat-sheet router job, as one undo step: the stock becomes a box of the sheet's length (X), width (Y) and thickness; the WCS moves to Z zero at the sheet top or the spoilboard and XY zero on the stated corner (front_left by default). The through-cut allowance (how far a cut may go into the spoilboard, mm) is required and always stated; the post refuses by name a move below the sheet bottom less the allowance, or a rapid across below the sheet top plus the clamp clearance. {\"clear\": true} drops only the record. Sizes in mm.",
+    description: "Set up the active setup as a flat-sheet router job, as one undo step: the stock becomes a box of the sheet's length (X), width (Y) and thickness; the WCS moves to Z zero at the sheet top or the spoilboard and XY zero on the stated corner (front_left by default); that zero stays on its point of the stock when the stock changes (origins_moved names it). The through-cut allowance (how far a cut may go into the spoilboard, mm) is required and always stated; the post refuses by name a move below the sheet bottom less the allowance, or a rapid across below the sheet top plus the clamp clearance. {\"clear\": true} drops only the record. Sizes in mm.",
     schema: s_sheet_job,
     run: set_sheet_job,
 }];
@@ -55,7 +55,7 @@ pub(super) fn job_view(j: &SheetJob) -> Value {
 
 fn set_sheet_job(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> {
     let cmd = if a.get("clear").and_then(Value::as_bool) == Some(true) {
-        SetSheetJob::clear(&env.world).map_err(cmd_err)?
+        SetSheetJob::clear(env.session.world()).map_err(cmd_err)?
     } else {
         let z_zero = match word(a, "z_zero")? {
             None => return Err("\"z_zero\" is required: \"top\" (the sheet's top face) or \"spoilboard\"".into()),
@@ -73,15 +73,16 @@ fn set_sheet_job(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String>
             thickness: need(a, "thickness")?,
             z_zero,
             xy_zero,
-            allowance: need(a, "allowance")?,
+            // #6877: the shared app rule - the allowance is never assumed.
+            allowance: crate::sheet_job::stated_allowance(num(a, "allowance")?).map_err(|e| format!("\"allowance\": {e}"))?,
             clamp_clearance: num(a, "clamp_clearance")?.unwrap_or(0.0),
         };
-        SetSheetJob::new(&env.world, job).map_err(cmd_err)?
+        SetSheetJob::new(env.session.world(), job).map_err(cmd_err)?
     };
     let setup = cmd.setup().to_owned();
-    env.history.execute(&env.world, cmd);
-    let now = crate::sheet_job::of(&env.world, &setup);
-    let (_, origin) = crate::posting::wcs_context(&env.world, Some(&setup));
+    env.session.execute(cmd);
+    let now = crate::sheet_job::of(env.session.world(), &setup);
+    let (_, origin) = crate::posting::wcs_context(env.session.world(), Some(&setup));
     Ok(json!({
         "setup": setup,
         "sheet_job": now.as_ref().map(job_view),

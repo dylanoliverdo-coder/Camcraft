@@ -47,12 +47,36 @@
 //! steps (about 98 m for a 6 mm tool, 2.6 m at the floor step) is not
 //! thinned to fit - it fails closed and is convicted, a refusal with a
 //! name rather than a silent pass.
+//!
+//! Refined (#9318): a rapid that this march passes is read once more by
+//! [`super::rapids_capsule`], which finds a core thinner than a ring spacing.
+//!
+//! A round stock (#9289): its mesh stands inside the true circle at the
+//! middle of each side, so a sample there is in stock too
+//! ([`super::round_stock`]). The nearest point of a circle is known, so the
+//! sampling bound above does not hold for it: each ring gets one more sample,
+//! toward the centre ([`RoundStock::toward`]), and the march one more station,
+//! the nearest to the centre. What remains is the gouge tolerance.
+//!
+//! A round that lies on its side (#9335) has an exact height over each point
+//! ([`super::round_bar`]), so a sample in it is judged at that height, beside
+//! the reading above. It gets the same samples, toward its axis, and a station
+//! at each of its ends.
+//!
+//! The outline is joined from slices, and the widest line of a stock that leans
+//! or lies can be between two of them (#9360). Where the outline has no stock,
+//! a sample is read against the metal of the facets ([`super::sliced_stock`]).
 use super::laws::xy;
 use super::midpose;
 use super::probe::Cutter;
+use super::rapids_capsule::{Ground, uncut_in_capsule};
 use super::rapids_posed::{self, PartIndex};
+use super::rapids_posed_bar;
 use super::rapids_radial;
 use super::rest::Rest;
+use super::round_bar::RoundBar;
+use super::round_stock::RoundStock;
+use super::sliced_stock::SlicedStock;
 use super::types::{Mode, VerifyContext, Warning};
 
 use crate::cl::{MoveKind, Toolpath};
@@ -100,6 +124,19 @@ pub(super) fn rapids_in_stock(
     if !matches!(cx.mode, Mode::Revolve | Mode::Rotary) {
         let poses = midpose::poses(path);
         let mut part = PartIndex::new();
+        let round = RoundStock::of(cx);
+        let bar = cx.round_bar.filter(|_| round.is_none());
+        let in_stock = |q: Point2| rest.in_stock(q) || round.is_some_and(|r| r.in_sliver(q));
+        // #9335: `tip` is in the metal of the bar that the cuts before move `i` left.
+        let in_bar = |q: Point2, tip: f64, i: usize| {
+            bar.and_then(|b| b.top_at(q)).is_some_and(|top| tip < rest.surface_under(q, i, top) - cx.z_tol)
+        };
+        let stock_top = bar.map_or(cx.stock_top_z, |b| b.top().max(cx.stock_top_z));
+        let sliced = SlicedStock::of(cx);
+        // #9360: for a point past the outline, metal between the tip at `tip` and `below`, less the cuts before move `i`.
+        let past = |q: Point2, i: usize, tip: f64, below: f64| {
+            sliced.as_ref().is_some_and(|s| s.metal(q, tip, rest.surface_before(q, i).min(below)))
+        };
         for (i, m) in path.moves.iter().enumerate() {
             if m.kind != MoveKind::Rapid {
                 continue;
@@ -108,19 +145,35 @@ pub(super) fn rapids_in_stock(
             let (dx, dy) = (b.x - a.x, b.y - a.y);
             // #904: the footprint gives a coarse model's excess back.
             let d = cx.tool.radius - cx.tightened(cx.gouge_tol);
+            let samples = |c: Point2| {
+                let on_bar = bar.into_iter().flat_map(move |b: RoundBar| b.toward(c, d));
+                footprint(c, d).chain(round.into_iter().flat_map(move |r| r.toward(c, d))).chain(on_bar)
+            };
             if dx * dx + dy * dy <= cx.z_tol * cx.z_tol {
-                // Issue #96: a vertical retract rides the tool's own
-                // kerf, but a vertical rapid DOWN is judged by its
+                // Issue #96: do not judge an upward retract by a stock
+                // column. The finished-part sweep judges modeled
+                // vertical rapids separately (#4062). A rapid DOWN is judged by its
                 // column - below the surface the cuts before it left
                 // (a drill's R plane under unfaced stock) it is a
                 // rapid in stock. A peck's re-entry stays above its
                 // own earlier plunge, so it is acquitted by the cuts.
                 let down = m.to.z < m.from.z - cx.z_tol;
                 let under = |(q, rho): (Point2, f64)| {
-                    rest.in_stock(q) && m.to.z + cutter.lift_at(rho) < rest.surface_before(q, i) - cx.z_tol
+                    let tip = m.to.z + cutter.lift_at(rho);
+                    let read = if in_stock(q) { tip < rest.surface_before(q, i) - cx.z_tol } else { past(q, i, tip, m.from.z) };
+                    read || in_bar(q, tip, i)
                 };
-                if down && footprint(a, d).any(under) {
+                let hit = down
+                    && (samples(a).any(under)
+                        || (!crate::stop::cut_short()
+                            && sliced
+                                .as_ref()
+                                .is_some_and(|s| s.uncut_in_capsule(rest, cutter, a, a, (m.to.z, m.from.z, d), i))));
+                if hit {
                     warns.push(Warning::RapidInStock { at: i });
+                }
+                if rest.law_failed() || crate::stop::cut_short() {
+                    return;
                 }
                 continue;
             }
@@ -140,20 +193,44 @@ pub(super) fn rapids_in_stock(
             // `surface_before` is capped at the stock top and the lift is
             // never negative - so the march is skipped (PR #160 review):
             // same verdict, far fewer samples. A NaN height still marches.
-            let above = low >= cx.stock_top_z;
+            let above = low >= stock_top;
             let marched = !above
-                && stations(a, b, d).is_none_or(|mut it| {
-                    it.any(|c| {
-                        footprint(c, d)
-                            .any(|(q, rho)| rest.in_stock(q) && low + cutter.lift_at(rho) < rest.surface_before(q, i))
+                && stations(a, b, d).is_none_or(|it| {
+                    let ends = bar.into_iter().flat_map(|r| r.ends_on(a, b));
+                    it.chain(round.map(|r| r.nearest_on(a, b))).chain(ends).any(|c| {
+                        samples(c).any(|(q, rho)| {
+                            let tip = low + cutter.lift_at(rho);
+                            let read = if in_stock(q) { tip < rest.surface_before(q, i) } else { past(q, i, tip, f64::INFINITY) };
+                            read || in_bar(q, tip, i)
+                        })
                     })
                 });
-            let bad = marched || rest.hidden_along(a, b, low, d, i);
+            let bad = marched
+                || (!above && uncut_in_capsule(rest, cutter, Ground::Outline, (a, b), low, d, i))
+                // #9421: the metal of a lying bar over its mesh and beside the outline.
+                || (!above && bar.is_some_and(|round| uncut_in_capsule(rest, cutter, Ground::Bar(round), (a, b), low + cx.z_tol, d, i)))
+                || (!above
+                    && !crate::stop::cut_short()
+                    && sliced.as_ref().is_some_and(|s| s.uncut_in_capsule(rest, cutter, a, b, (low, f64::INFINITY, d), i)))
+                || (!crate::stop::cut_short() && rest.hidden_along(a, b, low, d, i));
+            if rest.law_failed() || crate::stop::cut_short() {
+                return; // #9318: a read that the job's stop ended is no verdict
+            }
             if !bad {
                 continue;
             }
             let pose = poses.get(i).copied().unwrap_or((m.axis, m.axis));
-            if rapids_posed::leaning(pose) && !rapids_posed::in_rest(m, i, pose, cx, rest, cutter, &mut part) {
+            let cleared = rapids_posed::leaning(pose)
+                && !rapids_posed::in_rest(m, i, pose, cx, rest, cutter, &mut part)
+                // #9421: that reading knows the mesh of the bar only.
+                && !bar.is_some_and(|round| {
+                    let pieces = rapids_posed::pieces(m, pose, cutter, cx.gouge_tol);
+                    rapids_posed_bar::in_bar(rest, cutter, round, (&pieces, path, &poses), (a, b), d, i)
+                });
+            if rest.law_failed() || crate::stop::cut_short() {
+                return;
+            }
+            if cleared {
                 continue; // the solid reading cleared what the column misread
             }
             warns.push(Warning::RapidInStock { at: i });
@@ -165,7 +242,7 @@ pub(super) fn rapids_in_stock(
 const RIM: usize = 16;
 
 /// Rings of the footprint disc out to its rim (PR #138 review).
-const RINGS: usize = 8;
+pub(super) const RINGS: usize = 8;
 
 /// The tool footprint's sample points about `c`, each with the radius
 /// its lift is read at - the next ring INWARD's (see the module doc):

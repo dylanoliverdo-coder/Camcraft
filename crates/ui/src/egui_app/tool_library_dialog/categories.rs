@@ -1,14 +1,11 @@
-//! #3897 (U6 of #3663): the tool categories on the left of the tool list,
-//! as in the #3663 mock-up: one category for each family of tool kinds,
-//! grouped under Milling, Hole making, Turning and Other, each with the
-//! count of the shown tools. A pick is view state; it filters the rows
-//! as the Tool type choice does. Categories without a tool are not shown.
+//! #3897 (U6 of #3663): the tool categories of the tool list: one category
+//! for each family of tool kinds, in the order Milling, Hole making, Turning
+//! and Other. Flow v2 slice 34a: they are the group rows of the Library page
+//! (the column at the left of the list is gone).
 //! Provenance: our own grouping of our own tool kinds; no HSMWorks
 //! material involved.
 
-use egui::{RichText, Ui};
-
-use camcraft_app::tools::{Tool, ToolKind};
+use camcraft_app::tools::ToolKind;
 
 use crate::state::ToolCategory;
 
@@ -24,13 +21,24 @@ pub(crate) const GROUPS: [(&str, &[ToolCategory]); 4] = [
             ToolCategory::ThreadSlotForm,
         ],
     ),
-    ("Hole making", &[ToolCategory::Drills, ToolCategory::Taps, ToolCategory::BoringBars]),
+    (
+        "Hole making",
+        &[ToolCategory::Drills, ToolCategory::Taps, ToolCategory::BoringBars, ToolCategory::ReamersCounterbores],
+    ),
     ("Turning", &[ToolCategory::Turning]),
     ("Other", &[ToolCategory::Probes, ToolCategory::BeamAndWire]),
 ];
 
-/// The label of the row that shows every category.
-pub(crate) const ALL: &str = "All tools in the list";
+/// Every category, in the order of [`GROUPS`]: the group rows of the list.
+pub(crate) fn all() -> impl Iterator<Item = ToolCategory> {
+    GROUPS.iter().flat_map(|(_, cats)| cats.iter().copied())
+}
+
+/// The place of a tool kind's category in [`all`].
+#[must_use]
+pub(crate) fn slot_of(kind: ToolKind) -> usize {
+    all().position(|c| c == category_of(kind)).unwrap_or(0)
+}
 
 /// The category of each tool kind. A new kind must name its category here.
 #[must_use]
@@ -48,12 +56,14 @@ pub(crate) fn category_of(kind: ToolKind) -> ToolCategory {
         | ToolKind::Lollipop
         // #3369: the form mill joins the form cutters of this family.
         | ToolKind::FormMill => ToolCategory::ThreadSlotForm,
-        ToolKind::Drill => ToolCategory::Drills,
+        ToolKind::Drill | ToolKind::SpotDrill | ToolKind::CenterDrill => ToolCategory::Drills,
         ToolKind::Tap => ToolCategory::Taps,
         ToolKind::Bore => ToolCategory::BoringBars,
+        // #3573: the hole finishing cutters.
+        ToolKind::Reamer | ToolKind::Counterbore => ToolCategory::ReamersCounterbores,
         ToolKind::Turning | ToolKind::Groove | ToolKind::Thread | ToolKind::Form => ToolCategory::Turning,
         ToolKind::Probe => ToolCategory::Probes,
-        ToolKind::Torch | ToolKind::Waterjet | ToolKind::Electrode | ToolKind::Wire => ToolCategory::BeamAndWire,
+        ToolKind::Torch | ToolKind::Waterjet | ToolKind::Laser | ToolKind::Electrode | ToolKind::Wire => ToolCategory::BeamAndWire,
     }
 }
 
@@ -69,52 +79,9 @@ pub(crate) fn label(c: ToolCategory) -> &'static str {
         ToolCategory::Drills => "Drills",
         ToolCategory::Taps => "Taps",
         ToolCategory::BoringBars => "Boring bars",
+        ToolCategory::ReamersCounterbores => "Reamers, counterbores",
         ToolCategory::Turning => "Inserts and blades",
         ToolCategory::Probes => "Touch probes",
         ToolCategory::BeamAndWire => "Wire, electrode, torch, jet",
     }
-}
-
-/// The column: "All tools in the list", then each group with its
-/// categories that have a tool in `rows`. Gives the new pick when the
-/// user clicks a row. A pick whose category has no tool goes back to all.
-pub(super) fn draw(ui: &mut Ui, rows: &[(String, Tool)], picked: Option<ToolCategory>) -> Option<Option<ToolCategory>> {
-    let count = |c: ToolCategory| rows.iter().filter(|(_, t)| category_of(t.kind) == c).count();
-    let mut out = None;
-    if picked.is_some_and(|c| count(c) == 0) {
-        out = Some(None);
-    }
-    if row(ui, picked.is_none(), ALL, rows.len()) {
-        out = Some(None);
-    }
-    for (group, cats) in GROUPS {
-        let shown: Vec<(ToolCategory, usize)> = cats.iter().map(|c| (*c, count(*c))).filter(|(_, n)| *n > 0).collect();
-        if shown.is_empty() {
-            continue;
-        }
-        ui.add_space(4.0);
-        ui.label(RichText::new(group.to_uppercase()).small().weak());
-        for (c, n) in shown {
-            if row(ui, picked == Some(c), label(c), n) {
-                out = Some(Some(c));
-            }
-        }
-    }
-    out
-}
-
-/// One category row: the name as a selectable label, the count beside it.
-fn row(ui: &mut Ui, selected: bool, text: &str, n: usize) -> bool {
-    ui.horizontal(|ui| {
-        let clicked = ui.selectable_label(selected, text).clicked();
-        ui.weak(n.to_string());
-        clicked
-    })
-    .inner
-}
-
-/// Does `t` pass the category pick?
-#[must_use]
-pub(super) fn passes(picked: Option<ToolCategory>, t: &Tool) -> bool {
-    picked.is_none_or(|c| category_of(t.kind) == c)
 }

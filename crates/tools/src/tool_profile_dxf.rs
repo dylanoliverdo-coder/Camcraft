@@ -7,7 +7,8 @@
 use std::f64::consts::PI;
 
 use crate::spun::{MIN_SEGMENT, SpunPoint, SpunProfile};
-use camcraft_geometry::dxf::{self, Primitive, Unit, Units, parse};
+use camcraft_geometry::dxf::parse;
+use camcraft_geometry::drawing::{Drawing, Entity2D as Primitive, Unit, Units};
 use camcraft_geometry::geo2d::Point2;
 
 /// Layer containing the explicit tool axis in a DXF half-profile.
@@ -24,12 +25,17 @@ pub fn dxf_to_spun(bytes: &[u8]) -> Result<SpunProfile, String> {
     dxf_to_spun_with_unit(bytes, None)
 }
 
-/// Import an ASCII DXF half-profile, using `default_unit` only when unitless.
+/// Import an ASCII DXF half-profile, using `default_unit` only when unitless; a stated file unit
+/// that differs from `default_unit` is refused (#6559).
 pub fn dxf_to_spun_with_unit(
     bytes: &[u8],
     default_unit: Option<Unit>,
 ) -> Result<SpunProfile, String> {
     let doc = parse(bytes).map_err(|e| e.to_string())?;
+    // A stated file unit that the call contradicts is refused by name (#6559).
+    if let Some(conflict) = doc.units.conflict_with(default_unit) {
+        return Err(conflict);
+    }
     let scale = match doc.units {
         Units::Known(u) => u.millimeters_per_unit(),
         Units::MissingOrUnitless => match default_unit {
@@ -90,7 +96,7 @@ fn scale_pt(p: Point2, s: f64) -> Result<Point2, String> {
     Ok(Point2::new(x, y))
 }
 
-fn extract_segments(doc: &dxf::Document, scale: f64) -> Result<(Centreline, Vec<Seg>), String> {
+fn extract_segments(doc: &Drawing, scale: f64) -> Result<(Centreline, Vec<Seg>), String> {
     let mut centrelines = Vec::new();
     let mut segs = Vec::new();
     for item in &doc.primitives {

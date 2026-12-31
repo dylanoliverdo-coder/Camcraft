@@ -12,6 +12,7 @@ fn base_cfg() -> AcTrunnionConfig {
             travel: Some((-110.0, 30.0)),
             zero_offset_deg: 0.0,
             rollover: false,
+            sign: None,
         },
         c: RotaryAxisConfig {
             name: "C".into(),
@@ -19,6 +20,7 @@ fn base_cfg() -> AcTrunnionConfig {
             travel: Some((-720.0, 720.0)),
             zero_offset_deg: 0.0,
             rollover: false,
+            sign: None,
         },
         spindle_axis: [0.0, 0.0, 1.0],
         a_pivot: [10.0, 20.0, -30.0],

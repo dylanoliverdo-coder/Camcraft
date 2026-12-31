@@ -62,7 +62,8 @@ pub(super) fn cut_with_hint(text: &str, max: usize) -> String {
     format!(
         "{kept}\n[truncated by the chat: {} of {} characters shown. Ask for less: \
          get_job {{\"summary\":true}}, list_operation_types {{\"kind\":...}}, \
-         list_features {{\"compact\":true}}.]",
+         list_features {{\"compact\":true}}, \
+         list_tool_catalog {{\"kind\":...,\"compact\":true}}.]",
         kept.chars().count(),
         text.chars().count()
     )
@@ -151,6 +152,8 @@ mod tests {
         let cut = cut_with_hint(&text, 10);
         assert!(cut.starts_with(&"é".repeat(10)));
         assert!(cut.contains("10 of 30 characters shown"), "{cut}");
+        // #3543: the hint names the catalog filter, the reply that fills the cap most.
+        assert!(cut.contains(r#"list_tool_catalog {"kind":...,"compact":true}"#), "{cut}");
         assert_eq!(cut_with_hint("short", 10), "short");
     }
 

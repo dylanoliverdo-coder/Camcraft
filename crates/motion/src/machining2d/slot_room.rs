@@ -56,6 +56,9 @@ enum Room {
     /// A picked centerline (#1868): the slot's two ends, `s0` and `s1`
     /// on the line `t0 = t1`. It bounds no width.
     Line,
+    /// A picked curved centerline (#2912): the walk the slot follows,
+    /// at the typed width; the frame spans its samples.
+    Path(super::slot_path::CenterPath),
 }
 
 /// Where a selection lets a slot cut: a rectangle frame - `u` along the
@@ -184,14 +187,14 @@ impl SlotBound {
         match self.room {
             Room::Edges => "the picked edges",
             Room::Face(_) => "the picked face",
-            Room::Line => "the picked centerline",
+            Room::Line | Room::Path(_) => "the picked centerline",
         }
     }
 
     fn leave(&self) -> &'static str {
         match self.room {
             Room::Edges => "leave",
-            Room::Face(_) | Room::Line => "leaves",
+            Room::Face(_) | Room::Line | Room::Path(_) => "leaves",
         }
     }
 
@@ -209,7 +212,7 @@ impl SlotBound {
     /// A room no longer than it is wide, or a face its best slot leaves.
     pub fn fit(&self) -> Result<SlotFit, GenError> {
         let (l, w) = self.room();
-        if matches!(self.room, Room::Line) {
+        if matches!(self.room, Room::Line | Room::Path(_)) {
             return Err(GenError::Invalid("the picked centerline gives a slot its two ends, not its width".into()));
         }
         if w.is_nan() || w <= FIT_TOL {
@@ -268,7 +271,7 @@ impl SlotBound {
         let Err(e) = self.confine(a, b, width) else {
             return Ok(());
         };
-        if matches!(self.room, Room::Line) {
+        if matches!(self.room, Room::Line | Room::Path(_)) {
             return Err(e);
         }
         match self.fit() {
@@ -292,6 +295,9 @@ impl SlotBound {
         if matches!(self.room, Room::Line) {
             return self.confine_line(a, b).or_else(no);
         }
+        if let Room::Path(path) = &self.room {
+            return self.confine_line(a, b).and_then(|()| path.bend_law(width)).or_else(no);
+        }
         let r = 0.5 * width;
         let (sa, sb, ta, tb) = (dot(a, self.u), dot(b, self.u), dot(a, self.n), dot(b, self.n));
         let (l, w) = self.room();
@@ -301,14 +307,14 @@ impl SlotBound {
         if across > w + FIT_TOL {
             let room = match self.room {
                 Room::Edges => format!("{picks} stand only {w:.3} mm apart"),
-                Room::Face(_) | Room::Line => format!("{picks} is only {w:.3} mm wide"),
+                Room::Face(_) | Room::Line | Room::Path(_) => format!("{picks} is only {w:.3} mm wide"),
             };
             return no(format!("it is {across:.3} mm wide across the slot, but {room} - narrow it or re-pick"));
         }
         if along > l + FIT_TOL {
             let room = match self.room {
                 Room::Edges => format!("{picks} share only {l:.3} mm"),
-                Room::Face(_) | Room::Line => format!("{picks} is only {l:.3} mm long"),
+                Room::Face(_) | Room::Line | Room::Path(_) => format!("{picks} is only {l:.3} mm long"),
             };
             return no(format!("it is {along:.3} mm long end to end, but {room} - shorten it or re-pick"));
         }
@@ -318,7 +324,7 @@ impl SlotBound {
                 .map(|&(s, t)| (self.s0 - (s - r)).max(s + r - self.s1).max(self.t0 - (t - r)).max(t + r - self.t1))
                 .fold(0.0_f64, f64::max),
             Room::Face(region) => face_overshoot(region, a, b, r)?,
-            Room::Line => 0.0,
+            Room::Line | Room::Path(_) => 0.0,
         };
         if out > FIT_TOL {
             return no(format!(
@@ -348,6 +354,7 @@ impl SlotBound {
         let room = match &self.room {
             Room::Edges => Room::Edges,
             Room::Line => Room::Line,
+            Room::Path(path) => Room::Path(path.rotated(origin, angle_rad)),
             Room::Face(region) => {
                 let loops = region
                     .loops()

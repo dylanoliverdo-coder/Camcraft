@@ -4,7 +4,7 @@
 use super::{edit, pick, tools::req_str};
 use crate::commands::{CommandError, SetOperationDoNotTouch};
 use crate::model;
-use crate::operation::DoNotTouch;
+use crate::operation::{post_hold, status_word, DoNotTouch, status_of, OpStatus};
 use crate::script::Env;
 use serde_json::{json, Map, Value};
 
@@ -36,19 +36,22 @@ pub(super) fn set_operation_do_not_touch(env: &mut Env, a: &Map<String, Value>) 
         None => Vec::new(),
         Some(v) => pick::picks_of(env, Some(v), "picks")?,
     };
-    let cmd = SetOperationDoNotTouch::new(&env.world, &key, DoNotTouch { clearance, picks })
+    let cmd = SetOperationDoNotTouch::new_if_changed(env.session.world(), &key, DoNotTouch { clearance, picks })
         .map_err(cmd_err)?;
-    env.history.execute(&env.world, cmd);
-    let e = model::find_by_name(&env.world, &key).ok_or_else(|| format!("no operation named '{key}'"))?;
-    let dnt = model::operation_of(&env.world, &e)
+    if let Some(cmd) = cmd {
+        env.session.execute(cmd);
+    }
+    let e = model::find_by_name(env.session.world(), &key).ok_or_else(|| format!("no operation named '{key}'"))?;
+    // #6123: the same word as every operation row ("unsafe" when its own findings hold the post). A
+    // changed protection leaves the stamp behind, so the path reads "stale" here, never its old word.
+    let mut row = json!({ "operation": key });
+    put_status(env.session.world(), &e, status_of(env.session.world(), &e), &mut row);
+    let dnt = model::operation_of(env.session.world(), &e)
         .map(|o| o.area.do_not_touch)
         .unwrap_or_default();
-    Ok(json!({
-        "operation": key,
-        "status": "stale",
-        "clearance": dnt.clearance,
-        "picks": pick::picks_view(&env.world, &dnt.picks),
-    }))
+    row["clearance"] = json!(dnt.clearance);
+    row["picks"] = Value::Array(pick::picks_view(env.session.world(), &dnt.picks));
+    Ok(row)
 }
 
 pub(super) fn get_operation_do_not_touch(env: &mut Env, a: &Map<String, Value>) -> Result<Value, String> {
@@ -58,12 +61,12 @@ pub(super) fn get_operation_do_not_touch(env: &mut Env, a: &Map<String, Value>) 
         }
     }
     let key = edit::find_op(env, req_str(a, "operation")?)?;
-    let e = model::find_by_name(&env.world, &key).ok_or_else(|| format!("no operation named '{key}'"))?;
-    let op = model::operation_of(&env.world, &e).ok_or_else(|| format!("'{key}' is not an operation"))?;
+    let e = model::find_by_name(env.session.world(), &key).ok_or_else(|| format!("no operation named '{key}'"))?;
+    let op = model::operation_of(env.session.world(), &e).ok_or_else(|| format!("'{key}' is not an operation"))?;
     Ok(json!({
         "operation": key,
         "clearance": op.area.do_not_touch.clearance,
-        "picks": pick::picks_view(&env.world, &op.area.do_not_touch.picks),
+        "picks": pick::picks_view(env.session.world(), &op.area.do_not_touch.picks),
     }))
 }
 
@@ -82,4 +85,13 @@ pub(super) fn s_set_do_not_touch() -> Value {
         "required": ["operation"],
         "additionalProperties": false
     })
+}
+
+/// Set `row["status"]` (and `row["skipped"]` for an incomplete path) the
+/// way get_job states them: the generation status with the post hold
+/// (#6123) and the skipped count (#5942). Used by the replies of the
+/// operation edits that keep the stamp.
+pub(super) fn put_status(world: &flecs_ecs::prelude::World, e: &flecs_ecs::prelude::Entity, status: OpStatus, row: &mut Value) {
+    row["status"] = Value::from(status_word(status, &post_hold(world, e)));
+    crate::script::api::mark_incomplete(world, e, status, row);
 }

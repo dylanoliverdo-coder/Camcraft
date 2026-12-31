@@ -9,10 +9,10 @@
 use super::*;
 
 /// The cutting region of an operation as the world stands now - the same
-/// construction `generate` runs, without the path (and without the tool,
-/// which the region never consults). This is the viewport's "what gets
-/// cut" outline. None when there is nothing honest to draw: a vanished
-/// source or an unsliceable level shows nothing, never a stale loop
+/// construction `generate` runs, without the path. Only the check
+/// of a V-Carve with a pick on the stock reads the tool: the angle and the
+/// width of its cone (#9229). This is the viewport's "what gets cut" outline.
+/// None when there is nothing honest to draw: a vanished source or an unsliceable level shows nothing, never a stale loop
 /// (Prime Directive: a wrong preview is as bad as a wrong toolpath).
 #[must_use]
 pub fn region_of(world: &World, op: &Operation) -> Option<Region> {
@@ -101,12 +101,35 @@ fn region_turn_core(
     frame: Option<&crate::cl::TiltedFrame>,
     controlled: impl Fn(Option<Region>) -> Option<(Region, f64)>,
 ) -> Option<Laid> {
-    if super::contour_sketch::is_sketch_contour(world, &op.src, &op.params) {
+    let sketch_chamfer = super::chamfer_sketch::is_sketch_chamfer(world, &op.src, &op.params);
+    let sketch_plasma = super::plasma_sketch::is_sketch_plasma(world, &op.src, &op.params);
+    if sketch_chamfer || sketch_plasma || super::contour_sketch::is_sketch_contour(world, &op.src, &op.params) {
         if frame.is_some() {
             return None;
         }
-        let plan = super::contour_sketch::resolve_plan(world, &op.src, &op.params).ok()?;
-        let (r, turn) = controlled(plan.region().ok()?)?;
+        let region = if sketch_chamfer {
+            super::chamfer_sketch::resolve_plan(world, &op.src, &op.params).ok()?.region().ok()?
+        } else if sketch_plasma {
+            super::plasma_sketch::resolve_plan(world, &op.src, &op.params).ok()?.region().ok()?
+        } else {
+            super::contour_sketch::resolve_plan(world, &op.src, &op.params).ok()?.region().ok()?
+        };
+        let (r, turn) = controlled(region)?;
+        return Some((r, turn, None));
+    }
+    if super::laser_sketch::is_sketch_laser(world, &op.src, &op.params) {
+        if frame.is_some() {
+            return None;
+        }
+        let (r, turn) = controlled(super::laser_sketch::region(world, &op.src))?;
+        return Some((r, turn, None));
+    }
+    if super::area_sketch::is_sketch_area(world, &op.src, &op.params) {
+        if frame.is_some() {
+            return None;
+        }
+        let region = super::area_sketch::resolve_region(world, &op.src, &op.params).ok()?;
+        let (r, turn) = controlled(Some(region))?;
         return Some((r, turn, None));
     }
     if let SrcRef::Selection(items) = &op.src
@@ -135,19 +158,28 @@ fn region_turn_core(
                 // guide chains (#2826): the picks bound nothing.
                 | OpParams::MultiAxisContour { .. }
                 | OpParams::RotaryFlow { .. }
+                // #6462: the guides steer only.
+                | OpParams::RotaryGuided { .. }
         )
     {
-        return controlled(selection_region(world, op.setup.as_deref(), items, &op.params, &op.area).ok()).map(|(r, t)| (r, t, None));
+        return controlled(selection_region(world, op.setup.as_deref(), items, &op.params, &op.area, &op.tool).ok()).map(|(r, t)| (r, t, None));
     }
-    // A whole part under the pocket family: the stock around it, drawn
-    // as generation cuts it (issue #12) - local under a tilt.
-    if let Some(r) = whole_model_pocket(world, op.setup.as_deref(), &op.src, &op.params, frame) {
+    // A whole part under the pocket family draws the stock around it.
+    // A stock Pocket with a floor allowance also shows the islands its
+    // new bottom reaches, on the same plane as its zero-allowance section.
+    let setup = op.setup.as_deref();
+    let pocket = match (&op.src, &op.params) {
+        (SrcRef::Stock, OpParams::Pocket { floor_stock, .. }) if *floor_stock != 0.0 => {
+            super::area::stock_pocket(world, setup, &op.src, &op.params, frame)
+        }
+        _ => whole_model_pocket(world, setup, &op.src, &op.params, frame),
+    };
+    if let Some(r) = pocket {
         let (r, turn) = controlled(r.ok())?;
         return match frame {
             None => Some((r, turn, None)),
             Some(f) => {
-                let zl = resolve_height(world, op.setup.as_deref(), Some(&op.src), op.params.region_height())?
-                    - f.origin.z;
+                let zl = region_shadow_plane(world, op, f)?;
                 f.world_region(&r, zl).ok().map(|w| (w, turn, Some((r, zl))))
             }
         };
@@ -175,9 +207,7 @@ fn region_turn_core(
                 Some(f),
             )
             .ok()?;
-            let zl =
-                resolve_height(world, op.setup.as_deref(), Some(&op.src), op.params.region_height())?
-                    - f.origin.z;
+            let zl = region_shadow_plane(world, op, f)?;
             // The area controls run in the frame too (M11.5 owed): the
             // context was built through the same door, so the law
             // applies to the local region and the result rides the
@@ -188,6 +218,17 @@ fn region_turn_core(
     }
 }
 
+/// The local plane (`z` in `frame`) whose world-XY shadow [`region_of`]
+/// and [`machined_footprint`] return under a 3+2 index: the region
+/// height resolved in the setup, less the frame origin's Z. One source
+/// for the shadow and for the viewport (#6866), which lifts the shadow
+/// back onto the tilted plane through it. `None` when the height does
+/// not resolve (then [`region_of`] is `None` too).
+#[must_use]
+pub fn region_shadow_plane(world: &World, op: &Operation, frame: &crate::cl::TiltedFrame) -> Option<f64> {
+    resolve_height(world, op.setup.as_deref(), Some(&op.src), op.params.region_height()).map(|z| z - frame.origin.z)
+}
+
 /// The centerline runs `generate` would add to `region_of`'s outline for
 /// this operation as the world stands now - the open chains of a Contour
 /// selection, in the order they were picked. Drawn and generated through
@@ -196,10 +237,23 @@ fn region_turn_core(
 /// a vanished source in `region_of`.
 #[must_use]
 pub fn chains_of(world: &World, op: &Operation) -> Vec<Vec<Point2>> {
+    if super::chamfer_sketch::is_sketch_chamfer(world, &op.src, &op.params) {
+        return Vec::new(); // Only closed sketch boundaries can generate.
+    }
+    // A sketch area has no open runs. Its region is the closed chains.
+    if super::area_sketch::is_sketch_area(world, &op.src, &op.params) {
+        return Vec::new();
+    }
     if super::contour_sketch::is_sketch_contour(world, &op.src, &op.params) {
-        return super::contour_sketch::resolve_plan(world, &op.src, &op.params)
+        return super::contour_sketch_open::preview(world, op).unwrap_or_default();
+    }
+    if super::plasma_sketch::is_sketch_plasma(world, &op.src, &op.params) {
+        return super::plasma_sketch::resolve_plan(world, &op.src, &op.params)
             .map(|p| p.open_chains())
             .unwrap_or_default();
+    }
+    if super::laser_sketch::is_sketch_laser(world, &op.src, &op.params) {
+        return super::laser_sketch::resolve(world, &op.src).map(|(_, runs, _)| runs).unwrap_or_default();
     }
     let SrcRef::Selection(items) = &op.src else {
         return Vec::new();
@@ -223,10 +277,21 @@ pub fn chains_of(world: &World, op: &Operation) -> Vec<Vec<Point2>> {
 pub(super) fn drive_chains_of(world: &World, op: &Operation) -> Result<Vec<Vec<Point3>>, GenError> {
     let kind = match &op.params {
         OpParams::RotaryFlow { .. } => "Rotary Flow",
+        OpParams::RotaryGuided { .. } => "Rotary Guided",
+        OpParams::Trace { .. } => "Trace edge follow",
         _ => "Multi-Axis Contour",
     };
     match &op.src {
-        SrcRef::Selection(items) => drive_chains(world, op.setup.as_deref(), items, kind),
+        // #6076: the flow band's picks group into SIDE chains - the
+        // picked segments that connect end to end join into one guide
+        // per side (Side A, Side B), so the kernel receives the two
+        // band boundaries, not one chain per segment. Every other
+        // kind keeps the one-chain-per-pick shape.
+        // #6462: a guide is one such joined chain too.
+        SrcRef::Selection(items) if matches!(op.params, OpParams::RotaryFlow { .. } | OpParams::RotaryGuided { .. }) => {
+            super::side_chains::side_chains(world, op.setup.as_deref(), items, kind)
+        }
+        SrcRef::Selection(items) => drive_chains(world, op.setup.as_deref(), items, kind, matches!(op.params, OpParams::Trace { .. })),
         SrcRef::Stock => Err(GenError::Invalid(format!(
             "{kind} machines picked edge chains - pick them in the Geometry section, \
              or use 5-Axis Contour to machine the stock's own pattern"
@@ -249,6 +314,11 @@ pub(crate) fn selection_drives_region(params: &OpParams) -> bool {
     !matches!(
         params,
         OpParams::Slot { .. }
+            // #1523: the Trochoidal slot's picks bound the slot room the
+            // confine law judges; its region is the authored stadium, as
+            // for a typed slot on the stock - a picked loop could only
+            // disagree with the path.
+            | OpParams::TrochoidalSlot { .. }
             | OpParams::Drill { .. }
             // The hole-list rides: the recognized circles author the
             // boundary; a pick could only disagree with them
@@ -296,6 +366,7 @@ pub(crate) fn selection_drives_region(params: &OpParams) -> bool {
             // the model's own skin, never a pick's bound.
             | OpParams::MultiAxisContour { .. }
             | OpParams::RotaryFlow { .. }
+            | OpParams::RotaryGuided { .. }
             // The facing ladder's limit is the turned profile's own
             // silhouette at every station: the meridian projection
             // authors it from the mesh, and a pick could only

@@ -1,7 +1,8 @@
 //! M13.4 face origin snap through the real shell: the seed's Contour1
 //! carries the Block's TOP face, so its chip offers "Set origin" (the
 //! centroid) and "Set origin (Z only)" (flat face). Both queue `SetWcs`;
-//! Z only keeps the slot's XY.
+//! Z only keeps the slot's XY. The walk of 22 Dec: the operation page
+//! offers these acts only while a pick for the origin is in progress.
 //! Provenance: our own page law; no vendor material consulted.
 
 use super::*;
@@ -13,6 +14,13 @@ fn g54(h: &Harness<'static, ShellUi>) -> [f64; 3] {
     [p.x, p.y, p.z]
 }
 
+/// Start a pick for the work origin: the operation page then offers its
+/// origin acts (the walk of 22 Dec).
+fn origin_mode(h: &mut Harness<'static, ShellUi>) {
+    crate::origin_pick::arm(&mut h.state_mut().state, "Setup");
+    h.run_steps(2);
+}
+
 fn near(a: [f64; 3], b: [f64; 3]) -> bool {
     (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs() < 1e-6
 }
@@ -21,6 +29,8 @@ fn near(a: [f64; 3], b: [f64; 3]) -> bool {
 fn face_chip_sets_origin_at_centroid_and_z_only_keeps_xy() {
     let mut harness = shell_harness();
     harness.run();
+    assert!(harness.query_by_label("Set origin").is_none(), "no origin acts outside an origin pick");
+    origin_mode(&mut harness);
     // Where the top face sits in the world: its centroid through the
     // Block's placement (the seed block is 60 x 60 x 30).
     let top = {
@@ -61,6 +71,8 @@ fn face_chip_sets_origin_at_centroid_and_z_only_keeps_xy() {
 fn align_wcs_321_places_g54_from_the_face_and_edge_picks() {
     let mut harness = shell_harness();
     harness.run();
+    assert!(harness.query_by_label("Set origin").is_none(), "no origin acts outside an origin pick");
+    origin_mode(&mut harness);
     {
         use egui_kittest::kittest::NodeT;
         assert!(
@@ -112,6 +124,8 @@ fn align_wcs_321_disables_button_for_tilted_side_face_on_mill() {
 
     let mut harness = shell_harness();
     harness.run();
+    assert!(harness.query_by_label("Set origin").is_none(), "no origin acts outside an origin pick");
+    origin_mode(&mut harness);
     let (side_face, top_face, side_edge) = {
         let st = &harness.state().state;
         let block = model::find_by_name(&st.world, "Block").expect("seed has Block");
@@ -158,4 +172,25 @@ fn align_wcs_321_disables_button_for_tilted_side_face_on_mill() {
         !harness.get_by_label("Align WCS (3-2-1)").accesskit_node().is_disabled(),
         "flat top face + edge on Mill must enable Align WCS (3-2-1)"
     );
+}
+
+/// A picked vertex offers its own Set origin, and only in an origin pick.
+#[test]
+fn a_vertex_pick_offers_set_origin_only_in_an_origin_pick() {
+    let mut harness = shell_harness();
+    harness.run();
+    let vertex = {
+        let st = &harness.state().state;
+        let block = model::find_by_name(&st.world, "Block").expect("seed has Block");
+        let f = model::features_of(&st.world, &block).expect("features");
+        camcraft_app::geometry::feature::vertex_ids(&f).into_iter().next().expect("a corner of the block")
+    };
+    harness.state_mut().state.op_ui.geo.push(camcraft_app::operation::GeoSel {
+        entity: "Block".into(),
+        feature: camcraft_app::operation::FeatureSel::Vertex(vertex),
+    });
+    harness.run_steps(2);
+    assert_eq!(harness.query_all_by_label("Set origin").count(), 0, "no origin acts outside an origin pick");
+    origin_mode(&mut harness);
+    assert!(harness.query_all_by_label("Set origin").count() >= 2, "the face's and the vertex's");
 }

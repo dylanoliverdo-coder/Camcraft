@@ -7,9 +7,10 @@
 //! § 2.2 "Machine Specifications"; xsTECH Pro: spec sheet
 //! (xstech_pro_spec_sheet_final, 2026) and the CE operator's manual
 //! UM10859, § 2 (the smaller of the two documents' Y and Z travels);
-//! xsTECH (no manual exists): Tormach's spec sheet xstech_spec_sheet_0225,
-//! its product and package pages, and knowledge-base articles (the
-//! narrowest spindle window and smallest power where they disagree).
+//! xsTECH: Tormach's spec sheet xstech_spec_sheet_0225, its product and
+//! package pages, and knowledge-base articles (the narrowest spindle window
+//! and smallest power where they disagree); the travel and stroke are also
+//! in the operator's manual UM10759 0420A (#7250).
 //! Gate map (M4.4): covers app::posting (MACHINES registry),
 //! app::machine, post::machine (check_document spindle window), post::machine.
 
@@ -158,6 +159,7 @@ fn face_job(rpm: f64) -> (flecs_ecs::prelude::World, History) {
         ImportModel::from_mesh("part", cube(Point3::new(-30.0, -30.0, 0.0), Point3::new(30.0, 30.0, 18.0))),
     );
     let face = OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         tilt: None,
         blend_turns: false, blend_radius: None,

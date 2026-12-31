@@ -1,6 +1,8 @@
 """Provenance: Guide coverage for CamCraft's own merged v0.25 features (#2854)."""
 
+import json
 from pathlib import Path
+import re
 import unittest
 
 from test_guide_icons import section_lead
@@ -87,9 +89,30 @@ class GuideRefresh(unittest.TestCase):
         self.assertIn("linuxcnc.cps", page)
         self.assertIn("linuxcnc-3axis.mch", page)
 
+    def test_machine_guide_keeps_rotary_and_haas_control_settings(self):
+        page = read_page("check-and-post/machines.md")
+        for fact in ("**rotaries and limits**", "**tool-tip control (rtcp)**",
+                     "`controller.haas_control` selects `classic` or `ngc`",
+                     "**control generation** is set to **from machine**"):
+            with self.subTest(fact=fact):
+                self.assertIn(fact, page)
+
     def test_post_dialog_explains_script_location(self):
         page = read_page("check-and-post/posting.md")
         self.assertRegex(page, r"(script path|script file|path to the.*script)")
+
+    def test_each_named_machine_file_is_shipped_in_the_machine_form(self):
+        # #9818. The Rust suite machine_library loads each file by its path.
+        machines = GUIDE.parents[2] / "assets/machines"
+        names = set()
+        for page in GUIDE.rglob("*.md"):
+            names.update(re.findall(r"[\w.-]+\.mch\b", page.read_text(encoding="utf-8")))
+        names -= {"machine.mch", "file.mch"}  # placeholders
+        self.assertIn("vmc.mch", names)
+        for name in sorted(names):
+            with self.subTest(machine=name):
+                machine = json.loads((machines / name).read_text(encoding="utf-8"))
+                self.assertIsInstance(machine["kinematics"].get("default", {}).get("parts"), list)
 
     def test_viewport_input_and_saved_panel_layouts_are_documented(self):
         inputs = read_page("getting-started/keyboard-and-mouse.md")

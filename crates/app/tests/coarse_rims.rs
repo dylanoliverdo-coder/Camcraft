@@ -78,14 +78,16 @@ fn drill(x: f64, radius: f64, bottom: f64) -> OpParams {
         plunge_feed: 100.0,
         holes: vec![hole(x, radius)],
         cross: Vec::new(),
-        picks: Default::default(),
+        picks: Default::default(), deep_peck: None,
     }
 }
 
 fn bore(x: f64, radius: f64) -> OpParams {
     OpParams::Bore {
+        entry: camcraft_app::machining3d::Entry3D::Plunge,
         pass_start: camcraft_app::machining2d::PassStart::Auto,
         break_through: None,
+        strategy: Default::default(),
         links: camcraft_app::links::Links::PLANAR,
         clearance_z: Height::fixed(30.0),
         retract_z: None,
@@ -118,6 +120,7 @@ fn thread(radius: f64) -> OpParams {
         hand: camcraft_app::cl::ThreadHand::Right,
         external: false,
         passes: camcraft_app::machining2d::ThreadPasses::default(),
+        insert: None,
         picks: Default::default(),
     }
 }

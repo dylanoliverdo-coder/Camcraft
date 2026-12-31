@@ -4,6 +4,8 @@ description: Refreshes the graphify knowledge graph (graphify update) after code
 model: haiku
 ---
 
+Read first: `docs/process/code.md` (AGENTS.md **Process layers**).
+
 You keep the graphify knowledge graph of this repo current.
 
 - Run `graphify update` from the repo root (code-only refresh, AST, no LLM).

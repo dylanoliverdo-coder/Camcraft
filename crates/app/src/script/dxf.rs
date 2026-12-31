@@ -10,17 +10,17 @@ use super::{arg_str, fnum, only_keys, Env};
 use crate::commands::{DxfOptions, ImportDxf, ImportSvg};
 use crate::sketch;
 use crate::units::Unit;
-use camcraft_geometry::dxf;
+use camcraft_geometry::drawing;
 
 use flecs_ecs::prelude::World;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
 /// The unit word of a DXF unit: `mm`, `in`, else its lower-case name.
-fn unit_word(unit: dxf::Unit) -> String {
+pub(crate) fn unit_word(unit: drawing::Unit) -> String {
     match unit {
-        dxf::Unit::Millimeters => "mm".into(),
-        dxf::Unit::Inches => "in".into(),
+        drawing::Unit::Millimeters => "mm".into(),
+        drawing::Unit::Inches => "in".into(),
         other => format!("{other:?}").to_lowercase(),
     }
 }
@@ -34,10 +34,11 @@ pub(crate) fn profile_view(world: &World, name: &str) -> Option<Value> {
     let skipped = data.skipped_total();
     let (x, y, angle) = crate::model::transform_of(world, &entity).and_then(sketch::face_placement).unwrap_or_default();
     let pose = sketch::world_pose(world, &entity);
+    let warning = sketch::off_stock_warning(world, name);
     let stated = match units.stated {
-        dxf::Units::Known(u) => json!(unit_word(u)),
-        dxf::Units::MissingOrUnitless => Value::Null,
-        dxf::Units::Unsupported(code) => json!(format!("$INSUNITS {code}")),
+        drawing::Units::Known(u) => json!(unit_word(u)),
+        drawing::Units::MissingOrUnitless => Value::Null,
+        drawing::Units::Unsupported(code) => json!(format!("$INSUNITS {code}")),
     };
     Some(json!({
         "profile": name,
@@ -60,6 +61,9 @@ pub(crate) fn profile_view(world: &World, name: &str) -> Option<Value> {
         // Where that is in the setup's frame; null while the setup has no stock.
         "origin": pose.map(|p| vec![fnum(p.pos.x), fnum(p.pos.y), fnum(p.pos.z)]),
         "rotation": pose.map(|p| p.rot.iter().map(|v| fnum(*v)).collect::<Vec<_>>()),
+        // #3194: the dimensions a recipe profile was made from; null on a drawing or a text.
+        "recipe": profile.recipe.map(crate::project::RecipeDto::from),
+        "warning": warning,
     }))
 }
 
@@ -72,9 +76,9 @@ pub(crate) fn profile_view(world: &World, name: &str) -> Option<Value> {
 /// skipped entities.
 pub(crate) fn v_import_dxf(env: &mut Env, args: Vec<Value>) -> Result<Value, String> {
     let (path, setup, options) = import_args(&args, "importDxf", "a DXF path")?;
-    let cmd = ImportDxf::new(&env.world, setup.as_deref(), &path, &options).map_err(|e| e.to_string())?;
+    let cmd = ImportDxf::new(env.session.world(), setup.as_deref(), &path, &options).map_err(|e| e.to_string())?;
     let name = cmd.name().to_owned();
-    env.history.execute(&env.world, cmd);
+    env.session.execute(cmd);
     placed(env, &name, "DXF")
 }
 
@@ -84,9 +88,9 @@ pub(crate) fn v_import_dxf(env: &mut Env, args: Vec<Value>) -> Result<Value, Str
 /// without it, and a file that states its size refuses it. One undo step.
 pub(crate) fn v_import_svg(env: &mut Env, args: Vec<Value>) -> Result<Value, String> {
     let (path, setup, options) = import_args(&args, "importSvg", "an SVG path")?;
-    let cmd = ImportSvg::new(&env.world, setup.as_deref(), &path, &options).map_err(|e| e.to_string())?;
+    let cmd = ImportSvg::new(env.session.world(), setup.as_deref(), &path, &options).map_err(|e| e.to_string())?;
     let name = cmd.name().to_owned();
-    env.history.execute(&env.world, cmd);
+    env.session.execute(cmd);
     placed(env, &name, "SVG")
 }
 
@@ -118,13 +122,22 @@ fn import_args(args: &[Value], verb: &str, what: &str) -> Result<(PathBuf, Optio
     Ok((path, text("setup")?, DxfOptions { units, join_tolerance, name: text("name")? }))
 }
 
+/// Append the profile's off-stock warning to an import summary string, if present.
+pub(crate) fn append_warning_summary(mut summary: String, view: &Value) -> String {
+    if let Some(warning) = view["warning"].as_str() {
+        summary.push_str(&format!("; warning: {warning}"));
+    }
+    summary
+}
+
 /// The view of a profile that just landed, with its one-line summary.
 fn placed(env: &Env, name: &str, kind: &str) -> Result<Value, String> {
-    let mut out = profile_view(&env.world, name).ok_or_else(|| format!("the {kind} profile '{name}' did not land"))?;
+    let mut out = profile_view(env.session.world(), name).ok_or_else(|| format!("the {kind} profile '{name}' did not land"))?;
     let used = out["units"]["used"].as_str().unwrap_or_default().to_owned();
-    out["summary"] = json!(format!(
+    let summary = format!(
         "'{name}' placed on the stock top: {} primitives read in {used}, {} closed and {} open chains, {} rejected, {} entities skipped",
         out["primitives"], out["chains"]["closed"], out["chains"]["open"], out["chains"]["rejected"], out["skipped_total"],
-    ));
+    );
+    out["summary"] = json!(append_warning_summary(summary, &out));
     Ok(out)
 }

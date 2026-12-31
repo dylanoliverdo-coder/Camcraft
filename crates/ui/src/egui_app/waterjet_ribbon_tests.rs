@@ -12,7 +12,8 @@ use crate::state::{CommandKind, State};
 use camcraft_app::machine::Kind;
 use camcraft_app::operation::{OpType, Section};
 use egui::Vec2;
-use egui_kittest::{Harness, kittest::Queryable};
+use crate::egui_app::test_harness::Harness;
+use egui_kittest::kittest::Queryable;
 
 fn sections(kind: Kind) -> Vec<Section> {
     ribbon_plan(kind, &[]).into_iter().filter_map(|g| g.section).collect()
@@ -58,7 +59,7 @@ fn waterjet_fields(tab: usize) -> Harness<'static, State> {
     };
     params.control_comp = true;
     params.lead_in = 0.0;
-    params.tabs = Some(camcraft_app::operation::JetTabsOp { count: 2, width: 1.0, at: vec![[0.0, 0.0], [10.0, 0.0]] });
+    params.tabs = Some(camcraft_app::operation::JetTabsOp { count: 2, width: 1.0, at: vec![[0.0, 0.0], [10.0, 0.0]], ..Default::default() });
     Harness::builder().with_size(Vec2::new(900.0, 900.0))
         .build_ui_state(move |ui, state: &mut State| super::params_page::params_fields(ui, state, tab), state)
 }

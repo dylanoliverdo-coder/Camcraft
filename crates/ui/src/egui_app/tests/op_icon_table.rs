@@ -68,23 +68,6 @@ fn every_tool_kind_has_its_own_svg_mastered_icon() {
     }
 }
 
-/// The operation page's six section tabs wear their own `sec-*` glyphs,
-/// one per tab the page can show, each SVG-mastered - the rule the
-/// operation rows follow, applied to the tab bar.
-#[test]
-fn every_section_tab_has_its_own_svg_mastered_icon() {
-    use std::collections::HashSet;
-    let svg = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/ui/svg");
-    let mut seen = HashSet::new();
-    for i in 0..crate::egui_app::op_tabs::SECTIONS.len() {
-        let icon = crate::egui_app::op_tabs::sec_icon(i);
-        assert!(seen.insert(icon), "tab {i} shares an icon with another tab");
-        let file = icon.file();
-        assert!(file.starts_with("sec-"), "tab {i} wears the stand-in {file}.png");
-        assert!(svg.join(format!("{file}.svg")).is_file(), "{file}.png has no SVG master");
-    }
-}
-
 /// #661 sections 6-8: the tree rows, badges and CamCraft actions are our
 /// own SVG-mastered glyphs, no longer the stand-ins they borrowed.
 #[test]
@@ -94,6 +77,7 @@ fn tree_rows_badges_and_actions_are_svg_mastered() {
         (Icon::Setup, "tree-"), (Icon::Model, "tree-"), (Icon::Stock, "tree-"), (Icon::WorkOffset, "tree-"),
         (Icon::Fixture, "tree-"), (Icon::Machine, "tree-"), (Icon::OpGroup, "tree-"),
         (Icon::BadgeNever, "badge-"), (Icon::BadgeOk, "badge-"), (Icon::BadgeStale, "badge-"), (Icon::BadgeWarning, "badge-"),
+        (Icon::BadgeRefused, "badge-"), (Icon::BadgeFailed, "badge-"), (Icon::BadgeSuppressed, "badge-"),
         (Icon::Generate, "act-"), (Icon::Post, "act-"), (Icon::Simulate, "act-"), (Icon::Toolpaths, "act-"),
         (Icon::EyeOff, "act-"), (Icon::FrameAll, "act-"), (Icon::DebugInfo, "act-"), (Icon::Report, "act-"),
     ];
@@ -104,18 +88,25 @@ fn tree_rows_badges_and_actions_are_svg_mastered() {
     }
 }
 
-/// #661 section 7: the badge says what the row's text says - refused or
-/// warned wears the warning, otherwise the cache status; no new state.
+/// #661 section 7, on the kit row since #5952: the row's mark says what
+/// its state word says - a refusal wears the error mark, a stale or review
+/// path the warning, a current or never-run path none; no new state.
 #[test]
 fn status_badge_follows_the_row_status() {
-    use camcraft_app::operation::OpStatus;
-    use crate::egui_app::tree_badges::status_badge;
-    assert_eq!(status_badge(OpStatus::Never, false, 0), Icon::BadgeNever);
-    assert_eq!(status_badge(OpStatus::Ok, false, 0), Icon::BadgeOk);
-    assert_eq!(status_badge(OpStatus::Stale, false, 0), Icon::BadgeStale);
-    assert_eq!(status_badge(OpStatus::Ok, false, 2), Icon::BadgeWarning);
-    assert_eq!(status_badge(OpStatus::Stale, false, 2), Icon::BadgeStale, "a stale path's warnings are old news");
-    for s in [OpStatus::Never, OpStatus::Ok, OpStatus::Stale] {
-        assert_eq!(status_badge(s, true, 0), Icon::BadgeWarning, "a BLOCKED row is refused");
+    use crate::egui_app::browser_kit::status_of;
+    use crate::egui_app::tree_state::row_tone;
+    use crate::operation_state::Word;
+    use solidcraft_ui_kit::Status;
+    for (word, mark) in [
+        (Word::Never, None),
+        (Word::UpToDate, None),
+        (Word::Suppressed, None),
+        (Word::Stale, Some(Status::Warning)),
+        (Word::Review, Some(Status::Warning)),
+        (Word::Failed, Some(Status::Error)),
+        (Word::PostRefused, Some(Status::Error)),
+        (Word::Blocked, Some(Status::Error)),
+    ] {
+        assert_eq!(status_of(row_tone(word)), mark, "{word:?}");
     }
 }

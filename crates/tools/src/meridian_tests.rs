@@ -38,6 +38,9 @@ fn meridian_agrees_with_profile_on_the_cutting_band() {
         cutter(ToolKind::TSlot, 20.0, 5.0, 10.0, 10.0, 0.0),
         cutter(ToolKind::Keyseat, 25.0, 3.0, 10.0, 15.0, 0.0),
         cutter(ToolKind::Dovetail, 20.0, 5.0, 8.0, 10.0, 60.0),
+        Tool { corner_r: 0.254, ..cutter(ToolKind::Dovetail, 19.05, 9.525, 8.0, 30.0, 60.0) },
+        Tool { corner_r: 3.0, ..cutter(ToolKind::Dovetail, 19.05, 9.525, 8.0, 30.0, 60.0) },
+        Tool { corner_r: 2.0, ..cutter(ToolKind::Dovetail, 20.0, 3.0, 8.0, 10.0, 60.0) },
         cutter(ToolKind::Lollipop, 10.0, 6.0, 4.0, 20.0, 0.0),
     ];
     for t in tools {
@@ -204,11 +207,11 @@ fn tool_meridian_refuses_bad_tools_by_name() {
     let tap = mill(ToolKind::Tap, 6.0, 0.0, 0.0, 20.0);
     assert_eq!(tap.meridian(), Err(MeridianError::NotAMill(ToolKind::Tap)));
     let nan = mill(ToolKind::EndMill, f64::NAN, 0.0, 0.0, 20.0);
-    assert!(matches!(nan.meridian(), Err(MeridianError::NonFinite(_))));
+    assert!(matches!(nan.meridian(), Err(MeridianError::FieldNotFinite(_))));
     let neg = mill(ToolKind::EndMill, -6.0, 0.0, 0.0, 20.0);
-    assert!(matches!(neg.meridian(), Err(MeridianError::Negative(_))));
+    assert!(matches!(neg.meridian(), Err(MeridianError::FieldNegative(_))));
     let flat = mill(ToolKind::EndMill, 0.0, 0.0, 0.0, 20.0);
-    assert!(matches!(flat.meridian(), Err(MeridianError::Short(_))));
+    assert!(matches!(flat.meridian(), Err(MeridianError::FieldZero(_))));
     let fat = mill(ToolKind::BullNose, 10.0, 6.0, 0.0, 20.0);
     assert!(matches!(fat.meridian(), Err(MeridianError::Unsound(_))));
     let narrow = cutter(ToolKind::Dovetail, 20.0, 5.0, 19.0, 10.0, 60.0);
@@ -225,18 +228,22 @@ fn tool_meridian_checks_inputs_before_shape_fallbacks() {
                 mill(kind, 10.0, 0.0, bad, 20.0),
             ] {
                 assert!(
-                    matches!(t.meridian(), Err(MeridianError::NonFinite(_))),
+                    matches!(t.meridian(), Err(MeridianError::FieldNotFinite(_))),
                     "{t:?}"
                 );
             }
         }
     }
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        let t = mill(ToolKind::BullNose, 10.0, bad, 0.0, 20.0);
-        assert!(matches!(t.meridian(), Err(MeridianError::NonFinite(_))));
+        for kind in [ToolKind::BullNose, ToolKind::Dovetail] {
+            let t = mill(kind, 10.0, bad, 60.0, 20.0);
+            assert!(matches!(t.meridian(), Err(MeridianError::FieldNotFinite(_))));
+        }
     }
-    let t = mill(ToolKind::BullNose, 10.0, -1.0, 0.0, 20.0);
-    assert!(matches!(t.meridian(), Err(MeridianError::Negative(_))));
+    for kind in [ToolKind::BullNose, ToolKind::Dovetail] {
+        let t = mill(kind, 10.0, -1.0, 60.0, 20.0);
+        assert!(matches!(t.meridian(), Err(MeridianError::FieldNegative(_))));
+    }
 }
 
 #[test]
@@ -400,4 +407,28 @@ fn a_flat_and_a_ball_taper_meridian_agrees_with_the_profile() {
             assert!(hit, "{t:?}: the meridian reads {want} at z {z}, the profile does not");
         }
     }
+}
+
+/// #3902: a 180-degree flat-bottom drill has a square meridian and a flat
+/// drawn profile matching an end mill; a 180-degree taper still refuses.
+#[test]
+fn flat_bottom_drill_180_meridian_and_profile_are_square() {
+    let drill = mill(ToolKind::Drill, 8.0, 0.0, 180.0, 20.0);
+    let em = mill(ToolKind::EndMill, 8.0, 0.0, 0.0, 20.0);
+    let md = drill.meridian().expect("180-degree drill meridian");
+    let me = em.meridian().expect("end mill meridian");
+    assert_eq!(md.points(), me.points(), "flat-bottom drill meridian must equal square end mill");
+    let prof = drill.profile();
+    assert_eq!(prof[0], (0.0, 0.0));
+    assert_eq!(prof[1], (0.0, 4.0), "flat bottom rim at z=0, r=4: {prof:?}");
+    assert_eq!(prof[2], (20.0, 4.0), "straight flute wall up to fl: {prof:?}");
+
+    let taper = mill(ToolKind::Taper, 8.0, 0.0, 180.0, 20.0);
+    assert!(taper.meridian().is_err(), "180-degree taper must still refuse");
+
+    let near_flat = mill(ToolKind::Drill, 8.0, 0.0, 180.0 - 1e-10, 20.0);
+    assert_eq!(near_flat.meridian().expect("180-1e-10 drill").points(), me.points());
+    assert!(mill(ToolKind::Drill, 8.0, 0.0, 180.0 + 1e-10, 20.0).meridian().is_err());
+    let conical = mill(ToolKind::Drill, 8.0, 0.0, 179.5, 20.0);
+    assert_ne!(conical.meridian().expect("179.5 drill").points(), me.points(), "179.5 stays conical");
 }

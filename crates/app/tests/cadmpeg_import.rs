@@ -43,6 +43,22 @@ fn a_qualified_extension_routes_to_the_converter() {
     assert_eq!(native::route_in(&table, Path::new("bracket.step")), Route::Direct);
 }
 
+/// #1876: the browser's refusal names the extension and the way out, and
+/// only a qualified native format gets it: an unqualified one stays
+/// refused by its own name, and a mesh or STEP file is no native file.
+#[test]
+fn the_browser_refusal_covers_only_qualified_formats() {
+    let table = ["sldprt"];
+    assert_eq!(
+        native::browser_refusal_in(&table, Path::new("Bracket.SLDPRT")).as_deref(),
+        Some("Not available in the browser: importing .sldprt requires the desktop app with cadmpeg. Export to STEP first.")
+    );
+    for file in ["a.iges", "a.stl", "a.step"] {
+        assert_eq!(native::browser_refusal_in(&table, Path::new(file)), None, "{file}");
+    }
+    assert_eq!(native::browser_refusal(Path::new("a.sldprt")), None, "no format is qualified before #1875");
+}
+
 #[cfg(unix)]
 mod stub {
     use std::path::{Path, PathBuf};

@@ -26,7 +26,7 @@ mod punched_bar;
 
 use camcraft_app::commands::{AddTool, CreateOperation, GenerateOperation, History, ImportModel, SetStock, TagFixture};
 use camcraft_app::drilling::{CrossHole, CycleChoice};
-use camcraft_app::geometry::{cube, Mesh, Point3, Triangle, IDENTITY_Q};
+use camcraft_app::geometry::{cube, quat_from_axis_angle, quat_mul, Mesh, Point3, Triangle, IDENTITY_Q};
 use camcraft_app::operation::{Height, OpParams, OpStatus, SrcRef};
 use camcraft_app::schema::Location;
 use camcraft_app::stock::StockShape;
@@ -67,12 +67,18 @@ fn held_by_name(world: &World, top: &str) {
 
 fn rotary_parallel(clearance: f64) -> OpParams {
     OpParams::RotaryParallel {
+        pass_lead: Default::default(),
         tolerance: 0.1,
+        chord_tolerance: None,
         stepover: Some(2.0),
         clearance_z: Height::fixed(clearance),
         retract_z: None,
         top_z: Height::fixed(6.0),
         bottom_z: Height::fixed(1.0),
+        clearance_r: None,
+        retract_r: None,
+        top_r: None,
+        bottom_r: None,
         feed: 500.0,
         plunge_feed: 100.0,
         climb: true,
@@ -81,6 +87,9 @@ fn rotary_parallel(clearance: f64) -> OpParams {
         max_tilt_deg: 60.0,
         stated_axis: None,
         picks: Default::default(),
+        stock_to_leave: 0.0,
+        stepdown: None,
+        max_passes: None,
     }
 }
 
@@ -111,6 +120,31 @@ fn a_rotary_kind_reads_its_square_bar_swept_about_the_axis() {
     let (_, status, warns) = laid_square_bar(12.0);
     assert_eq!(status, OpStatus::Ok);
     assert_eq!(first_low(&warns), None, "clearance 12 stands over the swept bar: {warns:?}");
+}
+
+/// #9400: a round stock of 40 mm along X, 12 mm under the rotary axis, turns up to
+/// 32. With a side of its mesh at the far point, the mesh turns up to 31.904 only.
+/// (A stock over the axis would have its upright top there too.)
+#[test]
+fn a_rotary_kind_reads_the_true_round_of_its_stock() {
+    for turn in [0.0f64, 5.625] {
+        for (clearance, held) in [(31.975, true), (32.02, false)] {
+            let world = camcraft_app::world::new_world();
+            let mut h = History::default();
+            let lay = quat_from_axis_angle(1, std::f64::consts::FRAC_PI_2);
+            let at = Location { pos: Point3::new(-16.0, 0.0, -12.0), rot: quat_mul(lay, quat_from_axis_angle(2, turn.to_radians())) };
+            h.execute(&world, SetStock::new(&world, StockShape::Cylinder { diameter: 40.0, height: 32.0 }, at).expect("stock"));
+            h.execute(&world, ImportModel::from_mesh("bar", Mesh::from_facets(common::rotary_bar::laid())));
+            tool(&world, &mut h, BALL);
+            let (_, warns) = generate(&world, &mut h, BALL, "bar", rotary_parallel(clearance));
+            let low = first_low(&warns);
+            assert_eq!(low.is_some(), held, "turned {turn}, clearance {clearance}: {warns:?}");
+            if let Some((_, _, top, fixture)) = low {
+                assert!((top - 32.0).abs() < 1e-3 && !fixture, "turned {turn}: {top}");
+                held_by_name(&world, "Z32.000");
+            }
+        }
+    }
 }
 
 /// A spherical cap (radius 12, to 60 degrees off the pole) on z = 0.
@@ -153,6 +187,7 @@ fn contour5d_beside_a_clamp(top: f64) -> (World, OpStatus, Vec<Warning>) {
     h.execute(&world, TagFixture::new(&world, "Clamp1", None).expect("tagged"));
     let p = OpParams::Contour5D {
         tolerance: 0.1,
+        chord_tolerance: None,
         clearance_z: Height::fixed(DOME_CLEAR),
         retract_z: None,
         top_z: Height::fixed(11.0),
@@ -209,7 +244,7 @@ fn a_cross_drill_on_a_mill_is_refused_before_any_traverse() {
         plunge_feed: 80.0,
         holes: vec![],
         cross: vec![hole()],
-        picks: Default::default(),
+        picks: Default::default(), deep_peck: None,
     };
     h.execute(&world, CreateOperation::new(&world, "OP", "DR-0400", SrcRef::Entity("B".into()), p).expect("create"));
     let err = GenerateOperation::new(&world, "OP").err().map(|e| format!("{e:?}")).unwrap_or_default();

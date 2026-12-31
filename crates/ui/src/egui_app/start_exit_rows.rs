@@ -1,158 +1,104 @@
-//! The contour's user-set start and exit points on the "Lead in / Lead
-//! out" tab (#1448, #1473 item 2): two optional groups, switched in their
-//! header alongside a viewport Pick button and a Clear button. Off writes
-//! `None` (the automatic seam, as every earlier file); toggling on seeds
-//! the origin for typing, while viewport picking leaves `None` until a
-//! part or stock click lands. Draws into the draft params; the page's
-//! Apply / Generate commits them through `EditOperationParams`, so undo
-//! puts the old point back. The generator owns the law: a point it
-//! cannot hold is refused by name.
+//! The start and exit rows of every kind that takes a start or an exit
+//! pick (#1448, #3325, #3326, #3328; ops proposal O12): a start or an exit
+//! is optional and has a visible default. With no pick the row reads
+//! `Start  Automatic · <what the planner does>  [Pick]`; with a pick it has
+//! its X and Y rows and [Automatic], which clears the pick. Draws into the
+//! draft params; the page's Apply / Generate commits them through
+//! `EditOperationParams`, so undo puts the old point back. The generator
+//! owns the law: a point it cannot hold is refused by name.
 //!
 //! Provenance: our own UI over the general machining practice of a
-//! chosen entry and exit position on a closed profile; no vendor
-//! material or text.
+//! chosen entry and exit position; no vendor material or text.
 
-use egui::{Align, Label, Layout, Margin, RichText, Ui};
+use egui::{Align, Layout, RichText, Ui};
 
 use camcraft_app::geo2d::Point2;
 use camcraft_app::operation::{OpParams, OpType, PickCapability};
 use camcraft_app::path_picks::{PathPick, PathPicks, PickRole};
-use camcraft_app::units::Unit;
+use camcraft_app::units::{self, Unit};
 
 use crate::start_exit_pick::{StartExitAct, StartExitRole, act_id, armed_id};
 
 use super::fields::num;
-use super::layout::{GROUP_GAP, check_row, consequence, group, hint, prop_row, small_button};
-use super::pick_button::pick_button;
+use super::layout::{GROUP_GAP, consequence, list_row, note, prop_row, small_button};
+use super::pick_button::collect_button;
 
-/// The two group titles, as the tab's structural tests find them.
-pub(super) const START_GROUP: &str = "Start point";
-pub(super) const EXIT_GROUP: &str = "Exit point";
+/// The two row titles, as the structural tests find them (ops proposal
+/// 3.3: one word for each).
+pub(super) const START_GROUP: &str = "Start";
+pub(super) const EXIT_GROUP: &str = "Exit";
+/// The one word for "the app decides", and the button that goes back to it.
+pub(super) const AUTOMATIC: &str = "Automatic";
+/// The heading of the Face's start and exit rows, apart from its picks.
+pub(super) const ENDS_HEADING: &str = "Where the cut starts and ends";
+/// The button that seeds a point to type.
+pub(super) const TYPE: &str = "Type X Y";
 
-struct PointRows {
-    role: StartExitRole,
-    title: &'static str,
-    x: &'static str,
-    y: &'static str,
-    pick: &'static str,
-    pick_help: &'static str,
-    clear: &'static str,
-    clear_help: &'static str,
-    help: &'static str,
-    says: &'static str,
+/// The words of one start or exit row.
+pub(super) struct Words<'a> {
+    pub role: StartExitRole,
+    pub x: &'a str,
+    pub y: &'a str,
+    /// What the planner does with no pick, after "Automatic · ".
+    pub auto: &'a str,
+    /// What a pick does, under its X and Y rows.
+    pub says: &'a str,
+    /// The hover of the viewport Pick button; `None`: typed only.
+    pub pick: Option<&'a str>,
+    /// `auto` is a place that the user can find: the row says it.
+    pub seen: bool,
 }
 
-const START: PointRows = PointRows {
-    role: StartExitRole::Start,
-    title: START_GROUP,
-    x: "Start X",
-    y: "Start Y",
-    pick: "Pick start",
-    pick_help: "click a face, edge or corner in the viewport to place the Contour start point",
-    clear: "Clear start",
-    clear_help: "reset the start point to automatic",
-    help: "a point in model X and Y: the nearest closed contour starts its cut where this point meets its wall",
-    says: "the lead-in goes in here; where it cannot fit, the operation is refused by name - the start never moves",
-};
+pub(super) const fn start<'a>(auto: &'a str, says: &'a str, pick: Option<&'a str>) -> Words<'a> {
+    Words { role: StartExitRole::Start, x: "Start X", y: "Start Y", auto, says, pick, seen: false }
+}
 
-const EXIT: PointRows = PointRows {
-    role: StartExitRole::Exit,
-    title: EXIT_GROUP,
-    x: "Exit X",
-    y: "Exit Y",
-    pick: "Pick exit",
-    pick_help: "click a face, edge or corner in the viewport to place the Contour exit point",
-    clear: "Clear exit",
-    clear_help: "reset the exit point to automatic",
-    help: "a point in model X and Y: the nearest closed contour is cut all the way round, then on to where this point meets its wall",
-    says: "the lead-out leaves here; where it cannot fit, the operation is refused by name - the exit never moves",
-};
+pub(super) const fn exit<'a>(auto: &'a str, says: &'a str, pick: Option<&'a str>) -> Words<'a> {
+    Words { role: StartExitRole::Exit, x: "Exit X", y: "Exit Y", auto, says, pick, seen: false }
+}
 
-// #3325: the Slot's words. A slot pick names one of the two ends.
-const SLOT_START: PointRows = PointRows {
-    pick_help: "click a face, edge or corner in the viewport to place the Slot start point",
-    help: "a point in model X and Y: the pass starts at the slot end nearest this point",
-    says: "the cutter goes down at that end; a point far from the slot or between its ends is refused by name - the start never moves",
-    ..START
-};
+const VIEW_PICK: &str = "click a face, edge or corner in the viewport to place the point";
 
-const SLOT_EXIT: PointRows = PointRows {
-    pick_help: "click a face, edge or corner in the viewport to place the Slot exit point",
-    help: "a point in model X and Y: the pass stops at the slot end nearest this point",
-    says: "the row count decides where a pass can stop; an exit that the start point makes impossible is refused by name - the exit never moves",
-    ..EXIT
-};
-
-/// Both groups, for a kind whose pick is one of two ends (the Slot, #3325).
+/// Both rows, for a kind whose pick is one of two ends (the Slot, #3325).
 pub(super) fn end_groups(ui: &mut Ui, u: Unit, picks: &mut PathPicks) {
-    pick_list_group(ui, u, &SLOT_START, &mut picks.start);
-    pick_list_group(ui, u, &SLOT_EXIT, &mut picks.exit);
+    let s = start("the planner chooses the end", "the pass starts at the slot end nearest this point; a point far from the slot or between its ends is refused by name", Some(VIEW_PICK));
+    let e = exit("the row count decides where the pass stops", "the pass stops at the slot end nearest this point; an exit that the start makes impossible is refused by name", Some(VIEW_PICK));
+    point_rows(ui, u, &s, &mut picks.start, Point2::default());
+    point_rows(ui, u, &e, &mut picks.exit, Point2::default());
 }
 
-/// Both groups, for the closed 2D contour's lead tab.
+/// Both rows for the Trochoidal Slot; Type seeds the authored ends.
+pub(super) fn trochoidal_end_groups(ui: &mut Ui, u: Unit, a: Point2, b: Point2, picks: &mut PathPicks) {
+    let s = start("the planner chooses the entry end", "the bore starts at the slot end nearest this point; a point out of reach or equally distant from both ends is refused by name", Some(VIEW_PICK));
+    let e = exit("the end opposite the entry", "the last loop ends at the slot end nearest this point; the exit must be opposite the entry bore, picks at the same end are refused by name", Some(VIEW_PICK));
+    point_rows(ui, u, &s, &mut picks.start, a);
+    point_rows(ui, u, &e, &mut picks.exit, b);
+}
+
+/// Both rows, for the closed 2D contour's lead group.
 pub(super) fn start_exit_groups(ui: &mut Ui, u: Unit, picks: &mut PathPicks) {
-    pick_list_group(ui, u, &START, &mut picks.start);
-    pick_list_group(ui, u, &EXIT, &mut picks.exit);
+    let s = start("the contour's own first point", "the nearest closed contour starts its cut where this point meets its wall; where the lead-in cannot fit, the operation is refused by name", Some(VIEW_PICK));
+    let e = exit("one full lap, back to the start", "the nearest closed contour is cut all the way round, then on to where this point meets its wall; where the lead-out cannot fit, the operation is refused by name", Some(VIEW_PICK));
+    point_rows(ui, u, &s, &mut picks.start, Point2::default());
+    point_rows(ui, u, &e, &mut picks.exit, Point2::default());
 }
 
-fn pick_list_group(ui: &mut Ui, u: Unit, rows: &PointRows, list: &mut Vec<PathPick>) {
-    let mut pt = list.first().map(|p| p.xy);
-    point_group(ui, u, rows, &mut pt);
-    match pt {
-        Some(xy) if list.is_empty() => list.push(PathPick::xy(xy)),
-        Some(xy) => {
-            if let Some(first) = list.first_mut() {
-                first.xy = xy;
-            }
-        }
-        None => list.clear(),
-    }
-}
-
-/// The wire's threading point uses the same Start point group on Geometry.
+/// The wire's threading point, on Geometry.
 pub(super) fn wire_start_group(ui: &mut Ui, u: Unit, picks: &mut PathPicks) {
-    group(ui, START_GROUP, None, |ui| {
-        let mut stated = !picks.start.is_empty();
-        check_row(ui, "Start hole stated", &mut stated);
-        match (stated, picks.start.first_mut()) {
-            (true, Some(p)) => {
-                prop_row(ui, "Start hole X", |ui| num(ui, u, &mut p.xy.x));
-                prop_row(ui, "Start hole Y", |ui| num(ui, u, &mut p.xy.y));
-            }
-            (true, None) => picks.start.push(PathPick::xy(Point2::new(0.0, 0.0))),
-            (false, _) => picks.start.clear(),
-        }
-    });
+    let s = Words { x: "Start hole X", y: "Start hole Y", ..start("none: a closed cut needs a start hole, an open run is threaded outside the stock", "the wire is threaded at this start hole", None) };
+    point_rows(ui, u, &s, &mut picks.start, Point2::default());
 }
 
-struct HoleRows {
-    title: &'static str,
-    stated: &'static str,
-    x: &'static str,
-    y: &'static str,
-    says: &'static str,
+/// A saved wire exit stays visible and editable beside the threading point.
+pub(super) fn wire_exit_group(ui: &mut Ui, u: Unit, picks: &mut PathPicks) {
+    let e = exit("the cut leaves where its pass ends", "an open run ends nearest this point; a closed profile completes its lap before leaving at this point", None);
+    point_rows(ui, u, &e, &mut picks.exit, Point2::default());
 }
-
-const FIRST_HOLE: HoleRows = HoleRows {
-    title: START_GROUP,
-    stated: "First hole stated",
-    x: "First hole X",
-    y: "First hole Y",
-    says: "the hole under this point is cut first; the other holes keep the list order from there. A point that is on no hole is refused by name",
-};
-
-const LAST_HOLE: HoleRows = HoleRows {
-    title: EXIT_GROUP,
-    stated: "Last hole stated",
-    x: "Last hole X",
-    y: "Last hole Y",
-    says: "the hole under this point is cut last. A point that is on no hole is refused by name",
-};
 
 /// #3328: the first hole and the last hole of a Drill, a Bore or a Thread
-/// (`PickCapability::HoleOrder`), typed in model X and Y. Switching a
-/// group on seeds the first (or the last) hole of the list, so the seed
-/// is a point that the generator takes. Other kinds draw nothing here.
+/// (`PickCapability::HoleOrder`), in model X and Y. Type seeds the first
+/// (or the last) hole of the list, a point that the generator takes. Other
+/// kinds draw nothing here.
 pub(super) fn hole_order_groups(ui: &mut Ui, u: Unit, params: &mut OpParams) {
     if params.kind().info().pick() != PickCapability::HoleOrder {
         return;
@@ -166,162 +112,157 @@ pub(super) fn hole_order_groups(ui: &mut Ui, u: Unit, params: &mut OpParams) {
     let Some(picks) = params.path_picks_mut() else {
         return;
     };
-    hole_group(ui, u, &FIRST_HOLE, first, &mut picks.start);
-    hole_group(ui, u, &LAST_HOLE, last, &mut picks.exit);
+    let help = "click a hole of the operation in the viewport";
+    let s = Words { x: "First hole X", y: "First hole Y", ..start("the holes in the order of the list", "the hole under this point is cut first; the other holes keep the list order from there. A point that is on no hole is refused by name", Some(help)) };
+    let e = Words { x: "Last hole X", y: "Last hole Y", ..exit("the last hole of the list", "the hole under this point is cut last. A point that is on no hole is refused by name", Some(help)) };
+    point_rows(ui, u, &s, &mut picks.start, first.unwrap_or_default());
+    point_rows(ui, u, &e, &mut picks.exit, last.unwrap_or_default());
 }
 
-fn hole_group(ui: &mut Ui, u: Unit, rows: &HoleRows, seed: Option<Point2>, list: &mut Vec<PathPick>) {
-    group(ui, rows.title, None, |ui| {
-        let mut stated = !list.is_empty();
-        check_row(ui, rows.stated, &mut stated);
-        match (stated, list.first_mut()) {
-            (true, Some(p)) => {
-                prop_row(ui, rows.x, |ui| num(ui, u, &mut p.xy.x));
-                prop_row(ui, rows.y, |ui| num(ui, u, &mut p.xy.y));
-                consequence(ui, rows.says);
-            }
-            (true, None) => list.push(PathPick::xy(seed.unwrap_or(Point2::new(0.0, 0.0)))),
-            (false, _) => list.clear(),
-        }
+/// #3326, #8123: the Face's Start and Exit rows, in model X and Y. The
+/// automatic corners (main's #8123) name the side the raster takes, and
+/// "Type X Y" seeds that corner, so the path stays until the point moves.
+pub(super) fn raster_groups(ui: &mut Ui, u: Unit, picks: &mut PathPicks, auto: (Point2, Point2), auto_words: (&str, &str)) {
+    // F6: under the selection on the same group, the rows have their own
+    // heading so the two read as two things.
+    ui.separator();
+    list_row(ui, RichText::new(ENDS_HEADING).strong());
+    let help = "click the part or the stock in the viewport; the raster snaps to the corner of the face nearest the click";
+    let s = Words { seen: true, ..start(auto_words.0, "the raster starts at the corner of the face nearest this point; the first row and the step direction follow from that corner", Some(help)) };
+    let e = Words { seen: true, ..exit(auto_words.1, "the last row ends on the side nearest this point; a side that the row count cannot reach from the start corner is refused by name", Some(help)) };
+    point_rows(ui, u, &s, &mut picks.start, auto.0);
+    point_rows(ui, u, &e, &mut picks.exit, auto.1);
+}
+
+/// #3325: the start and exit rows that seat a closed loop in model X/Y.
+pub(super) fn closed_loop_groups(ui: &mut Ui, u: Unit, params: &mut OpParams) {
+    let picks = match params {
+        OpParams::Trace { picks, .. } | OpParams::Engrave { picks, .. } => &mut picks.path,
+        OpParams::Chamfer2D { picks, .. } => picks,
+        _ => return,
+    };
+    let s = start("the loops in drawn order", "the loop nearest this point is cut first, from where the point meets its line; a point far from every loop is refused by name", None);
+    let e = exit("where the drawn order ends", "the loop nearest this point is cut last, and its pass starts and stops where the point meets its line; a start and an exit at two places of one loop are refused by name", None);
+    point_rows(ui, u, &s, &mut picks.start, Point2::default());
+    point_rows(ui, u, &e, &mut picks.exit, Point2::default());
+}
+
+/// One start or exit typed from the origin (2D Offset, 2D Adaptive).
+pub(super) fn typed_group(ui: &mut Ui, u: Unit, words: &Words<'_>, list: &mut Vec<PathPick>) {
+    point_rows(ui, u, words, list, Point2::default());
+}
+
+/// The title row: the word on the left, the buttons on the right. One row
+/// high: `with_layout` alone would take the whole space below.
+fn head(ui: &mut Ui, title: &str, buttons: impl FnOnce(&mut Ui)) {
+    // F1: wide hole rows above widen the ui past the pane; the buttons
+    // stay inside what the pane shows.
+    let seen = (ui.clip_rect().right() - ui.cursor().left()).max(0.0);
+    let row = egui::vec2(ui.available_width().min(seen), ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+        buttons(ui);
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| list_row(ui, RichText::new(title).strong()));
     });
 }
 
-/// A saved wire exit stays visible and editable beside the threading point.
-/// Apply commits the draft through the same undoable command as other wire fields.
-pub(super) fn wire_exit_group(ui: &mut Ui, u: Unit, picks: &mut PathPicks) {
-    group(ui, EXIT_GROUP, None, |ui| {
-        let mut stated = !picks.exit.is_empty();
-        check_row(ui, "Exit point stated", &mut stated);
-        if stated {
-            if picks.exit.is_empty() {
-                picks.exit.push(PathPick::xy(Point2::new(0.0, 0.0)));
-            }
-            if let Some(p) = picks.exit.first_mut() {
-                prop_row(ui, "Exit X", |ui| num(ui, u, &mut p.xy.x));
-                prop_row(ui, "Exit Y", |ui| num(ui, u, &mut p.xy.y));
-            }
-            if small_button(ui, "Clear exit").clicked() {
-                stated = false;
-            }
-            hint(ui, "an open run ends nearest this point; a closed profile completes its lap before leaving at this point");
+/// One start or exit (O12): automatic with no pick, the picked X and Y
+/// otherwise. [Automatic] clears the pick; Type seeds `seed`; the viewport
+/// Pick button arms the pick (`op_page` reads the act after the groups).
+fn point_rows(ui: &mut Ui, u: Unit, w: &Words<'_>, list: &mut Vec<PathPick>, seed: Point2) {
+    let picked = !list.is_empty();
+    let armed: Option<StartExitRole> = ui.ctx().data(|d| d.get_temp(armed_id())).flatten();
+    let is_armed = armed == Some(w.role);
+    let (mut arm, mut typed, mut auto) = (false, false, false);
+    let title = if w.role == StartExitRole::Start { START_GROUP } else { EXIT_GROUP };
+    head(ui, title, |ui| {
+        if picked {
+            auto = small_button(ui, AUTOMATIC).on_hover_text(format!("clear the {}: the planner decides", w.role.label())).clicked();
+        } else {
+            typed = small_button(ui, TYPE).on_hover_text("type the point in model X and Y").clicked();
         }
-        if !stated {
-            picks.exit.clear();
+        if let Some(help) = w.pick {
+            let label = if is_armed { "Stop picking" } else if w.role == StartExitRole::Start { "Pick start" } else { "Pick exit" };
+            arm = collect_button(ui, crate::pick_collectors::Collector::StartExit, is_armed, label).on_hover_text(help).clicked();
         }
     });
-}
-
-/// #3326: the Face's Start point and Exit point groups on Geometry, typed
-/// in model X and Y. Apply commits the draft through the undoable command.
-pub(super) fn raster_groups(ui: &mut Ui, u: Unit, picks: &mut PathPicks) {
-    let start = ["Start point stated", "Start X", "Start Y", "Clear start"];
-    let exit = ["Exit point stated", "Exit X", "Exit Y", "Clear exit"];
-    typed_group(ui, u, START_GROUP, start, "the raster starts at the corner of the face nearest this point; the first row and the step direction follow from that corner", &mut picks.start);
-    typed_group(ui, u, EXIT_GROUP, exit, "the last row ends on the side nearest this point; a side that the row count cannot reach from the start corner is refused by name", &mut picks.exit);
-}
-
-/// One typed pick group: a switch, the X and Y rows, a Clear button and
-/// what the pick does. `labels` is [switch, X, Y, clear].
-fn typed_group(ui: &mut Ui, u: Unit, title: &str, labels: [&str; 4], says: &str, list: &mut Vec<PathPick>) {
-    group(ui, title, None, |ui| {
-        let mut stated = !list.is_empty();
-        check_row(ui, labels[0], &mut stated);
-        if stated {
-            if list.is_empty() {
-                list.push(PathPick::xy(Point2::new(0.0, 0.0)));
+    match list.first_mut() {
+        None => {
+            // F2: the planner's words describe a way, not a point the page
+            // can show, so the row says "Automatic" plainly; the way is the hover.
+            let which = if w.role == StartExitRole::Start { "start" } else { "exit" };
+            if w.seen {
+                note(ui, format!("{AUTOMATIC}{AUTO_DOT}{}", w.auto));
+            } else {
+                note(ui, format!("{AUTOMATIC}{AUTO_DOT}{OWN} {which}")).on_hover_text(w.auto);
             }
-            if let Some(p) = list.first_mut() {
-                prop_row(ui, labels[1], |ui| num(ui, u, &mut p.xy.x));
-                prop_row(ui, labels[2], |ui| num(ui, u, &mut p.xy.y));
-            }
-            if small_button(ui, labels[3]).clicked() {
-                stated = false;
-            }
-            hint(ui, says);
         }
-        if !stated {
-            list.clear();
+        Some(p) => {
+            let was = p.xy;
+            prop_row(ui, w.x, |ui| num(ui, u, &mut p.xy.x));
+            prop_row(ui, w.y, |ui| num(ui, u, &mut p.xy.y));
+            // The Z belongs to the point that was picked: a typed X or Y is
+            // another point, and it has no Z.
+            if p.xy != was {
+                p.z = None;
+            }
+            if let Some(z) = p.z {
+                note(ui, format!("picked at Z {}", units::len(z, u, 3)));
+            }
+            consequence(ui, w.says);
         }
-    });
+    }
+    ui.add_space(GROUP_GAP);
+    if typed {
+        list.push(PathPick::xy(seed));
+    }
+    let act = if typed {
+        // The pick of this row ends: a click in the view would move the point.
+        Some(StartExitAct::ClearIf(w.role))
+    } else if auto {
+        list.clear();
+        Some(StartExitAct::ClearIf(w.role))
+    } else if arm {
+        Some(StartExitAct::Toggle(w.role))
+    } else {
+        None
+    };
+    if let Some(act) = act {
+        ui.ctx().data_mut(|d| d.insert_temp(act_id(), Some(act)));
+    }
+    if auto || arm || typed {
+        ui.ctx().request_repaint();
+    }
 }
 
-/// #3324: the Start point / Exit point groups of a kind that does not
-/// take that pick. Each says so by name, with the registry's reason
-/// (`KindInfo::pick`), so no page hides that the planner chooses alone.
+/// The words between "Automatic" and what the planner does.
+pub(super) const AUTO_DOT: &str = ": ";
+/// What an automatic or a not-taken row says: no point is claimed.
+pub(super) const OWN: &str = "this operation picks its own";
+
+/// #3324: the Start and Exit rows of a kind that does not take that pick.
+/// Each says so by name, with the registry's reason (`KindInfo::pick`), so
+/// no page hides that the planner chooses alone.
 pub(super) fn not_taken_groups(ui: &mut Ui, kind: OpType) {
     let cap = kind.info().pick();
     for (role, title) in [(PickRole::Start, START_GROUP), (PickRole::Exit, EXIT_GROUP)] {
         if cap.takes(role) {
             continue;
         }
+        let which = if role == PickRole::Start { "start" } else { "exit" };
+        // F2: a reason that names a tracker slice is no words for the shop.
         let why = match cap {
-            PickCapability::NotTaken(why) => why,
-            _ => "this kind takes a start point only",
+            PickCapability::NotTaken(why) if why == camcraft_app::operation::PICK_OWED => format!("{OWN} {which}"),
+            PickCapability::NotTaken(why) => why.to_owned(),
+            _ => "this kind takes a start point only".to_owned(),
         };
-        group(ui, title, None, |ui| {
-            ui.add(Label::new(RichText::new(format!("{NOT_TAKEN}{why}")).weak()).wrap());
-        });
+        head(ui, title, |_| {});
+        note(ui, format!("{NOT_TAKEN}{why}"));
+        ui.add_space(GROUP_GAP);
     }
 }
 
-/// The lead words of a not-taken group's line, as the tests find it.
+/// The lead words of a not-taken row's line, as the tests find it.
 pub(super) const NOT_TAKEN: &str = "Not taken - ";
-
-fn point_group(ui: &mut Ui, u: Unit, rows: &PointRows, p: &mut Option<Point2>) {
-    let was_on = p.is_some();
-    let mut on = was_on;
-    let mut q = p.unwrap_or(Point2 { x: 0.0, y: 0.0 });
-    let armed: Option<StartExitRole> = ui.ctx().data(|d| d.get_temp(armed_id())).flatten();
-    let is_armed = armed == Some(rows.role);
-    let pick_label = if is_armed { "Stop picking" } else { rows.pick };
-    let mut picked = false;
-    let mut cleared = false;
-
-    let id = ui.make_persistent_id(("camcraft.group", rows.title));
-    let collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
-    let header = collapsing.show_header(ui, |ui| {
-        ui.checkbox(&mut on, "").on_hover_text(format!("use {}", rows.title));
-        ui.label(RichText::new(rows.title).strong());
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if pick_button(ui, is_armed, pick_label).on_hover_text(rows.pick_help).clicked() {
-                picked = true;
-            }
-        });
-    });
-    header.body(|ui| {
-        if on {
-            egui::Frame::NONE
-                .inner_margin(Margin { left: 2, right: 0, top: 0, bottom: 2 })
-                .show(ui, |ui| {
-                    prop_row(ui, rows.x, |ui| num(ui, u, &mut q.x));
-                    hint(ui, rows.help);
-                    prop_row(ui, rows.y, |ui| num(ui, u, &mut q.y));
-                    hint(ui, rows.help);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button(rows.clear).on_hover_text(rows.clear_help).clicked() {
-                            cleared = true;
-                        }
-                    });
-                    consequence(ui, rows.says);
-                });
-        }
-    });
-    ui.add_space(GROUP_GAP);
-
-    if cleared {
-        on = false;
-    }
-    *p = on.then_some(q);
-    if picked {
-        ui.ctx().data_mut(|d| d.insert_temp(act_id(), Some(StartExitAct::Toggle(rows.role))));
-        ui.ctx().request_repaint();
-    } else if was_on && !on {
-        ui.ctx().data_mut(|d| d.insert_temp(act_id(), Some(StartExitAct::ClearIf(rows.role))));
-        ui.ctx().request_repaint();
-    } else if was_on != on {
-        ui.ctx().request_repaint();
-    }
-}
 
 #[cfg(test)]
 #[path = "start_exit_tests.rs"]

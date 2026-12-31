@@ -72,7 +72,7 @@ impl State {
                 self.history.execute(&self.world, command);
                 self.doc_version += 1;
                 let u = self.units();
-                self.status = format!(
+                *self.status = format!(
                     "mod vise on {plate}: fixed at {}, adjustable at {} slid {} {} to the stock",
                     fit.fixed_at,
                     fit.adjustable_at,
@@ -97,7 +97,7 @@ impl State {
                 self.history.execute(&self.world, command);
                 self.doc_version += 1;
                 self.mod_jaw_edit.remove(name);
-                self.status = with_warning(format!("{name}: jaw block figures set"), warning);
+                *self.status = with_warning(format!("{name}: jaw block figures set"), warning);
             }
             Err(err) => self.refuse(ErrorScope::Setup, format!("jaw block not changed: {err}")),
         }
@@ -120,7 +120,7 @@ impl State {
                     camcraft_app::units::len(fit.slide, u, 3),
                     u.suffix()
                 );
-                self.status = with_warning(done, warning);
+                *self.status = with_warning(done, warning);
             }
             Err(err) => self.refuse(ErrorScope::Setup, format!("mod vise not re-fitted: {err}")),
         }

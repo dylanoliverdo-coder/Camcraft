@@ -29,10 +29,10 @@ use camcraft_app::tools::catalog;
 use camcraft_app::world::new_world;
 
 const TAU: f64 = std::f64::consts::TAU;
-const INSERT: &str = "TN-1600-0R8";
+pub(super) const INSERT: &str = "TN-1600-0R8";
 
 /// Revolve a meridian polyline about Z (the turning suites' fixture law).
-fn revolve(meridian: &[(f64, f64)]) -> Mesh {
+pub(super) fn revolve(meridian: &[(f64, f64)]) -> Mesh {
     let v = |j: usize, r: f64, z: f64| {
         let th = TAU * j as f64 / 16.0;
         Point3::new(r * th.cos(), r * th.sin(), z)
@@ -118,11 +118,11 @@ fn facing() -> OpParams {
 }
 
 /// A pick at lathe (Z, X): model X is the radius, model Z the station.
-fn at(z: f64, x: f64) -> PathPick {
+pub(super) fn at(z: f64, x: f64) -> PathPick {
     PathPick { xy: Point2::new(x, 0.0), z: Some(z) }
 }
 
-fn picked(mut p: OpParams, start: Option<PathPick>, exit: Option<PathPick>) -> OpParams {
+pub(super) fn picked(mut p: OpParams, start: Option<PathPick>, exit: Option<PathPick>) -> OpParams {
     let picks = p.path_picks_mut().expect("a path kind");
     picks.start = start.into_iter().collect();
     picks.exit = exit.into_iter().collect();
@@ -148,20 +148,20 @@ fn moves(world: &World, history: &mut History) -> Result<Vec<Move>, String> {
 }
 
 /// A world point read as lathe (Z, X).
-fn zx(q: Point3) -> (f64, f64) {
+pub(super) fn zx(q: Point3) -> (f64, f64) {
     (q.z, (q.x * q.x + q.y * q.y).sqrt())
 }
 
-fn near(q: Point3, (z, x): (f64, f64)) -> bool {
+pub(super) fn near(q: Point3, (z, x): (f64, f64)) -> bool {
     let (qz, qx) = zx(q);
     (qz - z).abs() < 1e-6 && (qx - x).abs() < 1e-6
 }
 
-fn first_feed(m: &[Move]) -> usize {
+pub(super) fn first_feed(m: &[Move]) -> usize {
     m.iter().position(|m| m.kind == MoveKind::Feed).expect("a feed")
 }
 
-fn last_feed(m: &[Move]) -> usize {
+pub(super) fn last_feed(m: &[Move]) -> usize {
     m.iter().rposition(|m| m.kind == MoveKind::Feed).expect("a feed")
 }
 
@@ -248,13 +248,15 @@ fn an_impossible_pick_is_refused_by_name() {
 
 #[test]
 fn a_pick_whose_move_crosses_the_part_or_the_stock_is_refused_by_name() {
-    // Profile kinds: the first pass begins at the window's foot (z 2). A
+    // Profile kinds: the default insert cuts toward the chuck (#8351), so
+    // the first pass begins in front of the face on the neck's ride. A
     // start in front of the face near the axis feeds through the neck.
     for (label, params) in [("Profile Finish", finish()), ("Profile Rough", rough())] {
         refused(label, picked(params.clone(), Some(at(20.0, 1.0)), None), &["start point", "to the first pass", "crosses the part"]);
-        // The last pass ends at the window's top (z 16) on the neck. An
-        // exit far below, just outside the wall (r 6), grazes its corner.
-        refused(label, picked(params, None, Some(at(-10.0, 6.9))), &["exit point", "from the last pass", "crosses the part"]);
+        // The last pass leaves the window's foot (z 2) at the rapids
+        // radius. An exit far below, just outside the wall (r 6), drags
+        // the nose along the wall's corner: refused by name.
+        refused(label, picked(params, None, Some(at(-10.0, 6.9))), &["exit point", "from the last pass"]);
     }
     // Facing opens on the axis at the clearance plane. The rapid from
     // there to a start beside the bar cuts the bar's corner.

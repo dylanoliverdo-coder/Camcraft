@@ -150,6 +150,9 @@ impl SinkerBurnOp {
             return Some(why);
         }
         if self.pass == SinkerPass::Single {
+            if !self.cavity_outline.is_empty() {
+                return Some("cavity_outline is only judged on a rough or finish burn (a single burn ignores it)".into());
+            }
             return None;
         }
         let pass = self.pass.label();
@@ -216,6 +219,9 @@ impl SinkerSideBurnOp {
                 "a Sinker Side Burn sizes its electrode by its own undersize - its burn is a single pass (rough and finish are Sinker Burn passes)"
                     .into(),
             );
+        }
+        if !self.burn.cavity_outline.is_empty() {
+            return Some("cavity_outline is not judged on a Sinker Side Burn (rough and finish Sinker Burn passes judge it)".into());
         }
         // #1340: a measured wear and a layer step compensate the plunge;
         // only a half-stated or nonsense one is refused, by name.

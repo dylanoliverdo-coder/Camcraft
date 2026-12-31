@@ -1,6 +1,5 @@
-//! #852 acceptance: a tool's drawn neck feeds the stack laws and the
-//! simulated tool where it is narrower than the stated shank, never
-//! wider. A necked tool clears steel its shank cylinder would strike
+//! #852 and #4705 acceptance: a tool's drawn neck feeds the stack laws
+//! and the simulated tool. A necked tool clears steel its shank would strike
 //! (the post gate's own per-op fixture law), the reach laws' cutter
 //! carries the neck's bands, and the simulation draws the neck; a tool
 //! with no drawn cutter - or a drawn one with no neck - judges and draws
@@ -20,7 +19,7 @@ use camcraft_app::sim_tool_body;
 use camcraft_app::spun::SpunPoint;
 use camcraft_app::stock::StockShape;
 use camcraft_app::tools::{catalog, Tool};
-use camcraft_app::verify::{Cutter, Warning};
+use camcraft_app::verify::{Cutter, FixturePart, Warning};
 use camcraft_app::world::new_world;
 use camcraft_app::{tool_body, tool_cutter};
 use flecs_ecs::prelude::World;
@@ -53,6 +52,7 @@ fn world() -> (World, History) {
     history.execute(&world, SetStock::new(&world, StockShape::Box { dx: 60.0, dy: 60.0, dz: 20.0 }, Location::default()).expect("stock"));
     history.execute(&world, AddTool::new(&world, TOOL, stored()).expect("tool"));
     let face = OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         tilt: None,
         blend_turns: false, blend_radius: None,
@@ -96,6 +96,77 @@ fn a_necked_tool_clears_steel_its_shank_cylinder_strikes() {
     // Undo the drawing: the cylinder is judged again.
     assert!(history.undo(&world));
     assert_eq!(beside_the_neck(&world), cylinder);
+}
+
+#[test]
+fn a_t_slot_drawn_neck_reports_its_shank_strike_and_undo_restores_the_bare_tool() {
+    use camcraft_app::geo2d::Point2;
+    use camcraft_app::operation::SlotUndercutOp;
+    use camcraft_app::tools::ToolKind;
+
+    const NAME: &str = "TS-29";
+    const OP_NAME: &str = "Undercut1";
+    let world = new_world();
+    let mut history = History::default();
+    history.execute(
+        &world,
+        SetStock::new(&world, StockShape::Box { dx: 60.0, dy: 60.0, dz: 20.0 }, Location::default()).expect("stock"),
+    );
+    let tool = camcraft_app::undercut::cutter(ToolKind::TSlot, 29.0, 8.0, 8.0, 33.0, 0.0);
+    history.execute(&world, AddTool::new(&world, NAME, tool).expect("T-slot tool"));
+    let params = OpParams::SlotUndercut(SlotUndercutOp {
+        a: Point2::new(-20.0, 0.0),
+        b: Point2::new(20.0, 0.0),
+        bulge: 0.0,
+        width: 29.0,
+        run_in: 10.0,
+        neck_slot: 8.0,
+        clearance_z: Height::fixed(28.0),
+        retract_z: Some(Height::fixed(24.0)),
+        top_z: Height::fixed(20.0),
+        bottom_z: Height::fixed(6.0),
+        stepover: 4.0,
+        feed: 120.0,
+        plunge_feed: 60.0,
+        climb: true,
+        picks: Default::default(),
+    });
+    history.execute(&world, CreateOperation::new(&world, OP_NAME, NAME, SrcRef::Stock, params).expect("operation"));
+
+    let path = Toolpath::new(vec![Move::new(
+        MoveKind::Feed,
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(40.0, 0.0, 0.0),
+        None,
+    )]);
+    let block = FixtureBox { min: Point3::new(5.0, 4.5, 10.0), max: Point3::new(35.0, 5.0, 17.0) };
+    let warnings = || {
+        let op = model::find_by_name(&world, OP_NAME).and_then(|e| model::operation_of(&world, &e)).expect("op");
+        fixture_struck::op_hits(&world, &op, &path, &[], &[block], &[]).expect("judged")
+    };
+    let bare = vec![pt(0.0, 0.0), pt(0.0, 14.5), pt(8.0, 14.5), pt(8.0, 4.0), pt(41.0, 4.0), pt(41.0, 0.0)];
+    history.execute(&world, SetToolCutter::new(&world, NAME, Some(bare)).expect("bare cutter"));
+    let clear = warnings();
+    assert!(clear.is_empty(), "the bare D8 shank clears the block 4.5 mm off");
+
+    let drawn = vec![
+        pt(0.0, 0.0),
+        pt(0.0, 14.5),
+        pt(8.0, 14.5),
+        pt(8.0, 5.5),
+        pt(19.0, 5.5),
+        pt(19.0, 4.0),
+        pt(41.0, 4.0),
+        pt(41.0, 0.0),
+    ];
+    history.execute(&world, SetToolCutter::new(&world, NAME, Some(drawn)).expect("drawn cutter"));
+    assert_eq!(
+        warnings(),
+        vec![Warning::FixtureHit { at: 0, fixture_part: FixturePart::Shank }],
+        "the D11 neck strikes the block inside z8..19"
+    );
+    assert!(history.undo(&world));
+    assert_eq!(warnings(), clear, "undo restores the bare D8 shank result");
 }
 
 #[test]

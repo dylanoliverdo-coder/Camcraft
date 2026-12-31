@@ -23,11 +23,15 @@
 use flecs_ecs::core::EntityViewGet; // try_get is not re-exported in prelude (0.2.2)
 use flecs_ecs::prelude::{Entity, World};
 
-use crate::geometry::{IDENTITY_Q, Point3};
+use crate::geometry::{IDENTITY_Q, Point3, Triangle};
 use crate::model;
 use crate::schema::{Location, Sketch};
 use crate::setup_align::compose;
 use crate::stock::StockShape;
+
+pub use crate::sketch_bounds::{
+    format_mm, off_stock_mm, off_stock_warning, off_stock_warning_text, profile_off_stock_mm,
+};
 
 /// The largest X or Y a profile can be moved to on its face, mm.
 pub const MAX_OFFSET: f64 = 1.0e6;
@@ -71,11 +75,11 @@ pub fn placed_in(world: &World, declared: Option<&str>) -> Vec<String> {
 
 /// The top of a stock in its own frame: the box height, the cylinder
 /// height, or the highest finite facet Z of a stock copied from a model.
-fn stock_top(world: &World, stock: &Entity, shape: &StockShape) -> Option<f64> {
+fn stock_top(shape: &StockShape, mesh: &[Triangle]) -> Option<f64> {
     match shape {
         StockShape::Box { dz, .. } => dz.is_finite().then_some(*dz),
         StockShape::Cylinder { height, .. } => height.is_finite().then_some(*height),
-        StockShape::FromModel { .. } => model::facets_of(world, stock)?
+        StockShape::FromModel { .. } => mesh
             .iter()
             .flat_map(|t| [t.a.z, t.b.z, t.c.z])
             .filter(|z| z.is_finite())
@@ -86,6 +90,10 @@ fn stock_top(world: &World, stock: &Entity, shape: &StockShape) -> Option<f64> {
 /// #2576: the refusal for a stock with no flat face on top.
 pub const NO_TOP_FACE: &str = "the stock has no flat top face - a cylinder that lies on its side or a tilted stock takes no profile; \
      stand the stock upright or turn it square to the axes";
+
+/// #5441: the refusal for a stock with no finite top (an empty or
+/// broken mesh, or a size that is not a number).
+pub const NO_STOCK_TOP: &str = "the stock has no finite top - its mesh is empty or broken; make the stock again";
 
 /// The frame profiles of a setup are placed in: the top face of the
 /// setup's stock, at the stock origin, turned with the stock. `None`
@@ -113,19 +121,58 @@ pub fn stock_face(world: &World, declared: Option<&str>) -> Result<Option<Locati
         return Ok(None);
     };
     let at = model::transform_of(world, &stock).unwrap_or_default();
+    let mesh = model::facets_of(world, &stock).unwrap_or_else(|| std::sync::Arc::from([]));
+    face_of(&shape, at, &mesh, crate::setup_align::alignment(world, declared)).map(Some)
+}
+
+/// [`stock_face`] of a stock that is given by its parts, so a command can
+/// read the face that its change leaves (#8412).
+pub(crate) fn face_of(shape: &StockShape, at: Location, mesh: &[Triangle], alignment: Option<Location>) -> Result<Location, &'static str> {
     let up = crate::geometry::quat_rotate_point(at.rot, Point3::new(0.0, 0.0, 1.0));
-    let (shape, at) = if matches!(shape, StockShape::FromModel { .. }) || up.z >= 1.0 - 1e-9 {
-        (shape, at)
+    if matches!(shape, StockShape::FromModel { .. }) && up.z < 1.0 - 1e-9 {
+        return turned_model_face(mesh, alignment, at);
+    }
+    let (shape, at) = if up.z >= 1.0 - 1e-9 {
+        (shape.clone(), at)
     } else {
         // Since #2758 the simulation keeps a laid cylinder's turn; its ends
         // stand vertical, so it still has no flat face on top.
-        let (shape, at) = crate::stock_follow::sim_frame(&shape, at).map_err(|_| NO_TOP_FACE)?;
+        let (shape, at) = crate::stock_follow::sim_frame(shape, at).map_err(|_| NO_TOP_FACE)?;
         if crate::geometry::quat_rotate_point(at.rot, Point3::new(0.0, 0.0, 1.0)).z < 1.0 - 1e-9 {
             return Err(NO_TOP_FACE);
         }
         (shape, at)
     };
-    Ok(stock_top(world, &stock, &shape).map(|top| compose(at, Location { pos: Point3::new(0.0, 0.0, top), rot: IDENTITY_Q })))
+    let top = stock_top(&shape, mesh).ok_or(NO_STOCK_TOP)?;
+    Ok(compose(at, Location { pos: Point3::new(0.0, 0.0, top), rot: IDENTITY_Q }))
+}
+
+/// #5441: a stock copied from a model and turned with the setup's part
+/// alignment (a 3+2 setup carries it, `align_stock::following_stock`).
+/// Its old top face now stands on its side, so the face is the setup's
+/// own top plane: the highest Z of the turned stock, flat in the setup
+/// frame. The XY origin and the turn about Z are those of the stock
+/// before the alignment, so the alignment does not move the profile (the
+/// law of this module). A tilt that the alignment does not explain is
+/// [`NO_TOP_FACE`].
+fn turned_model_face(mesh: &[Triangle], alignment: Option<Location>, at: Location) -> Result<Location, &'static str> {
+    let before = alignment
+        .map_or(at, |a| compose(crate::setup_align::inverse(a), at));
+    let up = crate::geometry::quat_rotate_point(before.rot, Point3::new(0.0, 0.0, 1.0));
+    if up.z.is_nan() || up.z < 1.0 - 1e-9 {
+        return Err(NO_TOP_FACE);
+    }
+    let top = mesh
+        .iter()
+        .flat_map(|t| [t.a, t.b, t.c])
+        .map(|p| crate::geometry::transform_point(p, at.pos, at.rot).z)
+        .filter(|z| z.is_finite())
+        .reduce(f64::max)
+        .ok_or(NO_STOCK_TOP)?;
+    let rot = before.rot;
+    let pos = Point3::new(before.pos.x, before.pos.y, top);
+    let finite = pos.is_finite() && rot.iter().all(|v| v.is_finite());
+    finite.then_some(Location { pos, rot }).ok_or(NO_STOCK_TOP)
 }
 
 /// Where a profile lies in its setup's frame: its face placement on the
@@ -168,5 +215,5 @@ pub fn face_placement(at: Location) -> Option<(f64, f64, f64)> {
 pub fn free_name(world: &World, stem: &str) -> Option<String> {
     std::iter::once(stem.to_owned())
         .chain((2..10_000).map(|n| format!("{stem} ({n})")))
-        .find(|name| model::find_by_name(world, name).is_none())
+        .find(|name| model::name_is_free(world, name))
 }

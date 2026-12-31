@@ -83,7 +83,7 @@ fn expected(a: &Accessory) -> (f64, [f64; 3], [f64; 3]) {
         Accessory::Block { length, width, height } => {
             (length * width * height, [-0.5 * length, -0.5 * width, 0.0], [0.5 * length, 0.5 * width, height])
         }
-        Accessory::SoftJaw { width, height, thickness } => {
+        Accessory::SoftJaw { width, height, thickness, .. } => {
             (width * height * thickness, [-0.5 * width, 0.0, 0.0], [0.5 * width, thickness, height])
         }
         Accessory::RotarySubplate { length, width, thickness, bore_x, bore_y, .. } => {

@@ -18,7 +18,10 @@ fn protected_project_roundtrips_and_refuses_a_future_version() {
         json!({
             "kind": "2D Offset",
             "tool": "SteppedMill",
+            // Given feeds: a file with one that nobody gave has a version of its own.
             "params": {
+                "feed": 1200.0,
+                "plunge_feed": 300.0,
                 "stepover": 2.5,
                 "stepdown": 7.0,
                 "stock_to_leave": 0.5,
@@ -122,7 +125,7 @@ fn project_keeps_linked_sources_and_protection_and_refuses_a_bad_source() {
     let op_name = c.ok(
         "add_operation",
         json!({
-            "kind": "3D Pocket", "tool": "SteppedMill", "source": "plate"
+            "kind": "3D Pocket", "tool": "SteppedMill", "source": "plate", "params": { "feed": 1200.0, "plunge_feed": 300.0 }
         }),
     )["operation"]
         .as_str()
@@ -250,7 +253,7 @@ fn v72_linked_project_migrates_without_protection() {
     let op_name = c.ok(
         "add_operation",
         json!({
-            "kind": "3D Pocket", "tool": "SteppedMill", "source": "plate"
+            "kind": "3D Pocket", "tool": "SteppedMill", "source": "plate", "params": { "feed": 1200.0, "plunge_feed": 300.0 }
         }),
     )["operation"]
         .as_str()

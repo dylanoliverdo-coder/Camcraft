@@ -1,6 +1,7 @@
 //! The open machining meshes (#917): a sheet meshes with its own boundary
 //! open; a solid with a face the mesher leaves out meshes partially with
-//! that face named; a face wound against its neighbours in the file is
+//! that face named (and is refused when it names none, #2909); a sheet
+//! with a crack between two of its faces names them (#2909); a face wound against its neighbours in the file is
 //! named in the read notes.
 //! Provenance: our own test design; mutates `box.step` in memory.
 //!
@@ -51,6 +52,55 @@ fn a_sheet_meshes_with_its_boundary_open() {
     assert!(has.iter().all(|h| *h), "every face of the sheet has triangles");
 }
 
+/// The hand-written sheet of two squares 0.05 mm apart, each with its own
+/// edges (#2909): a crack between face 1 and face 2.
+fn cracked_sheet() -> String {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/models/sheet_gap/sheet_inner_gap.step");
+    std::fs::read_to_string(path).expect("sheet_inner_gap.step")
+}
+
+fn inner_gap_notes(notes: &[String]) -> Vec<&String> {
+    notes.iter().filter(|n| n.contains("open sides inside the sheet")).collect()
+}
+
+#[test]
+fn a_sheet_with_a_crack_between_two_faces_names_both() {
+    let stop = CancelToken::new();
+    let model = import_step_model(&mut SolidcoreKernel::default(), cracked_sheet().as_bytes(), &stop)
+        .unwrap_or_else(|e| panic!("the cracked sheet imports: {e}"));
+    assert!(model.solids.is_empty(), "no solid in a surface model");
+    assert_eq!(model.sheets.len(), 1, "one sheet");
+    let m = sheet_mesh(&model.sheets[0].record, TOL, &stop).expect("the sheet meshes");
+    assert_eq!(m.report.faces, 2);
+    // The weld does not close a 0.05 mm crack: both sides stay free.
+    assert!(m.report.open_sides >= 2, "{}", m.report.open_sides);
+    let gap = inner_gap_notes(&m.report.notes);
+    assert_eq!(gap.len(), 1, "one note for the sheet: {:?}", m.report.notes);
+    assert!(gap[0].contains("face 1 and face 2"), "both faces named once: {gap:?}");
+    assert!(!gap[0].contains("face 2 and face 1"), "the pair is named once: {gap:?}");
+    assert!(gap[0].contains("0.050 mm"), "the width is said: {gap:?}");
+}
+
+#[test]
+fn a_sheets_own_rim_gets_no_inner_gap_note() {
+    let stop = CancelToken::new();
+    let model = import_step_model(&mut SolidcoreKernel::default(), open_box().as_bytes(), &stop).expect("the open box");
+    let m = sheet_mesh(&model.sheets[0].record, TOL, &stop).expect("the sheet meshes");
+    assert!(inner_gap_notes(&m.report.notes).is_empty(), "{:?}", m.report.notes);
+}
+
+#[test]
+fn a_partial_mesh_that_names_no_face_is_refused_by_name() {
+    let stop = CancelToken::new();
+    let mut import = import_step(&mut SolidcoreKernel::default(), box_text().as_bytes(), &stop).expect("box.step");
+    let s = import.solids.remove(0);
+    // The whole box leaves no face out: the partial mesh has none to name.
+    match partial_mesh(&s, TOL, &stop) {
+        Err(MeshRefusal::Planner(why)) => assert!(why.contains("left out no face"), "{why}"),
+        other => panic!("an empty left-out list is refused by name: {other:?}"),
+    }
+}
+
 #[test]
 fn the_strict_import_still_refuses_a_sheet_by_name() {
     let stop = CancelToken::new();
@@ -81,6 +131,9 @@ fn a_face_left_out_meshes_partially_and_is_named() {
     assert!(!open.left_out[0].reason.is_empty(), "the reason is said");
     assert!(open.mesh.report.open_sides >= 4, "the hole is open: {}", open.mesh.report.open_sides);
     assert!(open.mesh.tri_face.iter().all(|f| *f != 0), "no triangle on the left-out face");
+    // #6594: the entries still index the record, a face that is left out has none.
+    assert_eq!(open.mesh.tri_face.len(), open.mesh.triangles.len());
+    assert!(open.mesh.tri_face.iter().all(|f| (*f as usize) < s.record.faces.len()), "every entry names a record face");
     assert_eq!(open.mesh.report.volume, 0.0);
 }
 

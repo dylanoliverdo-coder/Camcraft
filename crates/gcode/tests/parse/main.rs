@@ -1,16 +1,44 @@
 //! The one integration suite of `camcraft-gcode`: NC text in, `cl::Toolpath` sections or a line-numbered refusal out.
 //! Provenance: RS-274/NGC (NISTIR 6556), ISO 6983, the LinuxCNC G-code reference and the Haas G04 reference (behaviour only).
-//! Gate map: covers camcraft_gcode::{types, lexer, block, block_codes, arc, cycle, cycle_expand, dialect, domain, frame, motion, section, tooling, interp, error}.
+//! Gate map: covers camcraft_gcode::{types, lexer, block, block_codes, arc, cycle, cycle_expand, dialect, domain, frame, motion, section, tooling, turning_a, interp, subprogram, error}.
 
+// #5091: an indexed A axis.
+// #9060: the Z places of reference moves.
+mod machine_z;
+mod a_index;
 mod codes_and_dwell;
+// #2224: a continuous A axis and G93.
+mod continuous_a;
+mod comp_reading;
+mod cutter_comp;
+mod cutter_comp_held;
+mod cutter_comp_refusals;
+mod cutter_comp_tangent;
 mod cycle_bounds;
 mod cycle_rules;
 mod degenerate_input;
 mod dialects_and_planes;
+mod fanuc_g80;
 mod frames;
+// #8076: the posted Grbl 1.1 program with an indexed A.
+mod grbl_indexed_a;
+// #5365: the Haas left-hand tap (G74).
+mod haas_left_tap;
+mod linuxcnc_tap;
+mod macro_b;
 mod numeric_domain;
+mod passive_m;
+// #5763: path-control events.
+mod path_tolerance;
+// #5214: G97 and G92.1 in a safety line.
+mod preamble_modes;
 mod sections;
+// #9044: G187, G5.1 and the Haas G80 group.
+mod smoothing;
+mod subprogram;
 mod three_axis;
+mod tormach_tap;
+mod work_offset_data;
 
 use std::sync::mpsc;
 use std::thread;

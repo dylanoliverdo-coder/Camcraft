@@ -32,10 +32,14 @@
 
 mod bvh;
 mod column;
+mod distance;
 mod gjk;
+mod overlap;
 mod prism;
 mod ray;
+mod sheet;
 
+pub use distance::band_signed_distance_box;
 pub use prism::{BoxSteel, PrismReading};
 
 use std::collections::HashMap;
@@ -161,6 +165,18 @@ impl FixtureMesh {
         self.tris.is_empty()
     }
 
+    /// Is each facet level or upright, to a slope of 1e-6? A facet with no
+    /// area proves nothing, so it says no (#9351).
+    #[must_use]
+    pub(crate) fn level_faced(&self) -> bool {
+        const SLOPE: f64 = 1e-6;
+        self.tris.iter().all(|[a, b, c]| {
+            let n = gjk::cross(gjk::sub(*b, *a), gjk::sub(*c, *a));
+            let long = gjk::dot(n, n).sqrt();
+            long > 0.0 && (n[2].abs() <= SLOPE * long || n[0].hypot(n[1]) <= SLOPE * long)
+        })
+    }
+
     /// Does the upright band of radius `r`, standing `lo..hi` above the
     /// tip, swept as the tip runs `p0`->`p1`, come within `margin` of
     /// any facet? (Not inside-the-solid: see [`Self::contains`].)
@@ -272,6 +288,12 @@ impl MeshedFixture {
     #[must_use]
     pub fn new(name: impl Into<String>, aabb: FixtureBox, tris: Arc<[Triangle]>) -> Self {
         Self { name: name.into(), aabb, tris, mesh: OnceLock::new() }
+    }
+
+    /// The raw triangles defining this fixture mesh.
+    #[must_use]
+    pub fn triangles(&self) -> &[Triangle] {
+        &self.tris
     }
 
     /// The indexed mesh, built on first call.

@@ -33,44 +33,45 @@ IN = 25.4
 
 # Each label the page prints in bold, and the source that draws it.
 UI_STRINGS = {
-    "Open": UI + "panes.rs",
-    "Model": UI + "panes.rs",
-    "Stock": UI + "panes.rs",
-    "Origin": UI + "panes.rs",
-    "Tools": UI + "panes.rs",
-    "Post": UI + "panes.rs",
-    "Paths": UI + "panes.rs",
-    "Simulate": UI + "panes.rs",
-    "Deviate": UI + "panes.rs",
-    "Machine": UI + "browser_tree.rs",
+    "Open": UI + "panes/table.rs",
+    "File": UI + "panes/table.rs",
+    "Import model…": UI + "panes/table.rs",
+    "Work zero": UI + "browser_setup_props.rs",
+    "Stock": UI + "panes/table.rs",
+    "Tools": UI + "panes/table.rs",
+    "Post": UI + "panes/table.rs",
+    "All toolpaths": UI + "display_menu.rs",
+    "Simulate": UI + "panes/table.rs",
+    "Deviate": UI + "panes/table.rs",
+    "Machine": UI + "setup_home.rs",
     "Library": UI + "machine_page.rs",
-    "Units": UI + "stock_page.rs",
+    "Program units": UI + "post_options.rs",
     "Inches": "crates/geometry/src/geometry/units.rs",
     "Box": UI + "stock_page.rs",
-    "Apply": UI + "stock_page.rs",
+    "Stock": UI + "panes/table.rs", "Fixed size": UI + "stock_page.rs",
     "Length (X)": UI + "stock_page.rs",
     "Width (Y)": UI + "stock_page.rs",
     "Height (Z)": UI + "stock_page.rs",
     "X center": UI + "stock_page.rs",
     "Y center": UI + "stock_page.rs",
-    "Z bottom": UI + "stock_page.rs",
+    "Z bottom": UI + "stock_page.rs", "Position and rotation": UI + "stock_page.rs",
     "X origin": UI + "wcs_page.rs",
     "Y origin": UI + "wcs_page.rs",
     "Z origin": UI + "wcs_page.rs",
-    "New tool…": UI + "tool_library.rs",
+    "New tool…": UI + "tool_library_dialog/item_actions.rs", "New...": UI + "tool_library_dialog/item_actions.rs",
     "Type": UI + "tool_settings_grid.rs",
     "Ball nose": UI + "tool_settings_grid.rs",
-    "Name": UI + "tool_settings_grid.rs",
+    "Name": UI + "tool_library_dialog/tool_tab.rs",
     "Diameter": UI + "tool_settings_grid.rs",
     "Flute length": UI + "tool_settings_grid.rs",
     "Shank diameter": UI + "tool_settings_grid.rs",
     "Spindle rpm": UI + "tool_settings_grid.rs",
-    "Add tool": UI + "tool_settings.rs",
+    "Add tool": UI + "tool_library_dialog/frame.rs",
     "Rotary Parallel": "crates/app/src/operation/kinds.rs",
-    "Multi-axis": "crates/app/src/operation/kinds.rs",
+    "Multi-axis": "crates/app/src/operation/kinds/section.rs",
     "Tool": UI + "op_page/header.rs",
     "Source": UI + "op_page/header.rs",
-    "Rename": UI + "op_page.rs",
+    "Rename": UI + "op_page/menu.rs",
     "Apply name": UI + "op_page.rs",
     "Generate": UI + "op_page.rs",
     "Heights": UI + "op_tabs.rs",
@@ -81,10 +82,10 @@ UI_STRINGS = {
     "Bottom Z": UI + "kind_editors.rs",
     "Stepover": UI + "kind_editors.rs",
     "Auto": UI + "kind_editors.rs",
-    "Tool lead angle": UI + "kind_editors.rs",
-    "Tool lag angle": UI + "kind_editors.rs",
-    "Max tilt": UI + "kind_editors.rs",
-    "Tolerance": UI + "kind_editors.rs",
+    "Tool lead angle": UI + "pose_rows.rs",
+    "Side tilt angle": UI + "pose_rows.rs",
+    "Max tilt": UI + "pose_rows.rs",
+    "Cusp height": UI + "kind_editors.rs",
     "Feed": UI + "kind_editors.rs",
     "Plunge feed": UI + "kind_editors.rs",
     "Climb milling": UI + "kind_editors.rs",
@@ -180,7 +181,7 @@ class FirstContinuousFourAxisProgram(unittest.TestCase):
         table = {r[0]: r[1] for r in rows(["In the machine file", "Value", "What uses it"])}
         raw = MACHINE.read_text()
         self.assertRegex(raw, r'"name": "A", "type": "rotary"')
-        axes = machine["kinematics"]["default"]["parts"][0]["parts"]
+        axes = machine["kinematics"]["default"]["parts"][0]["parts"][0]["parts"][0]["parts"]  # base, Y, X (#4124)
         rotary = next(p for p in axes if p["name"] == "A")
         self.assertNotIn("travel", rotary)
         self.assertEqual(rotary["axis"], [1.0, 0.0, 0.0])
@@ -264,9 +265,9 @@ class FirstContinuousFourAxisProgram(unittest.TestCase):
                 self.assertAlmostEqual(float(found.group(1)), params[key]["offset"] / IN, places=6)
         for label, key, scale, tab in (("Stepover", "stepover", IN, "Passes"),
                                        ("Tool lead angle", "lead_deg", 1.0, "Passes"),
-                                       ("Tool lag angle", "lag_deg", 1.0, "Passes"),
+                                       ("Side tilt angle", "lag_deg", 1.0, "Passes"),
                                        ("Max tilt", "max_tilt_deg", 1.0, "Passes"),
-                                       ("Tolerance", "tolerance", IN, "Passes"),
+                                       ("Cusp height", "tolerance", IN, "Passes"),
                                        ("Feed", "feed", IN, "Feeds"),
                                        ("Plunge feed", "plunge_feed", IN, "Feeds")):
             with self.subTest(setting=label):
@@ -290,18 +291,18 @@ class FirstContinuousFourAxisProgram(unittest.TestCase):
     def test_stated_lines_and_numbers_are_the_programs(self):
         text, lines = flat(page()), program()
         self.assertIn(f"({len(lines)} lines)", text)
-        self.assertEqual(lines[254 - 1], "G93 G1 X-0.0005 Y0 Z0.3399 A8.194 F7.347")
-        self.assertIn("Line 254, `G93 G1 X-0.0005 Y0 Z0.3399 A8.194 F7.347`", text)
-        self.assertEqual(next(i for i, l in enumerate(lines, 1) if "G93" in l.split()), 254,
-                         "line 254 is the first G93 line")
-        self.assertEqual(lines[2685 - 1], "G1 A180 F360")
-        self.assertEqual(lines[2682 - 1:2687], ["G1 X0.0625 Y0 Z-0.0322 A183.75 F154.109", "G94",
+        self.assertEqual(lines[255 - 1], "G93 G1 X-0.0005 Y0 Z0.3399 A8.194 F7.347")
+        self.assertIn("Line 255, `G93 G1 X-0.0005 Y0 Z0.3399 A8.194 F7.347`", text)
+        self.assertEqual(next(i for i, l in enumerate(lines, 1) if "G93" in l.split()), 255,
+                         "line 255 is the first G93 line")
+        self.assertEqual(lines[2686 - 1], "G1 A180 F360")
+        self.assertEqual(lines[2683 - 1:2688], ["G1 X0.0625 Y0 Z-0.0322 A183.75 F154.109", "G94",
                                                 "G1 A182.334 F360", "G1 A180 F360",
-                                                "G1 A178.581 F360", "G1 A176.25 F360"])
-        self.assertIn("At line 2685 the A position is 180", text)
+                                                "G1 A178.582 F360", "G1 A176.25 F360"])
+        self.assertIn("At line 2686 the A position is 180", text)
         words = a_words()
-        self.assertEqual((min(words), max(words)), (-85.708, 265.687))
-        self.assertEqual(text.count("between -85.708 and 265.687"), 3)
+        self.assertEqual((min(words), max(words)), (-85.741, 265.687))
+        self.assertEqual(text.count("between -85.741 and 265.687"), 3)
         self.assertEqual(words[0], 44.604)
         self.assertEqual(words[-1], 265.686)
         self.assertIn("A at its last angle, 265.686", text)
@@ -371,9 +372,11 @@ class FirstContinuousFourAxisProgram(unittest.TestCase):
         self.assertIn("**Air-cut this program before you cut a bar with it.**", text)
         self.assertNotIn("air cut only", text)
         self.assertIn("CamCraft knows only the stock that you set.", text)
-        self.assertIn("issues/2343", text)
-        self.assertIn("issues/2344", text)
-        self.assertIn("issues/796", text)
+        self.assertNotRegex(text, r"(?:issues/|#)[0-9]+")
+        self.assertIn("Rotary Parallel also plans with a flat end mill or", text)
+        self.assertIn("For a part that you want to cut", text)
+        self.assertRegex(text, r"(?s)a bull-nose tool, but such a program cannot post yet.*use the ball-nose tool\.")
+        self.assertIn("stock was not judged. It is not a pass.", text)
         self.assertIn("stop: do not put a bar in the chuck for this program.", text)
         self.assertIn("They are not a recommendation for your machine, tool or material.", text)
         self.assertIn("No complete program has been run in the simulator or on a machine yet.", text)

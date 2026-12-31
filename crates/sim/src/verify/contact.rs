@@ -29,6 +29,11 @@
 //! is an entry: only its end claims (the law judged it there before,
 //! and still does).
 //!
+//! A retract claims no contact either (#9418): a feed that goes straight
+//! back along its own axis from the end of a cut, before a rapid. Its
+//! start is the end of that cut, which is judged. Each other law still
+//! reads the move.
+//!
 //! Upright moves are not judged here: an upright cut claims nothing
 //! (rasters cross open floor, links and roughing levels clear air by
 //! design), and "every path point must touch" would convict all of
@@ -95,19 +100,37 @@ pub fn posed_contact(
             && let Some(ix) = index.get_or_insert_with(|| SolidIndex::build(facets)).as_mut()
         {
             let fr = Frame::new(Point3::new(c.x, c.y, c.z - r), None);
-            if ix.hits(&fr, [0.0, 0.0, 0.0], &body, 0.0, 0.0, &[], &[], &[]) {
+            if ix.hits(&fr, [0.0, 0.0, 0.0], &body, 0.0, 0.0, &[], &[], false, &[]) {
                 return None;
             }
         }
-        Some(if gap.is_finite() { gap } else { brute(c, facets) - r })
+        // The grid uses cell = r + gate, so it can catch a nearby floor triangle
+        // inside its 3x3 XY neighborhood while missing a closer wall beyond it.
+        // Now that the gate has failed, measure the true nearest triangle.
+        Some(brute(c, facets) - r)
     };
     for (i, m) in path.moves.iter().enumerate() {
         if m.kind == MoveKind::Rapid || !m.to.is_finite() {
             continue;
         }
+        // holder_tilt splits a leaning plunge entry into consecutive Plunge pieces;
+        // only the last piece of the chain is expected to land on the part.
+        if m.kind == MoveKind::Plunge
+            && path.moves.get(i + 1).is_some_and(|n| {
+                n.kind == MoveKind::Plunge
+                    && n.from.is_finite()
+                    && n.to.is_finite()
+                    && (n.from - m.to).dot(n.from - m.to) <= 1e-12
+            })
+        {
+            continue;
+        }
         let Some(a) = m.axis.and_then(normalize_axis).filter(|a| !is_upright(a)) else {
             continue;
         };
+        if retracts(path, i, a, &poses) {
+            continue;
+        }
         let mut gap = judge(m.to, a);
         // Mid-move (M13.7): a FEED that leans at BOTH ends claims
         // contact all along - the lerped poses between are contact
@@ -143,7 +166,27 @@ pub fn posed_contact(
         at,
         gouge_mm: 0.0,
         rest_mm: g.clamp(0.0, 1e9),
+        over: None,
     })
+}
+
+/// Whether move `i` is a feed straight back along its unit axis `a`, out of a cut in the same pose and before a rapid (#9418).
+fn retracts(path: &Toolpath, i: usize, a: [f64; 3], poses: &[(midpose::Pose, midpose::Pose)]) -> bool {
+    let Some((m, cut)) = path.moves.get(i).zip(i.checked_sub(1).and_then(|k| path.moves.get(k))) else {
+        return false;
+    };
+    let held = poses.get(i).is_some_and(|&(from, to)| from.is_some() && midpose::change(from, to).is_none());
+    let same = |p: Point3, q: Point3| (p - q).dot(p - q) <= 1e-12;
+    let d = m.to - m.from;
+    let back = d.x * a[0] + d.y * a[1] + d.z * a[2];
+    m.kind == MoveKind::Feed
+        && m.arc.is_none()
+        && cut.kind == MoveKind::Feed
+        && held
+        && same(cut.to, m.from)
+        && path.moves.get(i + 1).is_none_or(|n| n.kind == MoveKind::Rapid)
+        && back > 0.0
+        && same(m.to, Point3::new(m.from.x + a[0] * back, m.from.y + a[1] * back, m.from.z + a[2] * back))
 }
 
 fn brute(p: Point3, facets: &[Triangle]) -> f64 {

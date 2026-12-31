@@ -295,3 +295,71 @@ fn degenerate_input_picks_nothing_and_never_panics() {
     assert_eq!(fit_arc(&line, false, vec![0, 1, 2, 3]), None);
     assert_eq!(fit_arc(&[], true, Vec::new()), None);
 }
+
+/// #6366: the walkthrough plate (a public 44 x 179 x 15 interface plate,
+/// 117k facets, top at z 15).
+fn plate_y_path() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/models/plate/interface_plate_y.step")
+}
+
+#[test]
+fn a_click_on_the_plate_top_picks_the_planar_face() {
+    let (mesh, _) = camcraft_app::geometry::import::step::parse_with_chord(&std::fs::read(plate_y_path()).expect("fixture")).expect("imports");
+    let b = body("plate", mesh.facets.to_vec());
+    let mut on_top = 0;
+    for i in 1..6 {
+        for j in 1..6 {
+            let o = [44.0 * f64::from(i) / 6.0, 179.0 * f64::from(j) / 6.0, 65.0];
+            let q = query(o, [0.0, 0.0, -1.0], Projection::Ortho, PickKinds::ALL);
+            let Some(pick) = pick_bodies(std::slice::from_ref(&b), &q) else { continue };
+            let PickTarget::Face { sel, .. } = pick.target else { continue };
+            if pick.surface.is_some_and(|s| (s[2] - 15.0).abs() < 1e-6) {
+                on_top += 1;
+                assert!(matches!(sel, Some(FeatureSel::Face(_))), "a planar top is a Face pick, never a curved patch: {sel:?}");
+            }
+        }
+    }
+    assert!(on_top >= 15, "most of the grid lands on the top: {on_top}");
+}
+
+/// The Face operation over the plate: the plain pick faces the top; the
+/// tangent band a double-click takes is refused, and the refusal names why.
+fn plate_face_op(pick: impl Fn(&camcraft_app::geometry::feature::Features, u64) -> FeatureSel) -> Result<(), String> {
+    use camcraft_app::commands::{AddTool, CreateOperation, GenerateOperation, History};
+    use camcraft_app::operation::{GeoSel, Height, OpParams, SrcRef};
+    use camcraft_app::tools::catalog;
+    let world = new_world();
+    let mut history = History::default();
+    let tool = catalog().into_iter().find(|(n, _)| *n == "EM-0600-4FL").map(|(_, t)| t).expect("tool");
+    history.execute(&world, AddTool::new(&world, "EM-0600-4FL", tool).expect("tool"));
+    history.execute(&world, ImportModel::new(&plate_y_path()).expect("imports"));
+    let name = model::model_entities(&world).first().map(|(n, _)| n.clone()).expect("a model");
+    let e = model::find_by_name(&world, &name).expect("entity");
+    let f = model::features_of(&world, &e).expect("features");
+    let top = f.faces.iter().filter(|fa| fa.normal[2] > 0.99 && (fa.offset - 15.0).abs() < 1e-3).max_by(|a, b| a.area.total_cmp(&b.area)).expect("the top");
+    let params = OpParams::Face {
+        floor_stock: 0.0, holes: camcraft_app::machining2d::FaceHoles::Lift, blend_turns: false, blend_radius: None, tilt: None, stepover: 3.0,
+        clearance_z: Height::fixed(25.0), cut_z: Height::fixed(14.5), top_z: None, stepdown: None,
+        feed: 1200.0, plunge_feed: 300.0, climb: true, picks: Default::default(),
+    };
+    let src = SrcRef::Selection(vec![GeoSel { entity: name, feature: pick(&f, top.id) }]);
+    history.execute(&world, CreateOperation::new(&world, "Face", "EM-0600-4FL", src, params).expect("create"));
+    GenerateOperation::new(&world, "Face").map(|_| ()).map_err(|e| format!("{e:?}"))
+}
+
+#[test]
+fn the_plain_face_pick_of_the_plate_top_generates() {
+    plate_face_op(|_, top| FeatureSel::Face(top)).expect("the planar top faces");
+}
+
+#[test]
+fn the_tangent_band_of_the_plate_top_is_refused_by_its_cause() {
+    use camcraft_app::geometry::feature;
+    let why = plate_face_op(|f, top| {
+        let band = feature::tangent_patches(f).into_iter().find(|p| p.faces.contains(&top)).expect("the band round the top");
+        FeatureSel::Patch(band.id)
+    })
+    .expect_err("the band's outline crosses itself");
+    assert!(why.contains("click once on the flat face"), "the refusal names the cause and the fix: {why}");
+    assert!(why.contains("crosses itself"), "{why}");
+}

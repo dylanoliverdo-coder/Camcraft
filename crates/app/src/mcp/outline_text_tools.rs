@@ -36,16 +36,17 @@ fn insert_outline_text(env: &mut Env, a: &Map<String, Value>) -> Result<Value, S
         angle_deg: num("angle")?.unwrap_or(0.0),
         name: opt_str(a, "name")?.map(str::to_owned),
     };
-    let cmd = InsertOutlineText::new(&env.world, opt_str(a, "setup")?, &options).map_err(cmd_err)?;
+    let cmd = InsertOutlineText::new(env.session.world(), opt_str(a, "setup")?, &options).map_err(cmd_err)?;
     let name = cmd.name().to_owned();
-    env.history.execute(&env.world, cmd);
-    let mut out = dxf::profile_view(&env.world, &name).ok_or_else(|| format!("the text profile '{name}' did not land"))?;
+    env.session.execute(cmd);
+    let mut out = dxf::profile_view(env.session.world(), &name).ok_or_else(|| format!("the text profile '{name}' did not land"))?;
     out["text"] = json!(options.text);
     out["height"] = json!(options.height);
-    out["summary"] = json!(format!(
+    let summary = format!(
         "'{name}' placed on the stock top: \"{}\" at a cap height of {} mm, {} closed shapes",
         options.text, options.height, out["chains"]["closed"],
-    ));
+    );
+    out["summary"] = json!(dxf::append_warning_summary(summary, &out));
     Ok(out)
 }
 

@@ -9,7 +9,7 @@
 //!
 //! Parametric spline / revolved bounds live in [`crate::mesh_bound_spline`].
 
-use solidcore::Vec3;
+use solidcore_record::Vec3;
 use solidcore::eval::plan::{
     EvalSurface,
     uv::{Domain, Starts, project_with, unwrap},
@@ -206,7 +206,8 @@ pub fn analytic_tri_bound(s: &brep::Surface, tri: [P3; 3], d_corners: [f64; 3]) 
         S::Spline { .. }
         | S::RationalSpline { .. }
         | S::PlacedRevolution { .. }
-        | S::Blend { .. } => return None,
+        | S::Blend { .. }
+        | S::Sweep { .. } => return None,
     };
     b.is_finite().then_some(b.max(dmax))
 }

@@ -12,10 +12,13 @@ use super::torch::PlasmaCut;
 use super::touch::ProbeTouch;
 use super::moves::{lattice, Move, MoveKind};
 use super::plane::{z_extrema, ArcPlane};
+use super::arc_floor::arc_under_floor;
 use super::cycle::Cycle;
 
 #[path = "path_approach.rs"]
 mod approach;
+#[path = "path_notes.rs"]
+pub mod notes;
 use super::pose::{is_vertical, normalize_axis};
 
 /// A generated path: linked moves, plus — for drilling paths only — the
@@ -55,6 +58,11 @@ pub struct Toolpath {
     /// path but a plasma profile's - the kerf, the torch on / off per
     /// contour and the contours' nesting, in cut order.
     pub plasma: Option<PlasmaCut>,
+    /// The edge stretches that the generator skipped as out of reach
+    /// (#5942). More than 0 means that the path is incomplete.
+    pub skipped: u32,
+    /// The notes of kind [`notes::NoteKind::LostCoverage`] (#7072), each also in `notes`: any means incomplete.
+    pub lost: Vec<String>,
 }
 
 impl Toolpath {
@@ -68,6 +76,7 @@ impl Toolpath {
             probes: Vec::new(),
             breaks: Vec::new(),
             plasma: None,
+            skipped: 0, lost: Vec::new(),
         }
     }
 
@@ -97,7 +106,7 @@ impl Toolpath {
                     && c.entry_z.is_finite()
                     && c.bottom_z.is_finite()
                     && c.peck.is_finite()
-                    && c.dwell.is_finite()
+                    && c.dwell.is_finite() && c.deep.is_none_or(|d| d.is_finite())
             })
     }
 
@@ -136,6 +145,21 @@ impl Toolpath {
     /// the path shows.
     #[must_use]
     pub fn status_summary(&self, name: &str, warnings: usize, unit: Unit) -> String {
+        self.status_summary_with(name, &format!("{warnings} warning(s)"), unit)
+    }
+
+    /// [`Self::status_summary`] with the warning part given as text, so a
+    /// caller that knows more than the count (#5488: how many stop the
+    /// post) builds it from its own fields, not by editing this line.
+    #[must_use]
+    pub fn status_summary_with(&self, name: &str, warnings_text: &str, unit: Unit) -> String {
+        let notes = if self.notes.is_empty() { String::new() } else { format!(" - {}", self.notes.join(" - ")) };
+        format!("generated {name}: {}, {warnings_text}{notes}", self.facts(unit))
+    }
+
+    /// What the moves show: "105 moves (7 plunge(s) @ 300 mm/min, 7 level(s), 35 arc(s))".
+    #[must_use]
+    pub fn facts(&self, unit: Unit) -> String {
         let n = self.moves.len();
         let p = self.moves.iter().filter(|m| m.kind == MoveKind::Plunge).count();
         let a = self.arc_count();
@@ -164,18 +188,7 @@ impl Toolpath {
             .find(|m| m.kind == MoveKind::Plunge)
             .and_then(|m| m.feed)
             .map_or(String::new(), |f| format!(" @ {}", crate::geometry::units::feed(f, unit)));
-        // The generator's substitutions ride the same line (M8.1): the
-        // status that shows a clean move count also states what the
-        // entry family could not do and where it dived instead.
-        let notes = if self.notes.is_empty() {
-            String::new()
-        } else {
-            format!(" - {}", self.notes.join(" - "))
-        };
-        format!(
-            "generated {name}: {n} moves ({p} plunge(s){feed}, {} level(s), {a} arc(s)), {warnings} warning(s){notes}",
-            levels.len()
-        )
+        format!("{n} moves ({p} plunge(s){feed}, {} level(s), {a} arc(s))", levels.len())
     }
 }
 
@@ -193,7 +206,7 @@ pub struct PathBuilder {
     at_pose: Option<[f64; 3]>,
     moves: Vec<Move>,
     cycles: Vec<Cycle>,
-    notes: Vec<String>,
+    notes: Vec<String>, lost: Vec<String>,
     comps: Vec<CompSpan>,
     /// Set by [`approached`](Self::approached) until the first move: the
     /// seed is on the clearance plane and the path must open with a rapid.
@@ -208,7 +221,7 @@ impl PathBuilder {
             at_pose: None,
             moves: Vec::new(),
             cycles: Vec::new(),
-            notes: Vec::new(),
+            notes: Vec::new(), lost: Vec::new(),
             comps: Vec::new(),
             approach: false,
         }
@@ -222,24 +235,6 @@ impl PathBuilder {
             self.comps.push(span);
         } else {
             self.note("compensation: a control-compensated span did not chain onto its moves - dropped");
-        }
-    }
-
-    /// State something about the path being built (M8.1): a
-    /// substitution the moves alone cannot show - an entry motion that
-    /// could not be honored and the motion taken in its place. Notes
-    /// ride the finished path to the status line; they are never
-    /// geometry and never posted. Log, never silence.
-    pub fn note(&mut self, msg: impl Into<String>) {
-        self.notes.push(msg.into());
-    }
-
-    /// [`note`](Self::note) unless the very same statement was already
-    /// made on this path: a law that fires per level or per pass is
-    /// said once, not once per occurrence.
-    pub fn note_once(&mut self, msg: &str) {
-        if !self.notes.iter().any(|n| n == msg) {
-            self.notes.push(msg.to_owned());
         }
     }
 
@@ -260,11 +255,6 @@ impl PathBuilder {
     /// whether a column is cleared before a plunge posts.
     pub fn moves(&self) -> &[Move] {
         &self.moves
-    }
-
-    /// The notes stated so far.
-    pub fn notes(&self) -> &[String] {
-        &self.notes
     }
 
     /// Declare the tool pose the following moves hold (M5.1 stage A):
@@ -314,10 +304,10 @@ impl PathBuilder {
     /// Refusals, never normalizations: a zero-sweep arc (no XY motion)
     /// is dropped like any no-motion move - which is why `fit_arcs`
     /// splits full circles before they reach this call, so a ring is
-    /// never silently erased - and a non-finite center falls back to the
+    /// never silently erased - and a non-finite center, or an arc under
+    /// the floor of [`super::arc_floor`] (#3463), falls back to the
     /// straight move: the motion always posts, only its exact shape gets
-    /// the honest simpler answer. A Z change between the endpoints is a
-    /// helix (M2.1); XY motion is what makes it an arc.
+    /// the honest simpler answer. A Z change is a helix (M2.1).
     pub fn push_arc(
         &mut self,
         kind: MoveKind,
@@ -326,10 +316,8 @@ impl PathBuilder {
         center: Point2,
         ccw: bool,
     ) {
-        let arcable = (to.x != self.at.x || to.y != self.at.y)
-            && center.x.is_finite()
-            && center.y.is_finite();
-        if !arcable {
+        let arcable = (to.x != self.at.x || to.y != self.at.y) && center.x.is_finite() && center.y.is_finite();
+        if !arcable || arc_under_floor(self.at, to, center, ccw, ArcPlane::Xy) {
             self.push(kind, to, feed);
             return;
         }
@@ -364,9 +352,8 @@ impl PathBuilder {
         }
         let (u0, v0, _) = plane.uvw(self.at);
         let (u1, v1, _) = plane.uvw(to);
-        let arcable =
-            (u0 != u1 || v0 != v1) && center.x.is_finite() && center.y.is_finite();
-        if !arcable {
+        let arcable = (u0 != u1 || v0 != v1) && center.x.is_finite() && center.y.is_finite();
+        if !arcable || arc_under_floor(self.at, to, center, ccw, plane) {
             self.push(kind, to, feed);
             return;
         }
@@ -413,6 +400,7 @@ impl PathBuilder {
             probes: Vec::new(),
             breaks: Vec::new(),
             plasma: None,
+            skipped: 0, lost: self.lost,
         }
     }
 }

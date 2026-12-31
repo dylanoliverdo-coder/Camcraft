@@ -15,14 +15,16 @@
 //! the same stock box, the tool library's own rank for `T..`/`H..` -
 //! so the posted numbers are the machined ones.
 
+use crate::cl::Toolpath as ClPath;
+use crate::fixture::{FixtureBox, MeshedFixture};
 use crate::model;
 use crate::operation::{self, Height, OpStatus, OpParams};
 use crate::post::{
     self, cnc, engine,
     options::{self, DeclaredOption, OptionValue},
-    Dump,
 };
-use crate::schema::{EndUnits, PostOptions, PostRef, ThreadingOutput};
+use crate::schema::{EndUnits, Operation, PostOptions, PostRef, ThreadingOutput};
+use crate::verify::Warning;
 use flecs_ecs::prelude::*;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -30,6 +32,15 @@ use std::path::Path;
 
 #[path = "posting_agie.rs"]
 pub mod agie;
+#[path = "posting_review.rs"]
+mod review;
+pub(crate) use review::{
+    DeclaringRow, declared_setup_problem, is_experimental, missing_setup_problem, planner_fields, profile_source_problem,
+    review_problem_of,
+};
+use review::review_problems;
+#[path = "posting_aliases.rs"]
+pub mod aliases;
 
 #[path = "posting_waterjet.rs"]
 mod waterjet;
@@ -45,12 +56,25 @@ pub use files::{machine_scan, post_scan, rescan, scan_reads};
 #[path = "posting_default_machine.rs"]
 mod default_mch;
 pub use default_mch::{default_limits, default_machine, default_machine_checked, parse_default_machine, KeptMachine};
+// #5172: the per-operation spindle speed override.
+#[path = "posting_spindle_rpm.rs"]
+mod spindle_rpm;
+#[path = "posting_belt_range.rs"]
+pub mod belt_range;
+pub use spindle_rpm::{SYNCED_FEED_REFUSAL, feed_depends_on_spindle, is_g97, posted_rpm, posted_rpm_for, posted_rpm_in, spins_spindle};
 
 /// The registry entries that speak TURNING (M13.5): X as a diameter
 /// on one meridian, G18, G99, the face cycles. Everything else in
 /// `BUILTINS` is a milling dialect. The picker filters by the mounted
 /// machine's kind through [`post_serves`]; a mill-turn lists both.
-pub const LATHE_POSTS: &[&str] = &["Fanuc Lathe", "Tormach PathPilot Lathe"];
+pub const LATHE_POSTS: &[&str] = &[
+    "Fanuc Lathe",
+    "Haas Lathe",
+    "Tormach PathPilot Lathe",
+    "Siemens Sinumerik Lathe",
+    "Centroid CNC12 Lathe",
+    "Doosan Puma Lathe",
+];
 
 /// The registry entries that speak PLASMA (#669): the torch words, no
 /// spindle and no Z depth. #671 ships the PathPilot plasma post for the
@@ -61,16 +85,23 @@ pub const PLASMA_POSTS: &[&str] = &["Tormach PathPilot Plasma"];
 /// The registry entries that speak WIRE EDM (#533): RS-274 motion with
 /// the control's own codes from the machine file, and (#617) the Sodick
 /// dialect with its manual's words, and (#2700) the G-EDM dialect for
-/// G-RBLv3 controllers. They serve wire EDMs only, and no cutting post
-/// serves one. The first is the default for a wire EDM.
+/// G-RBLv3 controllers, and (#4045) the Sodick LN2W dialect, and (#7518) the
+/// Brother HS series dialect. They serve
+/// wire EDMs only, and no cutting post serves one. The first is the
+/// default for a wire EDM.
 pub const WIRE_POSTS: &[&str] =
-    &["Generic ISO Wire EDM", "Sodick Wire EDM (Mark 21)", agie::POST, "G-EDM Wire EDM"];
+    &["Generic ISO Wire EDM", "Sodick Wire EDM (Mark 21)", agie::POST, "G-EDM Wire EDM", "Sodick Wire EDM (LN2W)", "Brother HS Wire EDM"];
 
 /// The registry entries that speak SINKER EDM (#542): RS-274 motion
 /// with the control's own codes from the machine file, each declaring
 /// `serves = ["sinker_edm"]`. They serve sinker EDMs only, and no
 /// cutting or wire post serves one.
 pub const SINKER_POSTS: &[&str] = &["Sinker EDM (ISO)"];
+
+/// The registry entries that speak LASER (#4081): the S word as the beam
+/// power, M3 / M4 as beam on. They serve laser cutters only, and no
+/// cutting post serves one (its S is an rpm, its M3 a spindle).
+pub const LASER_POSTS: &[&str] = &["Grbl 1.1 Laser"];
 
 /// Whether a registry entry can post programs for a machine of this
 /// kind: a lathe post serves lathes and mill-turns, a mill post serves
@@ -87,10 +118,11 @@ pub fn post_serves(name: &str, kind: crate::machine::Kind) -> bool {
     let plasma_post = PLASMA_POSTS.contains(&name);
     let wire_post = WIRE_POSTS.contains(&name);
     let sinker_post = SINKER_POSTS.contains(&name);
+    let laser_post = LASER_POSTS.contains(&name);
     match kind {
-        Kind::Mill => !lathe_post && !plasma_post && !wire_post && !sinker_post,
+        Kind::Mill => !lathe_post && !plasma_post && !wire_post && !sinker_post && !laser_post,
         Kind::Lathe => lathe_post,
-        Kind::MillTurn => !plasma_post && !wire_post && !sinker_post,
+        Kind::MillTurn => !plasma_post && !wire_post && !sinker_post && !laser_post,
         // #669: a cutting post would write spindle words a torch has not.
         Kind::Plasma => plasma_post,
         // #533: the wire post serves wire EDMs; #542: the sinker post
@@ -100,6 +132,9 @@ pub fn post_serves(name: &str, kind: crate::machine::Kind) -> bool {
         Kind::SinkerEdm => sinker_post,
         // No waterjet post ships in this data-model slice.
         Kind::Waterjet => false,
+        // #4081: the laser post serves laser cutters; a cutting post would
+        // write an rpm where the control reads the beam power.
+        Kind::Laser => laser_post,
     }
 }
 
@@ -126,6 +161,10 @@ pub fn default_post_for(kind: crate::machine::Kind) -> PostRef {
         crate::machine::Kind::SinkerEdm => SINKER_POSTS
             .first()
             .map_or(PostRef::Builtin, |n| PostRef::Named((*n).to_owned())),
+        // #4081: the Grbl laser-mode post serves laser cutters.
+        crate::machine::Kind::Laser => LASER_POSTS
+            .first()
+            .map_or(PostRef::Builtin, |n| PostRef::Named((*n).to_owned())),
         crate::machine::Kind::Mill | crate::machine::Kind::MillTurn | crate::machine::Kind::Waterjet => PostRef::Builtin,
     }
 }
@@ -144,7 +183,7 @@ pub fn post_name(post: &PostRef) -> Option<&str> {
 
 #[path = "posting_offer.rs"]
 mod offer;
-pub use offer::{post_offer, post_offer_for, OfferWhy, PostOffer};
+pub use offer::{post_mismatch_warning, post_offer, post_offer_for, OfferWhy, PostOffer};
 
 /// The mount path a built-in library entry records (stage C): the
 /// pane's combo and the `LoadMachine::builtin` command say the same
@@ -178,16 +217,6 @@ pub fn post_of(world: &World) -> PostRef {
 #[must_use]
 pub fn document_post_of(world: &World) -> PostRef {
     crate::setup_mount::document_post(world)
-}
-
-/// The spindle speed a program commands for `tool`, rpm (#565): a touch
-/// probe is never spun (0 - its catalog `rpm` is never posted, and the
-/// posts start no spindle for it, #523); every cutter runs its own. The
-/// one answer the post and the machine's spindle-range check both read.
-#[must_use]
-pub fn posted_rpm(tool: &crate::tools::Tool) -> f64 {
-    // A torch or wire states rpm 0 by law (#670, #2011): no spindle word, like a probe.
-    if matches!(tool.kind, crate::tools::ToolKind::Probe | crate::tools::ToolKind::Torch | crate::tools::ToolKind::Wire) { 0.0 } else { tool.rpm }
 }
 
 /// Write the singleton. For the `SelectPost` command and the project
@@ -314,8 +343,8 @@ pub fn script_of(post: &PostRef) -> Result<(String, String), String> {
         }
         PostRef::Named(name) => Ok((format!("{name} (built-in)"), builtin_post_text(&name)?.to_owned())),
         PostRef::File(path) => {
-            let text = crate::session_files::read_post(&path)
-                .map_err(|e| format!("post script {path}: {e}"))?;
+            let text = job::snapshot_script(&path).unwrap_or_else(|| crate::session_files::read_post(&path)
+                .map_err(|e| format!("post script {path}: {e}")))?;
             Ok((path, text))
         }
     }
@@ -330,10 +359,10 @@ pub struct Posted {
     pub controller_review: Option<String>,
     pub ops: usize,
     pub lines: usize,
-    /// The exact program that was written - the M1.7d viewer shows the
-    /// disk's content without re-reading it (one source of truth: text
-    /// and positions come from the same engine run).
+    /// The exact program that was written, also used by the viewer.
     pub program: String,
+    /// Whether the writer used a source supported by read-back, or the reason it did not.
+    pub(crate) readback_source: Result<(), String>,
     /// One entry per program line: the world position of the move that
     /// line writes, or `None` for header, tool and section lines.
     pub line_pos: Vec<Option<[f64; 3]>>,
@@ -350,6 +379,11 @@ pub struct Posted {
     /// surface that reports the post (status line, viewer header,
     /// script result) shows it.
     pub not_judged: Option<String>,
+    /// Non-blocking post warnings (for example, posting a built-in post
+    /// that differs from the mounted machine's named post, #6132).
+    pub warnings: Vec<String>,
+    /// #5859: the kind of each warning, in the order of `warnings`.
+    pub warning_kinds: Vec<PostWarningKind>,
 }
 
 #[path = "posting_sim.rs"]
@@ -357,26 +391,42 @@ mod sim_clause_impl;
 #[path = "posting_plasma.rs"]
 mod plasma_clause_impl;
 pub use plasma_clause_impl::{plasma_clause, GateWarning, PlasmaClause, PLASMA_VERDICT};
+// #4587: the marking clause (marks before the cuts).
+pub use plasma_clause_impl::marks::{mark_clause, phase_of as sheet_phase_of, MarkClause};
 #[path = "posting_wire.rs"]
 mod wire;
 pub use wire::{wire_clause, WireClause, WIRE_VERDICT};
 #[path = "posting_per_op.rs"]
 mod per_op;
+#[path = "posting_write.rs"]
+mod write;
 #[path = "posting_suppressed.rs"]
 mod suppressed;
 #[path = "posting_wcs_rotation.rs"]
 mod wcs_rotation;
+#[path = "posting_wcs_rotation_bake.rs"]
+mod wcs_rotation_bake;
 #[path = "posting_wcs_slot.rs"]
 mod wcs_slot;
+pub(crate) use wcs_slot::same_placement;
 #[path = "posting_mounts.rs"]
 mod mounts;
 #[path = "posting_setup_change.rs"]
 mod setup_change;
+#[path = "posting_setup_probe_gate.rs"]
+mod setup_probe_gate;
+#[path = "posting_split_note.rs"]
+mod split_note;
+pub use split_note::{posted_files_note, split_kind, SplitKind};
+#[path = "posting_pattern.rs"]
+pub(crate) mod pattern;
+pub(crate) use pattern::copied_members as pattern_copied_members;
 #[path = "posting_program.rs"]
 mod program;
 pub use program::{
-    check as check_program_info, document_program_id, parse_number as parse_program_number,
-    program_id, program_info, program_info_set, PROGRAM_COMMENT_MAX, PROGRAM_NUMBER_MAX,
+    check as check_program_info, document_program_id, document_program_id_for_op, document_program_id_for_setups,
+    parse_number as parse_program_number, program_id, program_info, program_info_set,
+    klartext_program_comment, posted_program_name, posted_program_names, KLARTEXT_POST, PROGRAM_COMMENT_MAX, PROGRAM_NUMBER_MAX,
 };
 pub(crate) use program::normalised as normalised_program_info;
 #[path = "posting_units.rs"]
@@ -420,7 +470,7 @@ pub fn program_options_for_script(
             overrides.insert(k.clone(), v.clone());
         }
     }
-    options::merge_post_options(&schema, &host, &overrides)
+    crate::rest::ahead::posted(world, cps, options::merge_post_options(&schema, &host, &overrides)?, setup)
 }
 
 /// Convert a JSON `{ key: scalar }` map into post script overrides (#258).
@@ -445,7 +495,7 @@ pub(crate) fn json_map_to_overrides(val: &Value) -> Result<BTreeMap<String, Opti
 
 /// Resolve a built-in post name or `.cps` file path to its [`PostRef`] and script text (#258, #2190).
 pub fn resolve_cps(cps: &str) -> Result<(PostRef, String), String> {
-    let cps = agie::current_name(cps);
+    let cps = aliases::current_name(cps);
     if BUILTINS.iter().any(|(n, _)| *n == cps) {
         return Ok((PostRef::Named(cps.to_owned()), builtin_post_text(cps)?.to_owned()));
     }
@@ -469,94 +519,64 @@ pub fn resolve_cps_text(cps: &str) -> Result<String, String> {
     resolve_cps(cps).map(|(_, text)| text)
 }
 
-fn scalar_from_cli(raw: &str) -> Value {
-    match raw {
-        "true" => Value::Bool(true),
-        "false" => Value::Bool(false),
-        _ => {
-            if let Ok(i) = raw.parse::<i64>() {
-                Value::Number(i.into())
-            } else if let Ok(f) = raw.parse::<f64>()
-                && f.is_finite()
-                && let Some(n) = serde_json::Number::from_f64(f)
-            {
-                Value::Number(n)
-            } else {
-                Value::String(raw.to_owned())
-            }
-        }
-    }
-}
-
-/// Parse repeatable CLI `key=value` post option specs, validating early against `cps` when known (#258).
-pub fn parse_cli_post_options(
-    specs: &[String],
-    cps: Option<&str>,
-) -> Result<serde_json::Map<String, Value>, String> {
-    if specs.is_empty() {
-        return Ok(serde_json::Map::new());
-    }
-    if let Some(cps_spec) = cps {
-        let src = resolve_cps_text(cps_spec)?;
-        let schema = options::declared_options(&src).map_err(|e| e.to_string())?;
-        let mut parsed = BTreeMap::new();
-        for spec in specs {
-            let (k, v) = options::parse_cli_override(&schema, spec)?;
-            parsed.insert(k, v);
-        }
-        return Ok(parsed.into_iter().map(|(k, v)| (k, v.to_json())).collect());
-    }
-    let mut out = serde_json::Map::new();
-    for spec in specs {
-        let (key, raw) = spec
-            .split_once('=')
-            .ok_or_else(|| format!("--post-option expects key=value, got '{spec}'"))?;
-        let key = key.trim();
-        if key.is_empty() {
-            return Err(format!("--post-option key must not be empty in '{spec}'"));
-        }
-        if options::RESERVED_KEYS.contains(&key) {
-            return Err(format!("post option '{key}' is reserved by host settings"));
-        }
-        out.insert(key.to_owned(), scalar_from_cli(raw));
-    }
-    Ok(out)
-}
+#[path = "posting_cli_opts.rs"]
+mod cli_opts;
+pub use cli_opts::{parse_cli_post_options, split_cli_post_option};
 #[path = "posting_serves.rs"]
-mod serves;
+mod serves; pub(crate) use serves::registry_name as shipped_post;
 #[path = "posting_edm.rs"]
 mod edm_params;
+#[path = "posting_laser.rs"]
+mod laser_params;
 #[path = "posting_stock_shape.rs"]
 mod stock_shape;
 #[path = "posting_nose.rs"]
 pub mod nose;
+#[path = "posting_first_turn.rs"]
+mod first_turn;
 #[path = "posting_index_swing.rs"]
 pub mod index_swing;
 #[path = "posting_swing_standing.rs"]
 pub mod swing_standing;
+#[path = "posting_swing_chain.rs"]
+mod swing_chain;
+// #5455: where the swing clauses measure from.
+#[path = "posting_swing_pivot.rs"]
+pub mod swing_pivot;
+// #9837: a tilt about a line that the WCS origin is not on.
+#[path = "posting_pivot_line.rs"]
+pub mod pivot_line;
 #[path = "posting_section_mode.rs"]
 mod section_mode;
+// #1973: the fixture track reads how the post runs an op's section.
+pub(crate) use section_mode::classify as section_mode_of;
 pub(crate) use wcs_rotation::{offset_frame, OffsetFrame};
+pub use wcs_rotation_bake::bake_yaw_setup_warning;
+pub(crate) use wcs_rotation_bake::bake_yaw_warnings_for_setups;
 pub use mounts::{
-    machine_checks, machine_value_for, machine_value_of, post_mounts,
+    machine_checks, machine_value_for, machine_value_of, post_mounts, verify_report,
     post_mounts_for_post_with_options, post_mounts_script, post_mounts_script_with_options,
     post_mounts_with_script_options, post_of_setup, PostedMount,
 };
+#[path = "posting_preview.rs"]
+mod preview;
+#[path = "posting_streams.rs"]
+mod streams;
+use streams::prepare as prepare_streams;
+pub use preview::{program_context, ProgramContext}; pub(crate) use preview::context_or_refused;
 pub use per_op::{
-    file_stem, post_per_op, post_per_op_for_post_with_options, post_per_op_script, post_per_op_script_with_options,
-    post_per_op_with_script_options, PostedFile,
+    file_stem, leftover_files, post_per_op, post_per_op_for_post_with_options, post_per_op_script,
+    post_per_op_script_with_options, post_per_op_with_script_options, PostedFile, post_hold, post_hold_in, AGIE_NOT_RUN, job,
 };
-pub use sim_clause_impl::{sim_clause, SimClause, NOT_JUDGED};
+pub use sim_clause_impl::{sim_clause, SimClause, NOT_JUDGED, NO_PART};
 
-/// The verification gate's whole answer: the blocking problems, and
-/// the stock sim's visible not-judged line (see [`sim_clause`]), and
-/// (#3456) the program laws' non-blocking findings, one per op.
-#[derive(Debug, Default, Clone, PartialEq)]
-pub struct GateReport {
-    pub problems: Vec<String>,
-    pub not_judged: Option<String>,
-    pub warnings: Vec<GateWarning>,
-}
+// #5859 I2: the kinds of the gate's problems and of a post's warnings, next to the gate's report.
+#[path = "posting_gate_kind.rs"] mod gate_kind;
+// #5859 I3: a refusal with the findings that made it.
+#[path = "posting_refusal.rs"]
+pub mod refusal;
+pub use refusal::Refusal; #[path = "posting_refusal_json.rs"] mod refusal_json; pub(crate) use refusal_json::{shown_findings, warning_json}; // I4: its JSON.
+pub use gate_kind::{gate_finding, GateProblemKind, GateReport, PostWarningKind}; pub(crate) use gate_kind::{gate_finding_of, warning_finding};
 
 /// Post every operation of the document, in tree order, to one NC
 /// file. Every refusal names its reason; nothing partial is ever
@@ -577,9 +597,7 @@ pub fn post_setup_with_script_options(
     out_path: &Path,
     extra: Option<&BTreeMap<String, OptionValue>>,
 ) -> Result<Posted, String> {
-    let post = mounts::single(world, true)?.post;
-    let (label, cps) = script_of(&post)?;
-    post_script_as(world, out_path, &cps, Some(&label), Some(&post), extra)
+    Ok(refusal::post_setup(world, out_path, extra)?)
 }
 
 /// The gate's post at a given script (M3.3 A): the stream and the
@@ -597,7 +615,7 @@ pub fn post_script_with_script_options(
     cps: &str,
     extra: Option<&BTreeMap<String, OptionValue>>,
 ) -> Result<Posted, String> {
-    post_script_as(world, out_path, cps, None, None, extra)
+    Ok(post_script_as(world, out_path, cps, None, None, extra)?)
 }
 
 /// [`post_script`] for a resolved [`PostRef`] with temporary per-run script option overrides (#258, #2190).
@@ -609,7 +627,7 @@ pub fn post_script_for_post_with_options(
     extra: Option<&BTreeMap<String, OptionValue>>,
 ) -> Result<Posted, String> {
     let label = post_ref_label(post);
-    post_script_as(world, out_path, cps, Some(&label), Some(post), extra)
+    Ok(post_script_as(world, out_path, cps, Some(&label), Some(post), extra)?)
 }
 
 /// [`post_script`] with the script's label (a post file's path), for
@@ -621,13 +639,13 @@ fn post_script_as(
     label: Option<&str>,
     post: Option<&PostRef>,
     extra: Option<&BTreeMap<String, OptionValue>>,
-) -> Result<Posted, String> {
+) -> Result<Posted, Refusal> {
     let started = crate::clock::Instant::now();
     if post.is_some_and(agie::is_native) {
         return agie::post(world, out_path, extra);
     }
     let posted = post_script_body_with(world, cps, label, post, extra)
-        .and_then(|p| write_program(out_path, p));
+        .and_then(|p| Ok(write_program(out_path, p)?));
     match &posted {
         Ok(p) => tracing::info!(
             file = %crate::logging::file_name(out_path),
@@ -648,26 +666,13 @@ fn post_script_as(
 /// to write to; a program over several mounts is refused by name, as the
 /// one-file post refuses it.
 pub fn post_setup_unwritten(world: &World) -> Result<Posted, String> {
-    let post = mounts::single(world, true)?.post;
-    if agie::is_native(&post) {
-        return Err("Native wire EDM jobs require a job directory on the desktop or CLI".into());
-    }
-    let (label, cps) = script_of(&post)?;
-    let posted = post_script_body_with(world, &cps, Some(&label), Some(&post), None);
-    match &posted {
-        Ok(p) => tracing::info!(bytes = p.program.len(), ops = p.ops, lines = p.lines, "NC program posted, not written"),
-        Err(why) => tracing::warn!("NC program not posted: {why}"),
-    }
-    posted
+    Ok(refusal::post_setup_unwritten(world)?)
 }
 
-/// Write a gated program to `out_path`; a failed write removes what it
-/// left, because a half-written program is the silent wrong answer.
+/// Write a gated program to `out_path` atomically (#5852): a failed
+/// write leaves the previous file as it was, never a half-written one.
 fn write_program(out_path: &Path, posted: Posted) -> Result<Posted, String> {
-    std::fs::write(out_path, posted.program.as_bytes()).map_err(|e| {
-        let _ = std::fs::remove_file(out_path);
-        format!("cannot write {}: {e}", out_path.display())
-    })?;
+    write::write_one(out_path, &posted.program)?;
     Ok(posted)
 }
 
@@ -677,56 +682,21 @@ fn post_script_body_with(
     label: Option<&str>,
     post: Option<&PostRef>,
     extra: Option<&BTreeMap<String, OptionValue>>,
-) -> Result<Posted, String> {
-    // #388: the program's one machine (a program over several refuses).
-    let mount = mounts::single(world, false)?;
-    let streams = op_streams_by(world, false)?;
-    // #1190: a turning dialect opens only what a lathe may run.
-    crate::lathe_voice::at_post(world, streams.iter().map(|(n, _)| n.as_str()), cps, label)?;
-    // #1232: and a post writes only for a machine kind it serves.
-    let names: Vec<&str> = streams.iter().map(|(n, _)| n.as_str()).collect();
-    let unserved = serves::refusal(world, &mount.setups, &names, &mount.machine, cps, label)?;
+) -> Result<Posted, Refusal> {
+    // The one mount, its records and the blocking checks (#2074: shared
+    // with the MCP document preview, so the two cannot disagree).
+    let preview::Gated { mount, records, not_judged, setup: mount_setup, mesh_judged, one_piece } = preview::gate(world, cps, label, post, extra)?;
     let machine = mount.machine;
-    let records = join_streams(streams);
-    // The verification gate (M2.3 D): the same two program-level
-    // judgments the Deviate cell shows, made binding. Evidence is
-    // computed here and now - never a cached verdict carried in from
-    // the viewer (the PostView law: a verdict about an older world
-    // must not release this one's metal).
-    // #1174: the workholding clause reads the dialect of THIS script.
-    let voice = post::dialect::work_voice(cps).map_err(|e| format!("post engine: {e}"))?;
-    let mut report = verification_report_by(world, &|_| voice);
-    report.problems.splice(0..0, unserved);
-    // #760: Control mode checks against the explicit script when invoked directly.
-    for msg in wcs_rotation::explicit_script_problems(world, cps) {
-        if !report.problems.contains(&msg) {
-            report.problems.push(msg);
-        }
-    }
-    // One file, one register per word (#196): two setups posting the same
-    // word from different placements refuse here - per-op files are exempt.
-    report.problems.extend(wcs_slot::shared_word_problems(world));
-    if !report.problems.is_empty() {
-        return Err(format!("post blocked - {}", report.problems.join("; ")));
-    }
-    let stream = cnc::serialize(&records);
-    let id = document_program_id(world, 1)?;
-    let mount_setup = mount
-        .setups
-        .first()
-        .cloned()
-        .or_else(|| crate::setup::active(world));
+    let id = document_program_id_for_setups(world, 1, &mount.setups)?;
     let opts = program_options_for_script(world, cps, post, mount_setup.as_deref(), extra)?;
     // #2319: no mounted machine and a bad default file refuses by name.
     let mch = mounts::posted_machine_for(&machine)?;
-    let out = engine::run_program_with(cps, &mch, &stream, &opts, &id)
-        .map_err(|e| format!("post engine: {e}"))?;
+    // #7820: a swallowed record refuses before a program is returned.
+    let out = crate::post_refusal_groups::run_refusing_swallowed("", cps, &mch, &records, &opts, &id)?;
     if !out.warnings.is_empty() {
-        return Err(format!(
-            "post blocked - {} warning(s): {}",
-            out.warnings.len(),
-            out.warnings.join("; ")
-        ));
+        let hint = offer::document_rotary_hint(world, post, mount_setup.as_deref(), &out.warnings)
+            .unwrap_or_default();
+        return Err(Refusal::by_warnings("", &out, hint));
     }
     let ops = records
         .iter()
@@ -734,20 +704,24 @@ fn post_script_body_with(
         .count();
     let lines = out.program.lines().count();
     let line_pos = viewer_map(&records, &out);
+    let bake = wcs_rotation_bake::bake_yaw_warnings_for_setups(world, &mount.setups, post, Some(cps));
+    let (warnings, warning_kinds) = gate_kind::posted_warnings(offer::post_mismatch_warning(&machine.1, post, cps), out.notices, bake, crate::chip_pair::warning_texts(world, None), crate::seat_check::said(world, &mount.setups), crate::fixture_clearance::warnings_for_setups(world, &mount.setups), mesh_judged, [crate::tool_body::drill_chuck::texts(world, None), crate::setup_stock_copy::texts(world, None), crate::operation::empty_block::texts(world, None), one_piece]); // #8467: the fixtures the real faces judged, named with their recorded mesh error.
     Ok(Posted {
         bundle_files: Vec::new(),
         controller_review: None,
         ops,
         lines,
         program: out.program,
+        readback_source: crate::posting_readback::qualify_source(post, cps, &records, &mch),
         line_pos,
         blocks: out.blocks,
-        not_judged: report.not_judged,
+        not_judged,
+        warnings,
+        warning_kinds,
     })
 }
 
-/// Program line -> world position, by the stream's own laws: the dump
-/// emits exactly one Move record per path move in chain order
+/// Program line -> world position: the dump emits one Move record per path move
 /// ([`post::dump`]), so the k-th Move record is the k-th global move -
 /// the same counter that seats cycles' `first_move` stream-global
 /// above. Move coordinates are pre-origin-shift world millimeters (the
@@ -755,15 +729,13 @@ fn post_script_body_with(
 /// viewport draws, so a highlighted line and a highlighted move cannot
 /// disagree.
 fn viewer_map(records: &[cnc::Record], out: &engine::PostOutput) -> Vec<Option<[f64; 3]>> {
+    // A cycle's anchor counts Move records alone (`join_streams`, #5800):
+    // a probe's touch, retreat and protected move resolve below by their
+    // own records, and are not in this list.
     let moves: Vec<[f64; 3]> = records
         .iter()
         .filter_map(|r| match r {
             cnc::Record::Move(m) => Some([m.x, m.y, m.z]),
-            // Probing (#108): each touch, retreat and protected move (#174)
-            // stands for one move.
-            cnc::Record::Touch(t) => Some(t.expect),
-            cnc::Record::Retreat(t) => Some(t.expect),
-            cnc::Record::Guard(g) => Some(g.to),
             _ => None,
         })
         .collect();
@@ -818,28 +790,26 @@ fn gated_ops(world: &World, stop_at_ungenerated: bool) -> Result<(OpList, OpList
     // A suppressed op (#110) is not in the program: skipped before the
     // freshness law, so a stale op the user left out never holds the
     // post - and the program sim walks this same list, so what it
-    // judges is still exactly what posts.
-    let all: Vec<(String, Entity)> = crate::setup::operation_order(world);
-    if all.is_empty() {
-        return Err("no operations to post".into());
+    // judges is still exactly what posts. #5855: the membership is the
+    // application's one answer (`active_program`), which the script and
+    // MCP `verify` read too.
+    let program = crate::active_program::membership(world);
+    if let Some(why) = program.refusal() {
+        return Err(why.into());
     }
-    let mut ops: Vec<(String, Entity)> = all
-        .into_iter()
-        .filter(|(_, e)| !model::operation_of(world, e).is_some_and(|op| op.suppressed))
-        .collect();
-    if ops.is_empty() {
-        return Err("no operations to post: every operation is suppressed".into());
-    }
+    let mut ops: Vec<(String, Entity)> = program.active;
 
     // Validate early: every operation must be generated and fresh
     // before a single record is built (a half-posted program is the
     // silent wrong answer this file exists to prevent).
     // #2280: the playback ends before the first op with no toolpath -
     // nothing at or after it is cut, so their gates are not read.
-    let rest = match ops.iter().position(|(_, e)| operation::status_of(world, e) == OpStatus::Never) {
+    // #4480: a failed op with no cache has no toolpath either.
+    let rest = match ops.iter().position(|(_, e)| !crate::model::toolpath_nonempty(world, e)) {
         Some(i) if stop_at_ungenerated => ops.split_off(i),
         _ => Vec::new(),
     };
+    setup_probe_gate::check_order(world, &ops)?;
     for (name, e) in &ops {
         // M10.1 C first: an op whose tool is gone or cannot cut its kind
         // is blocked by name - "regenerate" would be the wrong advice,
@@ -860,14 +830,20 @@ fn gated_ops(world: &World, stop_at_ungenerated: bool) -> Result<(OpList, OpList
         if let Some(why) = operation::spindle_law::post_problem(world, name, e) {
             return Err(why);
         }
+        setup_probe_gate::check_work_offset(world, name, e)?;
         match operation::status_of(world, e) {
             OpStatus::Never => {
                 return Err(format!("{name}: no toolpath yet - generate it first"))
             }
             OpStatus::Stale => {
-                return Err(format!(
-                    "{name}: inputs moved since generation - regenerate before posting"
-                ))
+                // #8181: a V2 path under v1 is stale too; its hold line is the advice.
+                return Err(review::experimental_problem(world, name, e)
+                    .unwrap_or_else(|| format!("{name}: inputs moved since generation - regenerate before posting")))
+            }
+            // #4480: the old cache of a failed op never posts.
+            OpStatus::Failed => {
+                let why = operation::failure_of(world, e).map(|f| f.message).unwrap_or_default();
+                return Err(format!("{name}: its last generation failed ({why}) - fix the cause and generate it again"));
             }
             OpStatus::Ok => {}
         }
@@ -911,73 +887,91 @@ pub fn verification_report(world: &World) -> GateReport {
     verification_report_by(world, &crate::setup_workholding::mounted_voices(world))
 }
 
-/// [`verification_report`] with the workholding clause (#1174) judged
-/// for the post scripts that will actually run: `voice` names the
-/// dialect of the script each operation's setup context posts through
+/// [`verification_report`] with the workholding clause (#1174) and the
+/// rotary line clause (#9837) judged for the post scripts that will
+/// actually run: `voice` says what the manifest declares of the script each operation's setup context posts through
 /// (an explicit script: the same for every op).
 #[must_use]
-pub fn verification_report_by(world: &World, voice: &dyn Fn(Option<&str>) -> post::dialect::WorkVoice) -> GateReport {
-    let mut problems = Vec::new();
+pub fn verification_report_by(world: &World, voice: &dyn Fn(Option<&str>) -> post::dialect::ScriptVoice) -> GateReport {
+    use GateProblemKind as K;
+    let mut gate = GateReport::default();
+    let joints = |declared: Option<&str>| voice(declared).joints; // #9846: whether that script writes the joints of the solver
 
     // The fidelity clause (#864), first: an operation judged against a
     // model imported too coarsely to verify is refused by name - the sim
     // below then refuses to judge it too, so no gouge verdict is read off
     // a mesh that cannot carry one.
-    problems.extend(crate::model_fidelity::gate_problems(world));
-    problems.extend(review_problems(world));
-    problems.extend(waterjet::problems(world));
+    gate.add(K::ModelFidelity, crate::model_fidelity::gate_problems(world));
+    for (kind, p) in review_problems(world) { gate.add(kind, [p]); }
+    gate.add(K::Waterjet, waterjet::problems(world)); gate.add(K::ThreadCallout, crate::thread_callouts::problems(world).into_iter().chain(crate::thread_callout_ops::problems(world))); // #6374
 
-    let sim = sim_clause(world);
-    problems.extend(sim.problem);
+    let mut sim_problems = Vec::new();
+    let (sim, sim_ops) = sim_clause_impl::push_sim_clause(world, &mut sim_problems); // #4812: and the ops it names
+    gate.add_named(K::StockSim, sim_problems, sim_ops);
     // The plasma clause (#672): the 3D stock sim carves nothing for a
     // torch, so a plasma op's verdict is the 2D through-cut laws, run
     // here - a refusal blocks, and the not-judged line says the sim did
     // not run for it, never a silent skip.
     let plasma = plasma_clause(world);
-    problems.extend(plasma.problems);
+    gate.add(K::Plasma, plasma.problems);
     // The wire clause (#534): likewise for a wire EDM cut - the 2.5D
     // kerf, threading and slug laws, every finding binding.
     let wire = wire_clause(world);
-    problems.extend(wire.problems);
+    gate.add(K::Wire, wire.problems);
 
     // The suppression clause (#110 review B1): an op generated against
     // a suppressed op's cut refuses by name - the cut it assumed is not
     // in the program.
-    problems.extend(suppressed::suppressed_problems(world));
+    gate.add(K::SuppressedCut, suppressed::suppressed_problems(world));
     // The rotated-offset clause (#315): the post carries translation only.
-    problems.extend(wcs_rotation::rotated_wcs_problems(world));
+    gate.add(K::RotatedWcs, wcs_rotation::rotated_wcs_problems(world));
     // #1649: a flipped axis is carried by the post (X, Y); what is not
     // carried - a flipped Z, a rotated or unverified case - is refused.
-    problems.extend(crate::setup_wcs_flip::post_problems(world));
+    gate.add(K::WcsFlip, crate::setup_wcs_flip::post_problems(world));
     // The offset-range clause (#931): each setup's offset index against
     // its own post's maximum - never posted at offset 1.
-    problems.extend(crate::setup_offsets::range_problems(world));
+    gate.add(K::OffsetRange, crate::setup_offsets::range_problems(world));
     // #389: the setups' post options must agree on what shapes the whole
     // program (the Output, the thread output and, #1540, the End units) -
     // never posted half one way. Judged program-wide, ahead of #388's
     // per-mount split.
-    problems.extend(crate::setup_post_options::program_problems(world));
+    gate.add(K::PostOptions, crate::setup_post_options::program_problems(world));
     // #1031/#1174: the work spindle over a setup's workholding maximum,
     // by name - judged for the post dialect each op runs through.
-    problems.extend(crate::setup_workholding::program_problems_by(world, voice));
+    gate.add(K::WorkholdingRpm, crate::setup_workholding::program_problems_by(world, &|declared| voice(declared).work));
     // #3070: a sheet job's allowance floor and clamp plane, by name.
-    problems.extend(crate::sheet_job::program_problems(world));
-    // The carried-stock clause (#319): a feed move into carried material
-    // outside a setup's declared stock is engagement nothing verified.
-    problems.extend(crate::operation::carried_problems(world));
-
+    gate.add(K::SheetJob, crate::sheet_job::program_problems(world));
+    // #3406 / #4486: a part-in-spindle setup - its collet's rating, a tool
+    // with no table station, a station's shared work offset - by name.
+    gate.add(K::PartInSpindle, crate::part_in_spindle::program_problems(world));
+    // #319: a feed into carried material outside a setup's declared stock is not verified.
+    gate.add(K::CarriedStock, crate::operation::carried_problems(world));
+    gate.add(K::CarriedStock, crate::operation::standing_path::problems(world)); // #9175: ... or a path into stock beside its own block.
+    gate.add(K::CarriedStock, crate::setup_stock_stated::program_problems(world)); // #9217: a stated block that the simulation does not have.
+    gate.add(K::CarriedStock, crate::setup_stock_open::program_problems(world)); // #9328: a stock from an open mesh.
+    gate.add(K::CopiedStock, crate::setup_stock_copy::program_problems(world)); gate.add(K::ProbeOnOwnStock, crate::setup_stock_probe::program_problems(world)); // #8078: a copy its source outgrew; #9854: a probe on another part
+    gate.add(K::ProposedStock, crate::stock_proposal::program_problems(world)); gate.one_piece = crate::stock_one_piece::Reading::of(world); gate.add(K::OnePieceTwoMaterials, gate.one_piece.problems()); // a stock that nobody stated; #9632
     // The limit check (M2.3 D), each op against the machine its own
     // setup mounts (#388): one block per machine, the program's order.
-    problems.extend(mounts::machine_problems(world));
-    // #2598: a Drill or Thread op feeding above its tool's stated feed.
-    problems.extend(crate::operation::feed_rating::problems(world));
+    gate.add(K::MachineLimits, mounts::machine_problems(world));
+    gate.add(K::FeedRating, crate::operation::feed_rating::problems(world)); // #2598: a Drill or Thread op above its tool's stated feed.
+    // #5172: a spindle override on an op whose feed is tied to the tool's rpm; #8143: the posted S and F pair, with or without a machine.
+    gate.add(K::SyncedFeed, spindle_rpm::synced_feed_problems(world));
+    gate.add(K::ChipLoad, crate::chip_pair::problems(world));
     // #804: before a work-turning A indexes, the retracted tool tip
     // clears what the stock, parts and turning fixtures sweep about it.
-    problems.extend(index_swing::index_swing_problems(world));
+    gate.add(K::IndexSwing, index_swing::index_swing_problems(world));
+    // #5455: a swing about a WCS origin nobody placed on the pivot: refused.
+    gate.add(K::SwingPivot, swing_pivot::not_stated(world));
+    // #9837: ... and a tilt about a pivot that the setup states elsewhere.
+    gate.add(K::SwingPivot, pivot_line::problems(world, &|declared| voice(declared).tip_control));
     // #1107: ... and the work it sweeps clears the face the rotary
     // stands on and the fixed fixtures over its length.
     let standing = swing_standing::standing_problems(world);
-    problems.extend(standing.problems);
+    gate.add(K::SwingStanding, standing.problems);
+    // #9876: a rapid of a rotary kind on the joint angles that the mounted post writes.
+    let (turns, turn_ops) = operation::rotary_turn_law::problems(world);
+    gate.add_named(K::RotaryTurn, turns, turn_ops);
 
     // The workholding clause (M3.2 B, live-gate law): the same fixture
     // bands and rapid laws generation reports early, re-run HERE against
@@ -987,11 +981,13 @@ pub fn verification_report_by(world: &World, voice: &dyn Fn(Option<&str>) -> pos
     // the post without staling a single stamp (the M2.3 machine-limits
     // precedent: what the room is made of is verified now, never baked
     // into a digest).
-    problems.extend(fixture_problems(world));
+    gate.add(K::Fixture, fixture_problems(world, &joints));
+    let in_work = crate::fixture_in_work::judge(world); // #9034: steel drawn inside the part or the whole block
+    gate.add(K::FixtureInWork, in_work.problems);
     // #321: a carried setup's fixtures against the body it is entered
     // with - workholding modelled into material the program carries in.
-    problems.extend(crate::fixture_carried::carried_fixture_problems(world));
-
+    crate::posting_mesh_judged::carried_clause(world, &mut gate); // #8467: one scan gives the refusals and the mesh-judged warnings.
+    gate.add(K::FixtureStack, crate::fixture_stack::stack_problems(world)); // #8329: a fixture modelled over a gap
     // The in-process measurement ask (M5.3 D): a Part op's probe
     // budget is a claim about the FINISHED part, and the finished
     // part is the program's blades composed - so it is judged here,
@@ -999,8 +995,12 @@ pub fn verification_report_by(world: &World, voice: &dyn Fn(Option<&str>) -> pos
     // operation's generation (a rough's left floor is a fact about
     // what came after it). The law and lines live in
     // `operation::probe_problems`.
-    problems.extend(crate::operation::probe_problems(world));
-    problems.extend(crate::operation::avoid::live_avoid_problems(world));
+    gate.add(K::Probe, crate::operation::probe_problems(world));
+    gate.add(K::StockSim, crate::operation::part_pole_b::problems(world, &joints)); // #9846: a turn as the posting script writes it
+    gate.add(K::DoNotTouch, crate::operation::avoid::live_avoid_problems_by(world, &joints));
+    // #3012: each shifted copy of a pattern folder, against the machine
+    // travel and the fixtures - the copy-1 clauses above do not see it.
+    gate.add(K::PatternCopy, pattern::pattern_problems(world, &joints));
     let plasma_line = match (plasma.line, wire.line) {
         (Some(p), Some(w)) => Some(format!("{p}; {w}")),
         (p, w) => p.or(w),
@@ -1017,42 +1017,41 @@ pub fn verification_report_by(world: &World, voice: &dyn Fn(Option<&str>) -> pos
         (Some(s), Some(w)) => Some(format!("{s}; {w}")),
         (s, w) => s.or(w),
     };
-    GateReport { problems, not_judged, warnings: plasma.warnings }
+    let not_judged = [
+        pattern::not_judged(world),                       // #3012 the pattern copies
+        crate::part_in_spindle::not_judged(world),        // #5722 the part-in-spindle contacts
+        crate::fixture_struck::housing_not_judged(world), // #5775 a spindle housing
+        crate::operation::feed_rating::not_judged(world), // #2725 a hole op with no tool feed
+        in_work.not_judged,                               // #9034 steel or work that is no closed mesh
+    ]
+    .into_iter()
+    .flatten()
+    .fold(not_judged, |all, line| Some(all.map_or(line.clone(), |all| format!("{all}; {line}"))));
+    gate.warnings = plasma.warnings; // #7148: and a speed outside the belt range; #8143: a chip over the table. Warned, not refused.
+    gate.warnings.extend(belt_range::warnings(world).into_iter().chain(crate::chip_pair::warnings(world)).chain(crate::tool_body::drill_chuck::warnings(world)).chain(crate::posting_mesh_judged::warnings(&gate.mesh_judged)).chain(crate::setup_stock_copy::warnings(world)).chain(crate::operation::empty_block::warnings(world)).chain(gate.one_piece.warnings(None))); // #8467: and a fixture the real faces judged. Warned, not refused.
+    crate::seat_check::judge(world, &mut gate); review::judge_plan(world, &mut gate); // #8305, #8551: these can hold the post
+    gate.not_judged = not_judged;
+    #[cfg(test)]
+    streams::trace::record_gate_finished();
+    gate
 }
 
-/// The gate's fixture walk: one problem string per operation with a
-/// live collision, naming the op, the move, and the struck element.
+/// The gate's fixture walk: one problem string per live collision,
+/// naming the op, the move, and the struck steel.
 /// Ops that lost their tool or path mid-session are skipped here -
 /// `stream_records` refuses those by name before this ever releases
 /// metal; the gate's job is the steel, not the bookkeeping.
-fn fixture_problems(world: &World) -> Vec<String> {
-    let Ok(f) = fixture_findings(world) else {
+fn fixture_problems(world: &World, joints: &crate::pole_swing::JointsOf<'_>) -> Vec<String> {
+    let mut collisions = Vec::new();
+    let Ok(mut problems) = walk_fixtures(world, joints, |name, e, op, path, boxes, meshes, hits| {
+        let setup = op.setup.as_deref();
+        let messages = crate::fixture_struck::live_messages(world, (Some(e), op), path, (setup, joints(setup)), boxes, meshes, &hits);
+        collisions.extend(messages.into_iter().map(|message| format!("{name}: {message}")));
+    }) else {
         return Vec::new();
     };
-    let hits = f.hits.into_iter().map(|(name, hit)| format!("{name}: {hit}"));
-    f.unjudged.into_iter().chain(hits).collect()
-}
-
-/// Review refusal for one operation whose migration dropped un-carriable parameters (#1517).
-pub(crate) fn review_problem_of(world: &World, key: &str, entity: &Entity) -> Option<String> {
-    let meta = model::operation_meta_of(world, entity);
-    if meta.needs_review.is_empty() {
-        return None;
-    }
-    let label = meta.label.unwrap_or_else(|| key.to_owned());
-    Some(format!(
-        "{label}: needs review before posting ({}) - inspect the operation and mark it reviewed",
-        meta.needs_review.join("; ")
-    ))
-}
-
-/// Every unsuppressed operation still carrying migration `needs_review` notes (#1517).
-fn review_problems(world: &World) -> Vec<String> {
-    crate::setup::operation_order(world)
-        .into_iter()
-        .filter(|(_, e)| !model::operation_of(world, e).is_some_and(|op| op.suppressed))
-        .filter_map(|(name, e)| review_problem_of(world, &name, &e))
-        .collect()
+    problems.extend(collisions);
+    problems
 }
 
 /// The fixture walk's verdict as data (#181), read by both the gate's
@@ -1060,7 +1059,7 @@ fn review_problems(world: &World) -> Vec<String> {
 #[derive(Debug, Default)]
 pub struct FixtureFindings {
     /// `(operation key, warning)` per live collision, in program order.
-    pub hits: Vec<(String, crate::verify::Warning)>,
+    pub hits: Vec<(String, Warning)>,
     /// Operations the walk could not judge, by name and reason (#368: a
     /// modelled tool body that no longer fits its tool) - each a problem
     /// in its own right, never read as clear.
@@ -1070,10 +1069,23 @@ pub struct FixtureFindings {
 /// The fixture walk (#181). `Err` is the program-order refusal (a stale
 /// op): no verdict, never "clear".
 pub fn fixture_findings(world: &World) -> Result<FixtureFindings, String> {
-    let mut out = FixtureFindings::default();
+    let mut hits = Vec::new();
+    let mut unjudged = walk_fixtures(world, &|declared| crate::pole_swing::mounted(world, declared), |name, _, _, _, _, _, warnings| {
+        hits.extend(warnings.into_iter().map(|hit| (name.to_owned(), hit)));
+    })?;
+    // #9993: the turn to the first pose has no move of its own in the path.
+    first_turn::add(world, &mut hits, &mut unjudged);
+    Ok(FixtureFindings { hits, unjudged })
+}
+
+fn walk_fixtures(
+    world: &World,
+    joints: &crate::pole_swing::JointsOf<'_>,
+    mut record_hits: impl FnMut(&str, &Entity, &Operation, &ClPath, (&[FixtureBox], &[FixtureBox]), &[MeshedFixture], Vec<Warning>),
+) -> Result<Vec<String>, String> {
+    let mut unjudged = Vec::new();
     let ops = program_ops(world)?;
-    let mut mesh_cache: std::collections::HashMap<Option<String>, Vec<crate::fixture::MeshedFixture>> =
-        std::collections::HashMap::new();
+    let mut mesh_cache: std::collections::HashMap<Option<String>, Vec<MeshedFixture>> = std::collections::HashMap::new();
     for (name, e) in ops {
         let Some(op) = model::operation_of(world, &e) else {
             continue;
@@ -1094,15 +1106,16 @@ pub fn fixture_findings(world: &World) -> Result<FixtureFindings, String> {
         // view (#339 slice 4) so the two can never disagree. Its `Err`
         // is #368's tool body that no longer fits its tool: unjudged,
         // by name, never read as clear.
-        match crate::fixture_struck::op_hits(world, &op, &cache.path, &turning, &fixed, meshes) {
-            Ok(hits) => out.hits.extend(hits.into_iter().map(|hit| (name.clone(), hit))),
-            Err(why) => out.unjudged.push(format!("{name}: {why}")),
+        match crate::fixture_struck::op_hits_by(world, Some(&e), &op, &cache.path, (&turning, &fixed), meshes, joints(op.setup.as_deref())) {
+            Ok(hits) if !hits.is_empty() => record_hits(&name, &e, &op, &cache.path, (&turning, &fixed), meshes, hits),
+            Ok(_) => {}
+            Err(why) => unjudged.push(format!("{name}: {why}")),
         }
     }
     for meshes in mesh_cache.values() {
         crate::fixture::log_mesh_refusals(meshes);
     }
-    Ok(out)
+    Ok(unjudged)
 }
 
 /// The stream we would feed the engine: every operation's records,
@@ -1131,13 +1144,14 @@ pub(crate) fn join_streams(streams: Vec<(String, Vec<cnc::Record>)>) -> Vec<cnc:
                 }
             }
         }
-        // The emitted motion records, not the path's moves: a
+        // The emitted Move records, not the path's moves: a
         // control-compensated span (M13.11) writes its programmed
-        // contour in place of its centre moves.
-        moved += recs
-            .iter()
-            .filter(|r| matches!(r, cnc::Record::Move(_) | cnc::Record::Touch(_) | cnc::Record::Retreat(_) | cnc::Record::Guard(_)))
-            .count();
+        // contour in place of its centre moves. Move records ALONE
+        // (#5800): an anchor is seated by `post::normalize_program_order`,
+        // which counts Move records - a probe's touch, retreat and
+        // protected move are not among them, and counting them here
+        // seated every cycle after a Probe operation that many moves late.
+        moved += recs.iter().filter(|r| matches!(r, cnc::Record::Move(_))).count();
         records.extend(recs);
     }
     records
@@ -1155,214 +1169,53 @@ pub fn op_streams(world: &World) -> Result<Vec<(String, Vec<cnc::Record>)>, Stri
 /// `false` for an explicit script, which posts every post's setups of a
 /// machine in one file.
 pub(crate) fn op_streams_by(world: &World, by_post: bool) -> Result<Vec<(String, Vec<cnc::Record>)>, String> {
-    let ops = program_ops(world)?;
+    op_streams_through(world, by_post, &|_| None)
+}
 
-    // The T../H.. law (#221): a tool's own number (#2442: every file and
-    // command gives one; a fixture without one takes the lowest free number,
-    // and none free refuses by name, #2517) - and two tools of one machine
-    // posting the same number refuse by name.
-    let tool_numbers = crate::tool_numbers::numbers(world)?;
-    // Judged per machine (#438): two machines are two tool tables.
-    if let Some(msg) = crate::tool_numbers::clash_per_machine(world, &ops) {
-        return Err(msg);
-    }
-
-    // #530: the family door again, at post (`posting_family`), and
-    // #532/#533's law on tool-less kinds: only the Wire Contour posts.
-    crate::posting_family::family_at_post(world, &ops)?;
-
-    // #155: Pause / Home entries fold into the gap they stand in; #389:
-    // "Skip pauses and homes" is read per op, from its own setup.
-    let mut afters = crate::program_entry::posted_afters(world, &ops, |e| {
-        model::operation_of(world, e)
-            .is_some_and(|op| crate::setup_post_options::of(world, op.setup.as_deref()).skip_stops)
-    })?;
-    // #1532: a setup change stops for the re-clamp (by default).
-    let changes = setup_change::fold(world, &ops, &mut afters, by_post)?;
-    let mut streams = Vec::with_capacity(ops.len());
-    for (name, e) in &ops {
-        let op = model::operation_of(world, e)
-            .ok_or_else(|| format!("{name}: lost its operation"))?;
-        let cache = model::toolpath_of(world, e)
-            .ok_or_else(|| format!("{name}: lost its toolpath"))?;
-        if let OpParams::WireContour(p) = &op.params {
-            let after = afters.get(name).copied().unwrap_or_default();
-            let mut records = wire::stream(world, name, e, &op, &cache, p, after)?;
-            setup_change::ask(&changes, name, &mut records);
-            streams.push((name.clone(), records));
-            continue;
-        }
-        let tool = model::find_by_name(world, &op.tool)
-            .and_then(|t| model::tool_of(world, &t))
-            .ok_or_else(|| format!("{name}: tool {} is not in the library", op.tool))?;
-        let setup = op.setup.as_deref();
-        let hs = operation::resolve_params(world, setup, Some(&op.src), &op.params)
-            .map_err(|err| format!("{name}: {err}"))?;
-        let tool_number = tool_numbers
-            .iter()
-            .find(|(n, _)| *n == op.tool)
-            .map_or(0, |(_, t)| *t);
-        let (wcs, origin) = wcs_context(world, setup);
-        // The stock box is THIS operation's setup context (M3.2 A): a
-        // later setup's block is where and how tall its own stock says.
-        let boxz = model::stock_world_aabb_for(world, setup);
-        let (stock, stock_top_z) = match &boxz {
-            Some(a) => ([a.min.x, a.max.x, a.min.y, a.max.y], a.max.z),
-            None => ([0.0; 4], 0.0),
-        };
-        // An identified controller can describe the complete blank. Preserve legacy
-        // streams for installations without controller identity and never infer a bottom.
-        let (_, machine) = crate::machine::of_setup(world, setup);
-        let stock_bottom_z = machine.as_ref().and_then(|m| m.controller_identity.as_ref())
-            .and(boxz.as_ref()).map(|a| a.min.z);
-        // #1666: only turning machines state the swept stock radius.
-        let stock_turn_radius = matches!(
-            crate::machine::kind(machine.as_ref()),
-            crate::machine::Kind::Lathe | crate::machine::Kind::MillTurn
-        )
-        .then(|| crate::stock_turn::turn_radius_for(world, setup, [origin[0], origin[1]]))
-        .flatten();
-        // The feeder signals ride the section (M5.2 G.2): only a
-        // Part operation can carry them, and a load with an advance
-        // of 0 is still a load - the ACT, not the number. The
-        // handoff step joins the family (M5.3 C) - same extraction,
-        // same law: a signal, no geometry, the gate says whether the
-        // machine states the second spindle it names. The
-        // measurement ask joins last (M5.3 D) with its own shape:
-        // the NUMBER is the switch - an authored budget above 0
-        // asks the probe, 0 is silence, so no second flag exists to
-        // disagree with it.
-        let (part_load, part_unload, part_transfer, probe_tol) = match &op.params {
-            OpParams::Part {
-                bar_load,
-                bar_advance,
-                bar_unload,
-                bar_transfer,
-                inspect_tol,
-                ..
-            } => (
-                bar_load.then_some(*bar_advance),
-                *bar_unload,
-                *bar_transfer,
-                (*inspect_tol > 0.0).then_some(*inspect_tol),
-            ),
-            _ => (None, false, false, None),
-        };
-        let display_name = model::operation_label(world, name, e);
-        // The probe (#108): its result rides the section, and a touch
-        // probe states no spindle (the preamble writes none for 0).
-        let probe_result = match &op.params {
-            OpParams::Probe { set_wcs, tolerance, .. } => Some(post::probe_rec::ProbeResult {
-                set_wcs: *set_wcs,
-                tol_mm: *tolerance,
-            }),
-            _ => None,
-        };
-        let rpm = posted_rpm(&tool);
-        // Commentary for the program (#257): kinds by their panel
-        // labels, the setup by the resolution law (implicit members
-        // name the first setup, as the setup sheet does).
-        let op_kind = op.params.kind().to_string();
-        let tool_kind = tool.kind.to_string();
-        let setup_name = crate::setup::effective(world, setup).unwrap_or_default();
-        // #630: a nose-centre turning path posts as the tool's control
-        // point for its orientation (or is refused by name when the
-        // orientation cannot cut it); the cache stays the nose truth.
-        let (posted, tool_orientation) = nose::posted_path(&op.params, &op.tool, &tool, &cache.path, origin)
-            .map_err(|e| format!("{display_name}: {e}"))?;
-        let d = Dump {
-            op_kind: &op_kind,
-            setup_name: &setup_name,
-            tool_kind: &tool_kind,
-            tool_corner_r: tool.corner_r,
-            tool_flat_tip: camcraft_tools::taper::square_tip_radius(&tool).map(|tip| (2.0 * tip, tool.tip_angle)),
-            tool_orientation,
-            probe_result,
-            op_name: &display_name,
-            part_load,
-            part_unload,
-            part_transfer,
-            probe_tol,
-            // #616: the op's smoothing ask, only when its OWN setup's
-            // post options turn smoothing on (off: byte-identical output) -
-            // read per op like "Skip pauses and homes" (#389), never from
-            // whichever setup happens to be active.
-            smoothing: if crate::setup_post_options::of(world, op.setup.as_deref()).smoothing {
-                crate::smoothing::of(&op.params)
-            } else {
-                None
-            },
-            // #891: a turning op whose tool states turning data asks
-            // for constant surface speed; everything else posts G97.
-            // #1031: under the setup's workholding rpm limit too.
-            css: crate::setup_workholding::css_of(world, setup, crate::cutting_turn::css_of(&op.params, &tool)),
-            coolant: op.coolant,
-            // "Skip pauses and homes" (#110) mutes every after-action
-            // at post; the ops keep their choices. Entries ride it (#155).
-            after: afters.get(name).copied().unwrap_or_default(),
-            tool_number,
-            tool_name: &op.tool,
-            tool_diameter: tool.diameter,
-            rpm,
-            clearance_z: hs.clearance,
-            retract_z: hs.retract.unwrap_or(hs.clearance),
-            top_z: stock_top_z, // the TopOfStock PARAM: the stock, not the cut
-            wcs,
-            origin,
-            wcs_yaw: wcs_yaw(world, setup),
-            wcs_flip: crate::setup_wcs_flip::of_setup(world, setup),
-            wcs_rotation_control: wcs_yaw(world, setup).is_some()
-                && crate::setup_post_options::of(world, op.setup.as_deref()).wcs_rotation
-                    == crate::schema::WcsRotationOutput::Control,
-            stock,
-            stock_top_z,
-            stock_bottom_z,
-            stock_turn_radius,
-            // The scallop reading (M13.9) is a quality note: shown on
-            // the op, never a WARN record - a WARN record holds the
-            // post, and a scallop is neither a gouge nor a collision.
-            warnings: cache
-                .warnings
-                .iter()
-                .filter(|w| w.blocks_post())
-                .map(|w| format!("{name}: {w}"))
-                .collect(),
-        };
-        let mut records = post::dump(&posted, &d);
-        // #542: a sinker burn's condition and pickup ride the section.
-        edm_params::insert(&op.params, &tool, &mut records);
-        // #2769: what the stock box bounds, for a post's blank definition.
-        stock_shape::insert(world, setup, &mut records);
-        // #988: a left-hand-cut thread mill turns M4.
-        if let OpParams::Thread { passes, .. } = &op.params
-            && passes.spindle_reverse
-        {
-            post::ask_reverse_spindle(&mut records);
-        }
-        setup_change::ask(&changes, name, &mut records);
-        section_mode::insert(&op.params, &posted, &mut records);
-        streams.push((name.clone(), records));
-    }
-    Ok(streams)
+/// [`op_streams_by`] for a program that a given script writes: `script`
+/// gives that script's text for an operation's declared setup (`None`:
+/// the setup's mounted post). #5769: the live first-traverse recheck reads
+/// the rotary order of the script that writes the program, not the mount's.
+pub(crate) fn op_streams_through(
+    world: &World,
+    by_post: bool,
+    script: &dyn Fn(Option<&str>) -> Option<String>,
+) -> Result<Vec<(String, Vec<cnc::Record>)>, String> {
+    streams::prepare(world, by_post)?.build_all(world, script)
 }
 
 /// The work offset an operation of the `setup` context posts to: the
 /// setup's 1-based offset index (#196, #342, #931: its label, else 1)
 /// and the setup's one WCS origin as the machine would measure it.
-/// `pub(crate)` so the machine-limit travel check (M2.3 C) reads program
-/// coordinates by exactly this law, not by a second copy of it.
+/// `pub` so the document's readers (the machine-limit travel check, M2.3
+/// C; the display's judged-axis key, #2774) read program coordinates by
+/// exactly this law, not by a second copy of it.
 ///
 /// The stream carries the INDEX; the post writes its own word for it. An
 /// index the post cannot express is never read as offset 1 here - the
 /// gate refuses it by setup name ([`crate::setup_offsets::range_problems`]).
 /// The ENTITY the origin is measured from is the setup's WCS (M3.2 A,
 /// #342), whatever offset it is labelled.
-pub(crate) fn wcs_context(world: &World, setup: Option<&str>) -> (u32, [f64; 3]) {
+pub fn wcs_context(world: &World, setup: Option<&str>) -> (u32, [f64; 3]) {
     let index = crate::setup_offsets::index(world, setup);
     let origin = crate::setup::wcs_entity(world, setup)
         .and_then(|e| model::transform_of(world, &e))
         .map_or([0.0; 3], |t| [t.pos.x, t.pos.y, t.pos.z]);
     (index, origin)
+}
+
+/// The setup's part turn (#326) for the stream: the rotation row by row,
+/// then the translation, document frame to setup frame. `None` as
+/// modelled, so an unturned setup's stream is unchanged.
+pub(crate) fn part_turn(world: &World, setup: Option<&str>) -> Option<[f64; 12]> {
+    use crate::geometry::{Point3, quat_rotate_point};
+    let a = crate::setup_align::alignment(world, setup)?;
+    let (x, y, z) = (
+        quat_rotate_point(a.rot, Point3::new(1.0, 0.0, 0.0)),
+        quat_rotate_point(a.rot, Point3::new(0.0, 1.0, 0.0)),
+        quat_rotate_point(a.rot, Point3::new(0.0, 0.0, 1.0)),
+    );
+    Some([x.x, y.x, z.x, x.y, y.y, z.y, x.z, y.z, z.z, a.pos.x, a.pos.y, a.pos.z])
 }
 
 /// #760: signed Z-axis rotation in degrees (`yaw_deg`) for a setup's
@@ -1389,6 +1242,8 @@ impl HeightRefs for OpParams {
             OpParams::Probe { clearance_z, .. } => vec![clearance_z],
             OpParams::PlasmaProfile(p) => vec![&p.clearance_z, &p.top_z, &p.bottom_z],
             OpParams::WaterjetProfile(p) => vec![&p.clearance_z, &p.top_z, &p.bottom_z],
+            OpParams::LaserProfile(p) => vec![&p.clearance_z, &p.top_z, &p.bottom_z],
+            OpParams::CenterPunch(p) => vec![&p.clearance_z, &p.top_z],
             OpParams::WireContour(p) => vec![&p.top_z, &p.bottom_z],
             OpParams::SinkerBurn(p) | OpParams::SinkerSideBurn(crate::operation::SinkerSideBurnOp { burn: p, .. }) => vec![&p.clearance_z, &p.top_z, &p.floor_z],
             OpParams::SlotUndercut(p) => {
@@ -1574,6 +1429,12 @@ impl HeightRefs for OpParams {
             // The flow band's two radii (#2826): the same walk, minus
             // the window the picks replaced.
             OpParams::RotaryFlow {
+                clearance_z,
+                retract_z,
+                ..
+            }
+            // #6462: the guided passes' same two radii.
+            | OpParams::RotaryGuided {
                 clearance_z,
                 retract_z,
                 ..

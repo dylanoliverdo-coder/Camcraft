@@ -8,12 +8,19 @@
 
 use crate::cl::Toolpath;
 use crate::geo2d::Region;
+use crate::geometry::Triangle;
 use crate::machining2d::{self, GenError, VCarveParams};
 use crate::tools::{Tool, ToolKind};
 
 use super::kinds::Carried;
-use super::types::{Height, OpParams};
+use super::material::{Material, section};
+use super::types::{Height, OpParams, SrcRef};
 use super::ResolvedHeights;
+
+#[path = "vcarve_stock.rs"]
+pub(super) mod stock;
+#[path = "vcarve_winding.rs"]
+mod winding;
 
 /// The kind's name in its refusals.
 pub const LABEL: &str = "V-Carve";
@@ -40,14 +47,31 @@ pub(super) fn seed_vcarve(c: &Carried) -> OpParams {
     }
 }
 
+/// The outline of a whole source at the section height `z` (#9097). The
+/// carve is inside it, so a part with an engraving in it is refused by
+/// name, never carved on its land. That a body tells its outside (#9200) is
+/// judged before, in `stock::check`: it reads Bottom from the document.
+///
+/// # Errors
+/// The section's own refusals, and a source that is not a carving shape.
+pub(super) fn whole_outline(material: &Material, z: f64) -> Result<Region, GenError> {
+    let outline = section(&material.facets, &material.bodies, z)?;
+    machining2d::carving_shape(&material.facets, &outline, z)?;
+    Ok(outline)
+}
+
 /// Generate the V-carve of `region` with `tool`. The tool must be a
 /// cone (the V-bit), and its flute must cover the depth the cone cuts.
+/// `facets` are the source in the frame of `region`: a carve of picks that
+/// goes round a shape lower than the picked face says so (#9123).
 ///
 /// # Errors
 /// A tool that is not a V-bit, a flute shorter than the cut, a missing
 /// height, and each refusal of the kernel, by name.
 pub(super) fn carve(
     region: &Region,
+    src: &SrcRef,
+    facets: &[Triangle],
     tool: &Tool,
     tool_name: &str,
     hl: &ResolvedHeights,
@@ -90,5 +114,9 @@ pub(super) fn carve(
             )));
         }
     }
-    machining2d::v_carve(region, &p)
+    let mut path = machining2d::v_carve(region, &p)?;
+    if matches!(src, SrcRef::Selection(_)) && machining2d::has_recess(region, facets, p.top_z) {
+        path.notes.push(machining2d::RECESS_NOTE.to_owned());
+    }
+    Ok(path)
 }

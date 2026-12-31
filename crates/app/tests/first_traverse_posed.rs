@@ -17,6 +17,8 @@
 //!   origin refuses by name; a zero pivot is read as before.
 //! - #3248: the same refusal with two work-turning rotaries; a vertical
 //!   line's stated pivot is accepted, the law drops out.
+//! - #9727: a machine whose head tilts (`head_turn_9727`), and a start at or
+//!   over the clearance height there (`head_turn_over_9727`).
 //!
 //! Provenance: our own machine files and fixtures (the rotary suite's
 //! turned bar, the first-traverse suite's dome); the shop rule "never
@@ -27,9 +29,16 @@
 //! generate, stamp), sim::verify (first_traverse_posed).
 
 mod common;
+#[path = "first_traverse_posed/head_turn_9727.rs"]
+mod head_turn_9727;
+#[path = "first_traverse_posed/head_turn_over_9727.rs"]
+mod head_turn_over_9727;
+#[path = "first_traverse_posed/head_turn_machine_9727.rs"]
+mod head_turn_machine_9727;
+mod pocket_support;
 
 use camcraft_app::commands::{AddTool, CreateOperation, GenerateOperation, History, ImportModel, LoadMachine, SetStock, SetWcsOrigin};
-use camcraft_app::geometry::{Mesh, Point3, Triangle, IDENTITY_Q};
+use camcraft_app::geometry::{Mesh, Point3, Triangle, IDENTITY_Q, quat_from_axis_angle};
 use camcraft_app::machine::parse_mch;
 use camcraft_app::operation::{Height, OpParams, OpStatus, SrcRef};
 use camcraft_app::schema::Location;
@@ -134,12 +143,18 @@ fn laid_bar_on(rig: Rig, clearance: f64) -> Result<(World, OpStatus, Vec<Warning
     h.execute(&world, SetStock::new(&world, StockShape::Box { dx: 32.0, dy: 14.0, dz: 14.0 }, at).expect("stock"));
     h.execute(&world, ImportModel::from_mesh("bar", Mesh::from_facets(common::rotary_bar::laid())));
     let p = OpParams::RotaryParallel {
+        pass_lead: Default::default(),
         tolerance: 0.1,
+        chord_tolerance: None,
         stepover: Some(2.0),
         clearance_z: Height::fixed(clearance),
         retract_z: None,
         top_z: Height::fixed(6.0),
         bottom_z: Height::fixed(1.0),
+        clearance_r: None,
+        retract_r: None,
+        top_r: None,
+        bottom_r: None,
         feed: 500.0,
         plunge_feed: 100.0,
         climb: true,
@@ -148,6 +163,9 @@ fn laid_bar_on(rig: Rig, clearance: f64) -> Result<(World, OpStatus, Vec<Warning
         max_tilt_deg: 60.0,
         stated_axis: None,
         picks: Default::default(),
+        stock_to_leave: 0.0,
+        stepdown: None,
+        max_passes: None,
     };
     h.execute(&world, CreateOperation::new(&world, "OP", BALL, SrcRef::Entity("bar".into()), p).expect("create"));
     let cmd = GenerateOperation::new(&world, "OP").map_err(|e| format!("{e:?}"))?;
@@ -208,12 +226,18 @@ fn dome() -> Mesh {
 /// A 5-Axis Contour over the dome in a 40 x 40 x 12 block (x, y +-20,
 /// z 0..12) on `rig`.
 fn contour5d_on(rig: Rig, clearance: f64) -> Result<(World, OpStatus, Vec<Warning>), String> {
+    contour5d_in(rig, clearance, StockShape::Box { dx: 40.0, dy: 40.0, dz: 12.0 }, 0.0)
+}
+
+/// [`contour5d_on`] in `stock`, turned `turn` degrees about Z.
+fn contour5d_in(rig: Rig, clearance: f64, stock: StockShape, turn: f64) -> Result<(World, OpStatus, Vec<Warning>), String> {
     let (world, mut h) = world_on(rig);
-    let at = Location { pos: Point3::ZERO, rot: IDENTITY_Q };
-    h.execute(&world, SetStock::new(&world, StockShape::Box { dx: 40.0, dy: 40.0, dz: 12.0 }, at).expect("stock"));
+    let at = Location { pos: Point3::ZERO, rot: quat_from_axis_angle(2, turn.to_radians()) };
+    h.execute(&world, SetStock::new(&world, stock, at).expect("stock"));
     h.execute(&world, ImportModel::from_mesh("dome", dome()));
     let p = OpParams::Contour5D {
         tolerance: 0.1,
+        chord_tolerance: None,
         clearance_z: Height::fixed(clearance),
         retract_z: None,
         top_z: Height::fixed(11.0),
@@ -251,6 +275,24 @@ fn a_tilting_table_reads_a_5_axis_kinds_stock_swept_about_its_line() {
     let (_, status, warns) = contour5d_on(Rig::TableA, 25.0).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(status, OpStatus::Ok);
     assert_eq!(first_low(&warns), None, "clearance 25 stands over the swept stock: {warns:?}");
+}
+
+/// #9400: the rim of a 40 x 12 round turns about A on radius sqrt(544), also with
+/// a side of its mesh there: the mesh turns on 23.241 only.
+#[test]
+fn a_tilting_table_reads_the_true_round_of_the_stock() {
+    let swept = 544f64.sqrt();
+    let on = |clearance, turn| contour5d_in(Rig::TableA, clearance, StockShape::Cylinder { diameter: 40.0, height: 12.0 }, turn).unwrap_or_else(|e| panic!("{e}"));
+    for turn in [0.0, 5.625] {
+        let (world, _, warns) = on(23.28, turn);
+        let op = model::find_by_name(&world, "OP").expect("op");
+        for (read, warns) in [("generate", warns), ("the post", camcraft_app::operation::first_traverse_entity_warnings(&world, &op))] {
+            let (_, top, fixture) = first_low(&warns).unwrap_or_else(|| panic!("turned {turn}, {read}: no verdict in {warns:?}"));
+            assert!((top - swept).abs() < 1e-3 && !fixture, "turned {turn}, {read}: {top}, want {swept}");
+        }
+        assert!(posting::post_setup_unwritten(&world).is_err(), "turned {turn}: the program must not post");
+        assert_eq!(first_low(&on(23.35, turn).2), None, "turned {turn}: over the round");
+    }
 }
 
 #[test]

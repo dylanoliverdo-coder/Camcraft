@@ -11,14 +11,21 @@
 //! The law: every file is judged before any is written. The program
 //! gate (freshness, tools, gouge, limits, fixtures, probe) runs once
 //! over the same op list, each op's own post must come back with no
-//! counted warning, and only then are the files written - into a
-//! scratch folder first, then moved into place. A refusal anywhere
-//! writes nothing: never a folder with ops 1 and 3 but not 2.
+//! counted warning, and only then are the files written - each staged
+//! beside its target and renamed into place, keeping the previous file
+//! until the set is ready. A refusal anywhere writes nothing: never a
+//! folder with ops 1 and 3 but not 2.
 
+use super::write::write_all;
+#[path = "posting_hold.rs"]
+mod hold;
+pub use hold::{post_hold, post_hold_in, AGIE_NOT_RUN};
+#[path = "posting_job.rs"]
+pub mod job;
 use super::{
-    mounts::posted_machine_for, op_streams, post_of_setup, script_of, script_source, viewer_map, Posted,
+    mounts::posted_machine_for, post_of_setup, prepare_streams, script_of, script_source, viewer_map, Posted, Refusal,
 };
-use crate::post::{cnc, engine, options::OptionValue};
+use crate::post::{engine, options::OptionValue};
 use crate::schema::PostRef;
 use flecs_ecs::prelude::World;
 use std::collections::BTreeMap;
@@ -90,6 +97,25 @@ pub fn post_per_op_with_script_options(
     program: &str,
     extra: Option<&BTreeMap<String, OptionValue>>,
 ) -> Result<Vec<PostedFile>, String> {
+    Ok(per_op_by_setup(world, dir, program, extra, PerOpMode::Write)?)
+}
+
+/// The hold leaves out destination checks. A post job keeps the same
+/// preflight as a synchronous post and leaves publication to its caller.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PerOpMode {
+    Hold,
+    Check,
+    Write,
+}
+
+pub(super) fn per_op_by_setup(
+    world: &World,
+    dir: &Path,
+    program: &str,
+    extra: Option<&BTreeMap<String, OptionValue>>,
+    mode: PerOpMode,
+) -> Result<Vec<PostedFile>, Refusal> {
     // Every mount's script first: a post that cannot be read refuses
     // before anything is judged.
     let mounts = crate::setup_mount::program_mounts(world, true);
@@ -101,7 +127,7 @@ pub fn post_per_op_with_script_options(
         let (label, text) = script_of(&m.post)?;
         scripts.push((m.setups, (Some(label), text)));
     }
-    post_per_op_with(world, dir, program, ScriptPost::Setup, extra, |setup| {
+    post_per_op_with(world, (dir, mode), program, ScriptPost::Setup, extra, |setup| {
         scripts.iter().find(|(s, _)| s.contains(&setup.to_owned())).map(|(_, t)| t.clone())
     })
 }
@@ -129,7 +155,7 @@ pub fn post_per_op_script_with_options(
     cps: &str,
     extra: Option<&BTreeMap<String, OptionValue>>,
 ) -> Result<Vec<PostedFile>, String> {
-    post_per_op_with(world, dir, program, ScriptPost::Anonymous, extra, |_| Some((None, cps.to_owned())))
+    Ok(post_per_op_with(world, (dir, PerOpMode::Write), program, ScriptPost::Anonymous, extra, |_| Some((None, cps.to_owned())))?)
 }
 
 /// Post every operation through a resolved post, retaining its identity so
@@ -142,39 +168,65 @@ pub fn post_per_op_for_post_with_options(
     cps: &str,
     extra: Option<&BTreeMap<String, OptionValue>>,
 ) -> Result<Vec<PostedFile>, String> {
-    post_per_op_with(
-        world,
-        dir,
-        program,
-        ScriptPost::Explicit(post),
-        extra,
-        |_| Some((Some(super::post_ref_label(post)), cps.to_owned())),
-    )
+    Ok(per_op_for_post(world, dir, program, post, cps, extra)?)
+}
+
+/// [`post_per_op_for_post_with_options`] with the findings of a refusal (#5859).
+pub(super) fn per_op_for_post(
+    world: &World,
+    dir: &Path,
+    program: &str,
+    post: &PostRef,
+    cps: &str,
+    extra: Option<&BTreeMap<String, OptionValue>>,
+) -> Result<Vec<PostedFile>, Refusal> {
+    let script = |_: &str| Some((Some(super::post_ref_label(post)), cps.to_owned()));
+    post_per_op_with(world, (dir, PerOpMode::Write), program, ScriptPost::Explicit(post), extra, script)
+}
+
+/// A native job is one directory, not one file for each operation.
+pub(super) const NATIVE: &str = "Choose One program to create an Agie Wire EDM job directory";
+
+/// #3012: a by-part pattern folder posts an operation in several sections;
+/// one file per operation cannot hold that order. `verify` asks here too (#8606).
+pub(super) fn repeated<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let mut seen = std::collections::HashSet::new();
+    let dup = names.into_iter().find(|n| !seen.insert(*n))?;
+    Some(format!("{dup}: a by-part pattern folder posts it once per copy - post one program, or set the folder to by tool"))
 }
 
 /// The per-op post with each op's script chosen by its effective setup
 /// name (`""` for the implicit setup) with its label (a post file's
 /// path, for a refusal to name); the machine is always the op's own
 /// setup's (#388).
+/// The mode controls destination preflight and publication.
 fn post_per_op_with(
     world: &World,
-    dir: &Path,
+    (dir, mode): (&Path, PerOpMode),
     program: &str,
     script_post: ScriptPost<'_>,
     extra: Option<&BTreeMap<String, OptionValue>>,
     script: impl Fn(&str) -> Option<Script>,
-) -> Result<Vec<PostedFile>, String> {
-    if !dir.is_dir() {
-        return Err(format!("{} is not a folder", dir.display()));
+) -> Result<Vec<PostedFile>, Refusal> {
+    if mode != PerOpMode::Hold && !dir.is_dir() {
+        return Err(format!("{} is not a folder", dir.display()).into());
     }
-    let streams = op_streams(world)?;
+    // #8435: validate stream inputs before the gate, but build each
+    // operation's record stream only after the gate passes so all
+    // operations' streams are never held during stock simulation.
+    let prepared = prepare_streams(world, true).map_err(|why| Refusal::of_walk(world, why))?;
+    let units = prepared.units();
+    if let Some(why) = repeated(units.iter().map(|u| u.name.as_str())) {
+        return Err(why.into());
+    }
     // Each op's setup and script, resolved once - and the lathe door
     // (#1190) before anything else is judged: a turning dialect opens
     // only what a lathe may run.
-    let mut resolved = Vec::with_capacity(streams.len());
+    let mut resolved = Vec::with_capacity(units.len());
     // #1232: each setup's ops, for the post-serves-kind door below.
     let mut by_setup: Vec<(String, Vec<&str>, Option<String>, String)> = Vec::new();
-    for (name, _) in &streams {
+    for unit in units {
+        let name = &unit.name;
         let setup = crate::model::find_by_name(world, name)
             .and_then(|e| crate::model::operation_of(world, &e))
             .and_then(|op| op.setup);
@@ -185,7 +237,7 @@ fn post_per_op_with(
             ScriptPost::Anonymous => false,
         };
         if native {
-            return Err("Choose One program to create a native wire EDM job directory".into());
+            return Err(NATIVE.into());
         }
         let (label, cps) = script(&effective).ok_or_else(|| format!("{name}: no post resolved for its setup"))?;
         crate::lathe_voice::at_post(world, [name.as_str()], &cps, label.as_deref())?;
@@ -200,28 +252,44 @@ fn post_per_op_with(
         let machine = crate::setup_mount::machine_of(world, Some(setup.as_str()).filter(|s| !s.is_empty()));
         unserved.extend(super::serves::refusal(world, std::slice::from_ref(setup), ops, &machine, cps, label.as_deref())?);
     }
+    drop(by_setup);
     // #1174: the workholding clause reads each op's own script's dialect
-    // (keyed by effective setup name, as `script` is); unreadable reads
-    // as undeclared - the stricter reading.
+    // (keyed by effective setup name, as `script` is), #9837 its tool tip
+    // control; unreadable takes the stricter reading.
     let voice = |declared: Option<&str>| {
         let setup = crate::setup::effective(world, declared).unwrap_or_default();
-        script(&setup).map_or(crate::post::dialect::WorkVoice::Undeclared, |(_, c)| {
-            crate::post::dialect::work_voice(&c).unwrap_or(crate::post::dialect::WorkVoice::Undeclared)
+        script(&setup).map_or(crate::post::dialect::ScriptVoice::UNREADABLE, |(_, c)| {
+            crate::post::dialect::script_voice(&c).unwrap_or(crate::post::dialect::ScriptVoice::UNREADABLE)
         })
     };
     let mut report = crate::posting::verification_report_by(world, &voice);
-    report.problems.splice(0..0, unserved);
+    // PR #5824 review: the opening traverse in each op's own script's order;
+    // #9876: and a rapid on the joints that this script writes.
+    let own = |declared: Option<&str>| script(&crate::setup::effective(world, declared).unwrap_or_default()).map(|(_, c)| c);
+    report.add(crate::posting::GateProblemKind::DoNotTouch, crate::operation::avoid::script_avoid_problems(world, &own));
+    report.add(crate::posting::GateProblemKind::RotaryTurn, crate::operation::rotary_turn_law::script_problems(world, &own));
+    report.add_first(crate::posting::GateProblemKind::PostServes, unserved);
     if !report.problems.is_empty() {
-        return Err(format!("post blocked - {}", report.problems.join("; ")));
+        return Err(Refusal::by_gate("post blocked", &report));
     }
-    let mut files = Vec::with_capacity(streams.len());
-    for (k, ((name, records), (setup, cps))) in streams.iter().zip(resolved).enumerate() {
+    // #5769: each op's first traverse is judged in the order of the
+    // script that writes its file. Build and drop one stream per op.
+    let script_text = |setup: Option<&str>| {
+        script(&crate::setup::effective(world, setup).unwrap_or_default()).map(|(_, text)| text)
+    };
+    let mut files = Vec::with_capacity(units.len());
+    for (k, (unit, (setup, cps))) in units.iter().zip(resolved).enumerate() {
+        let name = &unit.name;
+        let records = prepared.build_unit(world, unit, &script_text)?;
         let index = k + 1;
-        let id = super::document_program_id(world, index)?;
-        let ext = engine::extension_of(&cps).map_err(|e| format!("post engine: {e}"))?;
+        camcraft_post::watch::enter(camcraft_post::watch::Stage::File { at: index, of: units.len() })?; // #7054
+        let setups = [setup.clone().unwrap_or_default()];
+        let id = super::document_program_id_for_op(world, index, &setups, Some(name))?;
+        let ext = engine::extension_of(&cps).map_err(|e| format!("post engine: {}", e.shown()))?;
         let ext = sanitise(&ext, "nc");
         // #2319: a missing or malformed default machine file refuses by name.
-        let mch = posted_machine_for(&crate::machine::of_setup(world, setup.as_deref()))
+        let mount_machine = crate::machine::of_setup(world, setup.as_deref());
+        let mch = posted_machine_for(&mount_machine)
             .map_err(|why| format!("{name}: {why}"))?;
         let post_ref = match script_post {
             ScriptPost::Setup => Some(post_of_setup(world, setup.as_deref())),
@@ -235,21 +303,24 @@ fn post_per_op_with(
             setup.as_deref(),
             extra,
         )?;
-        let out = engine::run_program_with(&cps, &mch, &cnc::serialize(records), &options, &id)
-            .map_err(|e| format!("{name}: post engine: {e}"))?;
-        if !out.warnings.is_empty() {
-            return Err(format!(
-                "post blocked - {name}: {} warning(s): {}",
-                out.warnings.len(),
-                out.warnings.join("; ")
-            ));
+        let out = engine::run_program_with(&cps, &mch, &records, &options, &id)
+            .map_err(|e| format!("{name}: post engine: {}", e.shown()))?;
+        if out.swallowed > 0 {
+            return Err(Refusal::by_swallowed(name, &out));
         }
-        let line_pos = viewer_map(records, &out);
+        if !out.warnings.is_empty() {
+            return Err(Refusal::by_warnings(name, &out, String::new()));
+        }
+        let line_pos = viewer_map(&records, &out);
+        let bake = super::wcs_rotation_bake::bake_yaw_warnings_for_setups(world, &setups, post_ref.as_ref(), Some(&cps));
+        let mismatch = super::post_mismatch_warning(&mount_machine.1, post_ref.as_ref(), &cps);
+        let (warnings, warning_kinds) = super::gate_kind::posted_warnings(mismatch, out.notices, bake, crate::chip_pair::warning_texts(world, Some(std::slice::from_ref(name))), crate::seat_check::said(world, &setups), crate::fixture_clearance::warnings_for_setups(world, &setups), crate::posting_mesh_judged::texts(world, &report, &setups), [crate::tool_body::drill_chuck::texts(world, Some(std::slice::from_ref(name))), crate::setup_stock_copy::texts(world, Some(std::slice::from_ref(name))), crate::operation::empty_block::texts(world, Some(std::slice::from_ref(name))), report.one_piece.texts(Some(std::slice::from_ref(name)))]);
         files.push(PostedFile {
             path: dir.join(format!("{}.{ext}", file_stem(program, index, name))),
             op: name.clone(),
             posted: Posted {
                 bundle_files: Vec::new(),
+                readback_source: Err("a standalone operation has no whole-program read-back".into()),
                 controller_review: None,
                 ops: 1,
                 lines: out.program.lines().count(),
@@ -257,45 +328,66 @@ fn post_per_op_with(
                 line_pos,
                 blocks: out.blocks,
                 not_judged: report.not_judged.clone(),
+                warnings,
+                warning_kinds,
             },
         });
     }
     let texts: Vec<(&Path, &str)> = files.iter().map(|f| (f.path.as_path(), f.posted.program.as_str())).collect();
-    write_all(dir, program, &texts)?;
+    if mode == PerOpMode::Write {
+        write_all(&texts)?;
+    }
     Ok(files)
 }
 
-/// Write every file or none: all into a scratch folder beside the
-/// targets, then each renamed into place. A failed rename takes back
-/// the ones already moved, so a refusal leaves no partial set.
-pub(super) fn write_all(dir: &Path, program: &str, files: &[(&Path, &str)]) -> Result<(), String> {
-    let scratch = dir.join(format!(".{}.camcraft-post-{}", sanitise(program, "program"), std::process::id()));
-    if scratch.exists() {
-        std::fs::remove_dir_all(&scratch).map_err(|e| format!("cannot clear {}: {e}", scratch.display()))?;
+/// List existing NC files in `dir` that match this per-operation post's
+/// `<program>_<nn>_<op>.<ext>` naming and were not written by `files` (#6253).
+/// Nothing is removed.
+#[must_use]
+pub fn leftover_files(dir: &Path, program: &str, files: &[PostedFile]) -> Vec<PathBuf> {
+    let exts: Vec<String> = files
+        .iter()
+        .filter_map(|f| f.path.extension().and_then(|s| s.to_str()).map(str::to_ascii_lowercase))
+        .collect();
+    if exts.is_empty() {
+        return Vec::new();
     }
-    std::fs::create_dir(&scratch).map_err(|e| format!("cannot write into {}: {e}", dir.display()))?;
-    let staged = files.iter().try_for_each(|(path, text)| {
-        let name = path.file_name().ok_or_else(|| format!("{}: no file name", path.display()))?;
-        std::fs::write(scratch.join(name), text.as_bytes()).map_err(|e| format!("cannot write {}: {e}", path.display()))
-    });
-    if let Err(err) = staged {
-        let _ = std::fs::remove_dir_all(&scratch);
-        return Err(err);
-    }
-    let mut moved: Vec<&Path> = Vec::with_capacity(files.len());
-    for (path, _) in files {
-        let Some(name) = path.file_name() else { continue };
-        if let Err(e) = std::fs::rename(scratch.join(name), path) {
-            for done in &moved {
-                let _ = std::fs::remove_file(done); // never a partial set
+    let written: Vec<String> = files
+        .iter()
+        .filter_map(|f| f.path.file_name().and_then(|s| s.to_str()).map(str::to_owned))
+        .collect();
+    let prefix = format!("{}_", sanitise(program, "program"));
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !entry.file_type().is_ok_and(|t| t.is_file()) {
+                return None;
             }
-            let _ = std::fs::remove_dir_all(&scratch);
-            return Err(format!("cannot write {}: {e}", path.display()));
-        }
-        moved.push(path);
-    }
-    // Every file is in place: an empty scratch folder left behind is
-    // untidy, not a wrong program - never a refusal after the write.
-    let _ = std::fs::remove_dir(&scratch);
-    Ok(())
+            let name = path.file_name()?.to_str()?;
+            if written.iter().any(|w| if cfg!(windows) { w.eq_ignore_ascii_case(name) } else { w == name }) {
+                return None;
+            }
+            let ext = path.extension()?.to_str()?;
+            if !exts.iter().any(|e| e.eq_ignore_ascii_case(ext)) {
+                return None;
+            }
+            let stem = path.file_stem()?.to_str()?;
+            let rest = stem.strip_prefix(&prefix)?;
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            if digits < 2 {
+                return None;
+            }
+            let after_digits = &rest[digits..];
+            if !after_digits.starts_with('_') || after_digits.len() <= 1 {
+                return None;
+            }
+            Some(path)
+        })
+        .collect();
+    out.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    out
 }

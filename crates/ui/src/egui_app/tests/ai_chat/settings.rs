@@ -33,8 +33,8 @@ use crate::egui_app::ai_chat::settings::{
 use camcraft_app::ai::ApiKey;
 
 #[derive(Default)]
-struct MemorySettings {
-    stored: Mutex<Option<ApiKey>>,
+pub(super) struct MemorySettings {
+    pub(super) stored: Mutex<Option<ApiKey>>,
     calls: Mutex<Vec<(String, String)>>,
     source_environment: AtomicBool,
     status_override: Mutex<Option<String>>,
@@ -70,7 +70,7 @@ impl SettingsBackend for MemorySettings {
     }
 }
 
-fn setup_harness() -> (Harness<'static, ShellUi>, Arc<MemorySettings>) {
+pub(super) fn setup_harness() -> (Harness<'static, ShellUi>, Arc<MemorySettings>) {
     let mut h = blank_harness();
     let backend = Arc::new(MemorySettings::default());
     h.state_mut().state.ai_chat.settings.backend = backend.clone();
@@ -80,7 +80,7 @@ fn setup_harness() -> (Harness<'static, ShellUi>, Arc<MemorySettings>) {
     (h, backend)
 }
 
-fn settle(h: &mut Harness<'static, ShellUi>) {
+pub(super) fn settle(h: &mut Harness<'static, ShellUi>) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         h.step();
@@ -96,7 +96,7 @@ fn settle(h: &mut Harness<'static, ShellUi>) {
     }
 }
 
-fn open_editor(h: &mut Harness<'static, ShellUi>) {
+pub(super) fn open_editor(h: &mut Harness<'static, ShellUi>) {
     h.get_by_role_and_label(Role::Button, "Set API key...")
         .click();
     h.run_steps(2);

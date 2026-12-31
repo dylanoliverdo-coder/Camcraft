@@ -39,6 +39,7 @@ fn contour_recipe(pick: Option<(Pick, Point2)>) -> CutRecipe {
         tool: TOOL.into(),
         material: None,
         params: contour_with(pick),
+        spindle_rpm: None, open_feeds: Default::default(),
     }
 }
 
@@ -115,4 +116,20 @@ fn cut_recipe_mcp_refuses_a_saved_contour_start_point() {
 #[test]
 fn cut_recipe_mcp_refuses_a_saved_contour_exit_point() {
     refuses_mcp(Pick::Exit, [0.0, 25.0]);
+}
+
+#[test]
+fn cut_recipe_refuses_saved_contour_tab_positions() {
+    // #7882: a stated tab position is a source coordinate too.
+    let (world, _) = job();
+    let mut recipe = contour_recipe(None);
+    if let OpParams::Contour { tab_count, .. } = &mut recipe.params {
+        *tab_count = 1;
+    }
+    if let Some(picks) = recipe.params.path_picks_mut() {
+        picks.tabs = vec![camcraft_app::path_picks::PathPick::xy(Point2::new(10.0, -20.0))];
+    }
+    let err = ApplyCutRecipe::new(&world, &recipe, "New", SrcRef::Stock).err().expect("refused").to_string();
+    assert!(err.contains("Box contour") && err.contains("saved geometry"), "{err}");
+    assert!(model::find_by_name(&world, "New").is_none());
 }

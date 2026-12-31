@@ -4,7 +4,7 @@
 //! shapes and the arc implementation notes) and the CSS absolute-length table; original
 //! implementation, no vendor code or output consulted.
 //!
-//! Contract. The output is a [`Document`]: when the file states a physical size (`width` and
+//! Contract. The output is a [`Drawing`]: when the file states a physical size (`width` and
 //! `height` in mm, cm, in, pt, pc or px) its primitives are in millimetres and its units are
 //! [`Units::Known`] millimetres. Otherwise the size is never guessed: the units are
 //! [`Units::MissingOrUnitless`] and one drawing unit is the caller's unit, so
@@ -31,7 +31,7 @@ mod viewport;
 mod walk;
 mod xml;
 
-use crate::dxf::{Document, Limits, Unit, Units};
+use crate::drawing::{Drawing, ImportLimits, Unit, Units};
 use crate::sketch_chains::DEFAULT_JOIN_TOLERANCE;
 
 /// The largest distance of a flattened curve from the true curve, in millimetres.
@@ -55,13 +55,17 @@ pub(crate) fn invalid(message: impl Into<String>) -> SvgError {
 }
 
 /// [`parse_with_limits`] under the default import budget.
-pub fn parse(data: &[u8], unit: Option<Unit>) -> Result<Document, SvgError> {
-    parse_with_limits(data, unit, Limits::default())
+pub fn parse(data: &[u8], unit: Option<Unit>) -> Result<Drawing, SvgError> {
+    parse_with_limits(data, unit, ImportLimits::default())
 }
 
 /// Read an SVG file. `unit` is the caller's unit for one drawing unit of a file that states no
 /// physical size; a file that states one refuses it ([`SvgError::SizeStated`]).
-pub fn parse_with_limits(data: &[u8], unit: Option<Unit>, limits: Limits) -> Result<Document, SvgError> {
+pub fn parse_with_limits(
+    data: &[u8],
+    unit: Option<Unit>,
+    limits: ImportLimits,
+) -> Result<Drawing, SvgError> {
     if data.len() > limits.max_bytes {
         return Err(invalid(format!(
             "file is {} bytes, larger than the import budget of {} bytes",
@@ -96,7 +100,7 @@ pub fn parse_with_limits(data: &[u8], unit: Option<Unit>, limits: Limits) -> Res
     let mut walk = walk::Walk::new(&tree, sink, &limits);
     walk.root(view.map)?;
     walk.summary.vertices = walk.sink.out.len();
-    Ok(Document {
+    Ok(Drawing {
         units: if view.physical { Units::Known(Unit::Millimeters) } else { Units::MissingOrUnitless },
         layers: Vec::new(),
         primitives: walk.sink.out,

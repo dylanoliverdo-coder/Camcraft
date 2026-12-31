@@ -4,8 +4,17 @@
 mod basic;
 mod budget;
 mod delete_confirmation;
+// #5958: the key entry on the kit's window.
+mod key_window;
+// #3803: the live-ai lane (ignored; skips without a key or a local server).
+#[cfg(not(target_arch = "wasm32"))]
+mod live_ai;
 mod model_defaults;
+// #8281: an AI turn and its Undo Turn name the anchored origin they carried.
+mod origin_watch;
+mod provider_list;
 mod regressions;
+mod replay;
 mod safety;
 mod settings;
 mod settings_failure_details;
@@ -31,12 +40,9 @@ pub(super) fn blank_harness() -> Harness<'static, ShellUi> {
         .build_ui_state(frame, ShellUi::blank())
 }
 
-/// Toggle AI Chat through the ribbon's View ("Panels") door just like a user.
+/// Toggle AI Chat through View > Panels just like a user.
 pub(super) fn toggle_ai_chat_via_view_door(h: &mut Harness<'static, ShellUi>) {
-    h.get_by_role_and_label(Role::Button, "Panels").click();
-    h.run_steps(2);
-    h.get_by_role_and_label(Role::MenuItem, "AI Chat").click();
-    h.run_steps(2);
+    super::menu_acts::pick_panel(h, "AI Chat");
 }
 
 pub(super) fn select_provider(h: &mut Harness<'static, ShellUi>, preset_label: &str) {
@@ -57,8 +63,28 @@ pub(super) fn submit_prompt(h: &mut Harness<'static, ShellUi>, text: &str) {
     h.run_steps(2);
 }
 
+/// Hang guard only (#4021): a broken worker must not hang the suite forever.
+/// A slow machine must never reach it, so no test outcome depends on this clock.
+pub(super) const HANG_GUARD: Duration = Duration::from_secs(120);
+
+pub(super) fn pump_until_started(
+    h: &mut Harness<'static, ShellUi>,
+    started: &AtomicBool,
+    hang_guard: Duration,
+) {
+    let deadline = Instant::now() + hang_guard;
+    while !started.load(Ordering::SeqCst) {
+        assert!(
+            Instant::now() < deadline,
+            "AI chat transport never started before the hang guard expired"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        h.step();
+    }
+}
+
 pub(super) fn pump_until_idle(h: &mut Harness<'static, ShellUi>) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + HANG_GUARD;
     while h.state().state.ai_chat.is_running() {
         assert!(
             Instant::now() < deadline,
@@ -139,7 +165,7 @@ impl ChatTransport for BlockingTransport {
         cancel: &AtomicBool,
     ) -> Result<TransportOutput, String> {
         self.started.store(true, Ordering::SeqCst);
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + HANG_GUARD;
         while !cancel.load(Ordering::Relaxed) {
             if Instant::now() >= deadline {
                 return Err("cancel never arrived".to_owned());

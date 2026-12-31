@@ -1,6 +1,6 @@
 //! The shared kind editors the family pages call (split out of
 //! `pages.rs` with the property grid, user review 2026-11-06): the
-//! roughing twins' pane, the 5-axis lead / lag / tilt trio, the shank
+//! roughing twins' pane, the shank
 //! avoidance switch, the swarf and rotary panels. Rows ride the `layout`
 //! form helpers; every value edits the page draft.
 //!
@@ -9,6 +9,11 @@
 //! vendor material involved.
 
 use super::fields::*;
+
+// #8075: the pose rows (lead, side tilt, max tilt), in their own file.
+#[path = "pose_rows.rs"]
+pub(super) mod pose_rows;
+pub(super) use pose_rows::{axis_editor, rotary_axis_editor};
 
 /// The roughing twins' shared pane (M2.4 A): the pocket's fields minus
 /// the Strategy combo - the kind IS the strategy, so the choice that
@@ -108,7 +113,7 @@ pub(super) fn roughing2d_pane(
         if let Some((m, t)) = troch
             && *m == camcraft_app::machining2d::AdaptiveMethod::Trochoidal
         {
-            auto_opt(ui, "Return feed", "Cutting feed", &mut t.return_feed, "the cutting feed", *feed, |ui, v| {
+            auto_opt(ui, "Return feed", "Cutting feed", &mut t.return_feed, "the cutting feed", auto_seed(OpType::Adaptive2D, AutoField::ReturnFeed, SeedInputs::new().feed(*feed)), |ui, v| {
                 num_feed(ui, u, v)
             });
         }
@@ -122,7 +127,7 @@ fn adaptive_troch_passes(ui: &mut Ui, u: Unit, t: &mut camcraft_app::machining2d
     use camcraft_app::machining2d::{DEFAULT_MICROLIFT, TrochoidReturn};
     prop_row(ui, "Max engagement", |ui| num_unit(ui, &mut t.max_engagement, "deg"));
     hint(ui, "most cutter contact allowed on a loop; the forward step tightens to hold it");
-    auto_opt(ui, "Loop width", "All the room", &mut t.loop_width, "medial room", 2.0, |ui, v| num(ui, u, v));
+    auto_opt(ui, "Loop width", "All the room", &mut t.loop_width, "medial room", auto_seed(OpType::Adaptive2D, AutoField::LoopWidth, SeedInputs::new()), |ui, v| num(ui, u, v));
     hint(ui, "band the loop centres sweep along the medial line");
     let before = match t.ret {
         None => 0,
@@ -256,22 +261,6 @@ fn adaptive_method_row(ui: &mut Ui, method: &mut camcraft_app::machining2d::Adap
     hint(ui, METHOD_HINT);
 }
 
-/// The axis trio both 5-axis kinds carry (M5.1 stage C). The law lives
-/// in `camcraft_app::multiaxis::tilt`: lead leans along the feed, lag
-/// leans across it, and the max tilt is the cone half-angle the
-/// spindle may open from the surface normal - past it the commanded
-/// direction folds onto the cone's edge. All three are degrees, so
-/// they ride `num_plain`: the unit is a lens on lengths and feeds,
-/// never on angles.
-pub(super) fn axis_editor(ui: &mut Ui, lead_deg: &mut f64, lag_deg: &mut f64, max_tilt_deg: &mut f64) {
-    prop_row(ui, "Tool lead angle", |ui| num_unit(ui, lead_deg, "°"));
-    hint(ui, "lean with the feed, off the surface normal - tips the shank away from the wall ahead of the cut");
-    prop_row(ui, "Tool lag angle", |ui| num_unit(ui, lag_deg, "°"));
-    hint(ui, "lean across the feed (side tilt) - clears the wall the tool has just cut");
-    prop_row(ui, "Max tilt", |ui| num_unit(ui, max_tilt_deg, "°"));
-    hint(ui, "the cone the spindle may open from the normal; where the surface demands more, the lean folds onto the cone's edge");
-}
-
 /// Stage F's one switch (M5.1): where the posed axis would drive the
 /// shank into the part, the spindle tilts to the nearest clear angle
 /// inside the max-tilt cone - the shortest travel from the pose it
@@ -292,11 +281,13 @@ pub(super) fn shank_avoid_editor(ui: &mut Ui, shank_avoid: &mut bool) {
 #[allow(clippy::too_many_arguments)] // flat panel args, same shape as `cell`
 pub(super) fn swarf_editor(
     ui: &mut Ui,
+    kind: OpType,
     world: &flecs_ecs::prelude::World,
     setup: Option<&str>,
     u: Unit,
     tab: usize,
     tolerance: &mut f64,
+    chord_tolerance: &mut Option<f64>,
     stepover: &mut Option<f64>,
     clearance_z: &mut Height,
     retract_z: &mut Option<Height>,
@@ -320,10 +311,10 @@ pub(super) fn swarf_editor(
         });
     }
     if tab == SEC_PASSES {
-        auto_opt(ui, "Stepover", "Auto", stepover, "scallop law", (24.0 * tolerance.max(1e-9)).sqrt(), |ui, s| {
+        auto_opt(ui, "Stepover", "Auto", stepover, "scallop law", auto_seed(kind, AutoField::Stepover, SeedInputs::new().tolerance(*tolerance)), |ui, s| {
             num(ui, u, s)
         });
-        hint(ui, "Auto: from tolerance and tool by the scallop law, across the ruling. Stated: spacing ACROSS the ruling; along it the lines never part - the surface's own direction spaces them");
+        hint(ui, "Auto: from cusp height and tool by the scallop law, across the ruling. Stated: spacing ACROSS the ruling; along it the lines never part - the surface's own direction spaces them");
         // The ladder's rung count, the rung-count law: a plain number
         // clamped into the generator's named range at the draft, so
         // no panel edit ever holds a 0 or a 9. Named "Pass count" - a
@@ -333,11 +324,13 @@ pub(super) fn swarf_editor(
             let mut n = f64::from(*passes);
             prop_row(ui, "Pass count", |ui| num_plain(ui, &mut n));
             *passes = n.clamp(1.0, 4.0).round() as u32;
-            hint(ui, "coarse-to-fine runs: each rough pass relaxes the tolerance fourfold (and doubles the spacing), the last cuts to the value set below");
+            hint(ui, "coarse-to-fine runs: each rough pass relaxes the cusp height fourfold (and doubles the spacing), the last cuts to the value set below");
         }
         axis_editor(ui, lead_deg, lag_deg, max_tilt_deg);
-        prop_row(ui, "Tolerance", |ui| num(ui, u, tolerance));
-        hint(ui, "the finish budget: lines are spaced from it, so the cusp along the flank stays within it");
+        prop_row(ui, "Cusp height", |ui| num(ui, u, tolerance));
+        hint(ui, "surface finish: the highest ridge left between adjacent passes, by the scallop law. Lines are spaced from it, so the cusp along the flank is about the cusp height (a little more at a coarse cusp height)");
+        auto_opt(ui, "Chord tolerance", "Auto", chord_tolerance, "a quarter of cusp height", auto_seed(kind, AutoField::ChordTolerance, SeedInputs::new().tolerance(*tolerance)), |ui, c| num(ui, u, c));
+        hint(ui, "chord fit: the allowed chord error when fitted lines and arcs follow the model. Auto: a quarter of the cusp height, what every program posted before this field existed");
     }
     if tab == SEC_FEEDS {
         prop_row(ui, "Feed", |ui| num_feed(ui, u, feed));
@@ -354,16 +347,12 @@ pub(super) fn swarf_editor(
 #[allow(clippy::too_many_arguments)] // flat panel args, same shape as `swarf_editor`
 pub(super) fn rotary_editor(
     ui: &mut Ui,
-    world: &flecs_ecs::prelude::World,
-    setup: Option<&str>,
+    kind: OpType,
     u: Unit,
     tab: usize,
     tolerance: &mut f64,
+    chord_tolerance: &mut Option<f64>,
     stepover: Option<&mut Option<f64>>,
-    clearance_z: &mut Height,
-    retract_z: &mut Option<Height>,
-    top_z: &mut Height,
-    bottom_z: &mut Height,
     feed: &mut f64,
     plunge_feed: &mut f64,
     climb: &mut bool,
@@ -372,47 +361,27 @@ pub(super) fn rotary_editor(
     max_tilt_deg: &mut f64,
     stated_axis: &mut Option<[f64; 3]>,
 ) {
-    if tab == SEC_HEIGHTS {
-        height_editor(ui, "Clearance Z", world, setup, clearance_z, "rotary.clearance");
-        height_editor(ui, "Top Z", world, setup, top_z, "rotary.top");
-        height_editor(ui, "Bottom Z", world, setup, bottom_z, "rotary.bottom");
-        hint(ui, "the world planes map onto stations along the fitted axis - Top where the run starts, Bottom where it ends");
-        group(ui, LEVELS, None, |ui| {
-            retract_hop(ui, world, setup, retract_z, top_z, clearance_z, "rotary.retract");
-        });
-    }
     if tab == SEC_PASSES {
         // #2772: the op's own stated rotation axis, above the pose
         // trio it stands in for.
         rotary_stated_axis_editor(ui, stated_axis);
         if let Some(stepover) = stepover {
-            auto_opt(ui, "Stepover", "Auto", stepover, "scallop law", (24.0 * tolerance.max(1e-9)).sqrt(), |ui, s| {
+            auto_opt(ui, "Stepover", "Auto", stepover, "scallop law", auto_seed(kind, AutoField::Stepover, SeedInputs::new().tolerance(*tolerance)), |ui, s| {
                 num(ui, u, s)
             });
-            hint(ui, "Auto: from tolerance and tool by the scallop law, around the turn. Stated: spacing AROUND the turn; along the axis the lines never part - the cylinder's own direction spaces them");
+            hint(ui, "Auto: from cusp height and tool by the scallop law, around the turn. Stated: spacing AROUND the turn; along the axis the lines never part - the cylinder's own direction spaces them");
         }
         rotary_axis_editor(ui, lead_deg, lag_deg, max_tilt_deg);
-        prop_row(ui, "Tolerance", |ui| num(ui, u, tolerance));
-        hint(ui, "the finish budget: stations and lines follow from it, so the cusp under the ball stays within it");
+        prop_row(ui, "Cusp height", |ui| num(ui, u, tolerance));
+        hint(ui, "surface finish: the highest ridge left between adjacent passes, by the scallop law. Stations and lines follow from it, so the cusp under the ball is about the cusp height (a little more at a coarse cusp height)");
+        auto_opt(ui, "Chord tolerance", "Auto", chord_tolerance, "a quarter of cusp height", auto_seed(kind, AutoField::ChordTolerance, SeedInputs::new().tolerance(*tolerance)), |ui, c| num(ui, u, c));
+        hint(ui, "chord fit: the allowed chord error when fitted lines and arcs follow the model. Auto: a quarter of the cusp height, what every program posted before this field existed");
     }
     if tab == SEC_FEEDS {
         prop_row(ui, "Feed", |ui| num_feed(ui, u, feed));
         prop_row(ui, "Plunge feed", |ui| num_feed(ui, u, plunge_feed));
         check_row(ui, "Climb milling", climb);
     }
-}
-
-/// The axis trio, worded for the rotary twins: the leans pose off the
-/// RADIAL, not the surface normal - the wall of a turn answers for the
-/// whole ring at once, and the law lives in
-/// `camcraft_motion::multiaxis::rotary` (M5.1 stage E).
-pub(super) fn rotary_axis_editor(ui: &mut Ui, lead_deg: &mut f64, lag_deg: &mut f64, max_tilt_deg: &mut f64) {
-    prop_row(ui, "Tool lead angle", |ui| num_unit(ui, lead_deg, "°"));
-    hint(ui, "lean with the feed, off the radial from the fitted axis - tips the shank away from the wall ahead of the cut");
-    prop_row(ui, "Tool lag angle", |ui| num_unit(ui, lag_deg, "°"));
-    hint(ui, "lean across the feed (side tilt), off the radial - clears the wall the tool has just cut");
-    prop_row(ui, "Max tilt", |ui| num_unit(ui, max_tilt_deg, "°"));
-    hint(ui, "the cone the spindle may open from the radial; where the stance demands more, the lean folds onto the cone's edge");
 }
 
 /// The stated rotation axis (#2772): a group armed by a checkbox and

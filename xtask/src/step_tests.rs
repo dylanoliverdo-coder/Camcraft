@@ -81,7 +81,12 @@ fn batch_prebuilds_each_crate_without_mixing_feature_sets() {
     let root = root();
     let p = plan::batch(&root);
     let builds: Vec<&Step> = p.steps.iter().take_while(|s| crate::lanes::is_build(s)).collect();
-    let want: Vec<String> = BATCH_CRATES.iter().chain(&["ui"]).map(|d| plan::pkg(d)).collect();
+    let want: Vec<String> = BATCH_CRATES
+        .iter()
+        .chain(&["ui"])
+        .map(|d| plan::pkg(d))
+        .chain(std::iter::once("xtask".to_string()))
+        .collect();
     assert_eq!(builds.len(), want.len(), "each batch crate gets its own prebuild step so features match its test steps: {builds:?}");
     for (s, pkg) in builds.iter().zip(&want) {
         let pkgs: Vec<&str> = s.args.windows(2).filter(|w| w[0] == "-p").map(|w| w[1].as_str()).collect();
@@ -105,13 +110,14 @@ fn batch_prebuild_leaves_suite_steps_fresh_with_truck_dev_dep() {
         std::fs::create_dir_all(p.parent().expect("parent")).expect("dir");
         std::fs::write(p, body).expect("write");
     };
-    let members: Vec<String> = ALL_CRATES.iter().map(|d| format!("\"crates/{d}\"")).collect();
+    let mut members: Vec<String> = ALL_CRATES.iter().map(|d| format!("\"crates/{d}\"")).collect();
+    members.push("\"xtask\"".to_string());
     write("Cargo.toml", &format!("[workspace]\nmembers = [{}]\nresolver = \"3\"\n", members.join(", ")));
     write("crates/kernel/Cargo.toml", "[package]\nname = \"camcraft-kernel\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[features]\ndefault = []\ntruck = []\n[dev-dependencies]\ncamcraft-kernel = { path = \".\", features = [\"truck\"] }\n");
     write("crates/kernel/src/lib.rs", "pub fn k() -> bool { cfg!(feature = \"truck\") }\n");
     write("crates/geometry/Cargo.toml", "[package]\nname = \"camcraft-geometry\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\ncamcraft-kernel = { path = \"../kernel\" }\n");
     write("crates/geometry/src/lib.rs", "pub fn g() -> bool { camcraft_kernel::k() }\n");
-    for d in ["cl", "gcode", "tools", "post", "sim", "motion", "gpu"] {
+    for d in ["pathkernel", "cl", "gcode", "tools", "post", "sim", "simview", "motion", "gpu", "ui-kit", "i18n", "nclint"] {
         write(&format!("crates/{d}/Cargo.toml"), &format!("[package]\nname = \"camcraft-{d}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"));
         write(&format!("crates/{d}/src/lib.rs"), "");
     }
@@ -120,6 +126,8 @@ fn batch_prebuild_leaves_suite_steps_fresh_with_truck_dev_dep() {
     write("crates/app/tests/smoke.rs", "#[test]\nfn smoke_ok() { assert!(!camcraft_app::a()); }\n");
     write("crates/ui/Cargo.toml", "[package]\nname = \"camcraft-ui\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\ncamcraft-app = { path = \"../app\" }\n");
     write("crates/ui/src/lib.rs", "");
+    write("xtask/Cargo.toml", "[package]\nname = \"xtask\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
+    write("xtask/src/main.rs", "fn main() {}\n");
 
     let p = plan::batch(&fx);
     for build in p.steps.iter().filter(|s| crate::lanes::is_build(s)) {
@@ -151,4 +159,88 @@ fn batch_prebuild_leaves_suite_steps_fresh_with_truck_dev_dep() {
         .filter(|l| l.contains("\"reason\":\"compiler-artifact\"") && l.contains("\"fresh\":false"))
         .collect();
     assert!(stale.is_empty(), "batch suite step recompiled after prebuild:\n{}", stale.join("\n"));
+}
+
+#[test]
+fn release_gpu_snapshot_lane_requires_gpu() {
+    let root = root();
+    let p = plan::release_with(&root, true);
+    let step = p
+        .steps
+        .iter()
+        .find(|s| s.name == "ui gpu_render snapshot lane (debug --ignored)")
+        .expect("release plan has ui gpu_render snapshot lane");
+    assert_eq!(step.env, vec![("CAMCRAFT_REQUIRE_GPU", "1".to_string())]);
+    assert_eq!(step.env_prefix(), "CAMCRAFT_REQUIRE_GPU=1 ");
+    assert!(Step::new("plain", &["test"], "").env_prefix().is_empty());
+
+    let args = crate::exec::gpu_report::output_args(&step.args);
+    let cmd = crate::exec::step_command(step, &root.join("crates").join("ui"), &args, None, &root);
+    assert!(
+        cmd.contains("CAMCRAFT_REQUIRE_GPU=1 cargo test "),
+        "dry-run command must surface CAMCRAFT_REQUIRE_GPU=1: {cmd}"
+    );
+    assert!(cmd.contains("--test gpu_render") && cmd.contains("--ignored snapshot"), "{cmd}");
+
+    let no_snap = plan::release_with(&root, false);
+    assert!(!no_snap.steps.iter().any(|s| s.name.contains("gpu_render snapshot")));
+}
+
+#[test]
+fn step_env_reaches_direct_execution() {
+    let root = root();
+    let step = Step::new(
+        "ui gpu_render snapshot lane (debug --ignored)",
+        &["test", "-j", "6", "-p", "camcraft-ui", "--test", "gpu_render", "--no-fail-fast", "--", "--test-threads=6", "--ignored", "snapshot"],
+        "ui",
+    )
+    .with_env("CAMCRAFT_REQUIRE_GPU", "1");
+    let mut built = crate::artifacts::Built::new();
+    built.extend(Some((
+        "camcraft-ui".to_string(),
+        crate::artifacts::Package {
+            dir: root.join("crates").join("ui"),
+            env: Vec::new(),
+            lib_paths: Vec::new(),
+            lib: Vec::new(),
+            bins: Vec::new(),
+            tests: vec![(
+                "gpu_render".to_string(),
+                crate::artifacts::TestExe { label: "tests/gpu_render.rs".into(), exe: root.join("target/debug/deps/gpu_render") },
+            )],
+        },
+    )));
+    let direct = crate::direct::of(&step, &step.args, &built, "cargo").expect("direct run");
+    assert!(
+        direct.env.contains(&("CAMCRAFT_REQUIRE_GPU".to_string(), std::ffi::OsString::from("1"))),
+        "direct run env missing CAMCRAFT_REQUIRE_GPU=1: {:?}",
+        direct.env
+    );
+    let cmd = crate::exec::step_command(&step, &root.join("crates").join("ui"), &step.args, Some(&direct), &root);
+    assert!(cmd.contains("CAMCRAFT_REQUIRE_GPU=1 "), "direct dry-run line must surface env: {cmd}");
+}
+
+#[test]
+fn step_env_reaches_the_cargo_call() {
+    // #8014: the cargo-path env build of a step must keep the step's own env, so the release
+    // GPU snapshot lane keeps CAMCRAFT_REQUIRE_GPU=1 through the gate cargo call.
+    let step = Step::new(
+        "ui gpu_render snapshot lane (debug --ignored)",
+        &["test", "-j", "6", "-p", "camcraft-ui", "--test", "gpu_render"],
+        "ui",
+    )
+    .with_env("CAMCRAFT_REQUIRE_GPU", "1");
+    let env = crate::cache_probe::step_cargo_env(
+        vec![("RUSTC_WRAPPER", "/bin/sccache".to_string()), ("RAYON_NUM_THREADS", "6".to_string())],
+        &step,
+    );
+    assert!(
+        env.contains(&("RUSTC_WRAPPER", "/bin/sccache".to_string())),
+        "cargo call env must keep the gate cache env: {env:?}"
+    );
+    assert_eq!(
+        env.last(),
+        Some(&("CAMCRAFT_REQUIRE_GPU", "1".to_string())),
+        "cargo call env must end with the step env: {env:?}"
+    );
 }

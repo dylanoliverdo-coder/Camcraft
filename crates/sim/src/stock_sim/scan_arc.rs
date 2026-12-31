@@ -61,6 +61,12 @@ impl ScanArc {
         Point3::new(self.ox + self.rad * b.cos(), self.oy + self.rad * b.sin(), self.z0 + (self.z1 - self.z0) * (t / self.span))
     }
 
+    /// The piece's own two ends: on its circle, not on the chord's
+    /// points (a radius ramp or a snapped centre puts them apart).
+    pub(super) fn ends(&self) -> [Point3; 2] {
+        [self.at(0.0), self.at(self.span)]
+    }
+
     /// How far the piece can stand from its chord.
     pub(super) fn bulge(&self) -> f64 {
         self.sag + (self.z1 - self.z0).abs()

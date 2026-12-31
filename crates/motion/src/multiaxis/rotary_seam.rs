@@ -151,6 +151,29 @@ pub(super) fn seam_refusal(n: usize, everywhere: bool) -> GenError {
 /// edge, and its lower version (first copy) and its upper version
 /// (second copy, one period up) are the sheet's two free ends.
 pub(super) fn curtains(edges: &[DevEdge], period: f64, floor: f64) -> Vec<Triangle> {
+    let mut out = Vec::new();
+    let up = |p: Point3| Point3::new(p.x + period, p.y, p.z);
+    for (lo, hi) in seam_edges(edges, period).cut {
+        hang(&mut out, lo.0, lo.1, floor);
+        hang(&mut out, up(hi.0), up(hi.1), floor);
+    }
+    out
+}
+
+/// A developed sheet's edges, read as a seam.
+pub(super) struct SeamEdges {
+    /// Each seam edge: its lower version and its upper one (both as the
+    /// FIRST copy develops them, one period apart).
+    pub(super) cut: Vec<((Point3, Point3), (Point3, Point3))>,
+    /// Edges that are neither interior nor a seam edge: held by one
+    /// facet or by more than two, or developed with one end a period
+    /// apart and the other not (a facet riding the wrong lap).
+    pub(super) loose: usize,
+}
+
+/// The seam edges of a sheet ([`curtains`] says which those are), in
+/// world-key order.
+pub(super) fn seam_edges(edges: &[DevEdge], period: f64) -> SeamEdges {
     let mut by: HashMap<(Key, Key), Vec<usize>> = HashMap::new();
     // Three edges per facet, in facet order; a sliver (two corners
     // welded together) takes no part, as in [`refuse_open`].
@@ -163,28 +186,26 @@ pub(super) fn curtains(edges: &[DevEdge], period: f64, floor: f64) -> Vec<Triang
         }
     }
     let tol = 1e-6 * period.abs().max(1.0);
-    let mut out = Vec::new();
+    let mut out = SeamEdges { cut: Vec::new(), loose: 0 };
     // Sorted for a program that does not hang on the hash order.
     let mut pairs: Vec<(&(Key, Key), &Vec<usize>)> = by.iter().collect();
     pairs.sort_by(|x, y| x.0.cmp(y.0));
     for (_, ids) in pairs {
         let (Some(&i), Some(&j), 2) = (ids.first(), ids.get(1), ids.len()) else {
+            out.loose += 1;
             continue; // open or non-manifold: the slicer says which
         };
         let (Some(e), Some(f)) = (edges.get(i), edges.get(j)) else { continue };
         // f's points in e's world order.
         let (fa, fb) = if f.world.0 == e.world.0 { (f.a, f.b) } else { (f.b, f.a) };
         let (da, db) = (fa.x - e.a.x, fb.x - e.b.x);
-        let (lo, hi) = if (da - period).abs() <= tol && (db - period).abs() <= tol {
-            ((e.a, e.b), (fa, fb))
+        if (da - period).abs() <= tol && (db - period).abs() <= tol {
+            out.cut.push(((e.a, e.b), (fa, fb)));
         } else if (da + period).abs() <= tol && (db + period).abs() <= tol {
-            ((fa, fb), (e.a, e.b))
-        } else {
-            continue; // interior (or a lap mismatch the slicer reports)
-        };
-        let up = |p: Point3| Point3::new(p.x + period, p.y, p.z);
-        hang(&mut out, lo.0, lo.1, floor);
-        hang(&mut out, up(hi.0), up(hi.1), floor);
+            out.cut.push(((fa, fb), (e.a, e.b)));
+        } else if da.abs() > tol || db.abs() > tol {
+            out.loose += 1; // a lap mismatch the slicer reports
+        }
     }
     out
 }

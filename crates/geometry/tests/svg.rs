@@ -8,6 +8,9 @@
 //! This is the directory suite of the SVG reader: each file in `tests/svg/` is a module of
 //! this one test binary (AGENTS.md "New tests join a directory suite").
 
+// #5143: the unit rule and tolerances of camcraft_geometry::drawing.
+#[path = "svg/drawing_units.rs"]
+mod drawing_units;
 #[path = "svg/references.rs"]
 mod references;
 #[path = "svg/refusals.rs"]
@@ -20,8 +23,11 @@ mod tree_rules;
 mod url_tokens;
 #[path = "svg/visibility.rs"]
 mod visibility;
+// #5149: pinned drawing fixture, in this directory suite.
+#[path = "svg/corpus.rs"]
+mod corpus;
 
-use camcraft_geometry::dxf::{Primitive, Unit, Units};
+use camcraft_geometry::drawing::{Entity2D as Primitive, Unit, Units};
 use camcraft_geometry::sketch_chains::LoopRole;
 use camcraft_geometry::sketch_data::SketchData;
 use camcraft_geometry::svg;
@@ -82,6 +88,17 @@ fn svg_inch_and_point_documents_scale_to_mm() {
     let cm = r#"<svg width="10cm" height="5cm" viewBox="0 0 10 5"><polygon points="0,0 10,0 10,5"/></svg>"#;
     let (_, _, w, h) = size(&sketch(cm, None));
     assert!(near(w, 100.0, TOL) && near(h, 50.0, TOL), "{w} {h}");
+}
+
+#[test]
+fn svg_physical_units_accept_ascii_case_variations() {
+    for (upper, lower) in [("MM", "mm"), ("In", "in")] {
+        let upper = format!(r#"<svg width="10{upper}" height="5{upper}"><rect width="1" height="1"/></svg>"#);
+        let lower = format!(r#"<svg width="10{lower}" height="5{lower}"><rect width="1" height="1"/></svg>"#);
+        let upper_doc = svg::parse(upper.as_bytes(), None).expect("uppercase unit reads");
+        let lower_doc = svg::parse(lower.as_bytes(), None).expect("lowercase unit reads");
+        assert_eq!(upper_doc, lower_doc, "{upper} must preserve the lowercase document units and scale");
+    }
 }
 
 #[test]

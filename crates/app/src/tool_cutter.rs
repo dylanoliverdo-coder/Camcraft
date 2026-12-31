@@ -1,10 +1,9 @@
 //! A milling tool's stored drawn cutter (#93 slice 2): the one reader
-//! and the one writer of the `ToolCutter` component, and the outline the
-//! editor and the side view show - the drawn one while it still agrees
-//! with the tool's numbers, else the one the numbers draw. No generator
-//! reads it (the numbers stay the truth); the stack laws and the
-//! simulation read only its neck (#852, [`neck_of`]) - where it is
-//! narrower than the stated shank, never wider. Our own design over
+//! and the one writer of the `ToolCutter` component. The editor and side
+//! view show the drawn outline while it agrees with the tool's numbers.
+//! Otherwise they draw the outline from the numbers. Clearance checks
+//! and simulation read its accepted neck bands (#852, [`neck_of`]).
+//! Our own design over
 //! `camcraft_tools::cutter_profile` and `camcraft_tools::neck`.
 
 use flecs_ecs::core::EntityViewGet; // try_get is not re-exported in prelude (0.2.2)
@@ -50,8 +49,8 @@ pub fn shown(tool: &Tool, drawn: Option<&SpunProfile>) -> Option<SpunProfile> {
 }
 
 /// The drawn neck the stack laws read for the tool on `entity` (#852):
-/// its drawn cutter's bands over the shank's span where narrower than
-/// the stated shank, judged against `stored` - the tool record as stored,
+/// its drawn cutter's bands over the shank's span, judged against
+/// `stored`, the tool record as stored,
 /// the numbers the outline was drawn to. Empty (the stated shank) with
 /// no drawn cutter, one that no longer agrees, or no neck.
 #[must_use]

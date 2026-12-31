@@ -148,6 +148,7 @@ fn thread_at(holes: Vec<Hole>, top: f64) -> OpParams {
         top_z: Height::fixed(top), bottom_z: None, infeed: 0.1, feed: 400.0, plunge_feed: 150.0,
         climb: true, holes, pitch: None, hand: camcraft_app::cl::ThreadHand::Right,
         external: false, passes: camcraft_app::machining2d::ThreadPasses::default(),
+        insert: None,
         picks: Default::default(),
     }
 }
@@ -171,8 +172,10 @@ fn open_ahead(world: &World, h: &mut History, thread: &OpParams) {
         let (t, op) = (format!("OPEN-T{k}"), format!("OPEN{k}"));
         h.execute(world, AddTool::new(world, &t, tool).expect("open tool"));
         let bore = OpParams::Bore {
+            entry: camcraft_app::machining3d::Entry3D::Plunge,
             pass_start: camcraft_app::machining2d::PassStart::Auto,
             break_through: hole.through.then_some(1.5),
+            strategy: Default::default(),
             links: camcraft_app::links::Links::PLANAR,
             clearance_z: Height::fixed(hole.entry_z + 10.0),
             retract_z: None,
@@ -253,7 +256,7 @@ fn a_thread_taken_below_the_models_hole_floor_convicts() {
     let OpParams::Thread { clearance_z, retract_z, top_z, bottom_z, infeed, feed, plunge_feed, climb, pitch, hand, .. } = thread(0.0, 5.0) else {
         unreachable!("a thread op")
     };
-    let p = OpParams::Thread { break_through: None, clearance_z, retract_z, top_z, bottom_z, infeed, feed, plunge_feed, climb, holes: vec![h], pitch, hand, external: false, passes: camcraft_app::machining2d::ThreadPasses::default(), picks: Default::default() };
+    let p = OpParams::Thread { break_through: None, clearance_z, retract_z, top_z, bottom_z, infeed, feed, plunge_feed, climb, holes: vec![h], pitch, hand, external: false, passes: camcraft_app::machining2d::ThreadPasses::default(), insert: None, picks: Default::default() };
     let w = verdict(drilled_block(5.0), p);
     assert!(gouged(&w), "{w:?}");
 }
@@ -358,8 +361,10 @@ fn through_plate_world(under: Option<Mesh>) -> World {
     if let Some(m) = under {
         h.execute(&world, ImportModel::from_mesh("under", m));
     }
+    // The stock's top is the plate's: the mill's 12.5 mm of flute reach Z11.25 from the
+    // break-through tip, and stock left over that meets its plain shank (#5448).
     let loc = Location { pos: Point3::new(0.0, 0.0, -5.0), ..Default::default() };
-    h.execute(&world, SetStock::new(&world, StockShape::Box { dx: 60.0, dy: 60.0, dz: 17.0 }, loc).expect("stock"));
+    h.execute(&world, SetStock::new(&world, StockShape::Box { dx: 60.0, dy: 60.0, dz: 15.0 }, loc).expect("stock"));
     let src = SrcRef::Entity("part".into());
     let tm = catalog().into_iter().find(|(n, _)| *n == "TM-0600-P125").map(|(_, t)| t).expect("TM-0600-P125");
     h.execute(&world, AddTool::new(&world, "TM", tm).expect("thread mill"));

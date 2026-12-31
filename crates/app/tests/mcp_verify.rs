@@ -11,6 +11,10 @@
 //!
 //! Gate map (M4.4): covers app::script::api, app::mcp::job, app::cli.
 
+// #6123: the exact status word of a current operation row.
+#[path = "common/status_word.rs"]
+mod status_word;
+
 use camcraft_app::mcp::Server;
 
 use serde_json::{json, Value};
@@ -102,7 +106,8 @@ fn contour_job(dir: &Path, wall: f64) -> Client {
     c.ok("add_tool", json!({ "catalog": "EM-0400-2FL" }));
     c.ok("add_operation", json!({ "kind": "contour", "tool": "EM-0400-2FL", "name": "C1", "source": "part" }));
     let generated = c.ok("generate", json!({}));
-    assert_eq!(generated["generated"][0]["status"], json!("ok"), "{generated}");
+    let ver = c.ok("verify", json!({}));
+    status_word::assert_word(&generated["generated"][0], &ver);
     c
 }
 
@@ -115,7 +120,7 @@ fn verify_is_not_ok_while_an_ops_own_warnings_hold_the_post() {
 
     let ver = c.ok("verify", json!({}));
     assert_eq!(ver["gate"]["ok"], json!(true), "the program gate itself passes: {ver}");
-    assert_eq!(ver["operations"][0]["status"], json!("ok"), "{ver}");
+    assert_eq!(ver["operations"][0]["status"], json!("unsafe"), "{ver}");
     let findings = ver["findings"].as_array().cloned().unwrap_or_default();
     assert!(!findings.is_empty(), "the shank rubs the wall below the flutes: {ver}");
     // #3525: the cause first - the cut is deeper than the flute (advisory);

@@ -58,7 +58,7 @@ use crate::stock_follow;
 
 /// The part alignment of the setup that names `stock` as its stock, when
 /// that setup holds the part turned (#326).
-fn aligned_owner(world: &World, stock: &str) -> Option<Location> {
+pub(super) fn aligned_owner(world: &World, stock: &str) -> Option<Location> {
     crate::setup::names(world)
         .into_iter()
         .filter(|s| crate::setup::def_of(world, s).is_some_and(|d| d.stock == stock))
@@ -75,6 +75,21 @@ struct StockMove {
     before: Location,
     after: Location,
     reshape: Option<Reshape>,
+}
+
+impl StockMove {
+    /// What the move does to a DXF profile on this stock (#8412).
+    fn ride(&self, world: &World) -> super::turn_places::Ride {
+        let entity = model::find_by_name(world, &self.name).ok_or(crate::sketch::NO_STOCK_TOP)?;
+        let shape = model::stock_def_of(world, &entity).ok_or(crate::sketch::NO_STOCK_TOP)?;
+        let mesh = model::facets_of(world, &entity).ok_or(crate::sketch::NO_STOCK_TOP)?;
+        let a = aligned_owner(world, &self.name);
+        let (s1, m1) = self.reshape.as_ref().map_or((&shape, &mesh), |(_, (s, m))| (s, m));
+        super::turn_places::ride(
+            crate::sketch::face_of(&shape, self.before, &mesh, a),
+            crate::sketch::face_of(s1, self.after, m1, a),
+        )
+    }
 }
 
 /// Does going from `prev` to `next` turn the part? (q and -q are one turn.)
@@ -96,7 +111,10 @@ pub struct MoveModel {
     prev: Location,
     next: Location,
     stock: Vec<StockMove>,
+    places: super::turn_places::Changes,
     warning: Option<String>,
+    /// #8281: the origins anchored on a stock that follows, moved with it.
+    follow: Box<super::wcs_follow_stock::WcsFollow>,
 }
 
 impl MoveModel {
@@ -137,6 +155,11 @@ impl MoveModel {
         if crate::sketch::is_sketch(world, &entity) {
             return Err(CommandError::Invalid(format!(
                 "'{name}' is a DXF profile - the Stock page places it on its stock face"
+            )));
+        }
+        if !model::is_model(world, &entity) {
+            return Err(CommandError::Invalid(format!(
+                "'{name}' is not a part model that can be moved"
             )));
         }
         let next = check_location(location, &format!("'{name}'"))?;
@@ -212,11 +235,41 @@ impl MoveModel {
             let after = check_location(after, &format!("stock '{stock_name}'"))?;
             stock.push(StockMove { name: stock_name, before, after, reshape: None });
         }
-        let mut command = MoveModel { name: name.to_string(), prev, next, stock, warning: None };
+        let places = super::turn_places::Changes::model(world, name, prev, next, |n| {
+            stock.iter().find(|m| m.name == n).map(|m| m.ride(world))
+        }, &moved_stock(world, &stock))?;
+        let mut command = MoveModel { places, name: name.to_string(), prev, next, stock, warning: None, follow: Default::default() };
+        Self::carry_origins(world, std::slice::from_mut(&mut command))?;
         if check {
             command.warning = crate::fixture_clash::after_part_move(world, name, next, &command.moved_stock(world));
         }
         Ok(command)
+    }
+
+    /// #8281: one question for all the stocks that `moves`, one undo step,
+    /// take along. The last one holds the answer, so no origin is asked for
+    /// twice with only a part of the stocks moved.
+    pub(super) fn carry_origins(world: &World, moves: &mut [Self]) -> Result<(), CommandError> {
+        let moved: Vec<_> = moves.iter().flat_map(|m| m.moved_stock(world)).collect();
+        let boxes = moved.iter().map(|(n, tris)| (n.as_str(), tris.as_slice(), Location::default()));
+        let mut follow = super::wcs_follow_stock::WcsFollow::of(world, boxes)?;
+        for m in moves.iter_mut().rev() {
+            *m.follow = std::mem::take(&mut follow);
+        }
+        Ok(())
+    }
+
+    /// Several moves in one command agree on each operation, in any order of
+    /// the bodies (#8952).
+    pub(super) fn join(moves: &mut [Self]) -> Result<(), CommandError> {
+        super::turn_places::join(moves.iter_mut().map(|m| &mut m.places))
+    }
+
+    /// The placement this move stores, as validated (#4565: the
+    /// alignment command reports the pose that it owns).
+    #[must_use]
+    pub fn target(&self) -> Location {
+        self.next
     }
 
     /// The interpenetration warning (#582), by name: the part or its
@@ -234,30 +287,46 @@ impl MoveModel {
         self.stock.iter().map(|m| m.name.as_str())
     }
 
+    /// Exact before and after placements for every following stock.
+    pub fn following_stock_poses(
+        &self,
+    ) -> impl Iterator<Item = (&str, Location, Location)> {
+        self.stock
+            .iter()
+            .map(|m| (m.name.as_str(), m.before, m.after))
+    }
+
+    /// The exact document placement before this command.
+    #[must_use]
+    pub fn before(&self) -> Location {
+        self.prev
+    }
+
+    /// The exact solved document placement after this command.
+    #[must_use]
+    pub fn after(&self) -> Location {
+        self.next
+    }
+
     /// Each following stock's facets where the move leaves it (setup
     /// frame) - what the locate's interpenetration check reads.
     #[must_use]
     pub fn moved_stock(&self, world: &World) -> Vec<(String, Vec<Triangle>)> {
-        self.stock
-            .iter()
-            .filter_map(|m| {
-                let mesh = match &m.reshape {
-                    Some((_, (_, mesh))) => mesh.clone(),
-                    None => model::facets_of(world, &model::find_by_name(world, &m.name)?)?,
-                };
-                let at = m.after;
-                let tris = mesh
-                    .iter()
-                    .map(|t| Triangle::new(
-                        transform_point(t.a, at.pos, at.rot),
-                        transform_point(t.b, at.pos, at.rot),
-                        transform_point(t.c, at.pos, at.rot),
-                    ))
-                    .collect();
-                Some((m.name.clone(), tris))
-            })
-            .collect()
+        moved_stock(world, &self.stock)
     }
+}
+
+fn moved_stock(world: &World, stock: &[StockMove]) -> Vec<(String, Vec<Triangle>)> {
+    stock
+        .iter()
+        .filter_map(|m| {
+            let mesh = match &m.reshape {
+                Some((_, (_, mesh))) => mesh.clone(),
+                None => model::facets_of(world, &model::find_by_name(world, &m.name)?)?,
+            };
+            Some((m.name.clone(), mesh.iter().map(|t| crate::fixture_clash::place(*t, m.after)).collect()))
+        })
+        .collect()
 }
 
 /// Write one stock's placement and, when it was re-sized, its block.
@@ -273,15 +342,19 @@ fn write_stock(world: &World, name: &str, at: Location, block: Option<&(StockSha
 
 impl Command for MoveModel {
     fn apply(&self, world: &World) {
+        self.places.write(world, true);
         if let Some(entity) = model::find_by_name(world, &self.name) {
             model::set_transform(world, &entity, self.next);
         }
         for m in &self.stock {
             write_stock(world, &m.name, m.after, m.reshape.as_ref().map(|(_, after)| after));
         }
+        self.follow.apply(world);
     }
 
     fn invert(&self, world: &World) {
+        self.follow.invert(world);
+        self.places.write(world, false);
         if let Some(entity) = model::find_by_name(world, &self.name) {
             model::set_transform(world, &entity, self.prev);
         }

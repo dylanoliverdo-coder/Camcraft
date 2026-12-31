@@ -53,7 +53,9 @@ var machineGood = false;
 var refused = {};
 
 // ------------------------------------------------------------ helpers
-function has(v) { return v !== null && v !== undefined && isFinite(v); }
+// #5085 (the #3265 law): a number only - the global isFinite would read ""
+// as 0, true as 1 and "0x1A" as 26.
+function has(v) { return typeof v === "number" && isFinite(v); }
 // A coordinate keeps its decimal point, as the other wire posts write it.
 function fu(v) {
   var s = Number(inch ? v / 25.4 : v).toFixed(inch ? 4 : 3).replace(/0+$/, "");
@@ -75,10 +77,21 @@ function refuse(key, s) {
 }
 function who() { return opName ? "operation " + opName + ": " : ""; }
 // Grbl ends a comment at the first `)` and has no nesting; `;` starts a
-// line comment and `%` is a parser error. A name is cut to 48 characters.
-function plain(s) {
+// line comment, `%` is a parser error, and `!` / `~` are Grbl real-time
+// commands (feed hold / cycle start). A name is cut to 48 characters.
+// Grbl takes `?` (status report), `!` (feed hold), `~` (cycle start) and
+// each byte from 0x80 up (the extended real-time commands) out of the
+// serial stream at any position, also inside a comment (Grbl v1.1 wiki,
+// "Grbl v1.1 Commands", section "Real-time commands",
+// https://github.com/gnea/grbl/wiki/Grbl-v1.1-Commands). So text that a
+// comment writes loses `?`, `!` and `~` (each becomes a space), and each
+// character outside printable ASCII becomes `_`, never `?` (#5444).
+function rtFree(s) {
   return String(s === null || s === undefined ? "" : s)
-    .replace(/[()%;]/g, " ").replace(/[^\x20-\x7E]/g, "?").replace(/\s+/g, " ").trim();
+    .replace(/[?!~\s]/g, " ").replace(/[^\x20-\x7E]/g, "_");
+}
+function plain(s) {
+  return rtFree(s).replace(/[()%;]/g, " ").replace(/\s+/g, " ").trim();
 }
 function clean(s) {
   var t = plain(s);
@@ -86,7 +99,7 @@ function clean(s) {
 }
 function note(s) { block(["(" + plain(s) + ")"]); }
 // Program notes use this dialect without truncating the stated bound.
-function onComment(s) { note(commentText(s)); }
+function onComment(s) { note(commentText(rtFree(s))); }
 
 // ------------------------------------------------------------- machine
 function machineName() {
@@ -147,7 +160,11 @@ function onParameter(name, value) {
   }
   else if (name === "WireSide") side = clean(value);
   else if (name === "AfterOperation") afterOp = String(value);
-  else if (name === "WireTaper") taper = has(value) ? Number(value) : NaN;
+  else if (name === "WireTaper") {
+    taper = has(value) ? Number(value) : NaN;
+    // #5085: a taper that is no number is named as such, not as "is tapered".
+    if (taper !== taper) refuse("nfWireTaper" + opName, who() + "PARAM WireTaper is not a finite number (" + (value === null || value === undefined ? "null" : value === "" ? "an empty text" : clean(value)) + ") - refused, the G-EDM wire post writes no cut from it");
+  }
   else if (name === "WireFourAxis") fourAxis = clean(value);
   else if (name === "WireU" || name === "WireV") leaning = true;
   else if (name === "WireAngle") {
@@ -194,6 +211,8 @@ function onSection() {
   if (fourAxis !== "") {
     refuse("four" + opName, who() + "is a 4-axis cut - the G-EDM wire post writes a vertical 2-axis cut only (no U V words)");
     ok = false;
+  } else if (taper !== taper) {
+    ok = false; // refused by name in onParameter (#5085)
   } else if (taper !== 0) {
     refuse("taper" + opName, who() + "is tapered - the G-EDM wire post writes a vertical 2-axis cut only (no U V words)");
     ok = false;

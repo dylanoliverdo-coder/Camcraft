@@ -72,6 +72,7 @@ fn slot(a: (f64, f64), b: (f64, f64), width: f64, bottom: f64) -> OpParams {
         tilt: None,
         extend_start: 0.0,
         extend_end: 0.0,
+        floor_radius: 0.0,
         picks: Default::default(),
     }
 }
@@ -168,6 +169,29 @@ fn two_pocket_edges_give_a_slot_inside_the_pocket_and_undo_takes_it_back() {
     let back = op(&world, "S1");
     assert_eq!(back.src, SrcRef::Entity("part".into()));
     assert_eq!(ends(&back.params), (Point2::new(-20.0, 0.0), Point2::new(20.0, 0.0), 12.0));
+}
+
+#[test]
+fn a_geometry_pick_narrower_than_the_slot_tool_is_refused() {
+    let (world, mut h) = job();
+    let mut wide_tool = catalog().into_iter().find(|(n, _)| *n == TOOL).map(|(_, t)| t).expect("catalog");
+    wide_tool.diameter = 20.0;
+    h.execute(&world, AddTool::new(&world, "EM-WIDE", wide_tool).expect("20 mm tool"));
+    let source = SrcRef::Entity("part".into());
+    let typed = slot((-20.0, 0.0), (20.0, 0.0), 22.0, 10.0);
+    let create = CreateOperation::new(&world, "S1", "EM-WIDE", source.clone(), typed).expect("the tool fits the typed slot");
+    h.execute(&world, create);
+
+    let Err(err) = SetOperationGeometry::new(&world, "S1", long_edges(&world)) else {
+        panic!("a 20 mm tool must be refused on a 16 mm picked slot");
+    };
+    assert_eq!(
+        err.to_string(),
+        "invalid parameters: the tool 'EM-WIDE' is 20 mm wide and the slot is 16 mm wide: choose a tool of 16 mm or less"
+    );
+    let after = op(&world, "S1");
+    assert_eq!(after.src, source);
+    assert!((ends(&after.params).2 - 22.0).abs() < EPS);
 }
 
 #[test]

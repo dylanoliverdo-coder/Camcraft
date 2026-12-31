@@ -54,12 +54,14 @@ impl Macros {
         Ok(macros)
     }
 
-    pub(super) fn call(&mut self, script: &mut Script, number: u32, name: &str) -> Result<(), PostError> {
-        let changes = self.last_tool != Some(number);
+    /// `manual` (#7127): the tool is loaded by hand. The script gets it as
+    /// the third argument, and the changer macros are not written around it.
+    pub(super) fn call(&mut self, script: &mut Script, number: u32, name: &str, manual: bool) -> Result<(), PostError> {
+        let changes = self.last_tool != Some(number) && !manual;
         if changes {
             Self::emit(script, &self.before)?;
         }
-        script.call("onToolChange", &format!("{}, {}", json!(number), json!(name)))?;
+        script.call("onToolChange", &format!("{}, {}, {}", json!(number), json!(name), json!(manual)))?;
         if changes {
             Self::emit(script, &self.after)?;
         }

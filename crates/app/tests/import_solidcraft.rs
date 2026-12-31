@@ -5,7 +5,13 @@
 //! reader's own reason, and enters no history.
 //!
 //! Gate map (M4.4): covers camcraft_geometry::solidcraft,
-//! app::geometry::import, app::commands::import_model, app::mcp::tools.
+//! app::geometry::import, app::commands::import_model, app::mcp::tools,
+//! app::source_faces, app::commands::update_model,
+//! app::commands::repair_model, app::commands::delete_entity.
+
+// #3915: the SolidCraft face names beside a model's facets.
+#[path = "import_solidcraft/source_faces.rs"]
+mod source_faces;
 
 use std::path::{Path, PathBuf};
 
@@ -45,7 +51,7 @@ fn the_sample_design_imports_at_its_design_box() {
     assert!(graded.open.is_none(), "the machining mesh is watertight");
     assert!(graded.coarse_mm.is_none(), "meshed at the importer's chord cap");
     let cmd = ImportModel::new(&sample()).expect("the import command takes the sample");
-    assert_eq!(cmd.name, "solidcraft_for_beginners");
+    assert_eq!(cmd.name(), "solidcraft_for_beginners");
 }
 
 #[test]

@@ -80,6 +80,9 @@ apps:
   cli:
     command: camcraft-cli
     plugs: [home, network]
+  sim:
+    command: camcraft-sim
+    plugs: [home]
   post:
     command: post
     plugs: [home]

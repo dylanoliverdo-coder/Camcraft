@@ -22,8 +22,8 @@ pub enum Record {
     Param { name: String, value: Value },
     /// A verification warning attached to the path - the post gate's
     /// evidence, carried in the stream so CLI and in-app paths share
-    /// one source of truth.
-    Warn { text: String },
+    /// one source of truth. `info` (#5859) is its data, in memory only.
+    Warn { text: String, info: Option<super::engine::WarnInfo> },
     /// The tool block (`TOOL n name`).
     Tool { number: u32, name: String },
     /// A `SECTION`/`ENDSECTION` (legacy `START` ends no section; the
@@ -105,6 +105,18 @@ pub enum Record {
     /// hooks is refused by name - a cut posted without its torch is
     /// a dry run at best, and a mill post's spindle words at worst.
     Torch(super::cnc_torch::TorchRec),
+    /// A mark (#4587): made at the point the previous motion record
+    /// ends at, for the time the plasma header states. A script
+    /// without `onMark` is refused by name.
+    Mark,
+    /// A THC lock or a named signal (#4583): opened before the next
+    /// motion record or closed after the previous one, inside a lit
+    /// torch span. A script without its hooks is refused by name.
+    Signal(super::cnc_signal::SignalRec),
+    /// A torch dwell (#5053), seconds: the lit torch stands still at the
+    /// point the previous motion record ends at. A script without
+    /// `onTorchDwell` is refused by name.
+    TorchDwell(f64),
     /// The waterjet header of a section (#1882): abrasive on or off and
     /// the stated dwells (`cnc_jet`). It precedes the section's
     /// `SECTION`, and its properties hold until `ENDSECTION`.
@@ -255,7 +267,7 @@ impl Record {
         let pos = |x: f64, y: f64, z: f64| format!("({x:.3}, {y:.3}, {z:.3})");
         match self {
             Record::Param { name, .. } => format!("param {name}"),
-            Record::Warn { text } => format!("warning: {text}"),
+            Record::Warn { text, .. } => format!("warning: {text}"),
             Record::Tool { number, name } => format!("tool {number} · {name}"),
             Record::Section { begin: true } => "section".into(),
             Record::Section { begin: false } => "end section".into(),
@@ -317,6 +329,9 @@ impl Record {
             Record::Guard(g) => format!("probe protected move → {}", pos(g.to[0], g.to[1], g.to[2])),
             Record::Plasma(p) => p.label(),
             Record::Torch(t) => t.label(),
+            Record::Mark => "mark".to_owned(),
+            Record::Signal(g) => g.label(),
+            Record::TorchDwell(secs) => super::cnc_torch::dwell::label(*secs),
             Record::Waterjet(w) => w.label(),
             Record::Jet(j) => j.label(),
             Record::Found(f) => match f.set_wcs {
@@ -349,8 +364,19 @@ fn q(v: f64) -> String {
     if !v.is_finite() {
         return "nan".into();
     }
-    ((v * 1000.0).round() as i64).to_string()
+    milli_units(v).to_string()
 }
+
+fn milli_units(v: f64) -> i64 {
+    (v * 1000.0).round() as i64
+}
+
+/// A finite pose angle as it is read back from the serialized stream.
+pub(crate) fn lattice_angle(v: f64) -> f64 {
+    crate::cl::tilt_chain::lattice_angle(v)
+}
+
+pub use super::arc_start::is_unknown_arc_start_warning;
 
 /// The writer side: the stream as text, `records` in driver order. The
 /// canonical v1 spelling keys every coordinate (`X 1000`, spaced, as
@@ -358,11 +384,10 @@ fn q(v: f64) -> String {
 /// joined (`X1000`) and legacy positional forms.
 pub fn serialize(records: &[Record]) -> String {
     let mut s = String::from("; HSMW-CNC v1\n");
-    // The true position before each record (#3442): an arc's start, for
-    // the lattice law of `cnc_arc_lattice`. None where a record leaves it
-    // unknown here; an arc after it is written as it is.
-    let mut pos: Option<[f64; 3]> = None;
-    for r in records {
+    // The unrounded start for the lattice law (#3442). A probe leaves the
+    // actual position unknown until an absolute move (#4680).
+    let mut pos = super::arc_start::ArcStart::default();
+    for (index, r) in records.iter().enumerate() {
         match r {
             Record::Param { name, value } => {
                 let v = match value {
@@ -370,16 +395,22 @@ pub fn serialize(records: &[Record]) -> String {
                     Value::Number(n) if n.is_f64() => format!("{:.6}", n.as_f64().unwrap_or(0.0)),
                     other => other.to_string(),
                 };
+                pos.param(name, value.as_f64().or_else(|| num(v.trim()).ok()));
                 s.push_str(&format!("PARAM {name} {v}\n"));
             }
-            Record::Warn { text } => s.push_str(&format!("WARN {text}\n")),
+            Record::Warn { text, .. } => s.push_str(&format!("WARN {text}\n")),
             Record::Tool { number, name } => s.push_str(&format!("TOOL {number} {name}\n")),
             Record::Section { begin } => {
                 s.push_str(if *begin { "SECTION\n" } else { "ENDSECTION\n" });
             }
             Record::Move(m) => {
-                let short = super::cnc_arc_lattice::short_arc_on_lattice(pos, m);
-                pos = Some([m.x, m.y, m.z]);
+                let start = pos.start();
+                if m.center.is_some() && start.is_none() {
+                    s.push_str(&format!("WARN {}\n", super::arc_start::warning(index + 1)));
+                    continue;
+                }
+                let short = super::cnc_arc_lattice::short_arc_on_lattice(start, m);
+                pos.reach([m.x, m.y, m.z]);
                 let f = m
                     .feed
                     .map(|f| format!(" F {}", (f * 1000.0).round() as i64))
@@ -425,7 +456,7 @@ pub fn serialize(records: &[Record]) -> String {
                 }
             }
             Record::Cycle(c) => {
-                pos = Some([c.x, c.y, c.r_z]);
+                pos.reach([c.x, c.y, c.r_z]);
                 let f = c
                     .feed
                     .map(|f| format!(" F {}", (f * 1000.0).round() as i64))
@@ -476,20 +507,23 @@ pub fn serialize(records: &[Record]) -> String {
             Record::Thread(Some(t)) => s.push_str(&t.line()),
             Record::Thread(None) => s.push_str("THREAD END\n"),
             Record::Touch(t) => {
-                pos = None;
+                pos.probe();
                 s.push_str(&super::probe_rec::write_touch(t))
             }
             Record::Found(f) => s.push_str(&super::probe_rec::write_found(f)),
             Record::Retreat(r) => {
-                pos = None;
+                pos.probe();
                 s.push_str(&super::probe_rec::write_retreat(r))
             }
             Record::Guard(g) => {
-                pos = None;
+                pos.probe();
                 s.push_str(&super::probe_rec::write_guard(g))
             }
             Record::Plasma(p) => s.push_str(&p.line()),
             Record::Torch(t) => s.push_str(&t.line()),
+            Record::Mark => s.push_str("MARK\n"),
+            Record::Signal(g) => s.push_str(&g.line()),
+            Record::TorchDwell(secs) => s.push_str(&super::cnc_torch::dwell::write_line(*secs)),
             Record::Waterjet(w) => s.push_str(&w.line()),
             Record::Jet(j) => s.push_str(&j.line()),
         }
@@ -503,6 +537,10 @@ pub fn serialize(records: &[Record]) -> String {
 pub enum CncError {
     #[error("line {line}: {why}")]
     Syntax { line: usize, why: String },
+    /// #7999: a text field of a record holds a control character. A record
+    /// of the CL text is one line of printable text.
+    #[error("record {record}: {why}")]
+    Text { record: usize, why: String },
 }
 
 /// Split one word into (key, value-text): `X: 5`, `X=5`, or the joined
@@ -654,7 +692,12 @@ fn parse_cycle_rec(
             "Z" | "BZ" => r.bottom_z = n / 1000.0,
             "R" | "RZ" => r.r_z = n / 1000.0,
             "Q" | "PECK" => r.peck = n / 1000.0,
-            "P" | "DWELL" => r.dwell = n / 1000.0,
+            "P" | "DWELL" => {
+                if n < 0.0 {
+                    return Err(format!("cycle dwell {vtok:?} is negative"));
+                }
+                r.dwell = n / 1000.0;
+            }
             "F" => r.feed = Some(n / 1000.0),
             "ENTRY" => r.entry_z = n / 1000.0,
             "AT" => r.first_move = n.max(0.0) as usize,
@@ -669,6 +712,7 @@ pub fn parse(text: &str) -> Result<Vec<Record>, CncError> {
     let mut out = Vec::new();
     let mut move_idx = 0usize;
     let mut last_z = 0.0f64;
+    let mut known = super::arc_start::ArcStart::default();
     let mut in_section = false;
     for (lineno, raw) in text.lines().enumerate() {
         let line = raw.trim_end();
@@ -688,6 +732,7 @@ pub fn parse(text: &str) -> Result<Vec<Record>, CncError> {
             if let Some(c) = t.strip_prefix("CYCLE") {
                 let mut wit = c.split_whitespace().peekable();
                 let r = parse_cycle_rec(&mut wit, move_idx).map_err(fail)?;
+                known.param("StartZ", None); // a legacy cycle marker may be interleaved later
                 out.push(Record::Cycle(r));
                 continue;
             }
@@ -700,6 +745,21 @@ pub fn parse(text: &str) -> Result<Vec<Record>, CncError> {
             }
             if let Some(w) = t.strip_prefix("TORCH ") {
                 out.push(Record::Torch(super::cnc_torch::parse_torch(w).map_err(fail)?));
+                continue;
+            }
+            if t.split_whitespace().next() == Some("MARK") {
+                if t != "MARK" {
+                    return Err(fail("MARK takes no words".into()));
+                }
+                out.push(Record::Mark);
+                continue;
+            }
+            if let Some(g) = super::cnc_signal::SignalRec::parse(t).map_err(fail)? {
+                out.push(Record::Signal(g));
+                continue;
+            }
+            if let Some(secs) = super::cnc_torch::dwell::parse_secs(t).map_err(fail)? {
+                out.push(Record::TorchDwell(secs));
                 continue;
             }
             // #1882: the waterjet records, read in both spellings.
@@ -727,7 +787,9 @@ pub fn parse(text: &str) -> Result<Vec<Record>, CncError> {
                 if parts.is_empty() {
                     return Err(fail("PARAM needs a name and a value".into()));
                 }
-                out.push(Record::Param { name: name.into(), value: param_value(&parts.join(" ")) });
+                let value = param_value(&parts.join(" "));
+                known.param(name, value.as_f64());
+                out.push(Record::Param { name: name.into(), value });
             }
             "WARN" => {
                 let Some(text) = line.strip_prefix("WARN") else {
@@ -737,7 +799,7 @@ pub fn parse(text: &str) -> Result<Vec<Record>, CncError> {
                 if text.is_empty() {
                     return Err(fail("WARN needs text".into()));
                 }
-                out.push(Record::Warn { text: text.into() });
+                out.push(Record::warn(text));
             }
             "TOOL" => {
                 let Some(n) = it.next() else {
@@ -779,6 +841,7 @@ pub fn parse(text: &str) -> Result<Vec<Record>, CncError> {
                     Err(_) => return Err(fail("START needs numbers".into())),
                 };
                 last_z = nums.last().map_or(0.0, |v| v / 1000.0);
+                known.param("StartZ", (nums.len() == 3).then_some(last_z));
             }
             "Rapid" | "Feed" | "Plunge" | "Arc" => {
                 let mut ccw = false;
@@ -841,7 +904,21 @@ pub fn parse(text: &str) -> Result<Vec<Record>, CncError> {
                 let (Some(x), Some(y)) = (x, y) else {
                     return Err(fail("move needs at least X and Y".into()));
                 };
-                let z = z.unwrap_or(last_z);
+                let z = match z {
+                    Some(stated) => {
+                        known.reach([x, y, stated]);
+                        stated
+                    }
+                    None if tilted => known.known_z().ok_or_else(|| fail("rotary move without Z or a known modal Z".into()))?,
+                    None => {
+                        // An unposed legacy move keeps its old endpoint. A synthetic
+                        // Z there does not establish a Z for a later indexed move.
+                        if known.known_z() != Some(last_z) {
+                            known.param("StartZ", None);
+                        }
+                        last_z
+                    }
+                };
                 last_z = z;
                 // The center pair names the plane (M11.2 A): exactly
                 // two of I J K, or none. One alone, or all three, is
@@ -880,6 +957,7 @@ pub fn parse(text: &str) -> Result<Vec<Record>, CncError> {
             }
             "CYCLE" => {
                 let r = parse_cycle_rec(&mut it, move_idx).map_err(fail)?;
+                known.param("StartZ", None); // the cycle returns to its own plane
                 out.push(Record::Cycle(r));
                 in_section = true;
             }
@@ -1017,18 +1095,21 @@ pub fn parse(text: &str) -> Result<Vec<Record>, CncError> {
             }
             "TOUCH" => {
                 let t = super::probe_rec::parse_touch(&mut it).map_err(fail)?;
+                known.probe();
                 out.push(Record::Touch(t));
                 move_idx += 1;
                 in_section = true;
             }
             "RETREAT" => {
                 let r = super::probe_rec::parse_retreat(&mut it).map_err(fail)?;
+                known.probe();
                 out.push(Record::Retreat(r));
                 move_idx += 1;
                 in_section = true;
             }
             "GUARD" => {
                 let g = super::probe_rec::parse_guard(&mut it).map_err(fail)?;
+                known.probe();
                 out.push(Record::Guard(g));
                 move_idx += 1;
                 in_section = true;
@@ -1041,6 +1122,20 @@ pub fn parse(text: &str) -> Result<Vec<Record>, CncError> {
                     Record::Torch(super::cnc_torch::parse_torch(words).map_err(fail)?)
                 });
             }
+            "MARK" => {
+                if line.trim() != "MARK" {
+                    return Err(fail("MARK takes no words".into()));
+                }
+                out.push(Record::Mark);
+            }
+            "DWELL" => match super::cnc_torch::dwell::parse_secs(line).map_err(fail)? {
+                Some(secs) => out.push(Record::TorchDwell(secs)),
+                None => return Err(fail("DWELL is not a dwell record".into())),
+            },
+            "THC" | "SIGNAL" => match super::cnc_signal::SignalRec::parse(line).map_err(fail)? {
+                Some(g) => out.push(Record::Signal(g)),
+                None => return Err(fail(format!("{head} is not a signal record"))),
+            },
             "WATERJET" | "JET" => {
                 let words = line.trim_start()[head.len()..].trim_start();
                 out.push(if head == "WATERJET" {

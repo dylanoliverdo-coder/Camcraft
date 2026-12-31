@@ -14,7 +14,7 @@ var floor = pockets.features[0].floor;
 cam.call("add_operation", {
   kind: "2D Adaptive", name: "Adaptive rough", tool: "EM-0600-4FL", source: "adaptive-pocket",
   params: {
-    stepover: 1.0, stock_to_leave: 0.5,
+    stock_to_leave: 0.5,
     clearance_z: 27.0, top_z: 12.0, bottom_z: 6.5, stepdown: 3.0,
     feed: 800.0, plunge_feed: 200.0, climb: true,
     entry: "helix", helix_radius: 1.0, optimal_load: 0.1464466094067262
@@ -26,7 +26,7 @@ cam.call("set_operation_geometry", {
 cam.call("add_operation", {
   kind: "2D Pocket", name: "Pocket finish", tool: "EM-0600-4FL", source: "adaptive-pocket",
   params: {
-    stepover: 2.0, stock_to_leave: 0.0,
+    stock_to_leave: 0.0,
     clearance_z: 27.0, top_z: 12.0, bottom_z: 6.0, stepdown: 3.0,
     feed: 800.0, plunge_feed: 200.0, climb: true,
     strategy: "offset_rings", entry: "helix", helix_radius: 1.0

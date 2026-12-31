@@ -45,6 +45,7 @@ fn faced_brick(coarse_mm: Option<f64>) -> World {
 /// A Face op that finishes the stock top exactly.
 fn face_op() -> OpParams {
     OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         tilt: None,
         stepover: 3.0,
@@ -136,8 +137,8 @@ fn the_edge_gap_step_file_opened_at_reduced_accuracy_posts_a_face_with_the_note(
     // 0.02 mm limit (PR #2994). Before #2996 no program could post on it.
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/models/edge_gap/edge_gap_018_stated_010.step");
     let cmd = ImportModel::new(&path).expect("imports at reduced accuracy");
-    assert!(cmd.coarse_mm.is_some_and(|c| (c - WIDE).abs() < 1e-12), "{:?}", cmd.coarse_mm);
-    assert!(cmd.file_tolerance, "the file tolerance, not the budget, set this chord");
+    assert!(cmd.coarse_mm().is_some_and(|c| (c - WIDE).abs() < 1e-12), "{:?}", cmd.coarse_mm());
+    assert!(cmd.file_tolerance(), "the file tolerance, not the budget, set this chord");
     let world = new_world();
     let mut h = History::default();
     h.execute(&world, cmd.renamed("gap"));

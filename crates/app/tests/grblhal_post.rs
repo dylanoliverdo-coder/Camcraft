@@ -19,6 +19,9 @@ use camcraft_app::post::{engine, machine};
 use serde_json::{Value, json};
 use std::path::Path;
 
+#[path = "grblhal_post/indexed.rs"]
+mod indexed;
+
 const STREAM: &str = "PARAM ClearancePlane 15\nPARAM StockZTop 0\nPARAM SpindleSpeed 8000\nTOOL 3 EM6\nSECTION\nRapid X 0 Y 0 Z 5000\nFeed X 10000 Y 0 Z -1000 F 500000\nENDSECTION\n\
                       PARAM ClearancePlane 15\nPARAM SpindleSpeed 6000\nTOOL 4 DRILL5\nSECTION\nCYCLE DRILL X 20000 Y 5000 Z -3000 R 2000 P 1500 F 100000\nENDSECTION\n";
 

@@ -1,6 +1,6 @@
 //! The plain-value input of the stock removal kernel (#2627, GPU stock
-//! sim S2) and its CPU law: the per-cell cut of a ball or an upright
-//! flat end mill on one linear chord, in f32, folded with the max law
+//! sim S2) and its CPU law: the per-cell cut of the upright kernel
+//! tools on one linear chord, in f32, folded with the max law
 //! on order-preserving keys into a dense z-major lattice.
 //!
 //! Provenance: a copy, operation for operation, of the f32 cut twin of
@@ -37,12 +37,6 @@ pub const MAX_CUT_TEXELS: usize = 1 << 23;
 /// square inside the f32 range, so no distance overflows.
 pub const MAX_CUT_COORD: f32 = 1.0e6;
 
-/// Golden-section iterations (the twin's and the f64 law's count).
-const GS_ITERS: u32 = 32;
-
-/// (sqrt(5) - 1) / 2 in f32 (the twin's value).
-const PHI: f32 = 0.618_034;
-
 /// The dense lattice: `dims` cells a side, edge `cell`, claim cap `cap`.
 /// Texel `(x, y, z)` is slot `(z * dims[1] + y) * dims[0] + x`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,21 +46,54 @@ pub struct CutGrid {
     pub cap: f32,
 }
 
+/// The tool codes of [`CutItem::kind`], the twin's `KIND_*` (#2628).
+pub const KIND_FLAT: u32 = 0;
+pub const KIND_BALL: u32 = 1;
+pub const KIND_TAPER: u32 = 2;
+pub const KIND_DRILL: u32 = 3;
+pub const KIND_BULL: u32 = 4;
+pub const KIND_SHANKED: u32 = 5;
+pub const KIND_DOVE: u32 = 6;
+pub const KIND_LATHE: u32 = 7;
+
+/// The most vertices of a turning item's hull (the twin's
+/// `LATHE_HULL_MAX`).
+pub const CUT_HULL_MAX: usize = 10;
+
+/// The upright tool axis.
+pub const CUT_UP: [f32; 3] = [0.0, 0.0, 1.0];
+
 /// One unit of kernel work: one chord against one brick.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CutItem {
-    /// Chord start, relative to the brick origin (ball: the center
-    /// path; flat: the tip path).
+    /// Chord start, relative to the brick origin (ball and shanked
+    /// ball: the center path; the others: the tip path).
     pub a: [f32; 3],
     /// Chord end, relative to the brick origin.
     pub b: [f32; 3],
     /// Tool radius.
     pub r: f32,
-    /// Flank length up +Z (flat only; `0` for the ball).
+    /// Flank length up +Z (flat, drill, bull; `0` for the others).
     pub flank: f32,
     /// The claim margin that keeps the f32 cut under the f64 cut.
     pub margin: f32,
-    pub ball: bool,
+    /// The tool: one of the `KIND_*` codes (#2628; the twin's).
+    pub kind: u32,
+    /// Cotangent of the half angle (taper, drill); `0` otherwise.
+    pub cot: f32,
+    /// Corner radius (bull); `0` otherwise.
+    pub corner: f32,
+    /// Shank length above the center (shanked ball); `0` otherwise.
+    pub shank: f32,
+    /// The unit tool axis (#2628 S4): exactly [`CUT_UP`] upright, which
+    /// keeps the upright laws bit for bit. A turning item's spindle
+    /// direction; its `a` is then the spindle's point nearest the brick.
+    pub axis: [f32; 3],
+    /// A turning item's swept hull in (radius, station) about `a`
+    /// (#2628, the twin's `cut_twin_lathe`); zero for every other tool.
+    pub hull: [[f32; 2]; CUT_HULL_MAX],
+    /// How many of `hull` are vertices; `0` for every other tool.
+    pub hull_n: u32,
     /// The brick origin's lattice offset in cells (may be negative
     /// when the brick starts before the lattice).
     pub base: [i32; 3],
@@ -114,14 +141,60 @@ impl CutItem {
             return Err(bad(format!("item {n} has a chord endpoint that is not finite or past {MAX_CUT_COORD} mm")));
         }
         let size_ok = |v: f32| v.is_finite() && v <= MAX_CUT_COORD;
-        if !(size_ok(self.r) && self.r > 0.0 && size_ok(self.flank) && self.flank >= 0.0) {
+        // a turning item's `r` is its footprint's dilation: a sharp blade
+        // or a thread has none
+        let r_ok = self.r > 0.0 || (self.kind == KIND_LATHE && self.r == 0.0);
+        if !(size_ok(self.r) && r_ok && size_ok(self.flank) && self.flank >= 0.0) {
             return Err(bad(format!("item {n} has the radius {} and flank {}: not a tool size", self.r, self.flank)));
         }
         if !(size_ok(self.margin) && self.margin >= 0.0) {
             return Err(bad(format!("item {n} has the margin {}: not a finite non-negative value", self.margin)));
         }
-        if !self.ball && self.flank <= 0.0 {
-            return Err(bad(format!("item {n} is a flat end mill with no flank")));
+        let extra_ok = [self.cot, self.corner, self.shank].iter().all(|v| size_ok(*v) && *v >= 0.0);
+        if !extra_ok {
+            return Err(bad(format!("item {n} has the cot {}, corner {} and shank {}: not tool sizes", self.cot, self.corner, self.shank)));
+        }
+        let len2: f32 = self.axis.iter().map(|v| v * v).sum();
+        if !(self.axis.iter().all(|v| v.is_finite()) && (len2 - 1.0).abs() <= 1e-5) {
+            return Err(bad(format!("item {n} has the axis {:?}: not a unit direction", self.axis)));
+        }
+        match self.kind {
+            KIND_FLAT if self.flank <= 0.0 => return Err(bad(format!("item {n} is a flat end mill with no flank"))),
+            KIND_TAPER | KIND_DRILL if self.cot <= 0.0 => return Err(bad(format!("item {n} is a taper or drill with no cone"))),
+            KIND_DRILL if self.flank <= 0.0 => return Err(bad(format!("item {n} is a drill with no flute"))),
+            KIND_BULL if !(self.corner > 0.0 && self.corner <= self.r && self.corner <= self.flank) => {
+                return Err(bad(format!(
+                    "item {n} is a bull nose whose corner {} does not fit its radius {} and flank {}",
+                    self.corner, self.r, self.flank
+                )));
+            }
+            KIND_SHANKED if self.shank <= 0.0 => return Err(bad(format!("item {n} is a shanked ball with no shank"))),
+            // the rules of `field_solid::tool_kind`: the corner arc ends
+            // under the flank's top, and the head's top radius, its corner
+            // arc included (a rounded head is wider at the top than the
+            // sharp cone of the same slope), stays open
+            KIND_DOVE
+                if !(self.flank > 0.0
+                    && self.corner <= self.r
+                    && self.corner * (1.0 + self.cot / 1.0_f32.hypot(self.cot)) <= self.flank + 1e-6
+                    && self.r - self.corner + self.corner * (1.0_f32.hypot(self.cot) + self.cot) - self.flank * self.cot > 0.0) =>
+            {
+                return Err(bad(format!(
+                    "item {n} is a dovetail of radius {}, slope {}, corner {} and flank {}: not a head that narrows to a top",
+                    self.r, self.cot, self.corner, self.flank
+                )));
+            }
+            KIND_LATHE
+                if !((1..=CUT_HULL_MAX as u32).contains(&self.hull_n)
+                    && self.hull.iter().flatten().all(|v| v.is_finite() && v.abs() <= MAX_CUT_COORD)) =>
+            {
+                return Err(bad(format!(
+                    "item {n} is a turning chord with {} hull vertices: not 1 to {CUT_HULL_MAX} finite points",
+                    self.hull_n
+                )));
+            }
+            KIND_FLAT | KIND_BALL | KIND_TAPER | KIND_DRILL | KIND_BULL | KIND_SHANKED | KIND_DOVE | KIND_LATHE => {}
+            k => return Err(bad(format!("item {n} has the tool code {k}: not a tool the kernel cuts"))),
         }
         for (a, dim) in dims.into_iter().enumerate() {
             let (lo, hi) = (self.lo[a], self.hi[a]);
@@ -172,7 +245,12 @@ pub(crate) fn slot(it: &CutItem, l: [u32; 3], dims: [u32; 3]) -> Option<usize> {
 #[must_use]
 pub fn cell_cut(it: &CutItem, l: [u32; 3], grid: &CutGrid) -> Option<f32> {
     let q = l.map(|v| (v as f32 + 0.5) * grid.cell);
-    let d = if it.ball { ball_dist(it, q) } else { flat_dist(it, q) };
+    let d = match it.kind {
+        KIND_BALL => crate::cut_dist::ball_dist(it, q),
+        KIND_SHANKED => crate::cut_dist::shanked_dist(it, q),
+        KIND_LATHE => crate::cut_dist::lathe_dist(it, q),
+        _ => crate::cut_dist::swept_dist(it, q),
+    };
     let phi = d + it.margin;
     if !phi.is_finite() || phi >= grid.cap {
         return None;
@@ -235,71 +313,6 @@ fn fold(input: &CutInput, mut keys: Vec<u32>) -> Result<Vec<f32>, String> {
         }
     }
     Ok(keys.into_iter().map(from_ordered_bits).collect())
-}
-
-fn ball_dist(it: &CutItem, q: [f32; 3]) -> f32 {
-    let d = sub(it.b, it.a);
-    let v = sub(q, it.a);
-    let dd = dot(d, d);
-    let t = if dd > 0.0 { (dot(v, d) / dd).clamp(0.0, 1.0) } else { 0.0 };
-    let w = [v[0] - t * d[0], v[1] - t * d[1], v[2] - t * d[2]];
-    dot(w, w).sqrt() - it.r
-}
-
-fn flat_dist(it: &CutItem, q: [f32; 3]) -> f32 {
-    let d = sub(it.b, it.a);
-    let at = |t: f32| pose(it, [it.a[0] + t * d[0], it.a[1] + t * d[1], it.a[2] + t * d[2]], q);
-    if d[2] == 0.0 {
-        let dd = d[0] * d[0] + d[1] * d[1];
-        let t = ((q[0] - it.a[0]) * d[0] + (q[1] - it.a[1]) * d[1]) / dd;
-        return at(if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 });
-    }
-    if d[0] == 0.0 && d[1] == 0.0 {
-        let t = (q[2] - it.a[2] - 0.5 * it.flank) / d[2];
-        return at(if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 });
-    }
-    let (mut lo, mut hi) = (0.0f32, 1.0f32);
-    let mut c = hi - PHI * (hi - lo);
-    let mut e = lo + PHI * (hi - lo);
-    let mut fc = at(c);
-    let mut fe = at(e);
-    for _ in 0..GS_ITERS {
-        if fc < fe {
-            hi = e;
-            e = c;
-            fe = fc;
-            c = hi - PHI * (hi - lo);
-            fc = at(c);
-        } else {
-            lo = c;
-            c = e;
-            fc = fe;
-            e = lo + PHI * (hi - lo);
-            fe = at(e);
-        }
-    }
-    fc.min(fe)
-}
-
-fn pose(it: &CutItem, t: [f32; 3], q: [f32; 3]) -> f32 {
-    let (x, y, zl) = (q[0] - t[0], q[1] - t[1], q[2] - t[2]);
-    let rho = (x * x + y * y).sqrt();
-    let (e1, e2, e3) = (rho - it.r, -zl, zl - it.flank);
-    let m = e1.max(e2).max(e3);
-    if m > 0.0 {
-        let (p1, p2, p3) = (e1.max(0.0), e2.max(0.0), e3.max(0.0));
-        (p1 * p1 + p2 * p2 + p3 * p3).sqrt()
-    } else {
-        m
-    }
-}
-
-fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 /// The order-preserving key of an f32 (a negative flips every bit, a

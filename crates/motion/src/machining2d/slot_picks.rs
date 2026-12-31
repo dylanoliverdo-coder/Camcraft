@@ -15,6 +15,7 @@ use crate::path_picks::{PathPicks, PickRole};
 
 use super::face::{GenError, band};
 use super::slots::SlotParams;
+use super::trochoid_slot::TrochoidParams;
 
 /// Two distances this near are the same distance (mm): a pick there
 /// names no end.
@@ -57,8 +58,9 @@ pub fn picked_ends(a: Point2, b: Point2, p: &SlotParams, picks: &PathPicks) -> R
     }
     let starts_at_a = p.climb;
     let stops_at_a = p.climb != ((rows - 1) % 2 == 0);
-    let start = nearest_is_a(a, b, h, p, picks, PickRole::Start)?;
-    let exit = nearest_is_a(a, b, h, p, picks, PickRole::Exit)?;
+    let reach = p.tool_diameter * 1.5 + p.stock_to_leave;
+    let start = nearest_is_a(a, b, h, reach, picks, PickRole::Start)?;
+    let exit = nearest_is_a(a, b, h, reach, picks, PickRole::Exit)?;
     let swap = match (start, exit) {
         (Some(at_a), _) => at_a != starts_at_a,
         (None, Some(at_a)) => at_a != stops_at_a,
@@ -80,10 +82,41 @@ pub fn picked_ends(a: Point2, b: Point2, p: &SlotParams, picks: &PathPicks) -> R
     Ok((from, to))
 }
 
+/// Whether the trochoid's bore belongs at the authored end A.
+/// The cap belongs at the other end. Read the picks in model XY.
+pub fn trochoidal_slot_starts_at_a(a: Point2, b: Point2, p: &TrochoidParams, picks: &PathPicks) -> Result<bool, GenError> {
+    if picks.is_empty() {
+        return Ok(true);
+    }
+    if let Some(why) = picks.refusal() {
+        return Err(GenError::Invalid(why));
+    }
+    p.validate()?;
+    let len = ((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt();
+    if !len.is_finite() || len <= 1e-9 {
+        return Err(GenError::Invalid("trochoidal slot: the centre line needs two distinct, finite points".into()));
+    }
+    let h = p.band()?;
+    let reach = p.tool_diameter * 1.5 + p.stock_to_leave;
+    let start = nearest_is_a(a, b, h, reach, picks, PickRole::Start)?;
+    let exit = nearest_is_a(a, b, h, reach, picks, PickRole::Exit)?;
+    if let (Some(start_at_a), Some(exit_at_a), Some(q)) = (start, exit, picks.first(PickRole::Exit))
+        && start_at_a == exit_at_a
+    {
+        let (from, to) = if start_at_a { (a, b) } else { (b, a) };
+        let (from_name, to_name) = if start_at_a { ("A", "B") } else { ("B", "A") };
+        return Err(GenError::Invalid(format!(
+            "exit point ({:.3}, {:.3}) selects end {from_name}, where the trochoidal slot starts at ({:.3}, {:.3}). Pick the opposite end {to_name} ({:.3}, {:.3}), or clear the start or exit point",
+            q.xy.x, q.xy.y, from.x, from.y, to.x, to.y
+        )));
+    }
+    Ok(start.or_else(|| exit.map(|at_a| !at_a)).unwrap_or(true))
+}
+
 /// Is `a` the slot end nearest the pick of `role`? `Ok(None)` without
 /// that pick. Refused by name where the pick is out of reach of the
 /// cutter path or names no end.
-fn nearest_is_a(a: Point2, b: Point2, h: f64, p: &SlotParams, picks: &PathPicks, role: PickRole) -> Result<Option<bool>, GenError> {
+fn nearest_is_a(a: Point2, b: Point2, h: f64, lim: f64, picks: &PathPicks, role: PickRole) -> Result<Option<bool>, GenError> {
     let Some(q) = picks.first(role).map(|k| k.xy) else {
         return Ok(None);
     };
@@ -94,7 +127,6 @@ fn nearest_is_a(a: Point2, b: Point2, h: f64, p: &SlotParams, picks: &PathPicks,
     let (dx, dy) = (b.x - a.x, b.y - a.y);
     let t = (((q.x - a.x) * dx + (q.y - a.y) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
     let off = (dist(Point2::new(a.x + t * dx, a.y + t * dy)) - h).max(0.0);
-    let lim = p.tool_diameter * 1.5 + p.stock_to_leave;
     if off.is_nan() || off > lim {
         return Err(GenError::Invalid(format!(
             "{at} is {off:.3} mm from the slot's cutter path, farther than the {lim:.3} mm a {what} point \

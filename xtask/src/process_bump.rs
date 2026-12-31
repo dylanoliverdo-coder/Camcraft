@@ -1,5 +1,5 @@
 //! `cargo xtask process-bump`: the one writer of `.claude/PROCESS_VERSION` (#1153). Process PRs no
-//! longer carry the bump; the merging session runs this after a merge batch that changed process files.
+//! longer carry the bump; the merger runs this after a merge batch that changed process files.
 //! Provenance: our own process law (AGENTS.md "Process changes bump PROCESS_VERSION").
 
 use std::path::Path;

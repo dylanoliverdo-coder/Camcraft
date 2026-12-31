@@ -5,6 +5,8 @@ description: Decide if a claim on a NeoTech/Camcraft issue is live, stale, withd
 
 # issue-claims - who holds an issue, and when it is free again
 
+Read first: `docs/process/issues.md` (AGENTS.md **Process layers**).
+
 The rules are in AGENTS.md: "Claim before any code", "A claim comment is a
 claim", "A claim must be live", "`needs-research` is research, not code".
 This skill has the steps and the fixed texts. If the two disagree, AGENTS.md
@@ -21,6 +23,10 @@ Never change the labels of a `P?` issue, stale claim or not. Report it to
 the maintainer.
 
 ## 1. Check before you claim
+
+For branch writers and PR reviewers, also read the shared
+[ownership guard](references/ownership.md). The dispatch skills use its
+public records; the claim lifetime and release rules below still apply.
 
 1. `gh issue view N --comments`.
 2. Find the newest claim line and its author.
@@ -114,8 +120,8 @@ takes it for code.
 2. Answer the open questions in issue comments: the research and the
    recorded decisions.
 3. File the sub-issues. Each has one `P*`, one `effort:*`, `area:*`,
-   `source:agent` (when an agent files it), a "Done means" line and "Part of
-   #N".
+   `source:agent` (when an agent files it), a "Done means" line, a section
+   `## Tests` (**Each issue names its tests**) and "Part of #N".
 4. Link the sub-issues from the umbrella issue.
 5. When each sub-issue is filed, remove `needs-research` and close the
    umbrella with a comment that names them. Do not keep it open: Pick must

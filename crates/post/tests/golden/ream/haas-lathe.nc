@@ -1,0 +1,20 @@
+(synthetic program, posted for syntax conformance)
+%
+O00001
+(HAAS LATHE)
+(OPERATION: Ream - G54)
+(T0303 REAMER 8H7 - D8)
+T0303
+G00 G18 G21 G40 G80 G99 G172
+G54
+G97 S400 M03
+G00 X0. Z10.
+G00 X0. Z2.
+G85 X0. Z-12. R2. F0.375
+G80
+G00 X0. Z10.
+M05
+G28 U0
+G28 W0
+M30
+%

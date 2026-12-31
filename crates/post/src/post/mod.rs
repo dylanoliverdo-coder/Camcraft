@@ -1,12 +1,10 @@
 //! Post processing: the engine core of our CPS architecture.
-//!
 //! Provenance: three file roles and a lifecycle-hook architecture
 //! specced from Autodesk's published post-processor documentation
 //! (behavior only, never text, per the Clean-Room Protocol) - the
 //! `.cps` script, the `.mch` machine, and our own intermediate, all
 //! consumed by this Rust engine (a from-scratch boa_engine host; no
-//! vendor binary or code is involved). Formats:
-//! `docs/CNC-INTERMEDIATE.md`.
+//! vendor binary or code is involved). Formats: `docs/CNC-INTERMEDIATE.md`.
 //!
 //! Hook coverage, honestly stated (M3.3 A): the driver calls
 //! `onParameter`+`onSpindleSpeed` for `PARAM`s (the spindle word is
@@ -27,47 +25,82 @@
 //! as an undersize part.
 
 mod after_op;
+mod deep_chain;
+pub mod arc_start;
 pub mod cnc;
+pub mod cnc_line;
 pub mod cnc_arc_lattice;
 pub mod cnc_thread;
+pub mod cnc_signal;
 pub mod cnc_torch;
 pub mod cnc_jet;
 mod coolant;
 pub mod dialect;
 pub mod end_units;
 pub mod engine;
+mod example_condition;
 pub mod explain;
+pub mod swallow;
 mod fine_bore;
 pub mod g93;
+pub mod heidenhain_dialect;
+mod heidenhain_profiles;
 pub mod invert;
 pub mod js;
 mod js_host;
 mod line_ending;
 pub mod preview;
+pub mod snippets;
 pub mod machine;
 mod machine_rotary;
 mod machine_installation;
 mod machine_travel;
+mod manual_change;
 pub mod nose_tip;
 pub mod options;
 mod options_parse;
+pub mod probe_log;
 pub mod probe_rec;
+mod probe_size;
 mod program_bounds;
+mod program_lines;
 mod program;
 mod tool_change;
+mod tool_number;
+mod manual_load;
+mod pallet;
+pub mod trunnion_config;
+mod trunnion_dogleg;
+mod trunnion_frame;
+// The fixture track (`kinematics::turning_chain`, #1973) reads the pass's
+// options and pose test, so the module is crate-visible.
+pub(crate) mod trunnion_ik;
+mod trunnion_opening;
+pub mod trunnion_mount;
+mod head_tilt; // #9864
+mod rotary_a; // #8076
 pub mod rotary_cap;
+pub mod arc_fit;
 pub mod arc_guard;
+pub mod cut_resume;
+mod repeat_move;
 pub mod section_mode;
+pub mod table_station;
+pub mod tap_chip_break;
+pub mod tap_hand;
+pub mod tilt_chain;
 mod upright_after_tilt;
 pub mod work_offset;
 pub mod units;
 pub mod wcs_flip;
 pub mod wcs_rotate;
+pub mod wire_offset;
 
 pub use after_op::AfterOperation;
 pub use coolant::CoolantMode;
-pub use engine::{LineInfo, PostOutput, TraceBlock};
+pub use engine::{LineInfo, PostOutput, PostWarning, TraceBlock, WarnInfo};
 pub use js::ProgramId;
+pub use tap_hand::ask_reverse_spindle;
 pub use section_mode::{read_section_mode, set_section_mode, SectionMode, SectionModeError};
 
 use crate::cl::{MoveKind, Toolpath};
@@ -108,6 +141,10 @@ pub struct Dump<'a> {
     pub tool_number: u32,
     pub tool_name: &'a str,
     pub tool_diameter: f64,
+    /// #7127: the tool is loaded by hand, never by the changer. True
+    /// writes `PARAM ToolManualLoad 1` right before `TOOL`; false writes
+    /// nothing, so every other stream stays byte-identical.
+    pub tool_manual_load: bool,
     /// Commentary only (#257): the op's kind, its setup's name, the
     /// tool's kind and corner radius - read by the scripts' program
     /// comments, never by motion. Empty / 0 writes no PARAM.
@@ -115,8 +152,12 @@ pub struct Dump<'a> {
     pub setup_name: &'a str,
     pub tool_kind: &'a str,
     pub tool_corner_r: f64,
-    /// A flat taper's physical tip diameter in mm and included angle in degrees.
-    pub tool_flat_tip: Option<(f64, f64)>,
+    /// Commentary too (#3372): a tip-formed taper's tip form ("flat",
+    /// "ball") and flat tip diameter (mm), a form mill's preset name.
+    /// Empty / 0 writes no PARAM.
+    pub tool_tip_form: &'a str,
+    pub tool_tip_diameter: f64,
+    pub tool_form_preset: &'a str,
     /// Commentary too (#630): the lathe tool orientation the section's
     /// moves were converted for ([`nose_tip`]) - the code the operator
     /// touches the tool off by. None writes no PARAM.
@@ -140,6 +181,13 @@ pub struct Dump<'a> {
     /// `PARAM WcsFlip` with the letters; none writes nothing, so every
     /// stream of an unflipped setup stays byte-identical.
     pub wcs_flip: [bool; 3],
+    /// The setup's part turn (#326 alignment): the 3x3 rotation row by
+    /// row, then its translation, both document frame to setup frame.
+    /// `Some` only for a turned setup: it writes `PARAM PartTurn` and
+    /// `PARAM PartShift`, so a trunnion post can index the table to the
+    /// very turn the toolpaths were made on. `None` writes nothing, so
+    /// every stream of an unturned setup stays byte-identical.
+    pub part_turn: Option<[f64; 12]>,
     /// Stock bounds in mm: left, right, front, back (XY), plus top Z.
     pub stock: [f64; 4],
     pub stock_top_z: f64,
@@ -151,8 +199,8 @@ pub struct Dump<'a> {
     /// None writes no PARAM, so a mill stream stays as it was.
     pub stock_turn_radius: Option<f64>,
     /// Verification warnings attached to the path (the gate's
-    /// evidence, riding the stream).
-    pub warnings: Vec<String>,
+    /// evidence, riding the stream), each with its data (#5859).
+    pub warnings: Vec<engine::PostWarning>,
     /// Bar-feeder signals (M5.2 G.2): `part_load` is Some(advance)
     /// when the op's setup feeds a new bar (the advance stands it
     /// out that many mm; 0 is the act alone), and `part_unload`
@@ -231,11 +279,14 @@ impl<'a> Default for Dump<'a> {
             tool_number: 0,
             tool_name: "",
             tool_diameter: 0.0,
+            tool_manual_load: false,
             op_kind: "",
             setup_name: "",
             tool_kind: "",
             tool_corner_r: 0.0,
-            tool_flat_tip: None,
+            tool_tip_form: "",
+            tool_tip_diameter: 0.0,
+            tool_form_preset: "",
             tool_orientation: None,
             rpm: 0.0,
             clearance_z: 0.0,
@@ -246,6 +297,7 @@ impl<'a> Default for Dump<'a> {
             wcs_yaw: None,
             wcs_rotation_control: false,
             wcs_flip: [false; 3],
+            part_turn: None,
             stock: [0.0; 4],
             stock_top_z: 0.0,
             stock_bottom_z: None,
@@ -264,21 +316,6 @@ impl<'a> Default for Dump<'a> {
     }
 }
 
-/// Ask for a reverse (M04) spindle on one operation's records (#988: a
-/// left-hand-cut thread mill): the `MillSpindle reverse` PARAM goes in
-/// before the section opens, once. A post script that does not declare
-/// `millSpindleReverse` then refuses the section by name instead of
-/// turning the cutter backwards under M03. (The lathe's
-/// `SpindleDirection` states a turned thread's hand and is not this.)
-pub fn ask_reverse_spindle(records: &mut Vec<Record>) {
-    let said = records.iter().any(|r| matches!(r, Record::Param { name, .. } if name == "MillSpindle"));
-    if said {
-        return;
-    }
-    let at = records.iter().position(|r| matches!(r, Record::Section { begin: true })).unwrap_or(records.len());
-    records.insert(at, Record::Param { name: "MillSpindle".into(), value: json!("reverse") });
-}
-
 /// The generator side: a toolpath plus its resolved context, as
 /// records in driver order. Cycles are interleaved before their
 /// group's first move, so the stream reads in program order whether
@@ -294,7 +331,7 @@ pub fn dump(t: &Toolpath, d: &Dump) -> Vec<Record> {
     }
     out.push(Record::Param { name: "OperationName".into(), value: json!(d.op_name) });
     out.push(Record::Param { name: "ToolDiameter".into(), value: json!(d.tool_diameter) });
-    comment_params(d, &mut out);
+    comment_params(d, &mut out); deep_chain::mark(t, &mut out);
     out.push(Record::Param { name: "SpindleSpeed".into(), value: json!(d.rpm) });
     // #931: the stream carries the 1-based offset index; the post maps
     // it to its word (and the engine refuses one it cannot express).
@@ -302,6 +339,11 @@ pub fn dump(t: &Toolpath, d: &Dump) -> Vec<Record> {
     out.push(Record::Param { name: "OriginX".into(), value: json!(d.origin[0]) });
     out.push(Record::Param { name: "OriginY".into(), value: json!(d.origin[1]) });
     out.push(Record::Param { name: "OriginZ".into(), value: json!(d.origin[2]) });
+    if let Some(t) = d.part_turn {
+        let words = |v: &[f64]| v.iter().map(|x| format!("{x:.9}")).collect::<Vec<_>>().join(" ");
+        out.push(Record::Param { name: "PartTurn".into(), value: json!(words(&t[..9])) });
+        out.push(Record::Param { name: "PartShift".into(), value: json!(words(&t[9..])) });
+    }
     if let Some(yaw) = d.wcs_yaw.filter(|y| y.is_finite() && y.to_radians().abs() > 1e-9) {
         out.push(Record::Param { name: "WcsYaw".into(), value: json!(yaw) });
         out.push(Record::Param {
@@ -356,12 +398,9 @@ pub fn dump(t: &Toolpath, d: &Dump) -> Vec<Record> {
     if t.threads.iter().any(|c| c.is_sane(&t.moves) && c.reverse_spindle()) {
         out.push(Record::Param { name: "SpindleDirection".into(), value: json!("reverse") });
     }
-    // Chip-break dips (issue #419) are posted only by a script that
-    // declares `continuousThreading`: the section says so, and the
-    // engine refuses it by name everywhere else.
-    if t.threads.iter().any(|r| r.chip_break_dips) {
-        out.push(Record::Param { name: "ChipBreakDips".into(), value: json!(1.0) });
-    }
+    // Chip-break dips (#419) and a taper (#5565): each posted only by a
+    // script that declares it, refused by name everywhere else.
+    out.extend(cnc_thread::section_params(&t.threads));
     // #891: the CSS ask, only a finite positive one (a script never sees
     // a speed it would have to guess about).
     if let Some(c) = d.css.filter(|c| c.vc.is_finite() && c.vc > 0.0) {
@@ -371,9 +410,12 @@ pub fn dump(t: &Toolpath, d: &Dump) -> Vec<Record> {
         }
     }
     for w in &d.warnings {
-        out.push(Record::Warn { text: w.clone() });
+        out.push(w.record());
     }
     if d.tool_number > 0 && !d.tool_name.is_empty() {
+        if d.tool_manual_load {
+            out.push(Record::Param { name: manual_load::PARAM.into(), value: json!(1.0) });
+        }
         out.push(Record::Tool { number: d.tool_number, name: d.tool_name.into() });
     }
     // The plasma header (#671) precedes the section, so a plasma post
@@ -386,7 +428,7 @@ pub fn dump(t: &Toolpath, d: &Dump) -> Vec<Record> {
             Some(p)
         }
         Some(_) => {
-            out.push(Record::Warn { text: "plasma: the torch spans do not sit on the moves - refused".into() });
+            out.push(Record::warn("plasma: the torch spans do not sit on the moves - refused"));
             None
         }
         None => None,
@@ -399,8 +441,7 @@ pub fn dump(t: &Toolpath, d: &Dump) -> Vec<Record> {
         });
     }
 
-    // Hole groups lead with their cycle record: bucket cycles by the
-    // move index they anchor at.
+    // Hole groups lead with their cycle record: bucket cycles by the move index they anchor at.
     let mut owned: Vec<CycleRec> = t
         .cycles
         .iter()
@@ -418,8 +459,7 @@ pub fn dump(t: &Toolpath, d: &Dump) -> Vec<Record> {
         })
         .collect();
     owned.sort_by_key(|c| c.first_move);
-    // Each cycle's cutting feed is the first cutting move of its
-    // group - the chain is the agreement-law witness (M1.6 law A).
+    // Each cycle's cutting feed is the first cutting move of its group - the chain is the agreement-law witness (M1.6 law A).
     for ci in 0..owned.len() {
         let start = owned[ci].first_move.min(t.moves.len());
         let end = cycles_end(t, &owned, ci).max(start);
@@ -430,7 +470,8 @@ pub fn dump(t: &Toolpath, d: &Dump) -> Vec<Record> {
             .and_then(|m| m.feed);
         owned[ci].feed = feed;
     }
-    let cycles: Vec<&CycleRec> = owned.iter().collect();
+    // #4095: a deep-hole pecking hole posts as the plain moves of its chain: no cycle record reaches the script.
+    let cycles: Vec<&CycleRec> = deep_chain::plain_cycles(t, &owned);
 
     let mut ci = 0usize;
     // Whether the machine stands tilted entering this move: the
@@ -457,15 +498,13 @@ pub fn dump(t: &Toolpath, d: &Dump) -> Vec<Record> {
     // refused by name - its move would post as a plain feed.
     for p in &t.probes {
         if !p.is_sane(&t.moves) {
-            out.push(Record::Warn {
-                text: format!("probing: touch at move {} does not run toward its target - refused", p.index),
-            });
+            out.push(Record::warn(format!("probing: touch at move {} does not run toward its target - refused", p.index)));
         }
     }
     let touches: std::collections::BTreeMap<usize, &crate::cl::ProbeTouch> =
         t.probes.iter().filter(|p| p.is_sane(&t.moves)).map(|p| (p.index, p)).collect();
     if d.probe_result.is_some() && touches.is_empty() {
-        out.push(Record::Warn { text: "probing: the probe path carries no touch - refused".into() });
+        out.push(Record::warn("probing: the probe path carries no touch - refused"));
     }
     let order = program::program_order(t, &mut out);
     let anchors: Vec<usize> = order.iter().map(|(mi, _, _)| *mi).collect();
@@ -477,6 +516,10 @@ pub fn dump(t: &Toolpath, d: &Dump) -> Vec<Record> {
             && (k == 0 || anchors[k - 1] < sp.on)
         {
             out.push(Record::Torch(cnc_torch::TorchRec::on(sp)));
+        }
+        // #4583: the THC locks and signals that open at this move.
+        if let Some(p) = plasma.filter(|_| k == 0 || anchors[k - 1] < mi) {
+            out.extend(cnc_signal::signals_at(p, mi, false).into_iter().map(Record::Signal));
         }
         while ci < cycles.len() && cycles[ci].first_move <= mi {
             out.push(Record::Cycle(cycles[ci].clone()));
@@ -529,7 +572,7 @@ pub fn dump(t: &Toolpath, d: &Dump) -> Vec<Record> {
                     continue;
                 }
                 Ok(None) => {}
-                Err(text) => out.push(Record::Warn { text }),
+                Err(text) => out.push(Record::warn(text)),
             }
         }
         // A C-axis live-tool move (issue #33) commands its stated
@@ -581,6 +624,12 @@ pub fn dump(t: &Toolpath, d: &Dump) -> Vec<Record> {
             out.push(Record::Thread(None));
             open_thread = None;
         }
+        if let Some(p) = plasma.filter(|_| anchors.get(k + 1).is_none_or(|n| *n > mi)) {
+            // #5053: a dwell at the end of its lit move, inside the spans
+            // that close there.
+            out.extend(p.dwells.iter().filter(|d| d.at == mi).map(|d| Record::TorchDwell(d.secs)));
+            out.extend(cnc_signal::signals_at(p, mi, true).into_iter().map(Record::Signal));
+        }
         // ...and put out after the last record of its span (a control-
         // compensated span's programmed moves all anchor on its end).
         if let Some(sp) = plasma.and_then(|p| p.torches.get(lit_next))
@@ -590,6 +639,12 @@ pub fn dump(t: &Toolpath, d: &Dump) -> Vec<Record> {
         {
             out.push(Record::Torch(cnc_torch::TorchRec::off(sp.contour)));
             lit_next += 1;
+        }
+        // #4587: a mark follows the last record of its rapid.
+        if plasma.and_then(|p| p.marks.as_ref()).is_some_and(|ms| ms.at.contains(&mi))
+            && anchors.get(k + 1).is_none_or(|n| *n != mi)
+        {
+            out.push(Record::Mark);
         }
     }
     if open_thread.is_some() {
@@ -608,9 +663,10 @@ pub fn dump(t: &Toolpath, d: &Dump) -> Vec<Record> {
     if let Some(r) = d.probe_result {
         let axes = probe_rec::found_axes(t);
         if axes.is_empty() {
-            out.push(Record::Warn { text: "probing: no measuring touch finds an axis - refused".into() });
+            out.push(Record::warn("probing: no measuring touch finds an axis - refused"));
         } else {
-            out.push(Record::Found(probe_rec::FoundRec { set_wcs: r.set_wcs, tol_mm: r.tol_mm, axes }));
+            let sizes = probe_rec::found_sizes(t);
+            out.push(Record::Found(probe_rec::FoundRec { set_wcs: r.set_wcs, tol_mm: r.tol_mm, axes, sizes }));
         }
     }
     if let Some(t) = d.probe_tol {
@@ -633,7 +689,13 @@ pub fn dump(t: &Toolpath, d: &Dump) -> Vec<Record> {
 /// stated, so a stream without them reads exactly as before and a
 /// script that does not know them ignores them.
 fn comment_params(d: &Dump, out: &mut Vec<Record>) {
-    let texts = [("OperationKind", d.op_kind), ("SetupName", d.setup_name), ("ToolKind", d.tool_kind)];
+    let texts = [
+        ("OperationKind", d.op_kind),
+        ("SetupName", d.setup_name),
+        ("ToolKind", d.tool_kind),
+        ("ToolTipForm", d.tool_tip_form),
+        ("ToolFormPreset", d.tool_form_preset),
+    ];
     for (name, v) in texts {
         if !v.is_empty() {
             out.push(Record::Param { name: name.into(), value: json!(v) });
@@ -642,10 +704,8 @@ fn comment_params(d: &Dump, out: &mut Vec<Record>) {
     if d.tool_corner_r.is_finite() && d.tool_corner_r > 0.0 {
         out.push(Record::Param { name: "ToolCornerRadius".into(), value: json!(d.tool_corner_r) });
     }
-    if let Some((diameter, angle)) = d.tool_flat_tip {
-        out.push(Record::Param { name: "ToolTipForm".into(), value: json!("flat") });
-        out.push(Record::Param { name: "ToolTipDiameter".into(), value: json!(diameter) });
-        out.push(Record::Param { name: "ToolTipAngle".into(), value: json!(angle) });
+    if d.tool_tip_diameter.is_finite() && d.tool_tip_diameter > 0.0 {
+        out.push(Record::Param { name: "ToolTipDiameter".into(), value: json!(d.tool_tip_diameter) });
     }
     if let Some(q) = d.tool_orientation {
         out.push(Record::Param { name: "ToolOrientation".into(), value: json!(q) });

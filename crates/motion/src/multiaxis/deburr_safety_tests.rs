@@ -1,8 +1,12 @@
 //! Regression pins for the tilted cone, the bottom window and the entry sweep (#3283).
 use super::{feeds, params, run};
+use crate::cl::MoveKind;
 use crate::finishing3d::{DeburrEdges, UnreachableEdges};
 use crate::geometry::{Point3, Triangle, cube};
 use crate::multiaxis::DeburrAxisMode;
+use crate::multiaxis::avoid::Shank;
+use crate::multiaxis::deburr_clear::tool_floor;
+use crate::multiaxis::deburr_pose::{Lean, Pose};
 use crate::multiaxis::multiaxis_deburr;
 
 fn brick() -> Vec<Triangle> {
@@ -187,4 +191,122 @@ fn an_unsafe_entry_refuses_by_name_when_skipping_is_disabled() {
         format!("{err:?}").contains("multi-axis deburr") && format!("{err:?}").contains("Refuse"),
         "{err:?}"
     );
+}
+
+/// Lowest point of a cylinder band of the posed tool, relative to the
+/// tip, independently of the guard: the lower of its two end rims.
+fn band_bottom(axis: [f64; 3], from: f64, length: f64, radius: f64) -> f64 {
+    let radial_drop = radius * (1.0 - axis[2] * axis[2]).max(0.0).sqrt();
+    (from * axis[2]).min((from + length) * axis[2]) - radial_drop
+}
+
+#[test]
+fn a_wide_shank_on_a_tilted_pose_stays_above_the_raised_bottom() {
+    // #3568: a shank wider than the cone reaches below the cone's
+    // lowest point when the axis tilts. Check entry plunges as well
+    // as cutting moves, including both ends of each physical band.
+    let mut p = params(DeburrAxisMode::Axis5, 45.0);
+    p.base.top_z = 10.0;
+    p.base.bottom_z = 6.0;
+    p.base.clearance_z = 40.0;
+    let sh = Shank {
+        flute_len: 8.0,
+        shank_r: 6.0,
+        shank_len: 2.0,
+        holder_r: 4.0,
+        holder_len: 20.0,
+    };
+    p.shank = Some(sh);
+    let path = run(&brick(), &p).expect("the high portion of the brick still cuts");
+    let mut tilted_feeds = 0;
+    let mut tilted_plunges = 0;
+    for mov in &path.moves {
+        let Some(axis) = mov.axis else { continue };
+        if axis[2] < 0.99 {
+            tilted_feeds += usize::from(mov.kind == MoveKind::Feed);
+            tilted_plunges += usize::from(mov.kind == MoveKind::Plunge);
+        }
+        for tip in [mov.from, mov.to] {
+            for (band, low) in [
+                ("cone", cone_bottom(tip, axis)),
+                (
+                    "shank",
+                    tip.z + band_bottom(axis, sh.flute_len, sh.shank_len, sh.shank_r),
+                ),
+                (
+                    "holder",
+                    tip.z
+                        + band_bottom(
+                            axis,
+                            sh.flute_len + sh.shank_len,
+                            sh.holder_len,
+                            sh.holder_r,
+                        ),
+                ),
+            ] {
+                assert!(
+                    low >= p.base.bottom_z - 1e-8,
+                    "{band} below the bottom on {:?}: {tip:?} {axis:?} lowest Z {low}",
+                    mov.kind,
+                );
+            }
+        }
+    }
+    assert!(
+        tilted_feeds > 0,
+        "a clear vertical edge must still cut: {:?}",
+        path.notes
+    );
+    assert!(
+        tilted_plunges > 0,
+        "the pin must walk a tilted entry plunge"
+    );
+}
+
+#[test]
+fn a_tilted_holder_alone_sets_the_complete_tool_floor() {
+    // At this pose, the cone and shank clear Bottom Z 6. Only the
+    // holder needs the floor correction, so another band cannot mask it.
+    let axis_z = std::f64::consts::FRAC_1_SQRT_2;
+    let pose = Pose {
+        a: [axis_z, 0.0, axis_z],
+        g: Point3::new(1.0, 0.0, 0.0),
+    };
+    let lean = Lean {
+        mode: DeburrAxisMode::Axis5,
+        half: std::f64::consts::FRAC_PI_4,
+        flank: 3.0 * std::f64::consts::SQRT_2,
+        lean: 0.0,
+        max_tilt_deg: 45.0,
+        rotary: Point3::new(1.0, 0.0, 0.0),
+    };
+    let sh = Shank {
+        flute_len: 4.0,
+        shank_r: 1.0,
+        shank_len: 1.0,
+        holder_r: 8.0,
+        holder_len: 2.0,
+    };
+    let bottom_z = 6.0;
+    let initial_tip = Point3::new(0.0, 0.0, bottom_z);
+    let shank_low = band_bottom(pose.a, sh.flute_len, sh.shank_len, sh.shank_r);
+    let holder_low = band_bottom(
+        pose.a,
+        sh.flute_len + sh.shank_len,
+        sh.holder_len,
+        sh.holder_r,
+    );
+    assert!(cone_bottom(initial_tip, pose.a) >= bottom_z - 1e-8);
+    assert!(initial_tip.z + shank_low > bottom_z);
+    assert!(initial_tip.z + holder_low < bottom_z - 2.0);
+
+    let floor = tool_floor(&lean, &pose, Some(&crate::multiaxis::deburr_params::Steel::of_shank(&sh))).expect("the holder dimensions are valid");
+    let corrected_tip = Point3::new(0.0, 0.0, bottom_z - floor);
+    assert!(
+        (corrected_tip.z + holder_low - bottom_z).abs() < 1e-8,
+        "the holder must set the floor: floor {floor}, holder lowest Z {}",
+        corrected_tip.z + holder_low,
+    );
+    assert!(cone_bottom(corrected_tip, pose.a) > bottom_z);
+    assert!(corrected_tip.z + shank_low > bottom_z);
 }

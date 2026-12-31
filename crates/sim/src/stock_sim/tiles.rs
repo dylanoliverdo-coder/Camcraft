@@ -81,6 +81,58 @@ impl Dexel {
         }
     }
 
+    /// Highest finite column top in the half-open cell rectangle, and
+    /// whether any column there is non-finite. An empty rectangle
+    /// answers `(f64::NEG_INFINITY, false)`. Untouched and uniform
+    /// tiles answer in one step (#6030).
+    #[must_use]
+    pub fn rect_top(&self, ix0: usize, ix1: usize, iy0: usize, iy1: usize) -> (f64, bool) {
+        fn consider(max: &mut f64, non_finite: &mut bool, z: f64) {
+            if z.is_finite() {
+                if z > *max {
+                    *max = z;
+                }
+            } else {
+                *non_finite = true;
+            }
+        }
+        let ix1 = ix1.min(self.nx);
+        let iy1 = iy1.min(self.ny);
+        if self.nx == 0 || self.ny == 0 || ix0 >= ix1 || iy0 >= iy1 {
+            return (f64::NEG_INFINITY, false);
+        }
+        let mut max = f64::NEG_INFINITY;
+        let mut non_finite = false;
+        let tiles_x = self.tx();
+        for ty in (iy0 / TILE)..=((iy1 - 1) / TILE) {
+            for txi in (ix0 / TILE)..=((ix1 - 1) / TILE) {
+                let x_lo = ix0.max(txi * TILE);
+                let x_hi = ix1.min((txi + 1) * TILE);
+                let y_lo = iy0.max(ty * TILE);
+                let y_hi = iy1.min((ty + 1) * TILE);
+                if x_lo >= x_hi || y_lo >= y_hi {
+                    continue;
+                }
+                let Some(tile) = self.tiles.get(txi + ty * tiles_x) else {
+                    non_finite = true;
+                    continue;
+                };
+                match tile {
+                    None => consider(&mut max, &mut non_finite, self.stock_z),
+                    Some(Tile::Uniform(z)) => consider(&mut max, &mut non_finite, *z),
+                    Some(Tile::Cut(b)) => {
+                        for iy in y_lo..y_hi {
+                            for ix in x_lo..x_hi {
+                                consider(&mut max, &mut non_finite, b[(iy % TILE) * TILE + ix % TILE]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (max, non_finite)
+    }
+
     /// `top[k] = min(top[k], z)` - the cut law. A cell that does not
     /// drop never touches (never even allocates) its tile.
     pub fn lower(&mut self, k: usize, z: f64) {
@@ -190,7 +242,7 @@ impl Dexel {
         self.shift_tiles(dz);
         if let Some(h) = &mut self.history {
             let mut h_mut = h.as_ref().clone();
-            if !h_mut.active && h_mut.cuts.is_empty() && h_mut.clips.is_empty() {
+            if h_mut.is_uncut() {
                 h_mut.lo.x += dx;
                 h_mut.lo.y += dy;
                 h_mut.hi.x += dx;
@@ -205,6 +257,11 @@ impl Dexel {
                     *cx += dx;
                     *cy += dy;
                 }
+                if let Some(c) = &mut h_mut.laid {
+                    c.origin.x += dx;
+                    c.origin.y += dy;
+                    c.origin.z += dz;
+                }
                 self.history = Some(std::sync::Arc::new(h_mut));
             } else {
                 self.history = None;
@@ -217,7 +274,7 @@ impl Dexel {
     /// the caller translates `stock_z` itself, and they travel
     /// together - what the old whole-field loop did cell by cell.
     pub fn translate_finite(&mut self, dz: f64) {
-        self.history = self.history.as_deref().filter(|h| !h.active && h.cuts.is_empty() && h.clips.is_empty())
+        self.history = self.history.as_deref().filter(|h| h.is_uncut())
             .cloned()
             .map(|mut h| {
                 if h.lo.z.is_finite() {
@@ -233,10 +290,6 @@ impl Dexel {
     /// collapse to that number, and one equal to `stock_z` collapses
     /// to nothing. Model stock is mostly this - air and full height,
     /// in runs the old Vec paid for cell by cell.
-    pub(crate) fn probe_column(x: f64, y: f64, top: f64) -> Self {
-        Self::from_grid(x - 0.5, y - 0.5, 1.0, 1, 1, top, vec![top])
-    }
-
     pub(super) fn from_grid(
         x0: f64,
         y0: f64,
@@ -302,7 +355,7 @@ impl Dexel {
         let kept_history = self
             .history
             .as_deref()
-            .filter(|h| !h.active && h.cuts.is_empty() && h.clips.is_empty())
+            .filter(|h| h.is_uncut())
             .cloned()
             .map(|mut h| {
                 h.cylinder = Some((0.0, 0.0, r));

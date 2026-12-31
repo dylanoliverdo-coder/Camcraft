@@ -7,8 +7,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Inputs that change what a shipped example posts: post scripts, machine files, the shipped examples
-/// themselves, and the post and toolpath engines.
-const INPUTS: [&str; 5] = ["assets/posts/", "assets/machines/", "examples/", "crates/post/src/", "crates/motion/src/"];
+/// themselves, the post and toolpath engines, the crates that both use, and the post gate of the app.
+const INPUTS: [&str; 9] = [
+    "assets/posts/",
+    "assets/machines/",
+    "examples/",
+    "crates/post/src/",
+    "crates/motion/src/",
+    // #3557: the PR plan has no batch for the shared crates and does not run each app suite for the post gate.
+    "crates/geometry/src/",
+    "crates/cl/src/",
+    "crates/app/src/posting",
+    "crates/app/src/post_",
+];
 
 /// The `crates/app/tests` binaries that post a shipped example under `examples/`, compare a shipped `.nc`
 /// byte for byte, or regenerate a catalog case. A binary that only reads an example as input
@@ -26,14 +37,15 @@ pub const SUITES: [&str; 9] = [
 ];
 
 /// Adds the shipped-example suites (each one that exists) as whole app suites when the diff touches one
-/// of [`INPUTS`]. The catalog rule (#2393) runs first, so `examples/catalog/` keeps its own reason.
-pub fn map(root: &Path, changed: &[String], whole: &mut BTreeSet<String>, why: &mut BTreeMap<String, String>) {
+/// of [`INPUTS`]. A listed suite that does not exist gets a line in the plan. The catalog rule (#2393) runs first, so `examples/catalog/` keeps its own reason.
+pub fn map(root: &Path, changed: &[String], whole: &mut BTreeSet<String>, why: &mut BTreeMap<String, String>, notes: &mut Vec<String>) {
     crate::catalog::map_catalog(root, changed, whole, why);
     let Some(hit) = changed.iter().find(|f| INPUTS.iter().any(|p| f.starts_with(p))) else {
         return;
     };
     for bin in SUITES {
         if !root.join(format!("crates/app/tests/{bin}.rs")).is_file() {
+            notes.push(format!("  app:{bin}: NO SUITE of this name - example_suites::SUITES lists it (#3521)"));
             continue;
         }
         let key = format!("app:{bin}");

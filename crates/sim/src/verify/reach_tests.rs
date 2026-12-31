@@ -1,6 +1,6 @@
 //! #3588: law (c)/(c3) band reach on an indexed sample set gives the findings of the old pooled scan, and its cost grows with the moves, not with moves x planes - our own fixtures.
 //!
-//! Gate map (#3588): covers camcraft_sim::verify (reach, sample_grid).
+//! Gate map (#3588, #5625): covers camcraft_sim::verify (reach, sample_grid, sample_batch, sweep_batch).
 
 use super::reach::{ReachStats, band_reach_counted};
 use super::reach_reference::band_reach_reference;
@@ -53,7 +53,16 @@ fn both_on(
     moves: Vec<Move>,
     mode: Mode,
 ) -> ((Vec<Warning>, ReachStats), (Vec<Warning>, ReachStats)) {
-    let (region, tool) = (square(0.0, 0.0, 100.0, 100.0), tool());
+    both_with(tool(), model, moves, mode)
+}
+
+fn both_with(
+    tool: ToolGeom,
+    model: Vec<Triangle>,
+    moves: Vec<Move>,
+    mode: Mode,
+) -> ((Vec<Warning>, ReachStats), (Vec<Warning>, ReachStats)) {
+    let region = square(0.0, 0.0, 100.0, 100.0);
     let cx = VerifyContext {
         region: &region,
         stock: Some(&region),
@@ -127,7 +136,7 @@ fn assert_same(name: &str, moves: Vec<Move>, mode: Mode) -> (Vec<Warning>, Reach
 }
 
 /// #3615: every verdict, its order and the slice (reach) count must equal the
-/// all-plane reference, and the sample grid may only cut the tested pairs.
+/// all-plane reference, and the sample grid may not multiply the tested pairs.
 fn assert_same_on(
     name: &str,
     model: Vec<Triangle>,
@@ -137,7 +146,10 @@ fn assert_same_on(
     let ((new, s_new), (old, s_old)) = both_on(model, moves, mode);
     assert_eq!(new, old, "{name}: the findings and their order must not move");
     assert_eq!(s_new.slices, s_old.slices, "{name}: one slice per plane, as before");
-    assert!(s_new.sample_tests <= s_old.sample_tests, "{name}: {s_new:?} vs {s_old:?}");
+    // #9327: a bucket tests each of its discs on compact data, those too whose
+    // box does not hold the sample, so a tiny job can count a few more tests.
+    // The large jobs below keep their own, strict bounds.
+    assert!(s_new.sample_tests <= 2 * s_old.sample_tests, "{name}: {s_new:?} vs {s_old:?}");
     (new, s_new, s_old)
 }
 
@@ -168,6 +180,41 @@ fn degenerate_paths_match_the_pooled_scan_and_do_not_panic() {
     bad.push(feed((30.0, 30.0, f64::NAN), (31.0, 30.0, f64::NAN)));
     bad.push(feed((f64::NAN, 30.0, 2.0), (31.0, f64::INFINITY, 2.0)));
     assert_same("non-finite", bad, Mode::Area);
+}
+
+/// #7121: a small pocket cuts the same place again and again, so many
+/// discs hold one sample. The sample's cut column is walked once, not once
+/// for each disc, and each disc still reads it at its own place in the cut
+/// order: the findings are the pooled scan's.
+#[test]
+fn discs_stacked_over_one_sample_walk_its_column_once() {
+    let laps = |n: usize| (0..n).flat_map(|_| levels(1.0)).collect::<Vec<_>>();
+    let (one, s_one, _) = assert_same("one lap", laps(1), Mode::Area);
+    let (many, s_many, _) = assert_same("eight laps", laps(8), Mode::Area);
+    assert!(!one.is_empty() && many.len() > one.len(), "each lap meets the boss: {} {}", one.len(), many.len());
+    assert!(s_one.columns > 0 && s_many.sample_tests >= 4 * s_one.sample_tests, "{s_one:?} {s_many:?}");
+    assert_eq!(s_many.columns, s_one.columns, "a stacked disc walked the column again: {s_one:?} {s_many:?}");
+}
+
+/// #7121: the column walked once for a sample still answers each disc at the
+/// disc's own place in the cut order, and no other sample reads it. One pass
+/// clears the stock at the corner (0, 0). A pass 4.5 mm inside the edge, 5 mm
+/// of flute at Z 2, holds its shank over the corner at Z 7: clear after that
+/// cut, in uncut stock (top Z 10) before it. The same pass at the corner
+/// (100, 0), which no cut clears, is in stock whatever the order. The
+/// clearing cut itself is 8 mm deep in full stock, so it is always named.
+#[test]
+fn a_column_walked_once_keeps_the_cut_order_and_its_own_sample() {
+    let clear = feed((1.0, 9.0, 2.0), (1.0, 1.0, 2.0));
+    let here = feed((4.5, 9.0, 2.0), (4.5, 1.0, 2.0));
+    let there = feed((95.5, 9.0, 2.0), (95.5, 1.0, 2.0));
+    let at = |hits: &[Warning]| -> Vec<usize> {
+        hits.iter().filter_map(|w| if let Warning::ShankHit { at, .. } = w { Some(*at) } else { None }).collect()
+    };
+    let (after, _, _) = assert_same("after the clearing cut", vec![clear, here, there], Mode::Area);
+    assert_eq!(at(&after), vec![0, 2], "the pass over the cleared corner (1) is clear: {after:?}");
+    let (before, _, _) = assert_same("before the clearing cut", vec![here, clear, there], Mode::Area);
+    assert_eq!(at(&before), vec![0, 1, 2], "stock that a later cut clears still stands: {before:?}");
 }
 
 #[test]
@@ -211,4 +258,125 @@ fn a_many_plane_ramp_reads_only_the_samples_near_its_discs() {
         "the shank meets the stepped wall: {stepped_hits:?}"
     );
     assert!(st_new.sample_tests > 0, "{st_new:?}");
+}
+
+/// #9327: a part larger than the stock. The samples of its outer walls lie
+/// under the shank at each plane and in no stock: none of them reads a disc,
+/// so a move costs the same in this job as beside a part that ends in the stock.
+#[test]
+fn a_sample_outside_the_stock_reads_no_disc() {
+    let far = |x: f64| {
+        let mut f = model();
+        f.extend(cube(Point3::new(x, 101.0, -2.0), Point3::new(x + 80.0, 103.0, 10.0)).facets.iter().cloned());
+        f
+    };
+    // The shank (radius 5) reaches the wall at Y 101, the cutter (3) does not.
+    let path = || ramp_at(500, 97.0);
+    let (under, s_under, old) = assert_same_on("wall outside the stock", far(10.0), path(), Mode::Area);
+    let (away, s_away, _) = assert_same_on("wall out of reach", far(500.0), path(), Mode::Area);
+    assert_eq!(under, away, "a wall outside the stock is not judged here");
+    assert!(old.sample_tests > 0, "{old:?}");
+    assert_eq!(s_under.sample_tests, s_away.sample_tests, "{s_under:?} vs {s_away:?}");
+}
+
+/// #5625: each grid is one plane (or the region and the stock). The sum
+/// of the lists is what one grid used to reserve.
+#[test]
+fn each_sample_grid_holds_one_plane_of_a_many_plane_ramp() {
+    let (_, stats, _) = assert_same("bounded ramp", ramp(40), Mode::Area);
+    assert!(stats.slices > 10, "{stats:?}");
+    assert!(stats.max_raw > 0, "{stats:?}");
+    assert!(
+        stats.raw_sum / stats.max_raw >= 8,
+        "one grid must stay under the sum of the planes: {stats:?}"
+    );
+}
+
+/// #7104: a short holder much wider than its cutter. Its discs dip into
+/// the stock only where the ramp is deep, but its wide index cells put
+/// most of every plane's wall samples next to a bucket. Only a sample that
+/// some disc box holds may read the buckets (the bit map answers the
+/// rest), and the findings stay the pooled scan's. Before the bit map, the
+/// samples near a bucket but in no box read it too: a far larger count.
+#[test]
+fn a_short_wide_holder_reads_buckets_only_for_samples_in_a_disc_box() {
+    let short = ToolGeom { shank_len: 2.0, holder_radius: 16.0, holder_len: 25.0, ..tool() };
+    let ((new, s_new), (old, _)) = both_with(short, model(), ramp_at(500, 30.0), Mode::Area);
+    assert_eq!(new, old, "the findings and their order must not move");
+    eprintln!("short holder: {s_new:?}");
+    assert!(s_new.boxed_samples > 0 && s_new.sample_tests > 0, "the holder's discs meet samples: {s_new:?}");
+    assert!(s_new.raw_sum > 3 * s_new.boxed_samples, "most samples lie in no disc box: {s_new:?}");
+    assert_eq!(s_new.bucket_reads, s_new.boxed_samples, "a sample in no disc box read the buckets: {s_new:?}");
+    // On the boss wall the bands read the part: their discs leave the index
+    // between planes, and the findings still do not move.
+    let ((hit, h_new), (hit_old, _)) = both_with(short, model(), ramp_at(500, 36.0), Mode::Area);
+    eprintln!("short holder on the wall: {h_new:?}");
+    assert_eq!(hit, hit_old, "the findings and their order must not move");
+    assert!(hit.iter().any(|w| matches!(w, Warning::ShankHit { part: true, .. })), "{hit:?}");
+    assert!(h_new.discs_dropped > 0, "settled discs leave the index: {h_new:?}");
+    assert_eq!(h_new.bucket_reads, h_new.boxed_samples, "{h_new:?}");
+}
+
+/// #7104: a band that reads the stock first must still read the
+/// part later. A short holder runs past a corner boss 5 mm from the stock
+/// edge: each band reads the stock outline (the first grid) before the
+/// boss's planes put the part under it. A disc settled on stock would
+/// leave the index and turn "collides with the part" into "uncut stock".
+#[test]
+fn a_band_that_reads_stock_first_still_reads_the_part_on_a_later_plane() {
+    let short = ToolGeom { shank_len: 0.5, shank_radius: 8.0, holder_radius: 16.0, holder_len: 25.0, ..tool() };
+    let mut corner = cube(Point3::new(0.0, 0.0, -2.0), Point3::new(100.0, 100.0, 0.0)).facets.to_vec();
+    corner.extend(cube(Point3::new(10.0, 10.0, 0.0), Point3::new(30.0, 30.0, 10.0)).facets.iter().cloned());
+    let (dz, dx) = (8.0 / 300.0, 60.0 / 300.0);
+    let edge: Vec<Move> = (0..300)
+        .map(|k| {
+            let (a, b) = (k as f64, (k + 1) as f64);
+            feed((4.0 + a * dx, 5.0, 9.0 - a * dz), (4.0 + b * dx, 5.0, 9.0 - b * dz))
+        })
+        .collect();
+    let ((new, _), (old, _)) = both_with(short, corner, edge, Mode::Area);
+    assert_eq!(new, old, "the findings and their order must not move");
+    assert!(new.iter().any(|w| matches!(w, Warning::ShankHit { part: true, .. })), "{new:?}");
+}
+
+/// #7104: a disc is settled only when its own band, or a lower
+/// band of the same move and group, reads the part - never on stock, never
+/// on a band above it or on the other group.
+#[test]
+fn a_disc_is_settled_only_by_the_part_on_its_own_or_a_lower_band() {
+    use super::band_read::Slot;
+    use super::disc_index::Disc;
+    use super::sample_batch::{settled, MoveHits};
+    let disc = |group: usize, slot: usize| Disc {
+        pc: Point2::new(0.0, 0.0), rad: 1.0, r2: 1.0, tip: Point2::new(0.0, 0.0), kerf2: 0.0, h0: 0.0,
+        mov: 0, group, slot, upto: 0, partial: None,
+    };
+    let hits = |shank: [Slot; 2], holder: [Slot; 2]| vec![MoveHits { groups: [shank.to_vec(), holder.to_vec()] }];
+    let (o, s, p) = (Slot::Open, Slot::Stock, Slot::Part);
+    assert!(settled(&hits([p, o], [o, o]), &disc(0, 0)), "its own band reads the part");
+    assert!(settled(&hits([p, o], [o, o]), &disc(0, 1)), "a lower band reads the part");
+    assert!(!settled(&hits([s, s], [o, o]), &disc(0, 1)), "stock settles nothing");
+    assert!(!settled(&hits([o, p], [o, o]), &disc(0, 0)), "a band above settles nothing");
+    assert!(!settled(&hits([o, o], [p, p]), &disc(0, 0)), "the holder settles no shank disc");
+    assert!(!settled(&hits([p, p], [o, o]), &disc(1, 0)), "the shank settles no holder disc");
+}
+
+/// #7121: a stop ends the plane scan at its next cut plane, the scan names
+/// no finding, and the scope reads `cut_short`, so its caller refuses the
+/// job. A clear flag changes nothing: the same planes and findings.
+#[test]
+fn a_stop_ends_the_plane_scan_and_marks_the_job_cut_short() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (free, s_free, _) = assert_same("no scope", ramp_at(40, 36.0), Mode::Area);
+    assert!(s_free.slices > 10 && !free.is_empty(), "the fixture has planes and findings: {s_free:?} {free:?}");
+    let flag = std::sync::Arc::new(AtomicBool::new(false));
+    let _scope = crate::stop::Scope::install(std::sync::Arc::clone(&flag));
+    let ((clear, s_clear), _) = both_on(model(), ramp_at(40, 36.0), Mode::Area);
+    assert_eq!((&clear, s_clear.slices), (&free, s_free.slices), "a clear flag stops nothing");
+    assert!(!crate::stop::cut_short());
+    flag.store(true, Ordering::Relaxed);
+    let ((stopped, s_stopped), _) = both_on(model(), ramp_at(40, 36.0), Mode::Area);
+    assert_eq!(s_stopped.slices, 0, "no cut plane is read after the stop: {s_stopped:?}");
+    assert!(stopped.is_empty(), "a scan that was cut short names no finding: {stopped:?}");
+    assert!(crate::stop::cut_short(), "the caller reads that the verdict is not complete");
 }

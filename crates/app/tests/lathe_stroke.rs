@@ -331,3 +331,6 @@ fn a_turning_pass_beyond_the_x_ceiling_is_refused_by_name() {
         "{p:?}"
     );
 }
+
+#[path = "lathe_stroke/exit_pick.rs"]
+mod exit_pick; // #8351 review: the stroke never falls back to the nose centre for the lead check

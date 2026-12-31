@@ -16,7 +16,7 @@
 //! read back from the stored alignment (plain rigid-body math); ISO 965-1
 //! metric thread sizes; no vendor material consulted.
 //!
-//! Gate map (#2276): covers app::setup_align, app::operation::material
+//! Gate map (#2276): covers app::setup_align, app::operation::material_holes
 //! (detect_holes), app::operation::job, app::posting, app::stock_sim.
 //! Lane shape (M4.4): every test here runs in seconds.
 
@@ -140,6 +140,7 @@ fn document(case: Case, tool: &str) -> (World, History) {
 
 fn contour_params() -> OpParams {
     OpParams::Contour {
+        floor_stock: 0.0,
         stock_to_leave: 0.0,
         clearance_z: Height::fixed(30.0),
         retract_z: Height::fixed(24.0),
@@ -161,6 +162,8 @@ fn contour_params() -> OpParams {
         tilt: None,
         links: camcraft_app::links::Links::PLANAR,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: Default::default(),
     }
 }
@@ -286,3 +289,60 @@ fn a_hole_list_from_the_turned_setup_never_drills_the_part_as_modelled_silently(
     let held = cached.warnings.iter().any(|w| w.blocks_post()) || posting::post_setup_unwritten(&world).is_err();
     assert!(held, "a stale hole list drilled the part as modelled and posted: {:?}", cached.warnings);
 }
+
+#[path = "setup_align_hole_kinds/paste_shape.rs"]
+mod paste_shape;
+#[path = "setup_align_hole_kinds/turn.rs"]
+mod turn;
+#[path = "setup_align_hole_kinds/turn_carried.rs"]
+mod turn_carried;
+#[path = "setup_align_hole_kinds/turn_pattern.rs"]
+mod turn_pattern;
+#[path = "setup_align_hole_kinds/turn_pattern_older_part.rs"]
+mod turn_pattern_older_part;
+#[path = "setup_align_hole_kinds/turn_review.rs"]
+mod turn_review;
+#[path = "setup_align_hole_kinds/turn_version.rs"]
+mod turn_version;
+#[path = "setup_align_hole_kinds/version_places.rs"]
+mod version_places;
+#[path = "setup_align_hole_kinds/version_places_stock.rs"]
+mod version_places_stock;
+#[path = "setup_align_hole_kinds/version_into_casting.rs"]
+mod version_into_casting;
+#[path = "setup_align_hole_kinds/import_into_casting.rs"]
+mod import_into_casting;
+#[path = "setup_align_hole_kinds/into_casting_round_part.rs"]
+mod into_casting_round_part;
+#[path = "setup_align_hole_kinds/casting_round_a_jaw.rs"]
+mod casting_round_a_jaw;
+#[path = "setup_align_hole_kinds/import_over_fixture.rs"]
+mod import_over_fixture;
+#[path = "setup_align_hole_kinds/insert_into_casting.rs"]
+mod insert_into_casting;
+#[path = "setup_align_hole_kinds/turn_fixture.rs"]
+mod turn_fixture;
+#[path = "setup_align_hole_kinds/turn_fixture_aligned.rs"]
+mod turn_fixture_aligned;
+#[path = "setup_align_hole_kinds/turn_fixture_block.rs"]
+mod turn_fixture_block;
+#[path = "setup_align_hole_kinds/turn_casting.rs"]
+mod turn_casting;
+#[path = "setup_align_hole_kinds/turn_fixture_casting.rs"]
+mod turn_fixture_casting;
+#[path = "setup_align_hole_kinds/turn_fixture_into_block.rs"]
+mod turn_fixture_into_block;
+#[path = "setup_align_hole_kinds/turn_into_casting.rs"]
+mod turn_into_casting;
+#[path = "setup_align_hole_kinds/turn_profile_casting.rs"]
+mod turn_profile_casting;
+#[path = "setup_align_hole_kinds/turn_profile_paste.rs"]
+mod turn_profile_paste;
+#[path = "setup_align_hole_kinds/turn_fixture_link.rs"]
+mod turn_fixture_link;
+#[path = "setup_align_hole_kinds/turn_fixture_origin.rs"]
+mod turn_fixture_origin;
+#[path = "setup_align_hole_kinds/turn_fixture_tag.rs"]
+mod turn_fixture_tag;
+#[path = "setup_align_hole_kinds/turn_fixture_untag.rs"]
+mod turn_fixture_untag;

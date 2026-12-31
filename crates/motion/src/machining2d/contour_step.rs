@@ -19,11 +19,11 @@ use super::arcs::Seg;
 use crate::approach::CENTER_CUT_REFUSAL;
 
 use super::contour_bore::{BoreStep, bore_entry};
-use super::contour_entry::Engage;
-use super::contour_params::Lead;
+use super::contour_entry::{Engage, OpenedArc};
+use super::contour_params::{ContourParams, Lead};
 use super::contour_peck;
 use super::contour_wall_ramp::wall_ramp;
-use super::descent::feed_down;
+use super::descent::feed_down_over;
 
 /// What one level's engagement reads beyond the shared [`Engage`].
 pub(super) struct Step {
@@ -55,11 +55,140 @@ pub(super) struct Step {
     /// ring's first (`contour_peck::uncut_floor`); the dive pecks where it
     /// would go more than one stepdown below the floor under the disc.
     pub uncut: Option<f64>,
+    /// #8267: ring level index for unopened `Arc` transition pre-stepping.
+    pub rzi: usize,
+    /// #8835: an extra pass of a transition's helix: each turn drops at most
+    /// one stepdown, so the pass below it meets no steep floor.
+    pub shallow: bool,
 }
 
-/// Structural refusals, each said once per path.
+/// Did earlier cuts open `room` down to `prev_z`, and either leave `room`
+/// on `e2`, avoid a straight feed across to `e2`, or already cut that link
+/// down to `prev_z`?
+fn plunge_room_open(
+    moves: &[crate::cl::Move],
+    cen: &super::levels::Cert,
+    passes: &[Vec<Point2>],
+    room: Point2,
+    e2: Point2,
+    prev_z: f64,
+    tool_r: f64,
+) -> bool {
+    const EPS: f64 = 1e-6;
+    if super::contour_peck::disc_floor(moves, room, tool_r, f64::INFINITY) > prev_z + EPS {
+        return false;
+    }
+    if (room.x == e2.x && room.y == e2.y)
+        || !(cen.chord_ok(room, e2) && !crate::entry::chord_hits_plan(room, e2, passes))
+    {
+        return true;
+    }
+    moves.iter().any(|mv| {
+        mv.kind == MoveKind::Feed
+            && mv.arc.is_none()
+            && mv.from.z.max(mv.to.z) <= prev_z + EPS
+            && ((mv.from.x == room.x && mv.from.y == room.y && mv.to.x == e2.x && mv.to.y == e2.y)
+                || (mv.from.x == e2.x && mv.from.y == e2.y && mv.to.x == room.x && mv.to.y == room.y))
+    })
+}
+
+/// The bore side's `Entry3D::Plunge` arm (#8444): the pass start off the
+/// wall, else the floor's room (M8.2). On a lower level whose room was not
+/// opened down to `prev_z` (after a Ramp, Helix or Arc entry), diving in
+/// the room would plunge and feed across uncut core: dive at `e2` instead
+/// (already cut at `prev_z`, or pecked by `contour_peck::dive`).
+///
+/// No input of the public generators reaches that peck (#8800: about 5,000
+/// probed bores, with and without "Do not touch", none pecked); the unit test
+/// `bore_plunge_pecks_over_uncut_stock` (`contour_step_tests.rs`) pins it
+/// directly. Each level of a ring dives
+/// where the level above cut a centreline through the same point (its
+/// lead-in or ring start), or through the room's own column, so the floor
+/// under the disc is `prev_z`. A start beside "Do not touch" that the
+/// levels above left standing is stepped down first
+/// (`contour_avoid_start::step_to_start`). The peck stays as the guard.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn bore_plunge(
+    b: &mut PathBuilder,
+    eng: &Engage,
+    s: &BoreStep,
+    lvl: &super::descent::Lvl,
+    leg: Point2,
+    mat_top: f64,
+    pf: f64,
+) -> Result<Option<Point2>, &'static str> {
+    let Engage { p, center, cert, plan, m, .. } = *eng;
+    let BoreStep { e2, z, prev_z, tz, .. } = *s;
+    let at_e = crate::entry::disc_clears(center, e2, (p.tool_diameter * 0.05).max(0.01));
+    let target = if at_e {
+        Some(e2)
+    } else if let Some(room) = crate::entry::dive_room(center, 0.0) {
+        if s.first || prev_z >= p.clearance_z || plunge_room_open(b.moves(), cert, plan, room, e2, prev_z, m.tool_r()) {
+            Some(room)
+        } else {
+            Some(e2)
+        }
+    } else {
+        None
+    };
+    let Some(d) = target else {
+        return Err(super::entry_warn::PLUNGE_NO_ROOM);
+    };
+    if leg.x != d.x || leg.y != d.y {
+        b.push(MoveKind::Rapid, Point3::new(d.x, d.y, tz), None);
+    }
+    if s.first || prev_z >= p.clearance_z {
+        super::descent::feed_down(b, d, z, mat_top, m, pf);
+    } else {
+        let floor = super::contour_peck::disc_floor(b.moves(), d, m.tool_r(), f64::INFINITY).min(p.entry_top());
+        contour_peck::dive(b, p, d, z, s.uncut, m.hop_z, pf, |b, first_z| {
+            super::descent::feed_down(b, d, first_z, floor, m, pf);
+        });
+    }
+    Ok(super::descent::dive_link(b, lvl, d, e2, z, m))
+}
+
+/// [`Step::opened`] for the descent of level `rzi` by `arm` (#2004): an
+/// earlier descent of the same arm opened the column down to `prev_z`.
+/// The arc entry never does (#5077): each level's arc starts where its
+/// own drop puts it, and the arc above passed that start shallower than
+/// `prev_z`, so the descent starts over the material's top.
+pub(super) fn column_opened(rzi: usize, arm: Entry3D, entry: Entry3D) -> bool {
+    arm != Entry3D::Arc && (rzi >= 2 || (rzi == 1 && arm == entry))
+}
+
+/// Where the dive of a ring's level at `z` stops ([`Step::lead_top`]): the
+/// vertical lead-in's height over the cut plane, from which the lead-in
+/// descends along itself (M11.3 C).
+///
+/// #8367: that descent leaves a ridge under the lead-in, and only a dive on
+/// the next level down (`below`, the ring's next plane) steps over it again.
+/// An arc, a ramp or a helix lands on the cut plane at the lead-in's start:
+/// its flat lead-in cut the ridge and a full stepdown in one move, or its
+/// rapid met the ridge. Above such a level the height stands down, by name:
+/// the dive goes to the plane and the lead-in is flat. A tabbed level below
+/// is always entered by a dive, so the height rides above it.
+pub(super) fn lead_top(p: &ContourParams, lead: &[Seg], z: f64, below: Option<&f64>, tabbed: impl Fn(f64) -> bool, inside: bool, notes: &mut Vec<String>) -> f64 {
+    let height = p.links.approach.lead_height;
+    if height <= 0.0 || lead.is_empty() {
+        return z;
+    }
+    let next = p.links.arm(p.entry);
+    if inside || next == Entry3D::Plunge || below.is_none_or(|&zb| tabbed(zb)) {
+        return z + height;
+    }
+    super::contour_entry::say(
+        notes,
+        format!("lead: the vertical lead-in height stands down above a level entered by the {} - it would leave a ridge under that level's lead-in", word(next)),
+    );
+    z
+}
+
+/// Structural refusals, each said once per path, and the ridges that the
+/// path's vertical lead-ins left: both go from band to band.
 #[derive(Default)]
 pub(super) struct Said {
+    pub ridges: super::contour_ridge::Ridges,
     refused: bool,
     /// The helix stood down to the wall-side ramp (said once, apart from
     /// the graze refusal: a later tabbed level can still graze).
@@ -79,17 +208,26 @@ fn word(arm: Entry3D) -> &'static str {
 
 /// Lift by the level link (never on the first entry - the tool already
 /// stands at clearance) and descend onto `(e2, z)`.
-pub(super) fn engage_level(b: &mut PathBuilder, eng: &Engage, s: &Step, lead: &[Seg], walk: &[Seg], said: &mut Said) -> Option<Point2> {
+pub(super) fn engage_level(
+    b: &mut PathBuilder,
+    eng: &Engage,
+    s: &Step,
+    lead: &[Seg],
+    walk: &[Seg],
+    said: &mut Said,
+    arc_opened: &mut Option<OpenedArc>,
+) -> Option<Point2> {
     let p = eng.p;
     // The level link's plane. Keep down reaches here only where the
     // stay-down descent could not be planned (a new ring, a tab, a ring
     // too short): retract and re-enter, as before the option.
-    let tz = match (s.first, p.links.level, s.traverse) {
+    let raw_tz = match (s.first, p.links.level, s.traverse) {
         (_, _, Some(plane)) => plane,
         (true, _, _) => p.clearance_z,
         (false, Link::Retract, _) => eng.m.hop_z,
         (false, _, _) => p.clearance_z,
     };
+    let tz = p.carried_hop(raw_tz);
     let cur = b.at();
     if !s.first {
         b.push(MoveKind::Rapid, Point3::new(cur.x, cur.y, tz), None);
@@ -117,7 +255,7 @@ pub(super) fn engage_level(b: &mut PathBuilder, eng: &Engage, s: &Step, lead: &[
         }
         let cur = b.at();
         b.push(MoveKind::Rapid, Point3::new(e2.x, e2.y, cur.z), None);
-        graze(b, eng, e2, s.lead_top, s.arm, s.uncut);
+        graze(b, eng, e2, s.lead_top, s.arm, s.uncut, said.ridges.over);
         None
     } else if s.inside {
         // The bore side: the eroded region states the bounded air
@@ -126,8 +264,20 @@ pub(super) fn engage_level(b: &mut PathBuilder, eng: &Engage, s: &Step, lead: &[
         // never dwells on the finished wall. A transition's helix pitch
         // rides along; the first entry keeps the entry's own law.
         let pitch = if s.first { 0.0 } else { p.links.helix_pitch };
-        let bs = BoreStep { arm: s.arm, pitch, e2, z, prev_z: s.prev_z, tz, first: s.first, opened: s.opened };
-        bore_entry(b, eng, &bs, lead, walk)
+        let bs = BoreStep {
+            arm: s.arm,
+            pitch,
+            e2,
+            z,
+            prev_z: s.prev_z,
+            tz,
+            first: s.first,
+            opened: s.opened,
+            uncut: s.uncut,
+            rzi: s.rzi,
+            shallow: s.shallow,
+        };
+        bore_entry(b, eng, &bs, lead, walk, arc_opened)
     } else {
         // The wall side (explicit Outside, and every direct Auto): the
         // grown region holds the part's own interior, so a dive_room or a
@@ -157,7 +307,7 @@ pub(super) fn engage_level(b: &mut PathBuilder, eng: &Engage, s: &Step, lead: &[
         }
         let cur = b.at();
         b.push(MoveKind::Rapid, Point3::new(e2.x, e2.y, cur.z), None);
-        graze(b, eng, e2, s.lead_top, s.arm, s.uncut);
+        graze(b, eng, e2, s.lead_top, s.arm, s.uncut, said.ridges.over);
         None
     }
 }
@@ -169,26 +319,38 @@ pub(super) fn engage_level(b: &mut PathBuilder, eng: &Engage, s: &Step, lead: &[
 /// beside the wall is not proved cleared): the operation is refused by
 /// name. Below a ring's first level the dive pecks where it would go more
 /// than one stepdown below the floor under the disc (#3678).
-fn graze(b: &mut PathBuilder, eng: &Engage, e2: Point2, z: f64, arm: Entry3D, uncut: Option<f64>) {
+fn graze(b: &mut PathBuilder, eng: &Engage, e2: Point2, z: f64, arm: Entry3D, uncut: Option<f64>, ridged: bool) {
     let p = eng.p;
     let a = &p.links.approach;
-    if !a.center_cutting {
+    let over = p.over_stock(e2);
+    if !a.center_cutting && over {
         b.note_once(&format!(
             "{CENTER_CUT_REFUSAL} - the dive at the lead-in ({:.3}, {:.3}) is into material no helix or ramp can be proved beside; {}",
             e2.x,
             e2.y,
-            graze_hint(arm, p.lead == Lead::None)
+            graze_hint(arm, p.lead == Lead::None, ridged)
         ));
     }
     let feed = a.plunge(p.plunge_feed);
-    contour_peck::dive(b, p, e2, z, uncut, eng.m.hop_z, feed, |b, d| feed_down(b, e2, d, p.entry_top(), eng.m, feed));
+    contour_peck::dive(b, p, e2, z, uncut, eng.m.hop_z, feed, |b, d| {
+        // #9114: the stop reads the stock's own top in a tilted frame (the
+        // `rapid_top` law of #4131 and #9058); an upright frame keeps the
+        // entry's top, where the application finds the carried stock by the
+        // dive of that rapid (#1559).
+        feed_down_over(b, e2, d, super::contour_arc_lane::rapid_top(p), eng.m, feed, over)
+    });
 }
 
 /// What the user can change to lift the refusal. The Arc entry is already
 /// chosen when it reaches this dive, so it never says "pick the Arc entry"
 /// (#3247): with no lead-in the arc stands down, so the lead-in is the
 /// thing to set.
-fn graze_hint(arm: Entry3D, no_lead_in: bool) -> &'static str {
+/// Over the ridge of a vertical lead-in each entry stands down to the dive
+/// (#8925), so there the height is the thing to change.
+fn graze_hint(arm: Entry3D, no_lead_in: bool, ridged: bool) -> &'static str {
+    if ridged {
+        return "a vertical lead-in above left a ridge there; set the vertical lead-in height to 0, or use a centre-cutting tool";
+    }
     match (arm, no_lead_in) {
         (Entry3D::Arc, true) => {
             "the Arc entry does not run when the lead-in is None; set a Linear or Arc lead-in, or use a centre-cutting tool"
@@ -197,3 +359,7 @@ fn graze_hint(arm: Entry3D, no_lead_in: bool) -> &'static str {
         _ => "pick the Arc entry or a centre-cutting tool",
     }
 }
+
+#[cfg(test)]
+#[path = "contour_step_tests.rs"]
+mod tests;

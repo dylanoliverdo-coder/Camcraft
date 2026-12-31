@@ -16,51 +16,11 @@ use crate::cl::Move;
 use crate::geometry::Point3;
 use crate::verify::Warning;
 
-/// The moves `w` names, in its own order (`Crossing`'s pair, or the
-/// one `at`); `[None, None]` for a warning that locates nothing.
-#[must_use]
-pub fn moves_named(w: &Warning) -> [Option<usize>; 2] {
-    match w {
-        Warning::Crossing { moves } => [Some(moves[0]), Some(moves[1])],
-        Warning::Gouge { at }
-        | Warning::StockChamferGouge { at }
-        | Warning::StockDeburrGouge { at }
-        | Warning::ShankHit { at, .. }
-        | Warning::SweepHit { at, .. }
-        | Warning::RapidInStock { at }
-        | Warning::RapidInPart { at }
-        | Warning::UndercutLift { at }
-        | Warning::FirstTraverseLow { at, .. }
-        | Warning::FirstTraverseUnderTable { at, .. }
-        | Warning::FixtureHit { at, .. }
-        | Warning::AvoidHit { at, .. }
-        | Warning::HolderHit { at, .. }
-        | Warning::NonFinite { at }
-        | Warning::Envelope { at, .. }
-        | Warning::Scallop { at, .. }
-        | Warning::ProbeSearch { at, .. }
-        | Warning::SinkerFinishOrder { at, .. }
-        | Warning::DrillUndersize { at, .. }
-        // #3525: the first cutting move below the flute's reach.
-        | Warning::FluteShort { at, .. }
-        // #3679: the feed plunge deeper than one stepdown below the
-        // uncut floor.
-        | Warning::PlungeTooDeep { at, .. } => [Some(*at), None],
-        // #3748: the first cut of the selected entry.
-        | Warning::EntryNotRecommended { at, .. }
-        // #3884: the plunge is the user's entry; its first cut.
-        | Warning::PlungeIntoStock { at } => [Some(*at), None],
-        // #3035: the fallback names areas in the notes, not one move;
-        // #3884: so do the stand-in entries.
-        Warning::RestUnjudged { .. } | Warning::StrategyFallback { .. } | Warning::EntryStandIn { .. } => [None, None],
-    }
-}
-
-/// The first move `w` names - the one a click on its line frames.
-#[must_use]
-pub fn first_move(w: &Warning) -> Option<usize> {
-    moves_named(w)[0]
-}
+/// The moves a warning names and the one a click on its line frames
+/// live beside the warning type (`camcraft_sim::verify`), with the
+/// display fold that reads them (#6716): app re-exports them for its
+/// callers.
+pub use crate::verify::{first_move, fold_warnings_located, moves_named};
 
 /// One flag per move of an `n_moves`-long path: true where some
 /// warning names it. Indices at or past `n_moves` are dropped. With no
@@ -107,13 +67,17 @@ mod tests {
     #[test]
     fn every_located_kind_names_its_move_and_the_unjudged_note_names_none() {
         assert_eq!(moves_named(&Warning::Crossing { moves: [3, 9] }), [Some(3), Some(9)]);
-        assert_eq!(first_move(&Warning::ShankHit { at: 84, part: true }), Some(84));
+        assert_eq!(first_move(&Warning::ShankHit { at: 84, part: true, point: None, short_mm: 0.0 }), Some(84));
         assert_eq!(first_move(&Warning::RapidInStock { at: 2 }), Some(2));
         assert_eq!(first_move(&Warning::FixtureHit { at: 5, fixture_part: FixturePart::Holder }), Some(5));
         // #460: a lathe holder rubbing the stock names its move too.
         assert_eq!(moves_named(&Warning::HolderHit { at: 11, part: true, short_mm: 0.4 }), [Some(11), None]);
-        assert_eq!(first_move(&Warning::Envelope { at: 7, gouge_mm: 0.1, rest_mm: 0.0 }), Some(7));
+        assert_eq!(first_move(&Warning::Envelope { at: 7, gouge_mm: 0.1, rest_mm: 0.0, over: None }), Some(7));
         assert_eq!(moves_named(&Warning::RestUnjudged { at: 0, cells: 1, claims: 1 }), [None, None]);
+        // #7036: the unjudged envelope measured nothing to locate.
+        assert_eq!(moves_named(&Warning::EnvelopeUnjudged { at: 2, why: crate::verify::EnvelopeUnjudgedWhy::NoModel }), [None, None]);
+        // #7677: a failed model slice names the move that asked for it.
+        assert_eq!(moves_named(&Warning::SectionUnjudged { at: 3, z_mm: 5.0 }), [Some(3), None]);
     }
 
     #[test]
@@ -121,7 +85,7 @@ mod tests {
         let w = [
             Warning::Gouge { at: 1 },
             Warning::Crossing { moves: [3, 99] },
-            Warning::ShankHit { at: usize::MAX, part: false },
+            Warning::ShankHit { at: usize::MAX, part: false, point: None, short_mm: 0.0 },
         ];
         assert_eq!(warned_mask(&w, 5), vec![false, true, false, true, false]);
         assert!(warned_mask(&[], 5).is_empty(), "a clean path allocates nothing");

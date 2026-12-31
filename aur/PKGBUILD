@@ -27,7 +27,7 @@ prepare() {
 build() {
     cd "$srcdir/Camcraft-$pkgver"
     export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
-    cargo build --frozen --release -p camcraft-ui -p camcraft-app -p camcraft-post
+    cargo build --frozen --release -p camcraft-ui -p camcraft-app -p camcraft-post -p camcraft-simview
 }
 
 check() {
@@ -39,14 +39,14 @@ check() {
 package() {
     cd "$srcdir/Camcraft-$pkgver"
     install -dm755 "$pkgdir/usr/lib/camcraft/assets" "$pkgdir/usr/bin"
-    for _binary in camcraft-ui camcraft-cli post; do
+    for _binary in camcraft-ui camcraft-cli camcraft-sim post; do
         install -Dm755 "target/release/$_binary" "$pkgdir/usr/lib/camcraft/$_binary"
     done
     for _asset in posts machines ui scripts themes; do
         cp -a "assets/$_asset" "$pkgdir/usr/lib/camcraft/assets/$_asset"
     done
     cp -a examples "$pkgdir/usr/lib/camcraft/examples"
-    for _pair in camcraft:camcraft-ui camcraft-cli:camcraft-cli camcraft-post:post; do
+    for _pair in camcraft:camcraft-ui camcraft-cli:camcraft-cli camcraft-sim:camcraft-sim camcraft-post:post; do
         _command=${_pair%%:*}
         _binary=${_pair#*:}
         printf '#!/bin/sh\nexec /usr/lib/camcraft/%s "$@"\n' "$_binary" > "$pkgdir/usr/bin/$_command"

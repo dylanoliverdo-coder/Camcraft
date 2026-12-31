@@ -15,8 +15,8 @@
 //! live once. At M-g imgui retired and this is the shell
 //! (docs/spike-egui-go-no-go.md, migration law); the generators, commands
 //! and persistence underneath were shared and untouched throughout. Since
-//! M1.5 the viewport wears its corner furniture - `viewcube` owns the
-//! cube's drawing, its face/edge/corner pick law and the nav bar, and
+//! M1.5 the viewport wears its corner furniture - `viewport_hud` hosts the
+//! kit's view compass (#5963), the hud layout and the nav bar, and
 //! keeps the gesture-eating rule (a press on the furniture arms nothing)
 //! in one place.
 //! Provenance: our own code, from our own spike.
@@ -34,42 +34,58 @@ pub(crate) mod gpu_select;
 // pub: the M6.1 D readability golden reads it beside the two built-in
 // columns, and `theme::visuals` + `theme_files::parse` + `painted`'s
 // glyph tint are the consumers (ratio, on-fill, the follow law, the gate).
-pub mod contrast;
+// #4394: the module lives in the UI kit crate; the old path stays.
+pub use camcraft_ui_kit::contrast;
 mod boundary;
 mod pick_button;
 mod gcode_highlight;
 mod gcode_view;
 mod debug_info;
-// #1696: the Report door - the window that fills GitHub's new-issue form
-// in, and the screenshot it puts on the clipboard.
-mod report;
-// #2744: the shared report names each path by its last component only.
-mod report_scrub;
+pub(crate) mod operation_graph; // #7534: the Operation graph dock panel (View > Panels).
+mod report; // #1696: the Report door - the new-issue form window and its screenshot.
+mod report_scrub; // #2744: the shared report names each path by its last component only.
 mod status_alert;
-
 mod stock_info;
 mod browser_open;
 mod donate;
 // #2384: the Home button and the recent projects start page.
 pub(crate) mod home;
+mod tips;
 // #2428: top-band Settings dropdown and startup update-available notice.
+mod settings_about;
 mod settings_drop;
+pub(crate) mod settings_graphics;
+pub(crate) mod settings_moved;
+// #7382: the DEBUGGING V2 PATHS row (planner v1 / v2).
+pub(crate) mod settings_planner;
+// #5957: a Settings row as the kit's settings search sees it.
+mod settings_rows;
+pub(crate) mod settings_toolbar;
+// #7549: the mouse mappings shared with SolidCraft, and their page.
+mod settings_navigation;
+pub(crate) mod settings_window;
+// #4563: the UI scale (egui zoom) and its keys.
+pub(crate) mod ui_scale;
 mod update_notice;
 mod machine_page;
 mod tool_list_page;
 mod stock_page;
 mod stock_profiles;
+mod stock_text;
+mod engrave_text;
+mod stock_quick_op;
 mod dxf_units_dialog;
 mod dxf_drop;
 mod op_source;
 mod stock_axis_rows;
 // pub: M13.4's ColorVision layer - the viewport, the traced stock and
 // the overlay lines read the palette; `cvd` is its maths.
-pub mod colorvision;
+pub mod colorvision; mod colorvision_ground;
 pub mod ground_ink;
 pub mod window_chrome;
 pub(crate) mod post_dialog;
-mod post_dialog_tabs;
+pub(crate) mod post_dialog_tabs;
+pub(crate) mod post_process_window; // #6571: the Post process window.
 mod post_options;
 mod post_pick;
 mod post_script_options;
@@ -79,41 +95,53 @@ mod app_icon;
 mod icons;
 mod op_icons;
 mod tool_icons;
-mod layout;
-mod load_field;
+pub(crate) mod layout;
+pub(crate) mod workspace; // #5228: the workspace layout seam - the only home of the dock engine.
+mod load_field; mod unread_file;
 mod pass_start_row;
+pub(crate) mod finish3d_spacing_row; // #6371: the 3D Finish Parallel spacing note.
+mod finish3d_boundary_row;
+mod finish3d_stepdown_row; // #1531: the 3D Finish Waterline's stepdown row.
 // #2339: the Panel setups window (save, load and delete dock arrangements).
 mod panel_setups;
-// pub(crate) past egui_app: `State::machine_editor` names its draft
-// type (M3.3 stage C), so state.rs has to see through the door.
+// pub(crate): `State::machine_editor` names its draft type (M3.3 C).
 pub(crate) mod machine_editor;
 mod machine_edm;
 // #548: the sinker EDM section of the Machine window.
 mod machine_edm_editor;
+mod kit_rows;
+pub(crate) mod library_view; // #6570: what the library pages share.
+mod kit_table;
 mod machine_grid;
+mod machine_table;
 // pub(crate) for the same reason: `State::post_refusal` names its type.
 pub(crate) mod post_refusal;
-// #867: the one copyable error widget.
-pub(crate) mod error_text;
-// pub(crate) for the same reason: `State::machines_pane` (#287).
-pub(crate) mod machines_pane;
+pub(crate) mod import_failure;
+// #5503: the Issues card (revD slice 10); pub(crate) for the workspace's pill.
+pub(crate) mod issues_card;
+pub(crate) mod error_text; // #867: the one copyable error widget.
+pub(crate) mod machines_pane; // pub(crate): `State::machines_pane` (#287).
+pub(crate) mod machines_window; // #6570: the Machines window (selection and setup of a machine).
 // pub(crate) for `State::ai_chat` and its `WakeFn` (#1946).
 pub(crate) mod ai_chat;
 // pub(crate): `MachinesPane::editor` names its type (#383).
+pub(crate) mod machine_axis_chain;
 pub(crate) mod machine_file_editor;
 mod feeds_page;
 mod spindle_row;
-mod approach_page;
+pub(crate) mod approach_page;
 mod lead_page;
-mod start_exit_rows;
+mod offset_pick_rows;
+mod start_exit_rows; mod face_start_rows;
+mod hole_pick_row; // #6098: the Geometry tab's Pick holes row.
 mod turning_start_exit_rows;
 mod predrilled_page;
 pub(crate) mod op_tabs;
 mod painted;
 mod sim_steps;
-mod ribbon_cell;
-mod tree_badges;
-mod tree_glyphs;
+// #5506: the Simulate playback card at the bottom of the view.
+pub(crate) mod playback_card;
+pub(crate) mod tree_state;
 mod pages;
 // #739: the WCS page, split out of pages.rs.
 mod wcs_page;
@@ -123,6 +151,8 @@ mod vouch_row;
 // #1094: the stock page's raw-stock-only checkbox.
 mod raw_stock_row;
 mod stock_material_row;
+// #3196: face a block to height from numbers.
+mod stock_face_to_size;
 // #371: the tool editor's Body section and its picking preview.
 mod tool_body_assembly_page;
 mod tool_body_lathe_page;
@@ -141,6 +171,7 @@ mod tool_undercut_row;
 mod tool_taper_tip_row;
 // #3369: a form mill's preset list, number rows and pilot length.
 mod tool_form_mill_row;
+mod tool_hole_kind_row;
 // #898: the tool editor's catalog rows (part number, vendor, ...).
 mod tool_catalog_rows;
 mod tool_settings;
@@ -149,8 +180,8 @@ mod tool_summary;
 // #2014: the tool Properties' label-left property grid and its groups.
 mod tool_settings_grid;
 // #3892: the tool library window (U1 of #3663).
-mod tool_library_dialog;
-mod tool_preview;
+pub(crate) mod tool_library_dialog;
+pub(crate) mod tool_preview;
 // #890: the tool editor's per-material cutting data.
 mod tool_cutting_rows;
 mod tool_turning_row;
@@ -163,26 +194,34 @@ mod tool_holder_picker;
 mod tool_cutter_page;
 mod tool_cutter_params;
 mod setup_wcs_pick;
-// #870: the WCS page's footer (Set origin beside Close) and origin line.
-mod wcs_footer;
+mod wcs_footer; mod wcs_lathe_zero;
 // #343: a setup's own node pages (settings, machine, post, fixtures, tools).
 mod agie_inspection;
 mod setup_pages;
 mod setup_settings_page;
 mod setup_post_page;
 mod setup_rotary_page;
+// #5465: the WCS origin from the rotary pivot, under the rotary rows.
+mod setup_rotary_pivot;
+// #5465: one stated point's X/Y/Z rows (one command for each drag or typed number).
+mod xyz_rows;
+// #3592: the trunnion-mount rows of a setup's Machine page.
+mod setup_trunnion_page;
 // #509: one fixture's row on the Fixtures page, sized to the pane.
-mod fixture_rows;
-mod fixtures_page;
+mod fixture_rows; mod fixture_says; mod fixtures_page;
 // #561: the locate-in-fixture mate tools (Fixtures page and Model page).
 mod locate_form;
 // #326: the Setups page's part-alignment control.
 mod setup_align_pick;
-pub(crate) use setup_align_pick::align_text;
+pub(crate) use {setup_align_pick::align_text, tree_menu::play_from};
 // #330: the Setups page's lay-on-a-plane row.
+mod model_align_row;
+mod tilt_pick_row; // #6918: the Tilted plane group's Pick a face row.
 mod setup_plane_pick;
 mod setup_axis_pick;
-mod setup_orient_pick;
+mod setup_commit; mod setup_home; mod setup_home_fit;
+#[cfg(test)] mod fixture_menu_util; // the menu of an item
+pub(crate) mod vise_card; mod vise_facts; pub(crate) use vise_facts::ViseFacts; mod setup_orient_pick;
 // #555: the Setups page's lay-on-three-points row.
 mod setup_points_pick;
 // #701: the Setups page's set-WCS-from-features role row.
@@ -192,24 +231,38 @@ mod setup_relative_pick;
 mod setup_workholding_row;
 // #3070: the guided sheet job checklist on the setup's Settings page.
 mod setup_sheet_job_row;
+// #4487: part-in-spindle mode and table stations on the setup's Settings page.
+mod setup_part_in_spindle_row;
 // The operation dialog, split out of `pages` with the property grid
 // (user review 2026-11-06): the frame, the Geometry pick block, the
 // params dispatcher and its kind-family pages, the shared widgets.
 mod fields;
+mod fields_search;
 mod geo_page;
 #[cfg(test)]
 pub(crate) use boundary::hints as boundary_hints;
 #[cfg(test)]
 pub(crate) use geo_page::{click_selects_hint, edge_hint};
 mod heights_page;
+pub(crate) mod heights_row;
 mod holes_page;
 mod pockets_page;
 #[cfg(test)]
 pub(crate) use pockets_page::row_text as pockets_row_text;
+mod model_holes_page;
+#[cfg(test)]
+pub(crate) use model_holes_page::row_text as model_holes_row_text;
 mod probe_page;
 // #670: the Plasma Profile's page.
 mod plasma_page;
+mod plasma_rules_page;
 mod waterjet_page;
+mod sheet_leads_page;
+mod sheet_tabs_page;
+// #4081: the Laser Profile's page.
+mod laser_page;
+// #4587: the Center Punch's page.
+mod punch_page;
 mod wire_page;
 // #541: the Sinker Burn's fields.
 mod sinker_page;
@@ -221,43 +274,60 @@ mod undercut_page;
 mod kind_editors;
 mod deburr_page;
 mod mill2d_more_page;
-mod vcarve_page;
+mod vcarve_page; mod browser_setup_props;
 mod mill2d_page;
+mod contour_finish_rows;
 // #1815: 2D Pocket's "Rest machining" group on the Passes tab.
 mod rest_pocket_page;
+// #2884: 2D Adaptive's "Rest machining" group on the Passes tab.
+mod rest_adaptive_page;
 mod mill3d_page;
 mod multiaxis_page;
 mod multiaxis_deburr_page;
-mod op_page;
+pub(crate) mod op_page;
 // #144: macOS Cmd+Q / app-menu Quit routed through the guarded Quit.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod os_quit;
 mod params_page;
 mod rotary_page;
+// #6463: Rotary Guided's fields (multiaxis_page.rs is at the line law).
+mod rotary_guided_page;
+// #8249: the rotary ball kinds' one "keep the cut off the tool's tip" choice.
+mod off_tip;
 mod turning_more_page;
 mod thread_infeed_page;
 mod turning_page;
 // #107: Save / Don't Save / Cancel over unsaved changes.
+pub(crate) mod kit_prompt;
+// #5958: closable windows on the kit's `Window` frame.
+mod kit_window;
 mod unsaved_prompt;
+// #5489: Switch / Cancel before a mode tab replaces the machine.
+mod machine_mode_prompt;
 // #1874: the length unit of a STEP file that states none.
 pub(crate) mod step_units_prompt;
 // #3608: Save As / Cancel / Overwrite when the project file changed.
 mod overwrite_prompt;
 mod panes;
-// #441: the ribbon's Theme door and its dropdown.
-mod theme_drop;
 mod recent_drop;
 mod file_drop;
 // #2950: dropped .mch and .cps files go to the machine and post lists.
 mod setup_file_drop;
-mod gen_overlay;
+mod view_notices;
 // #343: the browser tree, split from panes (rows / pane / operation menu).
-mod browser_tree;
+pub(crate) mod browser_tree;
+pub(crate) mod browser_kit; mod browser_live; mod browser_state;
+mod browser_kit_fonts;
+pub(crate) mod tree_rows;
 // #155: Pause / Home entry rows and their menu.
+mod browser_models;
 mod tree_entry;
-mod browser_pane;
+mod browser_pane; pub(crate) mod browser_stock_dims;
 mod tree_menu;
+mod browser_menu;
 pub(crate) mod fixture_menu;
+mod model_group_menu;
+mod model_group_page;
 // #339 slice 6: the fixture library's Save / Insert dialogs.
 pub(crate) mod fixture_library_dialog;
 pub(crate) mod fixture_vise_dialog;
@@ -277,7 +347,10 @@ pub(crate) mod shell_window;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod shell_web;
 // #31: the 3D pass and repaint law both shells share.
+pub(crate) mod scene_gate;
 pub(crate) mod view_pass;
+// #5354: the view under the cards - the visible view's lens in the ground.
+pub(crate) mod view_lens;
 // pub past egui_app from M6.1 C: the switcher's resolution seam
 // (state.rs) installs the live table, the format tests read the
 // columns beside their parser, and every draw site already read
@@ -289,231 +362,54 @@ pub mod theme_files;
 // pub(crate) past egui_app: the crate-level law tests read the scene
 // digest straight (the imgui panels' fold checks moved there at M-g), and
 // the view cube's pick law straight.
-pub(crate) mod viewcube;
+pub(crate) mod viewport_hud;
 pub(crate) mod viewport_bar;
 pub(crate) mod display_menu;
 pub(crate) mod move_handles;
 pub(crate) mod turn_handles;
 pub(crate) mod viewport_layout;
+pub(crate) mod viewport_touch;
+pub(crate) mod viewport_trackpad;
+pub(crate) mod nav_input;
+pub(crate) mod nav_presets;
+// #5231 (revD slice 5): the hint line under the Display pill and the
+// heights key card at the view's top-left.
+pub(crate) mod viewport_hint;
+pub(crate) mod viewport_toolbar;
+pub(crate) mod viewport_toolbar_glyphs;
+pub(crate) mod heights_key;
+// #5505 (revD slice 11): the move-type key card, same place as the heights key.
+pub(crate) mod move_key;
 pub(crate) mod world;
 mod world_verts;
 
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-mod heights_tests;
+pub(crate) mod test_harness;
+// #6203: the egui_app test suites' registry, split out of this file.
 #[cfg(test)]
-mod fixture_tests;
-#[cfg(test)]
-mod fixture_ux_tests;
-#[cfg(test)]
-mod locate_tests;
-#[cfg(test)]
-mod fixture_library_tests;
-#[cfg(test)]
-mod escape_tests;
-#[cfg(test)]
-mod fixture_vise_tests;
-#[cfg(test)]
-mod fixture_vise_stock_tests;
-#[cfg(test)]
-mod fixture_self_centering_tests;
-#[cfg(test)]
-mod fixture_plate_tests;
-#[cfg(test)]
-mod fixture_modvise_tests;
-#[cfg(test)]
-mod fixture_accessory_tests;
-#[cfg(test)]
-mod fixture_profile_tests;
-#[cfg(test)]
-mod footer_tests;
+mod suites;
+// #6203: suites whose helpers other suites name as egui_app::<suite> stay here.
 #[cfg(test)]
 mod dialog_tests;
 #[cfg(test)]
-mod boundary_offset_tests;
+mod fixture_plate_tests;
 #[cfg(test)]
-mod field_focus_tests;
-#[cfg(test)]
-mod coolant_tests;
-#[cfg(test)]
-mod thread_hand_tests;
-#[cfg(test)]
-mod part_kerf_tests;
-#[cfg(test)]
-mod thread_mill_page_tests;
-#[cfg(test)]
-mod slot_pick_page_tests;
-#[cfg(test)]
-mod slot_manual_tests;
-#[cfg(test)]
-mod after_op_tests;
-#[cfg(test)]
-mod program_info_tests;
-#[cfg(test)]
-mod post_dialog_tests;
-#[cfg(test)]
-mod setup_post_gap_tests;
-#[cfg(test)]
-mod colorvision_tests;
-#[cfg(test)]
-mod viewport_ground_tests;
-#[cfg(test)]
-mod tree_ink_tests;
-#[cfg(test)]
-mod pin_tests;
-#[cfg(test)]
-mod ribbon_icon_tests;
-#[cfg(test)]
-mod plasma_ribbon_tests;
-#[cfg(test)]
-mod waterjet_ribbon_tests;
-#[cfg(test)]
-mod machine_mode_tests;
-#[cfg(test)]
-mod debug_info_tests;
-#[cfg(test)]
-mod report_tests;
-#[cfg(test)]
-mod gpu_test_lock;
-#[cfg(test)]
-mod fresh_op_tests;
-#[cfg(test)]
-mod tool_number_tests;
-#[cfg(test)]
-mod setup_wcs_tests;
-#[cfg(test)]
-mod wcs_page_tests;
-#[cfg(test)]
-mod wcs_circle_tests;
-#[cfg(test)]
-mod wcs_flip_tests;
-#[cfg(test)]
-mod wcs_part_point_tests;
-#[cfg(test)]
-mod wcs_align_guard_tests;
-#[cfg(test)]
-mod setup_align_tests;
-#[cfg(test)]
-mod setup_relative_tests;
-mod setup_stock_pick;
-#[cfg(test)]
-mod setup_stock_tests;
-#[cfg(test)]
-mod incoming_view_tests;
-#[cfg(test)]
-mod setup_plane_tests;
-#[cfg(test)]
-mod setup_axis_tests;
-#[cfg(test)]
-mod setup_points_tests;
-#[cfg(test)]
-mod wcs_pick_tests;
-#[cfg(test)]
-mod wcs_pick_click_tests;
-#[cfg(test)]
-mod ball_corner_tests;
-#[cfg(test)]
-mod gate_route_tests;
-#[cfg(test)]
-mod sinker_pass_tests;
+mod post_dialog_keys_tests;
 #[cfg(test)]
 mod sinker_machine_tests;
 #[cfg(test)]
-mod rest_pocket_tests;
+mod heights_tests;
 #[cfg(test)]
-mod predrilled_page_tests;
+mod field_focus_tests;
+#[cfg(test)]
+mod thread_hand_tests;
+#[cfg(test)]
+mod gpu_test_lock;
+mod setup_stock_pick;
+#[cfg(test)]
+mod rest_pocket_tests;
 
-/// Entry for `--ui egui`; returns the process exit code. `--headless`
-/// selects the no-window proof (seeded document, or the file named on the
-/// command line (#2648); fallback adapter, View3D readback); anything else
-/// opens the windowed shell.
-pub fn run(args: &[String]) -> i32 {
-    // M4.2: the backend pick is validated before anything opens - a bad
-    // name refuses by name (exit 2, the `--ui` shape), never silently auto.
-    let env = std::env::var("CAMCRAFT_GPU_BACKEND").ok();
-    let pick = match gpu::pick_from(args, env.as_deref()) {
-        Ok(p) => p,
-        Err(err) => {
-            diag_warn!("gpu: {err}");
-            return 2;
-        }
-    };
-    // #74: the adapter-name choice (`--gpu <substring>` over CAMCRAFT_GPU).
-    let want_env = std::env::var("CAMCRAFT_GPU").ok();
-    let want = match gpu::adapter_from(args, want_env.as_deref()) {
-        Ok(w) => w,
-        Err(err) => {
-            diag_warn!("gpu: {err}");
-            return 2;
-        }
-    };
-    // #183: the live MCP server is opt-in - off unless asked for.
-    let mcp_env = std::env::var("CAMCRAFT_MCP_PORT").ok();
-    let mcp_port = match camcraft_app::mcp::port_from(args, mcp_env.as_deref()) {
-        Ok(p) => p,
-        Err(err) => {
-            diag_warn!("mcp: {err}");
-            return 2;
-        }
-    };
-    if args.iter().any(|a| a == "--headless") {
-        if pick != gpu::GpuPick::Auto || want.is_some() {
-            diag_info!("gpu: --headless pins the fallback adapter for determinism; backend and adapter picks ignored");
-        }
-        // #2648: a file named on a headless start opens there too, or is
-        // refused by name (rc 2) - never ignored.
-        match crate::launch_file::command(&crate::cli_options::files(args)) {
-            Ok(open) => run_headless(open),
-            Err(msg) => {
-                diag_warn!("egui shell headless: {msg}");
-                2
-            }
-        }
-    } else {
-        // #2462: the file named on the command line opens in the window;
-        // #3609: read-only with `--read-only`.
-        run_windowed(pick, want, mcp_port, &crate::cli_options::files(args), crate::cli_options::start_mode(args), crate::cli_options::read_only(args))
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn run_headless(open: Option<crate::state::CommandKind>) -> i32 {
-    match shell::headless::run(open) {
-        Ok(drawn) => {
-            diag_info!("egui shell headless: {drawn}, View3D green");
-            0
-        }
-        Err(err) => {
-            diag_warn!("egui shell headless FAILED: {err}");
-            1
-        }
-    }
-}
-
-/// #31: the headless proof blocks on the adapter and the readback; the
-/// browser build refuses it by name like the windowed entry.
-#[cfg(target_arch = "wasm32")]
-fn run_headless(_open: Option<crate::state::CommandKind>) -> i32 {
-    diag_warn!("{WASM_NO_WINDOW}");
-    2
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn run_windowed(pick: gpu::GpuPick, want: Option<String>, mcp_port: Option<u16>, files: &[String], start: crate::cli_options::StartMode, read_only: bool) -> i32 {
-    shell_window::run_windowed(pick, want, mcp_port, files, start, read_only)
-}
-
-/// #31: the browser build has no winit window to open - its shell is the
-/// web runner still owed on that issue - so the windowed entry refuses by
-/// name instead of pretending.
-#[cfg(target_arch = "wasm32")]
-fn run_windowed(_pick: gpu::GpuPick, _want: Option<String>, _mcp_port: Option<u16>, _files: &[String], _start: crate::cli_options::StartMode, _read_only: bool) -> i32 {
-    diag_warn!("{WASM_NO_WINDOW}");
-    2
-}
-
-/// What the wasm32 build says when asked for a native window (#31).
-#[cfg(target_arch = "wasm32")]
-pub(crate) const WASM_NO_WINDOW: &str =
-    "camcraft-ui: the windowed shell and the headless proof are native-only; in a browser the page starts the shell (camcraft_start, #31)";
+mod entry;
+pub use entry::run;

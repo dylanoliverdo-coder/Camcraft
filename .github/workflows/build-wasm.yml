@@ -1,0 +1,87 @@
+# Build the browser shell for wasm32 (#1103, #5844).
+# Uploads target/web/ as the wasm-app artifact so release.yml or a standalone
+# build-site.yml / site_only dispatch can serve it at app/ without a full release.
+name: Build Wasm
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref (branch, tag, or commit SHA) to build (empty for caller ref)
+        required: false
+        type: string
+        default: ''
+      runner:
+        description: Runner label(s) as JSON (string or array)
+        required: false
+        type: string
+        default: '"ubuntu-24.04"'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Git ref (branch, tag, or commit SHA) to build (empty for dispatched ref)
+        required: false
+        type: string
+        default: ''
+      runner:
+        description: Runner label(s) as JSON (string or array)
+        required: false
+        type: string
+        default: '"ubuntu-24.04"'
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Its own runner, so the Cargo.lock the build rewrites for its flecs patch
+    # (#949) never reaches another job: only target/web/ leaves it, as wasm-app.
+    # No rust-cache: tags come weeks apart and an unused cache is evicted.
+    runs-on: ${{ fromJSON(inputs.runner || '"ubuntu-24.04"') }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      RUSTC_WRAPPER: sccache
+      CARGO_INCREMENTAL: "0"
+      SCCACHE_GHA_ENABLED: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.21.0
+      - name: Install the wasm32 Rust target and the C toolchain
+        # flecs' C is compiled by clang for wasm32 and archived by llvm-ar
+        # (Ubuntu's LLVM has the wasm32 backend). The wasi sysroot is a
+        # pinned, checksummed download inside the build script; the
+        # wasm-bindgen CLI is installed there with --version and --locked.
+        run: |
+          rustup target add wasm32-unknown-unknown
+          sudo apt-get update
+          sudo apt-get install -y clang-18 llvm-18
+          echo "CC_wasm32_unknown_unknown=clang-18" >> "$GITHUB_ENV"
+          echo "AR_wasm32_unknown_unknown=llvm-ar-18" >> "$GITHUB_ENV"
+      - name: Build the browser shell
+        run: bash web/build-app-wasm.sh --release
+      - name: Check the page folder
+        # The four files are there, the .wasm is a wasm module, and every
+        # URL is relative to the page's folder (it is served at
+        # <pages>/<repo>/app/, not at a site root).
+        run: |
+          bash web/check-app-page.sh target/web
+          ls -l target/web
+      - name: Cargo.lock untouched
+        # The script puts the lock back on exit; say so if it did not, so
+        # the next fix knows (nothing else is built from this checkout).
+        if: always()
+        run: git diff --quiet -- Cargo.lock || echo "::warning::web/build-app-wasm.sh left Cargo.lock modified (#949)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wasm-app
+          path: target/web/
+          if-no-files-found: error
+          retention-days: 14

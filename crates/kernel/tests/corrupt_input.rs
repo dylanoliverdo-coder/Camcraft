@@ -201,9 +201,20 @@ fn port_measure_rejects_empty_and_nonsense_accuracy() {
     let bb = calculate_bounding_box(&k, &mut empty, BoundingBoxOptions::default());
     println!("bbox(empty) -> {bb:?}");
     let mut b = unit_box(&mut k);
-    for acc in [f64::NAN, -1.0, 0.0, f64::INFINITY] {
+    for acc in [f64::NAN, f64::INFINITY] {
         let v = volume(&k, &mut b, acc);
         assert!(v.is_err(), "volume at accuracy {acc}: {v:?}");
+    }
+    // #6304: from solidcore 3e0426aa the port takes an accuracy of zero or
+    // under. It must still give the right volume, never a wrong one.
+    // CamCraft itself passes VOLUME_ACCURACY only.
+    let exact = volume(&k, &mut b, VOLUME_ACCURACY).unwrap_or_else(|e| panic!("box volume: {e:?}"));
+    for acc in [-1.0, 0.0] {
+        let v = volume(&k, &mut b, acc);
+        assert!(
+            v.as_ref().map_or(true, |v| (*v - exact).abs() <= 1e-9 * exact.abs()),
+            "volume at accuracy {acc}: {v:?}, exact {exact}"
+        );
     }
 }
 

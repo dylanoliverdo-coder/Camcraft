@@ -175,6 +175,7 @@ pub(crate) fn probe_problems(world: &World) -> Vec<String> {
                 at,
                 gouge_mm,
                 rest_mm,
+                ..
             } => {
                 let (blamed, mv) = blame(&legs, at);
                 let (word, mm) = if gouge_mm >= rest_mm {

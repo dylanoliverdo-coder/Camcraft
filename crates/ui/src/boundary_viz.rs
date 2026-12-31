@@ -24,6 +24,7 @@ use crate::boundary_draft::{self, Role};
 use crate::egui_app::colorvision::palette_of;
 use crate::egui_app::ground_ink::{Overlay, overlay};
 use crate::interact::{feature_segments, project_uv};
+use crate::region_plane::RegionPlane;
 use crate::state::State;
 
 /// What a mark says, for the tests and the draw order.
@@ -49,8 +50,8 @@ pub struct Mark {
     pub kind: MarkKind,
 }
 
-/// The hover ink, the hover outline's own yellow.
-pub(crate) const HOVER_RGB: [f32; 3] = [1.0, 0.85, 0.40];
+// The hover ink, the hover outline's own yellow, is the `LineInks::hover`
+// row through `overlay(Overlay::Hover)` (#4209).
 /// Arrows sampled along an open chain, at most.
 const MAX_ARROWS: usize = 12;
 
@@ -64,9 +65,10 @@ pub fn active(state: &State) -> bool {
 }
 
 fn role_rgb(state: &State, role: Role) -> [f32; 3] {
-    let p = palette_of(&state.world);
+    let p = palette_of(&state.session_prefs);
     match role {
-        Role::Include => p.bound_include,
+        // A Limit bounds where the cut stays, as an Include bounds where it reaches.
+        Role::Include | Role::Limit => p.bound_include,
         Role::Exclude => p.bound_exclude,
         Role::OpenA | Role::OpenB => p.bound_open,
     }
@@ -120,32 +122,9 @@ pub fn boundary_marks(state: &State, aspect: f64) -> Vec<Mark> {
                 }
             }
         }
-        let (Some(PickShape::Open { chain, .. }), Some(z)) = (&e.shape, z) else {
-            continue;
-        };
-        let len = chain_len(chain);
-        let s = (len * 0.03).clamp(0.6, 4.0);
-        for p in [chain.first(), chain.last()].into_iter().flatten() {
-            let c = [[-s, -s], [s, -s], [s, s], [-s, s]];
-            for k in 0..4 {
-                let (u, v) = (c[k], c[(k + 1) % 4]);
-                push(&mut out, [p.x + u[0], p.y + u[1], z], [p.x + v[0], p.y + v[1], z], rgb, 2.0, MarkKind::Endpoint);
-            }
-        }
-        if e.role.is_open()
-            && let Some(region) = state.boundary_view.preview.as_ref().and_then(|p| p.region.as_ref())
-        {
-            for (m, dir) in side_arrows(chain, region) {
-                let l = (len * 0.06).clamp(1.5, 12.0);
-                let tip = [m.x + dir.x * l, m.y + dir.y * l];
-                push(&mut out, [m.x, m.y, z], [tip[0], tip[1], z], rgb, 2.0, MarkKind::Side);
-                for turn in [2.6_f64, -2.6] {
-                    let (c, si) = (turn.cos(), turn.sin());
-                    let h = [dir.x * c - dir.y * si, dir.x * si + dir.y * c];
-                    let back = [tip[0] + h[0] * l * 0.35, tip[1] + h[1] * l * 0.35];
-                    push(&mut out, [tip[0], tip[1], z], [back[0], back[1], z], rgb, 2.0, MarkKind::Side);
-                }
-            }
+        let Some(z) = z else { continue };
+        for (a, b, kind) in chain_marks(state, &e, z) {
+            push(&mut out, a, b, rgb, 2.0, kind);
         }
     }
     if state.boundary_pick.is_some()
@@ -157,6 +136,68 @@ pub fn boundary_marks(state: &State, aspect: f64) -> Vec<Mark> {
         out.extend(segs.into_iter().map(|(a, b)| Mark { a, b, rgb: overlay(Overlay::Hover), width: 2.5, kind: MarkKind::Hover }));
     }
     out
+}
+
+/// The world segments of an open chain's end squares and, for an open
+/// boundary, its side arrows. The chain is read in the draft's own plane,
+/// so a tilted draft's marks stand on its tilted plane at level `z`,
+/// through the frame the height planes use (#6866).
+pub(crate) fn chain_marks(state: &State, e: &boundary_draft::Entry, z: f64) -> Vec<([f64; 3], [f64; 3], MarkKind)> {
+    let mut out = Vec::new();
+    let Some(PickShape::Open { chain, .. }) = &e.shape else {
+        return out;
+    };
+    let frame = crate::height_display::frame(state).ok().flatten();
+    let at = |x: f64, y: f64| {
+        let p = crate::height_display::point(frame.as_ref(), x, y, z);
+        [p.x, p.y, p.z]
+    };
+    let len = chain_len(chain);
+    let s = (len * 0.03).clamp(0.6, 4.0);
+    for p in [chain.first(), chain.last()].into_iter().flatten() {
+        let c = [[-s, -s], [s, -s], [s, s], [-s, s]];
+        for k in 0..4 {
+            let (u, v) = (c[k], c[(k + 1) % 4]);
+            out.push((at(p.x + u[0], p.y + u[1]), at(p.x + v[0], p.y + v[1]), MarkKind::Endpoint));
+        }
+    }
+    if e.role.is_open() {
+        for (m, dir) in open_arrows(state, chain) {
+            let l = (len * 0.06).clamp(1.5, 12.0);
+            let tip = [m.x + dir.x * l, m.y + dir.y * l];
+            out.push((at(m.x, m.y), at(tip[0], tip[1]), MarkKind::Side));
+            for turn in [2.6_f64, -2.6] {
+                let (c, si) = (turn.cos(), turn.sin());
+                let h = [dir.x * c - dir.y * si, dir.x * si + dir.y * c];
+                out.push((at(tip[0], tip[1]), at(tip[0] + h[0] * l * 0.35, tip[1] + h[1] * l * 0.35), MarkKind::Side));
+            }
+        }
+    }
+    out
+}
+
+/// The side arrows of an open chain (in the draft's plane) against the
+/// draft's preview area. A tilted preview region is the world-XY shadow,
+/// so each probe is read through the preview's plane (#6866).
+#[must_use]
+pub fn open_arrows(state: &State, chain: &[Point2]) -> Vec<(Point2, Point2)> {
+    let Some(p) = state.boundary_view.preview.as_ref() else { return Vec::new() };
+    let Some(region) = p.region.as_ref() else { return Vec::new() };
+    side_arrows_by(chain, |q| region.contains(p.plane.map_or(q, |pl| pl.shadow(q))))
+}
+
+/// Paints the viewport marks of this frame: the Boundary group's, then the
+/// resolved side of a 2D Chamfer on Auto (#6382). `to_px` maps viewport uv
+/// to screen points. Kept here so `shell.rs` stays one call.
+pub(crate) fn paint(painter: &egui::Painter, state: &State, aspect: f64, to_px: &dyn Fn([f32; 2]) -> egui::Pos2) {
+    for m in crate::frame_cost::time("ui/viewport.boundary_marks", || boundary_marks(state, aspect)) {
+        painter.line_segment([to_px(m.a), to_px(m.b)], egui::Stroke::new(m.width, crate::egui_app::colorvision::ink(m.rgb)));
+    }
+    crate::frame_cost::time("ui/viewport.chamfer_side", || {
+        crate::chamfer_side_viz::for_each_mark(state, aspect, |a, b, rgb| {
+            painter.line_segment([to_px(a), to_px(b)], egui::Stroke::new(2.0, crate::egui_app::colorvision::ink(rgb)));
+        });
+    });
 }
 
 /// Dash length and gap, viewport uv.
@@ -197,6 +238,11 @@ fn chain_len(chain: &[Point2]) -> f64 {
 /// neither) gets no arrow - never a guess.
 #[must_use]
 pub fn side_arrows(chain: &[Point2], region: &Region) -> Vec<(Point2, Point2)> {
+    side_arrows_by(chain, |p| region.contains(p))
+}
+
+/// [`side_arrows`] with the area's own containment test.
+fn side_arrows_by(chain: &[Point2], contains: impl Fn(Point2) -> bool) -> Vec<(Point2, Point2)> {
     let segs: Vec<(Point2, Point2)> = chain.windows(2).map(|w| (w[0], w[1])).collect();
     let n = segs.len();
     if n == 0 {
@@ -215,8 +261,8 @@ pub fn side_arrows(chain: &[Point2], region: &Region) -> Vec<(Point2, Point2)> {
         // Probe close first, then further out: an offset or a tool
         // containment may hold the area a little off the chain.
         for d in [(l * 0.05).clamp(0.05, 1.0), 3.0, 8.0] {
-            let left = region.contains(Point2::new(m.x + nrm.x * d, m.y + nrm.y * d));
-            let right = region.contains(Point2::new(m.x - nrm.x * d, m.y - nrm.y * d));
+            let left = contains(Point2::new(m.x + nrm.x * d, m.y + nrm.y * d));
+            let right = contains(Point2::new(m.x - nrm.x * d, m.y - nrm.y * d));
             match (left, right) {
                 (true, false) => out.push((m, nrm)),
                 (false, true) => out.push((m, Point2::new(-nrm.x, -nrm.y))),
@@ -233,6 +279,9 @@ pub fn side_arrows(chain: &[Point2], region: &Region) -> Vec<(Point2, Point2)> {
 /// cheap.
 pub type Fill = Arc<[[Point2; 3]]>;
 
+/// The preview's level, its fill triangles and its tilted plane.
+pub type PreviewFill<'a> = (f64, &'a [[Point2; 3]], Option<RegionPlane>);
+
 /// #2246: triangulate a preview region once, when the preview is made
 /// (`boundary_draft::refresh_preview`, keyed on the draft and the
 /// document version); `None` when it refuses or is empty, as the scene
@@ -244,14 +293,15 @@ pub fn fill_of(region: &Region) -> Option<Fill> {
     region.triangles().ok().filter(|t| !t.is_empty()).map(Arc::from)
 }
 
-/// The draft's machined-area preview to fill: (plane, triangles), only
+/// The draft's machined-area preview to fill: (level, triangles, its
+/// tilted plane - #6866), only
 /// while the group is [`active`] and the preview resolved. The triangles
 /// were made with the preview; a frame only reads them.
 #[must_use]
-pub fn preview_fill(state: &State) -> Option<(f64, &[[Point2; 3]])> {
+pub fn preview_fill(state: &State) -> Option<PreviewFill<'_>> {
     if !active(state) {
         return None;
     }
     let p = state.boundary_view.preview.as_ref()?;
-    Some((p.z, p.fill.as_deref()?))
+    Some((p.z, p.fill.as_deref()?, p.plane))
 }

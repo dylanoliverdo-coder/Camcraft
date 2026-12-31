@@ -5,10 +5,16 @@
 //! Provenance: our own code over our own app seam; no HSMWorks material.
 
 use crate::state::State;
+use crate::state::DocumentId;
+use serde_json::{Map, Value, json};
 
 /// Answer every waiting request. Safe to call every frame; never blocks
 /// (each agent waits for its answer, so there is rarely more than one).
 pub fn pump(state: &mut State) {
+    // Calls that waited for the number that the user was typing.
+    for (request, track) in std::mem::take(&mut state.op_page.held_calls) {
+        answer_request(state, request, track);
+    }
     let waiting: Vec<_> = state
         .mcp
         .as_ref()
@@ -41,11 +47,52 @@ pub fn pump(state: &mut State) {
 }
 
 fn answer_request(state: &mut State, request: camcraft_app::mcp::Request, track_ai_turn: bool) {
+    let request = match page_first(state, request, track_ai_turn) {
+        Some(request) => request,
+        None => return,
+    };
+    if let Some(reply) = document_save_refusal(state, request.line()) {
+        request.answer(Some(reply));
+        return;
+    }
+    if let Some(path) = state.active_document_post_target() {
+        if let Some(refusal) = camcraft_app::mcp::busy_post_refusal(request.line(), path) {
+            request.answer(refusal.reply);
+            return;
+        }
+        if let Some(reply) = document_post_refusal(request.line(), path) {
+            request.answer(Some(reply));
+            return;
+        }
+    }
+    if let Some(reply) = answer_document_call(state, request.line()) {
+        request.answer(Some(reply));
+        return;
+    }
     let before_entries = state.history.done_entry_ids();
+    let before_revision = state.history.revision();
+    let before_groups = camcraft_app::model_group::groups(&state.world);
+    // #7033: a gated call from the CLI or an MCP client opens a request in
+    // the window and runs only after the operator's click there.
     let approved = if track_ai_turn {
         state.ai_chat.take_approved_call()
     } else {
-        None
+        let base = std::env::current_dir().ok();
+        let window = camcraft_app::mcp::ApprovalWindow {
+            document: state.project_path.as_deref(),
+            base: base.as_deref(),
+            can_ask: crate::egui_app::kit_prompt::live_approval::can_ask(state),
+        };
+        match state.live_approval.gate(request.line(), &window, camcraft_app::clock::Instant::now()) {
+            camcraft_app::mcp::Verdict::Run(approved) => approved,
+            camcraft_app::mcp::Verdict::Answer(reply) => {
+                if state.live_approval.pending().is_some() {
+                    *state.status = "agent: a call waits for your approval".to_owned();
+                }
+                request.answer(reply);
+                return;
+            }
+        }
     };
     let options = camcraft_app::mcp::LiveOptions {
         gate: camcraft_app::mcp::LiveGate {
@@ -57,6 +104,19 @@ fn answer_request(state: &mut State, request: camcraft_app::mcp::Request, track_
         // #3608: an agent's save over the window's file meets the window's stamp.
         doc_stamp: state.save_guard.stamp.clone(),
     };
+    // #7031: a generate call of the CLI or an agent runs on the worker and
+    // is answered when it ends; the AI chat's turn stays synchronous.
+    let request = if track_ai_turn {
+        request
+    } else {
+        match crate::mcp_generate::take(state, request, &options) {
+            Some(request) => request,
+            None => return,
+        }
+    };
+    // #8281: an agent's call (an in-window chat, an MCP client, the CLI's
+    // `--ui`) names on the status line each anchored origin it carried.
+    let watch = camcraft_app::wcs_origin_watch::OriginWatch::take(&state.world);
     let answer = camcraft_app::mcp::answer_live_with(
         &state.world,
         &mut state.history,
@@ -67,11 +127,18 @@ fn answer_request(state: &mut State, request: camcraft_app::mcp::Request, track_
     if track_ai_turn {
         state.ai_chat.note_mcp_execution(&before_entries, &state.history);
     }
-    if let Some(tool) = &answer.tool {
-        // A tool may have changed the document: every view keyed on
-        // the document version refetches, the same as after an undo.
+    // #6892: a tool may have changed the document, and a moved history
+    // revision says that it did. Every view keyed on the document version
+    // refetches, the same as after an undo.
+    if answer.tool.is_some() || state.history.revision() != before_revision {
         state.doc_version += 1;
-        state.status = format!("agent: {tool}");
+    }
+    if let Some(tool) = &answer.tool {
+        *state.status = format!("agent: {tool}");
+    }
+    state.tell_moved_origins(&watch);
+    if before_groups != camcraft_app::model_group::groups(&state.world) {
+        state.note_external_model_group_change();
     }
     // #3608: after an agent's save over the window's file, the window keeps
     // the new stamp, so its own next Save does not ask about our own write.
@@ -79,6 +146,209 @@ fn answer_request(state: &mut State, request: camcraft_app::mcp::Request, track_
         state.save_guard.stamp = Some(stamp);
     }
     request.answer(answer.reply);
+}
+
+#[path = "mcp_host_reads.rs"]
+mod reads;
+use reads::{LEAVES_THE_DOCUMENT, ONLY_READS, READS_THE_PAGE};
+
+/// The edits of the open operation page go into the document before a tool that
+/// writes it out. A number that is still being typed ends first: the call
+/// waits one frame. Edits that the document refuses refuse the call by name.
+fn page_first(state: &mut State, request: camcraft_app::mcp::Request, track_ai_turn: bool) -> Option<camcraft_app::mcp::Request> {
+    let Some((id, name)) = called_tool(request.line()) else { return Some(request) };
+    let reads = READS_THE_PAGE.contains(&name.as_str());
+    // A number that is typed on the page belongs to the document as it is now:
+    // each tool that can change it waits, a new one too.
+    if !reads && (!state.op_page.typing_here || ONLY_READS.contains(&name.as_str())) {
+        return Some(request);
+    }
+    if state.op_page.typing {
+        state.op_page.end_typing = true;
+        state.op_page.held_calls.push((request, track_ai_turn));
+        return None;
+    }
+    // A number that is typed in the tool library: its window ends the field.
+    if LEAVES_THE_DOCUMENT.contains(&name.as_str()) && state.tool_library.is_some() && std::mem::take(&mut state.tool_list.typing) {
+        state.op_page.held_calls.push((request, track_ai_turn));
+        return None;
+    }
+    if !reads || state.flush_open_page(&format!("{name} refused")) {
+        return Some(request);
+    }
+    request.answer(Some(tool_reply(id, Err(state.status.to_string()))));
+    None
+}
+
+/// The id and the tool name of a `tools/call` line.
+fn called_tool(line: &str) -> Option<(Value, String)> {
+    let message: Value = serde_json::from_str(line).ok()?;
+    if message.get("method").and_then(Value::as_str) != Some("tools/call") {
+        return None;
+    }
+    let name = message.get("params")?.get("name")?.as_str()?.to_owned();
+    Some((message.get("id").cloned().unwrap_or(Value::Null), name))
+}
+
+fn document_save_refusal(state: &State, line: &str) -> Option<String> {
+    let message: Value = serde_json::from_str(line).ok()?;
+    if message.get("method")?.as_str()? != "tools/call" {
+        return None;
+    }
+    let params = message.get("params")?;
+    if params.get("name")?.as_str()? != "save_project" {
+        return None;
+    }
+    let path = params.get("arguments")?.get("path")?.as_str()?;
+    let path = std::path::Path::new(path);
+    if !state.document_for_path(path).is_some_and(|id| id != state.document_id()) {
+        return None;
+    }
+    let id = message.get("id").cloned().unwrap_or(Value::Null);
+    let why = format!("save_project refused: {} is open in another document", path.display());
+    Some(tool_reply(id, Err(why)))
+}
+
+fn document_post_refusal(line: &str, path: &std::path::Path) -> Option<String> {
+    let message: Value = serde_json::from_str(line).ok()?;
+    if message.get("method")?.as_str()? != "tools/call" {
+        return None;
+    }
+    let params = message.get("params")?;
+    let name = params.get("name")?.as_str()?;
+    if !matches!(name, "activate_document" | "close_document") {
+        return None;
+    }
+    let id = message.get("id").cloned().unwrap_or(Value::Null);
+    let why = format!("{name} refused: the window post to {} is still running or stopping", path.display());
+    Some(tool_reply(id, Err(why)))
+}
+
+fn answer_document_call(state: &mut State, line: &str) -> Option<String> {
+    let message: Value = serde_json::from_str(line).ok()?;
+    if message.get("method").and_then(Value::as_str) != Some("tools/call") {
+        return None;
+    }
+    let params = message.get("params")?;
+    let name = params.get("name").and_then(Value::as_str)?;
+    if !matches!(
+        name,
+        "list_documents" | "activate_document" | "close_document"
+    ) {
+        return None;
+    }
+    let id = message.get("id").cloned().unwrap_or(Value::Null);
+    let empty = Map::new();
+    let args = match params.get("arguments") {
+        Some(Value::Object(args)) => args,
+        Some(_) => return Some(tool_reply(id, Err("arguments must be an object".into()))),
+        None => &empty,
+    };
+    let result = match name {
+        "list_documents" => {
+            if !args.is_empty() {
+                Err(String::from("list_documents: unknown argument"))
+            } else {
+                Ok(list_documents(state))
+            }
+        }
+        "activate_document" => activate_document(state, args),
+        "close_document" => close_document(state, args),
+        _ => return None,
+    };
+    Some(tool_reply(id, result))
+}
+
+fn argument_id(name: &str, args: &Map<String, Value>) -> Result<DocumentId, String> {
+    if args.len() != 1 || !args.contains_key("id") {
+        return Err(format!("{name}: expected only integer argument \"id\""));
+    }
+    let value = args
+        .get("id")
+        .and_then(Value::as_u64)
+        .filter(|id| *id > 0)
+        .ok_or_else(|| format!("{name}: \"id\" must be a positive integer"))?;
+    Ok(DocumentId::from_value(value))
+}
+
+fn list_documents(state: &State) -> Value {
+    let documents: Vec<_> = state.document_summaries().iter().map(document_json).collect();
+    json!({
+        "documents": documents,
+        "active": state.document_id().value()
+    })
+}
+
+fn document_json(document: &crate::state::DocumentSummary) -> Value {
+    json!({
+        "id": document.id.value(),
+        "name": document.name,
+        "path": document.path.as_ref().map(|path| path.display().to_string()),
+        "dirty": document.dirty,
+        "read_only": document.read_only,
+        "active": document.active
+    })
+}
+
+fn activate_document(state: &mut State, args: &Map<String, Value>) -> Result<Value, String> {
+    let id = argument_id("activate_document", args)?;
+    let known = state
+        .document_summaries()
+        .into_iter()
+        .find(|document| document.id == id)
+        .ok_or_else(|| format!("activate_document: document {} is not open", id.value()))?;
+    if !state.activate_document_from_mcp(known.id) {
+        return Err(format!("activate_document: {}", state.status));
+    }
+    *state.status = format!("activated document {}", id.value());
+    let active = state
+        .document_summaries()
+        .into_iter()
+        .find(|document| document.active)
+        .ok_or_else(|| String::from("activate_document: the active document is missing"))?;
+    Ok(json!({ "active": document_json(&active) }))
+}
+
+fn close_document(state: &mut State, args: &Map<String, Value>) -> Result<Value, String> {
+    let requested = argument_id("close_document", args)?;
+    let id = state
+        .document_summaries()
+        .into_iter()
+        .find(|document| document.id == requested)
+        .map(|document| document.id)
+        .ok_or_else(|| format!("close_document: document {} is not open", requested.value()))?;
+    state.request_close_document_from_mcp(id);
+    let closed = state
+        .document_summaries()
+        .iter()
+        .all(|document| document.id != id);
+    let needs_user = matches!(
+        &state.unsaved_prompt,
+        Some(crate::state::CommandKind::CloseDocument(prompt_id)) if *prompt_id == id
+    );
+    if !closed && !needs_user {
+        return Err(format!("close_document: {}", state.status));
+    }
+    Ok(json!({
+        "closed": closed,
+        "needs_user": needs_user,
+        "active": state.document_id().value()
+    }))
+}
+
+fn tool_reply(id: Value, answer: Result<Value, String>) -> String {
+    let result = match answer {
+        Ok(structured) => json!({
+            "content": [{ "type": "text", "text": structured.to_string() }],
+            "structuredContent": structured,
+            "isError": false
+        }),
+        Err(error) => json!({
+            "content": [{ "type": "text", "text": error }],
+            "isError": true
+        }),
+    };
+    json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string()
 }
 
 /// The status strip's note while the server listens, so the user can

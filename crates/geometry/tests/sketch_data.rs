@@ -2,7 +2,8 @@
 //! expected sizes are computed by hand. Issue 1862.
 //! Gate map (M4.4): covers camcraft_geometry::sketch_data, camcraft_geometry::dxf (units).
 
-use camcraft_geometry::dxf::{Unit, Units, parse};
+use camcraft_geometry::dxf::parse;
+use camcraft_geometry::drawing::{Unit, Units};
 use camcraft_geometry::geo2d::Point2;
 use camcraft_geometry::sketch_data::{SketchData, SketchError, SourceUnits, bounds};
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -132,7 +133,7 @@ fn arc_bounds_count_the_axis_extremes_the_sweep_passes() {
 
 #[test]
 fn invalid_summary_counts_are_refused_by_both_sketch_constructors() {
-    use camcraft_geometry::dxf::{ImportSummary, Limits};
+    use camcraft_geometry::drawing::{ImportLimits as Limits, ImportSummary};
     use std::collections::BTreeMap;
 
     let limits = Limits::default();
@@ -162,4 +163,33 @@ fn invalid_summary_counts_are_refused_by_both_sketch_constructors() {
             assert!(why.to_string().contains("invalid DXF import summary"), "{why}");
         }
     }
+}
+
+#[test]
+fn an_outline_with_a_short_side_and_a_repeated_vertex_reads_as_one_closed_chain() {
+    // #5610, done means: one closed polyline with a 0.002 side and a repeated vertex. The
+    // repeated vertex is skipped and counted; the short side is refused by name; the loop is kept.
+    let text = "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n\
+        0\nLWPOLYLINE\n8\ncut\n90\n6\n70\n1\n10\n0\n20\n0\n10\n50\n20\n0\n10\n50\n20\n0.002\n\
+        10\n50\n20\n30\n10\n0\n20\n30\n10\n0\n20\n30\n0\nENDSEC\n0\nEOF\n";
+    let sketch = SketchData::from_dxf(
+        parse(text.as_bytes()).expect("the drawing parses"),
+        None,
+        None,
+    )
+    .expect("the drawing reads");
+    let chains = sketch.chains();
+    assert_eq!(chains.closed.len(), 1, "{chains:?}");
+    assert!(chains.open.is_empty());
+    let errors: Vec<_> = chains
+        .rejected
+        .iter()
+        .map(|r| (r.primitives.clone(), r.error.clone()))
+        .collect();
+    let short = camcraft_geometry::sketch_chains::ChainError::DegenerateSegment { primitive: 1 };
+    assert_eq!(errors, [(vec![1], short)]);
+    assert_eq!(
+        sketch.summary().skipped.get("zero-length polyline segment"),
+        Some(&1)
+    );
 }

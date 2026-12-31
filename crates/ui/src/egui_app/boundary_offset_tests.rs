@@ -32,7 +32,7 @@ fn the_boundary_group_has_an_inside_and_an_outside_offset_row() {
     let mut harness = page(state);
     harness.run();
     assert!(harness.query_by_label("Boundary offset").is_none(), "the one shared row is gone");
-    let row = |h: &egui_kittest::Harness<'static, crate::state::State>, label: &str| {
+    let row = |h: &crate::egui_app::test_harness::Harness<'static, crate::state::State>, label: &str| {
         let lab = h.get_by_label(label).rect();
         h.query_all_by(|n| n.role() == Role::SpinButton)
             .find(|n| (n.rect().center().y - lab.center().y).abs() < 12.0)
@@ -50,6 +50,8 @@ fn the_boundary_group_has_an_inside_and_an_outside_offset_row() {
         .expect("editing")
         .type_text("-10");
     harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(2);
     let a = &harness.state().op_ui.area;
     assert_eq!((a.offset, a.outer_offset), (0.0, -10.0), "only the outside offset took the value");
     assert_eq!(live_area(harness.state()).outer_offset, 0.0, "the world waits for Apply");

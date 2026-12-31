@@ -20,6 +20,10 @@ Use public machine-tool specification sheets, manuals, and controller references
 
 Do not commit vendor manuals, scans, screenshots, copied vendor `.mch`/`.cps` files, or substantial copied prose/tables unless an explicit license permits it. Create an original CamCraft definition and post from cited facts and public standards; do not adapt a vendor file or template. If a relevant fact is not published or its reuse status is unclear, mark it unknown and ask the maintainer to resolve the evidence gap rather than guessing.
 
+### The published-specification table (#7285)
+
+[`testdata/machine-specs/published.json`](../testdata/machine-specs/published.json) holds one record for each value a maker publishes: model, variant, quantity, the value with its unit as printed, and the source (document title, edition or date, page or section, public URL). The test in [`machine_specs_cases.rs`](../crates/post/tests/post_engine/machine_specs_cases.rs) compares it with the shipped `.mch` files at the printed precision and lists each bound file that has no stroke or spindle housing while the table has one. To add a machine: add its sources, bind its file and variant under `machines`, and add rows only for values you read yourself on the cited page of a public maker document (no reseller pages, forum posts, login-only documents, post processors or vendor machine files; no copied text or tables). A disagreement that an open issue tracks goes in `OPEN_GAPS` in that test with the issue number; it is removed when the issue is fixed.
+
 ## Current `.mch` format and registration seams
 
 Start with [`assets/machines/AGENTS.md`](../assets/machines/AGENTS.md) and the original examples [`vmc.mch`](../assets/machines/vmc.mch) and [`lathe.mch`](../assets/machines/lathe.mch). The reader consumes JSON with these established areas:
@@ -45,13 +49,13 @@ These are source-tree capabilities and test evidence, not guarantees for a parti
 
 | Requested operation | Current tree evidence | Onboarding status |
 |---|---|---|
-| Milling face, contour, slot, pocket | Implemented; motion coverage is in [`machining2d.rs`](../crates/motion/tests/machining2d.rs). The app posting fixture also posts a contour plus peck-drill job ([`posting.rs`](../crates/app/tests/posting.rs#L109)). | Software-supported; still test the selected post/dialect and machine limits. |
-| Milling chamfer | `Chamfer2D` is a listed milling kind; see [`chamfer_circular.rs`](../crates/motion/tests/chamfer_circular.rs). | Software-supported; not a promise that a controller has a matching canned cycle. |
+| Milling face, contour, slot, pocket | Implemented; motion coverage is in [`machining2d.rs`](../crates/motion/tests/machining2d/machining2d.rs). The app posting fixture also posts a contour plus peck-drill job ([`posting.rs`](../crates/app/tests/posting.rs#L109)). | Software-supported; still test the selected post/dialect and machine limits. |
+| Milling chamfer | `Chamfer2D` is a listed milling kind; see [`chamfer_circular.rs`](../crates/motion/tests/edges_edm/chamfer_circular.rs). | Software-supported; not a promise that a controller has a matching canned cycle. |
 | Milling drill, bore, tap | `Drill`, `Bore`, and thread-milling `Thread` are distinct listed kinds. Drill cycles include tapping; `tormach_machines.rs` tests a real app posting path that emits G84 on a rigid-tap-capable machine and refuses it on two machines marked unable. | Software-supported with machine/post-dependent tapping. A tapping tool/cycle is not the same as a thread-milling operation. |
 | Turning face and profile turning | `Facing`, `ProfileRough`, and `ProfileFinish` are listed turning kinds; app fixtures/gates are in [`turning.rs`](../crates/app/tests/turning.rs) and [`turning_profile.rs`](../crates/app/tests/turning_profile.rs). | Software-supported and tested. |
-| Turning groove | `GrooveRough`/`GrooveFinish` are listed; the blade kernel fixture is [`turning_blade.rs`](../crates/motion/tests/turning_blade.rs), with posted groove/part goldens in [`lathe_post.rs`](../crates/app/tests/lathe_post.rs#L314). | Software-supported and tested. |
+| Turning groove | `GrooveRough`/`GrooveFinish` are listed; the blade kernel fixture is [`turning_blade.rs`](../crates/motion/tests/turning/turning_blade.rs), with posted groove/part goldens in [`lathe_post.rs`](../crates/app/tests/lathe_post.rs#L314). | Software-supported and tested. |
 | Turning tap | The lathe family admits the axial `Drill` kind and the Fanuc Lathe script has a G84 branch, but the existing app-level lathe test found here exercises axial drilling, not an end-to-end tap job. | **Post path exists; end-to-end lathe tap coverage is missing.** Do not describe it as verified for a machine until a focused fixture test covers the chosen machine and post. |
-| Turning thread | `Threading` is a distinct turning operation. [`turning_thread.rs`](../crates/motion/tests/turning_thread.rs) covers its generated helix; [`lathe_post_g76.rs`](../crates/app/tests/lathe_post_g76.rs) covers Fanuc Lathe G32/G76 output. | Software-supported and tested. Thread cutting is not tapping. |
+| Turning thread | `Threading` is a distinct turning operation. [`turning_thread.rs`](../crates/motion/tests/turning/turning_thread.rs) covers its generated helix; [`lathe_post_g76.rs`](../crates/app/tests/lathe_post_g76.rs) covers Fanuc Lathe G32/G76 output. | Software-supported and tested. Thread cutting is not tapping. |
 | Turning knurl | No knurl operation kind, generator, or test was found in the inspected tree. | **Not implemented in this tree; not assigned by this documentation issue.** Do not promise or silently substitute another operation. |
 
 There is no standard turning STEP/job fixture under `testdata/models/`. Turning examples are deliberately synthetic closed revolves built in the tests: for example [`bar_mesh`](../crates/app/tests/turning.rs#L70), [`flanged_mesh`](../crates/app/tests/turning_profile.rs#L100), and the modeled groove/thread fixtures in the motion suites above. They are useful software fixtures, not real machine programs. For milling, [`Milling-test.step`](../testdata/models/Milling-test.step) is an existing D-shaped plate with a blind bore; app tests use it for imported-model area, contour, pocket and related geometry cases (for example [`lead_approach.rs`](../crates/app/tests/lead_approach.rs#L68) and [`pocket3d_hsm.rs`](../crates/app/tests/pocket3d_hsm.rs#L60)). It is not a universal sample job or machine qualification part.
@@ -70,7 +74,7 @@ cargo test -p camcraft-app --test lathe_post_g76 a_g76_thread_posts_to_the_lathe
 cargo test -p camcraft-app --test lead_approach every_lead_option_on_the_users_part_verifies_silent -- --exact
 ```
 
-For generator-level examples, see the motion test binaries [`machining2d`](../crates/motion/tests/machining2d.rs), [`chamfer_circular`](../crates/motion/tests/chamfer_circular.rs), and the turning suites linked above. These tests validate software fixtures and translations, not the correctness of an OEM's machine facts or an actual machine's behavior.
+For generator-level examples, see the motion tests [`machining2d`](../crates/motion/tests/machining2d/machining2d.rs), [`chamfer_circular`](../crates/motion/tests/edges_edm/chamfer_circular.rs), and the turning suites linked above. These tests validate software fixtures and translations, not the correctness of an OEM's machine facts or an actual machine's behavior.
 
 ## Headless tooling and the acceptance boundary
 

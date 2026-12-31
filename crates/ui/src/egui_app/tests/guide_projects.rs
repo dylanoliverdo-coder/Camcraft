@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use camcraft_app::accessory::Accessory;
 use camcraft_app::commands::{
     AccessoryPlacement, AddTool, Command, CreateOperation, CreateSetup, GenerateOperation, History,
-    ImportModel, InsertAccessory, InsertVise, LoadMachine, SetStock, SetWcsOrigin, VisePlacement,
+    ImportModel, InsertAccessory, InsertVise, LoadMachine, SetPostOptions, SetStock, SetWcsOrigin, VisePlacement,
 };
 use camcraft_app::finishing3d::FinishPattern;
 use camcraft_app::geometry::{IDENTITY_Q, Mesh, Point3, Triangle, cube};
@@ -18,7 +18,7 @@ use camcraft_app::machining3d::Entry3D;
 use camcraft_app::model;
 use camcraft_app::operation::{Height, HeightReference, OpParams, SrcRef, Tilt};
 use camcraft_app::project;
-use camcraft_app::schema::Location;
+use camcraft_app::schema::{BetweenSetups, Location, PostOptions};
 use camcraft_app::stock::StockShape;
 use camcraft_app::stock_fit::{self, FitKind};
 use camcraft_app::tools::{self, Tool};
@@ -180,6 +180,7 @@ pub(super) fn build_workholding_world() -> World {
     add_catalog_tools(&world, &mut h, &["EM-1000-4FL", "EM-0600-4FL"]);
     let top_clr = Height::of(HeightReference::TopOfStock, 12.0);
     create_and_gen(&world, &mut h, "Face1", "EM-1000-4FL", SrcRef::Stock, OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(), blend_turns: false, blend_radius: None, tilt: None, stepover: 6.0,
         clearance_z: top_clr, cut_z: Height::of(HeightReference::TopOfModel, 0.0),
         top_z: Some(Height::of(HeightReference::TopOfStock, 0.0)), stepdown: Some(1.0),
@@ -187,6 +188,7 @@ pub(super) fn build_workholding_world() -> World {
         picks: Default::default(),
     });
     create_and_gen(&world, &mut h, "2D Contour1", "EM-0600-4FL", SrcRef::Entity("Workpiece".into()), OpParams::Contour {
+        floor_stock: 0.0,
         stock_to_leave: 0.0, clearance_z: top_clr,
         retract_z: Height::of(HeightReference::TopOfStock, 4.0),
         top_z: Height::of(HeightReference::TopOfModel, 0.0),
@@ -194,7 +196,7 @@ pub(super) fn build_workholding_world() -> World {
         stepdown: 2.0, feed: 1200.0, plunge_feed: 300.0, climb: true, side: Side::Outside,
         lead: Lead::Arc { radius: 4.0 }, tolerance: 0.01, tab_count: 0, tab_width: 8.0,
         tab_height: 3.0, entry: Entry3D::Plunge, helix_radius: 1.0, blend_turns: false, blend_radius: None,
-        links: Links::PLANAR, tilt: None, chain_overrides: Vec::new(),
+        links: Links::PLANAR, tilt: None, chain_overrides: Vec::new(), finish: None, finish_feed: None,
         picks: Default::default(),
     });
     world
@@ -222,7 +224,10 @@ pub(super) fn build_3d_world() -> World {
         picks: Default::default(),
     });
     create_and_gen(&world, &mut h, "3D Finish1", "BN-0600", SrcRef::Entity("Mold".into()), OpParams::Finish3D {
-        pattern: FinishPattern::Parallel, direction_angle: 0.0, stepover: Some(2.0), tolerance: 0.08,
+        // #7769: 0.08 mm left the finish 0.06 mm into the model, and the
+        // program gate (0.01 mm) refused the guide. 0.01 mm posts.
+        pattern: FinishPattern::Parallel, direction_angle: 0.0, stepover: Some(2.0), tolerance: 0.01,
+        chord_tolerance: None, stock_to_leave: 0.0,
         clearance_z: top_clr, retract_z: Some(ret_z),
         top_z: Height::of(HeightReference::TopOfModel, 0.0),
         bottom_z: Height::of(HeightReference::BottomOfModel, 0.0),
@@ -233,8 +238,12 @@ pub(super) fn build_3d_world() -> World {
         // Jump link is the pre-gap-link behaviour, as the text states.
         gap_link: camcraft_app::finishing3d::GapLink::Jump,
         waterlines: true,
+        stepdown: None,
         pass_start: camcraft_app::machining2d::PassStart::Auto,
+        holder_tilt: None,
         picks: Default::default(),
+        boundary_pass: false,
+        boundary_feed: None,
     });
     world
 }
@@ -249,7 +258,7 @@ pub(super) fn build_multiaxis_world() -> World {
 
     add_catalog_tools(&world, &mut h, &["BN-0600", "EM-0600-4FL"]);
     create_and_gen(&world, &mut h, "Swarf1", "BN-0600", SrcRef::Entity("Blade".into()), OpParams::Swarf {
-        tolerance: 0.1, stepover: Some(2.0), clearance_z: Height::fixed(24.0), retract_z: None,
+        tolerance: 0.1, chord_tolerance: None, stepover: Some(2.0), clearance_z: Height::fixed(24.0), retract_z: None,
         top_z: Height::fixed(12.0), bottom_z: Height::fixed(3.0), feed: 500.0, plunge_feed: 120.0,
         climb: true, lead_deg: 15.0, lag_deg: 0.0, max_tilt_deg: 60.0,
         picks: Default::default(),
@@ -261,14 +270,19 @@ pub(super) fn build_multiaxis_world() -> World {
     set_box_stock(&world, &mut h, [54.0, 40.0, 22.0], [100.0, 0.0, 0.0], "stock2");
     set_wcs(&world, &mut h, [100.0, 0.0, 20.0], "wcs2");
     create_and_gen(&world, &mut h, "Indexed Face1", "EM-0600-4FL", SrcRef::Stock, OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(), blend_turns: false, blend_radius: None,
         // Preserve the persisted legacy basis of this documented unsafe example.
         tilt: Some(Tilt { basis_version: 0, a_deg: 0.0, b_deg: 20.0, origin: [100.0, 0.0, 20.0] }),
-        stepover: 3.5, clearance_z: Height::fixed(30.0), cut_z: Height::fixed(18.0),
-        top_z: Some(Height::fixed(21.0)), stepdown: Some(1.5),
+        stepover: 3.5, clearance_z: Height::fixed(34.0), cut_z: Height::fixed(18.0),
+        top_z: Some(Height::fixed(30.0)), stepdown: Some(1.5),
         feed: 900.0, plunge_feed: 200.0, climb: true,
         picks: Default::default(),
     });
+    // #7770: the setups are two parts with two work zeros on G54. A file for
+    // each setup lets the post name the unsafe paths, not the shared G54.
+    let split = PostOptions { between_setups: BetweenSetups::FilePerSetup, ..Default::default() };
+    run(&world, &mut h, SetPostOptions::new(&world, split), "one file per setup");
     world
 }
 
@@ -351,15 +365,15 @@ fn indexed_guide_preserves_legacy_basis_and_path() {
     }
 }
 
-/// #3233: the saved cache predates #2991, which gives a 3+2 first-traverse
-/// warning in the user's frame (`tilted`). The guide documents both forms:
-/// the same stock or fixture top and the same raise, along the tool axis.
+/// #3233: a cache saved before #2991 gives a 3+2 first-traverse warning along
+/// the tool axis, a later one in the user's frame (`tilted`). Both forms name
+/// the same stock or fixture top and the same raise.
 /// Every other warning must come back exactly.
 fn same_warning(saved: &Warning, regenerated: &Warning) -> bool {
     match (saved, regenerated) {
         (
-            Warning::FirstTraverseLow { at, height_mm, top_mm, fixture, tilted: false },
-            Warning::FirstTraverseLow { at: a, height_mm: h, top_mm: t, fixture: f, tilted: true },
+            Warning::FirstTraverseLow { at, height_mm, top_mm, fixture, tilted: false, .. },
+            Warning::FirstTraverseLow { at: a, height_mm: h, top_mm: t, fixture: f, tilted: true, .. },
         ) => at == a && fixture == f && ((top_mm - height_mm) - (t - h)).abs() <= 0.000_001,
         _ => saved == regenerated,
     }
@@ -367,12 +381,12 @@ fn same_warning(saved: &Warning, regenerated: &Warning) -> bool {
 
 #[test]
 fn a_legacy_first_traverse_warning_matches_only_the_same_raise() {
-    let low = |height_mm, top_mm, fixture, tilted| Warning::FirstTraverseLow { at: 0, height_mm, top_mm, fixture, tilted };
+    let low = |height_mm, top_mm, fixture, tilted| Warning::FirstTraverseLow { at: 0, height_mm, top_mm, fixture, tilted, lathe: false };
     let saved = low(10.0, 11.113_929, false, false);
     assert!(same_warning(&saved, &low(30.0, 31.113_929, false, true)), "the same raise in the user's frame");
     assert!(!same_warning(&saved, &low(30.0, 32.0, false, true)), "a different raise is lost");
     assert!(!same_warning(&saved, &low(30.0, 31.113_929, true, true)), "a fixture top is not the stock top");
     assert!(!same_warning(&saved, &low(30.0, 31.113_929, false, false)), "an upright warning matches only exactly");
-    assert!(!same_warning(&saved, &Warning::FirstTraverseLow { at: 1, height_mm: 30.0, top_mm: 31.113_929, fixture: false, tilted: true }));
+    assert!(!same_warning(&saved, &Warning::FirstTraverseLow { at: 1, height_mm: 30.0, top_mm: 31.113_929, fixture: false, tilted: true, lathe: false }));
     assert!(same_warning(&saved, &saved.clone()), "an unchanged warning still matches");
 }

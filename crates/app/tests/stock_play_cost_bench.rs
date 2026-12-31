@@ -34,7 +34,7 @@ use camcraft_app::tools::catalog;
 use camcraft_app::world::new_world;
 use flecs_ecs::prelude::World;
 
-/// The worker's chunk law (`stock_play_worker.rs`: `CHUNK_TARGET` 15 ms,
+/// The worker's chunk law (`camcraft_sim::play_worker`: `CHUNK_TARGET` 15 ms,
 /// `CHUNK_MIN` 1, `CHUNK_MAX` 1024, first chunk 64), copied so the bench
 /// cuts the same chunks as a playing worker.
 const CHUNK_TARGET: Duration = Duration::from_millis(15);
@@ -50,7 +50,7 @@ fn world_with(model: &str, tool: &str) -> (World, History, String) {
     let mut h = History::default();
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/models").join(model);
     let imp = ImportModel::new(&path).expect("import the fixture");
-    let name = imp.name.clone();
+    let name = imp.name().to_string();
     h.execute(&world, imp);
     let t = catalog().into_iter().find(|(n, _)| *n == tool).map(|(_, t)| t).expect("catalog tool");
     h.execute(&world, AddTool::new(&world, tool, t).expect("add tool"));

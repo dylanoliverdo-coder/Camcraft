@@ -251,7 +251,7 @@ fn q3(p: Point3) -> Point3 {
 /// An orthonormal pair spanning the plane through the origin
 /// perpendicular to the unit `n`; the axis of smallest |component|
 /// keeps the cross product well away from degenerate.
-fn plane_basis(n: Point3) -> (Point3, Point3) {
+pub(super) fn plane_basis(n: Point3) -> (Point3, Point3) {
     let ax = if n.x.abs() <= n.y.abs().min(n.z.abs()) {
         Point3::new(1.0, 0.0, 0.0)
     } else if n.y.abs() <= n.z.abs() {

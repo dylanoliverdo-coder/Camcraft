@@ -47,6 +47,7 @@ use crate::machining2d::pocket::{PocketParams, PocketStrategy};
 use crate::machining2d::GenError;
 
 use peel::{Level, LevelPlan};
+pub use post::{REST_HELD_BACK_NOTE_PREFIX, rest_held_back_move};
 use stock::Guards;
 pub use stock::{REST_STOCK_FILM, RestStock, StockFloor};
 

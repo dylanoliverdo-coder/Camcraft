@@ -22,6 +22,13 @@
 //! does not rest on it. Cost: one pass over the facets with a hash map
 //! of edges, O(F) expected, once per solid per operation - never per
 //! rapid.
+//!
+//! [`closed_shells`] (#9822) is the same gate for a stock of more than one
+//! body: each edge-connected shell passes the tests above on its own. The
+//! ray argument holds for each shell alone, thus for their union too,
+//! where they stand apart and where they overlap. Two bodies that share an
+//! edge, bit for bit, use it four times: they are refused, as before. So is
+//! a shell wound inwards (a void in a casting): its sign is not proved here.
 
 use std::collections::HashMap;
 
@@ -39,28 +46,39 @@ fn key(p: Point3) -> Key {
 
 /// Whether `facets` is one closed, outward, oriented shell (module doc).
 pub(super) fn closed_shell(facets: &[Triangle]) -> bool {
+    outward_shells(facets) == Some(1)
+}
+
+/// Whether `facets` is one or more such shells, each with edges of its own.
+pub(super) fn closed_shells(facets: &[Triangle]) -> bool {
+    outward_shells(facets).is_some()
+}
+
+/// The number of edge-connected shells of `facets`, `None` unless each one
+/// is closed, oriented and outward.
+fn outward_shells(facets: &[Triangle]) -> Option<usize> {
     if facets.is_empty() {
-        return false;
+        return None;
     }
     // Edge (low key, high key) -> (facet of the low->high use, of the high->low use, uses).
     let mut edges: HashMap<(Key, Key), Uses> = HashMap::with_capacity(facets.len() * 2);
-    let mut volume = 0.0f64;
+    let mut volumes = Vec::with_capacity(facets.len());
     for (i, t) in facets.iter().enumerate() {
         let v = [t.a, t.b, t.c];
         if !v.iter().all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
-            return false;
+            return None;
         }
         let k = [key(t.a), key(t.b), key(t.c)];
         if k[0] == k[1] || k[1] == k[2] || k[2] == k[0] {
-            return false;
+            return None;
         }
         let (u, w) = (t.b - t.a, t.c - t.a);
         let n = u.cross(w);
         let n2 = n.dot(n);
         if n2.is_nan() || n2 <= 0.0 {
-            return false;
+            return None;
         }
-        volume += t.a.dot(t.b.cross(t.c));
+        volumes.push(t.a.dot(t.b.cross(t.c)));
         for j in 0..3 {
             let (a, b) = (k[j], k[(j + 1) % 3]);
             let (lo, hi, forward) = if a < b { (a, b, true) } else { (b, a, false) };
@@ -68,13 +86,10 @@ pub(super) fn closed_shell(facets: &[Triangle]) -> bool {
             e.2 += 1;
             let slot = if forward { &mut e.0 } else { &mut e.1 };
             if slot.is_some() {
-                return false; // the same direction twice: duplicate or flipped neighbour
+                return None; // the same direction twice: duplicate or flipped neighbour
             }
             *slot = Some(i);
         }
-    }
-    if !volume.is_finite() || volume <= 0.0 {
-        return false;
     }
     // Every edge exactly twice, once each way; union the two facets.
     let mut parent: Vec<usize> = (0..facets.len()).collect();
@@ -92,9 +107,9 @@ pub(super) fn closed_shell(facets: &[Triangle]) -> bool {
         x
     }
     for (f, b, uses) in edges.values() {
-        let (Some(f), Some(b)) = (f, b) else { return false };
+        let (Some(f), Some(b)) = (f, b) else { return None };
         if *uses != 2 {
-            return false;
+            return None;
         }
         let (rf, rb) = (root(&mut parent, *f), root(&mut parent, *b));
         if rf != rb
@@ -103,6 +118,10 @@ pub(super) fn closed_shell(facets: &[Triangle]) -> bool {
             *s = rb;
         }
     }
-    let first = root(&mut parent, 0);
-    (1..facets.len()).all(|i| root(&mut parent, i) == first)
+    // The signed volume of each shell, by its root.
+    let mut shells: HashMap<usize, f64> = HashMap::new();
+    for (i, v) in volumes.into_iter().enumerate() {
+        *shells.entry(root(&mut parent, i)).or_insert(0.0) += v;
+    }
+    shells.values().all(|v| v.is_finite() && *v > 0.0).then_some(shells.len())
 }

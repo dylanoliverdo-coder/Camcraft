@@ -7,19 +7,23 @@
 //! Provenance: our own fixtures (a faced block) over plain re-clamp
 //! practice; no vendor material consulted.
 //!
-//! Gate map (#874): covers app::stock_sim (carry: walk, entry,
-//! side_on_note; simulate_document, incoming_body), app::rest (across),
-//! app::setup_stock, app::posting (sim_clause), sim::stock_sim
-//! (carry_side).
+//! Gate map (#874, #5435): covers app::stock_sim (carry: carry_turn,
+//! walk, entry, side_on_note; simulate_document, incoming_body),
+//! app::rest (across, prior_plan), app::setup_stock, app::posting
+//! (sim_clause), sim::stock_sim (carry_side, carry_tilt).
 //! Lane shape (M4.4): all tests here run in seconds.
 
 use flecs_ecs::prelude::World;
 
 use camcraft_app::commands::{
-    AddTool, AlignPartToSetup, CreateOperation, CreateSetup, GenerateOperation, History, ImportModel, SetStock,
+    AddTool, AlignPartToSetup, CreateOperation, CreateSetup, EditOperationParams, GenerateOperation, History, ImportModel,
+    SetStock,
 };
 use camcraft_app::geometry::{Point3, cube};
-use camcraft_app::operation::{Height, OpParams, SrcRef};
+use camcraft_app::machining2d::{Lead, Side};
+use camcraft_app::model;
+use camcraft_app::operation::{self, Height, OpParams, OpStatus, SrcRef};
+use camcraft_app::probing::{ProbeDir, ProbeMode};
 use camcraft_app::schema::Location;
 use camcraft_app::setup_align::{AlignPreset, parts_facets_in};
 use camcraft_app::setup_stock::{self, StockSource};
@@ -28,10 +32,18 @@ use camcraft_app::stock_sim::{Backend, DEV_TOL, FIELD_BAND, FIELD_SIDE_CARRY_REF
 use camcraft_app::tools::catalog;
 use camcraft_app::world::new_world;
 
+// #5435: a setup turned by any angle, in this binary (#3187).
+#[path = "setup_carry_side/tilted.rs"]
+mod tilted;
+// #9084: turned-stock handover note follows the same route as `walk`.
+#[path = "setup_carry_side/route_note.rs"]
+mod route_note;
+
 const TOOL: &str = "EM-0400-2FL";
 
 fn face(cut_z: f64) -> OpParams {
     OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         tilt: None,
         blend_turns: false, blend_radius: None,
@@ -80,6 +92,35 @@ fn part_top(world: &World) -> f64 {
     tris.iter().flat_map(|t| [t.a.z, t.b.z, t.c.z]).fold(f64::NEG_INFINITY, f64::max)
 }
 
+/// The words a verdict tells a turned handover with.
+const HANDOVER: &str = "stock carried from setup";
+
+/// One touch down on the middle of the part's top as `setup` holds it.
+fn top_probe(world: &World, setup: &str) -> OpParams {
+    let tris = parts_facets_in(world, Some(setup));
+    let ys = || tris.iter().flat_map(|t| [t.a.y, t.b.y, t.c.y]);
+    let mid = 0.5 * (ys().fold(f64::INFINITY, f64::min) + ys().fold(f64::NEG_INFINITY, f64::max));
+    let top = tris.iter().flat_map(|t| [t.a.z, t.b.z, t.c.z]).fold(f64::NEG_INFINITY, f64::max);
+    OpParams::Probe {
+        clearance_z: Height::fixed(top + 25.0),
+        mode: ProbeMode::Face,
+        dir: ProbeDir::ZNeg,
+        dir_y: ProbeDir::YPos,
+        target: [0.0, mid, top],
+        radius: 10.0,
+        size: [0.0, 0.0],
+        approach: 5.0,
+        overtravel: 1.0,
+        backoff: 1.0,
+        fast_feed: 300.0,
+        slow_feed: 30.0,
+        depth: 3.0,
+        inset: 5.0,
+        set_wcs: Some(0),
+        tolerance: 0.5,
+    }
+}
+
 #[test]
 fn a_faced_plate_carries_side_on_with_its_volume_and_verdict() {
     let (world, mut h) = document(16.0, side_on);
@@ -124,7 +165,8 @@ fn the_verdict_says_the_stock_was_turned_side_on() {
     let clause = camcraft_app::posting::sim_clause(&world);
     assert_eq!(clause.problem, None);
     let line = clause.not_judged.expect("the note");
-    assert!(line.starts_with("note: the stock carried from setup 'Setup1' into setup 'Setup2' is turned side-on"), "{line}");
+    let want = "note: the stock carried from setup 'Setup1' into setup 'Setup2' is turned X -90°, Y 0°, Z 0° and read again";
+    assert!(line.starts_with(want), "{line}");
     assert!(line.contains("never inside it"), "{line}");
     // A flip keeps the tool axis: no note.
     let flip = |w: &World| AlignPartToSetup::preset(w, "Setup2", AlignPreset::FlipX).expect("flip");
@@ -133,10 +175,182 @@ fn the_verdict_says_the_stock_was_turned_side_on() {
     assert_eq!(camcraft_app::posting::sim_clause(&world).not_judged, None);
 }
 
+/// #8819: Setup2's only operation is suppressed, so the program never
+/// enters Setup2: no handover is told, and the clause says nothing.
+#[test]
+fn a_suppressed_operation_in_the_turned_setup_reports_no_handover() {
+    let (world, mut h) = document(16.0, side_on);
+    add_face(&world, &mut h, "Face2", SrcRef::Entity("part".into()), part_top(&world));
+    let line = camcraft_app::posting::sim_clause(&world).not_judged.expect("the note while Face2 cuts");
+    assert!(line.contains(HANDOVER), "{line}");
+    h.execute(&world, EditOperationParams::with_suppressed(&world, "Face2", true).expect("suppress"));
+    let face1 = model::find_by_name(&world, "Face1").expect("Face1");
+    assert_eq!(operation::status_of(&world, &face1), OpStatus::Ok, "Face1 is still fresh");
+    simulate_document(&world).expect("the program is still judged");
+    let clause = camcraft_app::posting::sim_clause(&world);
+    assert_eq!(clause.problem, None);
+    assert_eq!(clause.not_judged, None);
+}
+
+/// #8819: a touch probe cuts nothing, so the walk ends in Setup2 (a flip,
+/// which tells no note) and never enters the turned Setup3 that holds only
+/// the probe: no handover is told.
+#[test]
+fn a_probe_alone_in_the_turned_setup_reports_no_handover() {
+    const PROBE: &str = "PRB-0400";
+    let flip = |w: &World| AlignPartToSetup::preset(w, "Setup2", AlignPreset::FlipX).expect("flip");
+    let (world, mut h) = document(16.0, flip);
+    add_face(&world, &mut h, "Face2", SrcRef::Entity("part".into()), part_top(&world));
+    h.execute(&world, CreateSetup::new(&world, None, Some("Setup1")).expect("Setup3"));
+    let turn = AlignPartToSetup::angles(&world, "Setup3", [-90.0, 0.0, 0.0]).expect("stand it on its edge");
+    h.execute(&world, turn);
+    let tool = catalog().into_iter().find(|(n, _)| *n == PROBE).map(|(_, t)| t).expect("probe");
+    h.execute(&world, AddTool::new(&world, PROBE, tool).expect("add probe"));
+    let src = SrcRef::Entity("part".into());
+    h.execute(&world, CreateOperation::new(&world, "Probe1", PROBE, src, top_probe(&world, "Setup3")).expect("probe op"));
+    h.execute(&world, GenerateOperation::new(&world, "Probe1").expect("generate"));
+    let probe = model::find_by_name(&world, "Probe1").expect("Probe1");
+    let op = model::operation_of(&world, &probe).expect("an operation");
+    assert_eq!(op.setup.as_deref(), Some("Setup3"), "the probe runs in the turned setup");
+    simulate_document(&world).expect("judged");
+    let line = camcraft_app::posting::sim_clause(&world).not_judged.unwrap_or_default();
+    assert!(!line.contains(HANDOVER), "{line}");
+}
+
 #[test]
 fn the_field_engine_refuses_the_side_on_carry_by_name() {
     let (world, mut h) = document(16.0, side_on);
     add_face(&world, &mut h, "Face2", SrcRef::Entity("part".into()), part_top(&world));
     let err = with_carry_engine(Backend::Field { band: FIELD_BAND }, || simulate_document(&world)).expect_err("refused");
     assert!(err.contains(FIELD_SIDE_CARRY_REFUSAL), "{err}");
+}
+
+/// #7396: a part whose contoured walls stand off the stock lattice,
+/// carried side-on. Setup1 contours the 30.6 x 20.6 outline (X -+15.3,
+/// Y -+10.3) through the whole 44 x 30 x 16 stock with a 10 mm end mill (the
+/// blank's corners within its reach); Setup2 stands
+/// it on its edge. What reaches Setup2 holds the part, so its incoming box
+/// holds the finished part's box on every face - never inside one (the
+/// centre-read box stopped at X -+15.25 on the 0.5 mm lattice).
+#[test]
+fn a_contoured_part_carried_side_on_reads_an_incoming_box_that_holds_it() {
+    const MILL: &str = "EM-1000-4FL";
+    let world = new_world();
+    let mut h = History::default();
+    h.execute(&world, ImportModel::from_mesh("part", cube(Point3::new(-15.3, -10.3, 0.0), Point3::new(15.3, 10.3, 16.0))));
+    let at = Location { pos: Point3::new(0.0, 0.0, 0.0), ..Default::default() };
+    h.execute(&world, SetStock::new(&world, StockShape::Box { dx: 44.0, dy: 30.0, dz: 16.0 }, at).expect("stock"));
+    let tool = catalog().into_iter().find(|(n, _)| *n == MILL).map(|(_, t)| t).expect("tool");
+    h.execute(&world, AddTool::new(&world, MILL, tool).expect("add tool"));
+    let face_tool = catalog().into_iter().find(|(n, _)| *n == TOOL).map(|(_, t)| t).expect("tool");
+    h.execute(&world, AddTool::new(&world, TOOL, face_tool).expect("add tool"));
+    h.execute(&world, CreateSetup::new(&world, None, None).expect("materialize Setup1"));
+    let wall = OpParams::Contour {
+        floor_stock: 0.0,
+        tilt: None,
+        stock_to_leave: 0.0,
+        clearance_z: Height::fixed(40.0),
+        retract_z: Height::fixed(30.0),
+        top_z: Height::fixed(16.0),
+        bottom_z: Height::fixed(0.0),
+        stepdown: 8.0,
+        feed: 800.0,
+        plunge_feed: 200.0,
+        climb: true,
+        side: Side::Auto,
+        lead: Lead::None,
+        tolerance: 0.01,
+        tab_count: 0,
+        tab_width: 0.0,
+        tab_height: 0.0,
+        entry: camcraft_app::machining3d::Entry3D::Plunge,
+        helix_radius: 1.0,
+        blend_turns: false, blend_radius: None,
+        links: camcraft_app::links::Links::PLANAR,
+        chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
+        picks: Default::default(),
+    };
+    h.execute(&world, CreateOperation::new(&world, "Wall", MILL, SrcRef::Entity("part".into()), wall).expect("contour"));
+    h.execute(&world, GenerateOperation::new(&world, "Wall").expect("generate"));
+    h.execute(&world, CreateSetup::new(&world, None, Some("Setup1")).expect("Setup2"));
+    h.execute(&world, side_on(&world));
+    add_face(&world, &mut h, "Face2", SrcRef::Entity("part".into()), part_top(&world));
+    let inc = setup_stock::incoming(&world, "Setup2").expect("the carried body");
+    let tris = parts_facets_in(&world, Some("Setup2"));
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for q in tris.iter().flat_map(|t| [t.a, t.b, t.c]) {
+        for (i, v) in [q.x, q.y, q.z].into_iter().enumerate() {
+            lo[i] = lo[i].min(v);
+            hi[i] = hi[i].max(v);
+        }
+    }
+    for i in 0..3 {
+        assert!(
+            inc.min[i] <= lo[i] + 1e-6 && inc.max[i] >= hi[i] - 1e-6,
+            "axis {i}: incoming {:?}..{:?} must hold the part {lo:?}..{hi:?}",
+            inc.min,
+            inc.max
+        );
+    }
+}
+
+#[test]
+fn a_non_multiple_blank_carried_side_on_never_overhangs_its_declared_bounds() {
+    let world = new_world();
+    let mut h = History::default();
+    h.execute(&world, ImportModel::from_mesh("part", cube(Point3::new(-12.0, -8.0, 0.0), Point3::new(12.0, 8.0, 27.15))));
+    let at = Location { pos: Point3::new(0.0, 0.0, -1.0), ..Default::default() };
+    h.execute(&world, SetStock::new(&world, StockShape::Box { dx: 48.60, dy: 29.50, dz: 28.15 }, at).expect("stock"));
+    let tool = catalog().into_iter().find(|(n, _)| *n == TOOL).map(|(_, t)| t).expect("tool");
+    h.execute(&world, AddTool::new(&world, TOOL, tool).expect("add tool"));
+    h.execute(&world, CreateSetup::new(&world, None, None).expect("Setup1"));
+    // Contour with EM-0400-2FL (dia 10.16 mm) leaves ~2.14 mm outer perimeter slivers along +-X (48.60)
+    // and full height -1.0..27.15 (28.15) while clearing a deep channel around the part.
+    let wall = OpParams::Contour {
+        floor_stock: 0.0,
+        tilt: None,
+        stock_to_leave: 0.0,
+        clearance_z: Height::fixed(40.0),
+        retract_z: Height::fixed(30.0),
+        top_z: Height::fixed(27.15),
+        bottom_z: Height::fixed(0.0),
+        stepdown: 10.0,
+        feed: 800.0,
+        plunge_feed: 200.0,
+        climb: true,
+        side: Side::Auto,
+        lead: Lead::None,
+        tolerance: 0.01,
+        tab_count: 0,
+        tab_width: 0.0,
+        tab_height: 0.0,
+        entry: camcraft_app::machining3d::Entry3D::Plunge,
+        helix_radius: 1.0,
+        blend_turns: false, blend_radius: None,
+        links: camcraft_app::links::Links::PLANAR,
+        chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
+        picks: Default::default(),
+    };
+    h.execute(&world, CreateOperation::new(&world, "Wall", TOOL, SrcRef::Entity("part".into()), wall).expect("contour"));
+    h.execute(&world, GenerateOperation::new(&world, "Wall").expect("generate"));
+    h.execute(&world, CreateSetup::new(&world, None, Some("Setup1")).expect("Setup2"));
+    h.execute(&world, side_on(&world));
+    add_face(&world, &mut h, "Face2", SrcRef::Entity("part".into()), part_top(&world));
+    let inc = setup_stock::incoming(&world, "Setup2").expect("carried body");
+    let sx = inc.max[0] - inc.min[0];
+    let sy = inc.max[1] - inc.min[1];
+    let sz = inc.max[2] - inc.min[2];
+    assert!((sx - 48.60).abs() <= 1e-6, "X span {sx} overhung 48.60: {inc:?}");
+    assert!((sy - 28.15).abs() <= 1e-6, "Y span {sy} overhung 28.15: {inc:?}");
+    assert!((sz - 29.50).abs() < 1e-6, "Z span {sz} expected 29.50: {inc:?}");
+    let max_vol = 48.60 * 29.50 * 28.15;
+    assert!(
+        inc.volume < max_vol * 0.90,
+        "contour channel must leave reduced slivers, got volume {} vs {max_vol}",
+        inc.volume
+    );
 }

@@ -227,7 +227,7 @@ pub fn parametric_eps(s: &EvalSurface, dom: &Domain, q: [[f64; 2]; 3]) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
-    use solidcore::Vec3;
+    use solidcore_record::Vec3;
 
     #[test]
     fn parametric_eps_dominates_rational_nurbs_and_revolved_samples() {

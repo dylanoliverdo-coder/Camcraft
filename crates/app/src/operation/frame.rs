@@ -226,9 +226,9 @@ impl OpFrame {
             HeightReference::TopOfModel => self.solid_aabb_local(world)?.max.z,
             HeightReference::BottomOfModel => self.solid_aabb_local(world)?.min.z,
             HeightReference::TopOfStock | HeightReference::BottomOfStock => {
-                let name = crate::setup::stock_entity_name(world, self.setup.as_deref());
-                let entity = model::find_by_name(world, &name)?;
-                let b = self.furniture_aabb_local(world, &entity)?;
+                // #7976: the carried stock where the setup takes one.
+                let facets = crate::setup_stock::effective_stock_facets(world, self.setup.as_deref())?;
+                let b = self.aabb_local_of(&facets)?;
                 if matches!(h.reference, HeightReference::TopOfStock) {
                     b.max.z
                 } else {
@@ -253,6 +253,19 @@ impl OpFrame {
         match &self.frame {
             Some(f) => f.world_path(local, chord_tol),
             None => local.clone(),
+        }
+    }
+
+    /// [`OpFrame::world_path`] with the map of local moves to world
+    /// indices (#9475 blocker): the refusal words name a move of the
+    /// path the verdict is read on - the returned one - and a warning
+    /// that judged the local path is re-pointed through this map. No
+    /// tilt: the identity map (local move i is world move i).
+    #[must_use]
+    pub fn world_path_with_starts(&self, local: &Toolpath, chord_tol: f64) -> (Toolpath, Vec<usize>) {
+        match &self.frame {
+            Some(f) => f.world_path_with_starts(local, chord_tol),
+            None => (local.clone(), (0..local.moves.len()).collect()),
         }
     }
 }

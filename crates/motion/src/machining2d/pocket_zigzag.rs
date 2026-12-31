@@ -6,6 +6,7 @@
 use crate::cl::lattice;
 use crate::geo2d::{Point2, Region};
 use super::face::{GenError, band};
+use super::ring_chain::travel;
 use super::slots::chord_clears;
 use super::waterscan::scan_row;
 
@@ -16,7 +17,7 @@ use super::waterscan::scan_row;
 /// on the 1 um lattice (the gap holds them inside): a helix entry snaps
 /// its turns there, and an off-lattice start made two levels' helices
 /// at one start read as crossing chords (#3021).
-pub(crate) fn rest_passes(center: &Region, step: f64, climb: bool) -> Result<Vec<Vec<Point2>>, GenError> {
+pub(super) fn closed_zigzag_passes(center: &Region, step: f64, climb: bool) -> Result<Vec<Vec<Point2>>, GenError> {
     ringed_passes(center, step, climb, None)
 }
 
@@ -59,10 +60,7 @@ fn boundary_rings(points: &[Point2], climb: bool, seam: Option<SeamWrap>) -> Vec
     if points.len() < 2 {
         return Vec::new();
     }
-    let mut pts = points.to_vec();
-    if !climb {
-        pts.reverse();
-    }
+    let pts = travel(points, climb);
     let Some(sm) = seam else {
         return closed_ring(pts);
     };

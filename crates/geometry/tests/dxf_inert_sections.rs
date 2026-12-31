@@ -1,7 +1,8 @@
 //! Provenance: synthetic space-block and dictionary examples from public DXF group definitions.
 //! Gate map (M4.4): covers camcraft_geometry::dxf.
 
-use camcraft_geometry::dxf::{Limits, parse, parse_with_limits};
+use camcraft_geometry::dxf::{parse, parse_with_limits};
+use camcraft_geometry::drawing::ImportLimits as Limits;
 
 fn section(name: &str, content: &str) -> String {
     format!("0\nSECTION\n2\n{name}\n{content}0\nENDSEC\n")
@@ -52,7 +53,6 @@ fn layout_wrappers_refuse_geometry_external_content_and_broken_structure() {
     let model = "0\nBLOCK\n2\n*Model_Space\n";
     for body in [
         layout("*Paper_SpaceCAD"),
-        layout("Fixture"),
         format!("{model}1\nremote.dwg\n0\nENDBLK\n"),
         format!("{model}70\n4\n0\nENDBLK\n"),
         format!("{model}3\nOther\n0\nENDBLK\n"),

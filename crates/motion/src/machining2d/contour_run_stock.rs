@@ -16,10 +16,12 @@ use crate::cl::Toolpath;
 use crate::geo2d::{Point2, Region};
 
 use super::contour::{ContourParams, Side};
-use super::contour_chain::contour_along_chain;
-use super::contour_run_side::{
-    LIFT, SectionAt, TOL, Words, clear_of_part, material_side, offset_run, simple,
-};
+use super::contour_chain::contour_along_sided_chain;
+use super::contour_comp;
+use super::contour_comp_open::{OpenRide, open_wall_at_leave};
+use super::contour_run_pick::source_start;
+use super::contour_run_offset::{bridged_mouth_note, offset_run};
+use super::contour_run_side::{LIFT, SectionAt, TOL, Words, clear_of_part, material_side, simple};
 use super::face::GenError;
 
 const STOCK_WORDS: Words = Words {
@@ -30,17 +32,13 @@ const STOCK_WORDS: Words = Words {
 /// A near tie of the part's area on the two sides of the run (a share).
 const TIE: f64 = 0.01;
 
-/// Contour along the open run `pts`, one radius plus the stock to leave
-/// to the side `side` names: Outside off the stock, Inside into it, Auto
-/// away from the part. `stock` and `part` give the stock's and the
-/// part's sections at a height (`Ok(None)`: none there).
-pub fn contour_open_run_sided(
+pub(super) fn sided_run_ride(
     pts: &[Point2],
     p: &ContourParams,
     side: Side,
     stock: &SectionAt,
     part: &SectionAt,
-) -> Result<Toolpath, GenError> {
+) -> Result<OpenRide, GenError> {
     p.validate()?;
     let run = simple(pts)?;
     let zs = p.levels()?;
@@ -86,16 +84,46 @@ pub fn contour_open_run_sided(
         Ok(Some(l)) => l,
         _ => !tool_left,
     };
-    let mut ride = offset_run(&run, d, tool_left)?;
+    let side_offset = offset_run(&run, d, tool_left)?;
+    let mut ride = side_offset.ride;
     // `offset_run` comes back with the run on its left.
     if tool_left != material_left {
         ride.reverse();
     }
     clear_of_part(&ride, p.tool_diameter * 0.5, &part_levels)?;
-    let mut path = contour_along_chain(&ride, p)?;
-    path.notes.push(format!(
+    let wall = (contour_comp::wanted(p) && !contour_comp::wear(p))
+        .then(|| {
+            if tool_left != material_left {
+                open_wall_at_leave(&run, p.stock_to_leave, tool_left)
+            } else {
+                offset_run(&run, d + p.tool_diameter * 0.5, tool_left).map(|w| w.ride)
+            }
+        })
+        .transpose()?;
+    let mut notes = vec![format!(
         "contour: the open run on the stock is cut to its {said} side - the tool centre {d:.3} mm off it (tool radius plus stock to leave)"
-    ));
+    )];
+    notes.extend(side_offset.bridges.then(|| bridged_mouth_note(d)));
+    Ok(OpenRide { ride, wall, notes })
+}
+
+/// Contour along the open run `pts`, one radius plus the stock to leave
+/// to the side `side` names: Outside off the stock, Inside into it, Auto
+/// away from the part. `stock` and `part` give the stock's and the
+/// part's sections at a height (`Ok(None)`: none there).
+pub fn contour_open_run_sided(
+    pts: &[Point2],
+    p: &ContourParams,
+    side: Side,
+    stock: &SectionAt,
+    part: &SectionAt,
+) -> Result<Toolpath, GenError> {
+    let r = sided_run_ride(pts, p, side, stock, part)?;
+    // #1473: a start pick is a source end; its proved image starts the cut.
+    let (cp, picked) = source_start(&simple(pts)?, &r.ride, p.tool_diameter * 0.5 + p.stock_to_leave, p)?;
+    let mut path = contour_along_sided_chain(&r.ride, r.wall.as_deref(), &cp)?;
+    path.notes.extend(r.notes);
+    path.notes.extend(picked);
     Ok(path)
 }
 

@@ -268,3 +268,46 @@ fn a_drafted_side_allows_collinear_half_depth_vertices() {
     let mid = Region::new(vec![outer, hole(20.0, 15.0, 40.0, 25.0)]).expect("mid");
     assert_eq!(ride_loops(&top, &mid, &corner, 1.0, 1.0, 9.0, UPRIGHT).expect("a split draft"), corner);
 }
+
+#[test]
+fn ride_loops_with_note_names_ridden_bevel_and_skipped_sharp_pocket() {
+    let top = Region::new(vec![rect(1.0, 1.0, 59.0, 39.0), hole(20.0, 15.0, 40.0, 25.0)]).expect("top");
+    let corner = Region::new(vec![rect(0.0, 0.0, 60.0, 40.0), hole(20.0, 15.0, 40.0, 25.0)]).expect("corner");
+    let mid = Region::new(vec![rect(0.5, 0.5, 59.5, 39.5), hole(20.0, 15.0, 40.0, 25.0)]).expect("mid");
+    let (got, note) = ride_loops_with_note(&top, &mid, &corner, 1.0, 1.0, 9.0, UPRIGHT).expect("ride");
+    assert_eq!(got.loops().len(), 1);
+    let note = note.expect("note when sharp pocket is skipped");
+    assert!(note.contains("rides X30.000 Y40.000"), "{note}");
+    assert!(note.contains("leaves sharp X30.000 Y25.000 uncut"), "{note}");
+}
+
+#[test]
+fn partial_loop_note_names_covered_and_sharp_edges_without_gcode() {
+    let top = Region::new(vec![rect(0.0, 0.0, 40.0, 20.0)]).expect("top");
+    let runs = vec![vec![Point2::new(0.0, 20.0), Point2::new(40.0, 20.0)]];
+    let note = partial_loop_note(&top, &[], &runs).expect("partial loop note");
+    assert!(note.contains("rides X20.000 Y20.000"), "{note}");
+    assert!(note.contains("X20.000 Y0.000"), "{note}");
+    assert!(note.contains("X40.000 Y10.000"), "{note}");
+    assert!(note.contains("X0.000 Y10.000"), "{note}");
+    for gcode in ["G0", "G1", "G2", "G3", "M3", "M5"] {
+        assert!(!note.contains(gcode), "note must have no G-code terms ({gcode}): {note}");
+    }
+}
+
+#[test]
+fn ride_loops_with_note_lists_every_outline_when_no_edge_is_bevelled() {
+    // #2634: no edge carries a modelled chamfer - every top edge is
+    // broken, as before (#303), and the note names each outline.
+    let top = Region::new(vec![rect(0.0, 0.0, 60.0, 40.0), hole(20.0, 15.0, 40.0, 25.0)]).expect("top");
+    let (got, note) = ride_loops_with_note(&top, &top, &top, 1.0, 1.0, 9.0, UPRIGHT).expect("ride");
+    assert_eq!(got, top, "a sharp part rides its own top loops");
+    let note = note.expect("note naming the outlines broken");
+    assert!(note.contains("the part carries no modelled chamfer"), "{note}");
+    assert!(note.contains("breaks every top edge"), "{note}");
+    assert!(note.contains("X30.000 Y40.000"), "{note}");
+    assert!(note.contains("X30.000 Y25.000"), "{note}");
+    for gcode in ["G0", "G1", "G2", "G3", "M3", "M5"] {
+        assert!(!note.contains(gcode), "note must have no G-code terms ({gcode}): {note}");
+    }
+}

@@ -115,6 +115,7 @@ fn cut_recipe_refuses_other_saved_coordinates_by_name() {
             tool: TOOL.into(),
             material: None,
             params,
+            spindle_rpm: None, open_feeds: Default::default(),
         };
         let err = ApplyCutRecipe::new(&world, &recipe, "New", SrcRef::Stock)
             .err()
@@ -176,6 +177,7 @@ fn cut_recipe_refuses_saved_picks_and_plane_origins() {
             tool: TOOL.into(),
             material: None,
             params,
+            spindle_rpm: None, open_feeds: Default::default(),
         };
         let err = ApplyCutRecipe::new(&world, &recipe, "New", SrcRef::Stock)
             .err()

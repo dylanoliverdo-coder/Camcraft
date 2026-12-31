@@ -1,11 +1,12 @@
 //! #3475: `set_tool` refuses a tool wider than a plain Slot, by name with
-//! both sizes, and changes nothing; a tool that fits is set.
+//! both sizes, and changes nothing; a tool that fits is set. A Slot also
+//! refuses a pass start with its reason (moved here from `mcp.rs`).
 //! Provenance: our own operation and its MCP contract.
 //!
-//! Gate map: covers app::mcp (set_tool).
+//! Gate map: covers app::mcp (set_tool, add_operation, edit_operation).
 
 use super::Client;
-use serde_json::json;
+use serde_json::{json, Value};
 
 #[test]
 fn set_tool_refuses_a_tool_wider_than_the_slot_without_mutation() {
@@ -70,4 +71,31 @@ fn add_operation_seeds_the_slot_width_from_the_tool() {
     };
     assert_eq!(width("S6"), json!(6.0), "a 6 mm tool widens the seed");
     assert_eq!(width("S3"), json!(4.0), "a 3 mm tool keeps the seed's 4 mm");
+}
+
+#[test]
+fn slot_refuses_a_pass_start_with_its_reason_without_editing_the_job() {
+    const REASON: &str = "Slot has no pass order. Each depth has one continuous pass. A tool-width cut follows the centerline. A wider cut connects rows.";
+    let mut c = Client::new();
+    c.ok("set_stock", json!({ "box": { "dx": 50.0, "dy": 50.0, "dz": 10.0 } }));
+    c.ok("add_tool", json!({ "catalog": "EM-0400-2FL" }));
+    c.ok("add_operation", json!({ "kind": "Slot", "tool": "EM-0400-2FL", "name": "Slot1" }));
+    let before = c.ok("get_job", json!({}));
+    let params = &before["operations"][0]["params"]["slot"];
+    assert!(params.is_object() && params.get("pass_start").is_none(), "{before}");
+
+    for value in [json!("inside"), json!("outside"), json!("auto"), Value::Null] {
+        let message = c.refused("edit_operation", json!({
+            "name": "Slot1", "params": { "pass_start": value, "width": 10.0 }
+        }));
+        assert!(message.contains(REASON), "{value}: {message}");
+        let message = c.refused("add_operation", json!({
+            "kind": "Slot", "tool": "EM-0400-2FL", "name": "Slot2", "params": { "pass_start": value }
+        }));
+        assert!(message.contains(REASON), "{value}: {message}");
+    }
+    assert_eq!(c.ok("get_job", json!({})), before);
+    c.ok("undo", json!({}));
+    let after_undo = c.ok("get_job", json!({}));
+    assert_eq!(after_undo["operations"], json!([]), "no rejected patch entered the history");
 }

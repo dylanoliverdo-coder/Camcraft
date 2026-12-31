@@ -6,7 +6,7 @@
 //!
 //! Gate map: covers app::geometry.
 
-use camcraft_app::geometry::import::{obj, ImportError};
+use camcraft_app::geometry::import::{obj, ImportError, MAX_VERTICES};
 use camcraft_app::geometry::{Point3, Triangle};
 
 fn p(x: f64, y: f64, z: f64) -> Point3 {
@@ -116,6 +116,18 @@ fn obj_huge_and_garbage_references_are_refused() {
             other => panic!("{face:?}: expected an OBJ refusal, got {other:?}"),
         }
     }
+}
+
+/// #3311: the size cap must count v records, not unique positions.
+/// MAX_VERTICES + 1 identical lines share one unique position, so checking
+/// verts.len() never fires; checking records.len() fires at the right time.
+#[test]
+fn obj_too_many_vertex_records_refused() {
+    let text = "v 0 0 0\n".repeat(MAX_VERTICES + 1);
+    assert!(
+        matches!(obj::parse(text.as_bytes()), Err(ImportError::TooLarge)),
+        "expected TooLarge when v-record count exceeds MAX_VERTICES"
+    );
 }
 
 #[test]

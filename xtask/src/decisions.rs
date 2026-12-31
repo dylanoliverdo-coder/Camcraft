@@ -70,3 +70,14 @@ pub fn collect(root: &Path, version: &str) -> Result<String, String> {
     }
     Ok(format!("collected {} decision file(s) into RECOMMENDED.md", list.len()))
 }
+
+/// `cargo xtask decisions --version X.Y.Z` (or a bare `X.Y.Z`): collects and prints the line.
+pub fn run(root: &Path, args: &[String]) -> Result<i32, String> {
+    let version = match args {
+        [flag, v] if flag == "--version" => v.clone(),
+        [v] if !v.starts_with('-') => v.clone(),
+        _ => return Err(format!("decisions needs --version X.Y.Z\n{}", crate::USAGE)),
+    };
+    println!("{}", collect(root, &version)?);
+    Ok(0)
+}

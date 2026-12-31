@@ -7,7 +7,7 @@ use crate::geo2d::{Loop, Point2};
 /// to be read as that rim: a region snaps its vertices to the 1 um
 /// lattice (up to 0.71 um off), and a model facet that met even the
 /// importer's promise stands thousands of times farther.
-const RIM_MATCH: f64 = 2e-6;
+pub(super) const RIM_MATCH: f64 = 2e-6;
 
 impl VerifyContext<'_> {
     /// A gouge tolerance, tightened for a model coarser than the
@@ -138,7 +138,9 @@ pub fn band_growth(tol: f64, excess: f64) -> f64 {
 
 /// Whether every vertex of `l` (eight at least, as every rim has) stands
 /// on the circle of centre `c` and radius `r`: the loop is that rim.
-fn traces(l: &Loop, c: Point2, r: f64) -> bool {
+/// `pub(super)` for the countersink exemption of `section` (#7129), which
+/// reads the same reading of a declared mouth.
+pub(super) fn traces(l: &Loop, c: Point2, r: f64) -> bool {
     let pts = l.points();
     r.is_finite()
         && r > 0.0

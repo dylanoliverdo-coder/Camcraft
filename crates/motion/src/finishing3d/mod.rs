@@ -50,9 +50,10 @@
 //!   facet per direction, no sampling.
 //! - **Stepdown from the scallop, not from habit.** Successive rings
 //!   leave a cusp on a wall tilted `α` from vertical of about
-//!   `Δz² / (8 r cos²α)`, so `Δz = 2√(r·tol)` holds the cusp inside
-//!   `tol` for every surface at `|α| ≤ 45°`. Steeper flanks and flat
-//!   shelves are the scallop and parallel strategies' jurisdiction
+//!   `Δz² / (8 r cos²α)`, so `Δz = 2√(r·tol)` keeps the cusp near
+//!   `tol` for every surface at `|α| ≤ 45°` (by the exact law a little
+//!   above it at 45°: the small-cusp form, #5907). Steeper flanks and
+//!   flat shelves are the scallop and parallel strategies' jurisdiction
 //!   (M2.2b/M2.2c), and the envelope verifier (`verify.rs`,
 //!   `Mode::Envelope`) measures - never assumes - what this stepdown
 //!   leaves everywhere else.
@@ -83,17 +84,24 @@
 //! The machinery lives in the per-domain files below; the M5.0.1 split is
 //! structure only - behaviour is byte-identical to the flat file it replaces.
 
+mod boundary_cover;
+mod boundary_pass;
 mod center_cut;
+mod certified_links;
 pub(crate) mod crease;
 mod deburr;
 pub(crate) mod deburr_filter;
 pub(crate) mod deburr_scan;
 pub(crate) mod deburr_size;
 mod deburr_contact;
+mod deburr_seam;
 mod drape;
 mod edge;
 mod fill;
 mod flat;
+// #5587: the smooth lid - the thin-plate fit, the rim floor and the
+// lid mesh behind fill.rs's opening walk.
+mod lid;
 mod gaplink;
 mod grid;
 #[cfg(test)]
@@ -102,36 +110,77 @@ mod geodesic;
 #[cfg(test)]
 mod hop_tests;
 #[cfg(test)]
+mod spacing_tests;
+#[cfg(test)]
 mod ring_seam_tests;
+#[cfg(test)]
+mod profile_tests;
+#[cfg(test)]
+mod rings_opening_tests;
+#[cfg(test)]
+mod rings_tests;
 mod ladder;
+mod leave;
+// #8072: where the allowance keeps the ball off ground that the tool fits.
+mod leave_tight;
+// #8208: the step test at the curve's middle and at the chord's own.
+mod march_chord;
+#[cfg(test)]
+mod march_bend_tests;
+// #4753: the link law of Pencil, Corner and Geodesic.
+mod link;
 mod morph;
 mod pencil;
 mod flow;
 mod march;
+// #8118: the chord to the end of a run.
+#[cfg(test)]
+mod march_end_tests;
 mod params;
 mod polar;
 mod raster;
 mod raster_bridge;
+mod raster_guard;
+// #7666: the raster of a path clipped to an area marches only the lines that can reach it.
+mod raster_window;
+#[cfg(test)]
+mod raster_window_tests;
+mod raster_seam;
+// #3329: the 3D Finish's start and exit points on its Parallel raster.
+mod finish_seam;
+#[cfg(test)]
+mod finish_seam_tests;
 mod rim;
+mod ring_holes;
 mod rings;
 mod ring_seam;
 mod scan;
+mod seg_dist;
 mod shadow;
+// #1531: Waterline for flat and bull-nose cutters.
+mod shaped;
 mod support;
 mod swarf;
 mod validate;
 
 pub use params::{
-    scallop_stepdown, scallop_stepover, Finish3DParams, FinishPattern, GapLink,
-    WATERLINES_OFF_NOTE,
+    chord_budget, line_spacing, march_chord_budget, MARCH_CHORD_CAP, scallop_stepdown, scallop_stepover, Finish3DParams, FinishPattern, GapLink,
+    SpacingSource, spacing_accepted, WATERLINES_OFF_NOTE,
 };
+pub(crate) use params::scallop_ceiling;
+pub use boundary_cover::BoundaryPlan;
+pub use boundary_pass::{parallel_with_boundary, parallel_with_boundary_plan};
 pub use center_cut::guard as center_cut_guard;
+pub use certified_links::{certify_links, StockCeiling};
 pub use center_cut::guard_as as center_cut_guard_as;
 pub use center_cut::guard_shaped as center_cut_guard_shaped;
-pub use deburr::{deburr, deburr_edges, DeburrParams, UnreachableEdges};
+pub use deburr::{deburr, deburr_edges, deburr_seamed, DeburrParams, UnreachableEdges};
+pub use deburr_seam::ChainSeam;
 pub use deburr_filter::DeburrEdges;
 pub use deburr_size::{BreakMode, BreakProfile, DeburrBreak};
 pub use fill::{fill_openings, Filled};
+pub use leave::{leave_refusal, Leave};
+pub use leave_tight::{tight_spot, TightSpot};
 pub use flat::{flat, flat_from};
 pub use geodesic::geodesic;
 pub use pencil::{corner, pencil};
@@ -139,9 +188,13 @@ pub use flow::flow;
 // The 5-axis stamp's contact question (M5.1 C): the same Voronoi
 // closest-point law the raster clearance uses, crate-visible.
 pub(crate) use support::closest_pt_tri;
+pub(crate) use seg_dist::seg_tri;
 pub use polar::{morphed_spiral, radial, spiral};
-pub use raster::{blend, parallel, parallel_angle_refusal, parallel_with_angle};
+pub use raster::{blend, parallel, parallel_angle_refusal, parallel_with_angle, parallel_within};
+pub use raster_seam::{parallel_seamed, RasterEnds, RasterSeam};
+pub use finish_seam::{finish_seamed, raster_ends_kept};
 pub use swarf::{swarf, swarf_multi};
-pub use ring_seam::{waterline, waterline_seamed, RingSeam};
+pub use ring_seam::{waterline, waterline_outside_seamed, waterline_seamed, RingSeam};
 pub use morph::morph;
 pub use shadow::{contour, contour_from, project, reads_pass_start};
+pub use shaped::{shaped_waterline, ShapedWaterline, TRAVEL_MARGIN};

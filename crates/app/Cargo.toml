@@ -4,11 +4,16 @@ description = "Domain layer: geometry, components, commands, project io. Clean-r
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+# #7004: the test targets are the [[test]] entries at the end of this file.
+autotests = false
 
 [dependencies]
 flecs_ecs = { workspace = true }
 camcraft-geometry = { workspace = true }
 camcraft-cl = { workspace = true }
+# #2218: external NC programs are parsed by camcraft-gcode and simulated here
+# (docs/decisions/2218-nc-sim-runner.md).
+camcraft-gcode = { workspace = true }
 camcraft-tools = { workspace = true }
 camcraft-post = { workspace = true }
 camcraft-sim = { workspace = true }
@@ -16,6 +21,7 @@ camcraft-motion = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 clipper2-rust = { workspace = true }
 rayon = { workspace = true }
 png = { workspace = true }
@@ -39,5 +45,189 @@ keyring = { workspace = true }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 web-time = { workspace = true }
 
+[features]
+# #6895: `camcraft_app::testkit` - test documents for the crates above
+# app. Turned on by their [dev-dependencies] only, never in a release build.
+testkit = []
+
 [dev-dependencies]
 tempfile = "3"
+
+# >>> test targets (#7004). A file of tests/ is a module of one root in tests/roots/, or has a target
+# of its own here. A file needs its own target when a gate list names it, when it starts its own test
+# binary, when it sets process-wide state, or when it uses `crate::` for more than `crate::common`.
+
+[[test]]
+name = "files_a_to_b"
+path = "tests/roots/files_a_to_b.rs"
+
+[[test]]
+name = "files_c"
+path = "tests/roots/files_c.rs"
+
+[[test]]
+name = "files_d_to_h"
+path = "tests/roots/files_d_to_h.rs"
+
+[[test]]
+name = "files_i_to_l"
+path = "tests/roots/files_i_to_l.rs"
+
+[[test]]
+name = "files_m"
+path = "tests/roots/files_m.rs"
+
+[[test]]
+name = "files_n_to_p"
+path = "tests/roots/files_n_to_p.rs"
+
+[[test]]
+name = "files_r"
+path = "tests/roots/files_r.rs"
+
+[[test]]
+name = "files_s"
+path = "tests/roots/files_s.rs"
+
+[[test]]
+name = "files_t"
+path = "tests/roots/files_t.rs"
+
+[[test]]
+name = "files_u_to_w"
+path = "tests/roots/files_u_to_w.rs"
+
+[[test]]
+name = "catalog_groove_part_off"
+
+[[test]]
+name = "center_cut_multiaxis"
+
+[[test]]
+name = "continuous_4axis_part"
+
+[[test]]
+name = "default_machine_missing"
+
+[[test]]
+name = "do_not_touch"
+
+[[test]]
+name = "drill_prior"
+
+[[test]]
+name = "drilling_detect_mill_radial"
+
+[[test]]
+name = "example_catalog"
+
+[[test]]
+name = "example_catalog_adaptive"
+
+[[test]]
+name = "example_catalog_edge_work"
+
+[[test]]
+name = "first_4axis_part"
+
+[[test]]
+name = "first_part_programs"
+
+[[test]]
+name = "first_router_part"
+
+[[test]]
+name = "import_step_closed_shell"
+
+[[test]]
+name = "import_step_corner_blend"
+
+[[test]]
+name = "import_step_curve_guard"
+
+[[test]]
+name = "import_step_guard"
+
+[[test]]
+name = "import_step_guard_default_cap"
+
+[[test]]
+name = "import_step_open_shell"
+
+[[test]]
+name = "klartext_builtin"
+
+[[test]]
+name = "large_models"
+
+[[test]]
+name = "mcp"
+
+[[test]]
+name = "mcp_live"
+
+[[test]]
+name = "mcp_orient_dropdowns"
+
+[[test]]
+name = "mcp_provider"
+
+[[test]]
+name = "offset_pass_start"
+
+[[test]]
+name = "operations"
+
+[[test]]
+name = "path_kernel_host"
+
+[[test]]
+name = "pocket3d_hsm"
+
+[[test]]
+name = "pocket_pass_start"
+
+[[test]]
+name = "select_all_filter"
+
+[[test]]
+name = "shoulder_adaptive"
+
+[[test]]
+name = "solid_law_goldens"
+
+[[test]]
+name = "step_nesting"
+
+[[test]]
+name = "stock_chamfer_added_part"
+
+[[test]]
+name = "stock_deburr_part"
+
+[[test]]
+name = "stock_field_cost"
+
+[[test]]
+name = "stock_play"
+
+[[test]]
+name = "stock_play_partial"
+
+[[test]]
+name = "stock_play_precalc"
+
+[[test]]
+name = "stock_source_holes"
+
+[[test]]
+name = "tilt_basis_compat"
+
+[[test]]
+name = "turning"
+
+[[test]]
+name = "world_init_race"
+
+[[test]]
+name = "i18n_prefs"

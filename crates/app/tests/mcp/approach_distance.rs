@@ -96,3 +96,7 @@ fn approach_distance_round_trips_through_save_and_load() {
     assert_eq!(distance(&mut e), Value::Null, "absent loads as the default");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// #4720: the feed-start height of a plunge, a sibling approach field.
+#[path = "feed_start.rs"]
+mod feed_start;

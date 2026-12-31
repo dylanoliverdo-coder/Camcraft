@@ -111,3 +111,33 @@ fn a_quick_add_facing_runs_from_the_stock_top_to_the_part_top() {
     assert_eq!((bottom_z.reference, bottom_z.offset), (HeightReference::TopOfModel, 0.0));
     assert_eq!(quick_params(kind), camcraft_app::operation::seed_params(kind), "quick-add and MCP seed agree");
 }
+
+/// #6887: the pane's draft starts from the app seed, never from a copy of it.
+/// `OpUi::default` kept its own `OpParams::Face` literal, so a seed change left
+/// the pane on the old numbers - and the pane's draft is not merely a display
+/// value: what it holds is cloned straight into the operation
+/// (`boundary_draft.rs`, `op.params = state.op_ui.params.clone()`).
+///
+/// The Facing case above compares only the numbers `seed_facing` reads; the
+/// rest of that row - `stepdown`, `top_z`, `bottom_z` - are literals there,
+/// and `OpParams::Facing` has no `climb`, `stepover`, `retract` or `tilt`
+/// field to carry. So this assertion is the guard for everything a fold does
+/// not reach.
+///
+/// Review of 2026-12-15 (`flaming-rev-6952`, SHOULD-FIX 1): this test used to
+/// walk `quick_params(kind)` against `seed_params(kind)` for every kind. Since
+/// #6882 `quick_params` *is* `seed_params`, so that walk could not fail - the
+/// reviewer's seed mutation (base `climb` true -> false) left it green. It is
+/// dropped rather than kept as a restatement of `x == x`; no production path
+/// retypes the draft (`retype` is called from tests only, and the ribbon's
+/// quick-add took its own seed in #6882), so a walk through the retype law
+/// would pin nothing real either. The assertion below is the one with teeth:
+/// it failed under the reviewer's draft mutation (feed 1200 -> 1300).
+#[test]
+fn the_pane_draft_is_the_app_seed() {
+    assert_eq!(
+        crate::state::OpUi::default().params,
+        camcraft_app::operation::seed_params(camcraft_app::operation::OpType::Face.ordinal()),
+        "the draft is the seed's own facing base, not a copy of it",
+    );
+}

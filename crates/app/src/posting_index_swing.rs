@@ -27,20 +27,27 @@
 //!   level. Machines without one are untouched. A non-zero stated
 //!   `pivot` or `offset` puts a level line (or any line of two turning
 //!   rotaries) off the WCS origin: refused by name (#3127).
-//! - **Where the tip is.** The WCS origin sits on the rotary's line
-//!   (the indexed post's setup law), so at the safe Z the tip is at
+//! - **Where the tip is.** The rotary's line passes through the setup's
+//!   pivot (`posting_swing_pivot.rs`, #5455: the WCS origin, unless the
+//!   setup states where it is from the pivot), so at the safe Z the tip is at
 //!   program Z `nose_to_axis - tool length` (cutter, shank and holder:
 //!   the same protrusion the magazine law measures). An unstated or
 //!   non-finite `nose_to_axis` refuses: the gate cannot show the turn
 //!   clears.
 //! - **What sweeps.** The farthest vertex, from the line through the
-//!   WCS origin, of the setup's stock, its parts and its tagged fixtures
+//!   pivot, of the setup's stock, its parts and its tagged fixtures
 //!   that turn with the work (a chuck); fixed steel does not turn. Along
 //!   the whole line: the tool's position at the index is the G30
 //!   position, which the program does not know. With two rotaries
 //!   turning the work (a trunnion's A and C), each moves the other's
-//!   line, so the sweep is taken from the WCS origin itself - the only
+//!   line, so the sweep is taken from the pivot point itself - the only
 //!   distance every turn about a line through it keeps.
+//! - **Nested rotaries** (#1973). Two work-turning rotaries the machine
+//!   file nests (C in A) are not swept from the WCS origin: the work is
+//!   swept through every C turn about the A line, which stands where C's
+//!   stated `offset` puts it (`posting_swing_chain`), and the tip at the
+//!   safe Z stands A's `nose_to_axis` over that line. No offset stated:
+//!   refused by name, never read as zero.
 //! - **A raised rotary** (#821). A rotary standing on a subplate and
 //!   plates is judged with the EFFECTIVE `nose_to_axis`: the setup's
 //!   stated figure when it has one, else the machine's less the stack's
@@ -50,12 +57,24 @@
 //!   less the setup's own stack. No stack and no stated figure: judged
 //!   as before, word for word.
 //! - **The margin.** [`MARGIN_MM`] between the tip and the swept radius.
+//! - **The tool change** (ours). A machine whose tool station states
+//!   `change_drop` (a side-mount arm pulls the tool down out of the taper
+//!   before it turns) has each change judged too: the table is where the
+//!   last op left it, so the incoming tool's tip, that far below the
+//!   nose - or the changer's own steel, `change_reach` below it, when
+//!   lower - must clear the work by the same margin. Once per change (an
+//!   op whose tool is not the last op's). Where over the work the change
+//!   happens is not known, so the work's highest point is under it; but
+//!   the post indexes at a section's first motion, after the change, so
+//!   the table holds the work as the LAST op's setup turned it: that
+//!   setup's turning bodies, highest above that setup's rotary pivot. The first op's
+//!   change finds the table in any pose: the whole sweep.
 //! - **What stands still** (#1107): the same swept work against the
 //!   face the rotary stands on and the fixed fixtures is the sibling
 //!   clause `posting_swing_standing.rs`.
 
 use crate::rotary_stack::Rise;
-use crate::{fixture, model, setup, setup_align};
+use crate::model;
 use flecs_ecs::prelude::World;
 
 /// The clearance the tip must keep over the swept radius, mm (5 mm,
@@ -132,6 +151,11 @@ pub(super) enum Verdict {
     /// A rotary turning the work whose stated `pivot` or `offset` moves
     /// its line off the WCS origin (#3127).
     OffOrigin(String),
+    /// Two nested work-turning rotaries (#1973): judged about the real
+    /// line of the parent, through every turn of the child.
+    Chained(Box<crate::fixture_chain::ChainMachine>),
+    /// Nested rotaries whose numbers cannot be read: why, by name.
+    ChainUnstated(String),
 }
 
 /// #3127: whether rotary `a` states a `pivot` or an `offset` that is not
@@ -160,6 +184,21 @@ pub(super) fn verdict(m: &crate::machine::Machine) -> Option<Verdict> {
     }
     if let Some((a, _)) = lines.iter().find(|(_, l)| *l == RotaryLine::Leaning) {
         return Some(Verdict::Leaning(a.name.clone()));
+    }
+    // #1973: nested rotaries (an A cradle carrying a C platter) are read
+    // about the parent's real line, never through the WCS origin.
+    match crate::fixture_chain::chain_of(m) {
+        crate::fixture_chain::ChainRead::Chain(c) => {
+            return Some(match rotary_line(&c.root) {
+                RotaryLine::Horizontal(_) => Verdict::Chained(c),
+                _ => Verdict::ChainUnstated(format!(
+                    "{} turns the work on {} carrying {}, and {} is not level",
+                    m.model, c.root.name, c.child.name, c.root.name
+                )),
+            });
+        }
+        crate::fixture_chain::ChainRead::Unstated(why) => return Some(Verdict::ChainUnstated(why)),
+        crate::fixture_chain::ChainRead::None => {}
     }
     // #3127: a vertical line keeps every height wherever it stands; a
     // level one, or any line of two turning rotaries, is read through the
@@ -200,68 +239,7 @@ pub(super) fn index_angle(path: &crate::cl::Toolpath, line: [f64; 3]) -> f64 {
         .map_or(0.0, |t| (t[0] * side[0] + t[1] * side[1]).atan2(t[2]).to_degrees())
 }
 
-/// The distance of `p - origin` from the line through `origin` along
-/// unit `line`, `|(p - o) x u|`; with `line` None, from `origin` itself.
-fn distance(p: [f64; 3], origin: [f64; 3], line: Option<[f64; 3]>) -> f64 {
-    let v = [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
-    match line {
-        None => v[0].hypot(v[1]).hypot(v[2]),
-        Some(u) => {
-            let c = [v[1] * u[2] - v[2] * u[1], v[2] * u[0] - v[0] * u[2], v[0] * u[1] - v[1] * u[0]];
-            c[0].hypot(c[1]).hypot(c[2])
-        }
-    }
-}
-
-/// What the setup's turning bodies sweep (#1107: their span along the
-/// line too, so standing steel beside the work is told from steel under
-/// it).
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Swept {
-    /// The farthest point from `line` (or, None, from `origin`), mm (0
-    /// with nothing stated, infinite for a vertex nobody can place).
-    pub r: f64,
-    /// The bodies' span along `line` from `origin`, `(p - o) . u` (None
-    /// with nothing stated or no line).
-    pub span: Option<(f64, f64)>,
-}
-
-/// The farthest point of the setup's turning bodies from `line` (or,
-/// None, from `origin`), and their span along it.
-pub(super) fn swept(world: &World, declared: Option<&str>, origin: [f64; 3], line: Option<[f64; 3]>) -> Swept {
-    let mut bodies: Vec<flecs_ecs::prelude::Entity> = Vec::new();
-    bodies.extend(setup::stock_entity(world, declared));
-    bodies.extend(
-        model::model_entities(world)
-            .into_iter()
-            .filter(|(_, e)| setup_align::is_part(world, e))
-            .map(|(_, e)| e),
-    );
-    bodies.extend(
-        fixture::tagged(world, declared)
-            .into_iter()
-            .filter(|(_, e)| !fixture::def_of(world, e).is_some_and(|d| d.fixed))
-            .map(|(_, e)| e),
-    );
-    let mut out = Swept { r: 0.0, span: None };
-    for e in bodies {
-        for t in setup_align::facets_in(world, &e, declared).unwrap_or_default() {
-            for p in [t.a, t.b, t.c] {
-                // A vertex nobody can place sweeps without bound: refused.
-                let d = distance([p.x, p.y, p.z], origin, line);
-                out.r = if d.is_finite() { out.r.max(d) } else { f64::INFINITY };
-                if let Some(u) = line {
-                    let a = (p.x - origin[0]) * u[0] + (p.y - origin[1]) * u[1] + (p.z - origin[2]) * u[2];
-                    // A non-finite one already made `r` infinite: every check strikes.
-                    if a.is_finite() {
-                        out.span = Some(out.span.map_or((a, a), |(lo, hi): (f64, f64)| (lo.min(a), hi.max(a))));
-                    }
-                }
-            }
-        }
-    }
-    out
-}
+pub(super) use super::swing_chain::{Swept, highest, swept};
 
 /// The clause: one problem per op whose index pose cannot be shown to
 /// clear, in program order.
@@ -270,10 +248,32 @@ pub(super) fn index_swing_problems(world: &World) -> Vec<String> {
         return Vec::new(); // the post refuses the program by name first
     };
     let mut out = Vec::new();
+    let mut last_tool: Option<String> = None;
+    let mut last_setup: Option<Option<String>> = None;
+    // A stop or a trip home between two ops - the op's own, or the
+    // re-clamp stop at a setup change (#1532, the default) - leaves the
+    // table where the operator or a trip home put it. The change after
+    // one finds the table in any pose: the whole sweep, as the first
+    // op's does. Stops that cannot be read count as stops.
+    let afters = crate::program_entry::posted_afters(world, &ops, |e| {
+        model::operation_of(world, e)
+            .is_some_and(|op| crate::setup_post_options::of(world, op.setup.as_deref()).skip_stops)
+    })
+    .and_then(|mut a| super::setup_change::fold(world, &ops, &mut a, false).map(|_| a));
+    let stops_after =
+        |name: &str| afters.as_ref().map_or(true, |a| a.get(name).is_some_and(|x| *x != crate::post::AfterOperation::None));
+    let mut last_name: Option<String> = None;
     for (name, e) in ops {
+        let after_stop = last_name.replace(name.clone()).is_some_and(|p| stops_after(&p));
         let Some(op) = model::operation_of(world, &e) else { continue };
+        // A tool change comes before each op whose tool is not the last op's.
+        let changed = last_tool.as_deref() != Some(op.tool.as_str());
+        last_tool = Some(op.tool.clone());
+        // ...with the table where the last op's setup turned it (None: the first op).
+        let left_in = last_setup.replace(op.setup.clone());
+        let left_in = if after_stop { None } else { left_in };
         let Some(m) = crate::machine::of_setup(world, op.setup.as_deref()).1 else { continue };
-        let (letter, line, nose, stacked) = match verdict(&m) {
+        let (letter, line, nose, stacked, chain) = match verdict(&m) {
             None => continue,
             Some(Verdict::Unlined(r)) => {
                 out.push(format!(
@@ -302,9 +302,35 @@ pub(super) fn index_swing_problems(world: &World) -> Vec<String> {
                 ));
                 continue;
             }
-            Some(Verdict::Judged { letter, line, nose, stacked }) => (letter, line, nose, stacked),
+            Some(Verdict::ChainUnstated(why)) => {
+                out.push(format!("{name}: {why} - its index swing is not judged, so the post is refused"));
+                continue;
+            }
+            Some(Verdict::Chained(c)) => {
+                let RotaryLine::Horizontal(u) = rotary_line(&c.root) else { continue };
+                // #7971 audit: the chain clause reads bodies and lines in
+                // one frame only when the part stands as modelled and the
+                // zero is the platter centre; a setup that is not known to
+                // be in that frame is refused by name before any read.
+                if let Some(why) = crate::fixture_turning::chain_refusal(world, op.setup.as_deref()) {
+                    out.push(format!("{name}: {why} - its index swing is not judged, so the post is refused"));
+                    continue;
+                }
+                let nose = match super::swing_chain::mounted_nose(world, op.setup.as_deref(), &c.root) {
+                    Ok(n) => n,
+                    Err(why) => {
+                        out.push(format!("{name}: {why} - its index swing is not judged, so the post is refused"));
+                        continue;
+                    }
+                };
+                (c.root.name.clone(), u, nose, false, Some(c))
+            }
+            Some(Verdict::Judged { letter, line, nose, stacked }) => (letter, line, nose, stacked, None),
         };
-        let a = model::toolpath_of(world, &e).map_or(0.0, |c| index_angle(&c.path, line));
+        let a = model::toolpath_of(world, &e).map_or(0.0, |c| match &chain {
+            Some(cm) => cm.first_index(&c.path),
+            None => index_angle(&c.path, line),
+        });
         // #821: a rotary raised by a stack is judged from its raised line.
         let (nose, from) = match crate::rotary_stack::rise(world, op.setup.as_deref()) {
             Rise::Table => (nose, String::new()),
@@ -376,20 +402,98 @@ pub(super) fn index_swing_problems(world: &World) -> Vec<String> {
         };
         let len = tool.flute_len + tool.shank_len + tool.holder_len;
         let (_, origin) = super::wcs_context(world, op.setup.as_deref());
-        // Two rotaries turning the work move each other's lines: only the
-        // distance from the WCS origin, on every line, survives both turns.
-        let swept = swept(world, op.setup.as_deref(), origin, (!stacked).then_some(line)).r;
+        // #5455: about the setup's stated pivot, else the WCS origin. Two
+        // rotaries turning the work move each other's lines: only the
+        // distance from the point they meet at survives both turns.
+        let about = super::swing_pivot::about(world, op.setup.as_deref());
+        // #1973: a chain sweeps about the parent's real line; else the
+        // sweep is about the pivot above.
+        let swept = match &chain {
+            Some(cm) => super::swing_chain::swept_chain(world, op.setup.as_deref(), origin, cm).swept.r,
+            None => swept(world, op.setup.as_deref(), about.point, (!stacked).then_some(line)).r,
+        };
+        // #1973: the message names the chain's real line; else #5455's pivot text.
+        let about_text = match &chain {
+            Some(cm) => format!(" (about the {letter} centerline through every {} turn)", cm.child.name),
+            None => about.whence(stacked),
+        };
         let tip = nose - len;
         let clearance = tip - swept;
         if !(clearance.is_finite() && clearance >= MARGIN_MM) {
+            let whence = about_text.clone();
             out.push(format!(
                 "{name}: the {letter}{a:.3} index turns the work under the tool - at the safe Z the tip of \
                  {} ({len:.3} mm long) is {tip:.3} mm above the {letter} centerline, the stock, part and \
-                 turning fixtures sweep {swept:.3} mm{}, a clearance of {clearance:.3} mm against the \
+                 turning fixtures sweep {swept:.3} mm{whence}, a clearance of {clearance:.3} mm against the \
                  {MARGIN_MM:.1} mm needed{from}",
-                op.tool,
-                if stacked { " (from the WCS origin: more than one rotary turns the work)" } else { "" }
+                op.tool
             ));
+        }
+        // The changer pulls the tool, and brings its own steel, below the
+        // nose at the change, with the table where the last op left it:
+        // the work as that op's setup holds it, its highest point under the
+        // change; the first op's change, the whole sweep.
+        // ponytail: as if the change were over the work's highest point; a
+        // change position off the work would judge less, once a machine file
+        // can state one.
+        if let (true, Some(drop)) = (changed, m.change_drop) {
+            let reach = m.change_reach.unwrap_or(0.0);
+            let at = nose - (drop + len).max(reach);
+            let (under, work) = match &left_in {
+                Some(prev) => {
+                    // `at` is above the A line: on a chain whose child states an
+                    // offset that line is not at the WCS origin, so the last
+                    // setup's work is measured from its A line, on its machine.
+                    // Else #5455: from the last setup's stated pivot, or the
+                    // WCS origin.
+                    let pw = super::wcs_context(world, prev.as_deref()).1;
+                    let prev_chain =
+                        match crate::machine::of_setup(world, prev.as_deref()).1.map(|pm| crate::fixture_chain::chain_of(&pm)) {
+                            Some(crate::fixture_chain::ChainRead::Chain(pc)) => Some(pc),
+                            _ => None,
+                        };
+                    // #7971 audit: the change reads the last setup's work over
+                    // its chain lines, which a turned part or a stated zero the
+                    // lines never read is not in; refused by name before any read.
+                    let refused = prev_chain.as_ref().and_then(|_| crate::fixture_turning::chain_refusal(world, prev.as_deref()));
+                    if let Some(why) = refused {
+                        out.push(format!("{name}: {why} - the tool change is not judged, so the post is refused"));
+                        continue;
+                    }
+                    let base = match &prev_chain {
+                        Some(pc) => {
+                            let [root, _] = pc.lines(pw);
+                            [root.origin.x, root.origin.y, root.origin.z]
+                        }
+                        None => super::swing_pivot::about(world, prev.as_deref()).point,
+                    };
+                    let h = highest(world, prev.as_deref(), base);
+                    let held = prev.as_deref().map_or_else(|| "the setup".to_string(), |s| format!("setup {s}"));
+                    (h, format!("stand {h:.3} mm above it as {held} holds them"))
+                }
+                None => (
+                    swept,
+                    format!(
+                        "sweep {swept:.3} mm{about_text}{}",
+                        if after_stop { " (after a stop: the table may have moved)" } else { "" }
+                    ),
+                ),
+            };
+            let clearance = at - under;
+            if !(clearance.is_finite() && clearance >= MARGIN_MM) {
+                let what = if reach > drop + len {
+                    format!("the changer's own steel, {reach:.3} mm below the nose,")
+                } else {
+                    format!("its tip ({len:.3} mm long)")
+                };
+                out.push(format!(
+                    "{name}: the tool change to {} pulls it {drop:.3} mm below the spindle nose over the work - \
+                     {what} is then {at:.3} mm above the {letter} centerline, the stock, part and turning fixtures \
+                     {work}, a clearance of {clearance:.3} mm against the {MARGIN_MM:.1} mm needed{from} (a \
+                     shorter tool, or a lower setup)",
+                    op.tool
+                ));
+            }
         }
     }
     out

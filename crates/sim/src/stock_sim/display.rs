@@ -47,6 +47,7 @@ impl Stock {
             }
         };
         check_ops(ops)?;
+        super::taper_tip::field_refusal(ops)?;
         let ceiling = f.bounds().max.z;
         let lowest = ops
             .iter()
@@ -63,7 +64,7 @@ impl Stock {
         for (i, op) in ops.iter().enumerate() {
             let tool = op_sdf_tool(op, flank, false, drill);
             for chunk in op.moves.chunks(super::field_batch::BATCH_MOVES) {
-                f.subtract_batch(chunk, &tool, chord_tol).map_err(|e| match e {
+                f.subtract_batch_fitted(chunk, &tool, chord_tol).map_err(|e| match e {
                     StockError::Invalid(s) => StockError::Invalid(format!("op {i}: {s}")),
                     other => other,
                 })?;
@@ -127,7 +128,7 @@ mod tests {
         let mut col = Stock::from_facets(Backend::Column, &c.facets, 0.5).unwrap();
         let cot = 1.0 / 59.0_f64.to_radians().tan();
         let mv = vec![feed(Point3::new(10.25, 10.25, 12.0), Point3::new(10.25, 10.25, 2.0))];
-        let ops = [SimOp { moves: &mv, radius: 3.0, ball: false, cone: Some(super::super::Cone::sharp(cot)), corner: None }];
+        let ops = [SimOp { moves: &mv, radius: 3.0, ball: false, cone: Some(cot), corner: None }];
         field.simulate_drill(&ops).unwrap();
         pic.simulate_drill_display(&ops).unwrap();
         col.simulate_drill(&ops).unwrap();

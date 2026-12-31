@@ -218,7 +218,8 @@ fn a_stock_run_whose_offset_folds_onto_itself_is_refused_by_name() {
     let cove = rim_of(&world, &name, 10.0, |q| q[0].abs() <= 3.0 + 1e-6);
     let picks = pick(&name, cove);
     let e = generate(&world, picks.clone(), Side::Outside, 0.0).expect_err("D10 folds inside the cove");
-    assert!(e.contains("folds onto itself"), "{e}");
+    // #2494: the cause named is the tool's side breaking or vanishing.
+    assert!(e.contains("leaves no single pass on the tool's side - that side breaks into pieces or vanishes"), "{e}");
     let mut small_op = op(SrcRef::Selection(picks), contour(10.0, 0.0, Side::Outside), AreaControls::default());
     small_op.tool = "SMALL".into();
     assert!(run(&world, &small_op).is_ok());

@@ -14,7 +14,7 @@ use crate::state::{CommandKind, EntryVerb, State};
 
 use super::browser_tree::{push_row, Leaf};
 use super::icons::Icon;
-use super::painted;
+use super::tree_rows;
 
 /// Menu items, keyed past every kind ordinal and `tree_menu`'s own verbs.
 pub(super) const ADD_PAUSE: usize = usize::MAX - 16;
@@ -27,22 +27,22 @@ const STEP_ACTION: usize = usize::MAX - 21;
 /// The actions an entry can ask, in menu order.
 const ACTIONS: [AfterOperation; 3] = [AfterOperation::ProgramStop, AfterOperation::GoHome, AfterOperation::OptionalStop];
 
-/// One entry row: its key, what it does, and SUPPRESSED when left out.
+/// One entry row: its key, what it does, and Suppressed when left out.
 pub(super) fn entry_row(
     state: &State,
     name: &str,
     entity: &Entity,
     depth: usize,
-    rows: &mut Vec<painted::Row>,
+    rows: &mut Vec<tree_rows::Row>,
     leaves: &mut Vec<Leaf>,
 ) {
     let entry = program_entry::entry_of(&state.world, entity);
     let mut suffix = entry.as_ref().map_or_else(String::new, |e| action_label(e.action).to_owned());
     if entry.as_ref().is_some_and(|e| e.suppressed) {
-        suffix.push_str("  SUPPRESSED");
+        suffix.push_str("  Suppressed");
     }
-    let selected = camcraft_app::model::is_selected(&state.world, entity);
-    push_row(rows, leaves, name.to_owned(), suffix, painted::Kind::Section, Some(Icon::Post), selected, false, depth, Leaf::Entry(name.to_owned()));
+    let selected = state.selection().is_selected(&state.world, entity);
+    push_row(rows, leaves, name.to_owned(), suffix, tree_rows::Kind::Section, Some(Icon::Post), selected, false, depth, Leaf::Entry(name.to_owned()));
 }
 
 /// The add rows every operation-list menu carries.
@@ -92,7 +92,7 @@ pub(super) fn act(state: &mut State, item: usize, name: &str, entry: &ProgramEnt
     }
     let verb = match item {
         DELETE => {
-            state.pending.push_back(CommandKind::DeleteByName(name.to_owned()));
+            state.queue(CommandKind::DeleteByName(name.to_owned()));
             return;
         }
         SUPPRESS => EntryVerb::Suppress { name: name.to_owned(), suppressed: !entry.suppressed },

@@ -21,12 +21,13 @@
 //!   hole's slug, already cut free: either can tip up into the torch
 //!   (Tormach 1300PL manual UM10720 §1.4.2, §4.12.8). The rapid leaving
 //!   the hole just cut is not judged against that hole until it has left
-//!   it (a hole's lead-out ends on its own slug, #801).
+//!   it (a hole's lead-out ends on its own slug, #801). A contour held by
+//!   tabs (#4585) is not cut free: no rapid over it is a tip-up.
 //! - **Malformed (refusal).** A program the laws cannot judge, refused by
 //!   name - see [`shape`]: a bad kerf, a NaN point, a one-point cut that
 //!   is not a centre-pierced small hole, a small hole that is not a hole,
 //!   a duplicate id, a parent that is the contour itself, an open run or
-//!   no cut, an inner contour with no parent, a closed contour whose cut
+//!   no cut, a closed contour whose cut
 //!   never closes, a rapid list that does not match the cuts, and a
 //!   stated parent the geometry disagrees with (enclosure is recomputed
 //!   from the rings, never trusted from the record).
@@ -81,6 +82,10 @@ pub struct PlasmaCut {
     pub parent: Option<u32>,
     /// A centre-pierced small hole: its path may be a single point.
     pub small: bool,
+    /// Held by tabs (#4585): cut in stretches with uncut gaps between
+    /// them, so the contour is not cut free. `path` runs through every
+    /// stretch, with the hop over each tab, back to its first point.
+    pub tabbed: bool,
     /// The torch path, lead-in to lead-out, in cut order.
     pub path: Vec<Point2>,
 }
@@ -201,7 +206,7 @@ pub fn judge(p: &PlasmaProgram) -> Vec<PlasmaFinding> {
         // of the hole just cut leaves from its own slug - that first
         // stretch is the departure, not a crossing.
         if let Some(Some((a, b))) = p.rapids.get(i) {
-            for (j, e) in p.cuts[..i].iter().enumerate().filter(|(_, e)| e.role != CutRole::Open) {
+            for (j, e) in p.cuts[..i].iter().enumerate().filter(|(_, e)| e.role != CutRole::Open && !e.tabbed) {
                 let slug = e.role == CutRole::Inner;
                 let departing = slug && j + 1 == i;
                 if let Some(ring) = rings.get(j).copied().flatten()

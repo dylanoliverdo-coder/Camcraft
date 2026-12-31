@@ -201,3 +201,28 @@ fn edit_tool_refuses_a_form_mill_value_that_settling_replaces() {
     let r = c.ok("edit_tool", json!({ "name": "FM-RO-R6", "patch": { "form": { "preset": { "radius": 8.0 } } } }));
     assert_eq!(r["definition"]["diameter"], json!(29.0), "a preset edit still settles: {r}");
 }
+
+/// #987: a thread mill's form over `edit_tool` - a Whitworth edit, and an
+/// edit back to the ISO form that states the default word (written as
+/// absent), each one undo step.
+#[test]
+fn edit_tool_takes_a_thread_form_and_the_explicit_iso_default() {
+    let mut c = setup();
+    c.ok("add_tool", json!({ "catalog": "TM-0600-P125" }));
+    assert!(c.tool("TM-0600-P125")["definition"]["thread_form"].is_null(), "the ISO form is written as absent");
+    c.ok("edit_tool", json!({ "name": "TM-0600-P125", "patch": { "thread_form": "whitworth55", "tip_angle": 55.0 } }));
+    assert_eq!(c.tool("TM-0600-P125")["definition"]["thread_form"], json!("whitworth55"));
+    let r = c.ok("edit_tool", json!({ "name": "TM-0600-P125", "patch": { "thread_form": "iso60", "tip_angle": 60.0 } }));
+    assert!(r["definition"]["thread_form"].is_null(), "back to the ISO form: {r}");
+    assert_eq!(r["definition"]["tip_angle"], json!(60.0));
+    c.ok("undo", json!({}));
+    let t = c.tool("TM-0600-P125");
+    assert_eq!(t["definition"]["thread_form"], json!("whitworth55"), "one undo: {t}");
+    assert_eq!(t["definition"]["tip_angle"], json!(55.0), "one undo: {t}");
+    c.ok("redo", json!({}));
+    let t = c.tool("TM-0600-P125");
+    assert!(t["definition"]["thread_form"].is_null() && t["definition"]["tip_angle"] == json!(60.0), "redo: {t}");
+    // A word with no depth law stays refused.
+    let m = c.refused("edit_tool", json!({ "name": "TM-0600-P125", "patch": { "thread_form": "acme29" } }));
+    assert!(m.contains("thread form"), "{m}");
+}

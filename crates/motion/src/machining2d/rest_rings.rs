@@ -1,45 +1,23 @@
-//! Rest-machining ring clipping and chaining (#1816): trims waterline rings
+//! Rest-machining ring clipping (#1816): trims the shared waterline rings
 //! to the cutter reach of the rest material so cleared-floor inner legs and
 //! hole laps are omitted while preserving interior-out ordering and
-//! crossing-free chains.
+//! crossing-free chains (both from `ring_chain.rs`, #3753).
 //!
 //! Provenance: geometric polyline clipping against the morphological rest zone
-//! (O'Rourke, "Computational Geometry in C", ch. 7) and the ring-chaining laws
-//! of `waterscan.rs`; clean-room, no vendor material consulted.
+//! (O'Rourke, "Computational Geometry in C", ch. 7); clean-room, no vendor material consulted.
 
-use crate::geo2d::{Loop, Point2, Region};
+use crate::geo2d::{Point2, Region};
 
 use super::face::GenError;
 use super::rest2d::{REST_REACH, RestPlan};
 use super::ring::{BOUNDARY_TOL, dist, on_boundary};
-use super::slots::chord_clears;
-use super::waterscan::chord_crosses_path;
+use super::ring_chain::{Piece, chain_pass, chain_pieces, interior_out, ring_family};
 
 /// Parameter slack along a clipped edge.
 const EPS: f64 = 1e-9;
 
 /// Minimum length (mm) for a surviving clipped open pass.
 const MIN_PIECE_LEN: f64 = 1e-6;
-
-struct Piece {
-    k: u32,
-    pts: Vec<Point2>,
-    closed: bool,
-}
-
-impl Piece {
-    fn start(&self) -> Point2 {
-        self.pts[0]
-    }
-
-    fn end(&self) -> Point2 {
-        if self.closed {
-            self.pts[0]
-        } else {
-            self.pts.last().copied().unwrap_or(self.pts[0])
-        }
-    }
-}
 
 /// Plan concentric waterline passes over `plan.center`, clipped to the
 /// cutter's reach around `plan.rest` (`r + REST_REACH * 0.5`), chained
@@ -60,149 +38,29 @@ pub(super) fn rest_passes(
         cut_center_raw
     };
 
-    let Some((lo, hi)) = plan.center.bounds() else {
-        return Err(GenError::Empty("empty pocket region".into()));
-    };
-    let cap = (dist(lo, hi) / stepover + 10.0).max(16.0) as u32;
     let mut pieces: Vec<Piece> = Vec::new();
-    let mut converged = false;
-    for k in 0..=cap {
-        let ring = if k == 0 {
-            plan.center.clone()
-        } else {
-            plan.center.offset(-f64::from(k) * stepover)?
-        };
-        if ring.is_empty() {
-            converged = true;
-            break;
+    for (k, pts) in ring_family(&plan.center, stepover, climb)? {
+        for (clipped, closed) in clip_loop(&pts, &cut_zone) {
+            pieces.push(Piece { k, pts: clipped, closed });
         }
-        let mut ls: Vec<&Loop> = ring.loops().iter().collect();
-        ls.sort_by(|a, b| b.area().abs().total_cmp(&a.area().abs()));
-        for l in ls {
-            let pts: Vec<Point2> = if climb {
-                l.points().to_vec()
-            } else {
-                l.points().iter().rev().copied().collect()
-            };
-            if pts.len() < 3 {
-                continue;
-            }
-            for (clipped, closed) in clip_loop(&pts, &cut_zone) {
-                pieces.push(Piece { k, pts: clipped, closed });
-            }
-        }
-    }
-    if !converged {
-        return Err(GenError::Invalid(
-            "waterline rings did not converge; check the stepover".into(),
-        ));
     }
     if pieces.is_empty() {
         return Err(GenError::Empty("no reachable rest material".into()));
     }
 
-    // Interior-out ordering, stable within each ring offset k.
-    pieces.sort_by_key(|p| std::cmp::Reverse(p.k));
-    let chains = chain_pieces(&pieces, &cut_center);
-    let mut passes: Vec<Vec<Point2>> = Vec::with_capacity(chains.len());
-    for chain in &chains {
-        let mut cur: Vec<Point2> = Vec::new();
-        for &idx in chain {
-            for &pt in &pieces[idx].pts {
-                if cur.last().is_none_or(|&prev| prev != pt) {
-                    cur.push(pt);
-                }
-            }
-            if pieces[idx].closed {
-                let first = pieces[idx].pts[0];
-                if cur.last().is_none_or(|&prev| prev != first) {
-                    cur.push(first);
-                }
-            }
-        }
-        if cur.len() >= 2 {
-            passes.push(cur);
-        }
-    }
+    interior_out(&mut pieces);
+    // No homes: every pair within one ring step gets the full chord test.
+    let passes = chain_pieces(&pieces, &cut_center, &[])
+        .iter()
+        .map(|chain| {
+            // Two clipped pieces can meet in one point: feed it one time.
+            let mut pass = chain_pass(&pieces, chain);
+            pass.dedup();
+            pass
+        })
+        .filter(|pass| pass.len() >= 2)
+        .collect();
     Ok((passes, cut_center))
-}
-
-/// Chain clipped pieces interior-out without leaving `cut_center` or crossing
-/// any planned piece or earlier join chord.
-fn chain_pieces(pieces: &[Piece], cut_center: &Region) -> Vec<Vec<usize>> {
-    let mut used = vec![false; pieces.len()];
-    let mut chains: Vec<Vec<usize>> = Vec::new();
-    for i in 0..pieces.len() {
-        if used[i] {
-            continue;
-        }
-        used[i] = true;
-        let mut chain = vec![i];
-        while let Some(&last) = chain.last() {
-            let prev = pieces[last].end();
-            let last_k = pieces[last].k;
-            let mine = chain_chords(pieces, &chain);
-            let mut next = None;
-            for j in 0..pieces.len() {
-                if used[j] || pieces[j].k.abs_diff(last_k) > 1 {
-                    continue;
-                }
-                let entry = pieces[j].start();
-                if !chord_clears(cut_center, prev, entry)
-                    || pieces
-                        .iter()
-                        .any(|p| chord_crosses_path(prev, entry, &p.pts, p.closed))
-                    || mine
-                        .iter()
-                        .any(|&(a, b)| chord_crosses_path(prev, entry, &[a, b], false))
-                {
-                    continue;
-                }
-                next = Some(j);
-                break;
-            }
-            let Some(j) = next else { break };
-            used[j] = true;
-            chain.push(j);
-        }
-        chains.push(chain);
-    }
-    loop {
-        let mut victim = None;
-        let mut chords: Vec<(usize, usize, Point2, Point2)> = Vec::new();
-        for (ci, ch) in chains.iter().enumerate() {
-            for (w, &(a, b)) in chain_chords(pieces, ch).iter().enumerate() {
-                chords.push((ci, w, a, b));
-            }
-        }
-        'sweep: for x in 0..chords.len() {
-            for y in x + 1..chords.len() {
-                if chords[x].0 == chords[y].0 {
-                    continue;
-                }
-                if chord_crosses_path(
-                    chords[x].2,
-                    chords[x].3,
-                    &[chords[y].2, chords[y].3],
-                    false,
-                ) {
-                    victim = Some((chords[y].0, chords[y].1));
-                    break 'sweep;
-                }
-            }
-        }
-        let Some((ci, w)) = victim else { break };
-        let tail = chains[ci].split_off(w + 1);
-        chains.push(tail);
-    }
-    chains
-}
-
-fn chain_chords(pieces: &[Piece], chain: &[usize]) -> Vec<(Point2, Point2)> {
-    chain
-        .windows(2)
-        .map(|w| (pieces[w[0]].end(), pieces[w[1]].start()))
-        .collect()
 }
 
 /// Clip a closed polyline `pts` against `zone`, returning `(points, closed)`

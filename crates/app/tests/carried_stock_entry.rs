@@ -8,19 +8,22 @@
 //!
 //! Gate map (#1559): covers camcraft_app::operation (generate,
 //! top_stock), camcraft_motion::machining2d (levels, descent,
-//! contour_bore, adaptive_troch), camcraft_motion::approach.
+//! contour_bore, adaptive_troch), camcraft_motion::machining3d (descent,
+//! level_ctx; #4749), camcraft_motion::approach.
 //!
 //! Provenance: our own fixtures (common::solid_part); the shop rule
 //! never to rapid into uncut stock. No vendor material.
 
 mod common;
+#[path = "carried_stock_entry/lifted_links.rs"]
+mod lifted_links;
 
 use common::solid_part::{circle, plate, rect};
 use flecs_ecs::prelude::World;
 
 use camcraft_app::cl::{MoveKind, Toolpath};
 use camcraft_app::commands::{AddTool, CreateOperation, GenerateOperation, History, ImportModel, SetStock};
-use camcraft_app::geometry::{Mesh, Triangle, feature};
+use camcraft_app::geometry::{Mesh, feature};
 use camcraft_app::machining2d::{AdaptiveMethod, AdaptiveTrochParams, Lead, Side, TrochoidReturn};
 use camcraft_app::machining3d::Entry3D;
 use camcraft_app::model;
@@ -38,27 +41,31 @@ const TOP: f64 = 6.0;
 /// The approach default plunge height (`DEFAULT_PLUNGE_HEIGHT`, M11.3).
 const PLUNGE_HEIGHT: f64 = 2.0;
 
-/// A 100 x 60 x [0, 10] plate with a centred Ø40 through bore.
-fn plate_bore() -> Vec<Triangle> {
-    let mut f = Vec::new();
-    plate(&rect(-50.0, -30.0, 50.0, 30.0), Some((&circle((0.0, 0.0), 20.0, 64), 0.0)), 0.0, 10.0, &mut f);
-    f
-}
-
-/// The plate in a 110 x 70 stock 0.5 mm taller, faced to the part top.
-fn faced_world() -> (World, History) {
+/// A `2*half_x` by `2*half_y` by [0, 10] plate with a centred `2*bore_r` through bore
+/// in a `stock_dx x stock_dy x 10.5` stock faced to Z 10.
+fn faced_plate_world(
+    half_x: f64,
+    half_y: f64,
+    bore_r: f64,
+    bore_segs: usize,
+    stock_dx: f64,
+    stock_dy: f64,
+) -> (World, History) {
     let world = camcraft_app::world::new_world();
     let mut h = History::default();
-    h.execute(&world, ImportModel::from_mesh("plate", Mesh::from_facets(plate_bore())));
+    let mut f = Vec::new();
+    plate(&rect(-half_x, -half_y, half_x, half_y), Some((&circle((0.0, 0.0), bore_r, bore_segs), 0.0)), 0.0, 10.0, &mut f);
+    h.execute(&world, ImportModel::from_mesh("plate", Mesh::from_facets(f)));
     h.execute(
         &world,
-        SetStock::new(&world, StockShape::Box { dx: 110.0, dy: 70.0, dz: STOCK_TOP }, Default::default()).expect("stock"),
+        SetStock::new(&world, StockShape::Box { dx: stock_dx, dy: stock_dy, dz: STOCK_TOP }, Default::default()).expect("stock"),
     );
     let aabb = model::stock_world_aabb_for(&world, None).expect("stock box");
     assert!((aabb.max.z - STOCK_TOP).abs() < 1e-9 && aabb.min.z.abs() < 1e-9, "stock {aabb:?}");
     let t = catalog().into_iter().find(|(n, _)| *n == TOOL).map(|(_, t)| t).expect("catalog");
     h.execute(&world, AddTool::new(&world, TOOL, t).expect("tool"));
     let face = OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         blend_turns: false, blend_radius: None,
         tilt: None,
@@ -75,6 +82,11 @@ fn faced_world() -> (World, History) {
     h.execute(&world, CreateOperation::new(&world, "Face", TOOL, SrcRef::Stock, face).expect("face"));
     h.execute(&world, GenerateOperation::new(&world, "Face").expect("face generation"));
     (world, h)
+}
+
+/// The 100 x 60 x [0, 10] plate with a centred Ø40 through bore in 110 x 70 stock faced to Z 10.
+fn faced_world() -> (World, History) {
+    faced_plate_world(50.0, 30.0, 20.0, 64, 110.0, 70.0)
 }
 
 /// The bore's closed rim chain at the plate top.
@@ -126,6 +138,7 @@ fn adaptive_with(method: AdaptiveMethod, top: f64, troch: AdaptiveTrochParams) -
 
 fn contour_inside(entry: Entry3D, top: f64) -> OpParams {
     OpParams::Contour {
+        floor_stock: 0.0,
         tilt: None,
         stock_to_leave: 0.0,
         clearance_z: Height::fixed(20.0),
@@ -147,6 +160,8 @@ fn contour_inside(entry: Entry3D, top: f64) -> OpParams {
         blend_turns: false, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: Default::default(),
     }
 }
@@ -204,16 +219,37 @@ fn adaptive_spiral_with_top_under_the_faced_top_feeds_through_the_carried_stock(
     posts(&world);
 }
 
+/// Compact 60 x 50 x [0, 10] plate with a centred Ø22 bore (8.0 mm band > 2.2 * r = 6.6 mm so
+/// multi-lane trochoidal and loop-return paths stay active) in a 70 x 60 x 10.5 stock faced to Z 10.
+fn faced_trochoidal_world() -> (World, History) {
+    faced_plate_world(30.0, 25.0, 11.0, 48, 70.0, 60.0)
+}
+
 #[test]
 fn adaptive_trochoidal_with_top_under_the_faced_top_feeds_through_the_carried_stock() {
-    let (world, mut h) = faced_world();
-    let (path, warns) = run(&world, &mut h, "Bore", adaptive(AdaptiveMethod::Trochoidal, TOP));
+    let (world, mut h) = faced_trochoidal_world();
+    let mut p = adaptive(AdaptiveMethod::Trochoidal, TOP);
+    if let OpParams::Adaptive2D { bottom_z, .. } = &mut p {
+        *bottom_z = Height::fixed(2.0);
+    }
+    let (path, warns) = run(&world, &mut h, "Bore", p);
+    assert!(path.notes.iter().any(|n| n.starts_with("2D Adaptive (Trochoidal):")), "{:?}", path.notes);
     assert_safe_entry(&world, "adaptive trochoidal", &path, &warns);
     posts(&world);
-    // The retract return between loops too.
-    let (world, mut h) = faced_world();
+}
+
+#[test]
+fn adaptive_trochoidal_retract_with_top_under_the_faced_top_feeds_through_the_carried_stock() {
+    let (world, mut h) = faced_trochoidal_world();
     let troch = AdaptiveTrochParams { ret: Some(TrochoidReturn::Retract), ..Default::default() };
-    let (path, warns) = run(&world, &mut h, "Bore", adaptive_with(AdaptiveMethod::Trochoidal, TOP, troch));
+    let mut p = adaptive_with(AdaptiveMethod::Trochoidal, TOP, troch);
+    if let OpParams::Adaptive2D { bottom_z, .. } = &mut p {
+        *bottom_z = Height::fixed(2.0);
+    }
+    let (path, warns) = run(&world, &mut h, "Bore", p);
+    assert!(path.notes.iter().any(|n| n.starts_with("2D Adaptive (Trochoidal):")), "{:?}", path.notes);
+    let retract_rapids = path.moves.iter().filter(|m| m.kind == MoveKind::Rapid && m.to.z > TOP + 1.0).count();
+    assert!(retract_rapids > 2, "expected retract returns between loops, got {retract_rapids} rapids");
     assert_safe_entry(&world, "adaptive trochoidal, retract returns", &path, &warns);
     posts(&world);
 }
@@ -267,4 +303,51 @@ fn a_finish_after_the_rough_enters_through_the_cleared_bore_unchanged() {
         .map(|m| m.to.z);
     assert_eq!(entry.map(|z| (z - 1.0 - PLUNGE_HEIGHT).abs() < 1e-6), Some(true), "the plain entry to Top + the plunge height: {entry:?}");
     posts(&world);
+}
+
+fn pocket3d(entry: Entry3D, top: f64) -> OpParams {
+    OpParams::Pocket3D {
+        pass_start: Default::default(),
+        links: camcraft_app::links::Links::ROUGH3D,
+        stepover: 3.0,
+        stock_to_leave: 0.0,
+        clearance_z: Height::fixed(20.0),
+        retract_z: None,
+        top_z: Height::fixed(top),
+        bottom_z: Height::fixed(0.0),
+        stepdown: 4.0,
+        feed: 1000.0,
+        plunge_feed: 300.0,
+        climb: true,
+        strategy: camcraft_app::machining2d::PocketStrategy::Waterline,
+        entry,
+        helix_radius: 2.0,
+        rest_rough: false,
+        optimal_load: camcraft_app::load::DEFAULT_OPTIMAL_LOAD,
+        feed_opt: false,
+        shell: false,
+        method: AdaptiveMethod::Spiral,
+        picks: Default::default(),
+    }
+}
+
+/// #4749: the 3D Pocket under the same carried stock - its arm lays the
+/// carried top over the ladder as the 2D arms do, so each descent starts
+/// over the faced top and feeds down. Before the fix the entry rapided
+/// to Top + the plunge height (Z 8), inside the stock faced at Z 10.
+#[test]
+fn pocket3d_with_top_under_the_faced_top_feeds_through_the_carried_stock() {
+    for entry in [Entry3D::Plunge, Entry3D::Helix] {
+        let (world, mut h) = faced_world();
+        let name = "Pocket3D";
+        let src = SrcRef::Entity("plate".into());
+        h.execute(&world, CreateOperation::new(&world, name, TOOL, src, pocket3d(entry, TOP)).expect("create"));
+        h.execute(&world, GenerateOperation::new(&world, name).expect("generate"));
+        let e = model::find_by_name(&world, name).expect("op");
+        assert_eq!(camcraft_app::operation::status_of(&world, &e), OpStatus::Ok, "{entry:?}");
+        let tp = model::toolpath_of(&world, &e).expect("cached path");
+        let (path, warns) = (tp.path.clone(), tp.warnings.clone());
+        assert_safe_entry(&world, &format!("pocket3d {entry:?}"), &path, &warns);
+        posts(&world);
+    }
 }

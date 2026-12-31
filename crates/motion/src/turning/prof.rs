@@ -31,6 +31,7 @@ use crate::cl::{MoveKind, PathBuilder, Toolpath};
 use crate::geometry::Triangle;
 use crate::machining2d::GenError;
 
+use super::cut_way::{ride, CutWay, Ends};
 use super::offset;
 use super::profile;
 use super::stock::StockEnv;
@@ -149,32 +150,10 @@ impl Exit {
     }
 }
 
-/// One rung's walk: plunge in radially at the window's bottom,
-/// ride the offset ascending, slide off radially at the top - by
-/// rapid, or at the plunge feed where the bar runs on past the top
-/// ([`Exit`], #229).
-/// `pub(crate)` from M5.2 E: multi-pass turning chains blocks of
-/// these rides onto one builder.
-pub(crate) fn ride(
-    b: &mut PathBuilder,
-    f: &profile::Frame,
-    cl: &[(f64, f64)],
-    rho_clear: f64,
-    feed: f64,
-    plunge_feed: f64,
-    exit: Exit,
-) {
-    let p = |q: &(f64, f64)| f.point(q.1, q.0);
-    b.push(MoveKind::Rapid, f.point(rho_clear, cl[0].0), None);
-    b.push(MoveKind::Feed, p(&cl[0]), Some(plunge_feed));
-    for q in &cl[1..] {
-        b.push(MoveKind::Feed, p(q), Some(feed));
-    }
-    let out = f.point(rho_clear, cl[cl.len() - 1].0);
-    match exit {
-        Exit::Rapid => b.push(MoveKind::Rapid, out, None),
-        Exit::Feed => b.push(MoveKind::Feed, out, Some(plunge_feed)),
-    }
+/// The station where the part's silhouette ends: past it a ride toward
+/// the chuck enters in free air (#8351).
+pub(crate) fn part_end(pts: &[(f64, f64)]) -> f64 {
+    pts.last().map_or(f64::INFINITY, |q| q.0)
 }
 
 /// The finished ride: one pass of the nose along the profile,
@@ -185,11 +164,22 @@ pub fn profile_finish(facets: &[Triangle], p: &ProfileFinishParams) -> Result<To
 
 /// [`profile_finish`] inside a setup stock (#130): the approach and
 /// retract stand clear of the bar's OD, not only the part's, and a bar
-/// running on past the window's top is left at feed (#229).
+/// running on past the window's top is left at feed (#229). The ride
+/// cuts away from the chuck; [`profile_finish_way`] takes the way.
 pub fn profile_finish_in(
     facets: &[Triangle],
     p: &ProfileFinishParams,
     stock: Option<StockEnv>,
+) -> Result<Toolpath, GenError> {
+    profile_finish_way(facets, p, stock, CutWay::AwayFromChuck)
+}
+
+/// [`profile_finish_in`] cut the way the insert leads (#8351).
+pub fn profile_finish_way(
+    facets: &[Triangle],
+    p: &ProfileFinishParams,
+    stock: Option<StockEnv>,
+    way: CutWay,
 ) -> Result<Toolpath, GenError> {
     let (f, pts, prof, (s_lo, s_hi)) = setup(
         facets,
@@ -206,7 +196,8 @@ pub fn profile_finish_in(
     let rho_clear = cl.iter().map(|q| q.1).fold(0.0f64, f64::max) + p.tolerance;
     let rho_clear = StockEnv::rapid_radius(stock, prof.r_max, rho_clear, p.nose_radius);
     let mut b = PathBuilder::new(f.point(rho_clear, f.station_of(p.clearance_z)));
-    ride(&mut b, &f, &cl, rho_clear, p.feed, p.plunge_feed, Exit::inside(stock, s_hi));
+    let ends = Ends::of(way, stock, s_hi, part_end(&pts), p.nose_radius + p.tolerance);
+    ride(&mut b, &f, &cl, rho_clear, p.feed, p.plunge_feed, ends);
     b.push(
         MoveKind::Rapid,
         f.point(rho_clear, f.station_of(p.clearance_z)),
@@ -227,11 +218,23 @@ pub fn profile_rough(facets: &[Triangle], p: &ProfileRoughParams) -> Result<Tool
 /// and steps down to the part plus the leave; a rung riding wholly
 /// outside the bar is air and is dropped; every rapid clears the OD,
 /// and where the bar runs on past the window's top each rung leaves
-/// its cut at feed instead (#229).
+/// its cut at feed instead (#229). Each rung cuts away from the chuck;
+/// [`profile_rough_way`] takes the way.
 pub fn profile_rough_in(
     facets: &[Triangle],
     p: &ProfileRoughParams,
     stock: Option<StockEnv>,
+) -> Result<Toolpath, GenError> {
+    profile_rough_way(facets, p, stock, CutWay::AwayFromChuck)
+}
+
+/// [`profile_rough_in`] with each rung cut the way the insert leads
+/// (#8351).
+pub fn profile_rough_way(
+    facets: &[Triangle],
+    p: &ProfileRoughParams,
+    stock: Option<StockEnv>,
+    way: CutWay,
 ) -> Result<Toolpath, GenError> {
     let (f, pts, prof, (s_lo, s_hi)) = setup(
         facets,
@@ -307,10 +310,10 @@ pub fn profile_rough_in(
     };
     let rho_clear = outer.iter().map(|q| q.1).fold(0.0f64, f64::max) + p.tolerance;
     let rho_clear = StockEnv::rapid_radius(stock, prof.r_max, rho_clear, p.nose_radius);
-    let exit = Exit::inside(stock, s_hi);
+    let ends = Ends::of(way, stock, s_hi, part_end(&pts), p.nose_radius + p.tolerance);
     let mut b = PathBuilder::new(f.point(rho_clear, f.station_of(p.clearance_z)));
     for cl in &cl_by_rung {
-        ride(&mut b, &f, cl, rho_clear, p.feed, p.plunge_feed, exit);
+        ride(&mut b, &f, cl, rho_clear, p.feed, p.plunge_feed, ends);
     }
     b.push(
         MoveKind::Rapid,

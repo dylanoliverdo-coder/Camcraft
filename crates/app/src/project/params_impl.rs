@@ -1,80 +1,19 @@
 use super::*;
 
-fn cr_to_dto(cr: &crate::machining2d::CornerRelief) -> CornerReliefDto {
-    use crate::machining2d::{CornerReliefChoice as C, CornerReliefKind as K, TBoneDirection as D};
-    CornerReliefDto {
-        kind: match cr.kind {
-            K::None => CornerReliefKindDto::None,
-            K::Dogbone => CornerReliefKindDto::Dogbone,
-            K::TBone => CornerReliefKindDto::TBone,
-        },
-        tbone_direction: match cr.tbone_direction {
-            D::LongEdge => TBoneDirectionDto::LongEdge,
-            D::ShortEdge => TBoneDirectionDto::ShortEdge,
-            D::Horizontal => TBoneDirectionDto::Horizontal,
-            D::Vertical => TBoneDirectionDto::Vertical,
-        },
-        overrides: cr
-            .overrides
-            .iter()
-            .map(|ov| CornerReliefOverrideDto {
-                at: [ov.at.x, ov.at.y],
-                choice: match ov.choice {
-                    C::None => CornerReliefChoiceDto::None,
-                    C::Dogbone => CornerReliefChoiceDto::Dogbone,
-                    C::TBoneFirst => CornerReliefChoiceDto::TBoneFirst,
-                    C::TBoneSecond => CornerReliefChoiceDto::TBoneSecond,
-                    C::TBoneX => CornerReliefChoiceDto::TBoneX,
-                    C::TBoneY => CornerReliefChoiceDto::TBoneY,
-                },
-            })
-            .collect(),
-    }
-}
-
-fn cr_from_dto(dto: &CornerReliefDto) -> crate::machining2d::CornerRelief {
-    use crate::machining2d::{CornerRelief, CornerReliefChoice as C, CornerReliefKind as K, CornerReliefOverride, TBoneDirection as D};
-    CornerRelief {
-        kind: match dto.kind {
-            CornerReliefKindDto::None => K::None,
-            CornerReliefKindDto::Dogbone => K::Dogbone,
-            CornerReliefKindDto::TBone => K::TBone,
-        },
-        tbone_direction: match dto.tbone_direction {
-            TBoneDirectionDto::LongEdge => D::LongEdge,
-            TBoneDirectionDto::ShortEdge => D::ShortEdge,
-            TBoneDirectionDto::Horizontal => D::Horizontal,
-            TBoneDirectionDto::Vertical => D::Vertical,
-        },
-        overrides: dto
-            .overrides
-            .iter()
-            .map(|ov| CornerReliefOverride {
-                at: Point2::new(ov.at[0], ov.at[1]),
-                choice: match ov.choice {
-                    CornerReliefChoiceDto::None => C::None,
-                    CornerReliefChoiceDto::Dogbone => C::Dogbone,
-                    CornerReliefChoiceDto::TBoneFirst => C::TBoneFirst,
-                    CornerReliefChoiceDto::TBoneSecond => C::TBoneSecond,
-                    CornerReliefChoiceDto::TBoneX => C::TBoneX,
-                    CornerReliefChoiceDto::TBoneY => C::TBoneY,
-                },
-            })
-            .collect(),
-    }
-}
-
-fn legacy_picks(picks: &PathPicksDto, links: Option<&LinksDto>) -> crate::path_picks::PathPicks {
-    let approach = links.and_then(|l| l.approach.as_ref());
-    picks.with_legacy(approach.and_then(|a| a.start_point), approach.and_then(|a| a.exit_point))
-}
+// #6509 review: the corner-relief conversions live with their DTOs (the
+// 400-line law).
+use super::corner_relief_dto::{cr_from_dto, cr_to_dto};
 
 impl ParamsDto {
-    pub(super) fn from_params(p: &OpParams) -> Self {
+    pub(crate) fn from_params(p: &OpParams) -> Self {
         match p {
             OpParams::Probe { .. } => ParamsDto::Probe(ProbeDto::from_params(p)),
             OpParams::PlasmaProfile(op) => ParamsDto::PlasmaProfile(PlasmaDto::from_op(op)),
             OpParams::WaterjetProfile(op) => ParamsDto::WaterjetProfile(WaterjetDto::from_op(op)),
+            OpParams::LaserProfile(op) => ParamsDto::LaserProfile(LaserDto::from_op(op)),
+            OpParams::CenterPunch(op) => ParamsDto::CenterPunch(CenterPunchDto::from_op(op)),
+            // #6462: the guided passes' keys (`rotary_guided_dto`).
+            OpParams::RotaryGuided { .. } => ParamsDto::RotaryGuided(RotaryGuidedDto::from_op(p)),
             OpParams::WireContour(op) => ParamsDto::WireContour(WireContourDto::from_op(op)),
             OpParams::SinkerBurn(op) => ParamsDto::SinkerBurn(SinkerDto::from_op(op)),
             OpParams::SinkerSideBurn(op) => ParamsDto::SinkerSideBurn(SinkerSideDto::from_op(op)),
@@ -129,6 +68,7 @@ impl ParamsDto {
             }
             OpParams::TrochoidalSlot { .. } => ParamsDto::TrochoidalSlot(TrochoidDto::from_params(p)),
             OpParams::Face {
+                floor_stock,
                 stepover,
                 clearance_z,
                 cut_z,
@@ -142,6 +82,7 @@ impl ParamsDto {
                 tilt,
                 picks,
             } => ParamsDto::Face {
+                floor_stock: *floor_stock,
                 stepover: *stepover,
                 clearance_z: (*clearance_z).into(),
                 cut_z: (*cut_z).into(),
@@ -149,13 +90,14 @@ impl ParamsDto {
                 plunge_feed: *plunge_feed,
                 climb: *climb,
                 top_z: (*top_z).map(Into::into),
-                stepdown: *stepdown,
+                stepdown: *stepdown, equal_steps: picks.equal_steps,
                 blend_turns: *blend_turns, blend_radius: *blend_radius,
                 holes: (*holes).into(),
                 tilt: (*tilt).map(Into::into),
                 picks: PathPicksDto::from_picks(picks),
             },
             OpParams::Contour {
+                floor_stock,
                 stock_to_leave,
                 clearance_z,
                 retract_z,
@@ -177,8 +119,11 @@ impl ParamsDto {
                 links,
                 tilt,
                 chain_overrides,
+                finish,
+                finish_feed,
                 picks,
             } => ParamsDto::Contour {
+                floor_stock: *floor_stock,
                 stock_to_leave: *stock_to_leave,
                 clearance_z: (*clearance_z).into(),
                 retract_z: (*retract_z).into(),
@@ -217,18 +162,13 @@ impl ParamsDto {
                 ramp_angle: contour_links_dto(links).1,
                 links: contour_links_dto(links).2,
                 tilt: (*tilt).map(Into::into),
-                chain_overrides: chain_overrides
-                    .iter()
-                    .map(|o| ChainOverrideDto {
-                        entity: o.entity.clone(),
-                        chain: ChainIdDto(o.chain),
-                        side: o.side.map(chain_side_dto),
-                        reverse: o.reverse,
-                    })
-                    .collect(),
+                chain_overrides: chain_overrides.iter().map(ChainOverrideDto::from_op).collect(),
+                finish: finish.map(Into::into),
+                finish_feed: *finish_feed,
                 picks: PathPicksDto::from_picks(picks),
             },
             OpParams::Pocket {
+                floor_stock,
                 links,
                 stepover,
                 stock_to_leave,
@@ -252,6 +192,7 @@ impl ParamsDto {
                 pass_start,
                 picks,
             } => ParamsDto::Pocket {
+                floor_stock: *floor_stock,
                 links: links_to_dto(links, &p.default_links()),
                 stepover: *stepover,
                 stock_to_leave: *stock_to_leave,
@@ -427,7 +368,7 @@ impl ParamsDto {
                 retract_z: (*retract_z).map(Into::into),
                 top_z: (*top_z).into(),
                 bottom_z: (*bottom_z).into(),
-                stepdown: *stepdown,
+                stepdown: *stepdown, equal_steps: picks.equal_steps,
                 feed: *feed,
                 plunge_feed: *plunge_feed,
                 climb: *climb,
@@ -472,7 +413,13 @@ impl ParamsDto {
                 lead_deg,
                 lag_deg,
                 max_tilt_deg,
+                pass_lead,
                 stated_axis,
+                link_style,
+                lateral_shift,
+                stock_to_leave,
+                stepdown,
+                max_passes,
             } => ParamsDto::RotaryFlow {
                 tolerance: *tolerance,
                 stepover: *stepover,
@@ -484,7 +431,17 @@ impl ParamsDto {
                 lead_deg: *lead_deg,
                 lag_deg: *lag_deg,
                 max_tilt_deg: *max_tilt_deg,
+                pass_lead: RotaryLeadDto::of(*pass_lead), // #6762 1b: off stays off the file
                 stated_axis: *stated_axis,
+                link_style: (*link_style).into(),
+                // #6037: 0 stays off the file (every older file's read).
+                lateral_shift: (*lateral_shift != 0.0).then_some(*lateral_shift),
+
+                // #7409: 0 stays off the file (every older file's read).
+                stock_to_leave: (*stock_to_leave != 0.0).then_some(*stock_to_leave),
+                // #7470: unset stays off the file (every older file's read).
+                stepdown: *stepdown,
+                max_passes: *max_passes,
             },
             OpParams::Chamfer2D {
                 width,
@@ -630,6 +587,7 @@ impl ParamsDto {
                 direction_angle,
                 stepover,
                 tolerance,
+                chord_tolerance, stock_to_leave,
                 clearance_z,
                 retract_z,
                 top_z,
@@ -646,13 +604,18 @@ impl ParamsDto {
                 fill_openings,
                 gap_link,
                 waterlines,
+                stepdown,
                 pass_start,
+                holder_tilt,
                 picks,
+                boundary_pass,
+                boundary_feed,
             } => ParamsDto::Finish3D {
                 pattern: (*pattern).into(),
                 direction_angle: *direction_angle,
                 stepover: *stepover,
                 tolerance: *tolerance,
+                chord_tolerance: *chord_tolerance, stock_to_leave: *stock_to_leave,
                 clearance_z: (*clearance_z).into(),
                 top_z: (*top_z).into(),
                 bottom_z: (*bottom_z).into(),
@@ -669,8 +632,12 @@ impl ParamsDto {
                 fill_openings: *fill_openings,
                 gap_link: (*gap_link).into(),
                 waterlines: *waterlines,
+                stepdown: *stepdown,
                 pass_start: (*pass_start).into(),
+                holder_tilt: *holder_tilt,
                 picks: PathPicksDto::from_picks(picks),
+                boundary_pass: *boundary_pass,
+                boundary_feed: *boundary_feed,
             },
             // The deburr ride (M2.5 E B): the six keys are the kind's
             // whole content - no pattern, no retract, nothing derived
@@ -718,6 +685,7 @@ impl ParamsDto {
             // reads it back (the or-pattern law again).
             OpParams::Contour5D {
                 tolerance,
+                chord_tolerance,
                 clearance_z,
                 retract_z,
                 top_z,
@@ -733,6 +701,7 @@ impl ParamsDto {
             }
             | OpParams::Parallel5D {
                 tolerance,
+                chord_tolerance,
                 clearance_z,
                 retract_z,
                 top_z,
@@ -760,6 +729,7 @@ impl ParamsDto {
                 match stepover {
                     Some(stepover) => ParamsDto::Parallel5D {
                         tolerance: *tolerance,
+                        chord_tolerance: *chord_tolerance,
                         stepover,
                         clearance_z: heights.0,
                         top_z: heights.1,
@@ -776,6 +746,7 @@ impl ParamsDto {
                     },
                     None => ParamsDto::Contour5D {
                         tolerance: *tolerance,
+                        chord_tolerance: *chord_tolerance,
                         clearance_z: heights.0,
                         top_z: heights.1,
                         bottom_z: heights.2,
@@ -797,6 +768,7 @@ impl ParamsDto {
             // name, and both swarf kinds have theirs.
             OpParams::Swarf {
                 tolerance,
+                chord_tolerance,
                 stepover,
                 clearance_z,
                 retract_z,
@@ -812,6 +784,7 @@ impl ParamsDto {
                 ..
             } => ParamsDto::Swarf {
                 tolerance: *tolerance,
+                chord_tolerance: *chord_tolerance,
                 stepover: *stepover,
                 clearance_z: (*clearance_z).into(),
                 top_z: (*top_z).into(),
@@ -827,6 +800,7 @@ impl ParamsDto {
             },
             OpParams::AdvancedSwarf {
                 tolerance,
+                chord_tolerance,
                 stepover,
                 clearance_z,
                 retract_z,
@@ -843,6 +817,7 @@ impl ParamsDto {
                 ..
             } => ParamsDto::AdvancedSwarf {
                 tolerance: *tolerance,
+                chord_tolerance: *chord_tolerance,
                 stepover: *stepover,
                 clearance_z: (*clearance_z).into(),
                 top_z: (*top_z).into(),
@@ -862,23 +837,34 @@ impl ParamsDto {
             // the fitted axis is model data, so no key names it.
             OpParams::RotaryContour {
                 tolerance,
+                chord_tolerance,
                 clearance_z,
                 retract_z,
                 top_z,
                 bottom_z,
+                clearance_r,
+                retract_r,
+                top_r,
+                bottom_r,
                 feed,
                 plunge_feed,
                 climb,
                 lead_deg,
                 lag_deg,
                 max_tilt_deg,
+                pass_lead,
                 stated_axis,
                 picks,
             } => ParamsDto::RotaryContour {
                 tolerance: *tolerance,
+                chord_tolerance: *chord_tolerance,
                 clearance_z: (*clearance_z).into(),
                 top_z: (*top_z).into(),
                 bottom_z: (*bottom_z).into(),
+                clearance_r: clearance_r.map(Into::into),
+                retract_r: retract_r.map(Into::into),
+                top_r: top_r.map(Into::into),
+                bottom_r: bottom_r.map(Into::into),
                 feed: *feed,
                 plunge_feed: *plunge_feed,
                 climb: *climb,
@@ -886,30 +872,45 @@ impl ParamsDto {
                 lead_deg: *lead_deg,
                 lag_deg: *lag_deg,
                 max_tilt_deg: *max_tilt_deg,
+                pass_lead: RotaryLeadDto::of(*pass_lead),
                 stated_axis: *stated_axis,
                 picks: PathPicksDto::from_picks(picks),
             },
             OpParams::RotaryParallel {
                 tolerance,
+                chord_tolerance,
                 stepover,
                 clearance_z,
                 retract_z,
                 top_z,
                 bottom_z,
+                clearance_r,
+                retract_r,
+                top_r,
+                bottom_r,
                 feed,
                 plunge_feed,
                 climb,
                 lead_deg,
                 lag_deg,
                 max_tilt_deg,
+                pass_lead,
                 stated_axis,
                 picks,
+                stock_to_leave,
+                stepdown,
+                max_passes,
             } => ParamsDto::RotaryParallel {
                 tolerance: *tolerance,
+                chord_tolerance: *chord_tolerance,
                 stepover: *stepover,
                 clearance_z: (*clearance_z).into(),
                 top_z: (*top_z).into(),
                 bottom_z: (*bottom_z).into(),
+                clearance_r: clearance_r.map(Into::into),
+                retract_r: retract_r.map(Into::into),
+                top_r: top_r.map(Into::into),
+                bottom_r: bottom_r.map(Into::into),
                 feed: *feed,
                 plunge_feed: *plunge_feed,
                 climb: *climb,
@@ -917,8 +918,14 @@ impl ParamsDto {
                 lead_deg: *lead_deg,
                 lag_deg: *lag_deg,
                 max_tilt_deg: *max_tilt_deg,
+                pass_lead: RotaryLeadDto::of(*pass_lead),
                 stated_axis: *stated_axis,
                 picks: PathPicksDto::from_picks(picks),
+                // #7409: 0 stays off the file (every older file's read).
+                stock_to_leave: (*stock_to_leave != 0.0).then_some(*stock_to_leave),
+                // #7472: unset stays off the file (every older file's read).
+                stepdown: *stepdown,
+                max_passes: *max_passes,
             },
             // The wrap ladder (M5.1 stage E2): the pocket's bridge,
             // minus the retract key the kernel could never honor.
@@ -930,6 +937,8 @@ impl ParamsDto {
                 clearance_z,
                 top_z,
                 bottom_z,
+                clearance_r,
+                top_r,
                 stepdown,
                 feed,
                 plunge_feed,
@@ -951,6 +960,8 @@ impl ParamsDto {
                 clearance_z: (*clearance_z).into(),
                 top_z: (*top_z).into(),
                 bottom_z: (*bottom_z).into(),
+                clearance_r: clearance_r.map(Into::into),
+                top_r: top_r.map(Into::into),
                 stepdown: *stepdown,
                 feed: *feed,
                 plunge_feed: *plunge_feed,
@@ -1044,6 +1055,7 @@ impl ParamsDto {
             // twins is the shank dodge.
             OpParams::Flow5D {
                 tolerance,
+                chord_tolerance,
                 stepover,
                 clearance_z,
                 retract_z,
@@ -1059,6 +1071,7 @@ impl ParamsDto {
                 picks,
             } => ParamsDto::Flow5D {
                 tolerance: *tolerance,
+                chord_tolerance: *chord_tolerance,
                 stepover: *stepover,
                 clearance_z: (*clearance_z).into(),
                 top_z: (*top_z).into(),
@@ -1261,6 +1274,7 @@ impl ParamsDto {
                 plunge_feed,
                 infeed_plan,
                 hand,
+                thread_spec,
                 picks,
             } => ParamsDto::Threading {
                 tolerance: *tolerance,
@@ -1274,6 +1288,7 @@ impl ParamsDto {
                 plunge_feed: *plunge_feed,
                 infeed_plan: (*infeed_plan).into(),
                 hand: (*hand).into(),
+                thread_spec: thread_spec.as_ref().map(ThreadSpecDto::from),
                 picks: PathPicksDto::from_picks(picks),
             },
             // The contour kinds (M5.2 stage E): the promise-number
@@ -1397,6 +1412,7 @@ impl ParamsDto {
                 tilt,
                 extend_start,
                 extend_end,
+                floor_radius,
                 picks,
             } => ParamsDto::Slot {
                 links: links_to_dto(links, &p.default_links()),
@@ -1423,6 +1439,7 @@ impl ParamsDto {
                 tilt: (*tilt).map(Into::into),
                 extend_start: *extend_start,
                 extend_end: *extend_end,
+                floor_radius: *floor_radius,
                 picks: PathPicksDto::from_picks(picks),
             },
             OpParams::Trace {
@@ -1436,17 +1453,19 @@ impl ParamsDto {
                 climb,
                 tilt,
                 picks,
+                edge,
             } => ParamsDto::Trace {
                 clearance_z: (*clearance_z).into(),
                 retract_z: (*retract_z).map(Into::into),
                 top_z: (*top_z).into(),
                 bottom_z: (*bottom_z).into(),
-                stepdown: *stepdown,
+                stepdown: *stepdown, equal_steps: picks.equal_steps,
                 feed: *feed,
                 plunge_feed: *plunge_feed,
                 climb: *climb,
                 tilt: (*tilt).map(Into::into),
                 picks: PathPicksDto::from_picks(picks),
+                edge: edge.as_ref().map(Into::into),
             },
             OpParams::Drill {
                 clearance_z,
@@ -1462,7 +1481,7 @@ impl ParamsDto {
                 cross,
                 break_through,
                 break_through_from,
-                picks,
+                picks, deep_peck,
             } => ParamsDto::Drill {
                 break_through: *break_through,
                 break_through_from: Some(match break_through_from {
@@ -1473,28 +1492,14 @@ impl ParamsDto {
                 retract_z: (*retract_z).map(Into::into),
                 top_z: (*top_z).into(),
                 bottom_z: (*bottom_z).map(Into::into),
-                cycle: match cycle {
-                    CycleChoice::Auto => CycleChoiceDto::Auto,
-                    CycleChoice::Spot => CycleChoiceDto::Spot,
-                    CycleChoice::Drill => CycleChoiceDto::Drill,
-                    CycleChoice::Peck => CycleChoiceDto::Peck,
-                    CycleChoice::Tap => CycleChoiceDto::Tap,
-                    CycleChoice::FloatingTap => CycleChoiceDto::FloatingTap,
-                    CycleChoice::Bore => CycleChoiceDto::Bore,
-                    CycleChoice::BackBore => CycleChoiceDto::BackBore,
-                    CycleChoice::Ream => CycleChoiceDto::Ream,
-                    CycleChoice::FineBore { shift_x_um, shift_y_um } => CycleChoiceDto::FineBore {
-                        shift_x: f64::from(*shift_x_um) / 1000.0,
-                        shift_y: f64::from(*shift_y_um) / 1000.0,
-                    },
-                },
+                cycle: CycleChoiceDto::from_cycle(cycle),
                 peck: *peck,
                 dwell: *dwell,
                 feed: *feed,
                 plunge_feed: *plunge_feed,
                 holes: holes.iter().map(HoleDto::from_hole).collect(),
                 cross: cross.iter().map(CrossHoleDto::from_hole).collect(),
-                picks: PathPicksDto::from_picks(picks),
+                picks: PathPicksDto::from_picks(picks), deep_peck: deep_peck.as_ref().map(Into::into),
             },
             // The hole-list rides write the drill's shape (M2.4 C):
             // optional heights absent-means-law, the holes as
@@ -1513,10 +1518,15 @@ impl ParamsDto {
                 tolerance,
                 holes,
                 break_through,
+                strategy,
                 pass_start,
+                entry,
                 picks,
             } => ParamsDto::Bore {
+                entry: super::links::entry_dto(*entry),
                 break_through: *break_through,
+                helical: matches!(strategy, crate::machining2d::BoreStrategy::Helical { .. }),
+                spring_pass: matches!(strategy, crate::machining2d::BoreStrategy::Helical { spring_pass: true }),
                 pass_start: (*pass_start).into(),
                 links: links_to_dto(links, &p.default_links()),
                 clearance_z: (*clearance_z).into(),
@@ -1547,9 +1557,11 @@ impl ParamsDto {
                 external,
                 passes,
                 break_through,
+                insert,
                 picks,
             } => ParamsDto::Thread {
                 break_through: *break_through,
+                insert: (*insert).map(Into::into),
                 external: *external,
                 passes: (*passes).into(),
                 pitch: *pitch,
@@ -1573,6 +1585,9 @@ impl ParamsDto {
             ParamsDto::Probe(d) => d.to_params(),
             ParamsDto::PlasmaProfile(d) => d.to_params(),
             ParamsDto::WaterjetProfile(d) => d.to_params(),
+            ParamsDto::LaserProfile(d) => d.to_params(),
+            ParamsDto::RotaryGuided(d) => d.to_params(),
+            ParamsDto::CenterPunch(d) => d.to_params(),
             ParamsDto::WireContour(d) => d.to_params(),
             ParamsDto::SinkerBurn(d) => d.to_params(),
             ParamsDto::SinkerSideBurn(d) => d.to_params(),
@@ -1583,11 +1598,12 @@ impl ParamsDto {
             // single-level face, byte-exact; present ones land on the
             // domain as staged facing.
             ParamsDto::Face {
+                floor_stock,
                 stepover,
                 clearance_z,
                 cut_z,
                 top_z,
-                stepdown,
+                stepdown, equal_steps,
                 feed,
                 plunge_feed,
                 climb,
@@ -1596,6 +1612,7 @@ impl ParamsDto {
                 tilt,
                 picks,
             } => OpParams::Face {
+                floor_stock: *floor_stock,
                 stepover: *stepover,
                 clearance_z: (*clearance_z).into(),
                 cut_z: (*cut_z).into(),
@@ -1607,9 +1624,10 @@ impl ParamsDto {
                 blend_turns: *blend_turns, blend_radius: *blend_radius,
                 holes: (*holes).into(),
                 tilt: (*tilt).map(Into::into),
-                picks: picks.to_picks(),
+                picks: crate::operation::types::LadderPicks { path: picks.to_picks(), equal_steps: *equal_steps },
             },
             ParamsDto::Contour {
+                floor_stock,
                 stock_to_leave,
                 clearance_z,
                 retract_z,
@@ -1633,8 +1651,11 @@ impl ParamsDto {
                 links,
                 tilt,
                 chain_overrides,
+                finish,
+                finish_feed,
                 picks,
             } => OpParams::Contour {
+                floor_stock: *floor_stock,
                 stock_to_leave: *stock_to_leave,
                 clearance_z: (*clearance_z).into(),
                 retract_z: (*retract_z).into(),
@@ -1675,18 +1696,13 @@ impl ParamsDto {
                 // over them.
                 links: contour_links(*level_link, *ramp_angle, links.as_ref()),
                 tilt: (*tilt).map(Into::into),
-                chain_overrides: chain_overrides
-                    .iter()
-                    .map(|o| crate::operation::ChainOverride {
-                        entity: o.entity.clone(),
-                        chain: o.chain.0,
-                        side: o.side.map(chain_side_of),
-                        reverse: o.reverse,
-                    })
-                    .collect(),
-                picks: legacy_picks(picks, links.as_ref()),
+                chain_overrides: chain_overrides.iter().map(ChainOverrideDto::to_op).collect(),
+                finish: finish.map(Into::into),
+                finish_feed: *finish_feed,
+                picks: picks.with_links(links.as_ref()),
             },
             ParamsDto::Pocket {
+                floor_stock,
                 links,
                 stepover,
                 stock_to_leave,
@@ -1711,6 +1727,7 @@ impl ParamsDto {
                 pass_start,
                 picks,
             } => OpParams::Pocket {
+                floor_stock: *floor_stock,
                 links: links_from_dto(links.as_ref(), crate::links::Links::PLANAR),
                 stepover: *stepover,
                 stock_to_leave: *stock_to_leave,
@@ -1745,7 +1762,7 @@ impl ParamsDto {
                 corner_relief: cr_from_dto(corner_relief),
                 tilt: (*tilt).map(Into::into),
                 pass_start: (*pass_start).into(),
-                picks: legacy_picks(picks, links.as_ref()),
+                picks: picks.with_links(links.as_ref()),
             },
             ParamsDto::Adaptive2D {
                 links,
@@ -1821,7 +1838,7 @@ impl ParamsDto {
                 corner_relief: cr_from_dto(corner_relief),
                 tilt: (*tilt).map(Into::into),
                 pass_start: (*pass_start).into(),
-                picks: legacy_picks(picks, links.as_ref()),
+                picks: picks.with_links(links.as_ref()),
             },
             ParamsDto::Offset2D {
                 links,
@@ -1867,7 +1884,7 @@ impl ParamsDto {
                 corner_relief: cr_from_dto(corner_relief),
                 tilt: (*tilt).map(Into::into),
                 pass_start: (*pass_start).into(),
-                picks: legacy_picks(picks, links.as_ref()),
+                picks: picks.with_links(links.as_ref()),
             },
             // The M2.4 B trio back out of the wire, same shapes.
             ParamsDto::Engrave {
@@ -1875,7 +1892,7 @@ impl ParamsDto {
                 retract_z,
                 top_z,
                 bottom_z,
-                stepdown,
+                stepdown, equal_steps,
                 feed,
                 plunge_feed,
                 climb,
@@ -1891,7 +1908,7 @@ impl ParamsDto {
                 plunge_feed: *plunge_feed,
                 climb: *climb,
                 tilt: (*tilt).map(Into::into),
-                picks: picks.to_picks(),
+                picks: crate::operation::types::LadderPicks { path: picks.to_picks(), equal_steps: *equal_steps },
             },
             // #1443: the V-carve arm.
             ParamsDto::VCarve {
@@ -1932,7 +1949,13 @@ impl ParamsDto {
                 lead_deg,
                 lag_deg,
                 max_tilt_deg,
+                pass_lead,
                 stated_axis,
+                link_style,
+                lateral_shift,
+                stock_to_leave,
+                stepdown,
+                max_passes,
             } => OpParams::RotaryFlow {
                 tolerance: *tolerance,
                 stepover: *stepover,
@@ -1944,7 +1967,14 @@ impl ParamsDto {
                 lead_deg: *lead_deg,
                 lag_deg: *lag_deg,
                 max_tilt_deg: *max_tilt_deg,
+                pass_lead: pass_lead.map_or(crate::multiaxis::RotaryLead::None, RotaryLeadDto::lead),
                 stated_axis: *stated_axis,
+                link_style: (*link_style).into(),
+                lateral_shift: lateral_shift.unwrap_or(0.0),
+
+                stock_to_leave: stock_to_leave.unwrap_or(0.0),
+                stepdown: *stepdown,
+                max_passes: *max_passes,
             },
             ParamsDto::Chamfer2D {
                 width,
@@ -2023,7 +2053,7 @@ impl ParamsDto {
                 },
                 helix_radius: *helix_radius,
                 tilt: (*tilt).map(Into::into),
-                picks: legacy_picks(picks, links.as_ref()),
+                picks: picks.with_links(links.as_ref()),
             },
             ParamsDto::Pocket3D {
                 links,
@@ -2083,13 +2113,14 @@ impl ParamsDto {
                 feed_opt: *feed_opt,
                 shell: *shell,
                 pass_start: (*pass_start).into(),
-                picks: legacy_picks(picks, links.as_ref()),
+                picks: picks.with_links(links.as_ref()),
             },
             ParamsDto::Finish3D {
                 pattern,
                 direction_angle,
                 stepover,
                 tolerance,
+                chord_tolerance, stock_to_leave,
                 clearance_z,
                 retract_z,
                 top_z,
@@ -2106,13 +2137,18 @@ impl ParamsDto {
                 fill_openings,
                 gap_link,
                 waterlines,
+                stepdown,
                 pass_start,
+                holder_tilt,
                 picks,
+                boundary_pass,
+                boundary_feed,
             } => OpParams::Finish3D {
                 pattern: (*pattern).into(),
                 direction_angle: *direction_angle,
                 stepover: *stepover,
                 tolerance: *tolerance,
+                chord_tolerance: *chord_tolerance, stock_to_leave: *stock_to_leave,
                 clearance_z: (*clearance_z).into(),
                 retract_z: (*retract_z).map(Into::into),
                 top_z: (*top_z).into(),
@@ -2129,8 +2165,12 @@ impl ParamsDto {
                 fill_openings: *fill_openings,
                 gap_link: (*gap_link).into(),
                 waterlines: *waterlines,
+                stepdown: *stepdown,
                 pass_start: (*pass_start).into(),
+                holder_tilt: *holder_tilt,
                 picks: picks.to_picks(),
+                boundary_pass: *boundary_pass,
+                boundary_feed: *boundary_feed,
             },
             // Read back whole, the blade kinds' way - sane or
             // nothing, `validate_kind`'s door first (M2.5 E B):
@@ -2174,6 +2214,7 @@ impl ParamsDto {
             // parallel's None means the cos-law, not zero.
             ParamsDto::Contour5D {
                 tolerance,
+                chord_tolerance,
                 clearance_z,
                 retract_z,
                 top_z,
@@ -2188,6 +2229,7 @@ impl ParamsDto {
                 picks,
             } => OpParams::Contour5D {
                 tolerance: *tolerance,
+                chord_tolerance: *chord_tolerance,
                 clearance_z: (*clearance_z).into(),
                 retract_z: (*retract_z).map(Into::into),
                 top_z: (*top_z).into(),
@@ -2203,6 +2245,7 @@ impl ParamsDto {
             },
             ParamsDto::Parallel5D {
                 tolerance,
+                chord_tolerance,
                 stepover,
                 clearance_z,
                 retract_z,
@@ -2218,6 +2261,7 @@ impl ParamsDto {
                 picks,
             } => OpParams::Parallel5D {
                 tolerance: *tolerance,
+                chord_tolerance: *chord_tolerance,
                 stepover: *stepover,
                 clearance_z: (*clearance_z).into(),
                 retract_z: (*retract_z).map(Into::into),
@@ -2238,6 +2282,7 @@ impl ParamsDto {
             // name, exactly like a file with a negative feed.
             ParamsDto::Swarf {
                 tolerance,
+                chord_tolerance,
                 stepover,
                 clearance_z,
                 retract_z,
@@ -2252,6 +2297,7 @@ impl ParamsDto {
                 picks,
             } => OpParams::Swarf {
                 tolerance: *tolerance,
+                chord_tolerance: *chord_tolerance,
                 stepover: *stepover,
                 clearance_z: (*clearance_z).into(),
                 retract_z: (*retract_z).map(Into::into),
@@ -2267,6 +2313,7 @@ impl ParamsDto {
             },
             ParamsDto::AdvancedSwarf {
                 tolerance,
+                chord_tolerance,
                 stepover,
                 clearance_z,
                 retract_z,
@@ -2282,6 +2329,7 @@ impl ParamsDto {
                 picks,
             } => OpParams::AdvancedSwarf {
                 tolerance: *tolerance,
+                chord_tolerance: *chord_tolerance,
                 stepover: *stepover,
                 clearance_z: (*clearance_z).into(),
                 retract_z: (*retract_z).map(Into::into),
@@ -2301,63 +2349,93 @@ impl ParamsDto {
             // not zero - the same law as every raster kind's.
             ParamsDto::RotaryContour {
                 tolerance,
+                chord_tolerance,
                 clearance_z,
                 retract_z,
                 top_z,
                 bottom_z,
+                clearance_r,
+                retract_r,
+                top_r,
+                bottom_r,
                 feed,
                 plunge_feed,
                 climb,
                 lead_deg,
                 lag_deg,
                 max_tilt_deg,
+                pass_lead,
                 stated_axis,
                 picks,
             } => OpParams::RotaryContour {
                 tolerance: *tolerance,
+                chord_tolerance: *chord_tolerance,
                 clearance_z: (*clearance_z).into(),
                 retract_z: (*retract_z).map(Into::into),
                 top_z: (*top_z).into(),
                 bottom_z: (*bottom_z).into(),
+                clearance_r: clearance_r.map(Into::into),
+                retract_r: retract_r.map(Into::into),
+                top_r: top_r.map(Into::into),
+                bottom_r: bottom_r.map(Into::into),
                 feed: *feed,
                 plunge_feed: *plunge_feed,
                 climb: *climb,
                 lead_deg: *lead_deg,
                 lag_deg: *lag_deg,
                 max_tilt_deg: *max_tilt_deg,
+                pass_lead: pass_lead.map_or(crate::multiaxis::RotaryLead::None, RotaryLeadDto::lead),
                 stated_axis: *stated_axis,
                 picks: picks.to_picks(),
             },
             ParamsDto::RotaryParallel {
                 tolerance,
+                chord_tolerance,
                 stepover,
                 clearance_z,
                 retract_z,
                 top_z,
                 bottom_z,
+                clearance_r,
+                retract_r,
+                top_r,
+                bottom_r,
                 feed,
                 plunge_feed,
                 climb,
                 lead_deg,
                 lag_deg,
                 max_tilt_deg,
+                pass_lead,
                 stated_axis,
                 picks,
+                stock_to_leave,
+                stepdown,
+                max_passes,
             } => OpParams::RotaryParallel {
                 tolerance: *tolerance,
+                chord_tolerance: *chord_tolerance,
                 stepover: *stepover,
                 clearance_z: (*clearance_z).into(),
                 retract_z: (*retract_z).map(Into::into),
                 top_z: (*top_z).into(),
                 bottom_z: (*bottom_z).into(),
+                clearance_r: clearance_r.map(Into::into),
+                retract_r: retract_r.map(Into::into),
+                top_r: top_r.map(Into::into),
+                bottom_r: bottom_r.map(Into::into),
                 feed: *feed,
                 plunge_feed: *plunge_feed,
                 climb: *climb,
                 lead_deg: *lead_deg,
                 lag_deg: *lag_deg,
                 max_tilt_deg: *max_tilt_deg,
+                pass_lead: pass_lead.map_or(crate::multiaxis::RotaryLead::None, RotaryLeadDto::lead),
                 stated_axis: *stated_axis,
                 picks: picks.to_picks(),
+                stock_to_leave: stock_to_leave.unwrap_or(0.0),
+                stepdown: *stepdown,
+                max_passes: *max_passes,
             },
             // The wrap ladder reads back whole; `validate_kind` has
             // already refused anything the door would fail (M5.1 E2).
@@ -2369,6 +2447,8 @@ impl ParamsDto {
                 clearance_z,
                 top_z,
                 bottom_z,
+                clearance_r,
+                top_r,
                 stepdown,
                 feed,
                 plunge_feed,
@@ -2391,6 +2471,8 @@ impl ParamsDto {
                 clearance_z: (*clearance_z).into(),
                 top_z: (*top_z).into(),
                 bottom_z: (*bottom_z).into(),
+                clearance_r: clearance_r.map(Into::into),
+                top_r: top_r.map(Into::into),
                 stepdown: *stepdown,
                 feed: *feed,
                 plunge_feed: *plunge_feed,
@@ -2414,7 +2496,7 @@ impl ParamsDto {
                 lag_deg: *lag_deg,
                 max_tilt_deg: *max_tilt_deg,
                 stated_axis: *stated_axis,
-                picks: legacy_picks(picks, links.as_ref()),
+                picks: picks.with_links(links.as_ref()),
             },
             // The stamped ladder reads back whole; `validate_kind` has
             // already refused anything the door would fail (M5.1 E3).
@@ -2473,12 +2555,13 @@ impl ParamsDto {
                 lag_deg: *lag_deg,
                 max_tilt_deg: *max_tilt_deg,
                 shank_avoid: *shank_avoid,
-                picks: legacy_picks(picks, links.as_ref()),
+                picks: picks.with_links(links.as_ref()),
             },
             // Flow reads back whole; `validate_kind` has already
             // refused anything the door would fail (M5.1 I).
             ParamsDto::Flow5D {
                 tolerance,
+                chord_tolerance,
                 stepover,
                 clearance_z,
                 retract_z,
@@ -2494,6 +2577,7 @@ impl ParamsDto {
                 picks,
             } => OpParams::Flow5D {
                 tolerance: *tolerance,
+                chord_tolerance: *chord_tolerance,
                 stepover: *stepover,
                 clearance_z: (*clearance_z).into(),
                 retract_z: (*retract_z).map(Into::into),
@@ -2690,6 +2774,7 @@ impl ParamsDto {
                 plunge_feed,
                 infeed_plan,
                 hand,
+                thread_spec,
                 picks,
             } => OpParams::Threading {
                 tolerance: *tolerance,
@@ -2703,6 +2788,7 @@ impl ParamsDto {
                 plunge_feed: *plunge_feed,
                 infeed_plan: (*infeed_plan).into(),
                 hand: (*hand).into(),
+                thread_spec: thread_spec.as_ref().map(crate::thread_library::ThreadSpec::from),
                 picks: picks.to_picks(),
             },
             // Read back whole, the contour kinds' way too - sane or
@@ -2832,6 +2918,7 @@ impl ParamsDto {
                 tilt,
                 extend_start,
                 extend_end,
+                floor_radius,
                 picks,
             } => OpParams::Slot {
                 links: links_from_dto(links.as_ref(), crate::links::Links::PLANAR),
@@ -2858,19 +2945,21 @@ impl ParamsDto {
                 tilt: (*tilt).map(Into::into),
                 extend_start: *extend_start,
                 extend_end: *extend_end,
-                picks: legacy_picks(picks, links.as_ref()),
+                floor_radius: *floor_radius,
+                picks: picks.with_links(links.as_ref()),
             },
             ParamsDto::Trace {
                 clearance_z,
                 retract_z,
                 top_z,
                 bottom_z,
-                stepdown,
+                stepdown, equal_steps,
                 feed,
                 plunge_feed,
                 climb,
                 tilt,
                 picks,
+                edge,
             } => OpParams::Trace {
                 clearance_z: (*clearance_z).into(),
                 retract_z: (*retract_z).map(Into::into),
@@ -2881,7 +2970,8 @@ impl ParamsDto {
                 plunge_feed: *plunge_feed,
                 climb: *climb,
                 tilt: (*tilt).map(Into::into),
-                picks: picks.to_picks(),
+                picks: crate::operation::types::LadderPicks { path: picks.to_picks(), equal_steps: *equal_steps },
+                edge: edge.as_ref().map(Into::into),
             },
             ParamsDto::Drill {
                 clearance_z,
@@ -2897,7 +2987,7 @@ impl ParamsDto {
                 cross,
                 break_through,
                 break_through_from,
-                picks,
+                picks, deep_peck,
             } => OpParams::Drill {
                 break_through: *break_through,
                 break_through_from: match break_through_from.unwrap_or_default() {
@@ -2908,33 +2998,14 @@ impl ParamsDto {
                 retract_z: (*retract_z).map(Into::into),
                 top_z: (*top_z).into(),
                 bottom_z: (*bottom_z).map(Into::into),
-                cycle: match cycle {
-                    CycleChoiceDto::Auto => CycleChoice::Auto,
-                    CycleChoiceDto::Spot => CycleChoice::Spot,
-                    CycleChoiceDto::Drill => CycleChoice::Drill,
-                    CycleChoiceDto::Peck => CycleChoice::Peck,
-                    CycleChoiceDto::Tap => CycleChoice::Tap,
-                    CycleChoiceDto::FloatingTap => CycleChoice::FloatingTap,
-                    CycleChoiceDto::Bore => CycleChoice::Bore,
-                    CycleChoiceDto::BackBore => CycleChoice::BackBore,
-                    CycleChoiceDto::Ream => CycleChoice::Ream,
-                    // #1445: whole micrometres, as the command stored them.
-                    // A number that is not a usable shift (a hand-edited
-                    // file) keeps its nearest value and is refused by name
-                    // at the command and at generation; a float cast
-                    // saturates and reads NaN as 0, which is refused too.
-                    CycleChoiceDto::FineBore { shift_x, shift_y } => CycleChoice::FineBore {
-                        shift_x_um: (shift_x * 1000.0).round() as i32,
-                        shift_y_um: (shift_y * 1000.0).round() as i32,
-                    },
-                },
+                cycle: cycle.to_cycle(),
                 peck: *peck,
                 dwell: *dwell,
                 feed: *feed,
                 plunge_feed: *plunge_feed,
                 holes: holes.iter().copied().map(HoleDto::to_hole).collect(),
                 cross: cross.iter().copied().map(CrossHoleDto::to_hole).collect(),
-                picks: picks.to_picks(),
+                picks: picks.to_picks(), deep_peck: deep_peck.as_ref().map(Into::into),
             },
             // Read back whole - the same law as the drill's arm:
             // absent optionals decode to the hole-shaped defaults
@@ -2953,10 +3024,19 @@ impl ParamsDto {
                 tolerance,
                 holes,
                 break_through,
+                helical,
+                spring_pass,
                 pass_start,
+                entry,
                 picks,
             } => OpParams::Bore {
+                entry: super::links::entry_of(*entry),
                 break_through: *break_through,
+                strategy: if *helical {
+                    crate::machining2d::BoreStrategy::Helical { spring_pass: *spring_pass }
+                } else {
+                    crate::machining2d::BoreStrategy::Rings
+                },
                 pass_start: (*pass_start).into(),
                 links: links_from_dto(links.as_ref(), crate::links::Links::PLANAR),
                 clearance_z: (*clearance_z).into(),
@@ -2970,7 +3050,7 @@ impl ParamsDto {
                 climb: *climb,
                 tolerance: *tolerance,
                 holes: holes.iter().copied().map(HoleDto::to_hole).collect(),
-                picks: legacy_picks(picks, links.as_ref()),
+                picks: picks.with_links(links.as_ref()),
             },
             ParamsDto::Thread {
                 clearance_z,
@@ -2987,9 +3067,11 @@ impl ParamsDto {
                 external,
                 passes,
                 break_through,
+                insert,
                 picks,
             } => OpParams::Thread {
                 break_through: *break_through,
+                insert: (*insert).map(Into::into),
                 external: *external,
                 passes: (*passes).into(),
                 pitch: *pitch,
@@ -3009,56 +3091,12 @@ impl ParamsDto {
     }
 }
 
-/// Pre-v68 projects omitted `break_through_from` and posted to the drill tip;
-/// settle absent keys to `Tip` on load so saved operations and cached paths
-/// do not shift (#2441).
-pub(super) fn settle_drill_break_through(entities: &mut [EntityDto]) {
-    for row in entities {
-        if let Some(op) = &mut row.operation
-            && let ParamsDto::Drill { break_through_from, .. } = &mut op.params
-            && break_through_from.is_none()
-        {
-            *break_through_from = Some(BreakThroughFromDto::Tip);
-        }
-    }
-}
+// #7472: the drill's break-through settle in its own file (400-line law).
+#[path = "params_impl_drill_settle.rs"]
+mod drill_settle;
+pub(super) use drill_settle::settle_drill_break_through;
 
 #[cfg(test)]
-mod face_holes_law {
-    use super::*;
-
-    use crate::machining2d::FaceHoles;
-    use crate::operation::Height;
-
-    fn face(holes: FaceHoles) -> OpParams {
-        OpParams::Face {
-            holes,
-            blend_turns: false, blend_radius: None,
-            tilt: None,
-            stepover: 3.0,
-            clearance_z: Height::fixed(25.0),
-            cut_z: Height::fixed(4.5),
-            top_z: None,
-            stepdown: None,
-            feed: 1200.0,
-            plunge_feed: 300.0,
-            climb: true,
-            picks: Default::default(),
-        }
-    }
-
-    /// M13.11: the hole law rides the file only away from its default,
-    /// so every earlier save stays byte-identical and reads as `lift`.
-    #[test]
-    fn the_file_carries_the_hole_law_only_away_from_its_default() {
-        let s = serde_json::to_string(&ParamsDto::from_params(&face(FaceHoles::Lift))).expect("json");
-        assert!(!s.contains("holes"), "{s}");
-        let back: ParamsDto = serde_json::from_str(&s).expect("read");
-        assert!(matches!(back.to_params(), OpParams::Face { holes: FaceHoles::Lift, .. }));
-        let s = serde_json::to_string(&ParamsDto::from_params(&face(FaceHoles::CutAir))).expect("json");
-        assert!(s.contains("\"holes\":\"cut_air\""), "{s}");
-        let back: ParamsDto = serde_json::from_str(&s).expect("read");
-        assert!(matches!(back.to_params(), OpParams::Face { holes: FaceHoles::CutAir, .. }));
-    }
-}
+#[path = "params_impl_face_holes_tests.rs"]
+mod face_holes_law;
 

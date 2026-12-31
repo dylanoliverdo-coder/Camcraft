@@ -130,6 +130,8 @@ mod tests {
                 ..Links::PLANAR
             },
             picks: crate::path_picks::PathPicks::default(),
+            stock_footprint: None,
+            stock_solid: None,
         }
     }
 

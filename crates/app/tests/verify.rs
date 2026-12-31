@@ -232,6 +232,8 @@ fn clean_contour_verifies_silent() {
             blend_turns: false, blend_radius: None,
             links: camcraft_app::links::Links::PLANAR,
             picks: Default::default(),
+            stock_footprint: None,
+            stock_solid: None,
         },
     )
     .unwrap();
@@ -450,7 +452,7 @@ fn a_swinging_head_sweeps_the_island_wall_mid_turn() {
     assert_eq!(
         warns,
         vec![
-            Warning::ShankHit { at: 2, part: true },
+            Warning::ShankHit { at: 2, part: true, point: None, short_mm: 0.0 },
             Warning::SweepHit { at: 1, part: true },
         ],
         "{warns:?}"
@@ -490,8 +492,8 @@ fn the_same_path_without_a_turn_convicts_under_c_not_c3() {
     assert_eq!(
         warns,
         vec![
-            Warning::ShankHit { at: 1, part: true },
-            Warning::ShankHit { at: 2, part: true },
+            Warning::ShankHit { at: 1, part: true, point: None, short_mm: 0.0 },
+            Warning::ShankHit { at: 2, part: true, point: None, short_mm: 0.0 },
         ],
         "{warns:?}"
     );
@@ -552,7 +554,7 @@ fn non_finite_moves_are_caught_defensively() {
 fn warnings_carry_readable_messages() {
     let s = Warning::Crossing { moves: [3, 9] }.to_string();
     assert!(s.contains("3") && s.contains("9"), "{s}");
-    let s = Warning::ShankHit { at: 1, part: true }.to_string();
+    let s = Warning::ShankHit { at: 1, part: true, point: None, short_mm: 0.0 }.to_string();
     assert!(s.contains("part"), "{s}");
 }
 
@@ -565,7 +567,7 @@ fn cycle(xy_hole: Point2, entry_z: f64, bottom_z: f64, first_move: usize) -> Cyc
         entry_z,
         peck: 0.0,
         dwell: 0.0,
-        first_move,
+        first_move, deep: None,
     }
 }
 
@@ -586,24 +588,23 @@ fn hole_in_the_middle(bottom_z: f64) -> Toolpath {
 
 #[test]
 fn a_deeper_than_the_tool_hole_warns_from_its_cycle() {
-    // Law (e): entry to bottom spans 136 mm; flute+shank+holder is 130.
+    // Law (e): entry to bottom spans 136 mm; the wider shank starts at 30.
     // The plunge itself provokes nothing - the reach lives in the cycle.
     let r = rect(0.0, 0.0, 100.0, 100.0);
     let tool = deep_tool();
     let t = hole_in_the_middle(-131.0);
     assert_eq!(
         verify(&t, &ctx(&r, None, &tool, Mode::Boundary)),
-        vec![Warning::ShankHit { at: 1, part: true }]
+        vec![Warning::ShankHit { at: 1, part: true, point: None, short_mm: 0.0 }]
     );
 }
 
 #[test]
 fn a_hole_within_reach_verifies_silent() {
-    // Same chain, 10 mm short of the reach law: nothing fires - and
-    // nothing may, because this is the shape every clean drill op makes.
+    // A 29 mm depth leaves the wider shank 1 mm above the mouth.
     let r = rect(0.0, 0.0, 100.0, 100.0);
     let tool = deep_tool();
-    let t = hole_in_the_middle(-115.0);
+    let t = hole_in_the_middle(-24.0);
     assert_eq!(verify(&t, &ctx(&r, None, &tool, Mode::Boundary)), Vec::new());
 }
 
@@ -679,6 +680,7 @@ fn cone_waterline() -> Toolpath {
             stepover: None,
             tool_diameter: 6.0,
             tolerance: 0.1,
+            chord_tolerance: None,
             clearance_z: 25.0,
             retract_z: None,
             top_z: 16.0,
@@ -808,8 +810,8 @@ fn envelope_gouge_names_the_nearest_move() {
 #[test]
 fn an_envelope_that_cannot_measure_proves_nothing() {
     // No mesh or no budget: the scan cannot run, so nothing is proven -
-    // and proves-not reports as a gouge at the first cut, never as
-    // silence (the law (b) slice-proof precedent).
+    // said by name at the first cut (#7036), never as silence and never
+    // as a gouge it did not measure; it still holds the post.
     let t = Toolpath::new(vec![
         Move::new(MoveKind::Rapid, p(20.0, 0.0, 15.0), p(25.0, 0.0, 15.0), None),
         Move::new(MoveKind::Feed, p(25.0, 0.0, 15.0), p(30.0, 0.0, 15.0), Some(500.0)),
@@ -819,12 +821,12 @@ fn an_envelope_that_cannot_measure_proves_nothing() {
     let f: Vec<Triangle> = camcraft_app::geometry::cube(p(-10.0, -10.0, 0.0), p(10.0, 10.0, 10.0)).facets.to_vec();
     assert_eq!(
         verify(&t, &env_ctx(&r, None, &tool, Some(0.1))),
-        vec![Warning::Gouge { at: 1 }],
+        vec![Warning::EnvelopeUnjudged { at: 1, why: camcraft_app::verify::EnvelopeUnjudgedWhy::NoModel }],
         "no mesh to measure"
     );
     assert_eq!(
         verify(&t, &env_ctx(&r, Some(&f), &tool, None)),
-        vec![Warning::Gouge { at: 1 }],
+        vec![Warning::EnvelopeUnjudged { at: 1, why: camcraft_app::verify::EnvelopeUnjudgedWhy::NoTolerance }],
         "no budget to measure against"
     );
 }

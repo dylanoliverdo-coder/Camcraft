@@ -8,7 +8,7 @@
 cam.import("model/rough-finish.obj", "rough-finish");
 
 cam.call("set_stock", {
-  box: { dx: 50.0, dy: 50.0, dz: 22.0 }
+  box: { dx: 32.0, dy: 32.0, dz: 22.0 }
 });
 
 cam.call("add_tool", { catalog: "EM-0600-4FL", holder: "none" });
@@ -24,7 +24,7 @@ cam.call("add_operation", {
     stock_to_leave: 0.5,
     clearance_z: { reference: "top_of_stock", offset: 25.0 },
     top_z: { reference: "top_of_stock", offset: 0.0 },
-    bottom_z: { reference: "top_of_model", offset: -10.0 },
+    bottom_z: { reference: "top_of_model", offset: -6.0 },
     stepdown: 2.0,
     feed: 1200.0,
     plunge_feed: 300.0,
@@ -42,11 +42,11 @@ cam.call("add_operation", {
   source: "rough-finish",
   params: {
     pattern: "parallel",
-    stepover: 1.5,
+    stepover: 2.0,
     tolerance: 0.1,
     clearance_z: { reference: "top_of_stock", offset: 25.0 },
     top_z: { reference: "top_of_model", offset: 0.0 },
-    bottom_z: { reference: "top_of_model", offset: -10.0 },
+    bottom_z: { reference: "top_of_model", offset: -6.0 },
     feed: 1500.0,
     plunge_feed: 300.0,
     climb: true
@@ -63,7 +63,7 @@ cam.call("add_operation", {
     tolerance: 0.1,
     clearance_z: { reference: "top_of_stock", offset: 25.0 },
     top_z: { reference: "top_of_model", offset: 0.0 },
-    bottom_z: { reference: "top_of_model", offset: -10.0 },
+    bottom_z: { reference: "top_of_model", offset: -6.0 },
     feed: 1500.0,
     plunge_feed: 300.0,
     climb: true

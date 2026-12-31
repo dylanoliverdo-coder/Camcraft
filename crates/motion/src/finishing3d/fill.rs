@@ -24,26 +24,40 @@
 //!   spill over a lower rim is not held, the feature is open. A slot or a valley that
 //!   runs out to the part's edge is open and is never filled.
 //! - **Only ever added.** The drive facets are the model's facets,
-//!   untouched and in order, plus horizontal lids at `C` (never below
-//!   `H`, which the closing guarantees and the code re-asserts). Every
-//!   finishing law keeps the ball off EVERY facet it is given, so a
-//!   path planned on a superset of the model can never bite the model
-//!   deeper than one planned on the model itself - the fill can raise
-//!   the path, never lower it. The verifier still judges the real
-//!   model (the caller hands it the model, not these facets).
-//! - **One plane per opening.** A closed opening's whole lid - its
-//!   cells and the ring around them - is one horizontal plane at the
-//!   highest of the lid cells' closed levels. The raster closing gives
-//!   those cells near-equal levels; keeping each cell its own would
-//!   tile the lid as steps, and a stepped lid catches the ball at
-//!   every step edge: across the edge is an annulus where the ball can
-//!   seat on neither plane, support goes None, and each step turns
-//!   into a retract-and-plunge.
+//!   untouched and in order, plus lids over the openings (never below
+//!   the rim's lowest sampled height and never above its highest -
+//!   the component's sampled band - which the fit's clamps
+//!   guarantee). Every finishing
+//!   law keeps the ball off EVERY facet
+//!   it is given, so a path planned on a superset of the model can
+//!   never bite the model deeper than one planned on the model itself:
+//!   the fill can raise the path, never lower it. The verifier still
+//!   judges the real model (the caller hands it the model, not these
+//!   facets).
+//! - **The smooth lid.** A closed opening's lid is a height field over
+//!   its footprint - the opening's cells plus the ring around them -
+//!   interpolated from the rim's sampled surface heights by an
+//!   interpolating thin-plate spline (`lid.rs`), so the lid continues
+//!   the surrounding surface instead of planing flat across the gap.
+//!   The rim is sampled just outside the footprint (`Grid::rim`),
+//!   walking out past the closing's shoulder and past cells with no
+//!   facet (three cells at most), so every anchor stands on real
+//!   surface, not on the hole's own lip or on a raised level of the
+//!   closing. The fit must re-read every sampled rim height to a hair
+//!   (C0) or it has not anchored; a rim whose sampled heights span
+//!   past `lid::LID_SPAN_TOL`, a rim wider than the solve takes, a rim
+//!   too sparse to fit, or a fit that misses the rim keeps the FLAT
+//!   lid at the opening's highest closed level. Either way the lid is
+//!   one mesh with no steps: the old per-cell levels tiled the lid as
+//!   steps, and across each step edge there is a full ball-width
+//!   annulus where the ball can seat on neither plane - support goes
+//!   None and every step turns into a retract and plunge.
 //! - **One cell of reach.** Lids cover the opening's cells plus the
 //!   ring of cells around it, so no crack along the rim is wider than
 //!   the grid's sampling error.
 
-use crate::geometry::{Point3, Triangle};
+use super::lid;
+use crate::geometry::Triangle;
 use crate::machining2d::GenError;
 
 /// The grid's cell count ceiling: the closing costs cells x disk
@@ -61,6 +75,9 @@ pub struct Filled {
     pub facets: Vec<Triangle>,
     /// How many closed openings were lidded.
     pub openings: usize,
+    /// How many of those kept the flat lid: a rim too tall, too wide
+    /// or too sparse for the smooth fit, or a fit that missed the rim.
+    pub flat_lids: usize,
 }
 
 impl Filled {
@@ -72,10 +89,17 @@ impl Filled {
                 "land: no closed opening narrower than {width} mm found - the path follows the model"
             );
         }
-        format!(
+        let mut s = format!(
             "land: {} closed opening(s) narrower than {width} mm filled at their rim and flown over, not cut - their walls stand as land on purpose",
             self.openings
-        )
+        );
+        if self.flat_lids > 0 {
+            s.push_str(&format!(
+                "; {} of them kept the flat lid - their rim's heights span past the smooth lid's stated reach, or the fit would not hold the rim",
+                self.flat_lids
+            ));
+        }
+        s
     }
 }
 
@@ -96,7 +120,11 @@ pub fn fill_openings(facets: &[Triangle], width: f64, tol: f64) -> Result<Filled
     let raised: Vec<bool> = (0..grid.h.len()).map(|i| closed[i] > grid.floor_of(i) + tol).collect();
     let mut lid = vec![false; grid.h.len()];
     let mut seen = vec![false; grid.h.len()];
+    // The lid's per-vertex heights, unset as NaN until a lid stamps
+    // them: one value per footprint vertex keeps the whole lid mesh C0.
+    let mut field = vec![f64::NAN; (grid.nx + 1) * (grid.ny + 1)];
     let mut openings = 0;
+    let mut flat_lids = 0;
     for start in 0..grid.h.len() {
         if !raised[start] || seen[start] {
             continue;
@@ -111,25 +139,30 @@ pub fn fill_openings(facets: &[Triangle], width: f64, tol: f64) -> Result<Filled
                     cells.push(j);
                 }
             }
-            grid.plateau(&mut closed, &cells);
+            let samples = grid.rim(&comp, &raised);
+            if !lid::stamp_smooth(&grid, &samples, &lid, &mut field) {
+                flat_lids += 1;
+                let top = grid.plateau(&mut closed, &cells);
+                lid::stamp_flat(&grid, &lid, top, &mut field);
+            }
         }
     }
     let mut out = facets.to_vec();
-    grid.emit(&lid, &closed, &mut out);
-    Ok(Filled { facets: out, openings })
+    lid::emit(&grid, &lid, &field, &mut out)?;
+    Ok(Filled { facets: out, openings, flat_lids })
 }
 
-struct Grid {
-    nx: usize,
-    ny: usize,
-    x0: f64,
-    y0: f64,
-    cell: f64,
+pub(crate) struct Grid {
+    pub(crate) nx: usize,
+    pub(crate) ny: usize,
+    pub(crate) x0: f64,
+    pub(crate) y0: f64,
+    pub(crate) cell: f64,
     /// Disk radius in cells.
     rc: f64,
     z_floor: f64,
     /// Topmost facet Z over each cell centre, `None` over no facet.
-    h: Vec<Option<f64>>,
+    pub(crate) h: Vec<Option<f64>>,
 }
 
 impl Grid {
@@ -213,6 +246,49 @@ impl Grid {
 
     fn floor_of(&self, i: usize) -> f64 {
         self.h[i].unwrap_or(self.z_floor)
+    }
+
+    /// The cell centre in model coordinates.
+    pub(crate) fn centre(&self, i: usize) -> (f64, f64) {
+        (
+            self.x0 + ((i % self.nx) as f64 + 0.5) * self.cell,
+            self.y0 + ((i / self.nx) as f64 + 0.5) * self.cell,
+        )
+    }
+
+    /// The rim samples of an opening: real surface cells just outside
+    /// its footprint, walking out past the closing's shoulder and past
+    /// cells with no facet (three cells at most) so every anchor stands
+    /// on surface - not on the hole's own lip, not on a raised level of
+    /// the closing, and never with nothing under it. Each sample is a
+    /// cell index and the surface height sampled over it.
+    fn rim(&self, comp: &[usize], raised: &[bool]) -> Vec<(usize, f64)> {
+        let mut taken = vec![false; self.h.len()];
+        for &i in comp {
+            taken[i] = true;
+        }
+        let mut frontier: Vec<usize> = comp.to_vec();
+        let mut out = Vec::new();
+        for _ in 0..3 {
+            let mut next = Vec::new();
+            for &i in &frontier {
+                for j in self.ring8(i) {
+                    if taken[j] {
+                        continue;
+                    }
+                    taken[j] = true;
+                    match (raised[j], self.h[j]) {
+                        (true, _) | (false, None) => next.push(j),
+                        (false, Some(z)) => out.push((j, z)),
+                    }
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            frontier = next;
+        }
+        out
     }
 
     fn disk(&self) -> Vec<(isize, isize)> {
@@ -299,24 +375,26 @@ impl Grid {
         comp
     }
 
-    /// One flat plane per opening: lift every cell of a closed opening's
-    /// lid - the raised component and its one-cell ring - to the
-    /// highest closed height over all of them, so the lid has no steps
-    /// anywhere on it. The closing's per-cell levels differ only by
-    /// raster slop, but a stepped lid is worse than flat: across each
-    /// step edge there is a full ball-width annulus where the ball
-    /// rests on neither plane - the higher lid's top blocks it from
-    /// seating on the lower one, and a lid top's free edge carries no
-    /// fold support - so the support field goes None there and every
-    /// step becomes a retract and plunge. One plane per opening removes
-    /// that annulus; the highest level keeps every lid cell at or above
-    /// its own closed height, so the lid still never digs below the
-    /// closing.
-    fn plateau(&self, closed: &mut [f64], cells: &[usize]) {
+    /// The flat fallback's one plane per opening: lift every cell of a
+    /// closed opening's lid - the raised component and its one-cell
+    /// ring - to the highest closed height over all of them, and hand
+    /// that level back for the flat stamp. A rim that the smooth fit
+    /// cannot hold lands here; a lid that still has steps never does.
+    /// The closing's per-cell levels differ only by raster slop, but a
+    /// stepped lid is worse than flat: across each step edge there is
+    /// a full ball-width annulus where the ball rests on neither
+    /// plane - the higher lid's top blocks it from seating on the
+    /// lower one, and a lid top's free edge carries no fold support -
+    /// so the support field goes None there and every step becomes a
+    /// retract and plunge. One plane per opening removes that annulus;
+    /// the highest level keeps every lid cell at or above its own
+    /// closed height.
+    fn plateau(&self, closed: &mut [f64], cells: &[usize]) -> f64 {
         let top = cells.iter().fold(f64::NEG_INFINITY, |m, &i| m.max(closed[i]));
         for &i in cells {
             closed[i] = top;
         }
+        top
     }
 
     /// Closed: no cell on the border, and every cell bordering the
@@ -333,30 +411,5 @@ impl Grid {
                 }
             })
         })
-    }
-
-    /// Horizontal lids, one rectangle per run of equal height in a row.
-    fn emit(&self, lid: &[bool], closed: &[f64], out: &mut Vec<Triangle>) {
-        for j in 0..self.ny {
-            let mut i = 0;
-            while i < self.nx {
-                let k = j * self.nx + i;
-                if !lid[k] {
-                    i += 1;
-                    continue;
-                }
-                let z = closed[k];
-                let mut e = i + 1;
-                while e < self.nx && lid[j * self.nx + e] && closed[j * self.nx + e] == z {
-                    e += 1;
-                }
-                let (xa, xb) = (self.x0 + i as f64 * self.cell, self.x0 + e as f64 * self.cell);
-                let (ya, yb) = (self.y0 + j as f64 * self.cell, self.y0 + (j + 1) as f64 * self.cell);
-                let p = |x, y| Point3::new(x, y, z);
-                out.push(Triangle::new(p(xa, ya), p(xb, ya), p(xb, yb)));
-                out.push(Triangle::new(p(xa, ya), p(xb, yb), p(xa, yb)));
-                i = e;
-            }
-        }
     }
 }

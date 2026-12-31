@@ -3,10 +3,13 @@
 //! project file writing `equal_steps` only when on and reading it back,
 //! the stamp telling the two modes apart, the MCP `edit_operation` patch
 //! reaching it, and the generated contour cutting the levels of its mode.
+//! `four_ops` (#2832) pins the same for the kinds without links: Face,
+//! Trace, Engrave and Trochoidal Slot.
 //!
-//! Gate map (#2012): covers app::operation (params digest, links,
-//! generate), app::project (approach DTO), app::commands
-//! (CreateOperation, EditOperationParams), app::mcp (edit).
+//! Gate map (#2012, #2832): covers app::operation (params digest, links,
+//! generate, trochoid_op), app::project (approach DTO, params, trochoid
+//! DTO), app::commands (CreateOperation, EditOperationParams), app::mcp
+//! (edit).
 
 use camcraft_app::cl::MoveKind;
 use camcraft_app::commands::{AddTool, CreateOperation, EditOperationParams, GenerateOperation, History, SetStock};
@@ -22,10 +25,14 @@ use camcraft_app::{model, project};
 use flecs_ecs::prelude::World;
 use serde_json::{json, Value};
 
+#[path = "equal_steps/four_ops.rs"]
+mod four_ops;
+
 /// 9 mm of depth under the stock top, a 5 mm stepdown: the remainder
 /// ladder steps 5 then 4, the equal ladder 4.5 twice.
 fn contour_op(equal: bool) -> OpParams {
     OpParams::Contour {
+        floor_stock: 0.0,
         stock_to_leave: 0.0,
         clearance_z: Height::of(HeightReference::TopOfStock, 10.0),
         retract_z: Height::of(HeightReference::TopOfStock, 5.0),
@@ -47,6 +54,8 @@ fn contour_op(equal: bool) -> OpParams {
         blend_turns: false,
         tilt: None,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         links: Links { approach: Approach { equal_steps: equal, ..Approach::DEFAULT }, ..Links::PLANAR }, picks: Default::default(),
     }
 }

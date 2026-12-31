@@ -9,10 +9,171 @@
 //! shop rule "measure the drill's reach from the surface it enters"; no
 //! vendor material.
 //!
-//! Gate map (#89, #122): covers app::operation (drill_reach, drill_top,
-//! drill_prior, the Drill arm of generate, the Drill stamp), app::rest
-//! (PriorPlan), app::posting (the gate).
-//! Lane shape (M4.4): all tests here run in seconds.
+//! Gate map (#89, #122): covers app::operation (drill_reach, drill_top, drill_prior,
+//! the Drill arm of generate, the Drill stamp, kept_rejudge, tap_pair, tap_core,
+//! keep_law), app::rest (PriorPlan), app::posting (the gate), camcraft_motion::machining2d
+//! (thread_step, #6125), camcraft_motion::drilling (stored_solid, #6853).
+//! Lane shape (M4.4): all tests here run in seconds, but for one release heavy sweep
+//! (stored_solid, #6853).
+
+mod common;
+// #9716: a neck in stock over the flutes, in a path of short moves.
+#[path = "drill_prior/neck_short_moves_9716.rs"]
+mod neck_short_moves_9716;
+// #9814: the neck and the shank on a Trace or an Engrave of the outline of the stock.
+#[path = "drill_prior/stock_outline_9814.rs"]
+mod stock_outline_9814;
+// #9822: the neck and the shank on a Trace or an Engrave of a part under raw stock.
+#[path = "drill_prior/part_under_stock_9822.rs"]
+mod part_under_stock_9822;
+#[path = "drill_prior/part_under_stock_tilted_9822.rs"]
+mod part_under_stock_tilted_9822;
+// #2443: Auto reads the depth in material over the stock the program
+// ahead leaves.
+#[path = "drill_prior/auto_material.rs"]
+mod auto_material;
+// #3902: a 180-degree flat-bottom drill simulates a flat blind floor and posts without tip allowance.
+#[path = "drill_prior/flat_bottom_drill_3902.rs"]
+mod flat_bottom_drill_3902;
+// #5766: a drill's hole-to-hole rapid at R over a faced top is air.
+#[path = "drill_prior/r_plane_after_face.rs"]
+mod r_plane_after_face;
+// #9001: a hole-to-hole rapid beside the block, the tip outside the stock.
+#[path = "drill_prior/low_hop_beside_9001.rs"]
+mod low_hop_beside_9001;
+// #9059: the same rapid with a boring bar that has a nose radius.
+#[path = "drill_prior/low_hop_bar_9059.rs"]
+mod low_hop_bar_9059;
+// #8959: the holder and the shank on a hole-to-hole rapid below the stock top.
+#[path = "drill_prior/low_hop_stack_8959.rs"]
+mod low_hop_stack_8959;
+// #9056: a leaning link whose tip rides over the stock and whose holder does not.
+#[path = "drill_prior/leaning_link_9056.rs"]
+mod leaning_link_9056;
+// #9103: a drill beside the stock in a setup turned 30 degrees about Z.
+#[path = "drill_prior/r_plane_turn_9103.rs"]
+mod r_plane_turn_9103;
+
+#[path = "drill_prior/half_turn_9729.rs"]
+mod half_turn_9729;
+
+#[path = "drill_prior/slot_stack_9000.rs"]
+mod slot_stack_9000;
+#[path = "drill_prior/declared_over_9073.rs"]
+mod declared_over_9073;
+// #9139: a declared block over an empty part of the carried stock.
+#[path = "drill_prior/declared_gaps_9139.rs"]
+mod declared_gaps_9139;
+// #9199: a declared block under the bottom of a carried stock that was cut through.
+#[path = "drill_prior/declared_under_9199.rs"]
+mod declared_under_9199;
+// #9214: the same block over the low side of a stepped model, turned side-on.
+#[path = "drill_prior/declared_step_9214.rs"]
+mod declared_step_9214;
+// #9245: a declared model whose shells overlap, over a carried channel.
+#[path = "drill_prior/declared_shells_9245.rs"]
+mod declared_shells_9245;
+// #9140: a block that a setup in the middle of the carry declares.
+#[path = "drill_prior/declared_open_9399.rs"]
+mod declared_open_9399;
+
+#[path = "drill_prior/declared_between_9140.rs"]
+mod declared_between_9140;
+// #9226: that block, where the simulation carries the stock past an old copy.
+#[path = "drill_prior/old_copy_between_9226.rs"]
+mod old_copy_between_9226;
+// #9001: a low hop beside a carried stock that does not fill its bounds.
+#[path = "drill_prior/low_hop_carried_9001.rs"]
+mod low_hop_carried_9001;
+// #9351: a holder just under the highest edge of a tilted stock.
+#[path = "drill_prior/tilted_carry_9351.rs"]
+mod tilted_carry_9351;
+// #9336: a low rapid into a round that an earlier setup cut, at its rim.
+#[path = "drill_prior/carried_round_9336.rs"]
+mod carried_round_9336;
+// #9365: a side of the carried stock that an earlier setup faced.
+#[path = "drill_prior/faced_side_9365.rs"]
+mod faced_side_9365;
+// #9392: the same, where cusps or a slope stand at that side.
+#[path = "drill_prior/cusped_side_9392.rs"]
+mod cusped_side_9392;
+// #9670: steep flanks, thin crossing teeth, fine cusps, and non-quarter thin posts.
+#[path = "drill_prior/edge_cases_9670.rs"]
+mod edge_cases_9670;
+// #9887: a thin skin at the side of the blank after a small turn.
+#[path = "drill_prior/blank_skin_9887.rs"]
+mod blank_skin_9887;
+// #9373: a low rapid through a rib of a carried model that no grid column shows.
+#[path = "drill_prior/carried_rib_9373.rs"]
+mod carried_rib_9373;
+// #9406, #9415: a strip that a cut leaves of a post, and a post with a sloped top.
+#[path = "drill_prior/carried_strip_9406.rs"]
+mod carried_strip_9406;
+// #9539: a lateral rapid at copy 3 through a wall of a carried model stock.
+#[path = "drill_prior/lateral_wall_copies_9539.rs"]
+mod lateral_wall_copies_9539;
+// #7436: a drill on a stock-only setup reads the stock through an earlier Face.
+#[path = "drill_prior/r_plane_stock_source.rs"]
+mod r_plane_stock_source;
+#[path = "drill_prior/piloted_counterbore.rs"] mod piloted_counterbore;
+// #7454: the pilot-bore answer must not loosen as the stock grows.
+#[path = "drill_prior/pilot_stock_margin.rs"]
+mod pilot_stock_margin;
+#[path = "drill_prior/delete_ahead_6551.rs"] mod delete_ahead_6551;
+#[path = "drill_prior/reamer_counterbore_ops.rs"] mod reamer_counterbore_ops;
+// #5180: a tap into a hole the program ahead has not drilled is refused.
+#[path = "drill_prior/tap_entry.rs"]
+mod tap_entry;
+// #6125: a thread below a counterbore step, its boundaries and the
+// kept-path re-judge of its grant.
+#[path = "drill_prior/thread_step.rs"]
+mod thread_step;
+// #6853: a stored hole with part solid over its mouth is refused.
+#[path = "drill_prior/stored_solid.rs"]
+mod stored_solid;
+#[path = "drill_prior/tap_drill_pair.rs"] mod tap_drill_pair;
+// #9909: that drill in the stock simulation, at its true radius.
+#[path = "drill_prior/tap_drill_true_radius_9909.rs"]
+mod tap_drill_true_radius_9909;
+#[path = "drill_prior/tap_drill_each_hole_9909.rs"]
+mod tap_drill_each_hole_9909;
+// #7547: a boring bar into solid stock is refused; its credit follows the tools.
+#[path = "drill_prior/bar_on_solid_7547.rs"] mod bar_on_solid_7547;
+// #7453: a tap in a cycle that does not tap is refused by tool and cycle.
+#[path = "drill_prior/tap_cycle_7453.rs"]
+mod tap_cycle_7453;
+// #9101: a wall that only the other copies of a pattern folder cut.
+#[path = "drill_prior/copy_one_off_9101.rs"]
+mod copy_one_off_9101;
+// #9289: the cutter on a low hop beside a round stock.
+#[path = "drill_prior/round_cutter_9289.rs"]
+mod round_cutter_9289;
+// #9335: the same beside a round that lies on its side.
+#[path = "drill_prior/lying_round_cutter_9335.rs"]
+mod lying_round_cutter_9335;
+// #9921: the shank and the neck on a feed in a round that lies on its side.
+#[path = "drill_prior/lying_round_feed_9921.rs"]
+mod lying_round_feed_9921;
+// #9400: the first traverse over a round.
+#[path = "drill_prior/first_traverse_round_9400.rs"]
+mod first_traverse_round_9400;
+// #9412: an operation on the uncut round that the setup before leaves.
+#[path = "drill_prior/carried_round_source_9412.rs"]
+mod carried_round_source_9412;
+#[path = "drill_prior/standing_round_9404.rs"]
+mod standing_round_9404;
+// #9418: a leaned contour leaves round the stock that the operations ahead left.
+#[path = "drill_prior/leaning_leave_9418.rs"]
+mod leaning_leave_9418;
+// #10002: a leaning link through the metal beside a cut that leaned the other way.
+#[path = "drill_prior/leaning_cross_10002.rs"]
+mod leaning_cross_10002;
+// #10187: the first rapid of a Multi-Axis Contour, from the clearance height down.
+#[path = "drill_prior/first_rapid_10187.rs"]
+mod first_rapid_10187;
+#[path = "drill_prior/leaning_floor_10002.rs"]
+mod leaning_floor_10002;
+mod thread_support;
 
 use flecs_ecs::prelude::World;
 
@@ -134,7 +295,7 @@ fn drill(entry: f64, floor: f64, r: f64) -> OpParams {
         plunge_feed: 80.0,
         holes: vec![hole],
         cross: vec![],
-        picks: Default::default(),
+        picks: Default::default(), deep_peck: None,
     }
 }
 
@@ -165,7 +326,7 @@ fn pocket(bottom: f64) -> OpParams {
 }
 
 fn face(cut: f64) -> OpParams {
-    OpParams::Face {
+    OpParams::Face { floor_stock: 0.0,
         holes: FaceHoles::CutAir,
         blend_turns: false, blend_radius: None,
         tilt: None,

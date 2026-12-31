@@ -167,7 +167,11 @@ fn a_neck_too_narrow_to_hold_the_load_is_refused_by_name() {
     let err = rest_adaptive(&region, &rest_params(), &stock);
     assert!(err.as_ref().is_err_and(|e| e.location().is_some()), "the refusal names its place");
     let msg = refusal(err);
-    assert!(msg.contains("cannot hold the optimal load at (") && msg.contains("choose Waterline or Offset rings"), "{msg}");
+    assert!(msg.contains("cannot hold the optimal load at (") && msg.contains("a gap too narrow for this tool"), "{msg}");
+    assert!(msg.contains("choose Waterline or Offset rings"), "{msg}");
+    // No run proves that a smaller tool cuts this neck (2 and 1 mm stay
+    // refused), so the text does not name it.
+    assert!(!msg.contains("smaller tool"), "{msg}");
 }
 
 #[test]
@@ -178,7 +182,16 @@ fn a_pocket_corner_too_sharp_to_turn_in_within_the_load_is_refused_by_name() {
     let mut sim = Sim::new(&region);
     let stock = roughed(&region, &mut sim, BOTTOM);
     let msg = refusal(rest_adaptive(&region, &rest_params(), &stock));
-    assert!(msg.contains("cannot hold the optimal load at ("), "{msg}");
+    assert!(msg.contains("cannot hold the optimal load at (") && msg.contains("a corner too sharp"), "{msg}");
+    assert!(msg.contains("a larger corner radius") && msg.contains("choose Waterline or Offset rings"), "{msg}");
+    assert!(!msg.contains("smaller tool"), "{msg}");
+    // The remedy that the text names holds: with 3 mm fillets the same
+    // pocket plans, and holds every law.
+    let filleted_region = filleted(&region, 3.0);
+    let mut sim = Sim::new(&filleted_region);
+    let stock = roughed(&filleted_region, &mut sim, BOTTOM);
+    let path = rest_adaptive(&filleted_region, &rest_params(), &stock).unwrap();
+    assert_eq!(check(&path, &filleted_region), Vec::new());
 }
 
 #[test]

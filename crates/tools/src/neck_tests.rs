@@ -1,11 +1,12 @@
 //! Unit tests of the necked shank law (#852): a drawn neck narrower than
-//! the shank is read at the neck, never wider than the shank, and a tool
-//! with no neck (or one that no longer agrees) reads the stated cylinder
-//! exactly.
+//! the shank and a wider T-slot neck use the drawn bands. A tool with
+//! no neck (or one that no longer agrees) reads the stated cylinder.
 
 use super::*;
 use crate::spun::SpunPoint;
 use crate::tools::catalog;
+use crate::tools::ToolKind;
+use crate::undercut::cutter;
 
 fn p(z: f64, r: f64) -> SpunPoint {
     SpunPoint::line(z, r)
@@ -32,6 +33,43 @@ fn band(above: f64, len: f64, r: f64) -> HolderBand {
 #[test]
 fn a_drawn_neck_is_read_at_the_neck_then_the_shank() {
     assert_eq!(neck_bands(&em10(), &necked()), vec![band(22.0, 8.0, 4.0), band(30.0, 32.0, 5.0)]);
+}
+
+#[test]
+fn a_t_slot_head_can_step_out_to_a_wider_neck_then_a_narrower_shank() {
+    let t = cutter(ToolKind::TSlot, 29.0, 8.0, 8.0, 33.0, 0.0);
+    let profile = cutter_profile::check(
+        &t,
+        vec![
+            p(0.0, 0.0),
+            p(0.0, 14.5),
+            p(8.0, 14.5),
+            p(8.0, 5.5),
+            p(19.0, 5.5),
+            p(19.0, 4.0),
+            p(41.0, 4.0),
+            p(41.0, 0.0),
+        ],
+    )
+    .expect("T-slot outline agrees with its cutter and shank dimensions");
+    let g = t.geom();
+    let neck = neck_bands(&t, &profile);
+    assert_eq!(
+        HolderStack::cylinder(&g).with_neck(neck.clone()).shank_bands(&g),
+        vec![band(8.0, 11.0, 5.5), band(19.0, 22.0, 4.0)]
+    );
+    let body = spun_profile(&[(15.0, 0.0), (15.0, 5.0), (45.0, 5.0), (45.0, 0.0)]);
+    assert_eq!(shank_with_body(&g, Some(&body), neck), vec![band(8.0, 11.0, 5.5), band(19.0, 22.0, 5.0)]);
+}
+
+#[test]
+fn a_t_slot_keeps_a_wide_neck_on_any_positive_shank_span() {
+    let t = cutter(ToolKind::TSlot, 29.0, 8.0, 8.0, 5e-7, 0.0);
+    let top = t.flute_len + t.shank_len;
+    let profile = cutter_profile::check(&t, vec![
+        p(0.0, 0.0), p(0.0, 14.5), p(8.0, 14.5), p(8.0, 5.5), p(top, 4.0), p(top, 0.0),
+    ]).expect("short T-slot neck");
+    assert_eq!(neck_bands(&t, &profile), vec![band(8.0, top - 8.0, 5.5)]);
 }
 
 #[test]

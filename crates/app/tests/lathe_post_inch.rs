@@ -149,7 +149,7 @@ fn the_inch_thread_words_are_pinned() {
     // and cut a fourth pass (PR #517 review; lathe_post_g76_schedule).
     assert!(p.contains("G00 X0.4764 Z0.6299\nG76 P010000 Q157 R0.0158\n"), "{p}");
     assert!(p.contains("G76 X0.378 Z0.315 P472 Q157 F0.07874\n"), "{p}");
-    assert!(p.contains("G20 G18 G40 G80 G99\n"), "{p}");
+    assert!(p.contains("G20\nG18 G40 G80 G99\n"), "{p}");
     // The G32 passes carry the lead at six decimals.
     let (world, options) = fixture("thread_g32");
     let records = posting::stream_records(&world).expect("generated");
@@ -176,7 +176,7 @@ fn an_inch_document_posts_inch_through_the_gate() {
     let want = engine::run_with(CPS, &posting::machine_value(&world), &cnc::serialize(&records), &units(options, "inch"))
         .expect("posts");
     assert_eq!(text, want.program, "the gated program is the stream's inch translation");
-    assert!(text.contains("G20 G18 G40 G80 G99\n") && text.contains("G83 Z0.3937 "), "{text}");
+    assert!(text.contains("G20\nG18 G40 G80 G99\n") && text.contains("G83 Z0.3937 "), "{text}");
     assert!(text.contains("G50 S12000\n") && text.contains("G97 S10000 M03\n"), "rpm never scales: {text}");
 }
 
@@ -244,5 +244,12 @@ fn what_inch_cannot_say_soundly_is_refused_by_name() {
     let s = section(live, vec![mv(MoveKind::Rapid, 10.0, 0.0, 5.0, None)]);
     let out = run(&s, "inch");
     assert!(out.warnings.iter().any(|w| w.contains("C-axis") && w.contains("inch")), "{:?}", out.warnings);
-    assert!(!out.program.contains("G98") && !out.program.contains(" C"), "{}", out.program);
+    // #6321: the system-A header contains " C" inside "G CODE". A C
+    // address is a non-comment line.
+    assert!(!out.program.contains("G98"), "{}", out.program);
+    assert!(
+        !out.program.lines().any(|l| !l.trim_start().starts_with('(') && l.contains(" C")),
+        "{}",
+        out.program
+    );
 }

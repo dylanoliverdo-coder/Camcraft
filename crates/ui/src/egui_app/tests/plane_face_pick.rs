@@ -50,7 +50,7 @@ fn a_click_beside_an_edge_picks_the_face_for_the_plane_and_the_edge_for_an_axis(
     harness.run();
     crate::actions::target(
         &mut harness.state_mut().state,
-        UiTarget::SetupNode("Setup1".into(), crate::state::SetupPage::Settings),
+        UiTarget::Wcs,
     );
     harness.run();
     let p = beside_an_edge(harness.state());
@@ -66,6 +66,7 @@ fn a_click_beside_an_edge_picks_the_face_for_the_plane_and_the_edge_for_an_axis(
         .is_some(),
         "the pixel is inside the edge-snap radius - an Edge-mode click there would take the edge"
     );
+    menu_acts::choose(&mut harness, "Axes", "Face");
     crate::plane_pick::arm(&mut harness.state_mut().state, "Setup1");
     assert_eq!(harness.state().state.geo_pick, GeoPick::Face, "the plane row arms faces only");
     click_viewport(&mut harness, p);
@@ -75,6 +76,7 @@ fn a_click_beside_an_edge_picks_the_face_for_the_plane_and_the_edge_for_an_axis(
     assert!(harness.state().state.op_ui.geo.len() <= 1, "nothing joins an operation");
 
     // The axis row takes the edge at the same pixel.
+    menu_acts::choose(&mut harness, "Face", "Axes");
     crate::axis_pick::arm(&mut harness.state_mut().state, "Setup1", InPlaneAxis::Y);
     assert!(harness.state().state.plane_pick.is_none(), "one draft collects at a time");
     assert_eq!(harness.state().state.geo_pick, GeoPick::Edge, "an axis by edge picks edges");
@@ -96,7 +98,7 @@ fn a_stray_click_on_the_setup_page_names_the_axis_pick_and_a_mode_choice_arms() 
     harness.run();
     crate::actions::target(
         &mut harness.state_mut().state,
-        UiTarget::SetupNode("Setup1".into(), crate::state::SetupPage::Settings),
+        UiTarget::Wcs,
     );
     harness.run();
     assert!(harness.state().state.axis_rows_shown, "the setup page draws the axes rows");
@@ -110,6 +112,8 @@ fn a_stray_click_on_the_setup_page_names_the_axis_pick_and_a_mode_choice_arms() 
     assert_eq!(harness.state().state.op_ui.geo, geo_before, "nothing joins an operation");
     assert!(!crate::axis_pick::collecting(&harness.state().state));
 
+    harness.get_by_label("+Y by Two points").scroll_to_me();
+    harness.run_steps(4);
     harness.get_by_label("+Y by Two points").click();
     harness.run();
     assert!(crate::axis_pick::collecting(&harness.state().state), "choosing the mode arms it");
@@ -144,7 +148,7 @@ fn picked_faces_fill_points_are_discs_and_edges_are_bold() {
     harness.run();
     crate::actions::target(
         &mut harness.state_mut().state,
-        UiTarget::SetupNode("Setup1".into(), crate::state::SetupPage::Settings),
+        UiTarget::Wcs,
     );
     harness.run();
     let f = {
@@ -156,9 +160,11 @@ fn picked_faces_fill_points_are_discs_and_edges_are_bold() {
     let sel = |feature| camcraft_app::operation::GeoSel { entity: "Block".into(), feature };
     // #771: each method's row waits behind the plane dropdown.
     let method = |h: &mut Harness<'static, ShellUi>, from: &str, to: &str| {
+        h.get_by(|n| n.role() == egui::accesskit::Role::ComboBox && n.value().as_deref() == Some(from)).scroll_to_me();
+        h.run_steps(4);
         h.get_by(|n| n.role() == egui::accesskit::Role::ComboBox && n.value().as_deref() == Some(from)).click();
         h.run();
-        h.get_by_label(to).click();
+        super::menu_acts::click_off_ribbon(h, to);
         h.run();
     };
     let [r, g, b] = PICK_RGB8;

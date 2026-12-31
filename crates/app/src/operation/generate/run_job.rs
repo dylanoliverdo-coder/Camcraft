@@ -1,5 +1,7 @@
 //! Generation job orchestration and the 3D Pocket reach preflight.
-//! Provenance: standard axial tool-stack clearance; issue #1844.
+//! Provenance: standard axial tool-stack clearance; issue #1844. Where the
+//! depth rule cannot prove a plain tool's reach, its path is judged
+//! against the part instead (the 3D Finish holder tilt's stations).
 
 use super::*;
 
@@ -8,12 +10,24 @@ use super::*;
 /// `World`. Batch jobs run on worker threads, where a `&World` cannot
 /// exist. The reach preflight refuses unsupported depths before any
 /// generator builds a path.
-pub fn run_job(mut job: GenJob) -> Result<(Toolpath, Vec<Warning>), GenError> {
+pub fn run_one(mut job: GenJob) -> Result<(Toolpath, Vec<Warning>), GenError> {
+    // #3035: a job cancelled before it starts, or during its rest
+    // simulation, builds no path (`camcraft_motion::cancel`).
+    // #4444: the two cancel points below are the job's own two progress
+    // steps; they give no percentage alone. A generator with levels or
+    // lines adds its own count, and only that makes a percentage.
+    camcraft_motion::progress::expect_job(2);
+    camcraft_motion::cancel::check()?;
+    // #3035: the rest grid's stock simulation, on this (the job's) thread.
+    job.settle_prior();
+    camcraft_motion::cancel::check()?;
     // The spindle law's set-aside note (issue #71 review) rides the
     // path whichever arm cut it: a note, never a warning - the post
     // is not held for features the op honestly leaves standing.
     let note = job.spindle_note.take();
     let carried = job.carried_overhang.take();
+    let (floor, over) = (job.floor_note.take(), job.over_note.take());
+    let gap = job.copy_gap.take();
     // #3100: a user's own post taken at its declared order says so.
     let declared = job.post_order.custom.then(|| crate::operation::first_traverse_posed::DECLARED_NOTE.to_owned());
     let tool_r = job.tool.diameter * 0.5;
@@ -36,7 +50,10 @@ pub fn run_job(mut job: GenJob) -> Result<(Toolpath, Vec<Warning>), GenError> {
     let _span = tracing::info_span!("generate", op = %job.op_name).entered();
     let started = crate::clock::Instant::now();
     tracing::debug!(kind = %kind, "generation started");
-    let (mut path, warns) = pocket_reach(&job).and_then(|()| run_job_arms(job))
+    // #4055 / #7754: the one planner dispatch - the old planners unless
+    // the job's effective engine is v2 and the kind is a phase-1 kind.
+    // It also runs the 3D Pocket reach check (#5628).
+    let (mut path, warns) = super::shadow::dispatch(job)
         .map_err(|e| match stock_band { Some(band) => band.name(e), None => e })
         .map_err(|e| name_outside_entry_refusal(e, outside_clearing))
         .map_err(|e| crate::operation::body_judged::name_enclosure(e, &judged_tool, body.as_ref()))
@@ -46,6 +63,8 @@ pub fn run_job(mut job: GenJob) -> Result<(Toolpath, Vec<Warning>), GenError> {
             Some(f) => e.map_ghost(|t| f.world_path(t, machining2d::ARC_FIT_TOL)),
             None => e,
         })
+        // #9212: the copy of a pattern folder that does not have what is cut ahead.
+        .map_err(|e| match &gap { Some(gap) => name_copy_gap(e, gap), None => e })
         .inspect_err(|e| {
             tracing::warn!(kind = %kind, ms = crate::logging::elapsed_ms(started), "generation refused: {e}");
         })?;
@@ -57,12 +76,30 @@ pub fn run_job(mut job: GenJob) -> Result<(Toolpath, Vec<Warning>), GenError> {
         "generated"
     );
     let carried = carried.map(|o| o.note(&path, tool_r));
-    for n in note.into_iter().chain(carried).chain(declared) {
+    // It is said where the path shows that the stock or a hole ahead was asked for.
+    let asked = warns.iter().any(|w| matches!(w, Warning::RapidInStock { .. })) || path.notes.iter().any(|n| STOCK_NOTES.iter().any(|s| n.starts_with(s)));
+    let gap = gap.filter(|g| g.dropped && asked).map(|g| format!("{}: {}", g.what, g.advice));
+    for n in note.into_iter().chain(carried).chain(over).chain(floor).chain(declared).chain(gap) {
         if !path.notes.contains(&n) {
             path.notes.push(n);
         }
     }
     Ok((path, warns))
+}
+
+/// The notes of a path that read the stock or the holes ahead begin with these words.
+const STOCK_NOTES: [&str; 4] = ["entry: ", "Carried stock", "Top below stock", "Stock at start"];
+
+/// The refusal with the copy that has no such hole or lowered stock before it.
+fn name_copy_gap(e: GenError, gap: &crate::rest::CopyGap) -> GenError {
+    let with = |msg: String| format!("{}: {msg} - {}", gap.what, gap.advice);
+    match e {
+        GenError::Invalid(msg) => GenError::Invalid(with(msg)),
+        GenError::At { msg, at } => GenError::At { msg: with(msg), at },
+        GenError::Ghosted { msg, at, ghost } => GenError::Ghosted { msg: with(msg), at, ghost },
+        GenError::Field { msg, field } => GenError::Field { msg: with(msg), field },
+        other => other,
+    }
 }
 
 /// #3791: document context for a refused stock-source clearing job.
@@ -173,35 +210,113 @@ fn rectangular_band_width(region: &Region) -> Option<f64> {
     (width.is_finite() && width > 0.0).then_some(width)
 }
 
+/// How far inside the cutter's radius a shank no wider than it is
+/// judged by the path judge, mm: it rides the plan's own cut.
+const REACH_INSET: f64 = 0.02;
+
+/// A 3D Pocket the depth rule could not prove, judged along its path once
+/// the path exists: the shank and holder of a plain tool record against
+/// the part, so lateral clearance is credited (a deep floor beside tall
+/// material the holder never reaches). The stock stays verify's.
+pub(super) struct ReachJudge {
+    facets: Vec<Triangle>,
+    r: f64,
+    shank: crate::multiaxis::Shank,
+    tool: String,
+    depth: f64,
+    above: f64,
+    top: f64,
+}
+
+impl ReachJudge {
+    pub(super) fn judge(self, mut path: Toolpath) -> Result<Toolpath, GenError> {
+        let touch = crate::multiaxis::upright_touch(&path, &self.facets, self.r, &self.shank, REACH_INSET)
+            .map_err(|why| GenError::Invalid(format!("3D Pocket: tool '{}': {why}", self.tool)))?;
+        if let Some((mv, band)) = touch {
+            return Err(GenError::Invalid(format!(
+                "3D Pocket: the {band} of tool '{}' touches the part at move {mv}. Bottom of Part Z is {:.3} mm below the material top, and the tool's first wider band starts {:.3} mm above the tip. Raise Bottom of Part Z above {:.3} mm or use a longer-reaching tool.",
+                self.tool, self.depth, self.above, self.top - self.above,
+            ))
+            .with_ghost_moves(path.moves.get(..mv).unwrap_or_default()));
+        }
+        path.notes.push(format!(
+            "the reach check judged the shank and holder clear of the part along the path: {:.3} mm below the material top, the first wider band {:.3} mm above the tip (verify judges them against the stock)",
+            self.depth, self.above,
+        ));
+        Ok(path)
+    }
+}
+
 /// The ladder proves only cutter-radius clearance. Until it can widen
 /// each level for the assembly, require every wider band to stay above
-/// the material at Bottom Z. This is deliberately conservative: no XY
-/// clearance or previously removed stock is credited by this preflight.
-fn pocket_reach(job: &GenJob) -> Result<(), GenError> {
+/// the material at Bottom Z. When raw analytic stock stands above the
+/// part, credit previously removed stock only when the sure prior grid
+/// (#6224, including proved full-box facing slabs) proves every point
+/// of the stock footprint is lower; partial, gapped, or unknown removal
+/// keeps the raw stock height.
+///
+/// This depth rule credits no lateral clearance. Where it still fails
+/// and no stock stands above the part, a plain tool record (no body, no
+/// neck) is judged along its path against the part ([`ReachJudge`],
+/// #5628). That judge reads the part only, so stock above the part that
+/// is not proved away keeps the refusal, for each tool.
+pub(super) fn pocket_reach(job: &GenJob) -> Result<Option<ReachJudge>, GenError> {
     if !matches!(job.params, OpParams::Pocket3D { .. }) || job.frame.is_some() {
         // Tilted whole-model pockets already refuse in open_footprint;
         // their existing diagnostic keeps precedence.
-        return Ok(());
+        return Ok(None);
     }
     let bottom = req_z(job.hs.bottom, "Bottom of Part Z")?;
-    let top = job.material.top.max(job.stock_aabb.map_or(job.material.top, |(_, hi)| hi.z));
-    let depth = top - bottom;
+    let part_top = job.material.top;
+    let raw_stock = job.stock_aabb.map_or(part_top, |(_, hi)| hi.z);
+    let raw_top = part_top.max(raw_stock);
     let geom = job.tool.geom();
     let stack = crate::tool_body::stack(&geom, job.body.as_ref()).with_neck(job.neck.clone());
     // Read exactly the bands used by verification, including its
     // enclosing-cylinder fallback for a body that does not fit.
     let cutter = verify::Cutter::of(&job.tool).with_body(&geom, &stack);
-    for (name, bands) in [("shank", cutter.shank_bands()), ("holder", cutter.holder_bands())] {
-        for (above, radius, len) in bands {
-            if len > 0.0 && radius > cutter.radius && depth >= above {
-                return Err(GenError::Invalid(format!(
-                    "3D Pocket cannot prove {name} clearance for tool '{}': Bottom of Part Z is {:.3} mm below the material top, but its wider {name} starts {:.3} mm above the tip. Raise Bottom of Part Z above {:.3} mm or use a longer-reaching tool. This conservative reach check does not credit lateral clearance or previously removed stock.",
-                    job.tool_name, depth, above, top - above,
-                )));
-            }
-        }
+    // The first wider band that does not stay above `top` at Bottom Z.
+    let short = |top: f64| {
+        [("shank", cutter.shank_bands()), ("holder", cutter.holder_bands())]
+            .into_iter()
+            .flat_map(|(name, bands)| bands.into_iter().map(move |band| (name, band)))
+            .find(|&(_, (above, radius, len))| len > 0.0 && radius > cutter.radius && top - bottom >= above)
+            .map(|(name, (above, ..))| (name, above))
+    };
+    if short(raw_top).is_none() {
+        return Ok(None);
     }
-    Ok(())
+    let proved_top = || {
+        let stock_xy = job.stock_aabb.map(|(lo, hi)| (lo.x, hi.x, lo.y, hi.y));
+        let sure_dex = job.verify_prior.as_ref().and_then(|plan| plan.simulate_sure().ok())?;
+        crate::stock_sim::sure_top(&sure_dex, stock_xy)
+    };
+    let credited = if job.analytic_stock && raw_stock > part_top { proved_top() } else { None };
+    let top = credited.map_or(raw_top, |sure| part_top.max(sure.min(raw_stock)));
+    let Some((name, above)) = short(top) else {
+        return Ok(None);
+    };
+    let depth = top - bottom;
+    if top <= part_top && job.body.is_none() && job.neck.is_empty() {
+        return Ok(Some(ReachJudge {
+            facets: job.material.facets.clone(),
+            r: job.tool.diameter * 0.5,
+            shank: shank_of(&job.tool),
+            tool: job.tool_name.clone(),
+            depth,
+            above,
+            top,
+        }));
+    }
+    let tail = if top < raw_top {
+        "This conservative reach check does not credit lateral clearance."
+    } else {
+        "This conservative reach check does not credit lateral clearance or unproved/partial prior stock removal."
+    };
+    Err(GenError::Invalid(format!(
+        "3D Pocket cannot prove {name} clearance for tool '{}': Bottom of Part Z is {depth:.3} mm below the material top, but its wider {name} starts {above:.3} mm above the tip. Raise Bottom of Part Z above {:.3} mm or use a longer-reaching tool. {tail}",
+        job.tool_name, top - above,
+    )))
 }
 
 /// Annotate a narrow-area or missing-entry refusal when a clearing kind

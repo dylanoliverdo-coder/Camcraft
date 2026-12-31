@@ -78,9 +78,9 @@ fn pocket() -> OpParams {
     if let OpParams::Pocket { top_z, bottom_z, stepdown, stepover, feed, .. } = &mut p {
         *top_z = Height::fixed(20.0);
         *bottom_z = Height::fixed(14.0);
-        *stepdown = 3.0;
-        *stepover = 4.0;
-        *feed = 800.0;
+        *stepdown = 2.5; // #8143: the numbers of the Unknown row of `tabled()`: untyped, so a material row seeds them
+        *stepover = 2.0;
+        *feed = base().feed;
     }
     p
 }
@@ -195,7 +195,7 @@ fn the_row_is_picked_by_the_stock_then_the_document_then_unknown() {
     // Unknown: no material anywhere - its steps seed a new op.
     let mut p = pocket();
     cutting_rows::seed_feed_for_tool(&w, &mut p, &read(&w, "T"));
-    assert!(matches!(p, OpParams::Pocket { feed: 800.0, stepdown: 2.5, stepover: 2.0, .. }), "{p:?}");
+    assert!(matches!(p, OpParams::Pocket { stepdown: 2.5, stepover: 2.0, .. }) && camcraft_app::cutting::feed_of(&p) == Some(base().feed), "{p:?}");
     // The document says brass: brass's feed, Unknown's steps (brass states none).
     h.execute(&w, SetWorkMaterial::new(&w, Some(WorkMaterial::Brass)).expect("brass"));
     assert_eq!(numbers(&w, "Pocket1"), (950.0, 2.5, 2.0));
@@ -209,18 +209,20 @@ fn the_row_is_picked_by_the_stock_then_the_document_then_unknown() {
     let mut p = pocket();
     cutting_rows::seed_feed_for_tool(&w, &mut p, &read(&w, "T"));
     assert!(matches!(p, OpParams::Pocket { feed: 410.0, stepdown: 1.5, stepover: 2.0, .. }), "{p:?}");
-    // The tool's spindle follows the document's material, not a stock's.
-    assert_eq!(read(&w, "T").rpm, 8200.0);
-    // A document change leaves a stock-stated setup's ops alone.
+    // #8143: an operation runs its tool's row for the material in force on its setup.
+    let rpm_of = |w: &World| camcraft_app::posting::posted_rpm_in(w, &model::find_by_name(w, "Pocket1").and_then(|e| model::operation_of(w, &e)).expect("op"), &read(w, "T"));
+    assert_eq!(rpm_of(&w), 3100.0);
+    // A document change leaves a stock-stated setup's ops and speed alone.
     h.execute(&w, SetWorkMaterial::new(&w, Some(WorkMaterial::Plastics)).expect("plastics"));
     assert_eq!(numbers(&w, "Pocket1"), (410.0, 1.5, 2.0));
-    assert_eq!(read(&w, "T").rpm, base().rpm, "no plastics row: the Unknown row runs");
+    assert_eq!(rpm_of(&w), 3100.0, "the stock's steel row still runs under a plastics document");
     // Undo walks every step back.
     assert!(h.undo(&w) && h.undo(&w));
+    assert_eq!(rpm_of(&w), 8200.0, "the document's brass row runs again");
     assert_eq!(numbers(&w, "Pocket1"), (950.0, 2.5, 2.0));
     assert_eq!(stock_material::in_force(&w, None), Some(WorkMaterial::Brass));
     assert!(h.undo(&w));
-    assert_eq!(numbers(&w, "Pocket1"), (800.0, 3.0, 4.0));
+    assert_eq!(numbers(&w, "Pocket1"), (base().feed, 2.5, 2.0));
     assert!(SetStockMaterial::new(&w, None).is_err(), "already unstated: refused, no no-op step");
 }
 
@@ -234,7 +236,7 @@ fn a_second_setup_stock_material_seeds_only_its_own_operations() {
     h.execute(&w, CreateOperation::new(&w, "Pocket2", "T", SrcRef::Stock, pocket()).expect("op 2"));
     h.execute(&w, SetStockMaterial::new(&w, Some(WorkMaterial::MildSteel)).expect("steel"));
     assert_eq!(numbers(&w, "Pocket2"), (410.0, 1.5, 2.0));
-    assert_eq!(numbers(&w, "Pocket1"), (800.0, 3.0, 4.0), "the first setup's op is not this stock's");
+    assert_eq!(numbers(&w, "Pocket1"), (base().feed, 2.5, 2.0), "the first setup's op is not this stock's");
 }
 
 #[test]
@@ -273,7 +275,7 @@ fn a_project_with_no_new_rows_posts_the_same_s_and_f_words() {
     let after = post(&w2, "after.nc");
     let words = s_and_f(&before);
     assert!(words.iter().any(|w| w == &format!("S{}", base().rpm)), "{before}");
-    assert!(words.iter().any(|w| w == "F800."  || w == "F800" || w == "F800.0"), "{before}");
+    assert!(words.iter().any(|w| w.trim_end_matches(".0").trim_end_matches('.') == format!("F{}", base().feed)), "{before}");
     assert_eq!(words, s_and_f(&after), "the posted S and F words do not move");
 }
 
@@ -307,4 +309,92 @@ fn mcp_sets_the_stock_material_as_one_undo_step() {
     call("undo", json!({})).expect("undo");
     let e = call("set_stock_material", json!({ "material": null })).expect_err("already none after undo");
     assert!(e.contains("already"), "{e}");
+}
+
+#[test]
+fn copper_round_trips_save_reopen_and_mcp_while_existing_materials_still_load() {
+    // Existing project material words keep loading alongside copper.
+    let (base_w, _h) = doc(base());
+    let base_path = tmp("copper-existing.camproj");
+    project::save(&base_w, &base_path).expect("save");
+    let base_text = std::fs::read_to_string(&base_path).expect("read");
+    let _ = std::fs::remove_file(&base_path);
+    for (word, want) in [
+        ("aluminium_6061", WorkMaterial::Aluminium6061),
+        ("mild_steel", WorkMaterial::MildSteel),
+        ("brass", WorkMaterial::Brass),
+        ("hdpe", WorkMaterial::Hdpe),
+    ] {
+        let with_mat = base_text.replacen("\"entities\"", &format!("\"material\": \"{word}\", \"entities\""), 1);
+        let loaded = new_world();
+        project::open(&loaded, &with_mat).expect("existing material loads");
+        assert_eq!(camcraft_app::cutting::material_of(&loaded), Some(want), "{word}");
+    }
+
+    // MCP sets copper on document and stock, reads it back, saves and reopens.
+    let mut server = Server::new();
+    let mut id = 0;
+    let mut call = |name: &str, args: Value| {
+        id += 1;
+        let msg = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": args } });
+        let reply = server.handle(&msg).expect("a response");
+        let r = reply["result"].clone();
+        if r["isError"] == json!(true) { Err(r["content"][0]["text"].as_str().unwrap_or_default().to_owned()) } else { Ok(r["structuredContent"].clone()) }
+    };
+    let copper_row = CuttingRow {
+        material: Some(WorkMaterial::Copper),
+        rpm: 9200.0,
+        feed: 1100.0,
+        stepdown: Some(1.2),
+        stepover: Some(2.4),
+        waterjet: None,
+        plasma: None,
+    };
+    let mut tool_with_copper = tabled();
+    tool_with_copper.cutting.push(copper_row);
+    call("add_tool", json!({ "name": "T", "definition": project::tool_to_json(&tool_with_copper), "holder": "none" })).expect("add T");
+    call("add_tool", json!({ "name": "Plain", "definition": project::tool_to_json(&base()), "holder": "none" })).expect("add Plain");
+    call("add_tool", json!({ "name": "DR", "catalog": "DR-0600", "holder": "none" })).expect("add drill");
+    call("set_stock", json!({ "box": { "dx": 50.0, "dy": 50.0, "dz": 20.0 } })).expect("stock");
+    call("add_operation", json!({ "kind": "pocket", "tool": "T", "name": "Pocket1" })).expect("pocket");
+    call("add_operation", json!({ "kind": "pocket", "tool": "Plain", "name": "PocketPlain" })).expect("plain pocket");
+    call("add_operation", json!({ "kind": "drill", "tool": "DR", "name": "Drill1" })).expect("drill");
+
+    let stock_res = call("set_stock_material", json!({ "material": "copper" })).expect("set stock copper");
+    assert_eq!(stock_res["stock_material"], json!("copper"));
+    assert_eq!(stock_res["operations_seeded"], json!(1), "only the tool with a copper row seeds");
+
+    let doc_res = call("set_work_material", json!({ "material": "copper" })).expect("set doc copper");
+    assert_eq!(doc_res["work_material"], json!("copper"));
+    let job = call("get_job", json!({})).expect("get_job");
+    assert_eq!(job["work_material"], json!("copper"));
+
+    let sug = call("suggest_cutting_data", json!({ "operation": "Pocket1" })).expect("copper suggestion");
+    assert_eq!(sug["material"], json!("copper"));
+    let drill_err = call("suggest_cutting_data", json!({ "operation": "Drill1" })).expect_err("drill limitation");
+    assert!(drill_err.contains("states no tool material"), "{drill_err}");
+
+    let save_path = tmp("copper-roundtrip.camproj");
+    call("save_project", json!({ "path": save_path.display().to_string(), "overwrite": true })).expect("save_project");
+
+    let mut server2 = Server::new();
+    let mut call2 = |name: &str, args: Value| {
+        id += 1;
+        let msg = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": args } });
+        let reply = server2.handle(&msg).expect("a response");
+        let r = reply["result"].clone();
+        if r["isError"] == json!(true) { Err(r["content"][0]["text"].as_str().unwrap_or_default().to_owned()) } else { Ok(r["structuredContent"].clone()) }
+    };
+    call2("open_project", json!({ "path": save_path.display().to_string() })).expect("open_project");
+    let job2 = call2("get_job", json!({})).expect("get_job after reopen");
+    assert_eq!(job2["work_material"], json!("copper"));
+    let same_err = call2("set_stock_material", json!({ "material": "copper" })).expect_err("copper still selected on stock");
+    assert!(same_err.contains("already"), "{same_err}");
+
+    let reloaded = new_world();
+    project::load(&reloaded, &save_path).expect("load");
+    let _ = std::fs::remove_file(&save_path);
+    assert_eq!(camcraft_app::cutting::material_of(&reloaded), Some(WorkMaterial::Copper));
+    assert_eq!(stock_material::of_setup(&reloaded, None), Some(WorkMaterial::Copper));
+    assert_eq!(numbers(&reloaded, "Pocket1"), (1100.0, 1.2, 2.4));
 }

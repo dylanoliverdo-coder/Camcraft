@@ -113,7 +113,10 @@ fn faced_job(dir: &Path) -> Server {
     ok(&mut s, "import_model", json!({ "path": stl.display().to_string() }));
     ok(&mut s, "set_stock", json!({ "box": { "dx": 60.0, "dy": 60.0, "dz": 20.0 } }));
     ok(&mut s, "add_tool", json!({ "catalog": "EM-0400-2FL" }));
-    ok(&mut s, "add_operation", json!({ "kind": "Face", "tool": "EM-0400-2FL" }));
+    // Cut Z stated: a Face at the stock top leaves the whole layer over the
+    // part standing, for the picture (a new Face takes it off, #7910).
+    let at_top = json!({ "cut_z": { "offset": 0.0, "reference": "top_of_stock" } });
+    ok(&mut s, "add_operation", json!({ "kind": "Face", "tool": "EM-0400-2FL", "params": at_top }));
     ok(&mut s, "generate", json!({}));
     s
 }
@@ -205,13 +208,40 @@ fn render_stock_shows_what_the_program_cut() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Facing below the stock's floor leaves no material: a named refusal,
-/// never a picture of a sheet hanging under the block.
+/// #7052: faced to the part top, the 60 x 60 blank's ring around the
+/// 40 x 40 part still stands to z 15. The summary is not clean, says
+/// why in `off_part` with the amount and the place, and says what
+/// `clean` covers.
+#[test]
+fn render_stock_reports_the_uncut_outer_ring() {
+    let dir = tmp_dir("ring");
+    let mut s = faced_job(&dir);
+    face_to(&mut s, -5.0);
+    let r = ok(&mut s, "render_stock", json!({ "width": 160, "height": 120 }));
+    let sc = &r["structuredContent"];
+    assert_eq!(sc["clean"], json!(false), "{sc}");
+    assert_eq!(sc["surface_clean"], json!(true), "{sc}");
+    assert!(sc["scope"].as_str().is_some_and(|t| t.contains("off_part")), "{sc}");
+    let o = &sc["off_part"];
+    assert_eq!(o["judged"], json!(true), "{sc}");
+    assert_eq!(o["floor"], json!(0.0), "{sc}");
+    assert!(o["cells"].as_u64().is_some_and(|n| n > 0), "{sc}");
+    assert!(o["volume"].as_f64().is_some_and(|v| (v - 30000.0).abs() < 1500.0), "2000 mm2 x 15 mm of ring: {sc}");
+    assert_eq!(o["max"], json!(15.0), "{sc}");
+    assert_eq!(o["max_at"][2], json!(15.0), "{sc}");
+    assert_eq!(o["xy_bounds"], json!([-30.0, -30.0, 30.0, 30.0]), "{sc}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Facing to the stock's floor leaves no material: a named refusal,
+/// never a picture of a sheet hanging under the block. #8956: Cut Z at
+/// the bottom itself is legal (#8872), so the face reaches the floor
+/// and the sim stands empty; below it the face is refused at generate.
 #[test]
 fn render_stock_refuses_when_no_material_stands() {
     let dir = tmp_dir("through");
     let mut s = faced_job(&dir);
-    face_to(&mut s, -25.0);
+    face_to(&mut s, -20.0);
     let msg = refused(&mut s, "render_stock", json!({}));
     assert!(msg.starts_with("render_stock: the simulated stock has no surface to render"), "{msg}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -254,4 +284,104 @@ fn render_stock_is_listed() {
     let t = tools.iter().find(|t| t["name"] == json!("render_stock")).expect("render_stock listed");
     assert_eq!(t["inputSchema"]["type"], json!("object"));
     assert!(t["inputSchema"]["properties"]["view"].is_object());
+}
+
+/// #7379: a job faced to z 15 in S1, then flipped over X into S2, which
+/// takes what S1 leaves: the stock S2 declares is the flipped blank
+/// (z -20..0), the body that reaches it is z -15..0. The render draws the
+/// body down to its own bottom whichever setup is active (S1's box once
+/// refused it outright), and get_setup_incoming_stock reads the body's
+/// box and volume where get_job's stock_bounds reads the declared box.
+#[test]
+fn a_flipped_setup_renders_its_carried_body_and_reads_its_incoming_stock() {
+    let dir = tmp_dir("flip");
+    let stl = dir.join("block.stl");
+    write_box_stl(&stl);
+    let mut s = Server::new();
+    ok(&mut s, "import_model", json!({ "path": stl.display().to_string() }));
+    ok(&mut s, "add_setup", json!({ "name": "S1" }));
+    ok(&mut s, "set_stock", json!({ "box": { "dx": 60.0, "dy": 60.0, "dz": 20.0 } }));
+    ok(&mut s, "add_tool", json!({ "catalog": "EM-0400-2FL" }));
+    ok(&mut s, "add_operation", json!({ "kind": "Face", "tool": "EM-0400-2FL", "params": { "cut_z": 15.0 } }));
+    ok(&mut s, "add_setup", json!({ "name": "S2", "datum_from": "S1" }));
+    ok(&mut s, "turn_part", json!({ "setup": "S2", "deg": [180.0, 0.0, 0.0] }));
+    ok(&mut s, "add_operation", json!({ "kind": "Face", "tool": "EM-0400-2FL" }));
+    ok(&mut s, "generate", json!({}));
+    let job = ok(&mut s, "get_job", json!({}));
+    let declared = &job["structuredContent"]["setups"][1];
+    assert_eq!(declared["stock_bounds"], json!({ "min": [-30.0, -30.0, -20.0], "max": [30.0, 30.0, 0.0] }), "{declared}");
+
+    let body = json!({ "min": [-30.0, -30.0, -15.0], "max": [30.0, 30.0, 0.0] });
+    let r = ok(&mut s, "render_stock", json!({ "width": 160, "height": 120 }));
+    assert_eq!(r["structuredContent"]["stock_bounds"], body, "S2 active: the walls stop at the body");
+    ok(&mut s, "activate_setup", json!({ "name": "S1" }));
+    let again = ok(&mut s, "render_stock", json!({ "width": 160, "height": 120 }));
+    assert_eq!(again["structuredContent"]["stock_bounds"], body, "S1 active: the same body, not refused");
+    assert_eq!(decode(&again).3, decode(&r).3, "the active setup does not change the picture");
+
+    let inc = ok(&mut s, "get_setup_incoming_stock", json!({ "setup": "S2" }));
+    let sc = &inc["structuredContent"];
+    assert_eq!((&sc["min"], &sc["max"]), (&body["min"], &body["max"]), "{sc}");
+    assert!(sc["volume_mm3"].as_f64().is_some_and(|v| (v - 54_000.0).abs() < 1.0), "{sc}");
+    assert_eq!((&sc["setup"], &sc["stock_source"]), (&json!("S2"), &json!("from_previous")), "{sc}");
+    let first = ok(&mut s, "get_setup_incoming_stock", json!({}));
+    let sc = &first["structuredContent"];
+    assert_eq!((&sc["setup"], &sc["min"], &sc["max"]), (&json!("S1"), &json!([-30.0, -30.0, 0.0]), &json!([30.0, 30.0, 20.0])), "{sc}");
+    let why = refused(&mut s, "get_setup_incoming_stock", json!({ "setup": "S9" }));
+    assert!(why.contains("no setup named 'S9'"), "{why}");
+}
+
+/// #7379: two setups that hold the part alike share one plain grid, built
+/// from S1's stock (z 0..20). S2 declares its own stock box lower (z
+/// -5..15); the clip into S2 never moves the grid's bottom, so the render
+/// stops at S1's stock bottom, not 5 mm of wall under it.
+#[test]
+fn a_same_hold_setup_renders_down_to_the_grid_it_was_built_from() {
+    let dir = tmp_dir("samehold");
+    let stl = dir.join("block.stl");
+    write_box_stl(&stl);
+    let mut s = Server::new();
+    ok(&mut s, "import_model", json!({ "path": stl.display().to_string() }));
+    ok(&mut s, "add_setup", json!({ "name": "S1" }));
+    ok(&mut s, "set_stock", json!({ "box": { "dx": 60.0, "dy": 60.0, "dz": 20.0 } }));
+    ok(&mut s, "add_tool", json!({ "catalog": "EM-0400-2FL" }));
+    ok(&mut s, "add_operation", json!({ "kind": "Face", "tool": "EM-0400-2FL", "params": { "cut_z": 18.0 } }));
+    ok(&mut s, "add_setup", json!({ "name": "S2", "datum_from": "S1" }));
+    ok(&mut s, "set_stock", json!({ "box": { "dx": 60.0, "dy": 60.0, "dz": 20.0 }, "origin": [0.0, 0.0, -5.0] }));
+    let job = ok(&mut s, "get_job", json!({}));
+    let declared = &job["structuredContent"]["setups"][1];
+    assert_eq!(declared["stock_bounds"]["min"][2], json!(-5.0), "S2 declares its own lower box: {declared}");
+    ok(&mut s, "add_operation", json!({ "kind": "Face", "tool": "EM-0400-2FL", "params": { "cut_z": 16.0 } }));
+    ok(&mut s, "generate", json!({}));
+    let r = ok(&mut s, "render_stock", json!({ "width": 160, "height": 120 }));
+    let sc = &r["structuredContent"];
+    assert_eq!(sc["stock_bounds"]["min"][2], json!(0.0), "the walls stop at the grid's own bottom: {sc}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #7379: a turned setup placed with no operation yet reads its incoming
+/// stock the same as once it has one: what the setups before it leave,
+/// carried into its frame (the vise and the pilot holes are placed on it
+/// before any op is).
+#[test]
+fn a_turned_setup_with_no_operation_reads_the_stock_it_will_get() {
+    let dir = tmp_dir("unentered");
+    let stl = dir.join("block.stl");
+    write_box_stl(&stl);
+    let mut s = Server::new();
+    ok(&mut s, "import_model", json!({ "path": stl.display().to_string() }));
+    ok(&mut s, "add_setup", json!({ "name": "S1" }));
+    ok(&mut s, "set_stock", json!({ "box": { "dx": 60.0, "dy": 60.0, "dz": 20.0 } }));
+    ok(&mut s, "add_tool", json!({ "catalog": "EM-0400-2FL" }));
+    ok(&mut s, "add_operation", json!({ "kind": "Face", "tool": "EM-0400-2FL", "params": { "cut_z": 15.0 } }));
+    ok(&mut s, "add_setup", json!({ "name": "S2", "datum_from": "S1" }));
+    ok(&mut s, "turn_part", json!({ "setup": "S2", "deg": [180.0, 0.0, 0.0] }));
+    ok(&mut s, "generate", json!({}));
+    let before = ok(&mut s, "get_setup_incoming_stock", json!({ "setup": "S2" }))["structuredContent"].clone();
+    assert_eq!((&before["min"], &before["max"]), (&json!([-30.0, -30.0, -15.0]), &json!([30.0, 30.0, 0.0])), "{before}");
+    assert_eq!(before["stock_source"], json!("from_previous"), "{before}");
+    ok(&mut s, "add_operation", json!({ "kind": "Face", "tool": "EM-0400-2FL" }));
+    ok(&mut s, "generate", json!({}));
+    let after = ok(&mut s, "get_setup_incoming_stock", json!({ "setup": "S2" }))["structuredContent"].clone();
+    assert_eq!(before, after, "the same box before and after the setup's first operation");
 }

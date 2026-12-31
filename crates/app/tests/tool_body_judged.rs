@@ -21,9 +21,10 @@ use camcraft_app::schema::Location;
 use camcraft_app::sim_tool_body;
 use camcraft_app::spun::{SpunPoint, SpunProfile};
 use camcraft_app::stock::StockShape;
+use camcraft_app::stock_sim::{Columns, Dexel, Stock};
 use camcraft_app::tool_body;
 use camcraft_app::tools::{catalog, Tool};
-use camcraft_app::verify::{verify, BodyBands, Cutter, Mode, ToolGeom, VerifyContext, Warning};
+use camcraft_app::verify::{verify_bodies_with_prior, BodyBands, Cutter, Mode, ToolGeom, VerifyContext, Warning};
 use camcraft_app::world::new_world;
 use camcraft_tools::holder_profile::{HolderBand, HolderProfile, HolderStack};
 
@@ -211,7 +212,14 @@ fn plunge_beside_island(gap: f64, tip_z: f64, g: &ToolGeom, cutter: Option<Cutte
         spindle: None,
         ..Default::default()
     };
-    verify(&t, &cx).into_iter().filter(|w| matches!(w, Warning::ShankHit { .. } | Warning::SweepHit { .. })).collect()
+    // A program ahead cut the ground round the island (#9000: in the raw plate
+    // a wide band under the top stands in open stock, whatever the gap).
+    let mut dex = Stock::Column(Dexel::block(0.0, 0.0, 100.0, 100.0, 0.0, 0.5).expect("grid"));
+    let island = |c: Point2| (40.0..=60.0).contains(&c.x) && (40.0..=60.0).contains(&c.y);
+    dex.set_tops(|_, c, _| if island(c) { 0.0 } else { -60.0 }).expect("a column stock");
+    let Stock::Column(dex) = dex else { panic!("a column stock") };
+    let warns = verify_bodies_with_prior(&t, &cx, &[], || Some(Columns::of_grid(&dex)), 1e-6);
+    warns.into_iter().filter(|w| matches!(w, Warning::ShankHit { .. } | Warning::SweepHit { .. })).collect()
 }
 
 #[test]
@@ -223,7 +231,7 @@ fn a_stepped_nose_clear_of_the_wall_is_no_longer_warned() {
     // the flange (r 20) stands 4 mm ABOVE the stock top. The enclosing
     // cylinder (r 20 from 16 below the top) read a false hit.
     let before = plunge_beside_island(10.0, -30.0, &g, None);
-    assert_eq!(before, vec![Warning::ShankHit { at: 1, part: true }], "the enclosing cylinder's reading");
+    assert_eq!(before, vec![Warning::ShankHit { at: 1, part: true, point: None, short_mm: 0.0 }], "the enclosing cylinder's reading");
     let after = plunge_beside_island(10.0, -30.0, &g, Some(body));
     assert_eq!(after, Vec::new(), "the drawn nose is clear and the flange is above the wall");
 }
@@ -233,11 +241,11 @@ fn a_band_that_reaches_the_wall_is_still_warned() {
     let (g, stack) = stepped();
     let body = Cutter::flat(&g).with_body(&g, &stack);
     // The flange sinks 6 mm below the top beside a wall 10 mm off.
-    assert_eq!(plunge_beside_island(10.0, -40.0, &g, Some(body)), vec![Warning::ShankHit { at: 1, part: true }]);
+    assert_eq!(plunge_beside_island(10.0, -40.0, &g, Some(body)), vec![Warning::ShankHit { at: 1, part: true, point: None, short_mm: 0.0 }]);
     // The nose itself grazes a wall 5 mm off.
-    assert_eq!(plunge_beside_island(5.0, -30.0, &g, Some(body)), vec![Warning::ShankHit { at: 1, part: true }]);
+    assert_eq!(plunge_beside_island(5.0, -30.0, &g, Some(body)), vec![Warning::ShankHit { at: 1, part: true, point: None, short_mm: 0.0 }]);
     // Both bands in the wall still report the move once.
-    assert_eq!(plunge_beside_island(5.0, -40.0, &g, Some(body)), vec![Warning::ShankHit { at: 1, part: true }]);
+    assert_eq!(plunge_beside_island(5.0, -40.0, &g, Some(body)), vec![Warning::ShankHit { at: 1, part: true, point: None, short_mm: 0.0 }]);
 }
 
 #[test]
@@ -288,6 +296,7 @@ fn the_simulation_draws_the_stack_the_reach_laws_judge() {
             TOOL,
             SrcRef::Stock,
             OpParams::Face {
+                floor_stock: 0.0,
                 holes: Default::default(),
                 tilt: None,
                 blend_turns: false, blend_radius: None,

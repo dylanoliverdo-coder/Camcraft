@@ -9,16 +9,16 @@
 //! practice; RS-274 / ISO 6983).
 
 use crate::cl::Toolpath;
-use crate::geo2d::{Loop, Point2, Region};
-use crate::geometry::slice;
-use crate::geometry::Triangle;
+use crate::geo2d::Region;
 use crate::machining2d::GenError;
+use crate::sheet::rules::PathRules;
 use crate::tools::{Tool, ToolKind};
 use crate::verify::Warning;
-use crate::waterjet::{waterjet_profile, JetTabs, LeadShape, OpenSide, WaterjetParams};
+use crate::path_picks::PathPicks;
+use crate::waterjet::{waterjet_profile_picked_ruled, LeadShape, OpenSide, WaterjetParams};
 
 use super::kinds::Carried;
-use super::material::FOOTPRINT_SAMPLES;
+use super::sheet_profile::{SheetProfile, SheetSource};
 use super::types::{JetLead, JetSide, OpParams, WaterjetOp};
 use super::ResolvedHeights;
 
@@ -42,8 +42,12 @@ pub(super) fn seed_waterjet_profile(c: &Carried) -> OpParams {
         feed: 100.0,
         pierce_time: 1.0,
         abrasive_delay: 0.0,
+        use_recipe: false,
         linearize: None,
         picks: crate::path_picks::PathPicks::default(),
+        finish: crate::sheet::ContourFinish::default(),
+        leads: Default::default(),
+        rules: crate::sheet::rules::PathRules::default(),
     })
 }
 
@@ -84,11 +88,7 @@ pub fn waterjet_params(op: &WaterjetOp, tool: &Tool, hs: &ResolvedHeights, model
             JetSide::Left => OpenSide::Left,
             JetSide::Right => OpenSide::Right,
         },
-        tabs: op.tabs.as_ref().map(|t| JetTabs {
-            count: t.count,
-            width: t.width,
-            at: t.at.iter().map(|p| Point2::new(p[0], p[1])).collect(),
-        }),
+        tabs: op.tabs.as_ref().map(super::types::JetTabsOp::to_sheet),
         pierce_time: op.pierce_time,
         abrasive_delay: op.abrasive_delay,
         linearize: op.linearize,
@@ -96,32 +96,80 @@ pub fn waterjet_params(op: &WaterjetOp, tool: &Tool, hs: &ResolvedHeights, model
         clearance_z: hs.clearance,
         cut_z: top,
         model_excess,
+        voice: camcraft_motion::sheet::Voice::WATERJET,
+        finish: op.finish,
+        leads: op.leads.clone(),
     })
 }
 
-/// Generate: `picks` is the picked contours (closed rings, open runs)
-/// when the source is a selection; otherwise `base` - the model's
-/// through-silhouette - is cut whole. The kerf may never reach
-/// `facets`' silhouette, judged with that model's excess given back.
-pub(super) fn generate_waterjet(
+/// Generate: the process's own inputs first (the tool, the sheet, the
+/// kerf), then the geometry `source` prepares (#5858), then the cut.
+pub(super) fn generate_waterjet<B, P>(
     op: &WaterjetOp,
     tool: &Tool,
     hs: &ResolvedHeights,
-    picks: Option<(Vec<Loop>, Vec<Vec<Point2>>)>,
-    base: impl FnOnce() -> Result<Region, GenError>,
-    (facets, model_excess): (&[Triangle], f64),
+    source: SheetSource<'_, B, P>,
+) -> Result<(Toolpath, Vec<Warning>), GenError>
+where
+    B: FnOnce() -> Result<Region, GenError>,
+    P: FnOnce() -> Option<Region>,
+{
+    let p = waterjet_params(op, tool, hs, source.model_excess)?;
+    let profile = source.prepare("waterjet profile", op.leads.edge_start)?;
+    // #3983: the operation's start and exit picks, in model XY;
+    // #5052: the path rules slow the jet where they hold.
+    cut_waterjet_picked_ruled(&p, &profile, &op.picks, &op.rules)
+}
+
+/// The cut over a prepared profile (#5858): the kerf may never reach
+/// `profile.part`, judged with the model's excess `p` carries.
+pub fn cut_waterjet(p: &WaterjetParams, profile: &SheetProfile) -> Result<(Toolpath, Vec<Warning>), GenError> {
+    cut_waterjet_picked_ruled(p, profile, &PathPicks::default(), &PathRules::default())
+}
+
+/// [`cut_waterjet`] under the op's path rules and action points (#5052).
+pub fn cut_waterjet_ruled(p: &WaterjetParams, profile: &SheetProfile, rules: &PathRules) -> Result<(Toolpath, Vec<Warning>), GenError> {
+    cut_waterjet_picked_ruled(p, profile, &PathPicks::default(), rules)
+}
+
+/// [`cut_waterjet`] under the operation's start and exit picks (#3983).
+pub fn cut_waterjet_picked(p: &WaterjetParams, profile: &SheetProfile, picks: &PathPicks) -> Result<(Toolpath, Vec<Warning>), GenError> {
+    cut_waterjet_picked_ruled(p, profile, picks, &PathRules::default())
+}
+
+/// [`cut_waterjet`] under the picks (#3983) and the path rules (#5052)
+/// together: the operation's own entry.
+pub fn cut_waterjet_picked_ruled(
+    p: &WaterjetParams,
+    profile: &SheetProfile,
+    picks: &PathPicks,
+    rules: &PathRules,
 ) -> Result<(Toolpath, Vec<Warning>), GenError> {
-    let p = waterjet_params(op, tool, hs, model_excess)?;
-    let part = if facets.is_empty() {
-        Region::empty()
-    } else {
-        slice::project(facets, FOOTPRINT_SAMPLES)
-            .map_err(|e| GenError::Invalid(format!("waterjet profile: the part's silhouette is unreadable: {e}")))?
-    };
-    let (loops, chains) = match picks {
-        Some(geom) => geom,
-        None => (base()?.loops().to_vec(), Vec::new()),
-    };
-    let path = waterjet_profile(&loops, &chains, &part, &p)?;
+    let path = waterjet_profile_picked_ruled(&profile.loops, &profile.chains, &profile.part, p, (picks, profile.plate.as_ref()), rules)?;
     Ok((path, Vec::new()))
+}
+
+/// The lead door of a waterjet or laser profile with its mounted tool
+/// (#5107, as `plasma_op::torch_gate` for the torch): a profile whose
+/// kerf is the tool's own is judged against that tool's diameter when it
+/// is made, edited or re-tooled. `None` for every other kind and for a
+/// sane plan.
+#[must_use]
+pub fn sheet_leads_refusal(params: &OpParams, tool: Option<&Tool>) -> Option<String> {
+    let dia = |kind: ToolKind| tool.filter(|t| t.kind == kind).map(|t| t.diameter);
+    match params {
+        OpParams::WaterjetProfile(op) => op.leads_refusal_with(dia(ToolKind::Waterjet)),
+        OpParams::LaserProfile(op) => op.leads_refusal_with(dia(ToolKind::Laser)),
+        _ => None,
+    }
+}
+
+/// [`sheet_leads_refusal`] with the op's tool read from the world by
+/// name: the command door of every make, edit and re-tool.
+pub fn sheet_leads_gate(world: &flecs_ecs::prelude::World, params: &OpParams, tool: &str) -> Result<(), String> {
+    if !matches!(params, OpParams::WaterjetProfile(_) | OpParams::LaserProfile(_)) {
+        return Ok(());
+    }
+    let def = crate::model::find_by_name(world, tool).and_then(|e| crate::model::tool_of(world, &e));
+    sheet_leads_refusal(params, def.as_ref()).map_or(Ok(()), Err)
 }

@@ -6,6 +6,15 @@
 use super::*;
 use super::digest::{self, w, wp2, wt};
 
+/// The equal-steps ladder of a kind without links (#2832): it moves every
+/// level, so it is a byte - the approach's own #2012 byte - written only
+/// when on, and every earlier operation keeps the digest it had.
+pub(super) fn write_equal_steps(h: &mut std::hash::DefaultHasher, on: bool) {
+    if on {
+        h.write_u8(0xC9);
+    }
+}
+
 impl OpParams {
     /// The digest bytes of the 2D milling rides past the pocket family
     /// (offset, slots, trace, engrave, chamfer, circular); `stamp_with`
@@ -88,7 +97,7 @@ impl OpParams {
                 helix_radius, blend_turns, blend_radius,
                 tilt,
                 extend_start,
-                extend_end, picks: _
+                extend_end, floor_radius, picks: _
             } => {
                 wp2(h, *a);
                 wp2(h, *b);
@@ -129,6 +138,12 @@ impl OpParams {
                         w(h, *r);
                     }
                 }
+                // #4741: written only for a round floor, so every
+                // flat-floor slot keeps its digest.
+                if *floor_radius != 0.0 {
+                    h.write_u8(0xF7);
+                    w(h, *floor_radius);
+                }
             }
             OpParams::TrochoidalSlot {
                 a,
@@ -148,7 +163,7 @@ impl OpParams {
                 feed,
                 return_feed,
                 plunge_feed,
-                climb, picks: _
+                climb, picks,
             } => {
                 wp2(h, *a);
                 wp2(h, *b);
@@ -170,6 +185,7 @@ impl OpParams {
                     w(h, v);
                 }
                 h.write_u8(u8::from(*climb));
+                write_equal_steps(h, picks.equal_steps);
             }
             OpParams::Trace {
                 clearance_z,
@@ -180,7 +196,8 @@ impl OpParams {
                 feed,
                 plunge_feed,
                 climb,
-                tilt, picks: _
+                tilt, picks,
+                edge,
             } => {
                 wh(h, *clearance_z);
                 wh(h, *top_z);
@@ -191,6 +208,24 @@ impl OpParams {
                 h.write_u8(u8::from(*climb));
                 wh_opt(h, *retract_z);
                 wt(h, *tilt);
+                // #6509: an edge-follow record adds its whole self after a
+                // tag; a planar Trace (no record) keeps its earlier bytes.
+                if let Some(e) = edge {
+                    h.write_u8(0xE6);
+                    w(h, e.radial);
+                    w(h, e.depth);
+                    h.write_u8(e.side as u8);
+                    match e.keep {
+                        Some([a, b]) => {
+                            h.write_u8(1);
+                            for v in [a[0], a[1], b[0], b[1]] {
+                                w(h, v);
+                            }
+                        }
+                        None => h.write_u8(0),
+                    }
+                }
+                write_equal_steps(h, picks.equal_steps);
             }
             // The engrave twin (M2.4 B): the trace's bytes, the tag
             // at the head saying which name authored them.
@@ -203,7 +238,7 @@ impl OpParams {
                 feed,
                 plunge_feed,
                 climb,
-                tilt, picks: _
+                tilt, picks,
             } => {
                 wh(h, *clearance_z);
                 wh(h, *top_z);
@@ -214,6 +249,7 @@ impl OpParams {
                 h.write_u8(u8::from(*climb));
                 wh_opt(h, *retract_z);
                 wt(h, *tilt);
+                write_equal_steps(h, picks.equal_steps);
             }
             // The chamfer ride digests its whole promise: the land,
             // the angle, the side the cone rides, the chord budget,

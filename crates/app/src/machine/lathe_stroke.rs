@@ -7,7 +7,7 @@
 //! is (0, y, z), so world X never sees its radius, and a radial
 //! over-travel on the Y meridian went unjudged. And the cache is the
 //! nose centre; since #630 the post writes the tool's control point.
-//! So a lathe op is judged here on [`crate::posting::nose::posted_path`],
+//! So a lathe op is judged here on [`crate::posting::nose::control_point_path`],
 //! the very stream the post is handed, with each point's X read as
 //! the lathe posts read it: the signed offset from the axis on the
 //! path's meridian (X if Y is on the axis, else Y), so a point past
@@ -56,10 +56,13 @@ pub(super) fn judge(
     if kind(Some(machine)) != Kind::Lathe {
         return false;
     }
-    // An orientation the nose cannot cut with is refused by name at
-    // the post (`posting::nose`); until it is fixed, its nose centre
-    // is judged - a path is never left unjudged.
-    let posted = crate::posting::nose::posted_path(params, tool_name, tool, path, origin)
+    // The control point the slides are driven to, read with no lead
+    // check (#8351): the way a ride leads never decides where it is
+    // judged. A conversion that fails (an orientation the nose cannot
+    // cut with, a blade with no corner) fails the same at the post,
+    // which refuses it by name; until it is fixed, its nose centre is
+    // judged - a path is never left unjudged.
+    let posted = crate::posting::nose::control_point_path(params, tool_name, tool, path, origin)
         .map_or(Cow::Borrowed(path), |(p, _)| p);
     for (i, mv) in posted.moves.iter().enumerate() {
         let spindle_arc = mv.arc.is_some_and(|a| {

@@ -30,7 +30,13 @@ fn merge_ready_collects_paginated_review_evidence() {
 fn merge_ready_refuses_author_only_evidence_without_independent_agent_provenance() {
     let collect = section("## 1. Collect", "## 2. Plan");
     let prose = collect.split_whitespace().collect::<Vec<_>>().join(" ");
-    for required in ["author-only", "no counted review - not offered", "different agent", "did not write"] {
+    for required in [
+        "author-only",
+        "no counted review - not offered",
+        "different agent",
+        "wrote no commit of the PR",
+        "is independent of the PR",
+    ] {
         assert!(prose.contains(required), "collection must state the independence rule: {required}");
     }
     assert!(

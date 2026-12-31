@@ -8,7 +8,8 @@
 //! A flat Circular runs every ring down the same level ladder, so the
 //! helix of each ring at a level shares its depth band with the helix
 //! of every other ring at that level. The crossing law refuses two
-//! descents that cross in XY in a shared band.
+//! descents that cross in XY at a shared depth (in a shared band, at one
+//! depth where they meet: #7122, #8220).
 //!
 //! The kernel turns the start of each later ring to a vertex of its own
 //! polygon where the predicted helix orbit stays clear of the orbits
@@ -28,7 +29,7 @@ use crate::verify::crossed_pairs;
 use super::levels::Cert;
 
 /// An orbit this near the helix radius is a helix orbit.
-const TOUCH: f64 = 1e-6;
+pub(super) const TOUCH: f64 = 1e-6;
 
 /// The clear gap a predicted orbit keeps from every orbit flown, so a
 /// lattice snap or a chord of the crossing law cannot close it.
@@ -94,6 +95,24 @@ impl Bounds {
     }
 }
 
+/// The first pair in which a descent of `ring` crosses one of `flown` at a
+/// shared depth, as (earlier, later). Both hold descents only.
+pub(super) fn first_crossing(flown: &[Move], ring: &[Move]) -> Option<[Move; 2]> {
+    // Only an earlier descent whose band and box meet one of this
+    // ring's can cross it; the law reads those and the ring.
+    let boxes: Vec<Bounds> = ring.iter().map(Bounds::of).collect();
+    let mut moves: Vec<Move> =
+        flown.iter().filter(|m| boxes.iter().any(|b| b.meets(&Bounds::of(m)))).copied().collect();
+    let old = moves.len();
+    moves.extend(ring.iter().copied());
+    let path = Toolpath::new(moves);
+    let [a, b] = READ_TOLS
+        .iter()
+        .flat_map(|&tol| crossed_pairs(&path, tol))
+        .find(|&[a, b]| a < old && b >= old)?;
+    Some([*path.moves.get(a)?, *path.moves.get(b)?])
+}
+
 /// The descents flown so far, ring by ring.
 #[derive(Default)]
 pub(super) struct Descents {
@@ -105,28 +124,11 @@ impl Descents {
     /// which a descent of this ring crosses a descent of an earlier ring
     /// at a shared depth - the program verification would refuse.
     pub(super) fn add(&mut self, ring: Vec<Move>) -> Result<(), String> {
-        // Only an earlier descent whose band and box meet one of this
-        // ring's can cross it; the law reads those and the ring.
-        let boxes: Vec<Bounds> = ring.iter().map(Bounds::of).collect();
-        let mut moves: Vec<Move> =
-            self.moves.iter().filter(|m| boxes.iter().any(|b| b.meets(&Bounds::of(m)))).cloned().collect();
-        let old = moves.len();
-        moves.extend(ring.iter().cloned());
-        let path = Toolpath::new(moves);
-        let hit = READ_TOLS
-            .iter()
-            .flat_map(|&tol| crossed_pairs(&path, tol))
-            .find(|&[a, b]| a < old && b >= old);
-        let Some([a, b]) = hit else {
+        let Some(hit) = first_crossing(&self.moves, &ring) else {
             self.moves.extend(ring);
             return Ok(());
         };
-        let at = |i: usize| {
-            path.moves
-                .get(i)
-                .map_or(Point2::new(f64::NAN, f64::NAN), |m| m.arc.map_or(Point2::new(m.to.x, m.to.y), |a| a.center))
-        };
-        let (n, o) = (at(b), at(a));
+        let [o, n] = hit.map(|m| m.arc.map_or(Point2::new(m.to.x, m.to.y), |a| a.center));
         Err(format!(
             "helix entry: the descent at X{:.3} Y{:.3} crosses the descent of an earlier ring at X{:.3} Y{:.3} \
              at a shared depth - use a smaller helix radius, a wider stepover, or a plunge or ramp entry",
@@ -163,8 +165,8 @@ pub(super) fn tangent_center(axis: Point2, radius: f64, q: Point2, r: f64) -> Op
     let c = Point2::new(lattice(q.x - r * dx / d), lattice(q.y - r * dy / d));
     let far = Point2::new(lattice(2.0 * c.x - q.x), lattice(2.0 * c.y - q.y));
     let near = Point2::new(lattice(q.x), lattice(q.y));
-    // The first and last half-turn meet q. Intermediate half-turns meet
-    // the lattice-snapped near point. Either chord can round shut at post.
+    // Each turn of the helix meets q (#9231). The lattice-snapped near point
+    // is checked too: it can only refuse more. A chord can round shut at post.
     if ![q, near].iter().all(|p| (p.x - far.x).hypot(p.y - far.y) >= MIN_ARC_CHORD) {
         return None;
     }
@@ -273,18 +275,27 @@ mod tests {
     }
 
     /// The reading refuses a ring whose helix crosses an earlier ring's
-    /// helix in a shared band, and files one in the next band down; a
-    /// planar move is no descent.
+    /// helix at a shared depth, and files one in the next band down or one
+    /// that passes the crossing points at other depths (#8220); a planar
+    /// move is no descent.
     #[test]
     fn the_reading_refuses_a_crossing_in_a_shared_band_only() {
         let mut flown = Descents::default();
         assert!(flown.add(descents(&helix(Point2::new(0.0, 0.0), 2.0, 1.0))).is_ok());
         assert!(flown.add(descents(&helix(Point2::new(0.0, 0.0), 1.0, 0.0))).is_ok(), "next band");
         // Off the chord lattice, so the two orbits cross between vertices.
-        let why = flown.add(descents(&helix(Point2::new(0.93, 0.07), 2.0, 1.0))).err().unwrap_or_default();
+        // The orbits cross at (0.531, -0.847), where the first helix is a
+        // share 0.339 of its turn down (Z 1.661) and this one 0.185: from
+        // Z 1.846 it passes there at the same depth.
+        let c = Point2::new(0.93, 0.07);
+        let why = flown.add(descents(&helix(c, 1.845_581_210_487_47, 0.845_581_210_487_47))).err().unwrap_or_default();
         assert!(why.starts_with("helix entry:"), "{why}");
         let flat = Move::new(MoveKind::Feed, Point3::new(0.0, 0.0, 1.0), Point3::new(5.0, 0.0, 1.0), Some(1.0));
         assert!(descents(&[flat]).is_empty());
         assert_eq!(flown.orbits(1.0).len(), 1, "one orbit filed (the refused ring is not)");
+        // From Z2 it passes both crossing points 0.154 off the first
+        // helix's depth: no crossing at a shared depth, so it is filed.
+        assert!(flown.add(descents(&helix(c, 2.0, 1.0))).is_ok(), "other depths where the orbits cross");
+        assert_eq!(flown.orbits(1.0).len(), 2);
     }
 }

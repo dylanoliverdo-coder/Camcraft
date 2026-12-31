@@ -28,7 +28,7 @@
 use flecs_ecs::prelude::World;
 
 use crate::model;
-use crate::post::dialect::{self, WorkVoice};
+use crate::post::dialect::{self, ScriptVoice, WorkVoice};
 use crate::post::Css;
 use crate::setup;
 
@@ -95,8 +95,9 @@ fn work_speed(world: &World, declared: Option<&str>, voice: WorkVoice, e: &flecs
     use crate::machine::Kind;
     let section = crate::lathe_voice::voice_of(world, e);
     let kind = crate::machine::kind_of_setup(world, declared);
-    // A lathe or mill-turn has a work spindle holding the chuck.
-    let chucked = matches!(kind, Kind::Lathe | Kind::MillTurn);
+    // A lathe or mill-turn has a work spindle holding the chuck; a
+    // part-in-spindle mill (#3406) holds the work in its own collet.
+    let chucked = matches!(kind, Kind::Lathe | Kind::MillTurn) || crate::part_in_spindle::active(world, declared);
     match (voice, section) {
         (_, None) => WorkSpeed::Not,
         // A C section turns the work on C; only a milling post on a
@@ -133,16 +134,16 @@ fn work_speed(world: &World, declared: Option<&str>, voice: WorkVoice, e: &flecs
     }
 }
 
-/// The dialect of the post a declared setup context runs (its own, else
-/// the document's): a script that cannot be read or loaded is
-/// `Undeclared` - the stricter reading; the post itself refuses it.
+/// What the post that a declared setup context runs (its own, else the
+/// document's) declares: a script that cannot be read or loaded takes the
+/// stricter reading; the post itself refuses it.
 #[must_use]
-pub fn mounted_voice(world: &World, declared: Option<&str>) -> WorkVoice {
+pub fn mounted_voice(world: &World, declared: Option<&str>) -> ScriptVoice {
     let post = crate::setup_mount::post_of(world, declared);
     crate::posting::script_of(&post)
         .ok()
-        .and_then(|(_, cps)| dialect::work_voice(&cps).ok())
-        .unwrap_or(WorkVoice::Undeclared)
+        .and_then(|(_, cps)| dialect::script_voice(&cps).ok())
+        .unwrap_or(ScriptVoice::UNREADABLE)
 }
 
 /// `rpm` and `limit` as the refusal prints them: whole rpm, or one
@@ -168,13 +169,14 @@ fn c_rate(world: &World, declared: Option<&str>) -> Option<f64> {
 /// live tool's own rpm). Empty when no setup states a limit.
 #[must_use]
 pub fn program_problems(world: &World) -> Vec<String> {
-    program_problems_by(world, &mounted_voices(world))
+    let voices = mounted_voices(world);
+    program_problems_by(world, &|declared| voices(declared).work)
 }
 
 /// [`mounted_voice`] for every declared setup context, loading each
 /// distinct post script once (a script load runs the JS engine).
-pub fn mounted_voices(world: &World) -> impl Fn(Option<&str>) -> WorkVoice + '_ {
-    let seen = std::cell::RefCell::new(Vec::<(crate::schema::PostRef, WorkVoice)>::new());
+pub fn mounted_voices(world: &World) -> impl Fn(Option<&str>) -> ScriptVoice + '_ {
+    let seen = std::cell::RefCell::new(Vec::<(crate::schema::PostRef, ScriptVoice)>::new());
     move |declared| {
         let post = crate::setup_mount::post_of(world, declared);
         if let Some((_, v)) = seen.borrow().iter().find(|(p, _)| *p == post) {
@@ -227,17 +229,21 @@ pub fn program_problems_by(world: &World, voice: &dyn Fn(Option<&str>) -> WorkVo
                 let Some(tool) = model::find_by_name(world, &op.tool).and_then(|t| model::tool_of(world, &t)) else {
                     continue; // the tool gate names a missing tool
                 };
-                if crate::cutting_turn::css_of(&op.params, &tool).is_some() {
+                if !crate::posting::is_g97(&op, &tool) {
                     continue; // G96: clamped by css_of above
                 }
-                let rpm = crate::posting::posted_rpm(&tool);
+                let rpm = crate::posting::posted_rpm_in(world, &op, &tool);
                 if rpm > hold {
                     let label = model::operation_label(world, &name, &e);
                     let (r, h) = shown(rpm, hold);
+                    let fix = if op.spindle_rpm.is_some() {
+                        format!("lower the operation's spindle speed, lower tool {}'s rpm, or state the chuck's real rating", op.tool)
+                    } else {
+                        format!("lower tool {}'s rpm or state the chuck's real rating", op.tool)
+                    };
                     out.push(format!(
-                        "{label}: turns the work at {r} rpm (G97), over setup '{}''s workholding maximum of {h} rpm - lower tool {}'s rpm or state the chuck's real rating",
+                        "{label}: turns the work at {r} rpm (G97), over setup '{}''s workholding maximum of {h} rpm - {fix}",
                         setup_name(),
-                        op.tool
                     ));
                 }
             }

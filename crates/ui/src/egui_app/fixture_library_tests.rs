@@ -9,7 +9,8 @@
 //! Provenance: our own tests over our own shell; no vendor material.
 
 use egui::Vec2;
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
+use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
 
 use camcraft_app::commands::{ImportModel, TagFixture};
@@ -92,7 +93,7 @@ fn the_save_dialog_writes_the_fixture_and_asks_before_replacing() {
     h.run();
     let Some(FixtureLibDialog::Save(d)) = &h.state().fixture_lib else { panic!("still open") };
     assert_eq!(d.confirm_replace.as_deref(), Some(&["Vise".to_owned()][..]), "a clash asks first");
-    h.get_by_label("Replace").click();
+    h.get_by_label("Replace Vise").click();
     h.run();
     assert!(h.state().fixture_lib.is_none(), "replaced and closed");
     assert_eq!(library_names(h.state()), ["Vise"]);
@@ -130,7 +131,7 @@ fn the_insert_dialog_queues_one_undoable_insert_and_delete_asks_first() {
     h.get_by_label("Delete from library…").click();
     h.run();
     assert_eq!(library_names(h.state()), ["Vise"], "nothing deleted before the confirmation");
-    h.get_by_label("Delete").click();
+    h.get_by_label("Delete Vise").click();
     h.run();
     assert!(library_names(h.state()).is_empty(), "confirmed delete edits the file");
     let Some(FixtureLibDialog::Insert(d)) = &h.state().fixture_lib else { panic!("still open") };
@@ -147,7 +148,158 @@ fn a_corrupt_library_is_named_in_the_dialog_not_listed_as_empty() {
     state.fixture_lib_dir = Some(dir.clone());
     state.open_fixture_library_insert(String::new());
     let Some(FixtureLibDialog::Insert(d)) = &state.fixture_lib else { panic!("open") };
-    assert!(d.error.as_deref().is_some_and(|e| e.contains("version 9")), "{:?}", d.error);
+    assert!(d.error.as_deref().is_some_and(|e| e.contains("see Issues") && !e.contains("version 9")), "{:?}", d.error);
+    let kept = state.issues_view.reasons.get("Fixture library").unwrap_or_default();
+    assert!(kept.contains("version 9"), "the reason is a row of the card: {kept}");
     assert!(insert_command(d).is_none(), "nothing to insert");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn press(h: &mut Harness<'static, State>, key: egui::Key) {
+    h.input_mut().events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+    h.run();
+}
+
+fn replace_pending(tag: &str) -> Harness<'static, State> {
+    let mut state = state_with_vise(tag);
+    state.open_fixture_library_save(String::new());
+    state.save_fixtures_to_library(false);
+    state.open_fixture_library_save(String::new());
+    state.save_fixtures_to_library(false);
+    let mut h = harness(state);
+    h.run();
+    h
+}
+
+fn delete_pending(tag: &str) -> Harness<'static, State> {
+    let mut state = state_with_vise(tag);
+    state.open_fixture_library_save(String::new());
+    state.save_fixtures_to_library(false);
+    state.open_fixture_library_insert(String::new());
+    let mut h = harness(state);
+    h.run();
+    h.get_by_label("Delete from library…").click();
+    h.run();
+    h
+}
+
+/// #5958: the Replace and Delete confirms are kit prompts. Enter answers
+/// neither; Cancel and Escape drop only the question and keep the window
+/// and the library file.
+#[test]
+fn enter_answers_neither_confirm_and_cancel_keeps_the_window() {
+    let mut h = replace_pending("enter-replace");
+    assert!(matches!(&h.state().fixture_lib, Some(FixtureLibDialog::Save(d)) if d.confirm_replace.is_some()), "a clash asks first");
+    press(&mut h, egui::Key::Enter);
+    assert!(matches!(&h.state().fixture_lib, Some(FixtureLibDialog::Save(d)) if d.confirm_replace.is_some()), "Enter replaced nothing");
+    press(&mut h, egui::Key::Escape);
+    assert!(matches!(&h.state().fixture_lib, Some(FixtureLibDialog::Save(d)) if d.confirm_replace.is_none()), "Escape drops the question, keeps the window");
+    assert_eq!(library_names(h.state()), ["Vise"]);
+
+    let mut h = delete_pending("enter-delete");
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(library_names(h.state()), ["Vise"], "Enter deleted nothing");
+    assert!(matches!(&h.state().fixture_lib, Some(FixtureLibDialog::Insert(d)) if d.confirm_delete.is_some()));
+    // The window's own footer also has a Cancel: click the prompt's.
+    let prompt = h.ctx.memory(|m| m.area_rect(egui::Id::unique("fixture-delete-prompt"))).expect("the prompt is laid out");
+    h.get_all_by_label("Cancel").find(|n| prompt.contains_rect(n.rect())).expect("the prompt's Cancel").click();
+    h.run();
+    assert!(matches!(&h.state().fixture_lib, Some(FixtureLibDialog::Insert(d)) if d.confirm_delete.is_none()), "Cancel: only the question goes");
+    assert_eq!(library_names(h.state()), ["Vise"]);
+}
+
+/// The buttons of the harness, with a dialog button that the prompt covers
+/// left out: where two buttons carry one name, the prompt's is the one
+/// drawn last (#6302: the shorter save dialog leaves its own Cancel under
+/// the prompt).
+fn prompt_buttons<'a, S>(h: &'a Harness<'_, S>) -> Vec<egui_kittest::Node<'a>> {
+    use egui_kittest::kittest::NodeT as _;
+    let all: Vec<_> = h.get_all_by_role(Role::Button).collect();
+    let name = |n: &egui_kittest::Node<'_>| n.accesskit_node().label();
+    let last = |i: usize| !all[i + 1..].iter().any(|m| name(m) == name(&all[i]));
+    let keep: Vec<bool> = (0..all.len()).map(last).collect();
+    all.into_iter().zip(keep).filter_map(|(n, k)| k.then_some(n)).collect()
+}
+
+/// #6301: both confirms stand in the kit order (the named confirm, then
+/// Cancel), Enter answers neither, and Escape drops only the question.
+#[test]
+fn the_fixture_confirms_keep_the_kit_order_and_keys() {
+    use super::kit_prompt::pin::{assert_kit_order, prompt_rect};
+    let mut h = replace_pending("order-replace");
+    assert_kit_order(prompt_rect(&h.ctx, "fixture-replace-prompt"), prompt_buttons(&h), &["Replace Vise", "Cancel"]);
+    assert!(h.query_by_label("Replace").is_none(), "no bare Replace");
+    press(&mut h, egui::Key::Enter);
+    assert!(matches!(&h.state().fixture_lib, Some(FixtureLibDialog::Save(d)) if d.confirm_replace.is_some()), "Enter replaced nothing");
+    press(&mut h, egui::Key::Escape);
+    assert!(matches!(&h.state().fixture_lib, Some(FixtureLibDialog::Save(d)) if d.confirm_replace.is_none()), "Escape: only the question goes");
+
+    let mut h = delete_pending("order-delete");
+    assert_kit_order(prompt_rect(&h.ctx, "fixture-delete-prompt"), prompt_buttons(&h), &["Delete Vise", "Cancel"]);
+    press(&mut h, egui::Key::Enter);
+    assert_eq!(library_names(h.state()), ["Vise"], "Enter deleted nothing");
+    press(&mut h, egui::Key::Escape);
+    assert!(matches!(&h.state().fixture_lib, Some(FixtureLibDialog::Insert(d)) if d.confirm_delete.is_none()), "Escape: only the question goes");
+    assert_eq!(library_names(h.state()), ["Vise"]);
+}
+
+/// #6300 slice D: a fixture library action that works removes the row of an
+/// earlier failure.
+const AREA: &str = "Fixture library";
+
+#[test]
+fn a_good_fixture_save_clears_the_row() {
+    let mut state = state_with_vise("clear6300-save");
+    state.open_fixture_library_save(String::new());
+    state.fail(AREA, "not saved", "old reason");
+    state.save_fixtures_to_library(false);
+    assert!(state.issues_view.reasons.get(AREA).is_none(), "a good save clears the row");
+}
+
+fn saved_vise(tag: &str) -> (State, String) {
+    let mut state = state_with_vise(tag);
+    state.open_fixture_library_save(String::new());
+    state.save_fixtures_to_library(false);
+    let name = library_names(&state).remove(0);
+    (state, name)
+}
+
+#[test]
+fn a_good_fixture_insert_clears_the_row() {
+    let (mut state, name) = saved_vise("clear6300-insert");
+    state.open_fixture_library_insert(String::new());
+    state.fail(AREA, "fixture not inserted", "old reason");
+    state.pending.push_back(CommandKind::InsertFixtureFromLibrary { entry: name, setup: None, pos: [0.0; 3], rpy_deg: [0.0; 3] });
+    state.drain_actions();
+    assert!(state.fixture_lib.is_none(), "the insert worked");
+    assert!(state.issues_view.reasons.get(AREA).is_none(), "a good insert clears the row");
+}
+
+#[test]
+fn a_good_fixture_delete_clears_the_row() {
+    let (mut state, name) = saved_vise("clear6300-delete");
+    state.open_fixture_library_insert(String::new());
+    state.fail(AREA, "not deleted", "old reason");
+    state.delete_library_entry(&name);
+    assert!(state.issues_view.reasons.get(AREA).is_none(), "a good delete clears the row");
+}
+
+/// #6302: each "Placed by" option writes its own datum into the draft.
+#[test]
+fn each_placed_by_option_writes_its_own_datum() {
+    use camcraft_app::fixture_library::DatumChoice;
+    let mut state = state_with_vise("datum");
+    state.pending.push_back(CommandKind::FixtureLibrarySaveDialog(String::new()));
+    state.drain_actions();
+    let mut h = harness(state);
+    h.run();
+    let datum = |h: &Harness<'static, State>| match &h.state().fixture_lib {
+        Some(FixtureLibDialog::Save(d)) => d.datum,
+        other => panic!("save dialog open, got {other:?}"),
+    };
+    assert_eq!(datum(&h), DatumChoice::ModelOrigin, "the save dialog starts on the model origin");
+    h.pick_choice("Placed by", "Bottom centre");
+    assert_eq!(datum(&h), DatumChoice::BottomCentre, "Bottom centre");
+    h.pick_choice("Placed by", "Model origin");
+    assert_eq!(datum(&h), DatumChoice::ModelOrigin, "Model origin");
 }

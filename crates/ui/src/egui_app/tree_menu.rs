@@ -1,31 +1,61 @@
-//! The browser's operation menu (split from `panes`, #343): a right-click
-//! on an operation row - or on a setup's Operations row, for Paste - opens
-//! the verbs and the retype list; every row is one undoable command.
+//! The menu of an operation's Browser row (flow slice 10): the daily actions -
+//! edit, generate, simulate from here, duplicate, suppress, rename, change
+//! kind, move, delete - with the rest behind "More"; and the rows that a setup's
+//! menu adds at the end of its program. Each verb is one undoable command, or
+//! view state. The kit's Browser draws the menu (`NodeMenu::Items`,
+//! `browser_menu`); this file only says which rows there are and what each one
+//! queues.
 //! Provenance: our own port of the imgui tree menu (our code); no HSMWorks
 //! material consulted.
 
-use egui::{Rect, Sense, Ui, Vec2};
+use solidcraft_ui_kit::menu::Item;
 
-use camcraft_app::model;
-use camcraft_app::operation;
+use camcraft_app::{model, operation, program_entry};
 
 use crate::actions;
+use crate::op_draft::Mode;
 use crate::state::{CommandKind, State, TreeMenuTarget, UiTarget};
 
-use super::browser_tree::Leaf;
-use super::tree_entry;
-use super::theme::Tokens;
+use super::panes::{Cmd, table};
+use super::{browser_menu, sim_steps, tree_entry};
 
-/// The tree menu's verb rows, keyed past every kind ordinal.
+/// The tree menu's verbs, keyed past every kind ordinal (`tree_entry` has
+/// `MAX - 16` to `MAX - 21`).
+const MENU_EDIT: usize = usize::MAX - 32;
+const MENU_GENERATE: usize = usize::MAX - 33;
+const MENU_SIMULATE: usize = usize::MAX - 34;
+pub(super) const MENU_DUPLICATE: usize = usize::MAX - 35;
+const MENU_UP: usize = usize::MAX - 36;
+const MENU_DOWN: usize = usize::MAX - 37;
 const MENU_CLEAR: usize = usize::MAX;
-const MENU_DELETE: usize = usize::MAX - 1;
+pub(super) const MENU_DELETE: usize = usize::MAX - 1;
 const MENU_RENAME: usize = usize::MAX - 2;
 const MENU_COPY: usize = usize::MAX - 3;
-const MENU_PASTE: usize = usize::MAX - 4;
+pub(super) const MENU_PASTE: usize = usize::MAX - 4;
 /// #110: suppress / unsuppress, and the after-action row that steps
 /// through `AfterOperation::ALL`.
 const MENU_SUPPRESS: usize = usize::MAX - 5;
 const MENU_AFTER: usize = usize::MAX - 6;
+const MENU_SAVE_RECIPE: usize = usize::MAX - 7;
+const MENU_APPLY_RECIPE: usize = usize::MAX - 8;
+/// Item codes at or past this are verbs, below it are kind ordinals.
+const FIRST_VERB: usize = usize::MAX / 2;
+
+/// One menu row: a heading (`code` is `None`) or an item.
+pub(super) struct Line {
+    pub text: String,
+    pub on: bool,
+    pub code: Option<usize>,
+}
+
+impl Line {
+    fn head(text: &str) -> Self {
+        Self { text: text.to_owned(), on: false, code: None }
+    }
+    fn item(text: &str, on: bool, code: usize) -> Self {
+        Self { text: text.to_owned(), on, code: Some(code) }
+    }
+}
 
 /// The after-action row's text: what happens now; a click steps on.
 fn after_row_label(a: operation::AfterOperation) -> &'static str {
@@ -37,268 +67,228 @@ fn after_row_label(a: operation::AfterOperation) -> &'static str {
     }
 }
 
-/// The operation's retype menu (M9.1): what replaced the page's Type
-/// combo. Grouping is the retired combo's law restated once -
-/// `Section::ORDER` headers, `KindInfo::admits` hiding a section none
-/// of whose kinds the machine can run (M13.5 B: the lathe's Drilling
-/// header fronts the axial Drill alone, every other row of it dark),
-/// and the current kind's section staying listed even when the
-/// machine says no, so a mid-edit machine swap never erases the
-/// operation's own name. A kind row needs a second click before it queues
-/// `ChangeOperationKind` - one undo unit, the numbers carried by the
-/// one retype law below; a dark row is queued too, because the refusal
-/// belongs at the command door (`family_gate`), where it names itself
-/// on the status line - never a silent dead pixel. Hand-drawn like the
-/// ribbon's dropdowns (the panel is geometry, not a Widget): an Area
-/// at Foreground order, so a press on a row belongs to the row, never
-/// to the tree behind it; any other primary press closes it.
-pub(super) fn tree_menu(ui: &mut Ui, state: &mut State, pal: &Tokens, rect: Rect, leaves: &[Leaf]) {
-    let Some(target) = state.tree_menu.clone() else {
-        return;
-    };
-    // Models, tools and a setup's Fixtures node share the command menu.
-    if matches!(target, TreeMenuTarget::Model { .. } | TreeMenuTarget::Tool { .. } | TreeMenuTarget::Fixtures(_)) {
-        super::fixture_menu::fixture_menu(ui, state, pal, rect, leaves, &target);
-        return;
+/// The operation named by an operation target, if it still stands.
+fn op_of(state: &State, target: &TreeMenuTarget) -> Option<(String, camcraft_app::schema::Operation)> {
+    let TreeMenuTarget::Operation(name) = target else { return None };
+    let entity = model::find_by_name(&state.world, name)?;
+    Some((name.clone(), model::operation_of(&state.world, &entity)?))
+}
+
+/// The entry named by an entry target, if it still stands.
+fn entry_of(state: &State, target: &TreeMenuTarget) -> Option<(String, camcraft_app::schema::ProgramEntry)> {
+    let TreeMenuTarget::Entry(n) = target else { return None };
+    let entity = model::find_by_name(&state.world, n)?;
+    Some((n.clone(), camcraft_app::program_entry::entry_of(&state.world, &entity)?))
+}
+
+/// The rows of an entry's menu, or of what a setup's menu adds at the end of
+/// its program. Empty when the target no longer stands (the menu then closes).
+pub(super) fn lines(state: &State, target: &TreeMenuTarget) -> Vec<Line> {
+    if let Some((_, e)) = entry_of(state, target) {
+        return tree_entry::entry_lines(&e).into_iter().map(|(text, on, code)| Line { text: text.to_owned(), on, code }).collect();
     }
-    // A setup's Operations row anchors Paste: the active setup's (the
-    // menu's click activated it), else - for the frame its activation is
-    // still queued - the first one.
-    let active = camcraft_app::setup::active(&state.world).unwrap_or_default();
-    let row_ix = leaves.iter().position(|leaf| match (&target, leaf) {
-        (TreeMenuTarget::Operation(name), Leaf::Op(row)) => name == row,
-        (TreeMenuTarget::Operations, Leaf::SetupOps(setup)) => *setup == active,
-        (TreeMenuTarget::Entry(name), Leaf::Entry(row)) => name == row,
-        _ => false,
-    }).or_else(|| match target {
-        TreeMenuTarget::Operations => leaves.iter().position(|leaf| matches!(leaf, Leaf::SetupOps(_))),
-        TreeMenuTarget::Operation(_)
-        | TreeMenuTarget::Entry(_)
-        | TreeMenuTarget::Model { .. }
-        | TreeMenuTarget::Tool { .. }
-        | TreeMenuTarget::Fixtures(_) => None,
-    });
-    let Some(ix) = row_ix else {
-        state.tree_menu = None;
-        state.retype_confirm = None;
-        return;
-    };
-    // #155: a Pause / Home entry's own menu (gone - the menu closes).
-    let entry = match &target {
-        TreeMenuTarget::Entry(n) => {
-            let Some(e) = model::find_by_name(&state.world, n)
-                .and_then(|e| camcraft_app::program_entry::entry_of(&state.world, &e))
-            else {
-                state.tree_menu = None;
-                state.retype_confirm = None;
-                return;
-            };
-            Some((n.clone(), e))
-        }
-        _ => None,
-    };
-    let name = match &target {
-        TreeMenuTarget::Operation(name) => {
-            if model::find_by_name(&state.world, name)
-                .and_then(|entity| model::operation_of(&state.world, &entity))
-                .is_none()
-            {
-                state.tree_menu = None;
-                state.retype_confirm = None;
-                return;
-            }
-            Some(name.as_str())
-        }
-        TreeMenuTarget::Operations
-        | TreeMenuTarget::Entry(_)
-        | TreeMenuTarget::Model { .. }
-        | TreeMenuTarget::Tool { .. }
-        | TreeMenuTarget::Fixtures(_) => None,
-    };
-    let here = name.and_then(|name| model::find_by_name(&state.world, name))
-        .and_then(|entity| model::operation_of(&state.world, &entity))
-        .map(|op| op.params.kind().ordinal());
-    // #110: the op's suppression and after-action, for the menu rows.
-    let flow = name.and_then(|name| model::find_by_name(&state.world, name))
-        .and_then(|entity| model::operation_of(&state.world, &entity))
-        .map(|op| (op.suppressed, op.after));
-    // #388: an op's rows (its retype) read its own setup's machine, the
-    // one the retype gate judges; a new op joins the active setup.
-    let machine = match name.and_then(|name| model::find_by_name(&state.world, name))
-        .and_then(|entity| model::operation_of(&state.world, &entity))
-    {
-        Some(op) => camcraft_app::machine::kind_of_setup(&state.world, op.setup.as_deref()),
-        None => camcraft_app::machine::kind_of(&state.world),
-    };
-    // The rows: section headers and kinds, in registry order, read
-    // from the same taxonomy as the ribbon's cells - never a list.
-    let mut lines: Vec<(&'static str, bool, Option<usize>)> = Vec::new();
-    // The row's verbs first: clearing the generated path (keeps the
-    // operation) and deleting the operation are two different asks,
-    // and the menu names both - each one undoable command.
-    lines.push(("Operation", false, None));
-    if name.is_some() {
-        lines.push(("Rename operation", true, Some(MENU_RENAME)));
-        lines.push(("Copy operation", true, Some(MENU_COPY)));
+    if *target != TreeMenuTarget::Operations {
+        return Vec::new();
     }
-    lines.push(("Paste operation", state.operation_clipboard.is_some(), Some(MENU_PASTE)));
-    if name.is_some() {
-        lines.push(("Clear toolpath", true, Some(MENU_CLEAR)));
-        lines.push(("Delete operation (undoable)", true, Some(MENU_DELETE)));
-        // #110: beside the verbs, so they stay on screen however long
-        // the kind list below runs.
-        let suppressed = flow.is_some_and(|(s, _)| s);
-        lines.push((if suppressed { "Unsuppress operation" } else { "Suppress operation" }, true, Some(MENU_SUPPRESS)));
-        // One row that steps through the after-actions (a click is one
-        // undoable edit), so the menu grows by two rows, not six.
-        lines.push((after_row_label(flow.map_or(operation::AfterOperation::None, |(_, a)| a)), true, Some(MENU_AFTER)));
+    let mut lines = vec![
+        Line::head("Operation"),
+        Line::item("Paste operation", state.operation_clipboard.is_some(), MENU_PASTE),
+        Line::item("Apply Cut Recipe…", true, MENU_APPLY_RECIPE),
+    ];
+    // #155: a Pause / Home entry at the end of the setup.
+    lines.extend(tree_entry::add_lines().into_iter().filter_map(|(text, on, code)| code.map(|code| Line::item(text, on, code))));
+    lines
+}
+
+/// The menu of the operation `name` (flow design 2.3). The shortcuts are the
+/// ones that work on the selected row. Empty when the operation is gone.
+pub(super) fn op_items(state: &State, name: &str) -> Vec<Item> {
+    let Some((_, op)) = op_of(state, &TreeMenuTarget::Operation(name.to_owned())) else { return Vec::new() };
+    let item = |code: usize, text: &str| Item::action(&code.to_string(), text, "");
+    let keyed = |code: usize, text: &str, cmd: Cmd| item(code, text).key(&table::key_hint(cmd).unwrap_or_default());
+    let (above, below) = neighbours(state, name);
+    let because = |on: bool, why: &str| (!on).then(|| why.to_owned());
+    let has_path = model::find_by_name(&state.world, name).is_some_and(|e| model::has_toolpath(&state.world, &e));
+    let more = [
+        keyed(MENU_COPY, "Copy operation", Cmd::Copy),
+        keyed(MENU_PASTE, "Paste operation", Cmd::Paste).off_because(because(state.operation_clipboard.is_some(), "Copy an operation first")),
+        item(MENU_SAVE_RECIPE, "Save as Cut Recipe"),
+        item(MENU_CLEAR, "Clear toolpath").off_because(because(has_path, "Nothing generated yet")),
+        Item::sep(),
+        // #110: one row that steps through the after-actions.
+        item(MENU_AFTER, after_row_label(op.after)),
+    ];
+    // #155: a Pause / Home entry after this row.
+    let adds = tree_entry::add_lines().into_iter().filter_map(|(text, on, code)| Some(item(code?, text).on(on)));
+    vec![
+        item(MENU_EDIT, "Edit").key("Enter"),
+        keyed(MENU_GENERATE, "Generate", Cmd::Run),
+        item(MENU_SIMULATE, "Simulate from here").off_because(simulate_refusal(op.suppressed, has_path)),
+        Item::sep(),
+        item(MENU_DUPLICATE, "Duplicate"),
+        item(MENU_SUPPRESS, if op.suppressed { "Unsuppress" } else { "Suppress" }),
+        item(MENU_RENAME, "Rename").key("F2"),
+        Item::submenu("kinds", "Change kind…", "", kind_items(state, &op)),
+        Item::sep(),
+        item(MENU_UP, "Move up").off_because(because(above.is_some(), "This is the first row of the setup")),
+        item(MENU_DOWN, "Move down").off_because(because(below.is_some(), "This is the last row of the setup")),
+        Item::submenu("more", "More", "", more.into_iter().chain(adds).collect()),
+        Item::sep(),
+        Item { danger: true, ..keyed(MENU_DELETE, "Delete", Cmd::Delete) },
+    ]
+}
+
+/// Why the simulation cannot start at an operation.
+fn simulate_refusal(suppressed: bool, has_path: bool) -> Option<String> {
+    match (suppressed, has_path) {
+        (true, _) => Some("A suppressed operation is not in the program".to_owned()),
+        (false, false) => Some("Generate it first".to_owned()),
+        (false, true) => None,
     }
-    // #155: a Pause / Home entry after this row (a setup's: at its end),
-    // last of the verbs so every row above keeps its place.
-    lines.extend(tree_entry::add_lines());
-    let here_section = here.and_then(|index| operation::KindInfo::ALL.get(index).map(|k| k.section));
-    for s in operation::Section::ORDER.into_iter().filter(|_| name.is_some()) {
-        // The current kind's own section keeps every row (dark where
-        // the machine says no); any other section lists only what the
-        // door admits, and leaves the menu when that is nothing.
-        let rows = if here_section == Some(s) {
-            s.kinds()
-        } else {
-            s.kinds_for(machine)
-        };
+}
+
+/// The kinds that the operation can change to (M9.1), grouped by section
+/// (`Section::ORDER`; `KindInfo::admits` hides a section none of whose kinds
+/// the machine can run). The current kind's own section keeps every row, dark
+/// where the machine says no, so a machine swap never erases the operation's
+/// own name. A kind is a submenu whose confirming child queues
+/// `ChangeOperationKind` - one undo unit, the numbers carried by the one retype
+/// law. The command door (`family_gate`) still refuses what the machine does
+/// not admit, for any other path.
+fn kind_items(state: &State, op: &camcraft_app::schema::Operation) -> Vec<Item> {
+    // #388, #4487: the rows read the work kind of the operation's own setup,
+    // the one that the retype gate judges.
+    let machine = camcraft_app::part_in_spindle::work_kind(&state.world, op.setup.as_deref());
+    let here = op.params.kind().ordinal();
+    let here_section = operation::KindInfo::ALL.get(here).map(|k| k.section);
+    let mut out = Vec::new();
+    for s in operation::Section::ORDER {
+        let rows = if here_section == Some(s) { s.kinds() } else { s.kinds_for(machine) };
         if rows.is_empty() {
             continue;
         }
-        lines.push((s.label(), false, None));
+        out.push(Item::heading(s.label()));
         for i in rows {
-            if let Some(k) = operation::KindInfo::ALL.get(i) {
-                lines.push((k.label, k.admits(machine), Some(i)));
-            }
+            let Some(k) = operation::KindInfo::ALL.get(i) else { continue };
+            out.push(if i == here {
+                Item::action(&i.to_string(), &format!("{} (current)", k.label), "").on(false)
+            } else {
+                browser_menu::decision_item(&i.to_string(), k.label, &format!("Confirm change to {}", k.label), k.admits(machine), None)
+            });
         }
     }
-    if let Some((_, e)) = &entry {
-        lines = tree_entry::entry_lines(e);
+    out
+}
+
+/// The rows before and after `name` in the program of its setup.
+fn neighbours(state: &State, name: &str) -> (Option<String>, Option<String>) {
+    let w = &state.world;
+    let Some(setup) = model::find_by_name(w, name).map(|e| program_entry::effective_setup(w, &e)) else { return (None, None) };
+    let row: Vec<String> = program_entry::sequence(w).into_iter().filter(|(_, e)| program_entry::effective_setup(w, e) == setup).map(|(n, _)| n).collect();
+    let Some(at) = row.iter().position(|n| n == name) else { return (None, None) };
+    (at.checked_sub(1).and_then(|i| row.get(i)).cloned(), row.get(at.saturating_add(1)).cloned())
+}
+
+/// Start the rename of `name`: its page opens with the name in a field.
+pub(super) fn rename(state: &mut State, name: &str) {
+    let label = model::find_by_name(&state.world, name).map_or_else(|| name.to_owned(), |e| model::operation_label(&state.world, name, &e));
+    state.rename_draft = Some((name.to_owned(), label));
+    actions::target(state, UiTarget::Operation(name.to_owned()));
+}
+
+/// The simulation from the start of `name`, by the way of the ribbon's Simulate:
+/// a typed number ends first, the edits of the page are applied, and no path of
+/// older numbers plays.
+fn simulate_from(state: &mut State, name: &str) {
+    let again = name.to_owned();
+    if state.hold_for_typing(move |s| simulate_from(s, &again)) {
+        return;
     }
-    let g = pal.dropdown();
-    let (anchor, width) = g.tree_anchor(rect, ui.ctx().content_rect(), ix, pal.row_height);
-    let panel = Rect::from_min_size(
-        anchor,
-        Vec2::new(width, lines.len() as f32 * pal.row_height),
-    );
-    let mut chosen: Option<usize> = None;
-    egui::Area::new(ui.id().with(("tree-menu", ix)))
-        .fixed_pos(anchor)
-        .order(egui::Order::Foreground)
-        .movable(false)
-        .show(ui.ctx(), |ui| {
-            let p = ui.painter();
-            p.rect_filled(panel, pal.radius_menu, pal.ink);
-            p.rect_stroke(
-                panel,
-                pal.radius_menu,
-                egui::Stroke::new(1.0, pal.border),
-                egui::StrokeKind::Outside,
-            );
-            for (k, (label, runnable, item)) in lines.iter().enumerate() {
-                let r = Rect::from_min_size(
-                    egui::Pos2::new(anchor.x, anchor.y + k as f32 * pal.row_height),
-                    Vec2::new(width, pal.row_height),
-                );
-                let is_current = item.is_some_and(|i| Some(i) == here);
-                if is_current {
-                    p.rect_filled(r, 0.0, pal.selection_bg);
-                }
-                let sense = if item.is_some() { Sense::click() } else { Sense::hover() };
-                let resp = ui.interact(r, ui.id().with(("tree-menu-row", k)), sense);
-                if item.is_some() && resp.hovered() && !is_current {
-                    p.rect_filled(r, 0.0, pal.field_hover);
-                }
-                let armed = name.is_some_and(|name| state.retype_confirm.as_ref()
-                    .is_some_and(|(pending_name, pending_kind)|
-                        pending_name == name && *item == Some(*pending_kind)));
-                let text = if is_current {
-                    format!("{label} (current)")
-                } else if armed {
-                    format!("Confirm change to {label}")
-                } else {
-                    (*label).to_owned()
-                };
-                let (kind, live) = if item.is_some() {
-                    (egui::WidgetType::Button, *runnable && !is_current)
-                } else {
-                    (egui::WidgetType::Label, true)
-                };
-                resp.widget_info(|| egui::WidgetInfo::labeled(kind, live, &text));
-                p.text(
-                    r.left_center() + Vec2::new(g.pad_x, 0.0),
-                    egui::Align2::LEFT_CENTER,
-                    &text,
-                    egui::FontId::proportional(pal.font_row),
-                    match item {
-                        None => pal.text_dim,
-                        Some(_) if !runnable || is_current => pal.text_faint,
-                        Some(_) => pal.text,
-                    },
-                );
-                if item.is_some()
-                    && resp.clicked()
-                    && (*runnable || *item != Some(MENU_PASTE))
-                {
-                    chosen = *item;
-                }
-            }
-        });
-    if let Some(i) = chosen {
-        if let Some((n, e)) = &entry {
-            tree_entry::act(state, i, n, e);
-        } else if tree_entry::add(state, i, name) {
-            // queued: the add rows of an operation or a setup's list
-        } else if i == MENU_PASTE {
+    if state.page_before_mode(Mode::Simulate) {
+        play_from(state, name);
+    } else if state.op_page.then.is_some() {
+        state.op_page.from = Some(name.to_owned());
+    }
+}
+
+/// Open the simulation at the start of `name`, playing. View state.
+pub(crate) fn play_from(state: &mut State, name: &str) {
+    let label = model::find_by_name(&state.world, name).map(|e| model::operation_label(&state.world, name, &e));
+    let script = super::shell::cached_script(state);
+    let starts = sim_steps::cached_op_starts(state);
+    let named = |op: usize| script.op_name(op).is_some_and(|n| n == name || Some(n) == label.as_deref());
+    match starts.as_slice().iter().find(|(op, _)| named(*op)) {
+        Some(&(_, t)) => state.sim = Some(crate::state::Sim { t, ..crate::state::Sim::new() }),
+        None => *state.status = format!("{} is not in the simulation: it has no timed moves", label.as_deref().unwrap_or(name)),
+    }
+}
+
+/// A copy of `name` at the end of its setup, one undo step. The clipboard
+/// keeps what the user copied. The status line has the reason of Copy when it
+/// makes no copy.
+fn duplicate(state: &mut State, name: &str) {
+    let kept = state.operation_clipboard.take();
+    actions::copy_operation(state, name);
+    if state.operation_clipboard.is_some() {
+        actions::paste_operation(state);
+    }
+    state.operation_clipboard = kept;
+}
+
+/// Act on the item `code` of an operation, setup-Operations or entry menu:
+/// one undoable command.
+pub(super) fn act(ctx: &egui::Context, state: &mut State, target: &TreeMenuTarget, code: usize) {
+    if let Some((n, e)) = entry_of(state, target) {
+        tree_entry::act(state, code, &n, &e);
+        return;
+    }
+    let op = op_of(state, target);
+    if matches!(target, TreeMenuTarget::Operation(_) | TreeMenuTarget::Entry(_)) && op.is_none() {
+        return;
+    }
+    let name = op.as_ref().map(|(n, _)| n.as_str());
+    if tree_entry::add(state, code, name) {
+        // queued: the add rows of an operation or a setup's list
+    } else if code == MENU_PASTE {
+        // A dark Paste (nothing copied) queues nothing.
+        if state.operation_clipboard.is_some() {
             actions::paste_operation(state);
-        } else if let Some(name) = name {
-            if i == MENU_RENAME {
-                let label = model::find_by_name(&state.world, name)
-                    .map(|e| model::operation_label(&state.world, name, &e))
-                    .unwrap_or_else(|| name.to_owned());
-                state.rename_draft = Some((name.to_owned(), label));
-                actions::target(state, UiTarget::Operation(name.to_owned()));
-            } else if i == MENU_COPY {
-                actions::copy_operation(state, name);
-            } else if i == MENU_CLEAR {
-                state.pending.push_back(CommandKind::ClearToolpath(name.to_owned()));
-            } else if i == MENU_DELETE {
-                state.pending.push_back(CommandKind::DeleteOperation(name.to_owned()));
-            } else if i == MENU_SUPPRESS {
-                let suppressed = !flow.is_some_and(|(s, _)| s);
-                state.pending.push_back(CommandKind::SuppressOperation { name: name.to_owned(), suppressed });
-            } else if i == MENU_AFTER {
-                let all = operation::AfterOperation::ALL;
-                let now = flow.map_or(operation::AfterOperation::None, |(_, a)| a);
-                let k = all.iter().position(|a| *a == now).unwrap_or(0);
-                let after = all.get((k + 1) % all.len()).copied().unwrap_or_default();
-                state.pending.push_back(CommandKind::EditOperationAfter { name: name.to_owned(), after });
-            } else if Some(i) != here {
-                let choice = (name.to_owned(), i);
-                if state.retype_confirm.as_ref() == Some(&choice) {
-                    state.pending.push_back(CommandKind::ChangeOperationKind {
-                        name: name.to_owned(), kind: i,
-                    });
-                } else {
-                    state.retype_confirm = Some(choice);
-                    return;
+        }
+    } else if code == MENU_APPLY_RECIPE {
+        super::browser_pane::cut_recipe_dialog::open_apply(ctx, state);
+    } else if let Some((name, o)) = &op {
+        let name = name.clone();
+        match code {
+            // As a click on the row: its page, and the row selected.
+            MENU_EDIT => super::browser_pane::click(state, super::browser_tree::Leaf::Op(name)),
+            // The way of the page's own button: its unapplied edits go first.
+            MENU_GENERATE => state.pending.push_back(CommandKind::GenerateOperationDraft(name)),
+            MENU_SIMULATE => simulate_from(state, &name),
+            MENU_DUPLICATE => duplicate(state, &name),
+            MENU_UP | MENU_DOWN => {
+                let (above, below) = neighbours(state, &name);
+                let after = code == MENU_DOWN;
+                if let Some(target) = if after { below } else { above } {
+                    state.pending.push_back(CommandKind::ReorderOperation { name, target, after });
                 }
             }
+            MENU_RENAME => rename(state, &name),
+            MENU_COPY => actions::copy_operation(state, &name),
+            MENU_SAVE_RECIPE => super::browser_pane::cut_recipe_dialog::open_save(ctx, &name),
+            MENU_CLEAR => state.pending.push_back(CommandKind::ClearToolpath(name)),
+            MENU_DELETE => state.queue(CommandKind::DeleteOperation(name)),
+            MENU_SUPPRESS => state.pending.push_back(CommandKind::SuppressOperation { name, suppressed: !o.suppressed }),
+            MENU_AFTER => {
+                let all = operation::AfterOperation::ALL;
+                let k = all.iter().position(|a| *a == o.after).unwrap_or(0);
+                let after = all.get((k + 1) % all.len()).copied().unwrap_or_default();
+                state.pending.push_back(CommandKind::EditOperationAfter { name, after });
+            }
+            // The kit item is a submenu whose child confirms (`Line::confirm`).
+            kind if kind < FIRST_VERB && kind != o.params.kind().ordinal() => {
+                state.pending.push_back(CommandKind::ChangeOperationKind { name, kind });
+            }
+            _ => {}
         }
-        state.tree_menu = None;
-        state.retype_confirm = None;
-    } else if ui.input(|i| {
-        i.pointer.button_pressed(egui::PointerButton::Primary)
-            && i.pointer.hover_pos().is_none_or(|pos| !panel.contains(pos))
-    }) {
-        // The dropdowns' close law: a primary press that is nobody's
-        // row is the menu's - it never stacks and never stalks a
-        // document the user has moved on from.
-        state.tree_menu = None;
-        state.retype_confirm = None;
     }
 }

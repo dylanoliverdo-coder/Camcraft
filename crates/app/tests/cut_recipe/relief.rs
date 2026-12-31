@@ -27,6 +27,7 @@ fn relief_recipe(kind: OpType, global: CornerReliefKind, overrides: Vec<CornerRe
         tool: TOOL.into(),
         material: None,
         params,
+        spindle_rpm: None, open_feeds: Default::default(),
     }
 }
 

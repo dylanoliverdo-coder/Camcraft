@@ -2,7 +2,7 @@
 //! within a tolerance are one vertex, and facets link into bodies.
 //! Provenance: spatial hashing (Teschner et al., VMV 2003); union-find with
 //! path halving (Tarjan & van Leeuwen, JACM 1984). Our own code, moved out of
-//! `pick::winding` unchanged.
+//! `pick::winding`; #9200 made the tolerance a value of the welder.
 
 use std::collections::HashMap;
 
@@ -11,30 +11,35 @@ use crate::geometry::Triangle;
 /// Corners closer than this (mm) are one vertex: well under any machined
 /// feature, well over the seam drift of a tessellated STEP face pair (a
 /// shipped sample's seams differ by one 1 nm lattice step).
-const WELD_TOL_MM: f64 = 1e-4;
+pub(super) const WELD_TOL_MM: f64 = 1e-4;
 
 type Cell = (i64, i64, i64);
 
 /// Welded vertex ids by spatial hashing: a corner joins the first earlier
-/// corner within [`WELD_TOL_MM`] found in its own or a neighbouring cell
+/// corner within its tolerance found in its own or a neighbouring cell
 /// (cell size = the tolerance), so two copies of one seam vertex a
 /// rounding step apart weld whichever side of a cell wall they land on.
-#[derive(Default)]
 pub(super) struct Welder {
+    tol: f64,
     cells: HashMap<Cell, Vec<u32>>,
     pub(super) pts: Vec<[f64; 3]>,
 }
 
 impl Welder {
+    /// A welder that joins corners within `tol`, mm.
+    pub(super) fn with(tol: f64) -> Self {
+        Welder { tol, cells: HashMap::new(), pts: Vec::new() }
+    }
+
     /// The id of `p`, `None` for a non-finite or absurd coordinate (never
     /// saturated onto a neighbour) or when the id space is spent.
     fn id(&mut self, p: [f64; 3]) -> Option<u32> {
         let cell = |v: f64| {
-            let q = (v / WELD_TOL_MM).floor();
+            let q = (v / self.tol).floor();
             (q.is_finite() && (-9.0e18..=9.0e18).contains(&q)).then_some(q as i64)
         };
         let c = (cell(p[0])?, cell(p[1])?, cell(p[2])?);
-        let tol2 = WELD_TOL_MM * WELD_TOL_MM;
+        let tol2 = self.tol * self.tol;
         for dx in -1..=1_i64 {
             for dy in -1..=1_i64 {
                 for dz in -1..=1_i64 {

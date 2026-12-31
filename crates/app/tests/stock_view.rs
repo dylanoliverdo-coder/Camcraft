@@ -51,7 +51,7 @@ fn faced_doc(at: Point3, model_top: f64) -> (World, History) {
     let lo = Point3::new(at.x - HALF, at.y - HALF, 0.0);
     let hi = Point3::new(at.x + HALF, at.y + HALF, model_top);
     history.execute(&world, ImportModel::from_mesh("part", cube(lo, hi)));
-    let params = OpParams::Face { holes: Default::default(),
+    let params = OpParams::Face { floor_stock: 0.0, holes: Default::default(),
         tilt: None,
         stepover: 3.0,
         clearance_z: Height::fixed(25.0),
@@ -121,25 +121,86 @@ fn the_field_view_refuses_what_it_cannot_draw_by_name() {
     assert!(err.contains("turned off the machine axes"), "{err}");
 }
 
+type Tri = camcraft_app::geometry::Triangle;
+
+fn longest_edge(f: &[Tri]) -> f64 {
+    f.iter()
+        .flat_map(|t| [(t.a, t.b), (t.b, t.c), (t.c, t.a)])
+        .map(|(p, q)| ((p.x - q.x).powi(2) + (p.y - q.y).powi(2) + (p.z - q.z).powi(2)).sqrt())
+        .fold(0.0f64, f64::max)
+}
+
+fn area(f: &[Tri]) -> f64 {
+    f.iter()
+        .map(|t| {
+            let (u, w) = (t.b - t.a, t.c - t.a);
+            u.cross(w).dot(u.cross(w)).sqrt() * 0.5
+        })
+        .sum()
+}
+
+/// The field's parity law (#5967): every directed edge, by exact bits,
+/// is met once each way - closed, consistently wound, no T-junction.
+fn assert_closed_shell(f: &[Tri]) {
+    use std::collections::HashMap;
+    let key = |p: Point3| [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()];
+    let mut seen: HashMap<_, i32> = HashMap::new();
+    for t in f {
+        for (p, q) in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] {
+            *seen.entry((key(p), key(q))).or_default() += 1;
+        }
+    }
+    for (&(p, q), &n) in &seen {
+        assert_eq!(n, 1, "a directed edge used {n} times");
+        assert_eq!(seen.get(&(q, p)), Some(&1), "an edge without its twin: the shell opened");
+    }
+}
+
 #[test]
 fn subdivision_keeps_the_shell_and_bounds_the_edges() {
     let c = cube(Point3::ZERO, Point3::new(60.0, 60.0, 20.0));
     let s = subdivide(&c.facets, 0.25);
-    assert_eq!(s.len() % c.facets.len(), 0, "every facet splits into the same power of four");
     assert!(s.len() > c.facets.len(), "a 60 mm face at 0.25 mm cells must split");
-    let longest = s
-        .iter()
-        .flat_map(|t| [(t.a, t.b), (t.b, t.c), (t.c, t.a)])
-        .map(|(p, q)| ((p.x - q.x).powi(2) + (p.y - q.y).powi(2) + (p.z - q.z).powi(2)).sqrt())
-        .fold(0.0f64, f64::max);
+    let longest = longest_edge(&s);
     assert!(longest <= 32.0 * 0.25 + 1e-9, "edges bounded to 32 cells: {longest}");
-    let area = |f: &[camcraft_app::geometry::Triangle]| {
-        f.iter()
-            .map(|t| {
-                let (u, w) = (t.b - t.a, t.c - t.a);
-                u.cross(w).dot(u.cross(w)).sqrt() * 0.5
-            })
-            .sum::<f64>()
-    };
     assert!((area(&s) - area(&c.facets)).abs() < 1e-6, "subdivision changes no area");
+    assert_closed_shell(&c.facets);
+    assert_closed_shell(&s);
+}
+
+/// #5967: one long edge no longer splits every facet of the model. A
+/// 60 x 60 x 20 box beside a hundred 1 mm cubes at a 0.25 mm cell (an
+/// 8 mm limit): the box splits to the limit, the cubes pass whole.
+#[test]
+fn subdivision_splits_only_the_long_edges() {
+    let mut f = cube(Point3::ZERO, Point3::new(60.0, 60.0, 20.0)).facets.to_vec();
+    let boxed = f.len();
+    for k in 0..100 {
+        let (x, y) = (100.0 + 3.0 * f64::from(k % 10), 3.0 * f64::from(k / 10));
+        f.extend_from_slice(&cube(Point3::new(x, y, 0.0), Point3::new(x + 1.0, y + 1.0, 1.0)).facets);
+    }
+    let s = subdivide(&f, 0.25);
+    let small = |t: &&Tri| t.a.x >= 100.0 && t.b.x >= 100.0 && t.c.x >= 100.0;
+    let cubes: Vec<Tri> = s.iter().filter(small).cloned().collect();
+    assert_eq!(cubes.len(), f.len() - boxed, "the cubes' facets pass whole");
+    for (got, want) in cubes.iter().zip(&f[boxed..]) {
+        assert_eq!((got.a, got.b, got.c), (want.a, want.b, want.c), "a cube's facet changed");
+    }
+    let parts: Vec<Tri> = s.iter().filter(|t| !small(t)).cloned().collect();
+    let longest = longest_edge(&parts);
+    assert!(longest <= 8.0 + 1e-9, "the box's edges bounded to the 8 mm limit: {longest}");
+    assert!(longest > 4.0, "the box is not split past its need: {longest}");
+    assert!(s.len() < 20_000, "no uniform blow-up (it was 310,272): {}", s.len());
+    assert!((area(&s) - area(&f)).abs() < 1e-6, "subdivision changes no area");
+    assert_closed_shell(&s);
+}
+
+/// Degenerate cells refine nothing and never hang (#5967).
+#[test]
+fn subdivision_passes_a_bad_cell_through() {
+    let c = cube(Point3::ZERO, Point3::new(60.0, 60.0, 20.0));
+    for cell in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(subdivide(&c.facets, cell).len(), c.facets.len(), "cell {cell}");
+    }
+    assert!(subdivide(&[], 0.25).is_empty());
 }

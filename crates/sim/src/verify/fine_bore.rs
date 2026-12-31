@@ -54,8 +54,11 @@ pub(super) fn acquit(path: &Toolpath, tool_r: f64, bar_r: f64, warns: &mut Vec<W
 pub(super) fn stopped_rapids(path: &Toolpath, tool_r: f64, bar_r: f64) -> Vec<usize> {
     let mut v: Vec<usize> = Vec::new();
     for c in path.cycles.iter().filter(|c| c.kind == CycleKind::FineBore) {
-        if stays_in_its_kerf(path, c, tool_r, bar_r) {
-            v.extend((1..=3).filter_map(|k| c.first_move.checked_add(k)));
+        // #9651: the group may open with the rapid of no length at the
+        // anchor; the three stopped rapids are counted from the cut.
+        let Some(cut_at) = c.cut(&path.moves) else { continue };
+        if stays_in_its_kerf(path, c, cut_at, tool_r, bar_r) {
+            v.extend((1..=3).filter_map(|k| cut_at.checked_add(k)));
         }
     }
     v
@@ -63,10 +66,11 @@ pub(super) fn stopped_rapids(path: &Toolpath, tool_r: f64, bar_r: f64) -> Vec<us
 
 /// True when the cycle's group is exactly feed in, shift, rapid out, shift
 /// back, upright, and the shift leaves the stopped bar inside the feed
-/// in's own cylinder.
-fn stays_in_its_kerf(path: &Toolpath, c: &Cycle, tool_r: f64, bar_r: f64) -> bool {
-    let Some(end) = c.first_move.checked_add(4) else { return false };
-    let Some([cut, shift, out, back]) = path.moves.get(c.first_move..end) else { return false };
+/// in's own cylinder. `cut_at` is the index of the feed in ([`Cycle::cut`],
+/// #9651: past an opening rapid of no length).
+fn stays_in_its_kerf(path: &Toolpath, c: &Cycle, cut_at: usize, tool_r: f64, bar_r: f64) -> bool {
+    let Some(end) = cut_at.checked_add(4) else { return false };
+    let Some([cut, shift, out, back]) = path.moves.get(cut_at..end) else { return false };
     let upright = |m: &Move| m.axis.is_none() && m.rotary.is_none() && m.arc.is_none();
     if ![cut, shift, out, back].into_iter().all(upright) {
         return false;
@@ -137,7 +141,7 @@ mod tests {
                 entry_z: 10.0,
                 peck: 0.0,
                 dwell: 0.0,
-                first_move: 1,
+                first_move: 1, deep: None,
             }],
             notes: Vec::new(),
             comps: Vec::new(),
@@ -145,6 +149,7 @@ mod tests {
             probes: Vec::new(),
             breaks: Vec::new(),
             plasma: None,
+            skipped: 0, lost: Vec::new(),
         }
     }
 

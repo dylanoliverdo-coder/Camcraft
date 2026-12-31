@@ -1,12 +1,15 @@
 //! #2561 (second review of #2705): the two cuts beside a tab against the
-//! tab's core, not against "does it come nearer". Plane geometry: a tool
-//! disc of diameter `D` at a point `q` of a cut that starts at the tab end
-//! `E` takes, behind `E`, nothing that the end kerf (the disc at `E`) does
-//! not take while `q` is in the disc of radius `D` about `E` and runs away
-//! from `E`. From the first point where the cut leaves that disc, or turns
-//! back toward `E`, every later point is read against the tab line without
-//! its first and last `D / 2` (the parts that the two end kerfs take). A
-//! return run beside the tab at a constant distance is read too.
+//! tab's core, not against "does it come nearer". Plane geometry: while a
+//! point `q` of a cut that starts at the tab end `E` is in the disc of
+//! radius `D` about `E` and runs away from `E`, the tool disc of diameter
+//! `D` at `q` is not read. Behind `E` it takes at most the first `D / 2`
+//! of the core adjacent to the end kerf (the disc at `E`); the `W + D`
+//! window of `tab_bridge` includes it (#2768, third review of #2705). From
+//! the first point where the cut leaves that disc, or turns back toward
+//! `E`, every later point is read against the tab line without its first
+//! and last `D / 2` (the parts that the two end kerfs take). A return run
+//! beside the tab at a constant distance is read too. A NaN anywhere reads
+//! as a touch, and the caller holds the loop by name (#2768).
 
 use crate::geo2d::Point2;
 
@@ -151,3 +154,7 @@ fn inside(a: Point2, b: Point2, c: Point2, r: f64) -> Option<(f64, f64)> {
     let root = disc.sqrt();
     Some(((-qb - root) / (2.0 * qa), (-qb + root) / (2.0 * qa)))
 }
+
+#[cfg(test)]
+#[path = "tab_kerf_tests.rs"]
+mod tests;

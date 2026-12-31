@@ -51,6 +51,14 @@ impl<'a> Interpreter<'a> {
         check_point(line, "target point", p)
     }
 
+    /// Note the Z word of a block before its move (#9060): an absolute Z is a place of the tip,
+    /// an increment keeps the kind of the Z that it starts from.
+    pub(crate) fn note_z_word(&mut self, b: &DecodedBlock) {
+        if b.z.is_some() && self.modal.distance == DistanceMode::Absolute {
+            self.current.z_is_machine = false;
+        }
+    }
+
     /// Apply a work-offset word: move the cursor into the new frame by the frame rule.
     pub(crate) fn change_work_offset(&mut self, line: usize, next: WorkOffset) -> Result<(), GcodeError> {
         let prev = self.modal.work_offset;
@@ -58,8 +66,7 @@ impl<'a> Interpreter<'a> {
             return Ok(());
         }
         if self.has_moved() {
-            let refs = &self.options.references;
-            let (Some(o_prev), Some(o_next)) = (refs.wcs_origin(prev), refs.wcs_origin(next)) else {
+            let (Some(o_prev), Some(o_next)) = (self.frame_origin(prev), self.frame_origin(next)) else {
                 return Err(GcodeError::MissingReferencePosition {
                     line,
                     code: format!("G{} after motion in G{}", next.g_code(), prev.g_code()),
@@ -78,9 +85,7 @@ impl<'a> Interpreter<'a> {
 
     /// Machine origin of the active work offset, or a refusal naming `code`.
     fn active_origin(&self, line: usize, code: &str) -> Result<Point3, GcodeError> {
-        self.options
-            .references
-            .wcs_origin(self.modal.work_offset)
+        self.frame_origin(self.modal.work_offset)
             .ok_or_else(|| GcodeError::MissingReferencePosition {
                 line,
                 code: format!("{code} in G{}", self.modal.work_offset.g_code()),
@@ -108,6 +113,7 @@ impl<'a> Interpreter<'a> {
         )?;
         if b.x.is_some() || b.y.is_some() || b.z.is_some() {
             let inter = self.target_point(b, unit)?;
+            self.note_z_word(b);
             self.current.push_move(line, MoveKind::Rapid, inter, None);
             self.pos = inter;
             let final_pt = Point3::new(
@@ -115,9 +121,11 @@ impl<'a> Interpreter<'a> {
                 if b.y.is_some() { ref_wcs.y } else { self.pos.y },
                 if b.z.is_some() { ref_wcs.z } else { self.pos.z },
             );
+            self.current.z_is_machine |= b.z.is_some();
             self.current.push_move(line, MoveKind::Rapid, final_pt, None);
             self.pos = final_pt;
         } else {
+            self.current.z_is_machine = true;
             self.current.push_move(line, MoveKind::Rapid, ref_wcs, None);
             self.pos = ref_wcs;
         }
@@ -156,6 +164,7 @@ impl<'a> Interpreter<'a> {
                 z.map_or(self.pos.z, |v| v - org.z),
             ),
         )?;
+        self.current.z_is_machine |= z.is_some();
         self.current.push_move(line, kind, to, feed);
         self.pos = to;
         Ok(())

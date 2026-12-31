@@ -33,7 +33,8 @@
 //! asks. The overhead is read on a plane rounded UP to [`STEP`] - less
 //! of the part stands above a higher plane, so rounding only adds
 //! convictions. A mesh the solid reader cannot index, or a plane it
-//! cannot slice, fails closed: the column verdict stands.
+//! cannot slice, fails closed: the column verdict stands. A bar that lies has
+//! metal past its mesh: [`super::rapids_posed_bar`] asks about it (#9421).
 //!
 //! Provenance: the sampling bound is [`super::posed_steel`]'s; the
 //! modal pose rule RS-274's; swept-stack-against-solid is textbook
@@ -75,6 +76,21 @@ pub(super) fn leaning(pose: (Pose, Pose)) -> bool {
     lean(pose.0) || lean(pose.1)
 }
 
+/// A straight piece of a posed rapid: the tip from, the tip to, and the one pose.
+pub(super) type Piece = (Point3, Point3, [f64; 3]);
+
+/// The pieces that the stack is swept along: the whole move under its end pose,
+/// and - when the pose changes - the controller's intervals between the two.
+pub(super) fn pieces(m: &Move, pose: (Pose, Pose), cutter: &Cutter, chord_tol: f64) -> Vec<Piece> {
+    let reach = cutter.atoms().iter().map(|a| a.z1).fold(0.0, f64::max);
+    let last = pose.1.and_then(normalize_axis).unwrap_or([0.0, 0.0, 1.0]);
+    let mut all = vec![(m.from, m.to, last)];
+    if let Some((fa, fb)) = midpose::change(pose.0, pose.1) {
+        all.extend(midpose::intervals(m, fa, fb, reach, chord_tol).into_iter().map(|iv| (iv.p0, iv.p1, iv.am)));
+    }
+    all
+}
+
 /// The second reading of posed rapid `i`: `true` when the swept stack
 /// stands in rest material by the solid-aware reading above, so the
 /// column conviction holds; `false` when the mesh and the open-stock
@@ -100,13 +116,6 @@ pub(super) fn in_rest<'a>(
     let up = [0.0, 0.0, 1.0];
     let a0 = pose.0.and_then(normalize_axis).unwrap_or(up);
     let a1 = pose.1.and_then(normalize_axis).unwrap_or(up);
-    // The pieces the stack is swept along, each under one pose: the
-    // whole move under its end pose, and - when the pose changes -
-    // the controller's intervals between the two.
-    let mut pieces: Vec<(Point3, Point3, [f64; 3])> = vec![(m.from, m.to, a1)];
-    if let Some((fa, fb)) = midpose::change(pose.0, pose.1) {
-        pieces.extend(midpose::intervals(m, fa, fb, reach, cx.gouge_tol).into_iter().map(|iv| (iv.p0, iv.p1, iv.am)));
-    }
     // The part: the rapid starts where the cut ended, so it is granted
     // the cut's own budget (the finish tolerance where one is judged)
     // on top of the gouge tolerance.
@@ -115,9 +124,9 @@ pub(super) fn in_rest<'a>(
     let Some(index) = part.index.get_or_insert_with(|| SolidIndex::build(facets)).as_mut() else {
         return true; // unreadable mesh: fail closed
     };
-    for &(p0, p1, a) in &pieces {
+    for (p0, p1, a) in pieces(m, pose, cutter, cx.gouge_tol) {
         let fr = Frame::new(p0, Some(a).filter(|a| !is_upright(a)));
-        if index.hits(&fr, fr.local(p1), &atoms, allow, 0.0, &[], &[], &[]) {
+        if index.hits(&fr, fr.local(p1), &atoms, allow, 0.0, &[], &[], false, &[]) {
             return true;
         }
     }
@@ -153,7 +162,7 @@ fn open_stock(cx: &VerifyContext, rest: &Rest, p: Point3, upto: usize) -> bool {
     // The plane rounded UP to the ladder: less of the part stands
     // above a higher plane, so the rounding only adds convictions.
     let plane = (p.z / STEP).ceil() * STEP;
-    match rest.part_over(q, plane) {
+    match rest.part_over(q, plane, upto) {
         None => true,
         Some(true) => false,
         Some(false) => p.z < rest.surface_before(q, upto) - cx.z_tol,

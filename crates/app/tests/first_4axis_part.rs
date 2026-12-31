@@ -12,15 +12,15 @@
 //! Provenance: our own test over our own commands, machine file and post.
 //!
 //! Regenerate the project and the program after an intentional change:
-//! `WRITE_GOLDEN=1 cargo test -p camcraft-app --test first_4axis_part`
+//! `WRITE_GOLDEN=1 cargo test -p camcraft-app --test first_4axis_part the_first_4axis_part_posts_its_indexed_program`
 //!
 //! Gate map (M4.4): covers app::posting (post_setup, verification_gate),
 //! post::post (tormach.cps), app::operation (tilted Slot), app::project,
 //! app::machine (check_document).
 
 use camcraft_app::commands::{
-    AddTool, CreateOperation, GenerateOperation, History, ImportModel, LoadMachine, SelectPost,
-    SetStock, SetUnits,
+    AddTool, CreateOperation, CreateSetup, GenerateOperation, History, ImportModel, LoadMachine, SelectPost,
+    SetSetupWcsFromPivot, SetStock, SetUnits,
 };
 use camcraft_app::geo2d::Point2;
 use camcraft_app::cl::MoveKind;
@@ -107,14 +107,15 @@ fn slot(a: (f64, f64), b: (f64, f64), width: f64, depth: f64, stepdown: f64, fee
         tilt,
         extend_start: 0.0,
         extend_end: 0.0,
+        floor_radius: 0.0,
         picks: Default::default(),
     }
 }
 
-/// A flat 0.015" deep along the bar, one pass of the 1/4" tool with its
-/// centre from X-0.75 to X-0.25. `a` and `b` are the ends in the plane.
-fn flat(a: (f64, f64), b: (f64, f64), tilt: Option<Tilt>) -> OpParams {
-    slot(a, b, 0.25, 0.015, 0.015, 15.0, 4.0, tilt)
+/// One pass of the 1/4" tool along the bar, at a fixed height from the A axis.
+fn flat(start_x: f64, end_x: f64, height: f64, tilt: Option<Tilt>) -> OpParams {
+    let depth = 0.375 - height;
+    slot((start_x, 0.0), (end_x, 0.0), 0.25, depth, depth, 15.0, 4.0, tilt)
 }
 
 /// The document: machine, unit, post, stock, model, tools, the five ops.
@@ -124,7 +125,11 @@ fn build() -> World {
     h.execute(&world, ok(LoadMachine::builtin(&world, MACHINE), "machine"));
     h.execute(&world, ok(SetUnits::new(&world, Unit::Inches), "inch document"));
     h.execute(&world, ok(SelectPost::new(&world, PostRef::Named("Tormach PathPilot".into())), "post"));
-    h.execute(&world, ok(ImportModel::new(&repo(MODEL)), "model"));
+    // Embed the OBJ without a source link to this checkout.
+    let model_path = repo(MODEL);
+    let model_name = model_path.file_name().and_then(|name| name.to_str()).expect("the OBJ filename");
+    let model_bytes = std::fs::read(&model_path).expect("the model file");
+    h.execute(&world, ok(ImportModel::from_bytes(model_name, &model_bytes, None), "model"));
     // The box the round bar fits in: it touches the bar on the four faces
     // the job cuts, so each cut starts at the real surface.
     let stock = SetStock::new(
@@ -133,16 +138,18 @@ fn build() -> World {
         Location { pos: Point3::new(-STICK / 2.0, 0.0, -R), ..Location::default() },
     );
     h.execute(&world, ok(stock, "stock"));
+    // #5455: G54 Y0 Z0 is on the A centreline, so the WCS origin is on the pivot.
+    h.execute(&world, ok(CreateSetup::new(&world, None, None), "setup"));
+    h.execute(&world, ok(SetSetupWcsFromPivot::new(&world, "Setup1", Some([0.0; 3])), "pivot"));
     h.execute(&world, ok(AddTool::new(&world, "EM 1/4", tool(0.25, 0.75, 6000.0, 15.0)), "T1"));
     h.execute(&world, ok(AddTool::new(&world, "EM 1/8", tool(0.125, 0.375, 8000.0, 8.0)), "T2"));
-    let along = ((-0.75, 0.0), (-0.25, 0.0));
     let ops: [(&str, &str, OpParams); 5] = [
-        (OPS[0].0, "EM 1/4", flat(along.0, along.1, index(-90.0, 0.0))),
-        (OPS[1].0, "EM 1/4", flat(along.0, along.1, None)),
-        (OPS[2].0, "EM 1/4", flat(along.0, along.1, index(90.0, 0.0))),
+        (OPS[0].0, "EM 1/4", flat(-0.90, -0.40, 0.355, index(-90.0, 0.0))),
+        (OPS[1].0, "EM 1/4", flat(-0.75, -0.25, 0.360, None)),
+        (OPS[2].0, "EM 1/4", flat(-1.00, -0.60, 0.357, index(90.0, 0.0))),
         // The face underneath is tool axis A0 B180. Plane X stays along machine
-        // X (the A rotary axis), so all four flats use the same ends (#2133).
-        (OPS[3].0, "EM 1/4", flat(along.0, along.1, index(0.0, 180.0))),
+        // X, the A rotary axis (#2133).
+        (OPS[3].0, "EM 1/4", flat(-0.50, -0.20, 0.354, index(0.0, 180.0))),
         (OPS[4].0, "EM 1/8", slot((-0.5, -0.16), (-0.5, 0.16), 0.125, 0.030, 0.010, 8.0, 2.0, None)),
     ];
     for (name, t, p) in ops {
@@ -202,26 +209,39 @@ fn the_first_4axis_part_posts_its_indexed_program() {
     assert_eq!(lines.last().copied(), Some("M30"), "{nc}");
 }
 
-/// The four flats are the same cut in each face's own frame: after its
-/// index, each one posts the same X Y Z lines. This is what "3+1" means,
-/// and it holds the guide's statement about the plane X and Y of the face
-/// underneath (A0 B180).
+/// Each index posts the X span and Z height of its own face in the model.
+/// The top of stock and clearance are measured along the indexed tool axis.
 #[test]
-fn each_flat_posts_the_same_cut_after_its_index() {
+fn each_flat_posts_its_own_cut_after_its_index() {
     let nc = post(&build(), "flats");
     let sections: Vec<&str> = nc.split("(OPERATION: ").skip(1).collect();
     assert_eq!(sections.len(), 5, "{nc}");
-    let cut = |s: &str| -> Vec<String> {
-        s.lines().skip_while(|l| !l.starts_with("G0 A")).skip(1).filter(|l| l.starts_with("G1 ")).map(str::to_owned).collect()
-    };
-    let first = cut(sections[0]);
-    // The stock top is the bar's skin, so Top Z is no level (#2004): one
-    // plunge and one pass, both at the flat.
-    assert_eq!(first.len(), 2, "a plunge and a pass at the flat: {first:?}");
-    assert!(first.iter().all(|l| l.contains(" Z0.36 ")), "no pass at the skin: {first:?}");
-    for (i, s) in sections.iter().enumerate().take(4) {
-        assert!(s.starts_with(OPS[i].0), "section {i} is {}", OPS[i].0);
-        assert_eq!(cut(s), first, "{} cuts as {} does", OPS[i].0, OPS[0].0);
+    let flat_dimensions = [
+        ("-0.9", "-0.4", "0.355"),
+        ("-0.75", "-0.25", "0.36"),
+        ("-1", "-0.6", "0.357"),
+        ("-0.5", "-0.2", "0.354"),
+    ];
+    for (i, (start, end, height)) in flat_dimensions.into_iter().enumerate() {
+        let (name, index_word) = OPS[i];
+        let section = sections[i];
+        assert!(section.starts_with(name), "section {i} is {name}");
+        let mut lines = section.lines().skip_while(|line| !line.starts_with("G0 A"));
+        assert_eq!(lines.next(), Some(index_word));
+        let moves: Vec<_> = lines.collect();
+        for x in [start, end] {
+            assert!(
+                moves.contains(&format!("G0 X{x} Y0 Z0.875").as_str()),
+                "{name}: missing clearance at X{x}: {moves:?}"
+            );
+        }
+        // One plunge and one pass, both at the flat. The stock top is no level (#2004).
+        let cuts: Vec<_> = moves.into_iter().filter(|line| line.starts_with("G1 ")).collect();
+        assert_eq!(
+            cuts,
+            [format!("G1 X{start} Y0 Z{height} F4"), format!("G1 X{end} Y0 Z{height} F15")],
+            "{name}"
+        );
     }
     let under = index(0.0, 180.0).and_then(|t| t.frame()).expect("the A0 B180 frame");
     let p = under.to_local(Point3::new(-0.75 * IN, 0.0, -R));
@@ -238,6 +258,9 @@ fn the_committed_project_posts_the_committed_program() {
     ).expect("example JSON");
     assert!(file["version"].as_u64().unwrap() >= 65,
         "version-64 readers must refuse the explicit tilt basis");
+    let stored_model = file["entities"].as_array().expect("project entities").iter()
+        .find(|entity| entity["name"] == "first-4axis-part").expect("the stored model");
+    assert!(stored_model.get("source").is_none(), "the example must embed the model without a source link");
     let world = camcraft_app::world::new_world();
     let notes = ok(project::load_noted(&world, &repo(PROJECT)), "load the example project");
     assert!(notes.is_empty(), "the example loads without migration notes: {notes:?}");
@@ -319,10 +342,10 @@ fn the_model_is_the_bar_as_the_program_cuts_it() {
         let t = [0.0, -n[2], n[1]];
         let on_face: Vec<_> = cuts.iter().filter(|c| dot(c.0, n) > 0.999_999).collect();
         assert!(!on_face.is_empty(), "face {n:?} has a cut");
-        // The plan of the face: X from -1.0" to 0, 0.2" to each side, in 0.0125" steps.
-        for i in 0..=80 {
+        // The plan of the face: X from -1.25" to 0, 0.2" to each side, in 0.0125" steps.
+        for i in 0..=100 {
             for j in -16..=16 {
-                let (x, s) = (-IN + 0.0125 * IN * f64::from(i), 0.0125 * IN * f64::from(j));
+                let (x, s) = ((-1.25 + 0.0125 * f64::from(i)) * IN, 0.0125 * IN * f64::from(j));
                 let mut want = (R * R - s * s).sqrt();
                 let mut near_wall = false;
                 for (_, from, to, radius) in &on_face {

@@ -9,6 +9,16 @@
 
 use super::fields::*;
 
+#[path = "thread_library_page.rs"]
+mod thread_library_page;
+#[cfg(test)]
+#[path = "thread_library_tests.rs"]
+mod thread_library_tests;
+
+/// The state word of a Threading pitch that its insert is as wide as or wider
+/// than (#6383). Generate refuses that pair.
+pub(super) const THREAD_TOO_WIDE: &str = "Insert too wide";
+
 pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut Cx<'_>) {
     let (u, tab, op_ctx) = (cx.u, cx.tab, cx.op_ctx);
     let _ = (u, tab, op_ctx);
@@ -30,7 +40,9 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
             feed,
             plunge_feed,
             infeed_plan,
-            hand, picks: _,
+            hand,
+            thread_spec,
+            picks: _,
         } => {
             if tab == SEC_HEIGHTS {
                 height_editor(
@@ -55,20 +67,15 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
             if tab == SEC_PASSES {
                 prop_row(ui, "Tolerance", |ui| num(ui, u, tolerance));
                 hint(ui, "the chord budget the helix settles at, and the play the verdict measures between insert and modeled flank");
-                prop_row(ui, "Pitch", |ui| num(ui, u, pitch));
-                hint(ui, "axis travel per turn - the thread's own number, and the lattice the passes walk along");
-                prop_row(ui, "Depth", |ui| num(ui, u, depth));
-                hint(ui, "radial depth of the groove, crest to root - the deepest rung stands this far under the turned skin");
+                thread_library_page::rows(ui, u, pitch, depth, *tolerance, thread_spec, cx.tool);
                 prop_row(ui, "Infeed", |ui| num(ui, u, infeed));
                 hint(ui, "radial growth per pass of the growing wave; the last pass reaches full depth and the turns between them are the spring pass");
                 super::thread_infeed_page::rows(ui, u, infeed_plan);
                 // #629: the hand, by name. The draft takes the pick;
                 // Apply rides EditOperationParams, so it undoes.
-                // The row lays right to left: Left first reads "Right
-                // hand  Left hand" on screen.
                 prop_row(ui, "Hand", |ui| {
-                    ui.radio_value(hand, camcraft_app::cl::ThreadHand::Left, "Left hand");
-                    ui.radio_value(hand, camcraft_app::cl::ThreadHand::Right, "Right hand");
+                    use camcraft_app::cl::ThreadHand;
+                    kit_segments(ui, "Hand", hand, &[Seg::new(ThreadHand::Right, "Right hand"), Seg::new(ThreadHand::Left, "Left hand")], Look::Fill);
                 });
                 hint(ui, "the way the thread winds - every pass runs toward the chuck; right hand posts under M03, left hand under M04 with the insert mounted for reverse rotation");
             }
@@ -218,7 +225,9 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
                 hint(ui, "what the last rung stands off the skin for the finishing rides to share out");
                 let mut n = f64::from(*passes);
                 prop_row(ui, "Finishing passes", |ui| num_plain(ui, &mut n));
-                *passes = n.clamp(1.0, 64.0).round().max(1.0) as u32;
+                if n != f64::from(*passes) {
+                    *passes = n.clamp(1.0, 64.0).round() as u32;
+                }
                 hint(ui, "spring passes after the rough - each removes about half of what the last sprang back; the last one is the profile finish itself");
             }
             if tab == SEC_FEEDS {

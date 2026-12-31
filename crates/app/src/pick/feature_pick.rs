@@ -22,8 +22,9 @@ use crate::model;
 use crate::operation::FeatureSel;
 use crate::schema::Location;
 
-use super::feature_graph::{FeatureGraph, FeaturePoint, feature_graph_shared};
-use super::ray_triangle;
+use super::feature_graph::{FeatureGraph, FeaturePoint, feature_graph_shared_in};
+use super::source_partition::SourcePartition;
+use super::{ray_index, ray_triangle};
 
 /// How the view casts rays: perspective sight lines meet at the ray's
 /// origin (the eye); orthographic sight lines are all parallel to `dir`.
@@ -125,7 +126,14 @@ impl PickBody {
     /// the facet allocation, so a per-frame call never re-hashes a mesh).
     #[must_use]
     pub fn new(name: &str, tris: Arc<[Triangle]>, pose: Location) -> PickBody {
-        let graph = feature_graph_shared(&tris);
+        PickBody::sourced(name, tris, pose, None)
+    }
+
+    /// [`PickBody::new`] whose facets came from known source faces
+    /// (#6582): their boundaries are edges too.
+    #[must_use]
+    pub fn sourced(name: &str, tris: Arc<[Triangle]>, pose: Location, part: Option<&SourcePartition>) -> PickBody {
+        let graph = feature_graph_shared_in(&tris, part);
         PickBody { name: name.to_string(), tris, graph, pose, stock: false }
     }
 }
@@ -206,7 +214,7 @@ pub(super) fn occluded(bodies: &[PickBody], own: usize, ray: &PickRay, d: [f64; 
         let dir = p_l - e_l;
         e_l.is_finite()
             && dir.is_finite()
-            && b.tris.iter().any(|t| ray_triangle(*t, e_l, dir).is_some_and(|hit| hit < cut))
+            && ray_index::facets(&b.tris, e_l, dir).any(|(_, t)| ray_triangle(*t, e_l, dir).is_some_and(|hit| hit < cut))
     })
 }
 
@@ -238,7 +246,7 @@ fn front_hit(bodies: &[PickBody], o: [f64; 3], d: [f64; 3]) -> Option<(usize, us
             continue;
         }
         let best = if b.stock { &mut stock } else { &mut model };
-        for (fi, t) in b.tris.iter().enumerate() {
+        for (fi, t) in ray_index::facets(&b.tris, o_l, d_l) {
             if let Some(hit) = ray_triangle(*t, o_l, d_l)
                 && best.is_none_or(|(_, _, bt)| hit < bt)
             {
@@ -279,7 +287,7 @@ pub fn pick_bodies(bodies: &[PickBody], q: &PickQuery) -> Option<FeaturePick> {
     for (bi, b) in bodies.iter().enumerate() {
         let g = &b.graph;
         if q.kinds.points {
-            for p in &g.points {
+            for p in ray_index::features(b, o, d, &reach, 0).filter_map(|i| g.points.get(i)) {
                 let w = world_of(b, p.at);
                 if let Some((depth, perp)) = keep(w) {
                     tiers[0].push((perp, depth, bi, PickTarget::Point(*p), w));
@@ -287,7 +295,7 @@ pub fn pick_bodies(bodies: &[PickBody], q: &PickQuery) -> Option<FeaturePick> {
             }
         }
         if q.kinds.centres {
-            for (k, a) in g.arcs.iter().enumerate() {
+            for (k, a) in ray_index::features(b, o, d, &reach, 1).filter_map(|i| g.arcs.get(i).map(|a| (i, a))) {
                 let w = world_of(b, a.centre);
                 if let Some((depth, perp)) = keep(w) {
                     tiers[1].push((perp, depth, bi, PickTarget::Centre { arc: k }, w));
@@ -295,7 +303,7 @@ pub fn pick_bodies(bodies: &[PickBody], q: &PickQuery) -> Option<FeaturePick> {
             }
         }
         if q.kinds.edges {
-            for &ei in &g.edges {
+            for &ei in ray_index::features(b, o, d, &reach, 2).filter_map(|i| g.edges.get(i)) {
                 let Some((a, z)) = g.edge_ends(ei) else { continue };
                 let w = segment_near_ray(o, d, world_of(b, a), world_of(b, z));
                 if let Some((depth, perp)) = keep(w) {
@@ -351,7 +359,8 @@ pub fn pick_bodies_of(world: &World, skip: impl Fn(&str) -> bool) -> Vec<PickBod
         }
         let Some(tris) = model::facets_of(world, &entity) else { continue };
         let pose = crate::setup_align::view_pose(world, &entity).unwrap_or_default();
-        let mut body = PickBody::new(&name, tris, pose);
+        let part = super::source_partition(world, &entity);
+        let mut body = PickBody::sourced(&name, tris, pose, part.as_ref());
         body.stock = stock;
         out.push(body);
     }

@@ -73,19 +73,20 @@ fn pick(st: &State, edge: bool) -> GeoSel {
 }
 
 #[test]
-fn the_wcs_page_shows_the_feature_pick_group_by_the_work_offset_and_the_setup_page_does_not() {
+fn the_work_zero_group_has_the_feature_picks_once() {
     let _g = snapshot_guard();
     let mut h = wcs_harness();
-    open(&mut h, UiTarget::SetupNode("Setup1".into(), SetupPage::Settings));
-    assert_eq!(count(&h, GROUP), 0, "the Setup page has no feature-pick group");
-    assert_eq!(count(&h, "Pick Z axis"), 0, "the Setup page has no Pick for WCS");
+    open(&mut h, UiTarget::SetupNode("Setup1".into(), SetupPage::Fixtures));
+    assert_eq!(count(&h, GROUP), 0, "a folded Work zero group has no feature picks");
+    assert_eq!(count(&h, "Pick Z axis"), 0);
     open(&mut h, UiTarget::Wcs);
     assert_eq!(count(&h, GROUP), 1, "the WCS page has the group");
     assert_eq!(count(&h, "Pick Z axis"), 1, "and its Pick for WCS button");
     let g = top(&h, GROUP);
-    assert!(h.query_all_by_label("Anchor on").map(|n| n.rect().top()).fold(f32::MIN, f32::max) < g, "the picks follow the origin, turns and anchor groups");
-    assert!(g < top(&h, crate::egui_app::wcs_page::OFFSET_GROUP), "the picks sit just above the work offset");
-    assert!(top(&h, "Pick Z axis") > g && top(&h, "Pick Z axis") < top(&h, crate::egui_app::wcs_page::OFFSET_GROUP), "the button sits inside its group");
+    assert!(h.query_all_by_label("Anchor on").map(|n| n.rect().top()).fold(f32::MIN, f32::max) < g, "the picks follow the choice of the point");
+    assert!(top(&h, crate::egui_app::setup_settings_page::ORIENTATION) < g, "how the part sits comes first");
+    let next = top(&h, "Origin and orientation");
+    assert!(top(&h, "Pick Z axis") > g && top(&h, "Pick Z axis") < next, "the button sits inside its group");
 }
 
 #[test]

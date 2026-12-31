@@ -83,6 +83,67 @@ material the earlier ones left:
 Because of this, moving an operation can change what another one does. After
 a reorder, regenerate the operations after it and check the result.
 
+### One piece has one material
+
+**Material** in the **Stock** group states what the stock of the
+setup is made of. Where the stock states none and the document does, the field
+shows that one with the word "(document)". The material picks the speeds and feeds of the tools.
+
+A setup that takes what the setup before it leaves behind cuts the same piece
+of metal. A new setup, or a copy of a setup, that holds the part in the same
+way cuts that piece too, as long as nobody picked its stock source: the
+simulation brings the material in as the last cut before it left it, also past
+an empty setup. The size and the place of the stock do not matter for this. A
+first blank that nothing cuts is not on the piece.
+
+If the two state different materials, one of them has the speeds of the wrong
+metal, so the post is held. The Issues card then has a row, for example "One
+piece, two materials: Setup1 says Mild steel, Setup2 says Brass."
+A row shows "(document)" where the document states the material. Choose one
+answer:
+
+- **Mild steel for both** or **Brass for both** states that material on each
+  stock of the piece that has another one. With three setups or more, the
+  buttons say **for all**.
+- **Setup2 has its own stock** is for another part in Setup2. A click on **Its
+  own stock** in the **Stock** group does the same, also where that line is
+  marked already because it is in force. With three parts, do this for each
+  later part. Then generate the operations of the setup again.
+
+For a setup in the same hold, a line under that choice says what is the case:
+"The part of 'Setup1' stays where it is." or "Another part than in 'Setup1'."
+Click **Its own stock** for another part of the same material too, because the
+checks below need it.
+
+The pick says that another part lies there, also in the same hold. The material
+is not compared with the setups before, and rest operations read the whole own
+stock, so they can cut more. The simulation still shows the part as the earlier
+setup cut it. So two more checks hold the post after the pick:
+
+- **Probe work offset** expects the height that the earlier cut left. On another
+  part it sets a wrong Z, so the post is held where the other part has
+  another height, also in a later setup of that hold. If it is the same part,
+  pick **What Setup1 leaves behind**. If it is another part, or if you set the
+  stock of that setup by hand, turn **Probe work offset** off in that setup.
+- A fixture that is drawn inside the own stock is refused, as in a first setup.
+
+Each answer is one undo step and changes only the setups of the piece. The row
+goes when the setups agree. A setup without a cut does not hold the post, but
+the material of the first setup counts always. A probe is no cut. A setup
+without a stock of its own reads the material of the document: **Check stock** opens its stock, so that
+you can set one and state the material there.
+
+If a setup states no material and another setup of the piece does, the post is
+not held. A review row says that the tools do not take their numbers for that
+material, and **Mild steel for Setup2** states it there.
+
+While the post is held, the Stock group of the two setups has a mark, and a
+line under the material names the other setup and its material.
+
+A project that you saved before can be held now, when two of its setups state
+different materials for one piece. Read the speeds, choose the material that is
+in the machine, and post again.
+
 ### Refusals that depend on order
 
 CamCraft refuses rather than cut a bad program (see
@@ -95,13 +156,28 @@ point:
   stock (a collision)". Because the check reads the earlier operations' stock,
   moving the drill after a pocket that lowered the surface can clear it, and
   moving it before the pocket can bring it back.
+- A shank or holder that stands in air, because an earlier operation of the
+  setup cleared the material there, is not convicted. CamCraft re-reads each
+  shank or holder conviction against what the earlier operations left
+  standing, as it does for rapids and plunges. A conviction stands for a
+  rapid, a leaning move and the first move of a cycle, and wherever the
+  earlier material cannot be read. A holder over material that is still
+  standing is still refused.
 - A tap is judged at its thread core. A tap whose pitch is too coarse to
   leave a core is refused by name ("tap leaves no thread core").
 
-Checks that look at the order itself (for example, refusing to thread mill a
-hole the program has not yet drilled) are not part of this release. Until
-they land, sequence spot, drill, then thread or tap yourself, and use the
+The order is judged too. A tap or a thread mill is read against the stock
+that the program ahead of it leaves: a hole that no earlier operation of
+the setup opened deep enough is refused by name ("the hole at (x, y) is not
+drilled yet"). Sequence spot, drill, then thread or tap, and use the
 simulation to confirm.
+
+A through hole can run out into open air below the part. When the drill
+went through a lug into a gap, such as the gap between the two lugs of a
+clevis or the air under an overhang, the tap or thread mill may run down
+into that gap. The check reads the material that the earlier operations
+really left over the hole, not only the top surface. Stock that no drill
+opened is still refused.
 
 ### The simulation as the check
 

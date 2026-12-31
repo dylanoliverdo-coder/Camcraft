@@ -12,7 +12,8 @@
 
 use crate::cutter_profile::{AGREE, parametric};
 use crate::spun::{MIN_SEGMENT, SpunPoint};
-use crate::tools::Tool;
+use crate::tools::{Tool, ToolKind};
+use crate::undercut::Undercut;
 
 /// Do `a` and `b` state the same cutter outline (every number
 /// `Tool::profile` draws the cutter, neck and shank from)?
@@ -29,9 +30,10 @@ pub fn same_shape(a: &Tool, b: &Tool) -> bool {
 /// `new`'s: the tip within the flutes regenerated from `new`'s kind and
 /// numbers; every point drawn above the old flute top moved by the
 /// flute-length change, the shank top moved to the new one, the stated
-/// shank radius following the new shank, and anything wider than the
-/// new shank clamped to it. Unchanged when the shape numbers are; the
-/// numbers' own outline when nothing above the flutes can be found.
+/// shank radius following the new shank. A T-slot neck below the shank
+/// top can reach the new head radius. Other necks must fit the new
+/// shank. Unchanged when the shape numbers are. When no outline above
+/// the flutes can be found, use the outline drawn from the new numbers.
 #[must_use]
 pub fn refit(old: &Tool, new: &Tool, points: &[SpunPoint]) -> Vec<SpunPoint> {
     if same_shape(old, new) {
@@ -47,10 +49,18 @@ pub fn refit(old: &Tool, new: &Tool, points: &[SpunPoint]) -> Vec<SpunPoint> {
     let (top0, top1) = (zc0 + old.shank_len.max(0.0), zc1 + new.shank_len.max(0.0));
     let (sr0, sr1) = (old.shank_d.max(0.0) * 0.5, new.shank_d.max(0.0) * 0.5);
     let r1 = new.diameter.max(0.0) * 0.5;
+    let wide_neck = new.kind == ToolKind::TSlot && Undercut::of(new).is_some();
+    let old_end = if wide_neck { points.last().map_or(top0, |p| p.z) } else { top0 - AGREE };
     for p in above {
-        let z = if p.z >= top0 - AGREE { top1 } else { p.z + (zc1 - zc0) };
+        let z = if p.z >= old_end { top1 } else { p.z + (zc1 - zc0) };
         let r = if p.r > AGREE && (p.r - sr0).abs() <= AGREE { sr1 } else { p.r };
-        let limit = if z > zc1 + AGREE { sr1 } else { r1.max(sr1) };
+        let limit = if wide_neck && z >= top1 {
+            sr1
+        } else if wide_neck || z <= zc1 + AGREE {
+            r1.max(sr1)
+        } else {
+            sr1
+        };
         if r > limit + AGREE {
             // Clamped: the arc into and out of this point no longer
             // fits its chord, so both segments go straight.
@@ -153,7 +163,8 @@ fn tip_of(tool: &Tool) -> Option<Vec<SpunPoint>> {
 /// tip keeps).
 fn above_flutes<'a>(old: &Tool, points: &'a [SpunPoint]) -> Option<(&'a [SpunPoint], f64)> {
     let (zc, r) = (old.flute_len.max(0.0), old.diameter.max(0.0) * 0.5);
-    let k = points.iter().rposition(|p| p.z <= zc + AGREE)?;
+    let cutoff = if old.kind == ToolKind::TSlot { zc } else { zc + AGREE };
+    let k = points.iter().rposition(|p| p.z <= cutoff)?;
     let p = points.get(k)?;
     if (p.r - r).abs() > AGREE { Some((points.get(k..)?, 0.0)) } else { Some((points.get(k + 1..)?, p.arc)) }
 }

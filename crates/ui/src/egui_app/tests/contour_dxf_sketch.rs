@@ -1,10 +1,10 @@
-//! #1864: `egui_kittest::Harness` shell test for DXF sketch layer picking
+//! #1864: `crate::egui_app::test_harness::Harness` shell test for DXF sketch layer picking
 //! and `mill2d_page` per-chain overrides driving `GenerateOperation` to `OpStatus::Ok`.
 //!
 //! Provenance: our own page harness test; no vendor material consulted.
 
 use camcraft_app::commands::{DxfOptions, ImportDxf};
-use camcraft_app::operation::{self, GeoSel, HeightReference, OpStatus};
+use camcraft_app::operation::{self, ChainOverride, ChainSide, GeoSel, HeightReference, OpStatus};
 use camcraft_app::stock::StockShape;
 use camcraft_app::tools::catalog;
 
@@ -56,6 +56,10 @@ fn sketch_shell() -> ShellUi {
     state.pending.push_back(CommandKind::Select(Some("Contour1".into())));
     state.drain_actions();
     state.sync_ops_ui();
+    // #5229: a card keeps its width in points, not a share of the window;
+    // the per-chain rows want the wide Properties card that the old share
+    // gave at this window size, so the user widens it by its handle.
+    sh.dock.set_width(&Tab::Properties, 560.0);
     sh
 }
 
@@ -87,10 +91,14 @@ fn geo_page_layer_picker_and_mill2d_per_chain_overrides_work_and_generate() {
     };
     assert!(has_reverse, "clicking Reverse checkbox should set per-chain reverse override");
 
-    // Apply draft and generate: operation should become OpStatus::Ok.
+    // Apply draft and generate: operation should become OpStatus::Ok. The drawing has an open
+    // line, so Auto asks and the row states the side of the hole (#9675).
     let target = harness.state().state.op_ui.name.clone();
-    let edited = harness.state().state.op_ui.params.clone();
     let st = &mut harness.state_mut().state;
+    if let OpParams::Contour { chain_overrides, .. } = &mut st.op_ui.params {
+        chain_overrides[0].side = Some(ChainSide::Inside);
+    }
+    let edited = st.op_ui.params.clone();
     st.pending.push_back(CommandKind::EditOperationParams { name: target.clone(), params: edited });
     st.pending.push_back(CommandKind::GenerateOperation(target.clone()));
     st.drain_actions();
@@ -100,9 +108,9 @@ fn geo_page_layer_picker_and_mill2d_per_chain_overrides_work_and_generate() {
     assert_eq!(
         op_status,
         OpStatus::Ok,
-        "expected OpStatus::Ok, got {:?}, status={}",
+        "expected OpStatus::Ok, got {:?}: {:?}",
         op_status,
-        harness.state().state.status
+        camcraft_app::commands::GenerateOperation::new(&harness.state().state.world, &target).err().map(|e| e.to_string())
     );
     let tp = model::toolpath_of(&harness.state().state.world, &op_e).expect("generated toolpath");
     assert!(!tp.path.moves.is_empty());
@@ -162,18 +170,27 @@ fn whole_sketch_entity_source_stays_selected_and_shows_per_chain_overrides_befor
     };
     assert!(has_reverse, "clicking Reverse on whole sketch sets override");
 
+    // The whole drawing has an open line: refused, until the row of the line has a side and so
+    // states that it is an open run (#9574), and the rows of the closed chains state theirs (#9675).
     let target = harness.state().state.op_ui.name.clone();
     let edited = harness.state().state.op_ui.params.clone();
     let st = &mut harness.state_mut().state;
-    st.pending.push_back(CommandKind::EditOperationParams {
-        name: target.clone(),
-        params: edited,
-    });
-    st.pending.push_back(CommandKind::GenerateOperation(target.clone()));
-    st.drain_actions();
-
-    let op_e = model::find_by_name(&harness.state().state.world, &target).expect("op entity");
-    assert_eq!(operation::status_of(&harness.state().state.world, &op_e), OpStatus::Ok);
+    let data = camcraft_app::sketch::find(&st.world, "plate").expect("plate").1.data.clone();
+    let on = |layer: &str| data.chains().by_layer(layer)[0].id();
+    let mut stated = edited.clone();
+    if let OpParams::Contour { chain_overrides, .. } = &mut stated {
+        let row = |(layer, side)| ChainOverride { entity: "plate".into(), chain: on(layer), side: Some(side), reverse: false };
+        *chain_overrides = [("open", ChainSide::Left), ("cut", ChainSide::Outside), ("holes", ChainSide::Inside)].map(row).into();
+    }
+    for (params, made) in [(edited, false), (stated, true)] {
+        st.pending.push_back(CommandKind::EditOperationParams { name: target.clone(), params });
+        st.pending.push_back(CommandKind::GenerateOperation(target.clone()));
+        st.drain_actions();
+        let op_e = model::find_by_name(&st.world, &target).expect("op entity");
+        assert_eq!(operation::status_of(&st.world, &op_e), if made { OpStatus::Ok } else { OpStatus::Failed });
+        let why = camcraft_app::commands::GenerateOperation::new(&st.world, &target).err().map(|e| e.to_string());
+        assert_eq!(why.is_some_and(|e| e.contains("is not closed")), !made);
+    }
 }
 
 #[test]
@@ -326,6 +343,7 @@ fn start_exit_marks_read_the_sketch_height_through_the_display_memo() {
     st.ui_target = UiTarget::Operation("Contour1".into());
     st.sync_ops_ui();
     st.op_tab = crate::egui_app::op_tabs::SEC_LEADS;
+    st.op_groups.show_only(st.op_ui.params.kind(), st.op_tab); // #5502
     st.properties_shown = true;
 
     let z_prime = operation::sketch_z_builds();
@@ -351,3 +369,6 @@ fn start_exit_marks_read_the_sketch_height_through_the_display_memo() {
         "a still frame takes no authoritative sketch Z read"
     );
 }
+
+#[path = "contour_dxf_sketch_open_side.rs"]
+mod open_side;

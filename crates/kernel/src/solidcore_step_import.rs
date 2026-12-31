@@ -38,6 +38,8 @@ pub struct StepImport {
     pub notes: Vec<String>,
     /// See [`StepRead::edge_gap`].
     pub edge_gap: EdgeGap,
+    /// See [`StepRead::assembly`] (#4127).
+    pub assembly: crate::step_assembly::StepAssembly,
 }
 
 /// A STEP model imported whole: its solids and its surface models.
@@ -55,6 +57,8 @@ pub struct StepModel {
     pub notes: Vec<String>,
     /// See [`StepRead::edge_gap`].
     pub edge_gap: EdgeGap,
+    /// See [`StepRead::assembly`] (#4127).
+    pub assembly: crate::step_assembly::StepAssembly,
 }
 
 fn refused(op: &'static str, read: &StepRead, kept: usize) -> Option<KernelError> {
@@ -103,6 +107,7 @@ pub fn import_step(
         length_units_mm: read.length_units_mm,
         notes: read.notes,
         edge_gap: read.edge_gap,
+        assembly: read.assembly,
     })
 }
 
@@ -144,5 +149,6 @@ pub fn import_step_model_assuming(
         assumed_mm: read.assumed_mm,
         notes: read.notes,
         edge_gap: read.edge_gap,
+        assembly: read.assembly,
     })
 }

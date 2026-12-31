@@ -6,7 +6,47 @@
 //! does not delete, activation is inert, and moving an operation keeps
 //! its stamp and lets the staleness machinery answer.
 //!
-//! Gate map (M4.4): covers app::commands, app::geometry, app::model, app::operation, app::posting, app::rest, app::schema, app::setup, geometry::geometry::stock, tools::tools, app::world.
+//! Gate map (M4.4): covers app::commands, app::geometry, app::model, app::operation, app::posting, app::project, app::rest, app::schema, app::setup, geometry::geometry::stock, tools::tools, app::world.
+
+#[path = "setups/guided.rs"]
+mod guided;
+// #3592: a setup's trunnion pivot and work datum.
+#[path = "setups/trunnion_mount.rs"]
+mod trunnion_mount;
+// #5455: a setup's WCS origin from its rotary pivot.
+#[path = "setups/wcs_from_pivot.rs"]
+mod wcs_from_pivot;
+// #6645: setup "Probe work offset" choice adds/removes a leading Probe op.
+#[path = "setups/probe_work_offset.rs"] mod probe_work_offset;
+#[path = "setups/probe_work_offset_turn.rs"] mod probe_work_offset_turn; // #8684
+#[path = "setups/probe_stock_surface.rs"]
+mod probe_stock_surface;
+// #8618: the setup probe on carried stock - target, clearance, refusals.
+#[path = "setups/probe_carried_stock.rs"]
+mod probe_carried_stock;
+#[path = "setups/own_block_path.rs"] mod own_block_path; // #9175
+#[path = "setups/own_block_way.rs"] mod own_block_way; // #9175
+#[path = "setups/own_block_copies.rs"] mod own_block_copies; // #9210
+#[path = "setups/own_block_probed.rs"] mod own_block_probed; // #9220
+#[path = "setups/own_block_copy_off.rs"] mod own_block_copy_off; // #9249
+#[path = "setups/own_block_probe_cell.rs"] mod own_block_probe_cell; // #9266
+#[path = "setups/own_block_over_cap.rs"] mod own_block_over_cap; // #9266
+#[path = "setups/own_block_long_stock.rs"] mod own_block_long_stock; // #9432
+#[path = "setups/own_block_model_turn.rs"] mod own_block_model_turn; // #9266
+// #6884: the finite and range laws live in the command constructors.
+#[path = "setups/finite_placement.rs"]
+mod finite_placement;
+// #9164: the stock that stands round a setup's own block, and the first traverse.
+#[path = "setups/empty_setup_block.rs"]
+mod empty_setup_block;
+#[path = "setups/own_block_in_standing_stock.rs"]
+mod own_block_in_standing_stock;
+#[path = "setups/standing_stock_gaps.rs"] mod standing_stock_gaps; // #9164
+#[path = "setups/standing_stock_kinds.rs"] mod standing_stock_kinds; // #9164
+#[path = "setups/tilted_carry_top.rs"] mod tilted_carry_top; // #9351
+#[path = "setups/on_standing_top.rs"] mod on_standing_top; // #9272
+#[path = "setups/on_carried_top.rs"] mod on_carried_top; // #9330
+#[path = "setups/rotary_start_under_bar.rs"] mod rotary_start_under_bar; // #9329
 
 use flecs_ecs::prelude::World;
 
@@ -42,7 +82,7 @@ fn at(x: f64, y: f64, z: f64) -> Location {
 /// Face parameters for the 60x60x20 box stock with a 4 mm cutter - the
 /// same fixture the operations tests face on.
 fn face_params() -> OpParams {
-    OpParams::Face { holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
+    OpParams::Face { floor_stock: 0.0, holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
         stepover: 3.0,
         clearance_z: Height::fixed(25.0),
         cut_z: Height::fixed(19.5),

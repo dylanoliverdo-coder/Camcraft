@@ -16,6 +16,8 @@
 //! the same eye, still passes `contrast::readable` (WCAG 2.1). A mode
 //! that fails is refused at the pick, never rendered. `Off` is the
 //! house palette byte for byte - the default changes no pixel.
+//! The palette numbers are in the token table (`theme/verdict.rs`, #1120);
+//! this module keeps the types, the gate and the maths.
 //! Provenance: our own module and numbers; the simulation and the
 //! metric are the published models cited in `cvd`; the remap's shape
 //! (meaning on the blue-yellow and lightness axes for the red-green
@@ -23,6 +25,7 @@
 //! colour-science practice. No vendor material consulted.
 
 use camcraft_app::commands::color_vision_of;
+use camcraft_app::prefs::SessionPrefs;
 use camcraft_app::schema::ColorVision;
 use egui::{Color32, Ui};
 
@@ -48,10 +51,18 @@ pub struct Semantic {
     pub unjudged: [f32; 3],
     pub feed: [f32; 3],
     pub rapid: [f32; 3],
+    /// The rapids of the operations that are not selected, before their fade
+    /// (`ground_ink::other_rapid`, #7557).
+    pub rapid_others: [f32; 3],
     pub plunge: [f32; 3],
-    /// Selected stock fill and selected edges in wireframe.
+    /// The filled direction arrows on the feed moves (#2261): a second
+    /// colour, so the marks never read as part of the path they sit on.
+    pub arrow: [f32; 3],
+    /// Selected face fill and selected edges in wireframe: SolidCraft's
+    /// `sel_face` (#7557).
     pub select_hot: [f32; 3],
-    /// Selected edges over shaded faces.
+    /// Selected edges over shaded faces and the selected stock fill:
+    /// SolidCraft's `sel_edge`.
     pub select_warm: [f32; 3],
     /// Boundary roles (M11.5 UX): picked include / exclude / open
     /// boundary edges in the viewport and their page labels.
@@ -78,109 +89,55 @@ pub struct TextInks {
     pub missing: Color32,
 }
 
-impl TextInks {
-    /// The house inks, exactly what the pages drew before: egui's own
-    /// dark-visuals warning (the theme builds on `Visuals::dark()` and
-    /// never respells it), the page red and the chip grey.
-    pub const HOUSE: TextInks = TextInks {
-        warn: Color32::from_rgb(255, 143, 0),
-        error: Color32::from_rgb(0xFF, 0x59, 0x59),
-        missing: Color32::from_rgb(0xB8, 0xB8, 0xC8),
+
+/// The alpha of plain and of selected stock in `fs_stock`.
+pub const STOCK_ALPHA: f32 = 0.30;
+pub const STOCK_ALPHA_SELECTED: f32 = 0.70;
+
+/// An 8-bit token colour as the display floats of the palette tables.
+#[must_use]
+pub const fn ink3(c: Color32) -> [f32; 3] {
+    [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0]
+}
+
+/// The selection inks, SolidCraft's `sel_face` and `sel_edge` of the live
+/// theme (#7557): the built-in tables, or the theme file's palette that
+/// `theme::publish` handed to the kit, on the viewport's own dark or
+/// light. Read each frame, so a theme switch needs no restart.
+#[must_use]
+pub fn selection_inks(mode: ColorVision, light: bool) -> ([f32; 3], [f32; 3]) {
+    let sc_mode = match mode {
+        ColorVision::Off => solidcraft_theme::ColorVision::Off,
+        ColorVision::Protan => solidcraft_theme::ColorVision::Protan,
+        ColorVision::Deutan => solidcraft_theme::ColorVision::Deutan,
+        ColorVision::Tritan => solidcraft_theme::ColorVision::Tritan,
     };
+    let t = solidcraft_theme::Tokens::themed(!light, sc_mode);
+    (ink3(t.sel_face), ink3(t.sel_edge))
+}
+
+/// The palette the viewport draws with: the session's palette with the
+/// live selection inks.
+#[must_use]
+pub fn palette_live(session: &SessionPrefs) -> Semantic {
+    let mode = color_vision_of(session);
+    let light = light_ground(theme::current().viewport);
+    let (hot, warm) = selection_inks(mode, light);
+    palette_for(mode, light).with_selection(hot, warm)
 }
 
 /// The unselected edge inks the selection must stand off from: the
-/// shaded-mode edge and the wireframe line (viewport `fs_edge`).
-const EDGE_DARK: [f32; 3] = [0.06, 0.07, 0.09];
-pub(super) const EDGE_WIRE: [f32; 3] = [0.62, 0.66, 0.72];
+/// shaded-mode edge and the wireframe line (viewport `fs_edge`). The
+/// values are rows of the line-ink table (#4209).
+const EDGE_DARK: [f32; 3] = super::theme::LineInks::DARK_GROUND.edge_dark;
+const EDGE_WIRE: [f32; 3] = super::theme::LineInks::DARK_GROUND.edge_wire;
 
 impl Semantic {
-    /// The house palette, exactly what the shell drew before M13.4
-    /// (the overlay's own consts and the shaders' literals).
-    pub const OFF: Semantic = Semantic {
-        clean: [0.42, 0.50, 0.62],
-        rest: [0.98, 0.72, 0.20],
-        gouge: [0.90, 0.18, 0.14],
-        unjudged: [0.45, 0.46, 0.48],
-        feed: crate::interact::FEED_RGB,
-        rapid: crate::interact::RAPID_RGB,
-        plunge: crate::interact::PLUNGE_RGB,
-        select_hot: [0.98, 0.72, 0.20],
-        select_warm: [0.55, 0.35, 0.05],
-        bound_include: [0.20, 0.75, 0.95],
-        bound_exclude: [0.92, 0.25, 0.60],
-        bound_open: [0.98, 0.62, 0.12],
-        text_dark: TextInks::HOUSE,
-        text_light: TextInks::HOUSE,
-    };
-
-    /// Protan and deutan share the red-green confusion line, so one
-    /// remap serves both (each is still gated under its own eye):
-    /// rest goes lemon, gouge a dark oxblood, feed yellow against the
-    /// unchanged blue rapid, plunge a dark burnt orange - lightness
-    /// does the work the lost red-green axis did - and the unjudged
-    /// grey lifts clear of the steel.
-    pub const RED_GREEN: Semantic = Semantic {
-        clean: [0.42, 0.50, 0.62],
-        rest: [0.98, 0.85, 0.20],
-        gouge: [0.75, 0.10, 0.10],
-        unjudged: [0.80, 0.80, 0.80],
-        feed: [0.95, 0.85, 0.25],
-        rapid: [0.30, 0.50, 0.95],
-        plunge: [0.75, 0.30, 0.00],
-        select_hot: [0.98, 0.85, 0.20],
-        select_warm: [0.55, 0.48, 0.10],
-        bound_include: [0.25, 0.45, 1.00],
-        bound_exclude: [0.95, 0.90, 0.30],
-        bound_open: [0.95, 0.95, 0.95],
-        // Warning on the yellow end, refusal on the violet end of the
-        // surviving blue-yellow axis; the missing chip reads as a warning.
-        text_dark: TextInks {
-            warn: Color32::from_rgb(255, 230, 51),
-            error: Color32::from_rgb(204, 140, 255),
-            missing: Color32::from_rgb(255, 230, 51),
-        },
-        text_light: TextInks {
-            warn: Color32::from_rgb(140, 77, 0),
-            error: Color32::from_rgb(140, 0, 217),
-            missing: Color32::from_rgb(140, 77, 0),
-        },
-    };
-
-    /// Tritan loses blue-yellow: rest moves to pink (red-cyan survives),
-    /// gouge to a deeper red, rapid to a dark slate so lightness parts
-    /// it from the green feed.
-    pub const TRITAN: Semantic = Semantic {
-        clean: [0.42, 0.50, 0.62],
-        rest: [1.00, 0.45, 0.70],
-        gouge: [0.80, 0.05, 0.05],
-        unjudged: [0.80, 0.80, 0.80],
-        feed: crate::interact::FEED_RGB,
-        rapid: [0.20, 0.40, 0.60],
-        plunge: crate::interact::PLUNGE_RGB,
-        select_hot: [1.00, 0.45, 0.70],
-        select_warm: [0.56, 0.25, 0.40],
-        bound_include: [0.10, 0.70, 0.75],
-        bound_exclude: [0.90, 0.15, 0.20],
-        bound_open: [0.95, 0.95, 0.95],
-        // Red-cyan survives: warning goes cyan, refusal stays red.
-        text_dark: TextInks {
-            warn: Color32::from_rgb(77, 217, 217),
-            error: Color32::from_rgb(255, 128, 128),
-            missing: Color32::from_rgb(77, 217, 217),
-        },
-        text_light: TextInks {
-            warn: Color32::from_rgb(0, 107, 107),
-            error: Color32::from_rgb(179, 0, 26),
-            missing: Color32::from_rgb(0, 107, 107),
-        },
-    };
-
     /// The pairs whose difference IS the message (the boundary roles since
 /// M11.5's pick UX), named for the gate's
     /// refusal sentence.
     #[must_use]
-    pub fn must_distinguish(&self) -> [(&'static str, [f32; 3], [f32; 3]); 16] {
+    pub fn must_distinguish(&self) -> [(&'static str, [f32; 3], [f32; 3]); 22] {
         [
             ("clean/rest", self.clean, self.rest),
             ("clean/gouge", self.clean, self.gouge),
@@ -191,14 +148,44 @@ impl Semantic {
             ("feed/rapid", self.feed, self.rapid),
             ("feed/plunge", self.feed, self.plunge),
             ("rapid/plunge", self.rapid, self.plunge),
-            ("selected/plain stock", self.select_hot, self.clean),
+            // #2261: an arrow sits on a feed, or on a warned feed in gouge.
+            ("arrow/feed", self.arrow, self.feed),
+            ("arrow/gouge", self.arrow, self.gouge),
+            ("selected/plain stock", self.stock_drawn(true), self.stock_drawn(false)),
             ("selected/plain edge", self.select_warm, EDGE_DARK),
             ("selected/plain wire", self.select_hot, EDGE_WIRE),
-            ("selected/unjudged", self.select_hot, self.unjudged),
+            ("selected/unjudged", self.select_warm, self.unjudged),
             ("include/exclude boundary", self.bound_include, self.bound_exclude),
             ("include/open boundary", self.bound_include, self.bound_open),
             ("exclude/open boundary", self.bound_exclude, self.bound_open),
+            // #8695: the rapid line runs over the boundary edges and beside the arrows, and
+            // a boundary edge is drawn over a selected face and edge.
+            ("rapid/open boundary", self.rapid, self.bound_open),
+            ("rapid/direction arrow", self.rapid, self.arrow),
+            ("selected face/include boundary", self.select_hot, self.bound_include),
+            ("selected edge/include boundary", self.select_warm, self.bound_include),
         ]
+    }
+
+    /// The stock fill as `fs_stock` draws it over the dark ground, lit at
+    /// full key: the tint at its alpha (0.30 plain, 0.70 selected) over
+    /// the ground. The selection tokens are blues like the steel tint, so
+    /// the pair is judged on what is drawn: tint and density. Selected
+    /// stock wears `sel_edge` (the brighter blue) at 0.70: with `sel_face`
+    /// at 0.55 the pair read 13 apart (#7557).
+    #[must_use]
+    pub fn stock_drawn(&self, selected: bool) -> [f32; 3] {
+        let (tint, alpha) = if selected { (self.select_warm, STOCK_ALPHA_SELECTED) } else { (self.clean, STOCK_ALPHA) };
+        let g = super::theme::LineInks::DARK_GROUND.grid_fade;
+        [0, 1, 2].map(|i| tint[i] * alpha + g[i] * (1.0 - alpha))
+    }
+
+    /// The selection inks on top of this palette (#7557).
+    #[must_use]
+    pub const fn with_selection(mut self, hot: [f32; 3], warm: [f32; 3]) -> Semantic {
+        self.select_hot = hot;
+        self.select_warm = warm;
+        self
     }
 
     /// The text inks for a panel ground: the light set on a light
@@ -246,11 +233,11 @@ pub const fn palette_for(mode: ColorVision, light: bool) -> &'static Semantic {
     }
 }
 
-/// The palette the world's view preference selects, on the live
-/// theme's viewport ground.
+/// The palette the session's view preference selects (#6893), on the
+/// live theme's viewport ground.
 #[must_use]
-pub fn palette_of(world: &flecs_ecs::prelude::World) -> &'static Semantic {
-    palette_for(color_vision_of(world), light_ground(theme::current().viewport))
+pub fn palette_of(session: &SessionPrefs) -> &'static Semantic {
+    palette_for(color_vision_of(session), light_ground(theme::current().viewport))
 }
 
 /// A palette colour as egui ink (the located-verdict rings). Half-up
@@ -262,11 +249,11 @@ pub fn ink(c: [f32; 3]) -> Color32 {
     Color32::from_rgb(u(c[0]), u(c[1]), u(c[2]))
 }
 
-/// The page text inks the world's colour-vision mode gives for this
+/// The page text inks the session's colour-vision mode gives for this
 /// panel (the live ground is the visuals' panel fill, the theme's ink).
 #[must_use]
-pub fn text_inks(ui: &Ui, world: &flecs_ecs::prelude::World) -> TextInks {
-    palette_of(world).text_on(ui.visuals().panel_fill)
+pub fn text_inks(ui: &Ui, session: &SessionPrefs) -> TextInks {
+    palette_of(session).text_on(ui.visuals().panel_fill)
 }
 
 fn rgb(c: Color32) -> [f64; 3] {

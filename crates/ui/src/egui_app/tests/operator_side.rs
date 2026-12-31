@@ -1,17 +1,18 @@
 //! #2632: the work envelope shows an arrow on the operator side and the
 //! text "Operator side". The side is the machine's: the default of its
-//! kind, or the side that its file names. The View door's "Show operator
+//! kind, or the side that its file names. The Display menu's "Show operator
 //! side" box hides and shows them (view state: no command, no history).
 //! The arrow is built when its input changes, not on each frame.
 //! Provenance: our own tests over our own shell; no HSMWorks material.
 
+use camcraft_app::testkit;
 use super::*;
 use crate::operator_side::{builds, LABEL, SWITCH};
 use camcraft_app::machine::envelope::EnvelopeShape;
 use camcraft_app::machine::{self, AxisLimits, Kind, Machine, OperatorSide};
 use egui_kittest::kittest::NodeT;
 
-const ENVELOPE: &str = "Show work envelope";
+const ENVELOPE: &str = "Work envelope";
 
 fn ax(name: &str, travel: (f64, f64)) -> AxisLimits {
     AxisLimits { name: name.into(), travel: Some(travel), ..AxisLimits::default() }
@@ -30,7 +31,7 @@ fn machine_of(kind: Option<Kind>, side: Option<OperatorSide>) -> Machine {
 /// A state with `m` mounted, the envelope shown and the camera on it.
 fn shown(m: &Machine) -> State {
     let mut st = State::new();
-    machine::set(&st.world, "test.mch", Some(m));
+    testkit::machine(&st.world, "test.mch", Some(m));
     st.show_work_envelope = true;
     // The whole envelope is in view: a point behind the camera has no text.
     st.cam = crate::viewport::Camera::frame([50.0, 0.0, 0.0], 400.0);
@@ -149,26 +150,30 @@ fn no_envelope_means_no_arrow_and_no_text() {
 }
 
 fn click(h: &mut Harness<'static, ShellUi>, label: &str) {
-    if h.query_by_label(label).is_none() {
+    if super::try_view_row(h, label).is_none() {
         open_view_menu(h);
     }
-    h.get_by_label(label).click();
-    h.run();
+    super::view_row(h, label).click();
+    // The open menu keeps repainting: fixed frames, not `run`.
+    h.run_steps(3);
 }
 
 #[test]
 fn the_switch_hides_and_shows_the_arrow_and_the_text_as_view_state() {
     let mut h = shell_harness();
-    machine::set(&h.state().state.world, "test.mch", Some(&machine_of(None, None)));
+    testkit::machine(&h.state().state.world, "test.mch", Some(&machine_of(None, None)));
     let undo_before = h.state().state.history.can_undo();
     open_view_menu(&mut h);
     assert!(h.state().state.show_operator_side, "shown by default");
-    assert!(h.get_by_label(SWITCH).accesskit_node().is_disabled(), "nothing to switch while the envelope is off");
+    assert!(super::view_row(&h, SWITCH).accesskit_node().is_disabled(), "nothing to switch while the envelope is off");
+    // The state is on, but nothing is drawn: the dark row does not say "on".
+    assert!(h.state().state.show_operator_side);
+    assert_eq!(super::view_row(&h, SWITCH).accesskit_node().toggled(), Some(egui::accesskit::Toggled::False), "a dark row is not checked");
     click(&mut h, ENVELOPE);
-    if h.query_by_label(SWITCH).is_none() {
+    if super::try_view_row(&h, SWITCH).is_none() {
         open_view_menu(&mut h);
     }
-    assert!(!h.get_by_label(SWITCH).accesskit_node().is_disabled());
+    assert!(!super::view_row(&h, SWITCH).accesskit_node().is_disabled());
     assert_eq!(arrow(&h.state().state).len(), 8, "the envelope comes with its arrow");
     assert_eq!(texts(&h.state().state), [LABEL]);
 
@@ -207,13 +212,13 @@ fn a_still_frame_builds_no_arrow_and_a_changed_input_builds_one() {
     assert_ne!(uv(&st).expect("still on screen"), at, "the text follows the view");
     assert_eq!(builds(&st), 1, "an orbit builds nothing");
     // A new side is a new input.
-    machine::set(&st.world, "test.mch", Some(&machine_of(None, Some(OperatorSide::PlusX))));
+    testkit::machine(&st.world, "test.mch", Some(&machine_of(None, Some(OperatorSide::PlusX))));
     assert_ne!(arrow(&st), first, "the arrow moved");
     assert_eq!(builds(&st), 2, "one build for the new side");
     // A moved envelope is a new input too.
     let mut wider = machine_of(None, Some(OperatorSide::PlusX));
     wider.axes[0].travel = Some((-100.0, 400.0));
-    machine::set(&st.world, "test.mch", Some(&wider));
+    testkit::machine(&st.world, "test.mch", Some(&wider));
     assert_eq!(arrow(&st)[0][0], 400.0);
     assert_eq!(builds(&st), 3);
     let _ = interact::collect_overlay(&st);

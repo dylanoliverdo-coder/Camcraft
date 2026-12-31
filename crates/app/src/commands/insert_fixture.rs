@@ -15,8 +15,10 @@
 use flecs_ecs::prelude::World;
 
 use crate::commands::fixture::check_location;
+use crate::commands::turn_places::{LOOSE, Placed, tagged_on, write_note};
 use crate::commands::{Command, CommandError};
 use crate::fixture::MACHINE_TABLE;
+use crate::fixture_clash::place;
 use crate::fixture_library::{FixtureEntry, check_entry};
 use crate::geometry::{Point3, Triangle, quat_conjugate, quat_mul, quat_rotate_point};
 use crate::model;
@@ -38,7 +40,7 @@ pub fn place_datum(p: Location, d: Location) -> Location {
 /// (inserting the same vise twice is ordinary shop work).
 #[must_use]
 pub fn free_name(world: &World, base: &str) -> String {
-    let taken = |n: &str| n == MACHINE_TABLE || model::find_by_name(world, n).is_some();
+    let taken = |n: &str| n == MACHINE_TABLE || !model::name_is_free(world, n);
     if !taken(base) {
         return base.to_owned();
     }
@@ -54,6 +56,15 @@ pub struct InsertFixture {
     step_source: Option<String>,
     location: Location,
     def: FixtureDef,
+    asked: Placed,
+}
+
+/// The operations that ask for a check because the new fixture `name` of `setup` brings `facets` into a
+/// stock that they cut (#10163), as the first import of the same body does. A fixture of
+/// another setup is read by no strike check of theirs.
+pub(super) fn asked_by_insert(world: &World, (name, setup): (&str, Option<&str>), facets: &[Triangle], at: Location) -> Placed {
+    let solid: Vec<Triangle> = facets.iter().map(|t| place(*t, at)).collect();
+    tagged_on(world, name, &solid, setup).0
 }
 
 impl InsertFixture {
@@ -76,15 +87,17 @@ impl InsertFixture {
         let pick = check_location(pick, "fixture datum")?;
         let datum = check_location(entry.datum, "library datum")?;
         let location = check_location(place_datum(pick, datum), "fixture")?;
-        let facets = if entry.step_source.is_none()
+        let facets: std::sync::Arc<[Triangle]> = if entry.step_source.is_none()
             && let Some(prof) = &entry.profile
         {
             prof.mesh().map_err(CommandError::Invalid)?.facets
         } else {
             entry.facets.clone().into()
         };
+        let name = free_name(world, &entry.name);
         Ok(InsertFixture {
-            name: free_name(world, &entry.name),
+            asked: asked_by_insert(world, (&name, setup_name), &facets, location),
+            name,
             facets,
             step_source: entry.step_source.clone(),
             location,
@@ -110,17 +123,29 @@ impl InsertFixture {
     }
 
     /// Mark the insert as built-in vise `vise` (#788): the marker carries
-    /// the parameters its facets were generated from.
+    /// the parameters its facets were generated from. A vise of CamCraft is no
+    /// part of a stock, so it asks nothing, as its move does.
     #[must_use]
     pub fn with_vise(mut self, vise: crate::vise::ViseParams) -> Self {
+        self.asked.clear();
         self.def.vise = Some(vise);
         self
     }
 
+    /// CamCraft put it on the stock, as `fit` says: it goes with a changed stock
+    /// (`vise_follow`).
+    #[must_use]
+    pub(crate) fn with_fit(mut self, fit: Option<crate::vise_print::Fit>) -> Self {
+        self.def.fitted = fit;
+        self
+    }
+
     /// Mark the insert as fixture plate `plate` (#819): the marker carries
-    /// its hole grid (and a built-in plate's parameters).
+    /// its hole grid (and a built-in plate's parameters). It asks nothing, as
+    /// [`Self::with_vise`].
     #[must_use]
     pub fn with_plate(mut self, plate: crate::plate::PlateDef) -> Self {
+        self.asked.clear();
         self.def.plate.plate = Some(plate);
         self
     }
@@ -149,6 +174,13 @@ impl InsertFixture {
         self
     }
 
+    /// The operations that ask read `steel` in place of the drawn facets.
+    #[must_use]
+    pub(super) fn asked_with(mut self, world: &World, steel: &[Triangle]) -> Self {
+        self.asked = asked_by_insert(world, (&self.name, self.def.setup.as_deref()), steel, self.location);
+        self
+    }
+
     /// The marker the insert writes.
     #[must_use]
     pub fn def(&self) -> &FixtureDef {
@@ -168,9 +200,11 @@ impl Command for InsertFixture {
         model::set_transform(world, &entity, self.location);
         crate::step_source::set(world, &entity, self.step_source.as_deref());
         entity.entity_view(world).set(self.def.clone());
+        write_note(world, &self.asked, LOOSE, true);
     }
 
     fn invert(&self, world: &World) {
+        write_note(world, &self.asked, LOOSE, false);
         if let Some(entity) = model::find_by_name(world, &self.name) {
             model::remove(world, &entity);
         }

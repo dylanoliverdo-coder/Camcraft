@@ -22,7 +22,7 @@ pub(super) fn two_setups(h: &mut Harness<'static, ShellUi>, page: SetupPage) {
 fn the_setup_machine_page_takes_its_own_machine() {
     let mut h = shell_harness();
     two_setups(&mut h, SetupPage::Machine);
-    h.get_by_label("This setup has its own machine").click();
+    h.get_by_label("A machine for this setup only").click();
     h.run_steps(3);
     let st = &h.state().state;
     assert!(camcraft_app::setup_mount::own_machine(&st.world, Some("Setup2")).is_some(), "status: {}", st.status);
@@ -35,44 +35,78 @@ pub(super) fn pick(h: &mut Harness<'static, ShellUi>, now: &str, to: &str) {
         .get_by(|n| n.role() == egui::accesskit::Role::ComboBox && n.value().as_deref() == Some(now))
         .rect()
         .center();
-    super::machines_pane::click(h, at);
+    // `click_steps`: the Machines window can be open, and then no frame settles.
+    super::machines_pane::click_steps(h, at);
     h.run_steps(10);
+    h.get_by_label(to).scroll_to_me();
+    h.run_steps(8);
     let at = h.get_by_label(to).rect().center();
-    super::machines_pane::click(h, at);
+    super::machines_pane::click_steps(h, at);
+    h.run_steps(3);
+}
+
+/// Pick a shipped post the way a user does since #6571: "Change..." on the
+/// page opens the Library page, the row is selected, and "Use for <setup>"
+/// writes the active setup's post.
+pub(super) fn pick_post(h: &mut Harness<'static, ShellUi>, name: &str) {
+    h.get_by_label("Change...").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, name).scroll_to_me();
+    h.run_steps(8);
+    let at = h.get_by_role_and_label(egui::accesskit::Role::Button, name).rect().center();
+    super::machines_pane::click_steps(h, at);
+    let active = camcraft_app::setup::active(&h.state().state.world).expect("an active setup");
+    h.get_by_role_and_label(egui::accesskit::Role::Button, &format!("Use for {active}")).click();
     h.run_steps(3);
 }
 
 #[test]
-fn the_setup_post_page_takes_its_own_post_through_the_picker() {
+fn the_setup_post_page_takes_its_own_post_through_the_library() {
     let mut h = shell_harness();
     two_setups(&mut h, SetupPage::Post);
-    h.get_by_label("This setup has its own post").click();
+    h.get_by_label("A post for this setup only").click();
     h.run_steps(3);
-    pick(&mut h, "Fanuc", "Haas");
+    pick_post(&mut h, "Haas");
     let st = &h.state().state;
     assert_eq!(camcraft_app::setup_mount::own_post(&st.world, Some("Setup2")), Some(camcraft_app::schema::PostRef::Named("Haas".into())), "status: {}", st.status);
     assert_eq!(camcraft_app::setup_mount::own_post(&st.world, Some("Setup1")), None, "Setup1 is untouched");
     assert_eq!(camcraft_app::posting::document_post_of(&st.world), camcraft_app::schema::PostRef::Builtin, "the document keeps its post");
 }
 
-/// The Machine page's Library ComboBox text for the active setup's machine.
-pub(super) fn library_label(h: &Harness<'static, ShellUi>) -> String {
-    let now = camcraft_app::machine::of(&h.state().state.world).0;
-    camcraft_app::posting::MACHINES
-        .iter()
-        .find(|(n, _)| camcraft_app::posting::builtin_path(n) == now)
-        .map_or("other", |(n, _)| *n)
-        .to_owned()
+/// Pick a shipped machine the way a user does since #6570: "Change..." on
+/// the page opens the Library page, the row is selected, and "Use for <setup>"
+/// writes the active setup's machine.
+pub(super) fn pick_machine(h: &mut Harness<'static, ShellUi>, name: &str) {
+    h.get_by_label("Change...").click();
+    h.run_steps(3);
+    super::machines_pane::open_groups(h);
+    h.run_steps(3);
+    let want = camcraft_app::posting::builtin_path(name);
+    let label = h
+        .state()
+        .state
+        .machines_pane
+        .list
+        .as_ref()
+        .and_then(|l| l.iter().find(|e| e.source.mount_path() == want))
+        .map(super::super::machines_pane::row_label)
+        .unwrap_or_else(|| panic!("the catalogue lists the shipped machine {name}"));
+    h.get_by_label(&label).scroll_to_me();
+    h.run_steps(6);
+    h.get_by_label(&label).click();
+    h.run_steps(3);
+    let active = camcraft_app::setup::active(&h.state().state.world).expect("an active setup");
+    h.get_by_role_and_label(egui::accesskit::Role::Button, &format!("Use for {active}")).click();
+    h.run_steps(3);
 }
 
 #[test]
 fn the_setup_machine_page_picks_its_own_machine_from_the_library() {
     let mut h = shell_harness();
     two_setups(&mut h, SetupPage::Machine);
-    h.get_by_label("This setup has its own machine").click();
+    h.get_by_label("A machine for this setup only").click();
     h.run_steps(3);
-    let shown = library_label(&h);
-    pick(&mut h, &shown, "Lathe");
+    pick_machine(&mut h, "Lathe");
     let st = &h.state().state;
     assert_eq!(camcraft_app::machine::of(&st.world).0, camcraft_app::posting::builtin_path("Lathe"), "status: {}", st.status);
     assert_eq!(camcraft_app::setup_mount::own_machine(&st.world, Some("Setup1")), None, "Setup1 is untouched");
@@ -83,6 +117,7 @@ fn the_setup_machine_page_picks_its_own_machine_from_the_library() {
 /// through the block is a true gouge on the stock-source keep law).
 fn face() -> OpParams {
     OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         blend_turns: false, blend_radius: None,
         tilt: None,
@@ -145,15 +180,16 @@ fn each_setup_picks_its_own_machine_and_post_and_posts_one_file_per_mount() {
     // Setup2 (active) takes its own machine and post on its own pages.
     crate::actions::target(&mut h.state_mut().state, UiTarget::SetupNode("Setup2".into(), SetupPage::Machine));
     h.run_steps(2);
-    h.get_by_label("This setup has its own machine").click();
+    h.get_by_label("A machine for this setup only").click();
     h.run_steps(3);
-    let shown = library_label(&h);
-    pick(&mut h, &shown, "Tilt-head 5-axis");
+    pick_machine(&mut h, "Tilt-head 5-axis");
+    // #6570: the machine page is in its window; close it before the Post page.
+    super::machines_window::close_window(&mut h);
     crate::actions::target(&mut h.state_mut().state, UiTarget::SetupNode("Setup2".into(), SetupPage::Post));
     h.run_steps(2);
-    h.get_by_label("This setup has its own post").click();
+    h.get_by_label("A post for this setup only").click();
     h.run_steps(3);
-    pick(&mut h, "Fanuc", "Haas");
+    pick_post(&mut h, "Haas");
     // Generate after the picks: a mount change clears the cached toolpath.
     h.state_mut().state.pending.push_back(CommandKind::GenerateOperation("Face1".into()));
     h.state_mut().state.pending.push_back(CommandKind::GenerateOperation("Face2".into()));

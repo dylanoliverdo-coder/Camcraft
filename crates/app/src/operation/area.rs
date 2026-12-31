@@ -32,48 +32,19 @@ pub(super) fn apply_area_controls(region: Region, ctx: Option<&AreaCtx>) -> Resu
 /// The seam's full answer: the region plus Face's band constraints.
 pub(super) fn apply_area_full(region: Region, ctx: Option<&AreaCtx>) -> Result<AreaApplied, GenError> {
     match ctx {
-        None => Ok(AreaApplied { region, forbidden: Vec::new(), turn: 0.0 }),
-        Some(c) => boundary::resolve(region, c),
+        None => Ok(AreaApplied { region, forbidden: Vec::new(), turn: 0.0, include_only: false }),
+        Some(c) => {
+            let own = boundary_include::finish_base(&region, c);
+            let mut applied = boundary::resolve(region, c)?;
+            applied.include_only = boundary_include::takes_nothing(own.as_ref(), &applied)?;
+            Ok(applied)
+        }
     }
 }
 
-/// The part's facets and the ladder planes, top down.
-pub(super) type PocketLadder = (Vec<Triangle>, Vec<f64>);
-
-/// The part facets and ladder planes the pocket region law reads, or
-/// `None` where it does not apply: not a pocket-family kind, or picks
-/// that touch the setup's stock (stock is the material to remove, not a
-/// part to keep - the depth verify's `part_solid` rule).
-pub(super) fn pocket_ladder(
-    world: &World,
-    setup: Option<&str>,
-    items: &[GeoSel],
-    params: &OpParams,
-) -> Result<Option<PocketLadder>, GenError> {
-    let (top, bottom, stepdown) = match params {
-        OpParams::Pocket { top_z, bottom_z, stepdown, .. }
-        | OpParams::Adaptive2D { top_z, bottom_z, stepdown, .. }
-        | OpParams::Offset2D { top_z, bottom_z, stepdown, .. } => (*top_z, *bottom_z, *stepdown),
-        _ => return Ok(None),
-    };
-    let stock_name = crate::setup::stock_entity_name(world, setup);
-    if items.is_empty() || items.iter().any(|g| g.entity == stock_name) {
-        return Ok(None);
-    }
-    let sel = SrcRef::Selection(items.to_vec());
-    let material = material_of(world, setup, &sel)?;
-    if material.facets.is_empty() {
-        return Ok(None);
-    }
-    // Unresolvable heights are the generator's refusal of record (named
-    // there, in its precedence); the region law simply stands down.
-    let (Some(t), Some(b)) = (resolve_height(world, setup, Some(&sel), top), resolve_height(world, setup, Some(&sel), bottom))
-    else {
-        return Ok(None);
-    };
-    let mt = stock_top(world, setup, &material.facets, material.top, None);
-    Ok(Some((material.facets, ladder_planes(t, mt, b, params.ladder_stepdown(t, b, stepdown)))))
-}
+#[path = "area_ladder.rs"]
+mod area_ladder;
+pub(super) use area_ladder::pocket_ladder;
 
 /// Below this (mm^2) the part material inside the enclosed area is
 /// tessellation noise along a shared wall, not an island.
@@ -81,8 +52,9 @@ const ISLAND_AREA_MIN: f64 = 1e-4;
 
 /// The pocket family's selection region on a part: the enclosed area of
 /// `loops` minus the part material standing in it at each ladder plane.
-/// Where no material stands inside, the answer is exactly today's
-/// `Region::new(loops)` (byte-stable for every existing pick). A plane
+/// Where no material stands inside, the answer is the enclosed area:
+/// `Region::new(loops)` itself when no ring holds another (byte-stable),
+/// never an opening through the floor read as an island (#5182). A plane
 /// where the part fills the whole area is a named refusal - the pocket's
 /// Bottom sits below the selection's floor - never a cut into the part.
 pub(super) fn pocket_region_on_part(
@@ -106,7 +78,7 @@ pub(super) fn pocket_region_on_part(
     };
     match minus_standing(&enclosed, part, planes, full)? {
         Some(r) => Ok(r),
-        None => Ok(Region::new(loops)?),
+        None => Ok(Some(Region::new(loops)?).filter(|r| (r.area() - enclosed.area()).abs() < ISLAND_AREA_MIN).unwrap_or(enclosed)),
     }
 }
 
@@ -167,12 +139,12 @@ pub(super) fn whole_model_pocket(
     if *name == stock_name {
         return None;
     }
-    let stock = model::find_by_name(world, &stock_name).and_then(|e| model::world_facets(world, &e))?;
+    let stock = crate::setup_stock::effective_stock_facets(world, setup)?;
     if stock.is_empty() {
         return None;
     }
     let t = fold_height(world, setup, Some(src), frame, top)?;
-    let b = fold_height(world, setup, Some(src), frame, bottom)?;
+    let b = super::floor_stock::shift_bottom(params, fold_height(world, setup, Some(src), frame, bottom)?)?;
     let (part, part_top) = match material_of(world, setup, src) {
         Ok(m) => (m.facets, m.top),
         Err(e) => return Some(Err(e)),
@@ -214,13 +186,12 @@ pub(super) fn stock_pocket(
     if parts.is_empty() {
         return None;
     }
-    let stock_name = crate::setup::stock_entity_name(world, setup);
-    let stock = model::find_by_name(world, &stock_name).and_then(|e| model::world_facets(world, &e))?;
+    let stock = crate::setup_stock::effective_stock_facets(world, setup)?;
     if stock.is_empty() {
         return None;
     }
     let t = fold_height(world, setup, Some(src), frame, top)?;
-    let b = fold_height(world, setup, Some(src), frame, bottom)?;
+    let b = super::floor_stock::shift_bottom(params, fold_height(world, setup, Some(src), frame, bottom)?)?;
     let oz = frame.map_or(0.0, |f| f.origin.z);
     let mt = stock_top(world, setup, &parts, f64::NEG_INFINITY, frame);
     let (parts, stock) = match frame {
@@ -300,7 +271,7 @@ pub(super) fn ladder_planes(top: f64, stock_top: Option<f64>, bottom: f64, stepd
 
 /// The same stock cap generation reads, in the cutting frame.
 pub(super) fn stock_top(world: &World, setup: Option<&str>, part: &[Triangle], part_top: f64, frame: Option<&crate::cl::TiltedFrame>) -> Option<f64> {
-    let stock = model::stock_world_aabb_for(world, setup).map(|b| (b.min, b.max));
+    let stock = crate::setup_stock::effective_stock_aabb(world, setup).map(|b| (b.min, b.max));
     stock_top_in_frame(part, part_top, stock, frame)
 }
 

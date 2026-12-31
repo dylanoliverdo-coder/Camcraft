@@ -180,10 +180,21 @@ impl TiltedFrame {
             .collect()
     }
 
+    /// An arc of an UPRIGHT frame in world coordinates (#4708): the
+    /// center is an absolute point in the plane's word order, so it
+    /// takes the same translation as the endpoints. Every upright arm
+    /// of [`world_path`](Self::world_path) maps its arcs through here.
+    fn upright_arc(&self, arc: super::ArcMove) -> super::ArcMove {
+        let (cu, cv) = arc.plane.center_uv(arc.center);
+        let c3 = self.to_world(arc.plane.point(cu, cv, 0.0));
+        super::ArcMove { center: arc.plane.words(c3), ..arc }
+    }
+
     /// A local path in world coordinates, with the commanded pose on
     /// every move. Arcs: the upright frame maps a local circle to a
-    /// world circle (one translation — the `ArcMove` survives verbatim,
-    /// center and all); a TILTED frame's circle projects to an ellipse
+    /// world circle (one translation — the `ArcMove` keeps its plane
+    /// and sense, and its center, an absolute point, moves with the
+    /// endpoints, #4708); a TILTED frame's circle projects to an ellipse
     /// in the world XY the `G2/G3` contract cannot state, so its
     /// chords at `chord_tol` (the caller's [`crate::cl`] sagitta
     /// tolerance — the same number the verifier and the golden dump
@@ -200,6 +211,21 @@ impl TiltedFrame {
     /// (`OpParams::tilt`) - so this keeps the angle rather than losing it.
     #[must_use]
     pub fn world_path(&self, local: &Toolpath, chord_tol: f64) -> Toolpath {
+        self.world_path_with_starts(local, chord_tol).0
+    }
+
+    /// [`world_path`] with the map of local moves to world indices
+    /// (#9475 blocker): `starts[i]` is the world index of local move
+    /// `i`'s first mapped move. A flattened arc becomes several
+    /// chords, so a warning that judged the LOCAL path (the thin-stock
+    /// law) names a local move; the refusal words read the index on the
+    /// path they are given - the returned one - and the caller
+    /// re-points through this map, the same law as the #108 probe
+    /// re-point below. A local move whose chords all collapse maps to
+    /// the next move's index (the world list holds no move of its own);
+    /// the map is total over `local.moves.len()`.
+    #[must_use]
+    pub fn world_path_with_starts(&self, local: &Toolpath, chord_tol: f64) -> (Toolpath, Vec<usize>) {
         let stamp = if self.is_upright() { None } else { Some(self.axis) };
         let mut moves = Vec::with_capacity(local.moves.len());
         // Where each local move starts in the world list: a flattened
@@ -209,19 +235,17 @@ impl TiltedFrame {
         for m in &local.moves {
             starts.push(moves.len());
             match &m.arc {
-                // Upright, vertical plane (M11.2 A): the identity
+                // Upright, any plane (M11.2 A, #4708): the identity
                 // basis keeps the plane, the center rides the
                 // translation in its own word pair.
-                Some(arc) if self.is_upright() && !arc.plane.is_xy() => {
-                    let (cu, cv) = arc.plane.center_uv(arc.center);
-                    let c3 = self.to_world(arc.plane.point(cu, cv, 0.0));
+                Some(arc) if self.is_upright() => {
                     moves.push(Move {
                         rotary: m.rotary,
                         kind: m.kind,
                         from: self.to_world(m.from),
                         to: self.to_world(m.to),
                         feed: m.feed,
-                        arc: Some(super::ArcMove { center: arc.plane.words(c3), ..*arc }),
+                        arc: Some(self.upright_arc(*arc)),
                         axis: stamp,
                     });
                 }
@@ -242,18 +266,6 @@ impl TiltedFrame {
                             axis: stamp,
                         });
                     }
-                }
-                // Upright: an arc is still an arc — translate and go.
-                Some(arc) if self.is_upright() => {
-                    moves.push(Move {
-                        rotary: m.rotary,
-                        kind: m.kind,
-                        from: self.to_world(m.from),
-                        to: self.to_world(m.to),
-                        feed: m.feed,
-                        arc: Some(*arc),
-                        axis: stamp,
-                    });
                 }
                 Some(_) => {
                     // Tilted: flatten. `chords` speaks XY at the
@@ -335,10 +347,7 @@ impl TiltedFrame {
                             from: self.to_world(m.from),
                             to: self.to_world(m.to),
                             feed: m.feed,
-                            arc: m.arc.map(|arc| {
-                                let c3 = self.to_world(arc.plane.point(arc.center.x, arc.center.y, 0.0));
-                                super::ArcMove { center: arc.plane.words(c3), ..arc }
-                            }),
+                            arc: m.arc.map(|arc| self.upright_arc(arc)),
                             axis: stamp,
                         })
                         .collect(),
@@ -384,7 +393,7 @@ impl TiltedFrame {
                 }
                 b
             }).collect();
-        Toolpath { moves, cycles: local.cycles.clone(), notes, comps, threads: Vec::new(), probes, breaks, plasma: local.plasma.clone() }
+        (Toolpath { moves, cycles: local.cycles.clone(), notes, comps, threads: Vec::new(), probes, breaks, plasma: local.plasma.clone(), skipped: local.skipped, lost: local.lost.clone() }, starts)
     }
 
     /// A local planar region (the cut's footprint at local height
@@ -564,7 +573,10 @@ mod tests {
             assert_eq!(w.kind, l.kind);
             assert_eq!(w.feed, l.feed);
             assert_eq!(w.axis, None);
-            assert_eq!(w.arc, l.arc, "an upright arc keeps its circle");
+            // The circle moves with the frame: same plane and sense,
+            // the center translated like the endpoints (#4708).
+            let moved = l.arc.map(|a| crate::cl::ArcMove { center: Point2::new(a.center.x + 10.0, a.center.y), ..a });
+            assert_eq!(w.arc, moved, "an upright arc keeps its circle, moved");
             assert_eq!(w.from, f.to_world(l.from));
             assert_eq!(w.to, f.to_world(l.to));
         }

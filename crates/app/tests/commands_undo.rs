@@ -1,7 +1,31 @@
 //! M1.1 acceptance: everything is a command, undo/redo is exact, and
 //! malformed input never enters the history.
 //!
-//! Gate map (M4.4): covers app::commands, app::geometry, app::model, app::operation, app::schema, geometry::geometry::stock, tools::tools, app::units, app::world.
+//! Gate map (M4.4): covers app::commands, app::geometry, app::model, app::model_group, app::shared_geometry, app::operation, app::schema, geometry::geometry::stock, tools::tools, app::units, app::world,
+//! app::pick::model_plane, app::commands::align_model (#4565), app::modeled_threads, app::detect_threads_cmd, app::thread_callouts, app::thread_callouts_cmd, app::thread_callout_ops (#6374),
+//! app::pick::tilt_face (#6918).
+
+#[path = "commands_undo/model_groups.rs"] mod model_groups;
+#[path = "commands_undo/model_groups_transform.rs"]
+mod model_groups_transform;
+// #5985: shared geometries (named pick lists).
+#[path = "commands_undo/shared_geometry.rs"]
+mod shared_geometry;
+#[path = "commands_undo/model_duplicate.rs"]
+mod model_duplicate;
+#[path = "commands_undo/model_threads.rs"] mod model_threads; // #6374: the modeled threads of a STEP model
+
+// #4565: one model's picked face onto the setup Z plane - the solve.
+#[path = "commands_undo/model_z_solve.rs"] mod model_z_solve;
+// #4565: the same, as the one undoable `AlignModelToZPlane`.
+#[path = "commands_undo/model_z_align.rs"]
+mod model_z_align;
+// #8725: undo of a deleted stock, WCS or setup keeps the pose bits.
+#[path = "commands_undo/delete_pose.rs"]
+mod delete_pose;
+// #6918: a 3+2 tilt from a picked face - the solve.
+#[path = "commands_undo/tilt_face_solve.rs"]
+mod tilt_face_solve;
 
 use std::path::{Path, PathBuf};
 
@@ -360,7 +384,7 @@ fn cat_tool(name: &str) -> camcraft_app::tools::Tool {
 }
 
 fn face_params() -> OpParams {
-    OpParams::Face { holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
+    OpParams::Face { floor_stock: 0.0, holes: Default::default(), tilt: None, blend_turns: false, blend_radius: None,
         stepover: 3.0,
         clearance_z: Height::fixed(25.0),
         cut_z: Height::fixed(4.5),

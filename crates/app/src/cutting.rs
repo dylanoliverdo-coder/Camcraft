@@ -8,7 +8,8 @@
 //! load - into them. Specced from ROADMAP M13.2.
 //!
 //! The honesty law is the unstated-limit law's: an estimate is claimed
-//! only where every input is STATED - the document's material, the
+//! only where every input is STATED - the material in force (the setup
+//! stock's, else the document's: `stock_material::in_force`), the
 //! tool's flute count, and an engagement the operation's numbers fix.
 //! Where any is missing, nothing is claimed (and nothing is suggested);
 //! a guess dressed as an estimate would be the silent wrong answer.
@@ -34,10 +35,8 @@ pub fn material_set(world: &World, m: Option<WorkMaterial>) {
     world.set(WorkMaterialDef(m));
 }
 
-/// The rotating milling cutters the table speaks for. Drills, taps and
-/// the turning steels (whose cutting speed is the WORK's diameter, not
-/// the tool's) are not tabulated here - the turning steels have their
-/// own table (#891, [`crate::cutting_turn::tabulated`]).
+/// The rotating milling cutters the table speaks for. Taps are not tabulated; drills (#897,
+/// [`crate::cutting_hole::tabulated`]) and turning steels (#891, [`crate::cutting_turn::tabulated`]) have their own.
 #[must_use]
 pub fn tabulated(kind: ToolKind) -> bool {
     matches!(kind, ToolKind::EndMill | ToolKind::BallNose | ToolKind::BullNose | ToolKind::Taper)
@@ -65,6 +64,9 @@ pub fn adaptive_load(p: &OpParams) -> Option<f64> {
 /// the honest one for a ceiling); a staged face bites its stepover.
 #[must_use]
 pub fn engagement(p: &OpParams, d: f64) -> Option<(f64, f64)> {
+    if !(d.is_finite() && d > 0.0) {
+        return None;
+    }
     if let Some(load) = adaptive_load(p) {
         let ap = match p {
             OpParams::Adaptive2D { stepdown, .. }
@@ -82,7 +84,7 @@ pub fn engagement(p: &OpParams, d: f64) -> Option<(f64, f64)> {
         | OpParams::TrochoidalSlot { stepdown, .. }
         | OpParams::Pocket3D { stepdown, .. }
         | OpParams::MultiAxisRough { stepdown, .. } => Some((*stepdown, d)),
-        OpParams::Face { stepdown: Some(ap), top_z: Some(_), stepover, .. } => {
+        OpParams::Face { stepdown: Some(ap), stepover, .. } => {
             Some((*ap, stepover.min(d)))
         }
         _ => None,
@@ -104,23 +106,66 @@ pub struct Power {
 /// law): an untabulated tool, unstated flutes, no fixed engagement.
 #[must_use]
 pub fn power_of(p: &OpParams, tool: &Tool, m: WorkMaterial) -> Option<Power> {
-    if !tabulated(tool.kind) || tool.kind == ToolKind::Taper {
-        return None;
-    }
-    let z = tool.flutes?;
-    let (ap, ae) = engagement(p, tool.diameter)?;
-    let ap = ap.min(tool.flute_len);
-    let vf = feed_of(p)?;
-    let fz = vf / (tool.rpm * f64::from(z));
-    let hm = cutting::mean_chip(fz, ae / tool.diameter)?;
-    let kc = cutting::kc(m.row(), hm);
-    let mrr = ae * ap * vf;
-    let kw = cutting::power_kw(ae, ap, vf, kc);
-    kw.is_finite().then_some(Power { kw, mrr, kc })
+    power_of_rpm(p, tool, m, tool.rpm)
 }
 
-/// What the page offers: the table's numbers for the op's tool on the
-/// document's material, and the spindle speed and feed they make.
+/// [`power_of`] evaluated at a stated spindle speed `rpm` (#5172), so an
+/// operation overriding `Tool::rpm` judges power at its actual speed.
+#[must_use]
+pub fn power_of_rpm(p: &OpParams, tool: &Tool, m: WorkMaterial, rpm: f64) -> Option<Power> {
+    // #7211: one copy of the arithmetic, with a depth cap the machine
+    // gate reads from the stock ahead (`crate::cutting_bite`).
+    crate::cutting_bite::power_capped(p, tool, m, rpm, f64::INFINITY)
+}
+
+/// Cutting-data notes for an operation's spindle speed override (#5172):
+/// checks the setup's mounted machine range, the tool's turning maximum,
+/// and the setup's workholding rpm limit when `op.spindle_rpm` is set.
+#[must_use]
+pub fn spindle_override_notes(world: &World, op: &crate::schema::Operation, tool: &Tool) -> Vec<String> {
+    let Some(rpm) = op.spindle_rpm else {
+        return Vec::new();
+    };
+    let mut notes = Vec::new();
+    if let Some(hi) = tool.turning.and_then(|t| t.max_rpm)
+        && rpm > hi
+    {
+        notes.push(format!(
+            "operation spindle speed {rpm:.0} rpm is above tool {}'s maximum {hi:.0}",
+            op.tool
+        ));
+    }
+    if let Some(hold) = crate::setup_workholding::of(world, op.setup.as_deref())
+        && (crate::cutting_turn::css_op(&op.params)
+            || op.params.kind().info().family() == crate::operation::Family::Turn)
+        && rpm > hold
+    {
+        notes.push(format!(
+            "operation spindle speed {rpm:.0} rpm is above the setup's workholding maximum {hold:.0}"
+        ));
+    }
+    if let (_, Some(m)) = crate::machine::of_setup(world, op.setup.as_deref()) {
+        if let Some(hi) = m.spindle_max
+            && rpm > hi
+        {
+            notes.push(format!(
+                "operation spindle speed {rpm:.0} rpm is above {}'s maximum {hi:.0}",
+                m.model
+            ));
+        }
+        if let Some(lo) = m.spindle_min
+            && rpm < lo
+        {
+            notes.push(format!(
+                "operation spindle speed {rpm:.0} rpm is below {}'s minimum {lo:.0}",
+                m.model
+            ));
+        }
+    }
+    notes
+}
+
+/// What the page offers: the table's numbers for the op's tool, the speed and feed they make.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Suggestion {
     pub tool: String,
@@ -130,8 +175,7 @@ pub struct Suggestion {
     pub vc: f64,
     /// Feed per tooth the table states for this diameter, mm.
     pub fz: f64,
-    /// The chip-thinning factor hex/fz the feed was raised by, where
-    /// the op rides an optimal load.
+    /// The chip-thinning factor hex/fz the feed was raised by (optimal load).
     pub thinning: Option<f64>,
     /// Whole rpm, after the machine's stated spindle range.
     pub rpm: f64,
@@ -143,6 +187,8 @@ pub struct Suggestion {
     /// per REV (mm/rev), `rpm` the speed at the working diameter and
     /// `feed` = fz x rpm, so the posted per-rev F is exactly `fz`.
     pub turning: Option<TurnPlan>,
+    /// `Some` for a drill suggestion (#897, [`crate::cutting_hole`]).
+    pub hole: Option<crate::cutting_hole::HolePlan>,
 }
 
 /// What a turning suggestion adds (#891, [`crate::cutting_turn`]).
@@ -155,6 +201,10 @@ pub struct TurnPlan {
     /// The tool's own max-rpm clamp, kept as the tool states it.
     pub max_rpm: Option<f64>,
 }
+
+/// Why there is no suggestion without a material. The window states it on the Stock page alone; an agent has the
+/// document too, and MCP says so.
+pub const NO_MATERIAL: &str = "no workpiece material is stated - state it on the Stock page";
 
 /// Compute the suggestion for operation `name`, or say by name why the
 /// table cannot speak for it.
@@ -178,10 +228,13 @@ pub fn suggest(world: &World, name: &str) -> Result<Suggestion, String> {
             tool.kind
         ));
     }
-    let material = material_of(world).ok_or("no workpiece material is stated - pick one first")?;
+    // #8143: the material in force on the operation's setup - its stock's, else the document's.
+    let material = crate::stock_material::in_force(world, op.setup.as_deref())
+        .ok_or(NO_MATERIAL)?;
     if crate::cutting_turn::css_op(&op.params) {
         return crate::cutting_turn::suggest(world, &op, &tool, material);
     }
+    if crate::cutting_hole::tabulated(tool.kind) { return crate::cutting_hole::suggest(world, &op, &tool, material); }
     if !tabulated(tool.kind) {
         return Err(format!("the cutting-data table does not speak for a {}", tool.kind));
     }
@@ -189,13 +242,25 @@ pub fn suggest(world: &World, name: &str) -> Result<Suggestion, String> {
         .tool_material
         .ok_or_else(|| format!("tool {} states no tool material (HSS or carbide)", op.tool))?;
     let z = tool.flutes.ok_or_else(|| format!("tool {} states no flute count", op.tool))?;
-    Ok(compute(&op.tool, &tool, z, tm, material, adaptive_load(&op.params), crate::machine::of_setup(world, op.setup.as_deref()).1.as_ref()))
+    let (machine, default) = crate::cutting_limits::judged_machine(world, op.setup.as_deref());
+    let mut s = compute(&op.tool, &tool, z, tm, material, adaptive_load(&op.params), machine.as_ref())?;
+    crate::cutting_limits::hold_to_driven_axes(&mut s, &op.params, machine.as_ref());
+    if default {
+        for n in &mut s.notes {
+            *n = n.replace("the machine's", "the default machine's");
+        }
+        if !s.notes.is_empty() {
+            s.notes.push("no machine is mounted on this setup: the post checks it against the default machine file".into());
+        }
+    }
+    Ok(s)
 }
 
 /// The arithmetic, pure: n = Vc*1000/(pi*D), fz scaled by diameter and
 /// raised by 1/sin(phi) under an optimal load, vf = fz*z*n - each
-/// clamped to what a stated machine allows.
-#[must_use]
+/// clamped to what a stated machine allows. Err names a tool diameter
+/// that is not positive and finite before any arithmetic, or a speed
+/// or feed that overflows to non-finite.
 pub fn compute(
     tool_name: &str,
     tool: &Tool,
@@ -204,7 +269,13 @@ pub fn compute(
     material: WorkMaterial,
     load: Option<f64>,
     machine: Option<&crate::machine::Machine>,
-) -> Suggestion {
+) -> Result<Suggestion, String> {
+    if !(tool.diameter.is_finite() && tool.diameter > 0.0) {
+        return Err(format!(
+            "tool {tool_name} has invalid diameter {} mm (must be positive and finite)",
+            tool.diameter
+        ));
+    }
     let win = material.window(tm);
     let vc = 0.5 * (win.vc.0 + win.vc.1);
     // #3068: a V-bit cuts mostly near its tip, so on a router material
@@ -215,29 +286,41 @@ pub fn compute(
     let thinning = load.map(cutting::thinning_factor).filter(|f| *f < 1.0);
     let fz_prog = fz / thinning.unwrap_or(1.0);
     let mut notes = Vec::new();
+    // #6889: the stated limits read through the one mapping the UI uses.
+    let lim = crate::cutting_limits::Limits::of(machine);
     let mut rpm = cutting::rpm_for(vc, tool.diameter).round();
-    if let Some(m) = machine {
-        if let Some(hi) = m.spindle_max
-            && rpm > hi
-        {
-            notes.push(format!("{rpm:.0} rpm held to the machine's {hi:.0}"));
-            rpm = hi.floor();
-        }
-        if let Some(lo) = m.spindle_min
-            && rpm < lo
-        {
-            notes.push(format!("{rpm:.0} rpm raised to the machine's minimum {lo:.0}"));
-            rpm = lo.ceil();
-        }
+    if !rpm.is_finite() {
+        return Err(format!(
+            "tool {tool_name} diameter {} mm gives a non-finite spindle speed",
+            tool.diameter
+        ));
+    }
+    if let Some(hi) = lim.max_rpm
+        && rpm > hi
+    {
+        notes.push(format!("{rpm:.0} rpm held to the machine's {hi:.0}"));
+        rpm = hi.floor();
+    }
+    if let Some(lo) = machine.and_then(|m| m.spindle_min)
+        && rpm < lo
+    {
+        notes.push(format!("{rpm:.0} rpm raised to the machine's minimum {lo:.0}"));
+        rpm = lo.ceil();
     }
     let mut feed = cutting::feed_for(fz_prog, z, rpm).round();
-    if let Some(ceil) = machine.and_then(|m| m.feed_ceiling([1.0, 1.0, 0.0]))
+    if !feed.is_finite() {
+        return Err(format!(
+            "tool {tool_name} diameter {} mm gives a non-finite feed rate",
+            tool.diameter
+        ));
+    }
+    if let Some(ceil) = lim.max_feed
         && feed > ceil
     {
         notes.push(format!("{feed:.0} mm/min held to the machine's {ceil:.0}"));
         feed = ceil.floor();
     }
-    Suggestion { tool: tool_name.to_owned(), material, tool_material: tm, vc, fz, thinning, rpm, feed, notes, turning: None }
+    Ok(Suggestion { tool: tool_name.to_owned(), material, tool_material: tm, vc, fz, thinning, rpm, feed, notes, turning: None, hole: None })
 }
 
 /// The row a material reads (re-exported for the pages' readouts).
@@ -285,8 +368,13 @@ pub fn feed_mut(p: &mut OpParams) -> Option<&mut f64> {
         | OpParams::MultiAxisContour { feed, .. }
         // The flow passes feed along their lines (#2826).
         | OpParams::RotaryFlow { feed, .. }
+        | OpParams::RotaryGuided { feed, .. }
         | OpParams::Bore { feed, .. }
         | OpParams::Thread { feed, .. } => Some(feed),
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "cutting_tests.rs"]
+mod tests;

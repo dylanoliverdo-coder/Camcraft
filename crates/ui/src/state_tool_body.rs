@@ -88,6 +88,13 @@ impl ToolBodyUi {
     pub fn orbit(&self) -> Orbit {
         Orbit { yaw: self.yaw, pitch: self.pitch, zoom: self.zoom, pan: self.pan }
     }
+
+    /// #8275: the draft last mirrored the body `landed` (by identity); a
+    /// draft that did not is mirrored again before its next read.
+    #[must_use]
+    pub fn mirrors(&self, landed: Option<&Arc<[Triangle]>>) -> bool {
+        same(landed, self.seen.as_ref())
+    }
 }
 
 type PreviewKey = (usize, [u64; 4]);
@@ -232,7 +239,7 @@ impl State {
                         d.axis = axis;
                         d.offset = offset;
                         d.align_note = Some("aligned by ISO 13399 coordinate systems".into());
-                        self.status = format!(
+                        *self.status = format!(
                             "body {}: {} facets - aligned by ISO 13399 coordinate systems; Apply body",
                             d.source,
                             d.facets.len()
@@ -242,7 +249,7 @@ impl State {
                         d.axis = [0.0, 0.0, 1.0];
                         d.offset = 0.0;
                         d.align_note = Some(format!("numeric placement ({why})"));
-                        self.status = format!(
+                        *self.status = format!(
                             "body {}: {} facets - numeric placement ({why}); set axis and tip, then Apply body",
                             d.source,
                             d.facets.len()
@@ -285,24 +292,24 @@ impl State {
                     d.offset = o;
                     d.align_note = Some("manual placement".into());
                     let u = self.units();
-                    self.status = format!(
+                    *self.status = format!(
                         "tip picked: offset {} {} along the axis",
                         camcraft_app::units::len(o, u, 3),
                         u.suffix()
                     );
                 }
-                None => self.status = "tip not picked: set a usable axis first".into(),
+                None => *self.status = "tip not picked: set a usable axis first".into(),
             },
             BodyPickMode::Axis => match hit.normal {
                 Some(n) => {
                     d.axis = n;
                     d.align_note = Some("manual placement".into());
-                    self.status = format!(
+                    *self.status = format!(
                         "axis picked: {}",
                         tool_body_view::axis_label(n).map_or_else(|| format!("({:.3}, {:.3}, {:.3})", n[0], n[1], n[2]), str::to_owned)
                     );
                 }
-                None => self.status = "axis not picked: that facet has no area".into(),
+                None => *self.status = "axis not picked: that facet has no area".into(),
             },
         }
         self.tool_body_ui.pick = BodyPickMode::Off;
@@ -326,15 +333,7 @@ impl State {
 
     /// "Apply body": queue the one `SetToolBody` for the draft.
     pub(crate) fn queue_apply_tool_body(&mut self) {
-        let d = &self.tool_body_ui;
-        if d.facets.is_empty() {
-            return;
-        }
-        if d.lathe.is_some() {
-            return self.queue_apply_lathe_tool_body();
-        }
-        let body = BodyDraft { source: d.source.clone(), facets: Arc::clone(&d.facets), axis: d.axis, offset: d.offset, csys: d.csys.clone(), pieces: d.pieces.clone() };
-        self.pending.push_back(CommandKind::SetToolBody { name: self.tool_ui.name.clone(), body: Some(body) });
+        self.pending.extend(body_step(&self.tool_body_ui, &self.tool_ui.name));
     }
 
     /// "Clear body": a landed body is cleared by command (undoable); an
@@ -371,7 +370,7 @@ impl State {
             Ok(command) => {
                 self.history.execute(&self.world, command);
                 self.doc_version += 1;
-                self.status = if clearing {
+                *self.status = if clearing {
                     format!("tool {name}: body cleared")
                 } else {
                     format!("tool {name}: body set")
@@ -380,4 +379,18 @@ impl State {
             Err(err) => self.refuse(ErrorScope::Tool, format!("tool body not set: {err}")),
         }
     }
+}
+
+/// #8275: the one command of "Apply body" for the draft `d` of the tool
+/// `name` - a lathe body or a spindle body - or none while `d` holds no
+/// body. The footer's Apply queues the same command (`unapplied_draft_steps`).
+pub(crate) fn body_step(d: &ToolBodyUi, name: &str) -> Option<CommandKind> {
+    if d.facets.is_empty() {
+        return None;
+    }
+    if d.lathe.is_some() {
+        return super::tool_body_lathe_ui::lathe_body_step(d, name);
+    }
+    let body = BodyDraft { source: d.source.clone(), facets: Arc::clone(&d.facets), axis: d.axis, offset: d.offset, csys: d.csys.clone(), pieces: d.pieces.clone() };
+    Some(CommandKind::SetToolBody { name: name.to_owned(), body: Some(body) })
 }

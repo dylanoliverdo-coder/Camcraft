@@ -59,7 +59,7 @@ fn prev() -> RestParams {
 }
 
 fn pocket(stepover: f64, entry: Entry3D, strategy: PocketStrategy, rest: Option<RestParams>) -> OpParams {
-    OpParams::Pocket { pass_start: Default::default(),
+    OpParams::Pocket { floor_stock: 0.0, pass_start: Default::default(),
         rest,
         blend_radius: None,
         links: Links::PLANAR,
@@ -242,14 +242,12 @@ fn read_against_the_simulated_roughing_pass() {
             }
         } else if m.to.z < m.from.z - 1e-9 {
             open = false;
-            // A plunge's axis goes down where this op or the roughing
-            // pass already cleared; its rim meets no more than the one
-            // level it descends (entry from cleared space is #1490).
+            // The whole disc, not the axis, must be clear down to the
+            // floor the plunge reaches (#2032).
             let at = Point2::new(m.to.x, m.to.y);
-            let axis = now.top_over(at).unwrap_or(f64::NAN);
-            let rim = top_under(&now, at, 2.0);
-            if axis.is_nan() || axis > m.to.z + 0.01 || rim > m.from.z.min(TOP) + 0.01 {
-                plunges_in.push((k, axis, rim, m.to.z));
+            let disc_top = top_under(&now, at, 2.0);
+            if disc_top.is_nan() || disc_top > m.to.z + 0.05 {
+                plunges_in.push((k, disc_top, m.to.z));
             }
         } else if below_top(m) && flat {
             // (The ladder's first level runs at the top of the part, as
@@ -262,9 +260,10 @@ fn read_against_the_simulated_roughing_pass() {
                 open = true;
             }
             if let Some(run) = runs.last_mut() {
-                run.0 |= engaged;
                 run.1 += len;
-                if !engaged {
+                run.0 |= engaged;
+                // Air before the first engagement is the approach into the rest, not a cutting leg (#1816).
+                if run.0 && !engaged {
                     run.2 += len;
                 }
             }

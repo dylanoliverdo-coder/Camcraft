@@ -8,6 +8,10 @@ use super::*;
 use crate::state::ErrorScope;
 use camcraft_app::spun::SpunPoint;
 
+// #5960: the points on the kit Grid (the cutter's too).
+#[path = "tool_points_grid.rs"]
+mod points_grid;
+
 const TOOL: &str = "EM-0600-4FL";
 
 fn editor() -> Harness<'static, ShellUi> {
@@ -320,7 +324,9 @@ fn tool_profile_structure() {
         .query_all_by_role(egui::accesskit::Role::Window)
         .find(|n| n.accesskit_node().label().as_deref() == Some("Tool shape: EM-0600-4FL"))
         .expect("the shape window");
-    let view_left = win.get_by_label("height mm").rect().min.x;
+    // #5960: the table heads are kit grid heads.
+    let head = |h: &str| win.query_all_by_label(h).next().unwrap_or_else(|| panic!("the {h:?} head")).rect();
+    let view_left = head("Height").min.x;
     let mut last_y = f32::MIN;
     for label in ["Holder profile", "In use: the holder cylinder from the dimensions", "Parametric", "Apply profile", "Import DXF…"] {
         let r = win.get_by_label(label).rect();
@@ -328,9 +334,9 @@ fn tool_profile_structure() {
         assert!(r.max.x < view_left, "{label:?} sits in the controls column");
         last_y = r.center().y;
     }
-    for head in ["height mm", "radius mm", "arc"] {
-        let r = win.get_by_label(head).rect();
-        assert!(r.min.x >= view_left, "the {head:?} header sits in the view column");
+    for h in ["Height", "Radius", "Arc"] {
+        let r = head(h);
+        assert!(r.min.x >= view_left, "the {h:?} header sits in the view column");
     }
     assert!(win.query_all_by_label_contains("landed").next().is_none(), "no \"landed\" jargon on the page");
 }

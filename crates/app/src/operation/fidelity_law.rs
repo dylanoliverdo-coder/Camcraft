@@ -57,7 +57,8 @@
 //!   of a smooth face bends more between neighbours and can be read as
 //!   a crease the ride then breaks - a cut no verify law speaks to.
 //!   Judging them needs a stated ride accuracy, a new promise, not a
-//!   tightened one (#1053's decision file).
+//!   tightened one (#1053's decision file). The one exception is #6594's:
+//!   a 2D chamfer or a trace that `exact_ride` proves on the exact STEP edges.
 
 use super::material::GOUGE_TOL;
 use super::probe_op::STYLUS_SLACK;
@@ -94,6 +95,7 @@ pub(crate) fn finish_tol_of(params: &OpParams) -> Option<f64> {
         // The flow band reads it the same way (#2826):
         // the scallop budget, and the envelope's.
         | OpParams::RotaryFlow { tolerance, .. }
+        | OpParams::RotaryGuided { tolerance, .. }
         // Facing reads it the same way - its ONLY
         // reading: the stations come from the
         // profile, the budget judges them (M5.2 A).
@@ -189,7 +191,7 @@ fn own_law_tol_of(params: &OpParams) -> Option<f64> {
     match params {
         OpParams::Probe { .. } => Some(STYLUS_SLACK),
         OpParams::PlasmaProfile(_) => Some(KERF_TOL),
-        OpParams::WaterjetProfile(_) => Some(crate::waterjet::KERF_TOL),
+        OpParams::WaterjetProfile(_) | OpParams::LaserProfile(_) => Some(crate::waterjet::KERF_TOL),
         _ => None,
     }
 }
@@ -230,9 +232,11 @@ pub(crate) fn excess_aware(params: &OpParams) -> bool {
             matches!(info.mode, Mode::Area | Mode::Boundary)
                 || (info.mode == Mode::Envelope && info.section == Section::Mill3D)
         }
-        Section::Turning => true,
+        // #6648: the probe's section; the probe answered above already.
+        Section::Turning | Section::Probing => true,
         Section::MultiAxis => !matches!(params, OpParams::Swarf { .. } | OpParams::AdvancedSwarf { .. }),
-        Section::Plasma | Section::Waterjet => true,
+        // #4081: the laser rides the waterjet's excess-aware laws.
+        Section::Plasma | Section::Waterjet | Section::Laser => true,
         // #532: the wire's kerf law is not excess-aware yet either.
         // #541: nor the sinker's burn verdict.
         Section::WireEdm | Section::Sinker => false,

@@ -27,7 +27,7 @@ fn judged(side: CutSide, w: f64, start: Point2, half: impl Fn(f64) -> f64) -> Wi
         b.push(MoveKind::Feed, p(x, y), None);
     }
     let tp = b.finish();
-    let sections = [0.0, 10.0, H].iter().map(|&z| WireSection { z, part: square(half(z)), stock: Some(square(30.0)) }).collect();
+    let sections = [0.0, 10.0, H].iter().map(|&z| WireSection { z, part: square(half(z)), stock: Some(square(30.0)), material: None, removed: None }).collect();
     judge(&WireJob {
         path: &tp,
         kerf_offset: K,

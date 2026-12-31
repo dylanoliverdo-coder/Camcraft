@@ -13,7 +13,7 @@ DATA;
 #6 = PRODUCT_DEFINITION_FORMATION('','', #7);
 #7 = PRODUCT('','','', (#8));
 #8 = PRODUCT_CONTEXT('', #2, 'mechanical');
-#9 = PRODUCT_DEFINITION_CONTEXT('part definition' #2, 'design');
+#9 = PRODUCT_DEFINITION_CONTEXT('part definition', #2 'design');
 #10 = ADVANCED_BREP_SHAPE_REPRESENTATION('', (#16), #11);
 #11 = (
     GEOMETRIC_REPRESENTATION_CONTEXT(3) 

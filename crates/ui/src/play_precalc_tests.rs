@@ -19,6 +19,7 @@ use crate::state::{Sim, State};
 
 fn face(stepover: f64) -> OpParams {
     OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         tilt: None,
         stepover,
@@ -164,7 +165,7 @@ fn an_op_without_a_toolpath_stops_the_playback_and_says_so() {
     let cmd = CreateOperation::new(w, "2D Contour1", "EM-0400-2FL", SrcRef::Stock, face(1.5)).expect("create");
     state.history.execute(w, cmd);
     state.doc_version += 1;
-    state.status = "generated Face1: 40 moves, 0 warning(s)".into();
+    *state.status = "generated Face1: 40 moves, 0 warning(s)".into();
     ensure_field_view(&mut state);
     assert!(!matches!(state.field_view, Some(Err(_))), "the playback is not refused");
     let play = state.field_play.as_ref().expect("the playback runs");

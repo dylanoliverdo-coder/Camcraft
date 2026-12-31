@@ -18,7 +18,8 @@ fn the_batch_step_has_its_own_timeout_below_the_job_cap() {
     assert!(step.contains("        timeout-minutes: 75\n"), "the step timeout:\n{step}");
     assert!(wf.contains("    timeout-minutes: 90\n"), "the job cap stays");
     assert!(wf.contains("GATE_OUTCOME: ${{ steps.gate.outcome }}"), "the summary step reads the outcome");
-    assert!(wf.contains("RUNNER: ${{ needs.gate.outputs.runner }}"), "the report names the runner");
+    // Lanes (#6065): the verdict job collects the runner of each lane.
+    assert!(wf.contains("RUNNER: ${{ needs.verdict.outputs.runners }}"), "the report names the runners");
 }
 
 // The script runs on Linux only, so these runs are unix only.

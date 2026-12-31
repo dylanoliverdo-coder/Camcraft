@@ -1,0 +1,3 @@
+kinds = ["Rotary Guided"]
+machine = "Tormach 770MX + microARC 4"
+expect = "post"

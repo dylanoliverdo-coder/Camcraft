@@ -27,45 +27,51 @@ IN = 25.4
 
 # Each label the page prints in bold, and the source that draws it.
 UI_STRINGS = {
-    "Open": UI + "panes.rs",
-    "Model": UI + "panes.rs",
-    "Stock": UI + "panes.rs",
-    "Origin": UI + "panes.rs",
-    "Tools": UI + "panes.rs",
-    "Post": UI + "panes.rs",
-    "Paths": UI + "panes.rs",
-    "Simulate": UI + "panes.rs",
-    "Deviate": UI + "panes.rs",
-    "Machine": UI + "browser_tree.rs",
+    "Open": UI + "panes/table.rs",
+    "File": UI + "panes/table.rs",
+    "Import model…": UI + "panes/table.rs",
+    "Work zero": UI + "browser_setup_props.rs",
+    "Stock": UI + "panes/table.rs",
+    "Tools": UI + "panes/table.rs",
+    "Post": UI + "panes/table.rs",
+    "All toolpaths": UI + "display_menu.rs",
+    "Simulate": UI + "panes/table.rs",
+    "Deviate": UI + "panes/table.rs",
+    "Machine": UI + "setup_home.rs",
+    "This setup states its WCS origin from the rotary pivot": UI + "setup_rotary_pivot.rs",
     "Library": UI + "machine_page.rs",
-    "Units": UI + "stock_page.rs",
+    "Program units": UI + "post_options.rs",
     "Inches": "crates/geometry/src/geometry/units.rs",
     "Box": UI + "stock_page.rs",
-    "Fit margin": UI + "stock_page.rs",
-    "Fit to Models": UI + "stock_page.rs",
+    "Stock": UI + "panes/table.rs",
+    "Around the model": UI + "stock_page.rs",
+    "Add sides": UI + "stock_page.rs",
+    "Add top": UI + "stock_page.rs",
+    "Add bottom": UI + "stock_page.rs",
     "Length (X)": UI + "stock_page.rs",
     "Width (Y)": UI + "stock_page.rs",
     "Height (Z)": UI + "stock_page.rs",
     "X center": UI + "stock_page.rs",
     "Y center": UI + "stock_page.rs",
-    "Z bottom": UI + "stock_page.rs",
+    "Z bottom": UI + "stock_page.rs", "Position and rotation": UI + "stock_page.rs",
     "X origin": UI + "wcs_page.rs",
     "Y origin": UI + "wcs_page.rs",
     "Z origin": UI + "wcs_page.rs",
-    "New tool…": UI + "tool_library.rs",
-    "Name": UI + "tool_settings_grid.rs",
+    "New tool…": UI + "tool_library_dialog/item_actions.rs",
+    "New...": UI + "tool_library_dialog/item_actions.rs",
+    "Name": UI + "tool_library_dialog/tool_tab.rs",
     "Diameter": UI + "tool_settings_grid.rs",
     "Flute length": UI + "tool_settings_grid.rs",
     "Shank diameter": UI + "tool_settings_grid.rs",
     "Spindle rpm": UI + "tool_settings_grid.rs",
-    "Add tool": UI + "tool_settings.rs",
+    "Add tool": UI + "tool_library_dialog/frame.rs",
     "Tool number": UI + "tool_settings_grid.rs",
     "Slot": "crates/app/src/operation/kinds.rs",
-    "Milling 2D": "crates/app/src/operation/kinds.rs",
+    "2D": "crates/ui/src/ribbon_tabs.rs",
     "Tool": UI + "op_page/header.rs",
     "Source": UI + "op_page/header.rs",
     "Coolant": UI + "op_page/header.rs",
-    "Rename": UI + "op_page.rs",
+    "Rename": UI + "op_page/menu.rs",
     "Apply name": UI + "op_page.rs",
     "Generate": UI + "op_page.rs",
     "Geometry": UI + "op_tabs.rs",
@@ -98,7 +104,7 @@ UI_STRINGS = {
 NOT_UI = {
     "Tormach 770MX", "microARC 4", "Mount the machine.", "Pick the post.",
     "Set the unit.", "Import the model.", "Fit the stock.",
-    "Check the work offset.", "The heights are the same on each face.",
+    "Check the work offset.", "The stock top is the same on each face.",
     "The slot ends are typed in the tilted plane.",
     "The face opposite the top is A 0, B 180.", "The machine check.",
     "The index swing.", "Shank and holder.", "The index.", "The two notes",
@@ -185,8 +191,8 @@ class FirstFourAxisPart(unittest.TestCase):
         self.assertEqual(project()["machine"]["machine"]["model"], name)
         self.assertEqual(project()["post"], {"named": "Tormach PathPilot"})
         self.assertEqual(project()["units"], "in")
-        rotary = [p for p in machine["kinematics"]["default"]["parts"][0]["parts"]
-                  if p.get("type") == "rotary"]
+        rotary = [p for p in machine["kinematics"]["default"]["parts"][0]["parts"][0]["parts"][0]["parts"]
+                  if p.get("type") == "rotary"]  # base, Y, X (#4124)
         self.assertEqual(len(rotary), 1)
         self.assertEqual((rotary[0]["name"], rotary[0]["axis"]), ("A", [1.0, 0.0, 0.0]))
         self.assertNotIn("travel", rotary[0])
@@ -313,7 +319,7 @@ class FirstFourAxisPart(unittest.TestCase):
             with self.subTest(path=path.name):
                 self.assertTrue(path.is_file())
                 self.assertIn(f"`{path.relative_to(ROOT).as_posix()}`", text)
-        self.assertIn("camcraft-cli process  <job.camproj> [-o <out.nc>]",
+        self.assertIn("camcraft-cli process  <job.cc> [-o <out.nc>]",
                       (ROOT / "crates/app/src/cli.rs").read_text())
 
     def test_page_is_linked_from_getting_started_first_run_and_multi_axis(self):
@@ -328,7 +334,7 @@ class FirstFourAxisPart(unittest.TestCase):
 
     def test_continuous_work_is_pointed_at_not_walked_through(self):
         text = flat(page())
-        self.assertIn("issues/796", text)
+        self.assertNotRegex(text, r"(?:issues/|#)[0-9]+")
         self.assertIn("is not walked through here", text)
         for section in (text.split("## The part and how it is held")[0],
                         text.split("## What the post refuses")[1]):
@@ -349,8 +355,31 @@ class FirstFourAxisPart(unittest.TestCase):
                       "inverse-time or degrees-per-minute conversion", feed)
         self.assertIn("For those posts, a control that requires inverse-time feed", feed)
         missing = text.split("## Not implemented")[1]
-        self.assertIn("Inverse-time feed in posts other than `tormach.cps`", missing)
-        self.assertIn("Tormach supports `G93` for simultaneous A-about-X moves only", missing)
+        self.assertIn("`haas.cps` uses the same time law for an A about X", feed)
+        self.assertIn("Inverse-time feed for arbitrary rotary configurations", missing)
+        self.assertIn("The Tormach and Haas continuous modes cover an A table about X", missing)
+
+    def test_right_side_section_names_the_shipped_file_and_its_pin(self):
+        text = flat((ROOT / "site/content/guide/multi-axis/continuous-4-axis.md")
+                    .read_text())
+        right = text.split("## A rotary on the right side of the table")[1].split("## Recipe:")[0]
+        right_file = ROOT / "assets/machines/tormach-770mx-microarc4-right.mch"
+        machine = json.loads(right_file.read_text())
+        self.assertIn(f"**{machine['general']['model']}**", right)
+        self.assertIn(f"(`{right_file.name}`)", right)
+        rotary = machine["kinematics"]["default"]["parts"][0]["parts"][0]["parts"][0]["parts"][0]  # base, Y, X (#4124)
+        self.assertEqual((rotary["name"], rotary["axis"]), ("A", [-1.0, 0.0, 0.0]))
+        self.assertIn('`"axis": [-1.0, 0.0, 0.0]`', right)
+        # Each A word that the section names is an index of the left-side program.
+        indexes = [l for l in PROGRAM.read_text().splitlines() if l.startswith("G0 A")]
+        self.assertIn(", ".join(f"`{a}`" for a in indexes), right)
+        self.assertIn("G0 A180", indexes)
+        self.assertIn("the face under the bar posts `G0 A-180`", right)
+        suite = ROOT / "crates/app/tests/first_4axis_part_right_side.rs"
+        self.assertIn(f"(`{suite.relative_to(ROOT).as_posix()}`)", right)
+        name = "the_first_4axis_part_on_the_right_side_posts_the_turned_program"
+        self.assertIn(f"`{name}`", right)
+        self.assertIn(f"fn {name}()", suite.read_text())
 
 
 if __name__ == "__main__":

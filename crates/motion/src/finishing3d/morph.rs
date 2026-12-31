@@ -53,7 +53,7 @@ use crate::machining2d::GenError;
 use super::ladder::levels;
 use super::march::emit_runs;
 use super::params::{
-    Finish3DParams, dirs, refinement_floor, scallop_stepdown, validate,
+    Finish3DParams, dirs, march_chord_budget, refinement_floor, scallop_stepdown, validate,
 };
 use super::rings::emit_rings;
 use super::scan::level_region;
@@ -182,7 +182,7 @@ pub fn morph(facets: &[Triangle], p: &Finish3DParams) -> Result<Toolpath, GenErr
     let ds = dirs(r, p.tolerance);
     let mut b = PathBuilder::approached(Point3::new(0.0, 0.0, p.clearance_z));
     let mut last = Some(p.clearance_z);
-    let mut emitted = emit_rings(&mut b, p, r, facets, &zs, &ds, &mut last)?;
+    let (mut emitted, skipped_z) = emit_rings(&mut b, p, r, facets, &zs, &ds, &mut last)?;
     // The loft family. Grounded like every march: the XY is the
     // interpolation's, the Z is the column's, and a sample under a
     // canopy is a trimmed note, never a quiet chord through air.
@@ -197,7 +197,9 @@ pub fn morph(facets: &[Triangle], p: &Finish3DParams) -> Result<Toolpath, GenErr
     };
     let mut runs: Vec<Vec<(Point2, f64)>> = Vec::new();
     let mut prev: Vec<Vec<Point2>> = Vec::new();
+    crate::progress::expect(zs.len()); // #4444: one progress step per loft level
     for (gi, &z_tip) in zs.iter().enumerate() {
+        crate::cancel::check()?; // #3035: a cancel point at each loft level
         let loops = level_loops(facets, r, z_tip, &ds, p.climb)?;
         if gi > 0 {
             for i in 0..prev.len().min(loops.len()) {
@@ -228,7 +230,7 @@ pub fn morph(facets: &[Triangle], p: &Finish3DParams) -> Result<Toolpath, GenErr
                     &sup,
                     delta0,
                     p.tolerance,
-                    p.tolerance * 0.25,
+                    march_chord_budget(p),
                     refinement_floor(delta0, p.min_step),
                 ));
             }
@@ -236,12 +238,19 @@ pub fn morph(facets: &[Triangle], p: &Finish3DParams) -> Result<Toolpath, GenErr
         prev = loops;
     }
     if trimmed.get() > 0 {
-        b.note(format!(
+        b.note_lost(format!(
             "morph: {} loft samples refused - their plunge column from clearance crosses the solid; what hides there stands as rest, reported not cut",
             trimmed.get()
         ));
     }
     if !runs.is_empty() {
+        // #8584: Morph's loft pass plunges vertically without ramp certification;
+        // refuse after any skipped short open ring run so it never plunges uncut stock.
+        if let Some(sz) = skipped_z {
+            return Err(GenError::Invalid(format!(
+                "ramp entry at z {sz:.4} refused: morph loft pass cannot plunge after a skipped short open ring run"
+            )));
+        }
         emit_runs(&mut b, p, r, &sups, &runs, true);
         emitted = true;
     }

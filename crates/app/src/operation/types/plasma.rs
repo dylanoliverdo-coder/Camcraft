@@ -9,7 +9,9 @@
 //! blank leaves them to the controller's AutoFS).
 
 use super::height::Height;
+use super::waterjet::JetTabsOp;
 use crate::path_picks::PathPicks;
+use crate::plasma::{LeadPlan, PathRules};
 
 /// Where the kerf offset is made: walked by the computer (the default -
 /// the path is the torch centre), or posted as G41/G42 for the control
@@ -64,9 +66,42 @@ pub struct PlasmaOp {
     pub pierce_delay: Option<f64>,
     /// The operation's start and exit picks (#3339).
     pub picks: PathPicks,
+    /// The path rules and action points (#4583): slowdowns, THC locks
+    /// and named signals. The default is none.
+    pub rules: PathRules,
+    /// The holding tabs (#4585): manual positions and automatic tabs by
+    /// count or spacing. `None` = no tabs.
+    pub tabs: Option<JetTabsOp>,
+    /// The lead styles, the corner and edge starts, the lead overrides
+    /// of single contours and the manual cut sequence (#4586). The
+    /// default is the arc leads, the automatic start and order.
+    pub leads: LeadPlan,
+    /// Per-chain side and direction overrides for DXF sketch contours (#1870);
+    /// empty by default so existing operations stamp identically.
+    pub chain_overrides: Vec<super::sel::ChainOverride>,
+    /// Corner loops at the sharp outside corners, and the overcut past
+    /// the start of each closed contour, mm (#4584).
+    pub finish: crate::sheet::ContourFinish,
 }
 
 impl PlasmaOp {
+    /// The by-name refusal of a pick that the plasma cut does not take
+    /// beside another setting (#3334): an exit pick under control
+    /// compensation. The generator refuses the same pair; this is the
+    /// command door's early word. `None` when the picks are taken.
+    #[must_use]
+    pub fn pick_refusal(&self) -> Option<String> {
+        let exit = self.picks.first(crate::path_picks::PickRole::Exit)?;
+        (self.comp == PlasmaComp::Control).then(|| {
+            format!(
+                "Plasma Profile: exit point ({:.3}, {:.3}): {}",
+                exit.xy.x,
+                exit.xy.y,
+                crate::plasma::EXIT_WITH_CONTROL_COMP
+            )
+        })
+    }
+
     /// Structural sanity (no world): every number finite and in range.
     /// The motion crate's door repeats the refusals by name at
     /// generation; this is the command door's yes / no.
@@ -90,5 +125,41 @@ impl PlasmaOp {
             && opt(self.cut_height)
             && opt(self.pierce_delay)
             && self.picks.refusal().is_none()
+            && self.finish.refusal().is_none()
+            && self.rules_refusal().is_none()
+            && self.tabs_refusal().is_none()
+            && self.leads_refusal().is_none()
+            && super::sel::chain_overrides_sane(&self.chain_overrides)
+    }
+
+    /// The by-name refusal of the tabs' numbers (#4585), the same words
+    /// the generator's door gives. `None` when they are sane.
+    #[must_use]
+    pub fn tabs_refusal(&self) -> Option<String> {
+        self.tabs.as_ref().and_then(|t| t.refusal(crate::plasma::PLASMA_VOICE))
+    }
+
+    /// The by-name refusal of the lead plan's numbers (#4586), the same
+    /// words the generator's door gives. `None` when they are sane.
+    #[must_use]
+    pub fn leads_refusal(&self) -> Option<String> {
+        self.leads_refusal_with(None)
+    }
+
+    /// [`Self::leads_refusal`] with the mounted torch's diameter: the
+    /// kerf when the op states none, so a G41/G42 lead override shorter
+    /// than the torch's kerf radius is refused at the command (#4586).
+    #[must_use]
+    pub fn leads_refusal_with(&self, torch_diameter: Option<f64>) -> Option<String> {
+        let kerf = self.kerf.or(torch_diameter);
+        let straight_min = (self.comp == PlasmaComp::Control).then_some(kerf).flatten().map(|k| k * 0.5);
+        self.leads.door(crate::plasma::PLASMA_VOICE, straight_min).err().map(|e| e.to_string())
+    }
+
+    /// The by-name refusal of the path rules' numbers (#4583), the same
+    /// words the generator's door gives. `None` when they are sane.
+    #[must_use]
+    pub fn rules_refusal(&self) -> Option<String> {
+        self.rules.door(crate::plasma::PLASMA_VOICE).err().map(|e| e.to_string())
     }
 }

@@ -1,9 +1,24 @@
 #!/usr/bin/env bash
-# Assemble a universal macOS app bundle, portable ZIP, and disk image.
+# Assemble an Apple Silicon (default) or universal (--universal) macOS app bundle,
+# portable ZIP, and disk image.
 # Provenance: Apple's macOS bundle, distribution signing and notarization documentation.
 set -euo pipefail
 # Keep credentials out of the trace if the script was invoked with bash -x.
 set +x
+
+universal=false
+while (( $# > 0 )); do
+    case "$1" in
+        --universal)
+            universal=true
+            shift
+            ;;
+        *)
+            echo "package-macos: unknown option '$1' (expected --universal)" >&2
+            exit 1
+            ;;
+    esac
+done
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
@@ -86,17 +101,26 @@ macos="$app/Contents/MacOS"
 resources="$app/Contents/Resources"
 mkdir -p "$macos" "$resources/assets"
 
-for binary in camcraft-ui camcraft-cli post; do
+for binary in camcraft-ui camcraft-cli camcraft-sim post; do
     arm="target/aarch64-apple-darwin/release/$binary"
-    intel="target/x86_64-apple-darwin/release/$binary"
-    if [[ ! -x $arm || ! -x $intel ]]; then
-        echo "package-macos: missing release binary $arm or $intel" >&2
-        exit 1
+    if $universal; then
+        intel="target/x86_64-apple-darwin/release/$binary"
+        if [[ ! -x $arm || ! -x $intel ]]; then
+            echo "package-macos: missing release binary $arm or $intel" >&2
+            exit 1
+        fi
+        lipo -create "$arm" "$intel" -output "$macos/$binary"
+        lipo "$macos/$binary" -verify_arch arm64
+        lipo "$macos/$binary" -verify_arch x86_64
+        chmod 755 "$macos/$binary"
+    else
+        if [[ ! -x $arm ]]; then
+            echo "package-macos: missing release binary $arm" >&2
+            exit 1
+        fi
+        install -m 755 "$arm" "$macos/$binary"
+        lipo "$macos/$binary" -verify_arch arm64
     fi
-    lipo -create "$arm" "$intel" -output "$macos/$binary"
-    lipo "$macos/$binary" -verify_arch arm64
-    lipo "$macos/$binary" -verify_arch x86_64
-    chmod 755 "$macos/$binary"
 done
 for asset in posts machines ui scripts themes; do
     cp -R "assets/$asset" "$resources/assets/$asset"
@@ -199,7 +223,7 @@ sys.exit(0 if status == "Accepted" else 1)
     xcrun stapler validate "$target"
 }
 
-# An ad hoc signature makes both Mach-O slices valid on Apple Silicon.
+# An ad hoc signature makes Mach-O binaries valid on Apple Silicon.
 app_signing=(--sign - --timestamp=none)
 if $sign_release; then
     prepare_signing
@@ -208,13 +232,17 @@ else
     echo "macOS release: unsigned for distribution (ad hoc app, no notarization)"
 fi
 # Sign subsidiary executables before sealing the bundle and its main executable.
-for binary in camcraft-cli post; do
+for binary in camcraft-cli camcraft-sim post; do
     codesign --force "${app_signing[@]}" "$macos/$binary"
 done
 codesign --force "${app_signing[@]}" "$app"
 codesign --verify --deep --strict "$app"
 
-name="camcraft-$version-macos-universal"
+if $universal; then
+    name="camcraft-$version-macos-universal"
+else
+    name="camcraft-$version-macos-arm64"
+fi
 if $sign_release; then
     # A ZIP can be submitted, but the ticket attaches to its enclosed app.
     ditto -c -k --sequesterRsrc --keepParent "$app" "$work/CamCraft-notary.zip"

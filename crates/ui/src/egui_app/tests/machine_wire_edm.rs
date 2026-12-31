@@ -65,7 +65,7 @@ fn the_machine_editor_states_the_wire_section_refuses_by_name_and_undoes_in_one_
     bare.edm = None;
     bare.edm_codes.clear();
     mount(&mut h, bare.clone());
-    h.state_mut().state.machine_editor = Some(MachineEditor { path: "wire-test.mch".to_owned(), machine: bare.clone() });
+    h.state_mut().state.machine_editor = Some(MachineEditor { path: "wire-test.mch".to_owned(), machine: bare.clone(), setup: None });
     h.run_steps(3);
     // Nothing is stated: every wire value wears "not stated"; no spindle.
     assert!(h.query_all_by_label("not stated").count() >= 8, "absent values say so");
@@ -138,14 +138,14 @@ fn a_wire_contour_quick_adds_with_the_first_condition_and_mounted_wire_tool() {
     assert_eq!(side(&h), Some(side0), "one undo restores it");
 }
 
-fn editor_harness(machine: camcraft_app::machine::Machine, path: &str) -> Harness<'static, crate::state::State> {
+pub(super) fn editor_harness(machine: camcraft_app::machine::Machine, path: &str) -> Harness<'static, crate::state::State> {
     let mut state = crate::state::State::new();
     state.pending.push_back(CommandKind::EditMachineApply { path: path.to_owned(), machine: Box::new(machine.clone()) });
     state.drain_actions();
-    state.machine_editor = Some(MachineEditor { path: path.to_owned(), machine });
+    state.machine_editor = Some(MachineEditor { path: path.to_owned(), machine, setup: None });
     let mut h = Harness::builder()
         .with_size(Vec2::new(900.0, 1600.0))
-        .build_ui_state(|ui, st: &mut crate::state::State| super::super::machine_editor::window(ui.ctx(), st), state);
+        .build_ui_state(crate::egui_app::machine_editor::test_frame(), state);
     h.run_steps(3);
     h
 }

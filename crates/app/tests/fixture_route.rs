@@ -16,7 +16,7 @@ use camcraft_app::commands::{
 };
 use camcraft_app::fixture::FixtureBox;
 use camcraft_app::geometry::{cube, Mesh, Point3, Triangle};
-use camcraft_app::links::Links;
+use camcraft_app::links::{Approach, Links};
 use camcraft_app::machine::{self, AxisLimits, Machine};
 use camcraft_app::machining2d::{Lead, Side};
 use camcraft_app::machining3d::Entry3D;
@@ -42,6 +42,11 @@ const CLAMP_TOP: f64 = 40.0;
 /// pocket over the part's footprint cuts both, linking between them at
 /// the clearance plane over the gap.
 fn two_pockets() -> (World, History) {
+    two_parts(25.0, 0)
+}
+
+/// [`two_pockets`] with its clearance plane and its tab count.
+fn two_parts(clearance: f64, tab_count: u32) -> (World, History) {
     let world = new_world();
     let mut h = History::default();
     let mut f: Vec<Triangle> = cube(p(-50.0, 30.0, 0.0), p(-30.0, 50.0, 20.0)).facets.to_vec();
@@ -54,8 +59,9 @@ fn two_pockets() -> (World, History) {
     let tool = catalog().into_iter().find(|(n, _)| *n == "EM-0400-2FL").map(|(_, t)| t).expect("catalog");
     h.execute(&world, AddTool::new(&world, "EM-0400-2FL", tool).expect("tool"));
     let params = OpParams::Contour {
+        floor_stock: 0.0,
         stock_to_leave: 0.0,
-        clearance_z: Height::fixed(25.0),
+        clearance_z: Height::fixed(clearance),
         retract_z: Height::fixed(22.0),
         top_z: Height::fixed(20.0),
         bottom_z: Height::fixed(15.0),
@@ -64,17 +70,19 @@ fn two_pockets() -> (World, History) {
         plunge_feed: 300.0,
         climb: true,
         side: Side::Outside,
-        lead: Lead::None,
+        lead: if tab_count > 0 { Lead::Linear { length: 1.5 } } else { Lead::None },
         tolerance: 0.01,
-        tab_count: 0,
+        tab_count,
         tab_width: 5.0,
         tab_height: 1.0,
         entry: Entry3D::Plunge,
         helix_radius: 1.0,
         blend_turns: false, blend_radius: None,
         tilt: None,
-        links: Links::PLANAR,
+        links: if tab_count > 0 { Links { approach: Approach { plunge_height: 5.0, ..Links::PLANAR.approach }, ..Links::PLANAR } } else { Links::PLANAR },
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: Default::default(),
     };
     let op = CreateOperation::new(&world, "Contour1", "EM-0400-2FL", SrcRef::Entity("part".into()), params);
@@ -93,11 +101,14 @@ fn warnings_of(world: &World) -> Vec<Warning> {
     model::toolpath_of(world, &op).expect("generated").warnings
 }
 
-/// A strap clamp across the gap between the blocks, standing to
+/// The top of the stock: the clamp lies on it.
+const STOCK_TOP: f64 = 20.0;
+
+/// A strap clamp on the stock, across the gap between the blocks, up to
 /// `top`; closed and outward (its mesh judges as well as its box).
 fn plant_clamp(world: &World, h: &mut History, top: f64) {
     let e = model::spawn(world, "Clamp1");
-    model::set_facets(world, &e, cube(p(-5.0, 10.0, 0.0), p(5.0, 70.0, top)).facets.to_vec().into());
+    model::set_facets(world, &e, cube(p(-5.0, 10.0, STOCK_TOP), p(5.0, 70.0, top)).facets.to_vec().into());
     model::set_rev(world, &e, 1);
     h.execute(world, TagFixture::new(world, "Clamp1", None).expect("tagged"));
 }
@@ -155,12 +166,41 @@ fn a_link_over_a_clamp_between_two_parts_rises_and_posts() {
     assert!(after.notes.iter().any(|n| n.contains("raised over the workholding") && n.contains("Clamp1")), "{:?}", after.notes);
 }
 
+/// #8648: a rapid raised to Z 25 clears this clamp by one millimetre, and at the
+/// retract plane it strikes it. The route over the clamp and its note stay.
+#[test]
+fn a_link_raised_beside_a_tabbed_level_still_goes_over_the_clamp_with_the_gap() {
+    let (world, mut h) = two_parts(60.0, 2);
+    let lifted: Vec<f64> = crossings(&path_of(&world)).iter().map(|m| m.to.z).collect();
+    assert_eq!(lifted, [22.0, 60.0, 25.0], "whole level, way back, tabbed level");
+    plant_clamp(&world, &mut h, 24.0);
+    h.execute(&world, GenerateOperation::new(&world, "Contour1").expect("regenerate"));
+    let after = path_of(&world);
+    assert!(crossings(&after).iter().all(|m| m.from.z >= 24.0 + ROUTE_GAP - 1e-6), "over the clamp: {:?}", crossings(&after));
+    assert!(after.notes.iter().any(|n| n.contains("2 link(s) raised over the workholding") && n.contains("Clamp1")), "{:?}", after.notes);
+    assert!(after.is_chained());
+    assert!(posting::verification_gate(&world).is_empty(), "{:?}", posting::verification_gate(&world));
+
+    // The lift stays over a low clamp, and on a mill-turn, where no link is routed.
+    for mill_turn in [false, true] {
+        let (world, mut h) = two_parts(60.0, 2);
+        let before = path_of(&world);
+        if mill_turn {
+            machine::set(&world, "mt.mch", Some(&Machine { kind: Some("mill-turn".into()), ..Default::default() }));
+        } else {
+            plant_clamp(&world, &mut h, STOCK_TOP + 1.0);
+        }
+        h.execute(&world, GenerateOperation::new(&world, "Contour1").expect("regenerate"));
+        assert_eq!(path_of(&world).moves, before.moves, "mill-turn {mill_turn}");
+    }
+}
+
 #[test]
 fn a_clamp_the_links_already_clear_leaves_the_path_byte_for_byte() {
     let (world, mut h) = two_pockets();
     let before = path_of(&world);
     // A low clamp, under every link: nothing to route.
-    plant_clamp(&world, &mut h, 10.0);
+    plant_clamp(&world, &mut h, STOCK_TOP + 1.0);
     h.execute(&world, GenerateOperation::new(&world, "Contour1").expect("regenerate"));
     assert_eq!(path_of(&world), before, "a clear link is never re-laid");
     assert!(posting::verification_gate(&world).is_empty(), "{:?}", posting::verification_gate(&world));
@@ -182,7 +222,7 @@ fn a_clamp_taller_than_the_z_stroke_refuses_generation_by_name() {
     assert!(posting::verification_gate(&world).is_empty(), "{:?}", posting::verification_gate(&world));
 
     let e = model::find_by_name(&world, "Clamp1").expect("clamp");
-    model::set_facets(&world, &e, cube(p(-5.0, 10.0, 0.0), p(5.0, 70.0, 400.0)).facets.to_vec().into());
+    model::set_facets(&world, &e, cube(p(-5.0, 10.0, STOCK_TOP), p(5.0, 70.0, 400.0)).facets.to_vec().into());
     model::set_rev(&world, &e, 2);
     let err = match GenerateOperation::new(&world, "Contour1") {
         Ok(_) => panic!("a 400 mm clamp under a 100 mm stroke must refuse"),

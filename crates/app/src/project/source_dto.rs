@@ -24,7 +24,7 @@ impl SourceDto {
 
     #[must_use]
     pub fn to_source(&self) -> ModelSource {
-        ModelSource { path: self.path.clone(), sha256: self.sha256.clone() }
+        ModelSource { path: self.path.clone(), sha256: self.sha256.clone(), base: None }
     }
 
     /// A source row is a model's, names a file, and holds a SHA-256 digest

@@ -35,7 +35,7 @@
 mod door;
 mod rides;
 
-pub use rides::{chamfer, chamfer_in, multi_pass, multi_pass_in, taper, taper_in};
+pub use rides::{chamfer, chamfer_in, chamfer_way, multi_pass, multi_pass_in, multi_pass_way, taper, taper_in, taper_way};
 
 /// Chamfer turning as the kernel reads it: the window that bounds
 /// the face, the face's authored cone angle off the cylinder, and

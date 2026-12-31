@@ -210,7 +210,7 @@ fn judge(doc: &Doc, out: &mut Vec<String>) {
             }
         }
         let at = format!("{name} / verify prior of {op}");
-        let read = || rest::prior_plan(w, op, setup, r)?.map(rest::PriorPlan::simulate).transpose();
+        let read = || rest::prior_plan(w, op, setup, r)?.map(|p| p.simulate()).transpose();
         match both(&at, out, read) {
             Some((Some(c), Some(f))) => took(compare_tops(&at, &c, &f, out)),
             Some((None, None)) | None => {}
@@ -230,7 +230,7 @@ fn judge(doc: &Doc, out: &mut Vec<String>) {
         }
         let at = format!("{name} / verify bounds of {op}");
         if let Ok(Some((_, block))) = rest::carried_stock_block(w, op, setup) {
-            match both(&at, out, || rest::carried_stock_body(w, op, setup, r, block)) {
+            match both(&at, out, || rest::carried_stock_body(w, op, setup, r, block, camcraft_app::stock_sim::TiltRead::Exact)) {
                 Some((Some((cb, c)), Some((fb, f)))) => {
                     let far = |a: camcraft_app::geometry::Point3, b: camcraft_app::geometry::Point3| {
                         (a.x - b.x).abs().max((a.y - b.y).abs()).max((a.z - b.z).abs()) > FIELD_VERDICT_EPS

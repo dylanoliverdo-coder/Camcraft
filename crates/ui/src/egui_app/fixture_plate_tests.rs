@@ -9,7 +9,7 @@
 //! Provenance: our own tests over our own shell.
 
 use egui::Vec2;
-use egui_kittest::Harness;
+use crate::egui_app::test_harness::Harness;
 use egui_kittest::kittest::Queryable;
 
 use camcraft_app::fixture;
@@ -35,7 +35,7 @@ fn page(state: State) -> Harness<'static, State> {
     Harness::builder().with_size(Vec2::new(700.0, 1100.0)).build_ui_state(
         |ui, st: &mut State| {
             st.drain_actions();
-            egui::ScrollArea::vertical().show(ui, |ui| super::pages::fixtures_section(ui, st, None));
+            egui::ScrollArea::vertical().show(ui, |ui| super::fixtures_page::fixtures_section(ui, st, None));
         },
         state,
     )
@@ -54,9 +54,9 @@ fn the_menu_and_the_page_offer_add_fixture_plate() {
 
     let mut h = Harness::builder()
         .with_size(Vec2::new(600.0, 400.0))
-        .build_ui_state(|ui, st: &mut State| super::pages::fixtures_section(ui, st, None), State::new());
+        .build_ui_state(|ui, st: &mut State| super::fixtures_page::fixtures_section(ui, st, None), State::new());
     h.run();
-    h.get_by_label("Add fixture plate…").click();
+    super::fixture_menu_util::add(&mut h, "Add fixture plate…");
     h.run();
     assert!(matches!(h.state().pending.back(), Some(CommandKind::FixturePlateDialog(s)) if s.is_empty()));
 }
@@ -68,7 +68,8 @@ fn the_dialog_places_a_plate_in_one_undoable_step() {
     let mut h = dialog(state);
     h.run();
     for label in ["Add fixture plate", "12 x 12 in", "300 x 300 mm", "770MX table 28 x 15 in", "Pitch X", "Thread", "Dowel holes", "Place"] {
-        assert!(h.query_by_label(label).is_some(), "the dialog shows {label}");
+        // The kit window's title is both a window and a label node (#5958).
+        assert!(h.query_all_by_label(label).next().is_some(), "the dialog shows {label}");
     }
     let Some(FixtureLibDialog::Plate(d)) = &h.state().fixture_lib else { panic!("plate dialog open") };
     assert_eq!(d.params.size, "300 x 300 mm", "a mm document starts on 300 mm");
@@ -164,7 +165,7 @@ pub(super) fn unnamed_inputs<S>(h: &Harness<'static, S>) -> (Vec<String>, usize)
     let (mut bad, mut seen) = (Vec::new(), 0);
     for n in h.root().children_recursive() {
         let node = n.accesskit_node();
-        if !matches!(node.role(), Role::SpinButton | Role::TextInput | Role::MultilineTextInput | Role::ComboBox | Role::Slider) {
+        if !matches!(node.role(), Role::SpinButton | Role::TextInput | Role::MultilineTextInput | Role::ComboBox | Role::Slider | Role::CheckBox) {
             continue;
         }
         seen += 1;
@@ -213,4 +214,27 @@ fn the_fixture_rows_name_every_input() {
     let (bad, seen) = unnamed_inputs(&h);
     assert!(seen >= 4, "only {seen} inputs found");
     assert!(bad.is_empty(), "unnamed inputs {bad:?}");
+}
+
+/// #6302: the Hole / Dowel pair choice of "Place on plate…" writes
+/// its own value, and a plate without dowel holes offers only Hole.
+#[test]
+fn each_hole_or_dowel_option_writes_its_own_value() {
+    let mut state = State::new();
+    let p = plate::preset("300 x 300 mm").map(plate::PlatePreset::params).expect("preset");
+    state.pending.push_back(CommandKind::InsertFixturePlate { setup: None, params: p, on_table: false, pos: [0.0; 3], yaw_deg: 0.0 });
+    let six = camcraft_app::vise::size("6 in").map(camcraft_app::vise::ViseSize::half_open).expect("6 in");
+    state.pending.push_back(CommandKind::InsertBuiltinVise { setup: None, params: six, fit_stock: false, pos: [0.0, 0.0, 300.0], yaw_deg: 0.0 });
+    state.drain_actions();
+    let vise = "Vise 6 in";
+    let mut h = page(state);
+    h.run();
+    h.get_by_label("Place on plate…").click();
+    h.run();
+    assert!(!h.state_mut().plate_place_draft(vise).dowels, "the choice starts on Hole");
+    h.pick_choice("Hole or dowel pair", "Dowel pair");
+    assert!(h.state_mut().plate_place_draft(vise).dowels, "Dowel pair writes true");
+    assert!(h.query_all_by_label("Dowels").next().is_some(), "and shows the dowel names");
+    h.pick_choice("Hole or dowel pair", "Hole");
+    assert!(!h.state_mut().plate_place_draft(vise).dowels, "Hole writes false");
 }

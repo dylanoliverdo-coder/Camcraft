@@ -91,12 +91,16 @@ pub fn group_runs(mut runs: Vec<Vec<Point2>>) -> Vec<Vec<Point2>> {
     out
 }
 
-/// Deduplicate XY-coincident runs (direction-free) and weld touching
-/// open runs end to end into continuous open chains. Single-point or
-/// non-finite runs stay apart so generation's own refusal names them.
-pub fn join_open_runs(runs: Vec<Vec<Point2>>) -> Vec<Vec<Point2>> {
+/// Deduplicate XY-coincident runs (direction-free), drop a run that is a
+/// stretch of another picked run (an edge picked beside the chain that
+/// holds it, #2494), and weld touching open runs end to end into
+/// continuous open chains. Single-point or non-finite runs stay apart so
+/// generation's own refusal names them. Runs that weld into a chain whose
+/// ends meet spell a closed ring, not an open chain: refused by name
+/// (#2494), never cut as open.
+pub fn join_open_runs(runs: Vec<Vec<Point2>>) -> Result<Vec<Vec<Point2>>, BoundaryError> {
     if runs.len() < 2 {
-        return runs;
+        return Ok(runs);
     }
     let mut seen: Vec<Vec<(i64, i64)>> = Vec::with_capacity(runs.len());
     let mut valid: Vec<Vec<Point2>> = Vec::with_capacity(runs.len());
@@ -119,9 +123,39 @@ pub fn join_open_runs(runs: Vec<Vec<Point2>>) -> Vec<Vec<Point2>> {
             valid.push(pts);
         }
     }
-    let mut out = if valid.len() > 1 { group_runs(valid) } else { valid };
+    // A run whose vertices are a stretch of a longer picked run is cut by
+    // that run already; welded on too, it would retrace it.
+    let kept: Vec<Vec<Point2>> = valid
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !seen.iter().enumerate().any(|(j, big)| j != *i && holds_stretch(big, &seen[*i])))
+        .map(|(_, pts)| pts.clone())
+        .collect();
+    let mut out = if kept.len() > 1 { group_runs(kept) } else { kept };
+    for c in &out {
+        if let (Some(a), Some(b)) = (c.first(), c.last())
+            && c.len() > 2
+            && qkey(a) == qkey(b)
+        {
+            return Err(BoundaryError::Invalid(format!(
+                "the picked open runs join end to end into a closed ring at ({:.3}, {:.3}) - a ring is not cut as an \
+                 open run; pick the ring's face or its closed chain instead",
+                a.x, a.y
+            )));
+        }
+    }
     out.extend(passthrough);
-    out
+    Ok(out)
+}
+
+/// Whether `small` (either way round) is a stretch of consecutive
+/// vertices of the longer `big`.
+fn holds_stretch(big: &[(i64, i64)], small: &[(i64, i64)]) -> bool {
+    if small.len() >= big.len() {
+        return false;
+    }
+    let rev: Vec<(i64, i64)> = small.iter().rev().copied().collect();
+    big.windows(small.len()).any(|w| w == small || w == rev.as_slice())
 }
 
 /// Whether two polylines touch or cross anywhere.
@@ -240,7 +274,7 @@ mod tests {
             vec![p(0.0, 0.0), p(22.0, 0.0)],
             vec![p(42.0, 0.0), p(64.0, 0.0)],
         ];
-        let joined = join_open_runs(edges);
+        let joined = join_open_runs(edges).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(joined.len(), 1, "{joined:?}");
         assert_eq!(joined[0].len(), 6, "{joined:?}");
 
@@ -251,10 +285,49 @@ mod tests {
             vec![p(30.0, 0.0), p(40.0, 0.0)],
             vec![p(5.0, 5.0), p(5.0, 5.0)],
         ];
-        let out = join_open_runs(mixed);
+        let out = join_open_runs(mixed).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(out.len(), 3, "{out:?}");
         assert_eq!(out[0], vec![p(0.0, 0.0), p(10.0, 0.0), p(10.0, 5.0)]);
         assert_eq!(out[1], vec![p(30.0, 0.0), p(40.0, 0.0)]);
         assert_eq!(out[2], vec![p(5.0, 5.0), p(5.0, 5.0)]);
+    }
+
+    #[test]
+    fn an_edge_picked_beside_the_chain_that_holds_it_joins_to_the_chain_alone() {
+        // #2494: the edge (10,0)-(0,0) is the chain's first stretch, picked
+        // either way round and before or after the chain. Welded on, it
+        // would make the cutter retrace it.
+        let chain = vec![p(0.0, 0.0), p(10.0, 0.0), p(10.0, 5.0), p(20.0, 5.0)];
+        for edge in [vec![p(10.0, 0.0), p(0.0, 0.0)], vec![p(0.0, 0.0), p(10.0, 0.0)], vec![p(10.0, 5.0), p(10.0, 0.0)]] {
+            for runs in [vec![edge.clone(), chain.clone()], vec![chain.clone(), edge.clone()]] {
+                let out = join_open_runs(runs).unwrap_or_else(|e| panic!("{e}"));
+                assert_eq!(out, vec![chain.clone()], "edge {edge:?}");
+            }
+        }
+        // An edge that only touches the chain's end still welds on.
+        let tail = vec![p(20.0, 5.0), p(30.0, 5.0)];
+        let out = join_open_runs(vec![chain.clone(), tail]).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].len(), 5, "{out:?}");
+    }
+
+    #[test]
+    fn open_runs_that_join_into_a_closed_ring_are_refused_by_name() {
+        // #2494: three runs whose ends meet all round spell a ring, whose
+        // first and last points match - never handed on as an open chain.
+        let runs = vec![
+            vec![p(0.0, 0.0), p(10.0, 0.0)],
+            vec![p(10.0, 10.0), p(0.0, 0.0)],
+            vec![p(10.0, 0.0), p(10.0, 10.0)],
+        ];
+        let why = join_open_runs(runs).err().map(|e| e.to_string()).unwrap_or_default();
+        assert_eq!(
+            why,
+            "the picked open runs join end to end into a closed ring at (10.000, 10.000) - a ring is not cut as an \
+             open run; pick the ring's face or its closed chain instead"
+        );
+        // The same runs with one left out stay one open chain.
+        let open = vec![vec![p(0.0, 0.0), p(10.0, 0.0)], vec![p(10.0, 0.0), p(10.0, 10.0)]];
+        assert_eq!(join_open_runs(open).map(|c| c.len()).ok(), Some(1));
     }
 }

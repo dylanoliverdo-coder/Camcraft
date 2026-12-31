@@ -43,7 +43,7 @@ fn old_is_sane(t: &Tool) -> bool {
         && t.diameter <= 500.0
         && t.corner_r >= 0.0
         && t.corner_r <= t.diameter * 0.5
-        && t.tip_angle < 180.0
+        && if t.kind == ToolKind::Drill { t.tip_angle <= 180.0 } else { t.tip_angle < 180.0 }
         && t.pitch >= 0.0
         && t.pitch_min >= 0.0
         && t.nose_radius >= 0.0
@@ -53,7 +53,7 @@ fn old_is_sane(t: &Tool) -> bool {
         && t.shank_len >= 0.0
         && t.holder_d >= 0.0
         && t.holder_len >= 0.0
-        && (if matches!(t.kind, ToolKind::Torch | ToolKind::Electrode | ToolKind::Waterjet | ToolKind::Wire) {
+        && (if matches!(t.kind, ToolKind::Torch | ToolKind::Electrode | ToolKind::Waterjet | ToolKind::Laser | ToolKind::Wire) {
             t.rpm == 0.0
         } else {
             t.rpm > 0.0
@@ -70,7 +70,13 @@ fn old_is_sane(t: &Tool) -> bool {
             ToolKind::Turning => {
                 t.nose_radius > 0.0 && t.nose_radius <= t.diameter * 0.5
             }
-            ToolKind::Groove => t.width > 0.0 && t.width < t.diameter,
+            // #8424 adds the blade's corner rules (`groove_tests`).
+            ToolKind::Groove => {
+                t.width > 0.0
+                    && t.width < t.diameter
+                    && t.corner_r <= 0.5 * t.width
+                    && t.corner_r <= 0.5 * t.flute_len
+            }
             ToolKind::Thread => {
                 t.width > 0.0
                     && t.width < t.diameter
@@ -90,6 +96,7 @@ fn old_is_sane(t: &Tool) -> bool {
             }
             ToolKind::Torch => t.corner_r == 0.0,
             ToolKind::Waterjet => crate::waterjet::refusal(t).is_none(),
+            ToolKind::Laser => crate::laser::refusal(t).is_none(),
             ToolKind::Wire => crate::wire::refusal(t).is_none(),
             ToolKind::Electrode => crate::electrode::is_sane(t),
             ToolKind::ThreadMill | ToolKind::ThreadMillSingle => crate::thread_mill::is_sane(t),
@@ -100,7 +107,7 @@ fn old_is_sane(t: &Tool) -> bool {
         }
 }
 
-const KINDS: [ToolKind; 22] = [
+const KINDS: [ToolKind; 23] = [
     ToolKind::EndMill,
     ToolKind::BallNose,
     ToolKind::BullNose,
@@ -123,6 +130,7 @@ const KINDS: [ToolKind; 22] = [
     ToolKind::Keyseat,
     ToolKind::Dovetail,
     ToolKind::Lollipop,
+    ToolKind::Laser,
 ];
 
 /// Each kind's place, with no catch-all: a new `ToolKind` does not compile
@@ -154,7 +162,16 @@ fn kind_slot(kind: ToolKind) -> usize {
         ToolKind::Lollipop => 21,
         // #3369: the form mill's law is new (no old verdict to agree
         // with); `form_mill_tests` pins it, so it stays out of KINDS.
-        ToolKind::FormMill => 22,
+        ToolKind::Laser => 22,
+        ToolKind::FormMill => 23,
+        // #3573: the reamer's and counterbore's laws are new too;
+        // `hole_kinds_tests` pins them.
+        ToolKind::Reamer => 24,
+        ToolKind::Counterbore => 25,
+        // #897: the spot drill's and center drill's laws are new too;
+        // `spot_kinds_tests` pins them.
+        ToolKind::SpotDrill => 26,
+        ToolKind::CenterDrill => 27,
     }
 }
 
@@ -181,7 +198,9 @@ fn the_named_law_gives_the_old_verdict_everywhere() {
     let mut n = 0usize;
     // #3368: a flat or ball tip is new; `taper_tests` pins its rules.
     // #3369: a form mill is new too; `form_mill_tests` pins its rules.
-    for (name, base) in catalog().into_iter().filter(|(_, t)| t.tip_form.is_sharp() && t.form.is_none()) {
+    // #3573: a reamer and a counterbore are new too; `hole_kinds_tests` pins their rules.
+    let old = |t: &Tool| t.tip_form.is_sharp() && t.form.is_none() && !crate::hole_kinds::reads_tip_diameter(t.kind);
+    for (name, base) in catalog().into_iter().filter(|(_, t)| old(t)) {
         for kind in KINDS {
             let tool = Tool { kind, ..base.clone() };
             agree(&tool, name);
@@ -283,4 +302,87 @@ fn a_valid_wire_is_accepted() {
         assert!(t.is_sane());
         agree(&t, "valid wire");
     }
+}
+
+/// #3902: a flat-bottom drill carries a 180-degree point; angles over 180
+/// and other tool kinds at 180 still refuse by name.
+#[test]
+fn flat_bottom_drill_180_is_sane_and_other_kinds_stay_under_180() {
+    let (_, drill) = catalog().into_iter().find(|(_, t)| t.kind == ToolKind::Drill).expect("a drill");
+    let flat = Tool { tip_angle: 180.0, ..drill.clone() };
+    assert_eq!(flat.why_not_sane(), None);
+    assert!(flat.is_sane());
+
+    for valid in [180.0 - 1e-10, 179.5] {
+        let t = Tool { tip_angle: valid, ..drill.clone() };
+        assert_eq!(t.why_not_sane(), None, "drill tip_angle={valid} should be sane");
+    }
+
+    let eps_over = Tool { tip_angle: 180.0 + 1e-10, ..drill.clone() };
+    assert!(eps_over.why_not_sane().is_some(), "180 + 1e-10 must refuse");
+
+    let over = Tool { tip_angle: 180.1, ..drill.clone() };
+    assert_eq!(over.why_not_sane().as_deref(), Some("tip angle 180.1 degrees must be at most 180"));
+    assert!(!over.is_sane());
+
+    let shallow = Tool { tip_angle: 60.0, ..drill };
+    assert_eq!(shallow.why_not_sane().as_deref(), Some("a drill's tip angle 60 degrees must be over 60"));
+
+    for kind in [ToolKind::Taper, ToolKind::EndMill, ToolKind::Thread, ToolKind::ThreadMill, ToolKind::Reamer] {
+        let (_, base) = catalog().into_iter().find(|(_, t)| t.kind == ToolKind::EndMill).expect("end mill");
+        let bad = Tool { kind, tip_angle: 180.0, ..base };
+        assert_eq!(bad.why_not_sane().as_deref(), Some("tip angle 180 degrees must be under 180"), "{kind:?}");
+    }
+}
+
+/// #3902: `Tool::is_flat_drill` and `is_flat_drill_angle` agree on the 180-degree
+/// tolerance band and stay false for non-drills, conical drills, and non-finite angles.
+#[test]
+fn is_flat_drill_matches_only_drills_within_180_tolerance() {
+    let (_, drill) = catalog().into_iter().find(|(_, t)| t.kind == ToolKind::Drill).expect("a drill");
+    for angle in [180.0, 180.0 - 1e-10, 180.0 - FLAT_DRILL_ANGLE_TOL, 180.0 + 1e-10] {
+        assert!(is_flat_drill_angle(angle), "angle {angle} should be flat");
+        assert!(Tool { tip_angle: angle, ..drill.clone() }.is_flat_drill(), "drill at {angle} should be flat");
+    }
+    for angle in [180.0 - 1e-8, 179.5, 118.0, 0.0, -180.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(!is_flat_drill_angle(angle), "angle {angle} should not be flat");
+        assert!(!Tool { tip_angle: angle, ..drill.clone() }.is_flat_drill(), "drill at {angle} should not be flat");
+    }
+    for kind in KINDS {
+        if kind == ToolKind::Drill {
+            continue;
+        }
+        let non_drill = Tool { kind, tip_angle: 180.0, ..drill.clone() };
+        assert!(!non_drill.is_flat_drill(), "non-drill {kind:?} at 180 must not be flat_drill");
+    }
+}
+
+/// #7153: a source without a pitch column (the PathPilot table) lands a
+/// thread mill with the pitch not set. The pitch-unknown check holds the
+/// pitch rules and the project load holds the mill; `why_not_sane` still
+/// refuses it by the same word, and every other rule still refuses.
+#[test]
+fn the_pitch_unknown_check_holds_only_the_not_set_pitch() {
+    let (_, base) = catalog().into_iter().find(|(_, t)| t.kind == ToolKind::EndMill).expect("an end mill");
+    let mill = Tool { kind: ToolKind::ThreadMillSingle, tip_angle: 60.0, pitch: 0.0, pitch_min: 0.0, ..base };
+    // The strict law refuses the not-set pitch, by the same word as before.
+    assert_eq!(mill.why_not_sane().as_deref(), Some("a thread mill's pitch 0 mm must be over 0"));
+    // The source-aware check holds the pitch rules: the mill passes.
+    assert_eq!(mill.why_not_sane_with_the_pitch_unknown(), None);
+    // Project load holds it: a held tool loads with a note, and the
+    // operation that uses it asks for the pitch (thread_mill pins that).
+    assert_eq!(mill.why_not_sane_for_project_load(), None);
+    // Every other rule still runs: the form angle refuses first.
+    let no_form = Tool { tip_angle: 0.0, ..mill.clone() };
+    assert_eq!(
+        no_form.why_not_sane_with_the_pitch_unknown().as_deref(),
+        Some("a thread mill's form angle 0 degrees must be over 0 and under 180")
+    );
+    // A mill that states its pitch is checked in full, even under the
+    // check: a finest pitch above the coarsest still refuses.
+    let bad_range = Tool { pitch: 1.5, pitch_min: 2.0, ..mill };
+    assert_eq!(
+        bad_range.why_not_sane_with_the_pitch_unknown().as_deref(),
+        Some("a single-form thread mill's finest pitch 2 mm must be over 0 and at most its 1.5 mm coarsest pitch")
+    );
 }

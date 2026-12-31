@@ -30,7 +30,7 @@ use camcraft_app::posting;
 use camcraft_app::schema::Location;
 use camcraft_app::setup_align::AlignPreset;
 use camcraft_app::stock::StockShape;
-use camcraft_app::stock_sim::{CARRY_TURN_REFUSAL, simulate_document};
+use camcraft_app::stock_sim::simulate_document;
 use camcraft_app::tools::catalog;
 use camcraft_app::verify::Warning;
 use camcraft_app::world::new_world;
@@ -63,6 +63,7 @@ fn slot() -> OpParams {
         tilt: None,
         extend_start: 0.0,
         extend_end: 0.0,
+        floor_radius: 0.0,
         picks: Default::default(),
     }
 }
@@ -72,6 +73,7 @@ fn slot() -> OpParams {
 /// standing above its top instead of diving into it.
 fn contour() -> OpParams {
     OpParams::Contour {
+        floor_stock: 0.0,
         tilt: None,
         stock_to_leave: 0.0,
         clearance_z: Height::fixed(12.0),
@@ -93,12 +95,15 @@ fn contour() -> OpParams {
         blend_turns: false, blend_radius: None,
         links: camcraft_app::links::Links::PLANAR,
         chain_overrides: Vec::new(),
+        finish: None,
+        finish_feed: None,
         picks: Default::default(),
     }
 }
 
 fn face(cut_z: f64) -> OpParams {
     OpParams::Face {
+        floor_stock: 0.0,
         holes: Default::default(),
         tilt: None,
         blend_turns: false, blend_radius: None,
@@ -272,24 +277,19 @@ fn declared_stock_beyond_the_carried_block_is_judged_present() {
 }
 
 #[test]
-fn a_turn_off_the_quarter_with_only_a_non_rest_op_after_it_is_refused_by_name() {
+fn a_turn_off_the_quarter_with_only_a_non_rest_op_after_it_is_judged() {
     // Op2 (no rest reading) was generated while Setup2 held the part
-    // like Setup1; the part is then turned 30 degrees in Setup2. Its
-    // regeneration is refused by name, never cut against the declared
-    // block, and the program sim never judges the turned program.
+    // like Setup1; the part is then turned 30 degrees in Setup2. #5435:
+    // the stock is carried through the turn, so Op2 regenerates and the
+    // program sim judges the turned program.
     // An aligned setup machines no slot: the contour stands in for Op2.
     let (world, mut h) = program_op(100.0, 5.0, Hold::SameAs, 100.0, true);
     h.execute(&world, SetSetupRelative::unlink(&world, "Setup2").expect("unlink"));
     h.execute(&world, AlignPartToSetup::angles(&world, "Setup2", [0.0, 0.0, 30.0]).expect("30 degrees"));
-    let generated = GenerateOperation::new(&world, "Op2").err().expect("refused").to_string();
-    assert!(
-        generated.contains("Op2")
-            && generated.contains(CARRY_TURN_REFUSAL)
-            && generated.contains("from setup 'Setup1' into setup 'Setup2'"),
-        "{generated}"
-    );
-    assert!(simulate_document(&world).is_err(), "the turned program is never judged");
-    assert!(!posting::verification_report(&world).problems.is_empty(), "nor posted");
+    h.execute(&world, GenerateOperation::new(&world, "Op2").expect("regenerated"));
+    simulate_document(&world).expect("the turned program is judged");
+    let problems = posting::verification_report(&world).problems;
+    assert!(!problems.iter().any(|p| p.contains("from setup 'Setup1' into setup 'Setup2'")), "{problems:?}");
 }
 
 #[test]

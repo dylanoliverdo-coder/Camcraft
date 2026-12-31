@@ -95,8 +95,23 @@ pub struct ToolTableExportRow<'a> {
     pub number: u32,
     pub name: &'a str,
     pub tool: &'a Tool,
-    /// Optional measured holder gauge length (mm) from a modelled body/holder.
-    pub gauge_len: Option<f64>,
+    /// What the row states of its gauge length (#8035).
+    pub gauge: RowGauge,
+}
+
+/// The gauge length of a tool table row (#8035): the reading the Hurco
+/// writer puts in `AbsoluteGaugeLength`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RowGauge {
+    /// The tool record's own holder length: a tool with no holder body,
+    /// or a lathe body (which leaves the record as it is).
+    Stored,
+    /// A length (mm) the holder states: a library holder's gauge length.
+    Known(f64),
+    /// A holder whose gauge length nobody states (a drawn profile, an
+    /// imported body, a component stack): the Hurco export refuses the
+    /// row (#8116), and the tool exports to `.camtools`.
+    Unknown,
 }
 
 /// Convert a length value from `unit` into millimetres.
@@ -141,9 +156,11 @@ pub(crate) fn base_tool(kind: ToolKind, diameter_mm: f64) -> Tool {
         diameter: diameter_mm,
         corner_r,
         tip_angle,
+        thread_form: Default::default(),
         pitch: 0.0,
         pitch_min: 0.0,
         thread_hand: ThreadHand::Right,
+        cutter_hand: crate::cutter_hand::CutterHand::Right,
         nose_radius: 0.0,
         width: 0.0,
         flute_len,
@@ -165,6 +182,9 @@ pub(crate) fn base_tool(kind: ToolKind, diameter_mm: f64) -> Tool {
         tip_form: Default::default(),
         tip_diameter: 0.0,
         form: None,
+        indexable: None,
+        manual_load: false,
+        max_chip_load: None,
     }
 }
 

@@ -201,6 +201,8 @@ fn the_simulation_draws_the_tool_with_its_holder_cylinder_or_its_body() {
     st.queue_apply_tool_body();
     st.drain_actions();
     assert!(body_source(st).is_some(), "status: {}", st.status);
+    assert!(super::super::shell::cached_script(st).is_empty(), "the body makes the path old, and an old path does not play");
+    st.run(CommandKind::GenerateOperation("Contour1".into())); st.settle();
     super::super::shell::cached_script(st);
     assert_eq!(world::collect(st).parts.len(), parts_no_body, "the body replaces the holder, one part");
     let (verts, _) = tool_part(st).expect("the posed tool part");
@@ -241,7 +243,7 @@ fn tool_part(state: &State) -> Option<(Vec<[f32; 3]>, f64)> {
 /// #371 feedback: on the user's document the collar floated a shank
 /// length (55 mm) above the axis marker with nothing below it. The tool
 /// draws whole in the simulation - cutter and shank up into the body -
-/// at every playhead, stale or fresh.
+/// at every playhead of the new path; the old one does not play.
 #[test]
 fn the_simulated_tool_reaches_from_its_tip_into_the_body_on_the_users_document() {
     let mut harness = shell_harness();
@@ -272,18 +274,16 @@ fn the_simulated_tool_reaches_from_its_tip_into_the_body_on_the_users_document()
         assert!((zmin - tip).abs() < 1e-3, "{when}: the tool starts at its tip ({zmin} vs {tip})");
         assert!((zmax - (tip + 105.0)).abs() < 1e-3, "{when}: and ends at the body's top ({zmax})");
     };
-    check(&harness.state().state, "t = 0, Face1 stale");
+    assert!(tool_part(&harness.state().state).is_none(), "the body made the path of Face1 old");
+    harness.state_mut().state.pending.push_back(CommandKind::GenerateOperation("Face1".into()));
+    harness.run(); harness.run();
+    check(&harness.state().state, "t = 0");
     let total = harness.state().state.sim_script_cache.as_ref().map(|(_, s)| s.total).unwrap();
     for t in [total * 0.5, total] {
         harness.state_mut().state.sim.as_mut().unwrap().t = t;
         harness.run();
         check(&harness.state().state, &format!("t = {t:.1}"));
     }
-    // Regenerated (fresh), still drawn.
-    harness.state_mut().state.pending.push_back(CommandKind::GenerateOperation("Face1".into()));
-    harness.run();
-    harness.run();
-    check(&harness.state().state, "after regenerate");
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -311,6 +311,7 @@ fn the_preview_zoom_clamps_and_fit_resets_it() {
         unit: egui::MouseWheelUnit::Line,
         delta: egui::vec2(0.0, 3.0),
         phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
         modifiers: Modifiers::NONE,
     });
     harness.run_steps(6);

@@ -22,6 +22,8 @@ pub(super) struct Link {
     pub id: String,
     pub parent: Option<usize>,
     pub offset: V3,
+    /// The fixed-axis X-Y-Z turn at `offset`, in degrees.
+    pub rpy: V3,
     pub joint: Joint,
 }
 
@@ -47,6 +49,14 @@ fn position(id: &str, key: &str, v: V3) -> Result<V3, String> {
     }
     if v.iter().any(|x| x.abs() > MAX_DIM) {
         return Err(format!("machine model: part {id}: {key} {v:?} is over {MAX_DIM} mm"));
+    }
+    Ok(v)
+}
+
+/// A stated turn: three finite angles (degrees).
+fn angles(id: &str, key: &str, v: V3) -> Result<V3, String> {
+    if v.iter().any(|x| !x.is_finite()) {
+        return Err(format!("machine model: part {id}: {key} must be three finite angles (got {v:?})"));
     }
     Ok(v)
 }
@@ -121,7 +131,9 @@ pub(super) fn links(spec: &MachineSpec) -> Result<Vec<Link>, String> {
             length(id, "max tool length", s.max_tool_length)?;
             length(id, "max tool diameter", s.max_tool_diameter)?;
         }
-        out.push(Link { id: id.clone(), parent: p.parent, offset: position(id, "offset", p.offset)?, joint });
+        let offset = position(id, "offset", p.offset)?;
+        let rpy = angles(id, "rpy", p.rpy)?;
+        out.push(Link { id: id.clone(), parent: p.parent, offset, rpy, joint });
     }
     Ok(out)
 }

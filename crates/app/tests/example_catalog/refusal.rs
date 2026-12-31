@@ -71,7 +71,9 @@ pub(crate) fn regenerate(case: &CatalogCase) {
     let outcome = script::run(&source);
     assert!(!outcome.ok, "{label}: expect = \"refusal\", but the post was not refused");
     assert!(!nc.exists(), "{label}: expect = \"refusal\", but the post wrote {}", nc.display());
-    let got: String = outcome.errors.iter().map(|line| format!("{line}\n")).collect();
+    // The refusal names the target (#6239); the scratch folder differs per run.
+    let prefix = format!("{}{}", work.display(), std::path::MAIN_SEPARATOR);
+    let got: String = outcome.errors.iter().map(|line| format!("{}\n", line.replace(&prefix, ""))).collect();
     assert_eq!(got, committed(case, &label), "{label}: refusal lines differ from refusal.txt");
     let _ = fs::remove_dir_all(&work);
 }

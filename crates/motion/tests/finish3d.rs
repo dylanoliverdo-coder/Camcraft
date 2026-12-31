@@ -202,6 +202,7 @@ fn params(top_z: f64, bottom_z: f64) -> Finish3DParams {
         stepover: None,
         tool_diameter: 2.0 * R,
         tolerance: TOL,
+        chord_tolerance: None,
         clearance_z: 25.0,
         retract_z: None,
         top_z,
@@ -290,11 +291,23 @@ fn verify_finish(
     t: &Toolpath,
     stock_top: f64,
 ) -> Vec<camcraft_motion::verify::Warning> {
+    verify_finish_flute(facets, t, stock_top, 10.0)
+}
+
+/// `verify_finish` with the fixture tool's flute length named: a test
+/// whose finish must reach deeper than 10 mm below the declared stock
+/// top asks for a tool that can (kerf law (c4) convicts the shank).
+fn verify_finish_flute(
+    facets: &[Triangle],
+    t: &Toolpath,
+    stock_top: f64,
+    flute_len: f64,
+) -> Vec<camcraft_motion::verify::Warning> {
     let region: Region = slice::project(facets, 64).expect("fixture silhouette");
     let tool = ToolGeom {
         radius: R,
         nose_radius: 0.0,
-        flute_len: 10.0,
+        flute_len,
         shank_radius: 2.9,
         shank_len: 40.0,
         holder_radius: 4.9,
@@ -379,7 +392,23 @@ fn cone_rest_hits_the_scallop_budget_not_past_it() {
         rep.rest_mm,
         rep.at
     );
-    assert_eq!(verify_finish(&f, &t, 20.0), Vec::new());
+    // Flute 25, not the fixture's 10 (#6528): with `stock: None` the
+    // declared stock is the r 20 x h 20 silhouette prism, and a
+    // finishing waterline cuts only the annulus of its own level, so
+    // at a level z0 < 10 the outer shank disc stands in columns still
+    // at 20 > z0 + 10 - a true kerf law (c4) shank hit, not a hit on
+    // the cone (the shank stays >= 10 mm clear of the part). A tool
+    // whose flutes reach the full stock depth (>= 20) has no such
+    // level. The hit with flute 10 is pinned below.
+    assert_eq!(verify_finish_flute(&f, &t, 20.0, 25.0), Vec::new());
+    let short = verify_finish(&f, &t, 20.0);
+    assert!(
+        !short.is_empty()
+            && short
+                .iter()
+                .all(|w| matches!(w, camcraft_motion::verify::Warning::ShankHit { part: false, .. })),
+        "flute 10 below the 20 mm stock: law (c4) must convict the shank on the stock only: {short:?}"
+    );
 }
 
 #[test]
@@ -652,24 +681,25 @@ fn the_ramp_is_off_until_asked() {
     );
 }
 
-/// The wall that cannot lift a ramp: a vertical box flank reads its
-/// contact normal at the horizon, and cutting in along it would be a
-/// lateral plunge at depth - the ramp refuses itself, notes why, and
-/// the honest vertical entry stands unchanged.
+/// #8417: a vertical box wall enters by ramping along the ring polyline from
+/// the approach plane down to `z_tip` (sloped `Feed` moves, no refused ramp
+/// note, no vertical plunge on the wall rings).
 #[test]
-fn the_ramp_refuses_the_vertical_wall_and_still_cuts() {
+fn the_ramp_enters_the_vertical_wall_along_the_ring() {
     let f = box_facets();
     let mut p = params(8.0, 2.0);
     p.entry_ramp = true;
-    let t = waterline(&f, &p).expect("a refusal is a note, never an error");
+    let t = waterline(&f, &p).expect("vertical box waterline with ring ramp");
     assert!(
-        t.notes.iter().any(|n| n.contains("ramp entry") && n.contains("refused")),
-        "the vertical wall wrote no refusal: {:?}",
+        !t.notes.iter().any(|n| n.contains("ramp entry") && n.contains("refused")),
+        "the vertical box wall should enter via ring ramp, not refuse: {:?}",
         t.notes
     );
     assert!(
-        t.moves.iter().any(|m| m.kind == MoveKind::Plunge),
-        "the refusal must leave the vertical entry standing"
+        t.moves
+            .iter()
+            .any(|m| m.kind == MoveKind::Feed && m.to.z < m.from.z - 1e-6),
+        "expected sloped ring-ramp feed moves on the vertical wall"
     );
 }
 
@@ -1260,7 +1290,8 @@ fn plateau_parallel_cuts_the_shelf_and_the_rings_take_the_walls() {
 fn tilted_shelf_lines_are_the_stepover_times_the_cosine() {
     // The cos-law, measured: the raster's line spacing on a 30-degree
     // slope is sqrt(8 r tol) * cos(alpha) exactly, and the cusp the
-    // wider-spaced lines would leave stays inside the budget.
+    // wider-spaced lines would leave stays near the budget (the
+    // small-cusp form, #5907).
     let alpha = PI / 6.0;
     let want = scallop_stepover(R, TOL) * alpha.cos();
     let f = tilted(alpha, 8.0);
@@ -1887,6 +1918,7 @@ fn a_chain_too_long_to_certify_declines_itself() {
     let f = plateau();
     let mk = |ramp| Finish3DParams {
         tolerance: 1e-4,
+        chord_tolerance: None,
         stepover: Some(0.5),
         ramp,
         ..ppattern(10.0, 0.0, FinishPattern::Parallel)

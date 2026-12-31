@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use camcraft_app::post::options::{DeclaredOption, OptionKind, OptionValue};
 use camcraft_app::{posting, setup_post_options};
-use egui::{ComboBox, DragValue, TextEdit, Ui, WidgetInfo, WidgetType};
+use egui::{ComboBox, Role, TextEdit, Ui, WidgetInfo};
 
 use super::fields;
 use super::layout::{check_row, group, hint, prop_row_hint};
@@ -60,7 +60,7 @@ fn draw_option_row(
             let mut b = matches!(*val, OptionValue::Bool(true));
             let r = check_row(ui, &opt.title, &mut b);
             r.widget_info(|| {
-                WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), b, &opt.title)
+                WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), b, &opt.title)
             });
             if !opt.description.is_empty() {
                 hint(ui, &opt.description);
@@ -79,7 +79,8 @@ fn draw_option_row(
             let lo = min.unwrap_or(i64::MIN / 2);
             let hi = max.unwrap_or(i64::MAX / 2);
             let changed = prop_row_hint(ui, &opt.title, &opt.description, |ui| {
-                let r = fields::named(ui.add(DragValue::new(&mut i).range(lo..=hi)), &opt.title);
+                // #5038: the seam's commit policy - focus without typing writes nothing.
+                let r = fields::named(fields::numeric::add(ui, &mut i, lo..=hi, fields::numeric::Field::new(1.0)), &opt.title);
                 r.changed()
             });
             if changed {
@@ -96,10 +97,7 @@ fn draw_option_row(
             let lo = min.unwrap_or(-1e9);
             let hi = max.unwrap_or(1e9);
             let changed = prop_row_hint(ui, &opt.title, &opt.description, |ui| {
-                let r = fields::named(
-                    ui.add(DragValue::new(&mut f).speed(0.1).range(lo..=hi)),
-                    &opt.title,
-                );
+                let r = fields::named(fields::numeric::add(ui, &mut f, lo..=hi, fields::numeric::Field::new(0.1)), &opt.title);
                 r.changed()
             });
             if changed {
@@ -112,35 +110,47 @@ fn draw_option_row(
                 OptionValue::Str(s) => s.clone(),
                 _ => String::new(),
             };
+            let multiline = matches!(opt.key.as_str(), "programStartLines" | "programEndLines");
+            let edit = |ui: &mut Ui, buf: &mut String, id_opt: Option<egui::Id>| {
+                let widget = if multiline {
+                    let mut w = TextEdit::multiline(buf).desired_rows(3).desired_width(ctrl_w);
+                    if let Some(id) = id_opt {
+                        w = w.id(id);
+                    }
+                    w
+                } else {
+                    let mut w = TextEdit::singleline(buf).desired_width(ctrl_w);
+                    if let Some(id) = id_opt {
+                        w = w.id(id);
+                    }
+                    w
+                };
+                fields::named(ui.add(widget), &opt.title)
+            };
             if commit_text_on_change {
                 let mut draft = shown;
                 let changed = prop_row_hint(ui, &opt.title, &opt.description, |ui| {
-                    fields::named(
-                        ui.add(TextEdit::singleline(&mut draft).desired_width(ctrl_w)),
-                        &opt.title,
-                    )
-                    .changed()
+                    edit(ui, &mut draft, None).changed()
                 });
                 if changed {
                     *val = OptionValue::Str(draft);
                 }
                 return changed;
             }
-            let id = ui.id().with((id_prefix, &opt.key));
+            let id = ui.scope_id().with((id_prefix, &opt.key));
             let mut draft: String = ui
                 .data_mut(|d| d.get_temp::<String>(id))
                 .unwrap_or_else(|| shown.clone());
             let mut committed = false;
             prop_row_hint(ui, &opt.title, &opt.description, |ui| {
-                let resp = fields::named(
-                    ui.add(TextEdit::singleline(&mut draft).id(id).desired_width(ctrl_w)),
-                    &opt.title,
-                );
+                let resp = edit(ui, &mut draft, Some(id));
                 if resp.has_focus() {
                     ui.data_mut(|d| d.insert_temp(id, draft.clone()));
                 } else {
                     ui.data_mut(|d| d.remove::<String>(id));
-                    if resp.lost_focus() && draft != shown {
+                    // #8224: Escape takes the focus away too; it drops the typed text.
+                    let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                    if resp.lost_focus() && !escaped && draft != shown {
                         *val = OptionValue::Str(draft);
                         committed = true;
                     }
@@ -253,8 +263,7 @@ pub(super) fn section(ui: &mut Ui, state: &mut State) {
     let mut values = resolved_values(&schema, &stored);
     let mut reset = false;
     let mut changed = false;
-    ui.separator();
-    ui.collapsing(egui::RichText::new("Post script options").strong(), |ui| {
+    solidcraft_ui_kit::section(ui, "post-script-options", "Post script options", false, |ui| {
         changed = render_draft(
             ui,
             "post_page",

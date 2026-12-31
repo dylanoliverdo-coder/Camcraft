@@ -44,6 +44,9 @@ pub enum Kind {
     Plasma,
     /// Abrasive waterjet: X/Y cutting, optional Z, no spindle.
     Waterjet,
+    /// A laser cutter (#4081): X and Y cut, an optional Z sets the focus,
+    /// and no spindle turns. Declared only.
+    Laser,
     /// Wire EDM (#530): a wire through lower and upper guides, X/Y plus
     /// U/V for taper. Declared only - no axis inventory infers it.
     WireEdm,
@@ -62,6 +65,7 @@ impl Kind {
             Kind::MillTurn => "mill-turning",
             Kind::Plasma => "plasma cutting",
             Kind::Waterjet => "waterjet cutting",
+            Kind::Laser => "laser cutting",
             Kind::WireEdm => "wire EDM",
             Kind::SinkerEdm => "sinker EDM",
         }
@@ -78,6 +82,7 @@ impl Kind {
             Kind::MillTurn => "mill-turn",
             Kind::Plasma => "plasma",
             Kind::Waterjet => "waterjet",
+            Kind::Laser => "laser",
             Kind::WireEdm => "wire_edm",
             Kind::SinkerEdm => "sinker_edm",
         }
@@ -104,6 +109,7 @@ impl Kind {
             "millturn" | "turnmill" | "millturning" | "turningmill" => Some(Kind::MillTurn),
             "plasma" | "plasmacutting" | "plasmatable" => Some(Kind::Plasma),
             "waterjet" => Some(Kind::Waterjet),
+            "laser" | "lasercutter" | "lasercutting" => Some(Kind::Laser),
             "wireedm" | "wedm" | "wirecut" => Some(Kind::WireEdm),
             "sinkeredm" | "sinker" | "diesinker" | "ramedm" | "diesinkedm" => Some(Kind::SinkerEdm),
             _ => None,
@@ -145,6 +151,22 @@ fn is_tilt_axis(a: &AxisLimits) -> bool {
         .is_some_and(|d| d[2] * d[2] < 0.99 * (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]))
 }
 
+/// Does a leaning rotary carry `a` (#1970)? The C platter of an AC
+/// trunnion turns about Z only while A is at zero: it tilts with A, so
+/// it is part of the trunnion, not a turning axis. Walks the `parent`
+/// chain of #1962, at most once round the axes (a cycle ends the walk).
+fn rides_on_tilt(m: &Machine, a: &AxisLimits) -> bool {
+    let mut parent = a.parent.as_deref();
+    for _ in 0..m.axes.len() {
+        let Some(p) = m.axes.iter().find(|x| x.rotary && Some(x.name.as_str()) == parent) else { return false };
+        if is_tilt_axis(p) {
+            return true;
+        }
+        parent = p.parent.as_deref();
+    }
+    false
+}
+
 /// The machine's kind (M3.3 stage C): what the file DECLARES wins;
 /// a silent file falls to the axis-inventory law of M3.2 stage E
 /// (below), which the same files always produced. An unparseable
@@ -158,7 +180,8 @@ fn is_tilt_axis(a: &AxisLimits) -> bool {
 /// A and B heads and trunnions lean a milling cutter without ever
 /// spinning a part for turning. The turning question is the same
 /// geometry `can_tilt` answers, inverted - a rotary counts toward
-/// "turning" unless its stated direction says lean; unstated
+/// "turning" unless its stated direction says lean, or a leaning
+/// rotary carries it (#1970: the C platter of an AC trunnion); unstated
 /// rotaries stay counted, the stage-E law for the files that
 /// predate the vectors.
 #[must_use]
@@ -175,7 +198,7 @@ pub fn kind(machine: Option<&Machine>) -> Kind {
     let stated = |a: &AxisLimits| {
         a.rotary || ["A", "B", "C"].iter().any(|r| a.name.eq_ignore_ascii_case(r))
     };
-    let turning = m.axes.iter().any(|a| stated(a) && !is_tilt_axis(a));
+    let turning = m.axes.iter().any(|a| stated(a) && !is_tilt_axis(a) && !rides_on_tilt(m, a));
     match (has("Y"), has("X"), has("Z"), turning) {
         (true, _, _, true) => Kind::MillTurn,
         (true, _, _, false) => Kind::Mill,
@@ -201,12 +224,13 @@ pub(super) fn declared_kind(v: &Value) -> Result<Option<(Kind, String)>, String>
         Some(Value::String(w)) => {
             let Some(k) = Kind::from_word(w) else {
                 return Err(format!(
-                    "machine file: kind {w:?} is not mill, router, lathe, mill-turn, plasma, waterjet, wire_edm or sinker_edm"
+                    "machine file: kind {w:?} is not mill, router, lathe, mill-turn, plasma, waterjet, laser, wire_edm or sinker_edm"
                 ));
             };
             let broken = match k {
                 Kind::Plasma => super::plasma::plasma_refusals(v),
                 Kind::Waterjet => super::waterjet::waterjet_refusals(v),
+                Kind::Laser => super::laser::laser_refusals(v),
                 Kind::WireEdm | Kind::SinkerEdm => super::edm::edm_refusals(v),
                 Kind::Mill | Kind::Lathe | Kind::MillTurn => Vec::new(),
             };

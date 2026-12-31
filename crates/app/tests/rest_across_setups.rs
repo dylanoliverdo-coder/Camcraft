@@ -12,7 +12,11 @@
 //! app::operation (job, stamp), app::posting_suppressed,
 //! app::commands (SetSetupRelative, AlignPartToSetup, EditOperationParams,
 //! SetSetupStockSource - #320's pick decides the chain).
+//! #5855: app::active_program, app::script, app::mcp (verify).
 //! Lane shape (M4.4): all tests here run in seconds.
+
+#[allow(dead_code)]
+mod verify_paths;
 
 use flecs_ecs::prelude::World;
 
@@ -27,7 +31,6 @@ use camcraft_app::machining3d::Entry3D;
 use camcraft_app::model;
 use camcraft_app::operation::{self, Height, OpParams, OpStatus, SrcRef};
 use camcraft_app::posting;
-use camcraft_app::rest::REST_CARRY_REFUSAL;
 use camcraft_app::schema::Location;
 use camcraft_app::stock::StockShape;
 use camcraft_app::tools::catalog;
@@ -191,6 +194,41 @@ fn a_suppressed_first_setup_cut_refuses_the_second_setups_rest_by_name() {
     assert!(problems.iter().any(|p| p == want), "{problems:?}");
 }
 
+/// #5855: the script, MCP and the post report the same dependency when an
+/// active cut relies on the stock a suppressed predecessor left - also
+/// when that predecessor is stale, which is no reason to skip the gate.
+#[test]
+fn a_suppressed_predecessor_is_reported_by_script_mcp_and_post() {
+    let want = "operation Rest2 was generated against the cut of suppressed Rough1; unsuppress Rough1 or suppress Rest2 too";
+    for stale in [false, true] {
+        let (world, mut h) = program(Second::SameAs);
+        if stale {
+            // Rough1's inputs move, its cached cut stays: Rest2 still
+            // reads that cut and stays fresh.
+            h.execute(&world, EditOperationParams::new(&world, "Rough1", pocket(14.0, 4.0, false)).expect("edit"));
+        }
+        h.execute(&world, EditOperationParams::with_suppressed(&world, "Rough1", true).expect("suppress"));
+        let tag = if stale { "dep-stale" } else { "dep-fresh" };
+        let doc = verify_paths::saved(&world, tag);
+        let rows = verify_paths::script_operations(&doc);
+        let rough = if stale { "stale" } else { "ok" };
+        assert_eq!(rows, vec![("Rough1".to_owned(), rough.to_owned()), ("Rest2".to_owned(), "ok".to_owned())]);
+
+        let err = verify_paths::script_post(&doc, tag).expect_err("the post refuses the dependency");
+        assert!(err.contains(want), "stale={stale}: {err}");
+
+        let script = verify_paths::script_verify(&doc, &[]);
+        assert_eq!(script["ok"], serde_json::json!(false), "stale={stale}: {script}");
+        let problems = verify_paths::gate_problems(&script);
+        assert!(problems.iter().any(|p| p == want), "stale={stale}: {script}");
+
+        let mcp = verify_paths::mcp_verify(&doc, None).expect("verify answers");
+        assert_eq!(mcp["ok"], serde_json::json!(false), "stale={stale}: {mcp}");
+        assert!(verify_paths::gate_findings(&mcp).iter().any(|p| p == want), "stale={stale}: {mcp}");
+        let _ = std::fs::remove_file(&doc);
+    }
+}
+
 #[test]
 fn a_clip_entered_setup_does_not_read_the_first_setups_cuts() {
     // Not carried: suppressing Rough1 leaves Setup2's rest posting, and
@@ -203,10 +241,10 @@ fn a_clip_entered_setup_does_not_read_the_first_setups_cuts() {
 }
 
 #[test]
-fn a_carry_the_lattice_refuses_refuses_the_rest_reading_by_name() {
-    // Face Setup1, then turn Setup2 30 degrees about Z: the body cannot be
-    // carried exactly, so a Setup2 op that reads the program ahead is
-    // refused by name - never generated against a fresh block.
+fn a_carry_off_the_quarter_turns_feeds_the_rest_reading() {
+    // #5435: Face Setup1, then turn Setup2 30 degrees about Z: the body is
+    // read again along the new tool axis, so a Setup2 op that reads the
+    // program ahead generates against it.
     let world = new_world();
     let mut h = History::default();
     let tool = catalog().into_iter().find(|(n, _)| *n == "EM-0400-2FL").map(|(_, t)| t).expect("tool");
@@ -217,6 +255,7 @@ fn a_carry_the_lattice_refuses_refuses_the_rest_reading_by_name() {
     h.execute(&world, CreateSetup::new(&world, None, None).expect("Setup1"));
     let face = |name: &str| {
         let p = OpParams::Face {
+            floor_stock: 0.0,
             holes: Default::default(),
             tilt: None,
             blend_turns: false, blend_radius: None,
@@ -237,11 +276,8 @@ fn a_carry_the_lattice_refuses_refuses_the_rest_reading_by_name() {
     h.execute(&world, CreateSetup::new(&world, None, Some("Setup1")).expect("Setup2"));
     h.execute(&world, AlignPartToSetup::angles(&world, "Setup2", [0.0, 0.0, 30.0]).expect("30 degrees"));
     h.execute(&world, face("Face2"));
-    let why = camcraft_app::rest::carry_refusal(&world, "Face2", Some("Setup2")).expect("refused");
-    assert!(why.starts_with(REST_CARRY_REFUSAL) && why.contains("from setup 'Setup1' into setup 'Setup2'"), "{why}");
-    let err = GenerateOperation::new(&world, "Face2").err().expect("generation refused").to_string();
-    assert!(err.contains("Face2") && err.contains("from setup 'Setup1' into setup 'Setup2'"), "{err}");
-    assert!(err.contains(REST_CARRY_REFUSAL), "{err}");
+    assert_eq!(camcraft_app::rest::carry_refusal(&world, "Face2", Some("Setup2")), None);
+    h.execute(&world, GenerateOperation::new(&world, "Face2").expect("generated against the carried stock"));
 }
 
 /// #320: pick Setup2's stock source and regenerate its rest pass.
@@ -264,6 +300,7 @@ fn faced_then_turned(deg: f64) -> (World, History) {
     h.execute(&world, CreateSetup::new(&world, None, None).expect("Setup1"));
     let face = |name: &str| {
         let p = OpParams::Face {
+            floor_stock: 0.0,
             holes: Default::default(),
             tilt: None,
             blend_turns: false, blend_radius: None,
@@ -291,30 +328,26 @@ fn faced_then_turned(deg: f64) -> (World, History) {
 fn a_turned_setup_picked_its_own_stock_does_not_read_the_first_setups_cuts() {
     use camcraft_app::commands::SetSetupStockSource;
     use camcraft_app::setup_stock::StockSource;
-    // Turned 30 degrees: unpicked, the chain must carry and refuses.
-    // "Its own stock" is a new block: the chain stops at Setup2, so there
-    // is nothing to carry and nothing to refuse.
-    let (world, mut h) = faced_then_turned(30.0);
-    assert!(camcraft_app::rest::carry_refusal(&world, "Face2", Some("Setup2")).is_some());
-    h.execute(&world, SetSetupStockSource::new(&world, "Setup2", StockSource::Own).expect("own"));
-    assert_eq!(camcraft_app::rest::carry_refusal(&world, "Face2", Some("Setup2")), None, "a new block reads no carry");
-    h.execute(&world, GenerateOperation::new(&world, "Face2").expect("generated on its own block"));
-
-    // Turned 180 degrees (a carry the lattice holds): unpicked, Face2
-    // reads Face1's cut, so suppressing Face1 refuses the post by name;
-    // picked "Its own stock", it does not read Setup1 at all.
+    // Turned 30 degrees (read again along the new tool axis, #5435) or
+    // 180 (a carry the lattice holds): unpicked, Face2 reads Face1's cut,
+    // so suppressing Face1 refuses the post by name; picked "Its own
+    // stock", a new block, it does not read Setup1 at all.
     let suppressed_reader = |world: &World| {
         posting::verification_report(world).problems.iter().any(|p| p.contains("generated against the cut of suppressed Face1"))
     };
-    let (world, mut h) = faced_then_turned(180.0);
-    h.execute(&world, GenerateOperation::new(&world, "Face2").expect("generate"));
-    h.execute(&world, EditOperationParams::with_suppressed(&world, "Face1", true).expect("suppress"));
-    assert!(suppressed_reader(&world), "carried: Face2 read Face1's cut");
-    assert!(h.undo(&world));
-    h.execute(&world, SetSetupStockSource::new(&world, "Setup2", StockSource::Own).expect("own"));
-    h.execute(&world, GenerateOperation::new(&world, "Face2").expect("regenerate"));
-    h.execute(&world, EditOperationParams::with_suppressed(&world, "Face1", true).expect("suppress"));
-    assert!(!suppressed_reader(&world), "a new block never read Face1's cut");
+    for deg in [30.0, 180.0] {
+        let (world, mut h) = faced_then_turned(deg);
+        assert_eq!(camcraft_app::rest::carry_refusal(&world, "Face2", Some("Setup2")), None, "{deg}: carried");
+        h.execute(&world, GenerateOperation::new(&world, "Face2").expect("generate"));
+        h.execute(&world, EditOperationParams::with_suppressed(&world, "Face1", true).expect("suppress"));
+        assert!(suppressed_reader(&world), "{deg}: carried, Face2 read Face1's cut");
+        assert!(h.undo(&world));
+        h.execute(&world, SetSetupStockSource::new(&world, "Setup2", StockSource::Own).expect("own"));
+        assert_eq!(camcraft_app::rest::carry_refusal(&world, "Face2", Some("Setup2")), None, "a new block reads no carry");
+        h.execute(&world, GenerateOperation::new(&world, "Face2").expect("regenerate"));
+        h.execute(&world, EditOperationParams::with_suppressed(&world, "Face1", true).expect("suppress"));
+        assert!(!suppressed_reader(&world), "{deg}: a new block never read Face1's cut");
+    }
 }
 
 #[test]
@@ -332,3 +365,7 @@ fn a_same_held_setup_picked_what_setup1_leaves_reads_its_cuts() {
     let problems = posting::verification_report(&world).problems;
     assert!(problems.iter().any(|p| p == want), "{problems:?}");
 }
+
+// #6387: a carried setup's rest term never reads "check to rerun".
+#[path = "rest_across_setups/edit_state.rs"]
+mod edit_state;

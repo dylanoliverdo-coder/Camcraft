@@ -1,11 +1,12 @@
 //! The round bar a rotary rough turns (#16): the setup stock revolved
 //! about the work's fitted axis - the solid the centre-cutting audit
-//! judges Rotary Offset's posed path against. Its radius is the
-//! [`super::rotary_offset_in`] ladder's own top (the stock's farthest
-//! vertex from the axis, never less than the part's skin), its length
-//! the stations the stock and the part span. A block turning about the
-//! axis sweeps the same cylinder through its corner, so for a stock
-//! that is not round the bar is a superset: it errs toward solid.
+//! judges Rotary Offset's posed path against. Its radius is the stock's
+//! farthest vertex from the axis, never less than the part's skin; the
+//! [`super::rotary_offset_in`] ladder's top is one leave outside that
+//! radius. Its length is the stations the stock and the part span. A
+//! block turning about the axis sweeps the same cylinder through its
+//! corner. For a stock that is not round the bar is a superset: it
+//! errs toward solid.
 //!
 //! Provenance: the revolved stock envelope of 4-axis / mill-turn
 //! practice (a bar's material is everything within its radius between

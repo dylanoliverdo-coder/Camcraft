@@ -12,12 +12,17 @@
 //!
 //! Gate map: covers app::operation (generate, params digest, sane),
 //! app::mcp (edit_operation, undo), app::project (params, params_impl),
-//! motion::machining2d (pocket, pocket_hsm, adaptive air plan), sim::verify.
+//! motion::machining2d (pocket, pocket_hsm, adaptive air plan, and the
+//! rings fallback: level_rings, ring_side, ring_fill), sim::verify.
 //! Provenance: our own regression of the maintainer's request; no vendor
 //! material consulted.
 
 mod area_support;
 mod common;
+#[path = "offset_pass_start/flanks.rs"]
+mod flanks;
+#[path = "adaptive_pass_start/rings_engagement.rs"]
+mod rings_engagement;
 
 use area_support::*;
 use camcraft_app::machining2d::{AdaptiveMethod, PassStart};
@@ -57,7 +62,7 @@ fn fig8_world() -> (World, History, String, (Point3, Point3)) {
     let world = new_world();
     let mut h = History::default();
     let imp = ImportModel::new(&fig8_path()).expect("fig8.step imports");
-    let name = imp.name.clone();
+    let name = imp.name().to_string();
     h.execute(&world, imp);
     let e = model::find_by_name(&world, &name).expect("part");
     let b = model::entity_world_aabb(&world, &e).expect("part aabb");
@@ -111,9 +116,18 @@ fn outside_box(p: Point3, (lo, hi): (Point3, Point3)) -> f64 {
 
 /// Distance from `pt` to the part's projected outline, in XY.
 fn to_part(world: &World, name: &str, pt: Point3) -> f64 {
+    to_outline(&part_outline(world, name), pt)
+}
+
+/// The part's projected outline, in XY.
+fn part_outline(world: &World, name: &str) -> camcraft_app::geo2d::Region {
     let e = model::find_by_name(world, name).expect("part");
     let facets = model::world_facets(world, &e).expect("facets");
-    let reg = camcraft_app::geometry::slice::project(&facets, 64).expect("part outline");
+    camcraft_app::geometry::slice::project(&facets, 64).expect("part outline")
+}
+
+/// Distance from `pt` to `reg`'s loops, in XY.
+fn to_outline(reg: &camcraft_app::geo2d::Region, pt: Point3) -> f64 {
     let mut best = f64::INFINITY;
     for l in reg.loops() {
         let pts = l.points();
@@ -141,6 +155,8 @@ fn fig8_outside_adaptive_starts_in_air_and_ends_on_the_part_wall() {
     let fallback: Vec<&String> = warnings.iter().filter(|w| w.contains("StrategyFallback")).collect();
     assert_eq!(fallback.len(), 1, "the rings fallback warns (#3035): {warnings:?}");
     assert_eq!(warnings.len(), 1, "no other warning: {warnings:?}");
+    // #3570 item 3: the band is one area, and one area counts one time.
+    assert!(fallback[0].contains("areas: 1, cause: Adaptive"), "the count is the areas that fell back: {warnings:?}");
     assert!(path.notes.iter().any(|n| n.starts_with("adaptive: Pass starts at Outside")), "the switch is said: {:?}", path.notes);
     let (first, last) = first_last(&path);
     let out = outside_box(first, stock);
@@ -153,10 +169,11 @@ fn fig8_outside_adaptive_starts_in_air_and_ends_on_the_part_wall() {
 /// to the stock edge. The band's hole walls give no full-width slot, so
 /// the Offset rings cut it from the part out, and the switch raises the
 /// #3035 StrategyFallback warning like every other rings fallback.
-/// The #3316 ring law cuts each connected piece of the area on its own
-/// ("the walls last" per piece), so the level's last vertex is one
-/// piece's last cut, not always the stock edge. The whole stock edge is
-/// still cut - checked on both sides of the band.
+/// #3570 item 2: the strict end of the first #3355 pin is back. The
+/// #3744 ring set walks the band from the part out as one set, and the
+/// outer edge (the stock edge, in air) is its last piece, so the level
+/// ends in air past the stock edge again; the whole stock edge is still
+/// cut - checked on both sides of the band.
 #[test]
 fn fig8_inside_adaptive_starts_on_the_part_wall_and_cuts_out_to_the_edge() {
     let (world, _h, name, stock) = fig8_world();
@@ -164,10 +181,14 @@ fn fig8_inside_adaptive_starts_on_the_part_wall_and_cuts_out_to_the_edge() {
     let fallback: Vec<&String> = warnings.iter().filter(|w| w.contains("StrategyFallback")).collect();
     assert_eq!(fallback.len(), 1, "the rings fallback warns (#3035): {warnings:?}");
     assert_eq!(warnings.len(), 1, "no other warning: {warnings:?}");
+    // #3570 item 3: the band is one area, and one area counts one time.
+    assert!(fallback[0].contains("areas: 1, cause: Adaptive"), "the count is the areas that fell back: {warnings:?}");
     assert!(path.notes.iter().any(|n| n.starts_with("adaptive: Pass starts at Inside")), "the switch is said: {:?}", path.notes);
-    let (first, _last) = first_last(&path);
+    let (first, last) = first_last(&path);
     let d = to_part(&world, &name, first);
     assert!((d - R8).abs() < 0.05, "the first pass starts {d:.3} mm from the part, not on its wall");
+    let out = outside_box(last, stock);
+    assert!(out >= R8 - 0.05, "the level ends {out:.3} mm outside the stock, not at its edge: {last:?}");
     // The walk goes from the part out, so the level cuts the stock edge
     // in air on both sides of the fig8 band. A stock edge left standing
     // is a short path, and the Prime Directive never posts one.
@@ -179,6 +200,63 @@ fn fig8_inside_adaptive_starts_on_the_part_wall_and_cuts_out_to_the_edge() {
         .collect();
     assert!(edges.iter().any(|p| p.x < 0.0), "no stock-edge cut on the left ({} edge cut(s))", edges.len());
     assert!(edges.iter().any(|p| p.x > 0.0), "no stock-edge cut on the right ({} edge cut(s))", edges.len());
+}
+
+/// #6572 pin: a stock box flush with the part on one side (+Y touches
+/// the round end of fig8) makes the part a notch of the stock outline,
+/// not a hole in it. The Outside containment's reach past the stock edge
+/// then flooded the part: the Offset rings cut rows across it, and the
+/// verifier convicted them ("move N cuts past the finish surface"). The
+/// part stays out of the area under each pass start, and no cut comes
+/// nearer the part than the tool radius below its top.
+/// 80 s in debug (two adaptive plans), over the 60 s budget, so the
+/// heavy lane runs it.
+#[test]
+#[ignore = "heavy lane: app heavy: adaptive_pass_start (80 s in debug, #6572) - run with --release -- --ignored"]
+fn fig8_stock_flush_with_the_part_never_floods_it() {
+    let world = new_world();
+    let mut h = History::default();
+    let imp = ImportModel::new(&fig8_path()).expect("fig8.step imports");
+    let name = imp.name().to_string();
+    h.execute(&world, imp);
+    let e = model::find_by_name(&world, &name).expect("part");
+    let b = model::entity_world_aabb(&world, &e).expect("part aabb");
+    let tool = catalog().into_iter().find(|(n, _)| *n == EM8).map(|(_, t)| t).expect("catalog tool");
+    h.execute(&world, AddTool::new(&world, EM8, tool).expect("tool"));
+    h.execute(&world, camcraft_app::commands::CreateSetup::new(&world, None, None).expect("setup"));
+    // 5 mm past the part on -X, +X and -Y; flush on +Y.
+    let (x0, x1, y0, y1) = (b.min.x - 5.0, b.max.x + 5.0, b.min.y - 5.0, b.max.y);
+    let loc = Location { pos: Point3::new(0.5 * (x0 + x1), 0.5 * (y0 + y1), b.min.z), ..Default::default() };
+    let stock = StockShape::Box { dx: x1 - x0, dy: y1 - y0, dz: b.max.z - b.min.z + 2.0 };
+    h.execute(&world, SetStock::new(&world, stock, loc).expect("stock"));
+    let outline = part_outline(&world, &name);
+    for start in [PassStart::Outside, PassStart::Auto] {
+        let mut p = operation::retype_params(&pocket(b.max.z, b.min.z + 5.0), OpType::Adaptive2D.ordinal());
+        if let OpParams::Adaptive2D { top_z, bottom_z, stepdown, entry, helix_radius, pass_start, method, .. } = &mut p {
+            *top_z = Height { reference: HeightReference::TopOfStock, offset: 0.0 };
+            *bottom_z = Height::fixed(b.min.z + 5.0);
+            *stepdown = 20.0;
+            *entry = Entry3D::Helix;
+            *helix_radius = 1.0;
+            *pass_start = start;
+            *method = AdaptiveMethod::Spiral;
+        }
+        let area = AreaControls { containment: Some(Containment::Outside), ..Default::default() };
+        let mut o = op(SrcRef::Entity(name.clone()), p, area);
+        o.tool = EM8.into();
+        let (path, warnings) = operation::generate(&world, &o, "").expect("generates");
+        let texts: Vec<String> = warnings.iter().map(ToString::to_string).collect();
+        let gouges: Vec<&String> = texts.iter().filter(|w| w.contains("cuts past the finish surface")).collect();
+        assert!(gouges.is_empty(), "{start:?}: the part is cut: {} gouge(s), first {:?}", gouges.len(), gouges.first());
+        assert!(warnings.iter().all(|w| !w.blocks_post()), "{start:?}: a warning holds the post: {texts:?}");
+        let near = path
+            .moves
+            .iter()
+            .filter(|m| m.kind == MoveKind::Feed && m.to.z < b.max.z)
+            .map(|m| to_outline(&outline, m.to))
+            .fold(f64::INFINITY, f64::min);
+        assert!(near >= R8 - 0.05, "{start:?}: a cut ends {near:.3} mm from the part, inside the tool radius");
+    }
 }
 
 /// The Trochoidal method has no ring order: it refuses Inside and

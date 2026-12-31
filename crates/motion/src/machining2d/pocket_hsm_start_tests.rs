@@ -126,6 +126,41 @@ fn inside_without_holes_is_the_growth_plan_and_auto_ignores_the_stock() {
     assert_eq!(cut(&band(), PassStart::Auto, Some(&stock())), old, "Auto reads no stock outline");
 }
 
+/// #3570 item 4: Auto on the Adaptive plan reads neither the stock
+/// outline nor the side of the area. On a band with a stock outline the
+/// ring strategies resolve Auto to a side (#5608 `resolve_pocket`; round
+/// a part, #3744 `resolves`); the Adaptive plan does not, so each side
+/// gives the plan of `pocket_started` (the Auto path every file cut
+/// before #3355), byte for byte. (No stock and no part is that plan.)
+#[test]
+fn auto_reads_neither_the_stock_nor_the_side() {
+    let Ok(old) = pocket_started(&band(), &params(), &[], &CornerRelief::default(), PassStart::Auto) else { panic!("auto") };
+    for (stock, around_part) in [(Some(stock()), false), (Some(stock()), true), (None, true)] {
+        let side = StartSide { start: PassStart::Auto, stock: stock.clone(), around_part };
+        let Ok(t) = pocket_started_on(&band(), &params(), &[], &CornerRelief::default(), &side) else { panic!("{side:?}") };
+        assert!(t == old, "Auto read the side: stock {}, around_part {around_part}", stock.is_some());
+    }
+}
+
+/// #3622 pin (moved to #3754): an Adaptive ring fallback whose rings
+/// fall back to the Auto order too (the completeness guard) is one area.
+/// It counts one time, its cause is the Adaptive plan, and its note
+/// names the order that was cut. Without a guard fallback the notes are
+/// as they were.
+#[test]
+fn an_adaptive_ring_fallback_with_a_guard_fallback_counts_one_area() {
+    use crate::machining2d::{pass_start_fallbacks, rings_fallbacks};
+    let side = StartSide::from(PassStart::Outside);
+    let adaptive = format!("adaptive: Pass starts at Outside - the HSM plan failed{RINGS_FALLBACK}this pocket in that order instead");
+    let wall = side.wall_first_note().unwrap_or_default();
+    let notes = area_notes(adaptive.clone(), vec![wall.clone(), side.fallback_note(3.2)]);
+    assert_eq!(rings_fallbacks(&notes), 1, "{notes:?}");
+    assert_eq!(pass_start_fallbacks(&notes), 0, "the Adaptive plan fell back, so the warning names it: {notes:?}");
+    assert!(notes[0].ends_with(&format!("{RINGS_FALLBACK}this pocket in the Auto order instead")), "{notes:?}");
+    assert!(notes[1] == wall && notes[2].contains("3.2 mm2") && notes[2].ends_with("the Auto order"), "{notes:?}");
+    assert_eq!(area_notes(adaptive.clone(), vec![wall.clone()]), vec![adaptive, wall], "no guard fallback: the notes do not change");
+}
+
 #[test]
 fn trochoidal_refuses_a_forced_start_by_name() {
     assert_eq!(trochoidal_pass_start_refusal(AdaptiveMethod::Spiral, PassStart::Outside), None);

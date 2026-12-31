@@ -99,7 +99,18 @@ impl Body {
 /// `grow`) above local height `cut_lo`; `NEG_INFINITY` when they share
 /// no height.
 pub(super) fn pen(b: &Body, atom: &Atom, cut_lo: f64, allow: f64, grow: f64, pts: &mut Vec<[f64; 2]>) -> f64 {
-    let lo = atom.z0.max(cut_lo).max(b.zlo);
+    pen_until(b, atom, (cut_lo, allow, grow), f64::INFINITY, pts)
+}
+
+/// [`pen`] for the question "deeper than `allow`?" only: the search ends at the first depth over it.
+/// A depth up to `allow` is that of [`pen`], and a depth over it is over it here too.
+pub(super) fn pen_over(b: &Body, atom: &Atom, cut_lo: f64, allow: f64, pts: &mut Vec<[f64; 2]>) -> f64 {
+    pen_until(b, atom, (cut_lo, allow, 0.0), allow, pts)
+}
+
+fn pen_until(b: &Body, atom: &Atom, (cut_lo, allow, grow): (f64, f64, f64), enough: f64, pts: &mut Vec<[f64; 2]>) -> f64 {
+    // #4990: a cutting bottom face gets the tip's allowance (`Atom::seat`).
+    let lo = if atom.seat { atom.z0 + cut_lo.max(0.0) } else { atom.z0.max(cut_lo) }.max(b.zlo);
     // #1444: a cutting top face gets the tip's allowance (`Atom::cap`).
     let top = if atom.cap { atom.z1 - cut_lo.max(0.0) } else { atom.z1 };
     let hi = top.min(b.zhi);
@@ -117,7 +128,7 @@ pub(super) fn pen(b: &Body, atom: &Atom, cut_lo: f64, allow: f64, grow: f64, pts
     if atom.is_flat() || bound <= allow {
         return bound; // exact for a band; clear of the allowance otherwise
     }
-    golden_pen(lo, hi, |z| b.slab_dist(z, z, pts) - atom.rho(z) - grow)
+    golden_pen((lo, hi), enough, |z| b.slab_dist(z, z, pts) - atom.rho(z) - grow)
 }
 
 /// Minkowski-expanded radius of `atom` grown in 3D Euclidean distance by `m`.
@@ -132,13 +143,28 @@ pub(super) fn rho_expanded(atom: &super::probe::Atom, w: f64, m: f64) -> f64 {
         // `Dove` is widest (r) at its bottom and `Ball` has radius r, so
         // the cylinder holds the head at each Z stretch of `avoid_poly`,
         // and the keep-out can only over-report, never under-report.
-        Prof::Flat(r) | Prof::Dove { r, .. } | Prof::Ball(r) => {
+        // #3370: a meridian frustum, likewise, as its widest cylinder.
+        Prof::Flat(_) | Prof::Dove { .. } | Prof::Ball(_) | Prof::Frus { .. } => {
+            let r = atom.rho_max();
             if w < atom.z0 {
                 r + (m * m - (atom.z0 - w).powi(2)).max(0.0).sqrt()
             } else if w > atom.z1 {
                 r + (m * m - (w - atom.z1).powi(2)).max(0.0).sqrt()
             } else {
                 r + m
+            }
+        }
+        Prof::Zone { rc, sc, rad } => {
+            let r_max = (rc + rad).max(0.0);
+            let z_arc = atom.z0 + sc;
+            if w < z_arc && (sc - rad).abs() <= 1e-12 {
+                rc + ((rad + m).powi(2) - (z_arc - w).powi(2)).max(0.0).sqrt()
+            } else if w < atom.z0 {
+                r_max + (m * m - (atom.z0 - w).powi(2)).max(0.0).sqrt()
+            } else if w > atom.z1 {
+                r_max + (m * m - (w - atom.z1).powi(2)).max(0.0).sqrt()
+            } else {
+                r_max + m
             }
         }
         Prof::Bull { flat, cr } => {
@@ -151,10 +177,10 @@ pub(super) fn rho_expanded(atom: &super::probe::Atom, w: f64, m: f64) -> f64 {
                 flat + cr + (m * m - (w - atom.z1).powi(2)).max(0.0).sqrt()
             }
         }
-        Prof::Cone { k, r, tip } => {
-            let top = (atom.z0 + (r - tip) / k).min(atom.z1);
+        Prof::Cone { k, r } => {
+            let top = (atom.z0 + r / k).min(atom.z1);
             let z_star = (w + m * k / (1.0 + k * k).sqrt()).clamp(atom.z0, top);
-            let cone = (tip + k * (z_star - atom.z0)).min(r) + (m * m - (w - z_star).powi(2)).max(0.0).sqrt();
+            let cone = (k * (z_star - atom.z0)).min(r) + (m * m - (w - z_star).powi(2)).max(0.0).sqrt();
             if w >= top && w <= atom.z1 {
                 cone.max(r + m)
             } else if w > atom.z1 {
@@ -173,6 +199,15 @@ mod tests;
 /// Exact 3D Euclidean penetration of swept `b` inside `atom` inflated by 3D
 /// ball `m = clearance + grow` (`NEG_INFINITY` if disjoint in Z).
 pub(super) fn pen_3d(b: &Body, atom: &Atom, m: f64, allow: f64, pts: &mut Vec<[f64; 2]>) -> f64 {
+    pen_3d_until(b, atom, m, (allow, f64::INFINITY), pts)
+}
+
+/// Whether [`pen_3d`] is over `allow`: the search ends at the first depth over it.
+pub(super) fn over_3d(b: &Body, atom: &Atom, m: f64, allow: f64, pts: &mut Vec<[f64; 2]>) -> bool {
+    pen_3d_until(b, atom, m, (allow, allow), pts) > allow
+}
+
+fn pen_3d_until(b: &Body, atom: &Atom, m: f64, (allow, enough): (f64, f64), pts: &mut Vec<[f64; 2]>) -> f64 {
     let m = m.max(0.0);
     let lo = (atom.z0 - m).max(b.zlo);
     let hi = (atom.z1 + m).min(b.zhi);
@@ -190,10 +225,11 @@ pub(super) fn pen_3d(b: &Body, atom: &Atom, m: f64, allow: f64, pts: &mut Vec<[f
     if hi - lo <= 1e-12 {
         return rho_expanded(atom, lo, m) - d;
     }
-    golden_pen(lo, hi, |z| b.slab_dist(z, z, pts) - rho_expanded(atom, z, m))
+    golden_pen((lo, hi), enough, |z| b.slab_dist(z, z, pts) - rho_expanded(atom, z, m))
 }
 
-fn golden_pen(lo: f64, hi: f64, mut g: impl FnMut(f64) -> f64) -> f64 {
+/// The largest `-g` in `lo..hi`, or the first one found over `enough`.
+fn golden_pen((lo, hi): (f64, f64), enough: f64, mut g: impl FnMut(f64) -> f64) -> f64 {
     const PHI: f64 = 0.618_033_988_749_894_8;
     let (mut a, mut c) = (lo, hi);
     let mut x = c - PHI * (c - a);
@@ -201,7 +237,7 @@ fn golden_pen(lo: f64, hi: f64, mut g: impl FnMut(f64) -> f64) -> f64 {
     let (mut gx, mut gy) = (g(x), g(y));
     let mut best = g(lo).min(g(hi)).min(gx).min(gy);
     for _ in 0..64 {
-        if c - a <= 1e-9 {
+        if c - a <= 1e-9 || -best > enough {
             break;
         }
         if gx < gy {

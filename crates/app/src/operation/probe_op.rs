@@ -7,13 +7,14 @@
 //! Provenance: NIST RS274NGC G38.2 semantics and touch-probe practice;
 //! the swept-ball distance is Ericson's segment-triangle test (the
 //! sim's `dist_seg_tri`). #842: a modelled tool body is judged by its
-//! band stack above the stylus (`stylus_cutter`). Our own design; no
-//! vendor material consulted.
+//! band stack above the stylus (`stylus_cutter`). A bore touch whose
+//! nearest wall stands past its search is refused as a reach finding
+//! (#7133). Our own design; no vendor material consulted.
 
 use crate::cl::Toolpath;
 use crate::geometry::{Point3, Triangle};
 use crate::machining2d::GenError;
-use crate::probing::{probe_cycle, ProbeParams};
+use crate::probing::{probe_cycle, rect_refusal, ProbeDir, ProbeMode, ProbeParams};
 use crate::tools::{Tool, ToolGeom, ToolKind};
 use crate::verify::{solid_hits, BodyBands, Cutter, SolidLaw, Warning};
 use camcraft_tools::holder_profile::{HolderBand, HolderStack};
@@ -58,6 +59,7 @@ pub(super) fn probe_params(params: &OpParams, tool: &Tool, clearance_z: f64) -> 
         dir_y,
         target,
         radius,
+        size,
         approach,
         overtravel,
         backoff,
@@ -90,6 +92,7 @@ pub(super) fn probe_params(params: &OpParams, tool: &Tool, clearance_z: f64) -> 
         dir_y: *dir_y,
         target: Point3::new(target[0], target[1], target[2]),
         radius: *radius,
+        size: *size,
         ball_diameter: tool.diameter,
         approach: *approach,
         overtravel: *overtravel,
@@ -100,6 +103,28 @@ pub(super) fn probe_params(params: &OpParams, tool: &Tool, clearance_z: f64) -> 
         inset: *inset,
         clearance_z,
     })
+}
+
+/// The rectangle door (#6144): a rectangular boss or pocket with no size,
+/// a negative size, or a pocket with no room for the mounted probe's ball
+/// and its back-off is refused by the cycle's own rule
+/// (`probing::rect_refusal`) when the operation is made, edited, pasted
+/// or re-tooled, never first in generation. A tool that does not resolve
+/// or is no touch probe is the tool door's to name: the room is then
+/// judged for the back-off alone, which no ball can better. Open for
+/// every other kind and mode.
+pub fn rect_gate(world: &flecs_ecs::prelude::World, params: &OpParams, tool: &str) -> Result<(), String> {
+    let OpParams::Probe { mode, size, backoff, .. } = params else {
+        return Ok(());
+    };
+    if !mode.is_rect() {
+        return Ok(());
+    }
+    let ball = crate::model::find_by_name(world, tool)
+        .and_then(|e| crate::model::tool_of(world, &e))
+        .filter(|t| t.kind == ToolKind::Probe)
+        .map_or(0.0, |t| t.diameter);
+    rect_refusal(*mode, *size, ball, *backoff).map_or(Ok(()), Err)
 }
 
 /// Generate a probe op's path and judge it against `facets` (the model),
@@ -116,6 +141,7 @@ pub(super) fn generate_probe(
     let path = probe_cycle(&p)?;
     let mut warns = stylus_hits_excess(&path, tool.diameter * 0.5, facets, excess);
     warns.extend(stylus_reach_hits_excess(&path, tool, stack, facets, &warns, excess));
+    warns.extend(bore_touch_reach(&path, &p, facets, excess));
     warns.extend(search_advisory(&path, p.overtravel));
     Ok((path, warns))
 }
@@ -184,7 +210,6 @@ pub fn stylus_cutter(tool: &Tool, stack: Option<&HolderStack>) -> Cutter {
         radius: r,
         corner_r: r,
         tip_angle: 0.0,
-        taper_tip_radius: 0.0,
         flute_len: r,
         shank_radius: r,
         shank_len: (g.flute_len - r).max(0.0),
@@ -193,6 +218,7 @@ pub fn stylus_cutter(tool: &Tool, stack: Option<&HolderStack>) -> Cutter {
         body: None,
         neck: None,
         undercut: None,
+        pilot: None, outline: None,
     };
     Cutter { body: stack.and_then(|s| stylus_body(&g, &c, s)), ..c }
 }
@@ -265,4 +291,72 @@ pub fn stylus_reach_hits_excess(
             _ => true,
         })
         .collect()
+}
+
+/// #7133: a bore touch that cannot reach a wall. A bore's touches seek
+/// the wall their nominal `radius` away: each runs from the centre to
+/// the expected trip (`radius` less the ball radius) and searches
+/// `overtravel` past it, and the slow re-probe from its back-off covers
+/// the same budget - so a touch trips only when the nearest surface
+/// along its direction stands within `radius + overtravel` of the
+/// centre. In a slot the end walls stand further out than that: the
+/// seek ends in air, the control alarms and the centre is never found.
+/// One finding per touch that cannot trip, at the touch's seek move. A
+/// facet of a coarse mesh stands up to its `excess` off the true wall,
+/// so the excess joins the budget; `wall_mm` is the distance to the
+/// nearest surface the ray finds, `None` when the model has none.
+#[must_use]
+pub fn bore_touch_reach(path: &Toolpath, p: &ProbeParams, facets: &[Triangle], excess: f64) -> Vec<Warning> {
+    if p.mode != ProbeMode::Bore {
+        return Vec::new();
+    }
+    let origin = Point3::new(p.target.x, p.target.y, p.target.z - p.depth);
+    let limit = p.radius + p.overtravel + excess;
+    [ProbeDir::XPos, ProbeDir::XNeg, ProbeDir::YPos, ProbeDir::YNeg]
+        .into_iter()
+        .enumerate()
+        .filter_map(|(k, d)| {
+            let wall = ray_wall(origin, d.unit(), facets);
+            wall.is_none_or(|w| w > limit).then(|| Warning::ProbeReach {
+                at: path.probes.get(2 * k).map_or(0, |t| t.index),
+                touch: u32::try_from(k).unwrap_or(u32::MAX),
+                wall_mm: wall,
+                limit_mm: limit,
+            })
+        })
+        .collect()
+}
+
+/// The distance to the nearest facet a ray from `from` toward `dir`
+/// meets, `None` when it meets none. Ericson, *Real-Time Collision
+/// Detection*: the ray-triangle test, two-sided - a wall faces either
+/// way. A facet the ray runs parallel to, or a degenerate one, is no
+/// wall.
+fn ray_wall(from: Point3, dir: Point3, facets: &[Triangle]) -> Option<f64> {
+    let mut best: Option<f64> = None;
+    for t in facets {
+        let e1 = t.b - t.a;
+        let e2 = t.c - t.a;
+        let h = dir.cross(e2);
+        let det = e1.dot(h);
+        if det.abs() < 1e-12 {
+            continue;
+        }
+        let f = 1.0 / det;
+        let s = from - t.a;
+        let u = f * s.dot(h);
+        if u < 0.0 || u > 1.0 {
+            continue;
+        }
+        let q = s.cross(e1);
+        let v = f * dir.dot(q);
+        if v < 0.0 || u + v > 1.0 {
+            continue;
+        }
+        let d = f * e2.dot(q);
+        if d > 1e-9 && best.is_none_or(|b| d < b) {
+            best = Some(d);
+        }
+    }
+    best
 }

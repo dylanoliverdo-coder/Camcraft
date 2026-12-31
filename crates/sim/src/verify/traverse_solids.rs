@@ -85,20 +85,28 @@ pub fn acquit_traverses_by_solids(
 
 /// The highest any facet of `solids` stands over the rectangle enclosing
 /// the capsule of radius `r` about the plan segment `a`-`b`; `None` when
-/// no facet's plan meets it.
-fn top_under(solids: &[&[Triangle]], a: Point2, b: Point2, r: f64) -> Option<f64> {
+/// no facet's plan meets it. A trace of no length is a point (#5448's
+/// re-read of a column, [`super::kerf_stock_top`]): its rectangle is the
+/// square of half-side `r` about it.
+pub(super) fn top_under(solids: &[&[Triangle]], a: Point2, b: Point2, r: f64) -> Option<f64> {
+    top_over(solids.iter().flat_map(|s| s.iter()), a, b, r)
+}
+
+/// [`top_under`] read on `facets` alone, in their order (#7492: the
+/// facets [`super::facet_grid::FacetGrid`] finds near a column).
+pub(super) fn top_over<'t>(facets: impl IntoIterator<Item = &'t Triangle>, a: Point2, b: Point2, r: f64) -> Option<f64> {
     let (dx, dy) = (b.x - a.x, b.y - a.y);
     let len = dx.hypot(dy);
-    if !(len.is_finite() && len > 0.0 && r.is_finite() && r >= 0.0) {
+    if !(len.is_finite() && r.is_finite() && r >= 0.0) {
         return None;
     }
     // The strip's frame: `u` along the trace, `v` across it.
-    let (ux, uy) = (dx / len, dy / len);
+    let (ux, uy) = if len > 0.0 { (dx / len, dy / len) } else { (1.0, 0.0) };
     let along = |p: &Point3| (p.x - a.x) * ux + (p.y - a.y) * uy;
     let across = |p: &Point3| (p.y - a.y) * ux - (p.x - a.x) * uy;
     let mut top: Option<f64> = None;
     let mut raise = |z: f64| top = Some(top.map_or(z, |t: f64| t.max(z)));
-    for t in solids.iter().flat_map(|s| s.iter()) {
+    for t in facets {
         let mut poly = vec![t.a, t.b, t.c];
         // Four half-planes: -r <= along <= len + r, -r <= across <= r.
         poly = clip(&poly, |p| along(p) + r);
@@ -115,7 +123,7 @@ fn top_under(solids: &[&[Triangle]], a: Point2, b: Point2, r: f64) -> Option<f64
 /// `poly` (planar, convex, in space) cut to the half-space `keep(p) >= 0`
 /// (Sutherland-Hodgman): the crossings are linear in the edge, so they
 /// stay on the facet's plane. A non-finite `keep` drops the point.
-fn clip(poly: &[Point3], keep: impl Fn(&Point3) -> f64) -> Vec<Point3> {
+pub(super) fn clip(poly: &[Point3], keep: impl Fn(&Point3) -> f64) -> Vec<Point3> {
     let mut out = Vec::with_capacity(poly.len() + 1);
     for (i, p) in poly.iter().enumerate() {
         let Some(q) = poly.get((i + 1) % poly.len()) else { continue };

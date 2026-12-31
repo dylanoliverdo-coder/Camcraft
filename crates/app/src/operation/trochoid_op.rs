@@ -53,7 +53,8 @@ pub(super) fn trochoid_params(
         retract_z,
         top_z,
         bottom_z,
-        stepdown: *stepdown,
+        // #2832: the ladder's mode; the level law is unchanged.
+        stepdown: params.ladder_stepdown(top_z, bottom_z, *stepdown),
         feed: *feed,
         return_feed: *return_feed,
         plunge_feed: *plunge_feed,

@@ -11,6 +11,10 @@
 //! app::operation::keep_law (parts_in_stock), app::operation::mark_law
 //! (budget_of).
 
+// #6123: the exact status word of a current operation row.
+#[path = "common/status_word.rs"]
+mod status_word;
+
 mod pocket_support;
 
 use camcraft_app::geometry::Mesh;
@@ -53,8 +57,8 @@ fn mcp_verify(tag: &str, kind: &str, params: Value) -> Value {
     call(&mut s, &mut id, "add_tool", json!({ "catalog": CUTTER }));
     call(&mut s, &mut id, "add_operation", json!({ "kind": kind, "tool": CUTTER, "source": "stock", "name": "S1", "params": params }));
     let g = call(&mut s, &mut id, "generate", json!({}));
-    assert_eq!(g["generated"][0]["status"], json!("ok"), "{g}");
     let ver = call(&mut s, &mut id, "verify", json!({}));
+    status_word::assert_word(&g["generated"][0], &ver);
     let _ = std::fs::remove_dir_all(&dir);
     ver
 }

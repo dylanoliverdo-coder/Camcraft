@@ -216,7 +216,9 @@ fn winding_note(shell: u64, names: &[u64], by_edge: &BTreeMap<u64, Vec<(usize, b
         }
     }
     // In each group the side with fewer faces is the one wound against the
-    // rest (a tie: the side without the group's lowest face).
+    // rest (a tie: the side without the group's lowest face entity id, the
+    // same answer in every member order of the shell, #2903).
+    let lowest_id = |side: &[usize]| side.iter().filter_map(|&f| names.get(f).copied()).min().unwrap_or(u64::MAX);
     let mut groups: BTreeMap<usize, (Vec<usize>, Vec<usize>)> = BTreeMap::new();
     for f in 0..n {
         let (root, odd) = parity.find(f);
@@ -225,7 +227,7 @@ fn winding_note(shell: u64, names: &[u64], by_edge: &BTreeMap<u64, Vec<(usize, b
     }
     let mut flipped: Vec<usize> = Vec::new();
     for (even, odd) in groups.into_values() {
-        let lowest_even = even.first().copied().unwrap_or(usize::MAX) < odd.first().copied().unwrap_or(usize::MAX);
+        let lowest_even = lowest_id(&even) < lowest_id(&odd);
         let take_odd = odd.len() < even.len() || (odd.len() == even.len() && lowest_even);
         flipped.extend(if take_odd { odd } else { even });
     }

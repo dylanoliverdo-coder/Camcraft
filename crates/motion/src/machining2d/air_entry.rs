@@ -167,7 +167,7 @@ fn lead(air: &AirRoom, l: &Lvl, m: &Motion) -> Result<AirLead, &'static str> {
         return Err("the arc has no radius");
     }
     let cert = Cert::Region(&air.legal);
-    let la = Lvl { cen: &cert, passes: l.passes, pass: l.pass, walk: None, mat_top: l.mat_top };
+    let la = Lvl { cen: &cert, passes: l.passes, pass: l.pass, walk: None, mat_top: l.mat_top, lift_mat_top: l.lift_mat_top };
     let tool_r = m.tool_r();
     let mut r = r0;
     let mut arced = false;

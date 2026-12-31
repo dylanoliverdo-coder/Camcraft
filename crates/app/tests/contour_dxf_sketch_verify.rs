@@ -18,7 +18,7 @@ use camcraft_app::commands::{
 };
 use camcraft_app::geometry::sketch_chains::ChainId;
 use camcraft_app::geometry::{Point3, cube};
-use camcraft_app::machining2d::Lead;
+use camcraft_app::machining2d::{Lead, Side};
 use camcraft_app::mcp::Server;
 use camcraft_app::model;
 use camcraft_app::operation::{
@@ -217,7 +217,8 @@ fn move_sketch_stock_shift_unresolved_model_height_and_verify_checks() {
     assert!(err.to_string().contains(sketch_model::NO_SOLID_HEIGHT), "{err}");
 
     let mut p_sel = stock_contour_params();
-    if let OpParams::Contour { top_z, bottom_z, .. } = &mut p_sel {
+    if let OpParams::Contour { top_z, bottom_z, side, .. } = &mut p_sel {
+        *side = Side::Inside; // #9675: the drawing has an open line, so Auto asks.
         *top_z = Height::of(HeightReference::TopOfSelection, 0.0);
         *bottom_z = Height::of(HeightReference::TopOfSelection, -2.0);
     }
@@ -308,6 +309,10 @@ fn mcp_sketch_workflow_picks_chains_layers_sets_overrides_and_generates() {
         .to_owned();
     assert!(circle_id.starts_with("sketch_chain:"));
 
+    // #9675: the drawing has an open line, so Auto asks: the other holes state their side.
+    let others = chains.iter().filter(|c| c["layer"] == json!("holes") && c["id"] != json!(circle_id));
+    let stated: Vec<Value> = others.map(|c| json!({ "model": "plate", "id": c["id"], "side": "inside" })).collect();
+
     let holes_layer_id = layers
         .iter()
         .find(|l| l["layer"] == json!("holes"))
@@ -325,15 +330,14 @@ fn mcp_sketch_workflow_picks_chains_layers_sets_overrides_and_generates() {
     }));
     assert!(!err, "add_operation failed: {r}");
 
-    let (err, geom_res) = mcp_call(&mut s, 6, "set_operation_geometry", json!({
-        "operation": "Cut",
-        "picks": [
-            { "model": "plate", "id": holes_layer_id },
-            { "model": "plate", "id": circle_id, "side": "outside", "reverse": true }
-        ]
-    }));
+    let mut picks = vec![
+        json!({ "model": "plate", "id": holes_layer_id }),
+        json!({ "model": "plate", "id": circle_id, "side": "outside", "reverse": true }),
+    ];
+    picks.extend(stated);
+    let (err, geom_res) = mcp_call(&mut s, 6, "set_operation_geometry", json!({ "operation": "Cut", "picks": picks }));
     assert!(!err, "set_operation_geometry failed: {geom_res}");
-    assert_eq!(geom_res["chain_overrides"].as_array().map(Vec::len), Some(1));
+    assert_eq!(geom_res["chain_overrides"].as_array().map(Vec::len), Some(3));
 
     let (err, gen_res) = mcp_call(&mut s, 7, "generate", json!({ "name": "Cut" }));
     assert!(!err, "MCP generate failed: {gen_res}");

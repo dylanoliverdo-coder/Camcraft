@@ -24,6 +24,9 @@ pub(super) struct Pipes {
     /// #2958: the overlay as wide anti-aliased quads, one instance per
     /// segment (`viewport::wide`).
     pub wide_pipeline: wgpu::RenderPipeline,
+    /// #2261: the paths' direction arrows, one filled triangle per
+    /// instance of the same segment layout (`viewport::arrow`).
+    pub arrow_pipeline: wgpu::RenderPipeline,
 }
 
 /// Translucent over what is there; the target's alpha stays as it is (the
@@ -41,6 +44,11 @@ const OVER: wgpu::BlendState = wgpu::BlendState {
     },
 };
 
+/// A translucent sheet in the plane of a model face (the stock's top after a
+/// Face, the fill of a height plane) wins the tie by a small bias, else the
+/// two flicker in patches: their triangles are not the same.
+const ON_MODEL: wgpu::DepthBiasState = wgpu::DepthBiasState { constant: -4, slope_scale: -1.0, clamp: 0.0 };
+
 /// What differs between the viewport's pipelines.
 struct Spec {
     label: &'static str,
@@ -53,6 +61,7 @@ struct Spec {
     compare: wgpu::CompareFunction,
     blend: Option<wgpu::BlendState>,
     writes: wgpu::ColorWrites,
+    bias: wgpu::DepthBiasState,
 }
 
 pub(super) fn build(
@@ -83,7 +92,7 @@ pub(super) fn build(
                 depth_write_enabled: Some(s.depth_write),
                 depth_compare: Some(s.compare),
                 stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
+                bias: s.bias,
             }),
             multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
             fragment: Some(wgpu::FragmentState {
@@ -111,6 +120,7 @@ pub(super) fn build(
         compare: less,
         blend,
         writes,
+        bias: wgpu::DepthBiasState::default(),
     };
     Pipes {
         pipeline: make(solid("viewport3d-pipe", "fs_main", true, None, all)),
@@ -143,10 +153,16 @@ pub(super) fn build(
         }),
         // Translucent stock: blended over whatever the opaque pass left,
         // never writing depth (models stay pickable-and-visible through it).
-        stock_pipeline: make(solid("viewport3d-stock", "fs_stock", false, Some(OVER), all)),
+        stock_pipeline: make(Spec {
+            bias: ON_MODEL,
+            ..solid("viewport3d-stock", "fs_stock", false, Some(OVER), all)
+        }),
         // Cut-region fill: the stock blend's shape (last, translucent, no
-        // depth write) with a constant color.
-        region_pipeline: make(solid("viewport3d-region", "fs_region", false, Some(OVER), all)),
+        // depth write); `fs_region` picks the colour from the class.
+        region_pipeline: make(Spec {
+            bias: ON_MODEL,
+            ..solid("viewport3d-region", "fs_region", false, Some(OVER), all)
+        }),
         // The overlay (toolpaths, height planes, outlines, triads, grid):
         // depth-tested, never writing depth, blended by its coverage.
         wide_pipeline: make(Spec {
@@ -160,6 +176,22 @@ pub(super) fn build(
             compare: less_eq,
             blend: Some(OVER),
             writes: all,
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        // Drawn after the overlay with the same depth law, so an arrow
+        // covers the path line under it.
+        arrow_pipeline: make(Spec {
+            label: "viewport3d-arrow",
+            vs: "vs_arrow",
+            fs: "fs_arrow",
+            buffer: SEGMENT_LAYOUT,
+            topology: tri,
+            cull: None,
+            depth_write: false,
+            compare: less_eq,
+            blend: Some(OVER),
+            writes: all,
+            bias: wgpu::DepthBiasState::default(),
         }),
     }
 }

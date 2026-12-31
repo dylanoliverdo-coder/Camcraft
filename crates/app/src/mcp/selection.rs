@@ -1,10 +1,10 @@
 //! The read-only `get_selection` MCP tool (#1942): returns currently
-//! selected entities (`SelectEntity`) and, when called from a live UI
-//! session, the active viewport pick mode (`state.geo_pick`) and
-//! geometry picks (`state.op_ui.geo`) passed via [`SelectionContext`].
+//! selected entities, the active viewport pick mode (`state.geo_pick`) and
+//! geometry picks (`state.op_ui.geo`) of a live UI session, all passed via
+//! [`SelectionContext`] (the selection is session state, #6894).
 //!
-//! Provenance: our own read-only MCP view over `model::selected_names`,
-//! `setup::active`, and UI selection snapshots; clean-room, no external
+//! Provenance: our own read-only MCP view over the UI selection snapshot,
+//! and `setup::active`; clean-room, no external
 //! sources.
 
 use serde_json::{Map, Value, json};
@@ -44,12 +44,18 @@ pub struct SelectionContext {
     pub pick_mode: Option<PickMode>,
     pub geometry_picks: Vec<GeoSel>,
     pub active_operation: Option<String>,
+    /// Names of the window's selected entities (#6894: the selection is
+    /// session view state, not a tag in the document world).
+    pub selected_entities: Vec<String>,
 }
 
-/// Read-only `get_selection` MCP handler.
+/// Read-only `get_selection` MCP handler. Without a window (headless MCP)
+/// nothing is selected. A name that the document no longer has is dropped.
 pub(super) fn get_selection(env: &mut Env, _a: &Map<String, Value>) -> Result<Value, String> {
-    let w = &env.world;
-    let selected_entities = model::selected_names(w);
+    let w = env.session.world();
+    let selected_entities: Vec<String> = env.selection.as_ref().map_or_else(Vec::new, |ctx| {
+        ctx.selected_entities.iter().filter(|n| model::find_by_name(w, n).is_some()).cloned().collect()
+    });
     let selected_op_in_world = selected_entities
         .iter()
         .find(|name| model::find_by_name(w, name).is_some_and(|e| model::is_operation(w, &e)));

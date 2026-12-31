@@ -46,9 +46,7 @@ pub(super) fn section(ui: &mut Ui, state: &mut State) {
                 }
             })
             .response;
-        if let Some(label_id) = super::layout::row_label_id(ui) {
-            response.labelled_by(label_id);
-        }
+        super::layout::name_by_row(ui, response);
     });
     ui.horizontal(|ui| {
         ui.label("Target CSYS").on_hover_text("blank = auto-mate MCS <-> CSW");

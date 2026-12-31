@@ -14,7 +14,7 @@ use camcraft_app::tools::catalog;
 use camcraft_ui::state::{CommandKind, ErrorScope, State, UiTarget};
 
 fn face_params() -> OpParams {
-    OpParams::Face { holes: Default::default(),
+    OpParams::Face { floor_stock: 0.0, holes: Default::default(),
         blend_turns: false, blend_radius: None,
         tilt: None,
         stepover: 3.0,
@@ -58,7 +58,7 @@ fn two_faces() -> State {
     state.pending.push_back(CommandKind::GenerateOperation("Face1".into()));
     state.pending.push_back(CommandKind::Select(Some("Face1".into())));
     state.drain_actions();
-    state.ui_target = UiTarget::Operation("Face1".into());
+    state.show(UiTarget::Operation("Face1".into()));
     state.sync_ops_ui();
     assert_eq!(state.op_ui.name, "Face1");
     state
@@ -140,7 +140,7 @@ fn another_operation_on_the_page_retires_the_refusal() {
     failed_generate(&mut state);
     // Browsing to another op is view state, not a command - the refusal
     // still must not follow the user onto Face2's page.
-    state.ui_target = UiTarget::Operation("Face2".into());
+    state.show(UiTarget::Operation("Face2".into()));
     assert_eq!(state.error_for(ErrorScope::Operation), None);
     state.drain_actions();
     assert_eq!(state.feedback, None, "retired, not just hidden");

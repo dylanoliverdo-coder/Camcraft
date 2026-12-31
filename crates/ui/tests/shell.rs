@@ -412,7 +412,7 @@ fn stock_fit_with_a_vise_wraps_the_part_not_the_vise() {
 
     state.pending.push_back(CommandKind::StockFit { margin: 2.0, shape: 0 });
     state.drain_actions();
-    assert_eq!(state.status, "stock fitted to models");
+    assert!(state.status.starts_with("stock fitted to models; Vise 5 in goes with it: jaws 55.000 to 54.000 mm"), "{}", *state.status);
     let b = model::stock_world_aabb(&state.world).expect("stock box");
     let got = [b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z];
     let want = [0.5, 0.5, 2.0, 54.5, 54.5, 12.0];

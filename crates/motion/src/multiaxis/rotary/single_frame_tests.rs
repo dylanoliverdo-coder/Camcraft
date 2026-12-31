@@ -73,6 +73,7 @@ fn params(bottom: f64) -> Finish3DParams {
         stepover: Some(1.5),
         tool_diameter: 2.0 * BALL,
         tolerance: 0.1,
+        chord_tolerance: None,
         clearance_z: 25.0,
         retract_z: None,
         top_z: -bottom,
@@ -232,4 +233,18 @@ fn the_reach_reading_names_the_arc_no_pass_reaches() {
     // A Bottom over the axis leaves the lower half as asked: no note.
     let held = gaps::unreached(&local, &gaps::Cover::of(&ring(-90.0, 90.0), r, 0.6), r, 0.0, 0.05);
     assert!(held.is_empty(), "{held:?}");
+}
+
+#[test]
+fn a_long_bar_at_fine_spacing_does_not_drop_mid_chord_samples() {
+    // #3658: a 1000 mm chord at d = 0.1 needs 20_000 samples; with the old
+    // 4096 cap, midpoints between samples are 0.122 mm away and miss `near`.
+    let r = 1.0;
+    let m = crate::cl::Move::new(MoveKind::Feed, Point3::new(0.0, 0.0, 0.0), Point3::new(1000.0, 0.0, 0.0), Some(100.0));
+    let cover = gaps::Cover::of(&Toolpath::new(vec![m]), r, 0.1);
+    let step = 1000.0 / 4096.0;
+    for k in 0..4096 {
+        let mid = Point3::new((k as f64 + 0.5) * step, 0.0, r);
+        assert!(cover.near(mid), "missed midpoint {k} at x={}", mid.x);
+    }
 }

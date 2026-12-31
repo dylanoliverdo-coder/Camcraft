@@ -42,10 +42,8 @@ impl Ring {
             return self.pts.first().copied().unwrap_or(Point2::new(0.0, 0.0));
         }
         let sm = s.rem_euclid(self.len);
-        let mut i = n - 1;
-        while i > 0 && self.cum[i] > sm {
-            i -= 1;
-        }
+        // The last vertex that is not past `sm`: `cum` never goes down.
+        let i = self.cum.partition_point(|&c| c <= sm).saturating_sub(1);
         let (a, b) = (self.pts[i], self.pts[(i + 1) % n]);
         let seg = if i + 1 < n { self.cum[i + 1] - self.cum[i] } else { self.len - self.cum[i] };
         let t = if seg > 0.0 { ((sm - self.cum[i]) / seg).clamp(0.0, 1.0) } else { 0.0 };
