@@ -141,6 +141,58 @@ fn map_relief(r: CornerReliefZone, map: Mapping) -> CornerReliefZone {
     }
 }
 
+#[path = "stock_sim_insert_reach.rs"]
+mod insert_reach;
+pub(super) use insert_reach::{planned_inserts, reach_through_bores};
+
+/// A declared wire-insert bore as the judged face reads it, or `None`: the
+/// top as it stands, the underside mirrored (`z' = -z`). A bore cut in an
+/// earlier setup is carried through `transform_between`; a bore rotated
+/// across the judged frame's Z keeps the model verdict.
+///
+/// A through bore opens in both faces, so each face reads it from its own
+/// side. A blind bore credits its entry face only, never the opposite face (#9908).
+fn insert_on_face(
+    scope: &CreditScope<'_>,
+    setup: Option<&str>,
+    want_bot: bool,
+    b: &InsertBore,
+    through: bool,
+) -> Option<InsertBore> {
+    if !b.is_sane() {
+        return None;
+    }
+    let eff = crate::setup::effective(scope.world, setup);
+    let loc = if !scope.spanned || eff == *scope.frame {
+        if want_bot && !scope.spanned {
+            return None;
+        }
+        None
+    } else {
+        let (from, to) = (eff.as_deref()?, scope.frame.as_deref()?);
+        Some(crate::setup_relative::transform_between(scope.world, from, to).ok()?)
+    };
+    let read = |z: f64| {
+        let q = Point3::new(b.x, b.y, z);
+        loc.map_or(q, |l| transform_point(q, l.pos, l.rot))
+    };
+    let (mouth, deep) = (read(b.top), read(b.floor));
+    let length = (b.top - b.floor).abs();
+    if !(length.is_finite() && length > 0.0)
+        || ![mouth.x, mouth.y, mouth.z, deep.x, deep.y, deep.z].iter().all(|v| v.is_finite())
+        || (mouth.x - deep.x).hypot(mouth.y - deep.y) > 1e-6 * length.max(1.0)
+    {
+        return None;
+    }
+    let enters_this_face = if want_bot { mouth.z < deep.z } else { mouth.z > deep.z };
+    if !enters_this_face && !through {
+        return None;
+    }
+    let (high, low) = (mouth.z.max(deep.z), mouth.z.min(deep.z));
+    let (top, floor) = if want_bot { (-low, -high) } else { (high, low) };
+    Some(InsertBore { x: mouth.x, y: mouth.y, top, floor, ..*b })
+}
+
 /// #9909: the bore's axis and tip in the face's frame. The mirror of the
 /// underside gives the cut direction back, so the tip stays the lowest end.
 fn map_tap(b: TapBore, map: Mapping) -> TapBore {
@@ -186,6 +238,12 @@ pub(super) fn credit_face(
     let mut taps: Vec<TapBore> = Vec::new();
 
     for p in ops {
+        // #7297, #9908: a declared wire-insert prep bore, on each face it opens in.
+        inserts.extend(
+            p.insert_bores
+                .iter()
+                .filter_map(|(b, exit_z)| insert_on_face(scope, p.setup.as_deref(), want_bot, b, exit_z.is_some())),
+        );
         let Some(map) = classify(world, p.setup.as_deref(), spanned, frame, want_bot) else {
             continue;
         };
@@ -244,12 +302,6 @@ pub(super) fn credit_face(
             }
         }
 
-        // #7297: a declared wire-insert prep bore is credited only in the
-        // frame its own op cut it in. A bore carried across a setup gets
-        // no credit (stricter: the cut is judged against the model).
-        if matches!(map, Mapping::Identity) {
-            inserts.extend(p.insert_bores.iter().copied());
-        }
         taps.extend(p.tap_bores.iter().map(|&b| map_tap(b, map)));
     }
 
@@ -317,3 +369,7 @@ pub(super) fn snapshot(
     let reach = if bottom_reach.depth > top_reach.depth { bottom_reach } else { top_reach };
     Ok((dev, reach))
 }
+
+#[cfg(test)]
+#[path = "stock_sim_carry_credits_tests.rs"]
+mod tests;
