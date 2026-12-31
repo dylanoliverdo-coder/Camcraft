@@ -612,7 +612,8 @@ fn undercut_of(rec: &Value) -> Option<Result<(Undercut, f64), String>> {
             "undercut head band (z {z0} to {z1} mm, radius {r0} to {r1} mm) is not a disc or a frustum narrowing upward from the tip"
         )));
     }
-    let head = if r0 - r1 <= 1e-9 { Head::Disc } else { Head::Dove { cot: (r0 - r1) / (z1 - z0) } };
+    // A band states no corner radius (#8135, #4004), so the head is the sharp one it draws.
+    let head = if r0 - r1 <= 1e-9 { Head::Disc { corner_r: 0.0 } } else { Head::Dove { cot: (r0 - r1) / (z1 - z0), corner_r: 0.0 } };
     let (Some(neck_d), Some(neck_len)) = (u["neck_diameter"].as_f64(), u["neck_length"].as_f64()) else {
         return Some(Err("an undercut entry needs neck_diameter and neck_length (mm)".into()));
     };
@@ -1798,7 +1799,7 @@ mod undercut_tests {
     fn a_disc_band_and_its_neck_read_as_a_keyseat() {
         let r = rec(serde_json::json!([[0.0, 2.0, 0.0, 0.0, 5.0, 5.0]]), serde_json::json!({"neck_diameter": 4.0, "neck_length": 20.0}));
         let (u, len) = undercut_of(&r).unwrap().unwrap();
-        assert_eq!((u.r, u.height, u.neck_r, u.head, len), (5.0, 2.0, 2.0, Head::Disc, 20.0));
+        assert_eq!((u.r, u.height, u.neck_r, u.head, len), (5.0, 2.0, 2.0, Head::Disc { corner_r: 0.0 }, 20.0));
     }
 
     #[test]
@@ -1806,7 +1807,7 @@ mod undercut_tests {
         // A 45 degree dovetail whose flank stops at its neck: 6.35 mm at the tip, 4.7625 mm at 1.5875 mm.
         let r = rec(serde_json::json!([[0.0, 1.5875, 0.0, 0.0, 6.35, 4.7625]]), serde_json::json!({"neck_diameter": 9.525, "neck_length": 40.0}));
         let (u, _) = undercut_of(&r).unwrap().unwrap();
-        let Head::Dove { cot } = u.head else { panic!("{u:?}") };
+        let Head::Dove { cot, .. } = u.head else { panic!("{u:?}") };
         assert!((cot - 1.0).abs() < 1e-12, "{cot}");
         assert!((u.rho(u.height) - u.neck_r).abs() < 1e-9, "the flank meets the neck");
     }
