@@ -96,7 +96,7 @@ pub use stock_state::{chain_misses, op_sweeps};
 pub(crate) use stock_state::reset as reset_stock_chain;
 #[cfg(test)]
 pub(crate) use stock_state::tests as stock_chain_test_fixtures;
-pub use pilots::{drills_ahead, turned_ahead, turned_ahead_named, DrillAhead, DrillsAhead, TurnedAhead};
+pub use pilots::{drills_ahead, mills_ahead, turned_ahead, turned_ahead_named, DrillAhead, DrillsAhead, MillAhead, MillsAhead, TurnedAhead};
 pub use staged::{prior_simulations, stage as stage_prior, StagedPrior};
 pub(crate) use across::{standing_from, standing_start};
 pub use across::{REST_CARRY_REFUSAL, bounds_in, carried_digest, carried_placed_body, carried_placed_digest, carried_stock_block, carried_stock_body, carried_turns, clipped_digest, crosses_setup, cuts_ahead, entered_body, entered_upright_body, standing_stock, suppressed_cuts_ahead, suppressed_cuts_carried_in};

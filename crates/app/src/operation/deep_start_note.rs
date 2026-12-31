@@ -41,8 +41,9 @@ pub(super) fn notes(
     let u = unit.suffix();
     let l = |v: f64| units::len(v, unit, 3);
     let mut shut: Vec<String> = Vec::new();
+    let no_mills = crate::rest::MillsAhead::none();
     for (i, (h, c)) in holes.iter().zip(&path.cycles).enumerate() {
-        if open_to(h, 0.5 * d, c.r_z - dp.start_depth, stock, prior, revolved, drills).is_err() {
+        if open_to(h, 0.5 * d, c.r_z - dp.start_depth, stock, prior, revolved, drills, &no_mills).is_err() {
             shut.push(format!("hole {} at ({}, {})", i + 1, l(h.xy.x), l(h.xy.y)));
         }
     }

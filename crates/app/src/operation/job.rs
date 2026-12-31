@@ -108,6 +108,8 @@ pub struct GenJob {
     /// The Drill ops ahead, for the turned family's rapid law (#103)
     /// and the pilot and tap bore check (#7454).
     pub(super) drills_ahead: crate::rest::DrillsAhead,
+    /// The flat end mills ahead of a hole cycle, for the same bore check (#9907).
+    pub(super) mills_ahead: crate::rest::MillsAhead,
     /// The turning ops ahead, for the same law (#159).
     pub(super) turned_ahead: Vec<crate::rest::TurnedAhead>,
     /// The tap and its tap-drill partner on one axis (#6125): `tap_pair::pair_of`.
@@ -559,6 +561,7 @@ pub(super) fn collect_walk(world: &World, op: &Operation, op_name: &str, walk: O
     let bore = matches!(op.params, OpParams::Drill { .. });
     let drills_ahead =
         if turned || predrilled || bore { crate::rest::DrillsAhead::of(world, op_name, setup) } else { crate::rest::DrillsAhead::none() };
+    let mills_ahead = if bore { crate::rest::MillsAhead::of(world, op_name, setup) } else { crate::rest::MillsAhead::none() };
     let turned_ahead = if turned { crate::rest::turned_ahead(world, op_name, setup) } else { Vec::new() };
     let area = area_ctx(world, op, tool.diameter * 0.5, &material, part_solid);
     // #5185: a picked 2D Pocket passes its open edges.
@@ -692,6 +695,7 @@ pub(super) fn collect_walk(world: &World, op: &Operation, op_name: &str, walk: O
         verify_prior,
         stock_doubt,
         drills_ahead,
+        mills_ahead,
         turned_ahead,
         tap_pair: super::tap_pair::pair_of(world, op_name, &op.tool, &op.params, setup),
         thread_walls: crate::thread_callout_ops::ThreadWalls::of(world, &op.src, setup, &op.params), copy_gap: crate::rest::copy_gap(world, op_name, setup), alone: None, leave_ahead: crate::rest::leave_ahead(world, op_name, setup),

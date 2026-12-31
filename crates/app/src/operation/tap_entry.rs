@@ -50,6 +50,7 @@ pub(super) fn judge(
     prior: &mut PriorCell,
     revolved: bool,
     drills: &crate::rest::DrillsAhead,
+    mills: &crate::rest::MillsAhead,
 ) -> Result<(), GenError> {
     let (diameter, pitch) = (tool.diameter, tool.pitch);
     let core = super::tool_law::cutting_radius(tool).ok().filter(|c| *c > RIM && pitch.is_finite() && pitch > 0.0);
@@ -67,7 +68,7 @@ pub(super) fn judge(
         let advice = format!(
             "a tap cuts only the thread form - add a drilling operation of at least the {minor:.3} mm minor diameter, deeper than the tap, before the tap"
         );
-        match open_to(hole, minor * 0.5, low, stock, prior, revolved, drills) {
+        match open_to(hole, minor * 0.5, low, stock, prior, revolved, drills, mills) {
             Ok(()) => {}
             Err(Shut::NothingAhead(raw)) => {
                 let stands = match raw {

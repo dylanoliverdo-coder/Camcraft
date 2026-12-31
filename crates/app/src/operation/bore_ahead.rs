@@ -18,7 +18,7 @@ use crate::cl::{MoveKind, Toolpath};
 use crate::drilling::Hole;
 use crate::geometry::Triangle;
 use crate::machining2d::GenError;
-use crate::rest::{DrillAhead, DrillsAhead};
+use crate::rest::{DrillAhead, DrillsAhead, MillAhead, MillsAhead};
 
 /// Float slack on the grid's stored heights, mm: a column cut exactly to
 /// the tool's lowest point is air there.
@@ -56,8 +56,9 @@ pub(super) enum Shut {
 /// credited by its open radius (the point cone; a flat drill is full
 /// radius), with [`BORE_MARGIN`] of slack (#7454). A covering drill
 /// overrides a grid that still reads solid. A short drill overrides a
-/// grid that reads open. Nothing ahead, or a grid that cannot be read,
-/// is kept: a turned stock is not a coarse cell (#1631). The grid is
+/// grid that reads open, unless flat end mills ahead swept the rest of
+/// the bore ([`milled_open`], #9907). Nothing ahead, or a grid that cannot
+/// be read, is kept: a turned stock is not a coarse cell (#1631). The grid is
 /// over `r` less one cell (a drill of exactly that diameter cuts every
 /// column whose centre falls inside it; [`PriorRead::material_top`]
 /// pads by half a cell's diagonal, still inside the circle). A bore the
@@ -73,6 +74,7 @@ pub(super) fn open_to(
     prior: &mut PriorCell,
     revolved: bool,
     drills: &DrillsAhead,
+    mills: &MillsAhead,
 ) -> Result<(), Shut> {
     let (x, y) = (hole.xy.x, hole.xy.y);
     let open = |top: Option<f64>| top.is_none_or(|t| t <= low + Z_SLACK);
@@ -98,14 +100,24 @@ pub(super) fn open_to(
     })();
     // A lathe hole is read in the meridian; this credit is the mill's XY.
     // #9212: the hole must be right at each place of a pattern folder.
-    drills.each().try_for_each(|drills| {
+    let patterned = drills.is_patterned();
+    drills.each().enumerate().try_for_each(|(i, drills)| {
         let credited = (!revolved).then(|| drilled_radius(drills, hole, low)).flatten();
-        answer(grid, credited, r, || Shut::Stands(raw.flatten().unwrap_or(low)))
+        let place_mills = if revolved { &[] } else { mills.for_place(i, patterned) };
+        answer(grid, credited, r, hole, low, place_mills, || Shut::Stands(raw.flatten().unwrap_or(low)))
     })
 }
 
 /// What the grid says, and the widest drill that is `credited` at the centre.
-fn answer(grid: Result<(), Shut>, credited: Option<f64>, r: f64, narrow: impl Fn() -> Shut) -> Result<(), Shut> {
+fn answer(
+    grid: Result<(), Shut>,
+    credited: Option<f64>,
+    r: f64,
+    hole: &Hole,
+    low: f64,
+    mills: &[MillAhead],
+    narrow: impl Fn() -> Shut,
+) -> Result<(), Shut> {
     // The diameter answers a cell. It does not invent a program ahead
     // the column grid could not read (#1631, a turned stock).
     let Some(open_r) = credited else { return grid };
@@ -115,10 +127,102 @@ fn answer(grid: Result<(), Shut>, credited: Option<f64>, r: f64, narrow: impl Fn
             other => other,
         };
     }
-    if grid.is_ok() {
+    if grid.is_ok() && !milled_open(mills, hole, r - BORE_MARGIN, open_r, low) {
         return Err(narrow());
     }
     grid
+}
+
+/// Lattice spacing (mm) that [`milled_open`] checks. Half its diagonal is
+/// below [`BORE_MARGIN`], so a hole milled to the bore diameter passes.
+const MILL_STEP: f64 = 0.1;
+
+/// Whether flat end mills ahead swept the full disc of radius `r` about
+/// `hole` at `low` or deeper, outside the `drilled` radius already opened
+/// by a drill ahead (#9907). Read from the moves, never from a grid cell,
+/// so the answer is independent of stock size (#7454). Every sample point
+/// must lie inside a mill by half the lattice diagonal so no gap can stand
+/// between samples.
+pub(super) fn milled_open(mills: &[MillAhead], hole: &Hole, r: f64, drilled: f64, low: f64) -> bool {
+    if ![r, low, drilled, hole.xy.x, hole.xy.y].iter().all(|v| v.is_finite())
+        || !(r > 0.0 && drilled >= 0.0 && r <= 200.0)
+    {
+        return false;
+    }
+    let guard = MILL_STEP * std::f64::consts::FRAC_1_SQRT_2;
+    let cuts: Vec<(&crate::cl::Move, f64)> = mills
+        .iter()
+        .filter(|m| m.radius.is_finite() && m.radius > guard)
+        .flat_map(|m| m.moves.iter().map(|v| (v, m.radius - guard)))
+        .filter(|(v, reach)| {
+            let finite = [v.from.x, v.from.y, v.from.z, v.to.x, v.to.y, v.to.z].iter().all(|c| c.is_finite());
+            let upright = v.rotary.is_none()
+                && v.axis.is_none_or(|a| a.iter().all(|c| c.is_finite()) && a[2] > 1.0 - 1e-12);
+            let flat = v.arc.is_none_or(|a| a.plane == crate::cl::ArcPlane::Xy);
+            finite
+                && v.kind != MoveKind::Rapid
+                && upright
+                && flat
+                && v.from.z.max(v.to.z) <= low + Z_SLACK
+                && off_axis(v, hole.xy.x, hole.xy.y) <= r + reach
+        })
+        .collect();
+    if cuts.is_empty() {
+        return false;
+    }
+    let n = (r / MILL_STEP).ceil() as i64;
+    (-n..=n).all(|i| {
+        (-n..=n).all(|j| {
+            let (dx, dy) = (i as f64 * MILL_STEP, j as f64 * MILL_STEP);
+            let out = dx.hypot(dy);
+            if out > r + guard || out + guard <= drilled {
+                return true;
+            }
+            // A point just outside the disc guards the rim, projected onto it.
+            let k = if out > r { r / out } else { 1.0 };
+            let (x, y) = (hole.xy.x + dx * k, hole.xy.y + dy * k);
+            cuts.iter().any(|(v, reach)| off_axis(v, x, y) <= *reach)
+        })
+    })
+}
+
+/// XY distance (mm) from `(x, y)` to the tool centre's ride along a move
+/// (a straight segment or an XY arc). Non-finite or malformed arcs return
+/// `f64::INFINITY`.
+fn off_axis(m: &crate::cl::Move, x: f64, y: f64) -> f64 {
+    if !(m.from.x.is_finite() && m.from.y.is_finite() && m.to.x.is_finite() && m.to.y.is_finite()) {
+        return f64::INFINITY;
+    }
+    let ends = (m.from.x - x).hypot(m.from.y - y).min((m.to.x - x).hypot(m.to.y - y));
+    let Some(arc) = m.arc else {
+        let (ux, uy) = (m.to.x - m.from.x, m.to.y - m.from.y);
+        let len2 = ux * ux + uy * uy;
+        if len2 <= 0.0 {
+            return ends;
+        }
+        let t = (((x - m.from.x) * ux + (y - m.from.y) * uy) / len2).clamp(0.0, 1.0);
+        return (m.from.x + t * ux - x).hypot(m.from.y + t * uy - y);
+    };
+    if !(arc.center.x.is_finite() && arc.center.y.is_finite()) {
+        return f64::INFINITY;
+    }
+    let ra = (m.from.x - arc.center.x).hypot(m.from.y - arc.center.y);
+    let rb = (m.to.x - arc.center.x).hypot(m.to.y - arc.center.y);
+    if !ra.is_finite() || !rb.is_finite() || ra <= f64::EPSILON || (ra - rb).abs() > 1e-3 {
+        return f64::INFINITY;
+    }
+    let angle = |px: f64, py: f64| (py - arc.center.y).atan2(px - arc.center.x);
+    let turn = std::f64::consts::TAU;
+    let (a0, a1, at) = (angle(m.from.x, m.from.y), angle(m.to.x, m.to.y), angle(x, y));
+    let (sweep, on) = if arc.ccw {
+        ((a1 - a0).rem_euclid(turn), (at - a0).rem_euclid(turn))
+    } else {
+        ((a0 - a1).rem_euclid(turn), (a0 - at).rem_euclid(turn))
+    };
+    if sweep <= 0.0 || on > sweep {
+        return ends;
+    }
+    (((x - arc.center.x).hypot(y - arc.center.y) - ra).abs() + (ra - rb).abs()).min(ends)
 }
 
 /// The widest open radius (mm) of a drill that reached `low` at `hole`'s
@@ -174,12 +278,13 @@ pub(super) fn judge(
     prior: &mut PriorCell,
     revolved: bool,
     drills: &DrillsAhead,
+    mills: &MillsAhead,
 ) -> Result<(), GenError> {
     if taps {
-        super::tap_entry::judge(holes, path, tool, stock, prior, revolved, drills)?;
+        super::tap_entry::judge(holes, path, tool, stock, prior, revolved, drills, mills)?;
     }
-    bar(holes, path, tool, stock, prior, revolved, drills)?;
-    pilot(holes, path, tool, stock, prior, revolved, drills)
+    bar(holes, path, tool, stock, prior, revolved, drills, mills)?;
+    pilot(holes, path, tool, stock, prior, revolved, drills, mills)
 }
 
 /// The radius about the hole's axis that must be air ahead of a boring
@@ -206,6 +311,7 @@ fn bar(
     prior: &mut PriorCell,
     revolved: bool,
     drills: &DrillsAhead,
+    mills: &MillsAhead,
 ) -> Result<(), GenError> {
     if tool.kind != crate::tools::ToolKind::Bore {
         return Ok(());
@@ -215,7 +321,7 @@ fn bar(
     for hole in holes {
         let Some(low) = lowest_in(path, hole) else { continue };
         let (x, y) = (hole.xy.x, hole.xy.y);
-        let why = match open_to(hole, BAR_CENTRE, low, stock, prior, revolved, drills) {
+        let why = match open_to(hole, BAR_CENTRE, low, stock, prior, revolved, drills, mills) {
             Ok(()) => continue,
             Err(Shut::NothingAhead(Some(z))) => format!(
                 "the stock stands at z {z:.3} on its axis, above the bar's lowest point at z {low:.3}, and nothing \
@@ -252,6 +358,7 @@ fn pilot(
     prior: &mut PriorCell,
     revolved: bool,
     drills: &DrillsAhead,
+    mills: &MillsAhead,
 ) -> Result<(), GenError> {
     let Some((pr, _)) = camcraft_tools::hole_kinds::pilot(tool) else { return Ok(()) };
     let d = 2.0 * pr;
@@ -262,7 +369,7 @@ fn pilot(
             "a counterbore's pilot guides in a bore and does not cut - add a drilling operation of at least the \
              {d:.3} mm pilot diameter, as deep as the pilot, before the counterbore"
         );
-        let why = match open_to(hole, pr, low, stock, prior, revolved, drills) {
+        let why = match open_to(hole, pr, low, stock, prior, revolved, drills, mills) {
             Ok(()) => continue,
             Err(Shut::NothingAhead(Some(z))) => format!(
                 "the stock stands at z {z:.3} inside it, above the pilot's tip at z {low:.3}, and nothing ahead of \
@@ -284,3 +391,7 @@ fn pilot(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "bore_ahead_tests.rs"]
+mod tests;

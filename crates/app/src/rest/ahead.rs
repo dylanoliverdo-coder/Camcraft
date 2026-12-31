@@ -41,6 +41,9 @@ pub(super) struct Ahead {
     /// The credit ends at an explicit flat face (a 180-degree drill or
     /// a face raised above the tool tip).
     pub(super) flat_bottom: bool,
+    /// True for a flat end mill (including a zero-corner bull nose): the
+    /// tool shape that `mills_ahead` accepts (#9907).
+    pub(super) flat_mill: bool,
     /// The bull nose's corner radius (M13.1, `stock_sim::bull_corner`):
     /// the rest grid sweeps the same corner the program sim does, so a
     /// bull predecessor's fillet ring reads as the rest it is.
@@ -173,6 +176,9 @@ fn collect(world: &World, name: &str, with_moves: bool, include_off: bool, keep:
             cone,
             drill,
             flat_bottom,
+            flat_mill: tool.as_ref().is_some_and(|t| {
+                t.kind == ToolKind::EndMill || (t.kind == ToolKind::BullNose && t.corner_r == 0.0)
+            }),
             // A nonsense corner falls back to the disc: over-reported
             // removal, the side `Tool::is_sane` keeps unreachable.
             corner: tip_atom

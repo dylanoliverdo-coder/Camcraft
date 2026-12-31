@@ -119,6 +119,9 @@ mod r_plane_stock_source;
 // #7454: the pilot-bore answer must not loosen as the stock grows.
 #[path = "drill_prior/pilot_stock_margin.rs"]
 mod pilot_stock_margin;
+// #9907: a hole drilled small and opened with a flat end mill is open to its tap or pilot.
+#[path = "drill_prior/bore_milled_open_9907.rs"]
+mod bore_milled_open_9907;
 #[path = "drill_prior/delete_ahead_6551.rs"] mod delete_ahead_6551;
 #[path = "drill_prior/reamer_counterbore_ops.rs"] mod reamer_counterbore_ops;
 // #5180: a tap into a hole the program ahead has not drilled is refused.
