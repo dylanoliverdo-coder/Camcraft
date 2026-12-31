@@ -91,7 +91,7 @@ pub(crate) struct ArcPiece {
     pub(super) dir: f64,
     pub(super) span: f64,
     pub(super) z0: f64,
-    z1: f64,
+    pub(super) z1: f64,
     sag: f64,
     pub(super) p0: Point3,
     pub(super) p1: Point3,

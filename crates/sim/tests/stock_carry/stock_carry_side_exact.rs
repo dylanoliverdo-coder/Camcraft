@@ -341,3 +341,58 @@ fn a_clip_inside_a_turned_cavity_reads_the_lower_material_top() {
         verdict.dev[k]
     );
 }
+
+/// #9910: a flat end mill helix read side-on finishes on its bottom floor
+/// plane without spending RAY_BUDGET, matches the union of 4,000 poses per
+/// quarter turn, and keeps slanted tilted reads exact (#5435).
+#[test]
+fn a_helix_read_side_on_is_the_union_of_its_poses() {
+    const N: usize = 4000;
+    let (r, rad, z_top, drop) = (3.175, 1.27, 10.0, 2.54);
+    let at = |t: f64| Point3::new(rad * t.cos(), rad * t.sin(), z_top - drop * t / std::f64::consts::TAU);
+    let q = std::f64::consts::FRAC_PI_2;
+    let helix: Vec<Move> = (0..6)
+        .map(|k| Move::new(MoveKind::Feed, at(q * f64::from(k)), at(q * f64::from(k + 1)), Some(500.0)).with_arc(Point2::new(0.0, 0.0), true))
+        .collect();
+    let mut stock = CarriedStock::Column(Body::on_floor(Dexel::block(-10.0, -10.0, 10.0, 10.0, z_top, 0.5).expect("block"), 0.0));
+    stock.simulate(&[SimOp { moves: &helix, radius: r, ball: false, cone: None, corner: None }]).expect("helix");
+    let tilted = stock.clone().carry_through(&CarryTurn::from_matrix([[1.0, 0.0, 0.0], [0.0, 0.866_025_403_784_438_6, -0.5], [0.0, 0.5, 0.866_025_403_784_438_6]], [0.0; 3]).expect("tilt")).expect("tilted carry").into_body().expect("tilted body");
+    assert!(top(&tilted, 0.0, -4.0) < 8.0, "slanted ray sees the helix cut: {}", top(&tilted, 0.0, -4.0));
+    let shifted = stock.clone().carry_through(&CarryTurn::from_matrix(X_P90, [0.0, 1.37, 0.0]).expect("shift")).expect("shifted carry").into_body().expect("shifted body");
+    let body = turn(stock, X_P90).into_body().expect("body");
+    // Floor-plane ties (exact, translation-rounded, +1e-12) keep the block intact;
+    // a ray 1e-4 mm above the floor cuts the end disc without spending RAY_BUDGET.
+    let floor_z = z_top - 1.5 * drop;
+    for dz in [0.0, 1e-15, 1e-12] {
+        let r_span = body.continuous_spans_at(-rad, -(floor_z + dz)).expect("floor tie stays within RAY_BUDGET");
+        assert_eq!(r_span.len(), 1, "floor tie at +{dz} keeps the block intact: {r_span:?}");
+        assert!((r_span[0].0 + 10.0).abs() < 2e-3 && (r_span[0].1 - 10.0).abs() < 2e-3, "{r_span:?}");
+    }
+    let above = body.continuous_spans_at(-rad, -(floor_z + 1e-4)).expect("ray 1e-4 above floor stays within RAY_BUDGET");
+    assert_eq!(above.len(), 2, "ray 1e-4 above floor cuts the end disc: {above:?}");
+    let sh = shifted.continuous_spans_at(-rad, -floor_z + 1.37).expect("translated floor ray stays within RAY_BUDGET");
+    assert_eq!(sh.len(), 1, "translated floor ray keeps the block intact: {sh:?}");
+    let poses: Vec<Point3> = (0..=6 * N).map(|i| at(q * i as f64 / N as f64)).collect();
+    let mut crossed = 0;
+    for i in 0..23 {
+        for j in 0..29 {
+            let (x, z) = (-4.9 + 0.43 * f64::from(i), 5.03 + 0.17 * f64::from(j));
+            let cut = poses.iter().filter(|c| c.z < z && (x - c.x).abs() < r).map(|c| (c.y, (r * r - (x - c.x).powi(2)).sqrt()));
+            let (lo, hi) = cut.fold((f64::INFINITY, f64::NEG_INFINITY), |s, (y, h)| (s.0.min(y - h), s.1.max(y + h)));
+            let want = if lo < hi { vec![(-10.0, lo), (hi, 10.0)] } else { vec![(-10.0, 10.0)] };
+            let mut got: Vec<(f64, f64)> = Vec::new();
+            for (lo, hi) in body.continuous_spans_at(x, -z).expect("ray") {
+                match got.last_mut() {
+                    Some(last) if lo - last.1 < 1e-3 => last.1 = hi,
+                    _ => got.push((lo, hi)),
+                }
+            }
+            crossed += usize::from(lo < hi);
+            assert_eq!(got.len(), want.len(), "ray x {x} z {z}: {got:?} vs {want:?}");
+            for (g, w) in got.iter().zip(&want) {
+                assert!((g.0 - w.0).abs() < 2e-3 && (g.1 - w.1).abs() < 2e-3, "ray x {x} z {z}: {got:?} vs {want:?}");
+            }
+        }
+    }
+    assert!(crossed > 200, "the rays cross the helix ({crossed})");
+}

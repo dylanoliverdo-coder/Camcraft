@@ -245,7 +245,9 @@ impl Cut {
         // The section's chord holds along a level ray only: a slanted one
         // leaves the section's band, so it takes the subdivision (#5435).
         if direction[2] == 0.0
-            && let Some(kept) = self.level_flat_keep(span, p, direction)
+            && let Some(kept) = self
+                .level_flat_keep(span, p, direction)
+                .or_else(|| self.helical_flat_keep(span, p, direction))
         {
             out.extend(kept);
             return Ok(());

@@ -22,13 +22,26 @@ use super::field_solid::RevKind;
 use super::field_sweep::Sweep;
 use crate::geometry::Point3;
 
+/// How far each end of a chord is drawn in before its rectangle is tested
+/// (mm): far over the rounding of a coordinate, far under any tolerance.
+const CHORD_IN: f64 = 1e-9;
+
+/// Conservative height margin at a helical flat piece's cut bounds (mm),
+/// matching `field_arc::ArcPiece::dist`'s `1e-12` tie hair so floor and
+/// flank-top ties (including setup-translation rounding) stay material.
+const HELICAL_Z_TIE: f64 = 1e-12;
+
+#[cfg(test)]
+#[path = "carry_side_section_tests.rs"]
+mod tests;
+
 /// A level flat end mill's arc section: the arc swept by the tool disc
-/// of radius `r`, from the floor up to the flank top.
+/// of radius `r`, from `floor` up to `top`.
 pub(super) struct LevelFlatArc {
     sweep: ArcSweep,
     r: f64,
     floor: f64,
-    flank: f64,
+    top: f64,
 }
 
 impl Cut {
@@ -43,27 +56,71 @@ impl Cut {
         let section = LevelFlatArc::of(piece)?;
         Some(section.chord(p, direction).into_iter().fold(vec![span], minus))
     }
+
+    /// A helical flat arc piece read side-on along a level ray: because
+    /// `z(tau)` is linear in the swept angle, the poses that cut at `p.z`
+    /// (`z(tau) < p.z < z(tau) + flank`) form one contiguous sub-arc whose
+    /// swept-disc chord is computed in closed form with zero bisection.
+    /// `None` for a level piece, another tool, or non-finite inputs.
+    pub(super) fn helical_flat_keep(&self, span: Span, p: Point3, direction: [f64; 3]) -> Option<Vec<Span>> {
+        let Shape::Sweep(s) = &self.shape else { return None };
+        let Sweep::Arc(piece) = s.as_ref() else { return None };
+        let slice = LevelFlatArc::helical_slice(piece, p.z)?;
+        let removed = match slice {
+            Some(section) => section.xy_chord(p, direction),
+            None => Vec::new(),
+        };
+        Some(removed.into_iter().fold(vec![span], minus))
+    }
 }
 
 impl LevelFlatArc {
-    /// The section of one arc piece: its own arc, the tool disc, the floor
-    /// and the flank top. `None` for a helical piece or another tool.
+    /// The section of one level arc piece: its own arc, the tool disc, the
+    /// floor and the flank top. `None` for a helical piece or another tool.
     fn of(piece: &ArcPiece) -> Option<LevelFlatArc> {
         let ArcKind::Rev(RevKind::Flat { r, flank }) = &piece.kind else { return None };
-        if !piece.level() || !(*r > 0.0 && r.is_finite() && flank.is_finite()) {
+        if !piece.level() || !(*r > 0.0 && r.is_finite() && flank.is_finite() && piece.z0.is_finite()) {
             return None;
         }
         let sweep = ArcSweep {
-            ox: piece.ox,
-            oy: piece.oy,
-            rad: piece.rad,
-            a0: piece.b0,
-            dir: piece.dir,
-            span: piece.span,
-            from: piece.p0,
-            to: piece.p1,
+            ox: piece.ox, oy: piece.oy, rad: piece.rad, a0: piece.b0,
+            dir: piece.dir, span: piece.span, from: piece.p0, to: piece.p1,
         };
-        Some(LevelFlatArc { sweep, r: *r, floor: piece.z0, flank: *flank })
+        Some(LevelFlatArc { sweep, r: *r, floor: piece.z0, top: piece.z0 + *flank })
+    }
+
+    /// Horizontal cross-section of a helical flat end mill piece at height `z`:
+    /// `None` for a level piece, another tool, or non-finite inputs; `Some(None)`
+    /// when `z` misses the active flank band (with `HELICAL_Z_TIE`); and
+    /// `Some(Some(section))` for the contiguous sub-arc spanning `z`.
+    fn helical_slice(piece: &ArcPiece, z: f64) -> Option<Option<LevelFlatArc>> {
+        let ArcKind::Rev(RevKind::Flat { r, flank }) = &piece.kind else { return None };
+        let ok = !piece.level() && *r > 0.0 && piece.span > 0.0
+            && [z, piece.z0, piece.z1, *r, *flank, piece.span].iter().all(|v| v.is_finite());
+        if !ok {
+            return None;
+        }
+        let tie = HELICAL_Z_TIE + 1e-15 * z.abs();
+        let (z_min, z_max) = (z - *flank + tie, z - tie);
+        if z_min >= z_max {
+            return Some(None);
+        }
+        let dz = piece.z1 - piece.z0;
+        let (t0, t1) = ((z_min - piece.z0) / dz, (z_max - piece.z0) / dz);
+        if !(t0.is_finite() && t1.is_finite()) {
+            return None;
+        }
+        let (u0, u1) = (t0.min(t1).max(0.0), t0.max(t1).min(1.0));
+        if u0 >= u1 {
+            return Some(None);
+        }
+        let a0 = piece.b0 + piece.dir * (u0 * piece.span);
+        let span = (u1 - u0) * piece.span;
+        let at = |b: f64| Point3::new(piece.ox + piece.rad * b.cos(), piece.oy + piece.rad * b.sin(), z);
+        let from = if u0 == 0.0 { piece.p0 } else { at(a0) };
+        let to = if u1 == 1.0 { piece.p1 } else { at(a0 + piece.dir * span) };
+        let sweep = ArcSweep { ox: piece.ox, oy: piece.oy, rad: piece.rad, a0, dir: piece.dir, span, from, to };
+        Some(Some(LevelFlatArc { sweep, r: *r, floor: piece.z0.min(piece.z1), top: piece.z0.max(piece.z1) + *flank }))
     }
 
     /// Removal along the level ray `p + t d` (`d` level and unit, in the
@@ -74,13 +131,18 @@ impl LevelFlatArc {
         if !self.between(p.z) {
             return Vec::new();
         }
+        self.xy_chord(p, d)
+    }
+
+    /// Horizontal swept-disc chord along `p + t d`, once height is settled.
+    fn xy_chord(&self, p: Point3, d: [f64; 3]) -> Vec<Span> {
         let mut parts: Vec<Span> = [self.sweep.from, self.sweep.to].into_iter().filter_map(|c| self.disc(c, p, d)).collect();
         parts.extend(self.ring(p, d));
         merged(parts)
     }
 
     fn between(&self, z: f64) -> bool {
-        z > self.floor && z < self.floor + self.flank
+        z > self.floor && z < self.top
     }
 
     /// The tool disc at `c` along the ray.
@@ -239,7 +301,11 @@ pub(super) fn side_uniform_remove(cut: &Cut, x: (f64, f64), y: (f64, f64), offse
                 }
             }
         }
-        found.retain(|&w| w.1 > w.0 && holds(w, h));
+        // A chord's own ends stand directly on the tool disc, where rounding
+        // alone decides the corner test (6.350000000000001 > 6.35). Test
+        // `holds` on the chord drawn in by `CHORD_IN`, and keep the chord as
+        // computed so no 1e-9 mm skin is left against `FIXTURE_HIT_TOL`.
+        found.retain(|&w| w.1 - w.0 > 2.0 * CHORD_IN && holds((w.0 + CHORD_IN, w.1 - CHORD_IN), h));
         for w in merged(found) {
             if best.is_none_or(|b| w.1 - w.0 > b.1 - b.0) {
                 best = Some(w);
@@ -277,7 +343,7 @@ fn reachable(cut: &Cut, w_ax: usize, arc: Option<&LevelFlatArc>, x: Span, y: Spa
         None if w_ax == 0 => (m.from.y.min(m.to.y) - r, m.from.y.max(m.to.y) + r),
         None => (m.from.x.min(m.to.x) - r, m.from.x.max(m.to.x) + r),
     };
-    let top = arc.map_or(f64::INFINITY, |a| a.floor + a.flank);
+    let top = arc.map_or(f64::INFINITY, |a| a.top);
     h.0 + reach >= band.0 && h.1 - reach <= band.1 && z.0 + reach > m.from.z && z.1 - reach < top
 }
 

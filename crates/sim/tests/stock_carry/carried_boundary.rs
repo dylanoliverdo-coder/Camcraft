@@ -330,3 +330,60 @@ fn a_laid_bar_classifies_its_corner_air_empty_its_interior_full_and_its_surface_
     let hit = FixtureBox { min: p(5.0, -1.0, -1.0), max: p(15.0, 1.0, 1.0) };
     assert!(boundary_box_penetration(&body, &hit, None).is_some());
 }
+
+/// #9910: two overlapping flat end mill facing rows clear their combined band
+/// side-on across varied row coordinates, never dropped when a chord end rounds
+/// past the tool radius (6.350000000000001 > 6.35).
+#[test]
+fn a_faced_off_rim_read_side_on_is_empty_whatever_the_row_rounds_to() {
+    let side = CarryTurn::from_matrix([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]], [0.0; 3]).expect("side turn");
+    let mut budget = u64::MAX;
+    for n in 0..36 {
+        let y = -32.0 + 1.55 * f64::from(n);
+        let mut stock = CarriedStock::Column(Body::on_floor(Dexel::block(-50.0, -40.0, 50.0, 40.0, 20.0, 1.0).expect("block"), 0.0));
+        let rows = [
+            Move::new(MoveKind::Feed, p(-60.0, y, 10.0), p(60.0, y, 10.0), Some(800.0)),
+            Move::new(MoveKind::Feed, p(60.0, y + 6.0, 10.0), p(-60.0, y + 6.0, 10.0), Some(800.0)),
+        ];
+        stock.simulate(&[SimOp { moves: &rows, radius: 6.35, ball: false, cone: None, corner: None }]).expect("face rows");
+        let body = stock.carry_through(&side).expect("carry").into_body().expect("body");
+        let got = body.classify_region((-49.5, -49.4), (-16.0, -15.0), (y - 6.0, y + 12.0), 0.01, 0.01, &mut budget);
+        assert_eq!(got, RegionStock::Empty, "row {n} at Y {y}");
+        let beside = body.classify_region((-49.5, -49.4), (-16.0, -15.0), (y + 12.4, y + 12.45), 0.01, 0.01, &mut budget);
+        assert_ne!(beside, RegionStock::Empty, "beside row {n} at Y {y}");
+    }
+}
+
+/// #9910: a jaw face standing directly on a milled wall splits off the thin
+/// contact strip in few facet visits, while a jaw biting past tolerance
+/// still reports penetration.
+#[test]
+fn a_jaw_touching_a_milled_wall_is_read_at_once_and_a_biting_one_still_shows() {
+    let side = CarryTurn::from_matrix([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]], [0.0; 3]).expect("side turn");
+    // Raw stock extends 0.010005 mm past the milled wall at X = -46.0 so the
+    // eroded scan box starts 5e-6 mm outside the wall (under GUARD = 1e-4 mm).
+    let mut stock = CarriedStock::Column(Body::on_floor(Dexel::block(-46.010_005, -40.0, 50.0, 40.0, 20.0, 1.0).expect("block"), 0.0));
+    let mut wall = Vec::new();
+    for n in 1..11 {
+        let z = 20.0 - 2.0 * f64::from(n);
+        wall.push(Move::new(MoveKind::Feed, p(-52.35, -50.0, z), p(-52.35, 50.0, z), Some(800.0)));
+        wall.push(Move::new(MoveKind::Rapid, p(-52.35, 50.0, z), p(-52.35, -50.0, z), None));
+    }
+    stock.simulate(&[SimOp { moves: &wall, radius: 6.35, ball: false, cone: None, corner: None }]).expect("wall");
+    let body = stock.carry_through(&side).expect("carry").into_body().expect("body");
+    let judge = |face: f64| {
+        // Left jaw touching the milled wall + disjoint vise base below the stock
+        // so the fixture AABB spans across the solid stock body.
+        let (_, mesh, vise) = closed_boxes(&[
+            (p(-90.0, -20.5, -30.0), p(face, 10.0, 30.0)),
+            (p(-90.0, -30.0, -30.0), p(90.0, -21.0, 30.0)),
+        ]);
+        let mut budget = 50_000_000;
+        let got = boundary_mesh_penetration(&body, &vise, &mesh, 0.01, &mut budget, None);
+        (got, 50_000_000 - budget)
+    };
+    let (got, used) = judge(-46.0);
+    assert_eq!(got, None);
+    assert!(used < 20_000, "{used} facet visits for one flat contact");
+    assert!(judge(-45.92).0.is_some_and(|d| d > 50.0), "a jaw 0.08 mm into the wall");
+}
