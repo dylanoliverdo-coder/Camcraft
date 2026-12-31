@@ -1,13 +1,17 @@
 # journeyman/main: CamCraft with Journeyman's driver on top
 
 Upstream: https://github.com/NeoTech/Camcraft (Apache-2.0). This branch is upstream `main` plus small additive
-commits that touch only files upstream does not have:
+commits. Files upstream does not have:
 
 - `crates/sim/src/bin/journeyman-job.rs`: the driver. Reads the CAMotics project our cut lane writes (or posed rows),
   cuts it through CamCraft's public `stock_sim` API, writes the stock as a closed mesh (`--out-closed-stl`,
   `--matrix`), compares it with another engine's stock (`--ref-stl`), runs `Stock::deviate` against the part
   (`--part-stl`), and reports material above the flutes as shank strikes (`--cutting-length`).
 - `journeyman/`: this note, `sync.sh`, `build.sh`, `record.py`.
+
+Carried until upstream takes them, each named by its open pull request there: #10012 (a bore drilled small and milled to
+size opens the tap), #9961 (a through wire-insert bore across setup flips), #9965 (the side-on carried proof). Without a
+pull request yet: the clipped, streamed field export in `stock_sim/iso.rs`, and Engrave with a flat-tip taper (#3373).
 
 ## Sync with upstream: one command
 

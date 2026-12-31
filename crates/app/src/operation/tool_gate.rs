@@ -56,15 +56,29 @@ fn setup_words(world: &World) -> String {
     }
 }
 
-/// The tool library, name-sorted, with each tool's kind. #3368: a flat
-/// or ball taper tip fits no operation yet, so it is not offered; nor
-/// is a form mill (#3369) or a held tool (#4691, #8054).
-fn library(world: &World) -> Vec<(String, ToolKind)> {
+/// #3373, first slice (this fork's): Engrave rides the tool's centre on
+/// the line, so a flat tip changes no move, and the verifier (#3370), the
+/// column stock (#3371) and the program comment (#3372) read the tip. A
+/// rounded flat tip and a ball tip stay refused; so does every other kind.
+fn engraves_with_flat_tip(tool: &Tool, info: &KindInfo) -> bool {
+    info.ty == super::OpType::Engrave
+        && tool.tip_form == camcraft_tools::taper::TaperTip::Flat
+        && tool.corner_r == 0.0
+        && camcraft_tools::taper::tip(tool).is_some()
+}
+
+/// The tool library as `info` may take it, name-sorted, with each tool's
+/// kind. #3368: a flat or ball taper tip fits no operation but Engrave
+/// ([`engraves_with_flat_tip`]), so it is not offered; nor is a form mill
+/// (#3369) or a held tool (#4691, #8054).
+fn library(world: &World, info: &KindInfo) -> Vec<(String, ToolKind)> {
     model::named_entities(world)
         .into_iter()
         .filter_map(|(name, e)| model::tool_of(world, &e).map(|t| (name, t)))
         .filter(|(_, t)| {
-            !camcraft_tools::taper::is_unread_tip(t) && t.kind != ToolKind::FormMill && repair_hold(t).is_none()
+            (!camcraft_tools::taper::is_unread_tip(t) || (t.center_cutting && engraves_with_flat_tip(t, info)))
+                && t.kind != ToolKind::FormMill
+                && repair_hold(t).is_none()
         })
         .map(|(name, t)| (name, t.kind))
         .collect()
@@ -75,7 +89,7 @@ fn library(world: &World) -> Vec<(String, ToolKind)> {
 /// inside each group).
 #[must_use]
 pub fn fitting_tools(world: &World, info: &KindInfo) -> Vec<String> {
-    let mut fit: Vec<(String, ToolKind)> = library(world).into_iter().filter(|(_, k)| info.accepts(*k)).collect();
+    let mut fit: Vec<(String, ToolKind)> = library(world, info).into_iter().filter(|(_, k)| info.accepts(*k)).collect();
     // The quick-add mounts the last name here (#4741, #1531, #5776).
     order::order(info.ty, &mut fit);
     fit.into_iter().map(|(n, _)| n).collect()
@@ -86,7 +100,7 @@ pub fn fitting_tools(world: &World, info: &KindInfo) -> Vec<String> {
 #[must_use]
 pub fn create_refusal(world: &World, info: &KindInfo) -> Option<String> {
     // #532: a kind that mounts no library tool needs none to exist.
-    if !info.mounts_tool() || library(world).iter().any(|(_, k)| info.accepts(*k)) {
+    if !info.mounts_tool() || library(world, info).iter().any(|(_, k)| info.accepts(*k)) {
         return None;
     }
     let hint = catalog_suggestion(&crate::tools::catalog(), info.tool_kinds)
@@ -268,6 +282,9 @@ fn unread_tip_refusal(def: &Tool, tool: &str, info: &KindInfo) -> Option<String>
             "'{tool}' is a form mill: a {} operation does not read its form outline yet{opens}",
             info.label
         ));
+    }
+    if engraves_with_flat_tip(def, info) {
+        return (!def.center_cutting).then(|| format!("'{tool}' must cut at its centre for the Engrave plunge"));
     }
     camcraft_tools::taper::is_unread_tip(def).then(|| {
         format!(
