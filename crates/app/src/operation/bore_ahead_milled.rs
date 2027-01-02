@@ -19,7 +19,7 @@ const MILL_STEP: f64 = 0.1;
 /// so the answer is independent of stock size (#7454). Every sample point
 /// must lie inside a mill by half the lattice diagonal so no gap can stand
 /// between samples.
-pub(super) fn milled_open(mills: &[MillAhead], hole: &Hole, r: f64, drilled: f64, low: f64) -> bool {
+pub(crate) fn milled_open(mills: &[MillAhead], hole: &Hole, r: f64, drilled: f64, low: f64) -> bool {
     if ![r, low, drilled, hole.xy.x, hole.xy.y].iter().all(|v| v.is_finite())
         || !(r > 0.0 && drilled >= 0.0 && r <= 200.0)
     {
