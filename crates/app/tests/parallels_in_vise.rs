@@ -31,6 +31,8 @@ use camcraft_app::{fixture, model, posting, project};
 mod rows;
 #[path = "parallels_in_vise/pins.rs"]
 mod pins;
+#[path = "parallels_in_vise/spare_pair.rs"]
+mod spare_pair;
 
 const FIXED: &str = "6 in";
 const CENTRED: &str = "125 mm self-centering";

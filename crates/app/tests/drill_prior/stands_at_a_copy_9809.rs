@@ -10,6 +10,9 @@ use camcraft_app::pattern_folder::folder_of_member;
 
 use super::*;
 
+#[path = "edge_at_a_copy_10200.rs"]
+mod edge;
+
 fn stock(dy: f64, dz: f64) -> StockShape {
     StockShape::Box { dx: 100.0, dy, dz }
 }
@@ -353,33 +356,36 @@ fn a_tilted_cut_before_leaves_the_face_of_the_setup_as_a_cut() {
 /// is over the block that is cut and under the uncut one. The note says how high the uncut one is, and has the 45 one time.
 #[test]
 fn the_note_has_the_height_of_the_uncut_block_one_time() {
-    let mut d = block(false, StockSource::FromPrevious);
-    d.activate("Setup1");
-    let mut trim = slot_across(-17.5, 60.0);
-    if let OpParams::Slot { width, bottom_z, .. } = &mut trim {
-        (*width, *bottom_z) = (25.0, Height::fixed(0.0));
+    for count in [2, 3, 4] {
+        let mut d = block(false, StockSource::FromPrevious);
+        d.activate("Setup1");
+        let mut trim = slot_across(-17.5, 60.0);
+        if let OpParams::Slot { width, bottom_z, .. } = &mut trim {
+            (*width, *bottom_z) = (25.0, Height::fixed(0.0));
+        }
+        d.add("Trim", "Mill", SrcRef::Stock, trim);
+        d.add("Slot", "Mill", SrcRef::Stock, slot_across(5.0, 45.0));
+        folder_of(&mut d, "Slot", count, 45.0);
+        let w = &d.world;
+        d.history.execute(w, camcraft_app::commands::AlignPartToSetup::angles(w, "Setup2", [-90.0, 0.0, 0.0]).expect("turn"));
+        d.activate("Setup2");
+        generate_ahead(&mut d);
+        let b = camcraft_app::setup_stock::effective_stock_aabb(&d.world, Some("Setup2")).expect("the block");
+        let w = &d.world;
+        d.history.execute(w, AddTool::new(w, "Drill", Tool { flute_len: 60.0, ..catalog_tool("DR-0600") }).expect("tool"));
+        let mut params = drill(0.5 * (b.min.y + b.max.y), b.max.z + 37.0, b.max.z - 20.0);
+        if let OpParams::Drill { holes, clearance_z, .. } = &mut params {
+            (holes[0].xy.x, holes[1].xy.x) = (-61.0, 61.0);
+            *clearance_z = Height::fixed(b.max.z + 45.0 * f64::from(count));
+        }
+        d.history.execute(w, CreateOperation::new(w, "Op", "Drill", SrcRef::Entity("part".into()), params).expect("drill"));
+        d.generate("Op");
+        let notes = model::toolpath_of(&d.world, &model::find_by_name(&d.world, "Op").expect("op")).expect("path").path.notes.clone();
+        let high = format!("up to Z{:.3} at most", b.max.z + 45.0 * f64::from(count - 1));
+        let stock: Vec<_> = notes.iter().filter(|n| n.contains("a rapid goes into stock")).collect();
+        assert!(!stock.is_empty() && stock.iter().all(|n| n.contains(&high)), "{count} blocks, {high}: {notes:?}");
+        // A cut ahead does not end such a hold at an edge (#10200), so the note does not offer it.
+        assert!((count > 2 || stock.iter().any(|n| n.ends_with("over the uncut block"))) && !stock.iter().any(|n| n.contains("cut that stock ahead")), "{count} blocks: {notes:?}");
+        assert!(answer(&d, "Op", "high").1.is_err());
     }
-    d.add("Trim", "Mill", SrcRef::Stock, trim);
-    d.add("Slot", "Mill", SrcRef::Stock, slot_across(5.0, 45.0));
-    folder_of(&mut d, "Slot", 2, 45.0);
-    let w = &d.world;
-    d.history.execute(w, camcraft_app::commands::AlignPartToSetup::angles(w, "Setup2", [-90.0, 0.0, 0.0]).expect("turn"));
-    d.activate("Setup2");
-    generate_ahead(&mut d);
-    let b = camcraft_app::setup_stock::effective_stock_aabb(&d.world, Some("Setup2")).expect("the block");
-    let w = &d.world;
-    d.history.execute(w, AddTool::new(w, "Drill", Tool { flute_len: 60.0, ..catalog_tool("DR-0600") }).expect("tool"));
-    let mut params = drill(0.5 * (b.min.y + b.max.y), b.max.z + 37.0, b.max.z - 20.0);
-    if let OpParams::Drill { holes, clearance_z, .. } = &mut params {
-        (holes[0].xy.x, holes[1].xy.x) = (-61.0, 61.0);
-        *clearance_z = Height::fixed(b.max.z + 90.0);
-    }
-    d.history.execute(w, CreateOperation::new(w, "Op", "Drill", SrcRef::Entity("part".into()), params).expect("drill"));
-    d.generate("Op");
-    let notes = model::toolpath_of(&d.world, &model::find_by_name(&d.world, "Op").expect("op")).expect("path").path.notes.clone();
-    let high = format!("up to Z{:.3} at most", b.max.z + 45.0);
-    assert!(notes.iter().any(|n| n.contains(&high)), "{high}: {notes:?}");
-    // A cut ahead does not end such a hold at an edge (#10200), so the note does not offer it.
-    assert!(notes.iter().any(|n| n.ends_with("over the uncut block")) && !notes.iter().any(|n| n.contains("cut that stock ahead")), "{notes:?}");
-    assert!(answer(&d, "Op", "high").1.is_err());
 }

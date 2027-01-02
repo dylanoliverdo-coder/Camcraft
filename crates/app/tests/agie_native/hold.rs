@@ -3,7 +3,7 @@
 //! Wire EDM job runs the checks of the real post and writes nothing.
 
 use super::{punch, separation};
-use camcraft_app::commands::{History, SelectPost, SetPostOptions, SetUnits};
+use camcraft_app::commands::{History, SelectPost, SetPostOptions, SetPostScriptOptions, SetUnits};
 use camcraft_app::posting::{self, agie, AGIE_NOT_RUN};
 use camcraft_app::schema::{PostOptions, PostRef};
 use camcraft_app::project;
@@ -12,6 +12,9 @@ use camcraft_app::units::Unit;
 #[test]
 fn a_clean_agie_job_reads_passed_with_its_not_run_line() {
     let world = punch(20.0, [0.0, 0.0, 20.0], [-30.0, 0.0]);
+    let post = PostRef::Named(agie::POST.into());
+    let closed = SetPostScriptOptions::for_post(&world, &post, separation(1.0)).expect("a real change");
+    History::default().execute(&world, closed); // #8945: a closed contour needs 1.0 mm
     let hold = posting::post_hold(&world, false).expect("the checks pass");
     assert_eq!(hold.as_deref(), Some(AGIE_NOT_RUN), "only the controller files and the name are left");
     assert!(!std::path::Path::new("program.nc").exists(), "the dry run writes nothing");

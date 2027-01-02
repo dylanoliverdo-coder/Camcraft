@@ -368,7 +368,7 @@ areas is `docs/roadmap/roadmap.toml` (**Roadmap place**). Decisions go to
     `P1` is `effort:high` or more.
   - **Who works it.** The coordinator ("Agent roles") picks the issue and
     dispatches it to `.claude/agents/issue-worker.md`, with the effort label
-    and the agent id of the worker in the prompt. The worker runs the `work-issue` skill. It merges only as the merging agent of a PR of another agent (**One merger for each base branch**), never its own PR.
+    the line `Tests: <class> - <reason>` (testing.md **Test class**) and the agent id of the worker in the prompt. The worker runs the `work-issue` skill. It merges only as the merging agent of a PR of another agent (**One merger for each base branch**), never its own PR.
     The dispatcher passes the "Cost hint" of the table as the `model` of
     the Agent call. The hint is set only in that column. If the model is
     not available (a 404), or the session runs no Claude model, run the
@@ -403,7 +403,7 @@ areas is `docs/roadmap/roadmap.toml` (**Roadmap place**). Decisions go to
     (G-code words, CAM terms), and the fixed strings that agents parse
     (`claimed:`, `/claim`, `<!-- pr-reviewer: ... -->`, `<!-- review-cost:
     ... -->`, `<!-- heavy-wave: ... -->`, `<!-- review-audit: ... -->`, `Fixes #N`, `Refs #N`, `Process
-    change: yes`, `Loosened rules:`, `Agent:`, `Slot:`, `Level:`,
+    change: yes`, `Loosened rules:`, `Agent:`, `Slot:`, `Level:`, `Tests:`,
     `Maintainer:`, `ASK:`, `Sessions:`, `Swarm setup:`, `Council:`,
     `Council issue:`, `Council wait:`, `Council checked:`, `Council stop:`,
     `Council go:`, `Council members:`, `Council digest:`, `Lead:`, the verb words of **Orders over

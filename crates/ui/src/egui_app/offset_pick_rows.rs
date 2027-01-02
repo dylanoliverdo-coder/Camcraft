@@ -1,6 +1,6 @@
-//! The 2D Offset's and the Circular's Start point and Exit point groups (#3325): typed in
-//! model X and Y or clicked in the viewport; Apply commits the draft
-//! through the undoable command.
+//! The 2D Pocket's, the 2D Offset's and the Circular's Start point and
+//! Exit point groups (#3325): typed in model X and Y or clicked in the
+//! viewport; Apply commits the draft through the undoable command.
 //!
 //! Provenance: our own pick rows (`start_exit_rows`); no vendor material.
 
@@ -10,8 +10,8 @@ use egui::Ui;
 
 use super::start_exit_rows::{exit, start, typed_group};
 
-/// Both rows for a 2D Offset draft, the Start row alone for a 2D Adaptive
-/// draft (#3327); nothing for another kind.
+/// Both rows for a 2D Pocket or a 2D Offset draft, the Start row alone
+/// for a 2D Adaptive draft (#3327); nothing for another kind.
 pub(super) fn offset_groups(ui: &mut Ui, u: Unit, params: &mut OpParams) {
     if let OpParams::Adaptive2D { picks, .. } = params {
         let s = start(
@@ -20,6 +20,25 @@ pub(super) fn offset_groups(ui: &mut Ui, u: Unit, params: &mut OpParams) {
             Some("click the part or the stock in the viewport, inside the region"),
         );
         typed_group(ui, u, &s, &mut picks.start);
+        return;
+    }
+    // #3325: the 2D Pocket seats its first and last rings like the
+    // 2D Offset's, and a zigzag's row at its nearer end; the row help
+    // says its own refusals.
+    if let OpParams::Pocket { picks, .. } = params {
+        let help = Some("click the part or the stock in the viewport, on or beside the ring or the end of the row");
+        let s = start(
+            "each level's first ring or row starts where the planner seats it",
+            "each level's first ring starts and descends nearest this point, a zigzag's first row at its nearer end; a point far from it is refused by name, and a pick is refused with Rest machining on, with Pre-drilled entry on or on a tilt",
+            help,
+        );
+        let e = exit(
+            "each level's last ring ends where its lap ends",
+            "each level's last ring runs on to its point nearest this one; a point far from the last ring is refused by name",
+            help,
+        );
+        typed_group(ui, u, &s, &mut picks.start);
+        typed_group(ui, u, &e, &mut picks.exit);
         return;
     }
     let OpParams::Offset2D { picks, .. } = params else { return };

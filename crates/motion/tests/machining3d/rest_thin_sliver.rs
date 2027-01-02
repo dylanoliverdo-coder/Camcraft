@@ -333,18 +333,12 @@ fn adaptive_rough_then_rest_pocket_does_not_rapid_or_plunge_deep_into_corner() {
         (PocketStrategy::Adaptive, 0.3, 1.0, Entry3D::Helix),
         (PocketStrategy::Adaptive, 0.3, 1.0, Entry3D::Arc),
     ] {
-        let rest_p = Pocket3DParams {
+        let mut rest_p = Pocket3DParams {
             pass_start: Default::default(),
             links: camcraft_motion::links::Links::ROUGH3D,
-            tool_diameter: 6.35,
-            stepover: 1.27,
-            stock_to_leave: 0.15,
-            clearance_z: 45.0,
-            top_z: 30.0,
-            bottom_z: 12.0,
-            stepdown: step,
-            feed: 800.0,
-            plunge_feed: 200.0,
+            tool_diameter: 6.35, stepover: 1.27, stock_to_leave: 0.15,
+            clearance_z: 45.0, top_z: 30.0, bottom_z: 12.0,
+            stepdown: step, feed: 800.0, plunge_feed: 200.0,
             climb: true,
             strategy: strat,
             retract_z: None,
@@ -352,6 +346,12 @@ fn adaptive_rough_then_rest_pocket_does_not_rapid_or_plunge_deep_into_corner() {
             helix_radius: 1.0,
             optimal_load: load,
         };
+        // #10184: with no angle the Ramp is refused by name; a stated angle keeps the named dive.
+        if entry == Entry3D::Ramp {
+            let none = pocket3d_with_rest_prev(&facets, &stock_box, &rest_p, Some(&mask_cols)).expect_err("a dive into stock");
+            assert!(none.to_string().contains(camcraft_motion::approach::NO_RAMP_NO_HELIX), "{none}");
+            rest_p.links.approach.ramp_angle = 3.0;
+        }
         let (rest, _) = pocket3d_with_rest_prev(&facets, &stock_box, &rest_p, Some(&mask_cols)).expect("rest");
         let tool = ToolGeom {
             radius: 3.175,

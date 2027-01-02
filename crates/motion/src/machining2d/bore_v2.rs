@@ -290,6 +290,7 @@ fn helical(p: &BoreParams, job: &BoreV2Job<'_>, flute: &Band, one: &Planned<'_>,
 /// The V2 path of a Bore: each hole from the clearance plane to the clearance plane, in the order of `p.holes`. Refused,
 /// never cut in part, when anything cannot be proved.
 pub fn bore_v2(p: &BoreParams, pass_start: PassStart, job: &BoreV2Job<'_>) -> Result<Toolpath, GenError> {
+    crate::machining2d::v2_shared::camcraft_only(V2_BORE)?;
     supported(p, pass_start)?;
     // The shared doors of the numbers. A helix has its own ones, which read the hole that was drilled first.
     BoreParams { strategy: BoreStrategy::Rings, entry: Entry3D::Plunge, ..p.clone() }.validate()?;

@@ -174,7 +174,7 @@ static CONTOUR: &[Group] = &[
         controls: &[
             on(Field::Tool, "Tool"),
             on(Field::Coolant, "Coolant"),
-            on(Field::Spindle, "Operation spindle speed"),
+            on(Field::Spindle, "Spindle speed"),
             param("feed", "Feed"),
             param("plunge_feed", "Plunge feed"),
             param("finish_feed", "Override finish feed"),

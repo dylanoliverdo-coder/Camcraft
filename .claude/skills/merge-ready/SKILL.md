@@ -464,7 +464,7 @@ gh pr view <N> --json state,closingIssuesReferences
 ```
 
 - One suite run is made on a train: `cargo xtask gate quick --wide --base
-  origin/main` on its head, before the merge (AGENTS.md **Wide run**). Do
+  origin/main` on its head, before the merge (AGENTS.md **Wide run**; a train with only `SMALL` riders gets the **SMALL steps** in its place, **Test class**). Do
   not start a different gate for it. A safety train also gets the rows of
   AGENTS.md **Train check**, row 4.
 - The train body has one `BREAKING CHANGE:` line for each breaking rider
@@ -540,7 +540,7 @@ merge, and the report says which one.
    the runs that AGENTS.md "Heavy lanes at review" gives class DELTA. A `P1` PR also has two counted reviews by different agents on that
    head, and its targeted heavy step where AGENTS.md "Heavy lanes at
    review" gives it one. Each PR that merges outside a train also has a
-   green record of the **Wide run** on its final head (AGENTS.md **Wide
+   green record of the **Wide run** on its final head, unless it is `SMALL` (**Test class**) (AGENTS.md **Wide
    run**).
 5. Its kind can merge now (AGENTS.md **When PRs merge**), and it is not one
    of the maintainer's merges of step 3. Where step 3 permits a merge with

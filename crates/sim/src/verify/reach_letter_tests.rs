@@ -181,6 +181,9 @@ fn letter_job(s: Stroke, n: usize, first: usize, levels: usize, per: usize) -> J
     }
 }
 
+#[path = "section_ahead_tests.rs"]
+mod section_ahead;
+
 const O: Stroke = Stroke { base: 3.0, lobe: 0.5, width: 1.15, swell: 0.3 };
 
 /// #7121: each walked column asks the part test once. On a letter whose

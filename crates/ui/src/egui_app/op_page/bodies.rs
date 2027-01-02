@@ -10,16 +10,11 @@ use crate::state::State;
 use super::super::layout::{self, consequence_wide};
 use super::super::op_tabs::has_section;
 use super::super::params_page::params_fields;
-use super::super::{boundary, engrave_text, feeds_page, geo_page, offset_pick_rows, sinker_pick_rows, start_exit_rows, turning_start_exit_rows};
+use super::super::{boundary, engrave_text, geo_page, offset_pick_rows, sinker_pick_rows, start_exit_rows, turning_start_exit_rows};
 use super::header;
 use super::table::{GroupId, Rows};
 
-pub(super) fn tool(ui: &mut Ui, state: &mut State, rows: &Rows<'_>) {
-    header::tool_rows(ui, state, rows.live, rows.live.is_some());
-    params_fields(ui, state, GroupId::Tool.section());
-    // M13.2: material, edge, flutes and the suggestion.
-    feeds_page::cutting_group(ui, state, rows.target);
-}
+pub(super) use super::tool_card::tool;
 
 pub(super) fn geometry(ui: &mut Ui, state: &mut State, rows: &Rows<'_>) {
     header::link_rows(ui, state, rows.target, rows.live);

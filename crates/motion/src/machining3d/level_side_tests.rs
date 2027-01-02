@@ -84,12 +84,12 @@ fn a_ring_arc_that_would_cross_another_feed_stays_chords() {
         })
         .collect();
     let arcs = |runs: &[Vec<Seg>]| runs[0].iter().filter(|s| matches!(s, Seg::Arc { .. })).count();
-    let (free, note) = ring_arcs(&center, std::slice::from_ref(&ring), (0.0, 5.0, 1000.0), |_| None);
+    let (free, note) = ring_arcs(&center, std::slice::from_ref(&ring), (0.0, 5.0, 1000.0), |_| None, |_, _| 0);
     assert!(arcs(&free) > 0, "the ring rides arcs");
     assert!(note.is_none(), "{note:?}");
     let m = pt((ring[40].x + ring[41].x) * 0.5, (ring[40].y + ring[41].y) * 0.5);
     let piece = vec![pt(m.x * 1.5, m.y * 1.5), m];
-    let (held, note) = ring_arcs(&center, &[ring.clone(), piece], (0.0, 5.0, 1000.0), |_| None);
+    let (held, note) = ring_arcs(&center, &[ring.clone(), piece], (0.0, 5.0, 1000.0), |_| None, |_, _| 0);
     assert!(note.as_deref().is_some_and(|n| n.contains("would cross another feed")), "{note:?}");
     // The chords between vertex 40 and 41 are walked as the plan's own.
     let walked: Vec<Point2> = held[0].iter().filter_map(|s| match s { Seg::Line(q) => Some(q.clone()), Seg::Arc { .. } => None }).flatten().collect();

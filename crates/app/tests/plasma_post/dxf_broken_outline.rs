@@ -10,7 +10,7 @@
 //! group codes); no drawing of another person is used.
 
 use super::dxf_sketch::{setup_sketch_plasma_world, stock_plasma_op, TORCH};
-use super::dxf_sketch::open_contours::{beside_a_large_sheet, broken, good_with_lines, met_corners, Job};
+use super::dxf_sketch::open_contours::{beside_a_large_sheet, broken, good_with_lines, hatch_only, met_corners, Job, FRAME};
 
 use flecs_ecs::prelude::World;
 
@@ -263,6 +263,19 @@ fn a_ring_beside_an_open_contour_asks_and_a_stated_side_is_cut() {
         assert_eq!(ring_of(&job, &job.closed, None), Ok(vec![role]), "{}: closed", job.tag);
         assert_eq!(ring_of(&job, &job.open, Some(side)), Ok(vec![role]), "{}: stated", job.tag);
     }
+}
+
+/// #10168: the outline is only a HATCH. The plate in lines, with the same HATCH as its fill, and a
+/// stated side cut the hole inside.
+#[test]
+fn a_hole_in_an_outline_that_is_only_a_hatch_asks_and_a_stated_side_is_cut() {
+    let job = hatch_only();
+    let why = ring_of(&job, &job.open, None).expect_err("asks");
+    for text in ["cannot determine inside vs outside automatically", "a HATCH on layer 'fill'", "delete the HATCH. Then pick each closed contour", "no safe way out", FRAME] {
+        assert!(why.contains(text), "'{text}' is not in: {why}");
+    }
+    assert_eq!(ring_of(&job, &job.closed, None), Ok(vec![ContourRole::Inner]));
+    assert_eq!(ring_of(&job, &job.open, Some(ChainSide::Inside)), Ok(vec![ContourRole::Inner]));
 }
 
 /// The same picks with the side Inside, and with a good outline, cut the hole inside.

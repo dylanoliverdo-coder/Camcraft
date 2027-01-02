@@ -56,6 +56,7 @@ pub fn forget_closed_document() {
     crate::setup_align::prune_bounds_memo();
     crate::operation::prune_picks_z_memo();
     crate::seat_check::forget();
+    crate::operation::nose_in_stock_memo::clear();
 }
 
 /// Whether any kept answer still names the mesh allocation `w` points

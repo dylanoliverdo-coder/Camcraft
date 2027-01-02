@@ -82,6 +82,31 @@ impl PriorPlan {
         Ok(all)
     }
 
+    /// The world grid of a pattern folder (#9850 review 6567953595
+    /// BLOCKER 2): the stock with every cutting operation at the places
+    /// it cuts, in the world frame - never a copy's frame, never a
+    /// disabled Copy 1's cut, which posts no rapid and clears no enabled
+    /// place. The R plane law's per-place read asks each enabled place
+    /// its own question at the operation's own place against this one
+    /// grid: the world frame answers every place's read at its own
+    /// offset, where the merge above answers the folder's. `None` for an
+    /// operation in no folder, for a carried chain, and where the work is
+    /// too much - the law then reads no per-place grid, and a copy that
+    /// stands off refuses. The grid is read whole - no plate keeps its
+    /// columns: the per-place read judges holes anywhere in the stock.
+    ///
+    /// # Errors
+    /// The first refusal of the grid.
+    pub(crate) fn place_grids(&self) -> Result<Option<Dexel>, String> {
+        match &self.world {
+            Some(plan) => {
+                camcraft_motion::cancel::check_inner().map_err(|e| e.to_string())?;
+                plan.read(Reading::Left).map(Some)
+            }
+            None => Ok(None),
+        }
+    }
+
     fn read(&self, reading: Reading) -> Result<Dexel, String> {
         match reading {
             Reading::Left if self.in_folder && !self.carried.is_empty() => self.opened(),

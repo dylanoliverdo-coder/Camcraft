@@ -116,7 +116,7 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
                 deep_peck::rows(ui, u, kind, cycle, deep_peck);
             }
             if tab == SEC_FEEDS {
-                says::feed_row(ui, u, cx.tap, feed, plunge_feed);
+                says::feed_row(ui, u, (cx.tap, cx.rpm), feed, plunge_feed);
             }
         }
         // The standalone boring ride (M2.4 C): the drill's hole-list

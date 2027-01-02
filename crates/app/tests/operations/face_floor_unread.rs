@@ -44,6 +44,16 @@ fn tilted() -> OpParams {
 /// The part stands beside the plate, so the part check holds nothing. Its
 /// centre is at Z 0, so the turn about it makes Z into -Z.
 fn turned_plate(lean: bool, top: f64) -> (World, History) {
+    let (world, mut h) = first_setup(lean, top);
+    h.execute(&world, CreateSetup::new(&world, Some("Setup2"), Some("Setup1")).expect("Setup2"));
+    h.execute(&world, SetSetupStockSource::new(&world, "Setup2", StockSource::FromPrevious).expect("carry"));
+    h.execute(&world, ActivateSetup::new(&world, Some("Setup2")).expect("activate"));
+    h.execute(&world, SetSetupRelative::link(&world, "Setup2", "Setup1", [180.0, 0.0, 0.0]).expect("turned over"));
+    (world, h)
+}
+
+/// Setup1 of [`turned_plate`] alone.
+fn first_setup(lean: bool, top: f64) -> (World, History) {
     let world = camcraft_app::world::new_world();
     let mut h = History::default();
     h.execute(&world, ImportModel::from_mesh("part", cube(Point3::new(100.0, -10.0, -0.5), Point3::new(120.0, 10.0, 0.5))));
@@ -55,10 +65,6 @@ fn turned_plate(lean: bool, top: f64) -> (World, History) {
         make(&world, &mut h, "Tilted", tilted());
     }
     make(&world, &mut h, "Top", face(4.0, Height::fixed(top), 40.0));
-    h.execute(&world, CreateSetup::new(&world, Some("Setup2"), Some("Setup1")).expect("Setup2"));
-    h.execute(&world, SetSetupStockSource::new(&world, "Setup2", StockSource::FromPrevious).expect("carry"));
-    h.execute(&world, ActivateSetup::new(&world, Some("Setup2")).expect("activate"));
-    h.execute(&world, SetSetupRelative::link(&world, "Setup2", "Setup1", [180.0, 0.0, 0.0]).expect("turned over"));
     (world, h)
 }
 
@@ -107,4 +113,71 @@ fn the_refusal_of_a_tilted_face_states_the_heights_as_the_field_does() {
     }
     let why = cut(&world, &mut h, p).expect_err("under the tilted stock");
     assert!(why.contains("Cut Z -16.263 is 0.050 mm below the stock bottom Z -16.213"), "{why}");
+}
+
+/// Setup `name` takes what is left of `from`; turned over about X when `turn`.
+/// A tilted plane is not supported in a turned setup, so the tilted cut sits in
+/// an unturned one.
+fn carried(world: &World, h: &mut History, name: &str, from: &str, turn: bool) {
+    h.execute(world, CreateSetup::new(world, Some(name), Some(from)).expect(name));
+    h.execute(world, SetSetupStockSource::new(world, name, StockSource::FromPrevious).expect("carry"));
+    h.execute(world, ActivateSetup::new(world, Some(name)).expect("activate"));
+    if turn {
+        h.execute(world, SetSetupRelative::link(world, name, from, [180.0, 0.0, 0.0]).expect("turned over"));
+    }
+}
+
+/// The issue's plate again, in three setups. Setup1 faces it down to Z 0;
+/// Setup2 (not turned, stock Z -2 to 0) cuts the tilted Face; Setup3 is turned
+/// over and takes the rest: its stock is Z 0 to 2, the bottom Z 0.
+fn three_setups() -> (World, History) {
+    let (world, mut h) = first_setup(false, 0.0);
+    carried(&world, &mut h, "Setup2", "Setup1", false);
+    make(&world, &mut h, "Tilted", tilted());
+    carried(&world, &mut h, "Setup3", "Setup2", true);
+    (world, h)
+}
+
+#[test]
+fn a_face_two_setups_after_the_tilted_cut_is_held_to_the_upright_bottom() {
+    for (z, legal) in [(-3.9, false), (-0.1, false), (0.0, true), (0.5, true)] {
+        let (world, mut h) = three_setups();
+        match cut(&world, &mut h, face(4.0, Height::fixed(z), 40.0)) {
+            Ok(path) => {
+                assert!(legal, "Cut Z {z}: generates under the stock, posts: {}", posts(&world, "9022-under"));
+                assert!(path.notes.iter().any(|n| n.contains(TILTED)), "Cut Z {z}: {:?}", path.notes);
+            }
+            Err(why) => {
+                assert!(!legal && why.contains(UNDER), "Cut Z {z}: {why}");
+                assert!(why.contains(&format!("Cut Z {z:.3}")) && why.contains("stock bottom Z 0.000"), "Cut Z {z}: {why}");
+                assert!(!posts(&world, &format!("9022-{z}")), "Cut Z {z}: nothing posts");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_tilted_face_off_z_0_after_a_tilted_cut_states_the_heights_as_the_field_does() {
+    // Setup2 holds the stock Z -2 to 0, Y -30..30. Tilted 45 degrees about X
+    // from Z 5, its lowest corner (Y -30, Z -2) is (-2 - 5 - 30) / sqrt(2) =
+    // -26.163 under the origin, Z -21.163 as typed. The tilted cut was in
+    // Setup1, so the upright stock is what the check reads.
+    let tilted_at = |z: f64| {
+        let mut p = face(4.0, Height::fixed(z), 60.0);
+        if let OpParams::Face { tilt, .. } = &mut p {
+            *tilt = Some(Tilt { basis_version: 1, a_deg: 45.0, b_deg: 0.0, origin: [0.0, 0.0, 5.0] });
+        }
+        p
+    };
+    let plate = || {
+        let (world, mut h) = first_setup(true, 0.0);
+        carried(&world, &mut h, "Setup2", "Setup1", false);
+        (world, h)
+    };
+    let (world, mut h) = plate();
+    let why = cut(&world, &mut h, tilted_at(-21.213)).expect_err("under the tilted stock");
+    assert!(why.contains("Cut Z -21.213 is 0.050 mm below the stock bottom Z -21.163"), "{why}");
+    let (world, mut h) = plate();
+    let path = cut(&world, &mut h, tilted_at(-21.1)).expect("on the tilted stock");
+    assert!(path.notes.iter().any(|n| n.contains(TILTED)), "{:?}", path.notes);
 }

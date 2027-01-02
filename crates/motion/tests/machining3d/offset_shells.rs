@@ -291,8 +291,14 @@ fn the_shell_entrants_land_on_the_shell() {
     // carry the tip law; the verifier reads the tilted moves honestly.
     let f = dome();
     let region = rect(-18.0, -18.0, 18.0, 18.0);
+    // #10184: the ramp states its angle. With none, a pass start in the
+    // stock that no helix reaches is refused by name, not dived onto.
+    let none = pocket3d_offset(&f, &region, &params(Entry3D::Ramp, 1.0)).expect_err("a dive into stock");
+    assert!(none.to_string().contains(camcraft_motion::approach::NO_RAMP_NO_HELIX), "{none}");
     for (entry, hr) in [(Entry3D::Ramp, 1.0), (Entry3D::Helix, 3.0), (Entry3D::Plunge, 1.0)] {
-        let t = pocket3d_offset(&f, &region, &params(entry, hr))
+        let mut p = params(entry, hr);
+        p.links.approach.ramp_angle = 3.0;
+        let t = pocket3d_offset(&f, &region, &p)
             .unwrap_or_else(|e| panic!("{entry:?} entry refused on the dome: {e}"));
         if entry == Entry3D::Helix {
             // The corrected dive-room law lets the widened disc LAND

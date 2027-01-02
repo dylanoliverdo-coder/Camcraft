@@ -14,12 +14,8 @@ use super::{eye_boot, viewport_output, Shell};
 
 impl Shell {
     /// The eye that `eye_boot` built, once: taken into the shell, or refused by name.
-    fn take_eye(&mut self) {
-        match eye_boot::take(&mut self.eye_rx) {
-            Some(Ok(eye)) => self.stock_eye = Some(eye),
-            Some(Err(err)) => diag_warn!("stock eye: {err} - the deviate sheet stands in"),
-            None => {}
-        }
+    pub(super) fn take_eye(&mut self) {
+        view_pass::land_stock_eye(&mut self.state, &mut self.stock_eye, eye_boot::take(&mut self.eye_rx));
     }
 
 

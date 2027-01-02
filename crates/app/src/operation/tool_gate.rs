@@ -29,6 +29,9 @@ use super::OpParams;
 
 #[path = "tool_gate_order.rs"]
 mod order;
+#[path = "tool_gate_hold.rs"]
+mod hold;
+use hold::repair_hold;
 
 /// The kinds as one phrase: "drill", "flat end mill or bull-nose",
 /// "drill, tap or boring bar".
@@ -58,7 +61,7 @@ fn setup_words(world: &World) -> String {
 
 /// The tool library, name-sorted, with each tool's kind. #3368: a flat
 /// or ball taper tip fits no operation yet, so it is not offered; nor
-/// is a form mill (#3369) or a held tool (#4691, #8054).
+/// is a form mill (#3369) or a held tool (#4691, #8054, #9464).
 fn library(world: &World) -> Vec<(String, ToolKind)> {
     model::named_entities(world)
         .into_iter()
@@ -347,12 +350,6 @@ pub fn resize_refusal(world: &World, tool: &str, diameter: f64) -> Option<String
             }
             _ => None,
         })
-}
-
-/// #4691, #8054: a project can retain an invalid dovetail, or a diameter off
-/// its indexable body, for repair. It reads the law of tool edits: a repair clears it.
-fn repair_hold(tool: &Tool) -> Option<String> {
-    if tool.kind == ToolKind::Dovetail { tool.why_not_sane() } else { tool.indexable_diameter_refusal() }
 }
 
 /// M10.1 C, the honest after-state: why an existing operation cannot be

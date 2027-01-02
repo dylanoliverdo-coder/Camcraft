@@ -87,7 +87,9 @@ refused, with the place and the gap of the open contour. Close the gap in the
 drawing. A centre mark or a bend line is an open contour too: take such a line out of
 the drawing when it is no part of an outline. Then pick each closed contour of the
 part in one operation, with the side on Auto. The leads keep clear of the contours
-that are picked with their own, and of no other one.
+that are picked with their own, and of no other one. A chain in an
+[outline that is only a hatch](@/guide/operations/operations-2d.md#dxf-profiles) is
+refused in the same way: draw each outline as lines and delete the `HATCH`.
 
 **A side that you choose is no safe way out here.** The lead of a part in a window
 that has a gap can go into the wall of that window, and the job posts with no word. So

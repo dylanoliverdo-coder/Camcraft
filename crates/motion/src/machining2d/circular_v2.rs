@@ -236,6 +236,7 @@ impl<'a> Shared<'a> {
 /// at one height, over the floor that is cut, and the shared crossing law reports it. A helix that goes down a little
 /// flatter, and a way off that rises a little less, pass that place at two heights.
 pub fn circular_v2(p: &CircularParams, job: &CircularV2Job<'_>) -> Result<Toolpath, GenError> {
+    crate::machining2d::v2_shared::camcraft_only(V2_CIRCULAR)?;
     let (angle, why) = if supported(p)? == Start::Plunge { (DEFAULT_RAMP_ANGLE, "") } else { angle::entry(p, job.way, job.max_ramp)? };
     let (mut path, runs) = planned(p, job, angle, 1.0)?;
     if p.entry == Entry3D::Helix {

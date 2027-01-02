@@ -1,5 +1,5 @@
 //! Provenance: hand-built examples from Autodesk's public ASCII DXF group conventions.
-//! Gate map (M4.4): covers camcraft_geometry::dxf.
+//! Gate map (M4.4): covers camcraft_geometry::dxf, camcraft_geometry::sketch_hatch.
 
 use camcraft_geometry::dxf::{parse, parse_with_limits};
 use camcraft_geometry::drawing::{Entity2D as Primitive, ImportLimits as Limits, Unit, Units};
@@ -13,6 +13,12 @@ mod block_curves;
 mod corpus;
 #[path = "dxf/blocks.rs"]
 mod blocks;
+#[path = "dxf/hatch.rs"]
+mod hatch;
+#[path = "dxf/hatch_random.rs"]
+mod hatch_random;
+#[path = "dxf/hatch_round.rs"]
+mod hatch_round;
 // #3194: shapes stated by their dimensions.
 #[path = "dxf/sketch_recipe.rs"]
 mod sketch_recipe;

@@ -29,6 +29,8 @@ fn yaw_mask(world: &World, name: &str, mask: Arc<PriorState>, frame: WcsYaw) -> 
         &mut material,
         &mut None,
         &mut None,
+        // #9850: the round stock's slot - this mask carries no round stock.
+        &mut None,
         &mut None,
         &mut None,
         &mut None,
@@ -36,7 +38,7 @@ fn yaw_mask(world: &World, name: &str, mask: Arc<PriorState>, frame: WcsYaw) -> 
         &mut None,
         &mut None,
         &mut prior,
-        &mut Vec::new(),
+        &mut rest::DrillsAhead::none(),
         &mut Vec::new(),
         &mut Vec::new(),
         &mut None,

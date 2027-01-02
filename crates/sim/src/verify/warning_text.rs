@@ -2,7 +2,7 @@
 
 use super::first_traverse::{STEP_OVER_TOP, is_on_top};
 use super::types::{FallbackCause, FixturePart};
-use super::warning::{EnvelopeOver, EnvelopeUnjudgedWhy, InTheWay, Warning};
+use super::warning::{EnvelopeOver, EnvelopeUnjudgedWhy, Warning};
 
 impl core::fmt::Display for Warning {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -326,46 +326,8 @@ impl core::fmt::Display for Warning {
                 "the V-Carve goes round a shape that is lower than the picked face, from move {at}: it cuts the face and not \
                  the shape - to carve the shape, pick its edges and not the face (the post is not held)"
             ),
-            Warning::TiltedRetract { at, what, tilt_deg, raise_clears } => {
-                // Where nothing was read, no clearance height is a way out.
-                let met = match what {
-                    InTheWay::Part => "goes through the part",
-                    InTheWay::Stock => "goes through the stock that stands",
-                    InTheWay::Fixture => "strikes a fixture",
-                    InTheWay::NotJudged => {
-                        return write!(
-                            f,
-                            "the Z retract after move {at} goes straight up with the head still at {tilt_deg:.1} degrees, and it cannot be \
-                             judged, because the tool, the part, the stock or a fixture cannot be read: check them, then generate again"
-                        );
-                    }
-                    InTheWay::PoseNotRead => {
-                        return write!(
-                            f,
-                            "the Z retract after move {at} goes straight up while the head still leans, and it cannot be judged, because the \
-                             machine does not say in full what its rotaries turn: load the machine again, or correct its machine file"
-                        );
-                    }
-                    InTheWay::LineNotRead => {
-                        return write!(
-                            f,
-                            "the Z retract after move {at} goes straight up while the head still leans, and it cannot be judged, because this \
-                             check does not read the line that the table of this machine turns about: give the operation a direction that \
-                             the head reaches with the table at 0"
-                        );
-                    }
-                };
-                let below = if *tilt_deg > 90.0 { ", past upright, so the tool comes from below" } else { "" };
-                write!(
-                    f,
-                    "the Z retract after move {at} goes straight up with the head still at {tilt_deg:.1} degrees{below}, and it {met}: {}",
-                    if *raise_clears {
-                        "raise the clearance height, so that the tool goes further out along its axis first"
-                    } else {
-                        "a clearance height that is larger by the size of the work does not clear it, so end the operation at a smaller head angle, or turn the part with a table"
-                    }
-                )
-            }
+            Warning::NoseInStock { at, short_mm, near } => super::in_the_way::nose_in_stock(f, *at, *short_mm, *near),
+            Warning::TiltedRetract { at, what, tilt_deg, raise_clears } => super::in_the_way::way_up(f, *at, *what, *tilt_deg, *raise_clears),
         }
     }
 }

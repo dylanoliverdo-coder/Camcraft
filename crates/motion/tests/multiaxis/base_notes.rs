@@ -195,9 +195,15 @@ fn swarf5d_keeps_the_swarf_rasters_notes() {
 #[test]
 fn multiaxis_rough_keeps_the_pockets_notes() {
     let f = floor_and_block();
+    // #10184: a ramp with no angle fits here and has nothing to say. The ramp
+    // that states its angle does not fit this leg limit, so the base plan
+    // names the dive in its place.
+    let mut links = camcraft_motion::links::Links::ROUGH3D;
+    links.approach.ramp_angle = 3.0;
+    links.approach.ramp_max_len = 0.1;
     let pp = Pocket3DParams {
         pass_start: Default::default(),
-        links: camcraft_motion::links::Links::ROUGH3D,
+        links,
         tool_diameter: 8.0,
         stepover: 3.0,
         stock_to_leave: 0.0,

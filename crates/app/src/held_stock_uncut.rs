@@ -7,12 +7,12 @@ use super::{Foot, Plan, Range, TOL, Uncut};
 use crate::geometry::{Point3, Triangle};
 
 /// A point in a frame: along it, across it, and its Z.
-type At = [f64; 3];
+pub(super) type At = [f64; 3];
 
 const NONE: Range = (f64::INFINITY, f64::NEG_INFINITY);
 
 /// The surface as facets in the frame of `plan`.
-fn facets(w: &Uncut, plan: &Plan, mut visit: impl FnMut([At; 3])) {
+pub(super) fn facets(w: &Uncut, plan: &Plan, mut visit: impl FnMut([At; 3])) {
     let at = |p: Point3| {
         let (a, c) = plan.local(p.x, p.y);
         [a, c, p.z]
@@ -76,7 +76,7 @@ fn reach(w: &Uncut, plan: &Plan, within: [(usize, Range); 2], of: usize) -> Opti
 }
 
 /// What of `poly` has `side * (number k - at) >= 0`.
-fn clip(poly: &[At], k: usize, at: f64, side: f64) -> Vec<At> {
+pub(super) fn clip(poly: &[At], k: usize, at: f64, side: f64) -> Vec<At> {
     let depth = |p: &At| side * (p[k] - at);
     let mut out = Vec::with_capacity(poly.len() + 1);
     for (p, q) in poly.iter().zip(poly.iter().cycle().skip(1)) {

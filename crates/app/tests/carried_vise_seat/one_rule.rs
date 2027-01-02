@@ -203,7 +203,7 @@ fn a_suppressed_operation_cut_nothing() {
 const WIDE: StockShape = StockShape::Box { dx: 100.0, dy: 100.0, dz: 29.0 };
 
 /// The part cut free from a 100 x 100 frame, or held in it by tabs.
-fn framed(mesh: Option<Mesh>, tabs: u32) -> (World, History) {
+pub(super) fn framed(mesh: Option<Mesh>, tabs: u32) -> (World, History) {
     let (world, mut h) = bare(mesh, Some(AlignPreset::FlipX), WIDE);
     activate(&world, &mut h, "Setup1");
     op(&world, &mut h, "Top", SrcRef::Stock, face(27.0));

@@ -298,6 +298,7 @@ pub fn answer_live_with(
     line: &str,
     options: &LiveOptions,
 ) -> LiveAnswer {
+    let _fresh = crate::looked_up::fresh();
     let parsed = serde_json::from_str::<Value>(line.trim()).ok();
     let call_params = parsed
         .as_ref()

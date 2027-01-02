@@ -198,6 +198,7 @@ impl State {
         path: std::path::PathBuf,
         rx: std::sync::mpsc::Receiver<Result<ImportModel, CommandError>>,
     ) -> (Arc<AtomicBool>, Arc<AtomicBool>) {
+        self.tell_import(format!("importing {}…", super::file_label(&path)));
         self.import.file = Some(path);
         self.import.started = Some(camcraft_app::clock::Instant::now());
         self.import.rx = Some(rx);

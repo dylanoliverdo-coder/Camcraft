@@ -53,6 +53,22 @@ pub fn sides(layer: &str, [x, y, u, v]: [f64; 4], gap: f64) -> String {
     lines(layer, &[[x + g, y, u - g, y], [u, y + g, u, v - g], [u - g, v, x + g, v], [x, v - g, x, y + g]])
 }
 
+/// A HATCH on `layer` whose boundary is the rectangle from (`x`, `y`) to (`u`, `v`).
+pub fn hatch(layer: &str, [x, y, u, v]: [f64; 4]) -> String {
+    format!(
+        "0\nHATCH\n8\n{layer}\n10\n0\n20\n0\n30\n0\n2\nSOLID\n70\n1\n71\n0\n91\n1\n92\n3\n72\n0\n73\n1\n93\n4\n\
+         10\n{x}\n20\n{y}\n10\n{u}\n20\n{y}\n10\n{u}\n20\n{v}\n10\n{x}\n20\n{v}\n97\n0\n75\n0\n76\n1\n98\n0\n"
+    )
+}
+
+/// #10168: a plate whose outline is only a HATCH, with its hole. `closed` has the outline in
+/// lines too, with the same HATCH as its section fill.
+pub fn hatch_only() -> Job {
+    let (plate, ring) = ([0.0, 0.0, 100.0, 60.0], [50.0, 30.0, 8.0]);
+    let part = hatch("fill", plate) + &circle("ring", ring);
+    Job { tag: "hatch-only", open: drawing(&part), closed: drawing(&(part.clone() + &sides("outer", plate, 0.0))), ring, hole: true }
+}
+
 /// The two lines of a cross of half length `half` at (`x`, `y`).
 fn cross([x, y]: [f64; 2], half: f64) -> String {
     lines("marks", &[[x - half, y, x + half, y], [x, y - half, x, y + half]])

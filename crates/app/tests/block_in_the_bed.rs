@@ -29,6 +29,9 @@ use camcraft_app::tools::catalog;
 use camcraft_app::vise::{self, ViseParams, ViseStyle};
 use camcraft_app::world::new_world;
 
+#[path = "block_in_the_bed/real_shape.rs"]
+mod real_shape;
+
 const FIXED: &str = "6 in";
 const CENTRED: &str = "125 mm self-centering";
 /// The part and its stock: 60 x 44 x 15 on Z0, 15 over the floor of the vise.

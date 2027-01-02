@@ -376,7 +376,7 @@ impl Default for History {
 
 impl History {
     pub fn execute(&mut self, world: &World, command: impl Command + 'static) {
-        tracing::debug!(command = command_name(&command), "execute");
+        let _fresh = crate::looked_up::fresh(); tracing::debug!(command = command_name(&command), "execute");
         self.keep_state_before_group_change();
         if self.saved.is_some_and(|depth| depth > self.done.len()) {
             self.saved = None;
@@ -398,7 +398,7 @@ impl History {
 
     /// Run a command without touching either stack (the selection is session state, #6894).
     pub fn execute_ephemeral(world: &World, command: impl Command) {
-        command.apply(world);
+        let _fresh = crate::looked_up::fresh(); command.apply(world);
     }
 
     /// Drop all history when a document (blank or loaded) replaces this one; it starts clean.

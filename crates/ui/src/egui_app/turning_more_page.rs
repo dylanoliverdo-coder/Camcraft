@@ -8,6 +8,7 @@
 //! kind's own module names its sources); no vendor material or text.
 
 use super::fields::*;
+use super::turning_page::feed_row;
 
 #[path = "thread_library_page.rs"]
 mod thread_library_page;
@@ -82,7 +83,7 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
             if tab == SEC_FEEDS {
                 prop_row(ui, "Feed", |ui| num_feed(ui, u, feed));
                 hint(ui, "the synchronized helix cuts at this feed - the spindle turns once as the tool travels one pitch toward the chuck");
-                prop_row(ui, "Plunge feed", |ui| num_feed(ui, u, plunge_feed));
+                feed_row(ui, cx, "Plunge feed", plunge_feed);
                 hint(ui, "the lead-in arc swings into the first turn at this feed; every pass after the first rides the ladder in rapids");
             }
         }
@@ -127,9 +128,9 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
                 hint(ui, "the slope the drawing states, measured off the cylinder - the MODEL owns which way the face falls, and its own line is what the tool rides");
             }
             if tab == SEC_FEEDS {
-                prop_row(ui, "Feed", |ui| num_feed(ui, u, feed));
+                feed_row(ui, cx, "Feed", feed);
                 hint(ui, "the nose tracks the modeled face at this feed");
-                prop_row(ui, "Plunge feed", |ui| num_feed(ui, u, plunge_feed));
+                feed_row(ui, cx, "Plunge feed", plunge_feed);
                 hint(ui, "the radial lead-in and slide-out at the window ends ride this feed");
             }
         }
@@ -175,9 +176,9 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
                 hint(ui, "and at its high one - equal diameters state the straight turn of a cylinder");
             }
             if tab == SEC_FEEDS {
-                prop_row(ui, "Feed", |ui| num_feed(ui, u, feed));
+                feed_row(ui, cx, "Feed", feed);
                 hint(ui, "the nose tracks the modeled cone at this feed");
-                prop_row(ui, "Plunge feed", |ui| num_feed(ui, u, plunge_feed));
+                feed_row(ui, cx, "Plunge feed", plunge_feed);
                 hint(ui, "the radial lead-in and slide-out at the window ends ride this feed");
             }
         }
@@ -231,9 +232,9 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
                 hint(ui, "spring passes after the rough - each removes about half of what the last sprang back; the last one is the profile finish itself");
             }
             if tab == SEC_FEEDS {
-                prop_row(ui, "Feed", |ui| num_feed(ui, u, feed));
+                feed_row(ui, cx, "Feed", feed);
                 hint(ui, "rung and ride both track the offset at this feed");
-                prop_row(ui, "Plunge feed", |ui| num_feed(ui, u, plunge_feed));
+                feed_row(ui, cx, "Plunge feed", plunge_feed);
                 hint(ui, "the radial plunge into each block's start, and the slide out of its end");
             }
         }
@@ -268,9 +269,9 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
                 hint(ui, "the crown's arc and the band's width ride the mounted form gauge - the tool page states them");
             }
             if tab == SEC_FEEDS {
-                prop_row(ui, "Feed", |ui| num_feed(ui, u, feed));
+                feed_row(ui, cx, "Feed", feed);
                 hint(ui, "the spindle's pace, stated for the sheet - a gauge reads no distance off the skin");
-                prop_row(ui, "Plunge feed", |ui| num_feed(ui, u, plunge_feed));
+                feed_row(ui, cx, "Plunge feed", plunge_feed);
                 hint(ui, "the sink to each crown's depth is this kind's whole cut, and it rides this feed");
             }
         }
@@ -304,9 +305,9 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
                 hint(ui, "the ground nose that holds the hole to size rides the mounted boring bar - the tool page states it");
             }
             if tab == SEC_FEEDS {
-                prop_row(ui, "Feed", |ui| num_feed(ui, u, feed));
+                feed_row(ui, cx, "Feed", feed);
                 hint(ui, "the wall is walked tangentially, station by station, at this feed");
-                prop_row(ui, "Plunge feed", |ui| num_feed(ui, u, plunge_feed));
+                feed_row(ui, cx, "Plunge feed", plunge_feed);
                 hint(ui, "the bar's lead-out: the radial move from the axis onto the wall, and the slide back off it");
             }
         }

@@ -34,7 +34,7 @@ pub(super) struct SolidIndex<'a> {
     cand: Vec<u32>,
     thread_openings: HashMap<usize, Vec<usize>>,
     thread_mouths: HashMap<usize, Vec<usize>>,
-    thread_walls: HashMap<usize, Vec<(usize, f64)>>,
+    thread_walls: HashMap<usize, Vec<super::thread_opening::wall::Grant>>,
 }
 
 impl<'a> SolidIndex<'a> {
@@ -102,7 +102,7 @@ impl<'a> SolidIndex<'a> {
     pub(super) fn find_thread_openings(&mut self, bores: &[ThreadBore]) {
         self.thread_openings = super::thread_opening::opening_facets(self.facets, bores);
         self.thread_mouths = super::thread_opening::mouth_facets(self.facets, bores);
-        self.thread_walls = super::thread_opening::wall_facets(self.facets, bores);
+        self.thread_walls = super::thread_opening::wall::wall_facets(self.facets, bores);
     }
 
     fn span(&self, x0: f64, x1: f64, y0: f64, y1: f64) -> (usize, usize, usize, usize) {
@@ -223,11 +223,13 @@ impl<'a> SolidIndex<'a> {
                             holes.iter().any(|&i| bores.get(i).is_some_and(|b| b.holds_mouth(&self.facets[f as usize], p0, q0, radius, allow)))
                         });
                         let wall_connected = self.thread_walls.get(&(f as usize)).is_some_and(|entries| {
-                            entries.iter().any(|&(i, wall_r)| bores.get(i).is_some_and(|b| b.valid() && b.holds(wall_r, p0, q0, radius, allow)))
+                            let (z0, z1) = (p0.z.min(q0.z) + a.z0.max(tip), p0.z.max(q0.z) + a.z1);
+                            entries.iter().any(|g| g.covers(&self.facets[f as usize], z0, z1)
+                                && bores.get(g.hole).is_some_and(|b| b.valid() && b.holds(g.wall, p0, q0, radius, allow)))
                         });
                         let wall_other = bores.iter().any(|b| {
                             b.valid()
-                                && !(b.exit.is_some() && b.vertical_wall_reach(&self.facets[f as usize]).is_some())
+                                && b.vertical_wall_reach(&self.facets[f as usize]).is_none()
                                 && b.reach(&self.facets[f as usize]).is_some_and(|wall| b.holds(wall, p0, q0, radius, allow))
                         });
                         let wall = cut_opening && (wall_connected || wall_other);

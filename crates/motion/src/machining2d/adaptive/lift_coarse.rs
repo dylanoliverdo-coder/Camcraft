@@ -18,11 +18,12 @@
 
 use crate::geo2d::Point2;
 
-use super::Worst;
-use super::guard::crossing_pairs;
+use super::budget::Work;
+use super::guard::crossed;
 use super::lift::LiftSpec;
 use super::lift_split::{Piece, thin_turn};
 use super::raster::Raster;
+use super::{GenError, Worst};
 
 /// A front's piece is re-thinned to this sag (mm, the verifier's own
 /// chord tolerance) ...
@@ -38,7 +39,8 @@ const MAX_TURN_DEG: f64 = 4.0;
 /// fine chords to fall back on - except a piece whose coarser chords
 /// would cross another piece (either version) or the laps after them
 /// (`rest`): it keeps only its fine chords. No two posted pieces cross.
-pub(super) fn coarsen(pieces: &mut [Piece], rest: &[Point2]) {
+/// `false`: past the crossing budget (`budget`, law 4), nothing decided.
+pub(super) fn coarsen(pieces: &mut [Piece], rest: &[Point2], work: &Work) -> Result<bool, GenError> {
     let n = pieces.len();
     let coarse: Vec<Vec<Point2>> = pieces.iter().map(|p| thin_turn(&p.pts, MAX_TURN_DEG.to_radians(), COARSE_SAG)).collect();
     let mut ok: Vec<bool> = coarse.iter().zip(pieces.iter()).map(|(c, p)| c.len() < p.pts.len()).collect();
@@ -50,22 +52,18 @@ pub(super) fn coarsen(pieces: &mut [Piece], rest: &[Point2]) {
         walks.extend(pieces.iter().map(|p| p.pts.clone()));
         walks.push(rest.to_vec());
         let m = live.len();
-        let mut bad = false;
-        for (a, b) in crossing_pairs(&walks) {
-            for (x, y) in [(a, b), (b, a)] {
-                if x < m && y != m + live[x] {
-                    ok[live[x]] = false;
-                    bad = true;
-                }
-            }
+        let Some(hit) = crossed(&walks, m, |x| m + live[x], work)? else { return Ok(false) };
+        for (&k, _) in live.iter().zip(&hit).filter(|&(_, &h)| h) {
+            ok[k] = false;
         }
-        if !bad {
+        if !hit.contains(&true) {
             for k in live {
                 pieces[k].fine = Some(std::mem::replace(&mut pieces[k].pts, coarse[k].clone()));
             }
-            return;
+            return Ok(true);
         }
     }
+    Ok(true)
 }
 
 /// Cut `p` on `ras` and return its worst reading: on its longer chords

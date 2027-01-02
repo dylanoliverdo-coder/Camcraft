@@ -20,6 +20,7 @@ use super::structural::painted;
 use super::*;
 use egui_kittest::kittest::NodeT;
 
+mod import_line;
 mod step_refusal;
 
 fn import_row(h: &Harness<'static, ShellUi>) -> Option<String> {
@@ -192,19 +193,27 @@ fn a_status_is_cut_at_its_limit_and_not_before() {
     assert!(shows(&h, &cut), "one more character is cut at the limit");
 }
 
+/// #10067: an import that runs for 2 seconds writes its elapsed text at each
+/// poll. It wrote it over a refusal too.
 #[test]
 fn an_ordinary_status_waits_behind_a_running_import_and_a_refusal_does_not() {
-    let mut h = shell_harness();
-    h.run();
-    let (_tx, rx) = mpsc::channel();
-    let _flags = h.state_mut().state.import_with_for_test(std::path::PathBuf::from("bracket.step"), rx);
-    *h.state_mut().state.status = "saved part.camproj".to_owned();
-    h.run_steps(2);
-    assert!(!shows(&h, "saved part.camproj"), "the progress row speaks while the import runs");
-    *h.state_mut().state.status = "cannot add an operation: no tool".to_owned();
-    h.run_steps(2);
-    let st = &h.state().state;
-    assert!(shows(&h, "cannot add an operation: no tool"), "a refusal shows during an import. status={:?} serial={} alert={} import={} painted={:?}", *st.status, st.status.serial(), crate::egui_app::status_alert::is_alert(st), st.import_in_progress(), painted(&h).iter().map(|(t, _)| t.clone()).collect::<Vec<_>>());
+    for (at, aged) in [("at its start", false), ("after 2 seconds", true)] {
+        let mut h = shell_harness();
+        h.run();
+        let (_tx, rx) = mpsc::channel();
+        let _flags = h.state_mut().state.import_with_for_test(std::path::PathBuf::from("bracket.step"), rx);
+        if aged {
+            h.state_mut().state.age_import_for_test();
+        }
+        *h.state_mut().state.status = "saved part.camproj".to_owned();
+        h.run_steps(2);
+        assert!(!shows(&h, "saved part.camproj"), "{at}: the progress row speaks while the import runs");
+        let refusal = "cannot add an operation: no tool";
+        *h.state_mut().state.status = refusal.to_owned();
+        h.run_steps(2);
+        assert!(shows(&h, refusal), "{at}: a refusal shows during an import, not {:?}", *h.state().state.status);
+        assert_eq!(import_row(&h).as_deref(), Some("Importing bracket.step"), "{at}: the row still names the file");
+    }
 }
 
 #[test]

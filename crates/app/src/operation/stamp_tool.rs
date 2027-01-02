@@ -17,6 +17,10 @@ use super::OpParams;
 /// Write the tool named `tool_name` into `h`. `None` when the tool is
 /// gone - an unresolvable digest is never equal to a stored one.
 pub(super) fn write(world: &World, tool_name: &str, setup: Option<&str>, params: &OpParams, h: &mut std::hash::DefaultHasher) -> Option<()> {
+    // #3406: what turns, the tool or the part, ahead of the tool itself.
+    if crate::part_in_spindle::of(world, setup).is_some() {
+        h.write(crate::part_in_spindle::work_kind(world, setup).word().as_bytes());
+    }
     let w = |h: &mut std::hash::DefaultHasher, v: f64| h.write(&v.to_bits().to_le_bytes());
     h.write(tool_name.as_bytes());
     h.write_u8(0xff);

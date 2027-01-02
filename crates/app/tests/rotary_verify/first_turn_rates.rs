@@ -7,9 +7,11 @@
 
 use super::first_turn::{b_outside, contour, first_turns, parallel, round_bar};
 use super::*;
-use camcraft_app::commands::SelectPost;
+use camcraft_app::commands::{CreateSetup, SelectPost, SetSetupWcsFromPivot};
 use camcraft_app::machine::tilt_chain::JointTrack;
 use camcraft_app::schema::PostRef;
+use camcraft_app::stock::stock_mesh;
+use camcraft_app::tools::Tool;
 use serde_json::{json, Value};
 
 const LETTERS: [&str; 3] = ["Z", "A", "B"];
@@ -182,4 +184,140 @@ fn a_finding_names_the_post_that_writes_the_turn() {
     assert_eq!(first_turns(&world), Vec::<String>::new(), "the cure of the text");
     let why = given("Fanuc");
     assert!(why.contains("the given post goes to X7.500") && !why.contains("select that post"), "{why}");
+}
+
+/// A bar of `w` x `h` mm and `len` mm long with a Rotary Contour whose clearance
+/// is 10 mm over its corners, and a ball of 6 with a holder of d63 from 100 mm:
+/// the jobs of #10108. The first pose is A `a` B180, 3 mm past the end at `end`
+/// (-1 or 1).
+fn bar_job(size: (f64, f64, f64), a: f64, end: f64) -> (World, History) {
+    bar_on(None, size, a, end)
+}
+
+/// The same job made on the table machine `mch`, with its lines through the
+/// work zero.
+fn bar_on(mch: Option<&str>, (w, h, len): (f64, f64, f64), a: f64, end: f64) -> (World, History) {
+    let (world, mut hist) = (new_world(), History::default());
+    hist.execute(&world, SetWcsOrigin::new(&world, Location { pos: Point3::ZERO, rot: IDENTITY_Q }).expect("G54"));
+    if let Some(mch) = mch {
+        mount(&world, &mut hist, mch);
+        hist.execute(&world, CreateSetup::new(&world, None, None).expect("setup"));
+        hist.execute(&world, SetSetupWcsFromPivot::new(&world, "Setup1", Some([0.0; 3])).expect("pivot"));
+    }
+    let ball = catalog().into_iter().find(|(n, _)| *n == "BN-0600").map(|(_, t)| t).expect("catalog ball");
+    let tool = Tool { flute_len: 10.0, shank_len: 90.0, holder_d: 63.0, holder_len: 60.0, ..ball };
+    hist.execute(&world, AddTool::new(&world, "BALL", tool).expect("tool"));
+    let shape = StockShape::Box { dx: len, dy: w, dz: h };
+    let low = |p: Point3| Point3::new(p.x, p.y, p.z - h / 2.0);
+    let part = stock_mesh(&shape).expect("a box").iter().map(|t| Triangle::new(low(t.a), low(t.b), low(t.c))).collect();
+    hist.execute(&world, SetStock::new(&world, shape, Location { pos: low(Point3::ZERO), rot: IDENTITY_Q }).expect("stock"));
+    hist.execute(&world, ImportModel::from_mesh("bar", Mesh::from_facets(part)));
+    let corner = (w / 2.0).hypot(h / 2.0);
+    let op = contour(corner, corner + 10.0);
+    hist.execute(&world, CreateOperation::new(&world, "OP", "BALL", SrcRef::Entity("bar".into()), op).expect("create"));
+    hist.execute(&world, GenerateOperation::new(&world, "OP").expect("generate"));
+    let (s, c) = a.to_radians().sin_cos();
+    let to = Point3::new(end * (len / 2.0 + 3.0), -(corner + 10.0) * s, -(corner + 10.0) * c);
+    let mut cached = cache(&world);
+    let first = &mut cached.path.moves[0];
+    (first.from, first.to, first.axis) = (to, to, Some([0.0, -s, -c]));
+    model::find_by_name(&world, "OP").expect("op").entity_view(&world).set(cached);
+    (world, hist)
+}
+
+/// The bars of the issue: 50 mm long, with the first pose at X-28.
+fn box_job((w, h): (f64, f64), a: f64) -> (World, History) {
+    bar_job((w, h, 50.0), a, -1.0)
+}
+
+/// A flat bar fills little of the cylinder that holds it. The turn is far from
+/// the metal in each order of the axes, so no rate has to be stated.
+#[test]
+fn a_right_job_on_a_flat_bar_is_judged_with_each_rate_taken_out() {
+    for (size, a) in [((60.0, 8.0), 82.286), ((20.0, 100.0), 80.485), ((50.0, 50.0), 80.0), ((50.0, 50.0), 45.0)] {
+        let (world, mut h) = box_job(size, a);
+        for mask in 0..8 {
+            mount(&world, &mut h, &stating(RATES, mask));
+            assert_eq!(first_turns(&world), Vec::<String>::new(), "{size:?} A{a}, stated {mask:03b}");
+        }
+    }
+}
+
+/// The same bars with the tool under them: held, whatever the file states.
+#[test]
+fn a_strike_on_a_flat_bar_is_held_with_each_rate_taken_out() {
+    for size in [(60.0, 8.0), (20.0, 100.0)] {
+        let (world, mut h) = box_job(size, 0.5);
+        for mask in 0..8 {
+            mount(&world, &mut h, &stating(RATES, mask));
+            let found = first_turns(&world);
+            assert!(matches!(found.as_slice(), [w] if w.contains(" B180, ") && w.contains("and the tool goes through the ")), "{size:?}, stated {mask:03b}: {found:?}");
+        }
+        blocks(&world, "ftr-under");
+    }
+}
+
+/// The holder passes this flat bar by about 1 mm in one order of the axes, so the
+/// turn is not judged without the rates. The text says which to state, and with
+/// them the turn is judged.
+#[test]
+fn a_turn_that_is_not_judged_names_the_rates_to_state() {
+    let (world, mut h) = box_job((60.0, 30.0), 51.5);
+    for (mask, names) in [(0, "Z and A and B"), (1, "A and B"), (2, "Z and B"), (4, "Z and A")] {
+        mount(&world, &mut h, &stating(RATES, mask));
+        let found = first_turns(&world);
+        let want = format!("cannot be judged: the machine states no rapid rate for {names}, so each order of the axes is read, and the turn has too many places to read: state it in the machine file");
+        assert!(matches!(found.as_slice(), [w] if w.contains(&want) && !w.contains("other way round")), "stated {mask:03b}: {found:?}");
+    }
+    blocks(&world, "ftr-unread");
+    mount(&world, &mut h, &stating(RATES, 7));
+    assert_eq!(first_turns(&world), Vec::<String>::new(), "the cure of the text");
+}
+
+/// The holder passes this long bar and the spindle housing over it goes 10 mm
+/// into it with B near 99 degrees and Z still up. The turn is not said to be
+/// clear. Without a stated housing, or on a short bar, it is.
+#[test]
+fn a_turn_with_the_spindle_housing_in_the_bar_is_not_proven_clear() {
+    let (world, mut h) = bar_job((20.0, 100.0, 400.0), 45.0, -1.0);
+    mount(&world, &mut h, &stating(RATES, 0));
+    let found = first_turns(&world);
+    assert!(matches!(found.as_slice(), [w] if w.contains("cannot be judged: the machine states no rapid rate for Z and A and B")), "{found:?}");
+    blocks(&world, "ftr-housing");
+    let mut bare: Value = serde_json::from_str(&stating(RATES, 0)).expect("mch");
+    for key in ["body_diameter", "body_length"] {
+        let spindle = bare.pointer_mut("/kinematics/default/parts/0/parts/1/parts/0/parts/0/parts/0/spindle").expect("a spindle");
+        assert!(spindle.as_object_mut().expect("keys").remove(key).is_some(), "{key}");
+    }
+    mount(&world, &mut h, &bare.to_string());
+    assert_eq!(first_turns(&world), Vec::<String>::new(), "the tool alone is clear");
+}
+
+/// The shipped horizontal machine with no rapid rates. Its B table turns the
+/// part; `rollover` says if it can go round the other way.
+fn horizontal(rollover: Option<bool>) -> String {
+    let text = posting::builtin_machine_text("Horizontal 5-axis A/B (G550-style, MMS2)").expect("shipped");
+    let mut m: Value = serde_json::from_str(text).expect("mch");
+    let b = m.pointer_mut("/kinematics/default/parts/0/parts/0/parts/0").expect("B on A on the table");
+    assert_eq!(b["name"], "B");
+    b["rollover"] = json!(rollover);
+    m.to_string()
+}
+
+/// A table that can wrap goes to B-180 for B180, and that way the holder goes
+/// 20 mm into the bar. The posted way alone is not enough to say that it is
+/// clear. Where the file states that B does not wrap, it is.
+#[test]
+fn a_table_that_can_go_the_other_way_round_is_proven_on_both() {
+    for (rollover, clear) in [(Some(false), true), (None, false), (Some(true), false)] {
+        let (world, _) = bar_on(Some(&horizontal(rollover)), (60.0, 40.0, 120.0), 60.0, 1.0);
+        let found = first_turns(&world);
+        // The step that the text names does not make the other way read.
+        let more = "state it in the machine file. With each rate stated the work is still not read on the other way round of table B, not the posted one (if the control always turns B the posted way, state rollover false and the travel for B in the machine file)";
+        let refused = matches!(found.as_slice(), [w] if w.contains("cannot be judged: the machine states no rapid rate for Z and A and B") && w.contains(more));
+        assert!(if clear { found.is_empty() } else { refused }, "rollover {rollover:?}: {found:?}");
+        if !clear {
+            blocks(&world, "ftr-round");
+        }
+    }
 }

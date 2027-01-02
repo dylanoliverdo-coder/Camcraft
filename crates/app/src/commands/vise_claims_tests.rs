@@ -318,17 +318,27 @@ fn the_width_is_the_one_between_the_jaws() {
     assert!(f.wide.is_some_and(|w| (w - 60.0).abs() < 1e-6) && f.seat.is_some(), "{f:?}");
 }
 
-/// Steel of a file that the user let into the side of the vise bed was in its space before: it
-/// is the user's own, and does not stop a raise. A block there is a hold of the seat check
-/// (#9674), and stops the raise by its name.
+/// Steel of a file that the user let into a jaw was in the space of the vise before: it is the
+/// user's own, and does not stop a raise. In the bed, steel of a file (#10164) and a block
+/// (#9674) are holds of the seat check, and each stops the raise by its name.
 #[test]
 fn what_shared_a_space_before_stops_nothing() {
-    let mut j = Job::new(Some("Setup1"), (100.0, 60.0));
-    let v = j.vise(&listed("125 mm"), VisePlacement::FitStock);
-    j.h.execute(&j.w, ImportModel::from_mesh("Stop", cube(Point3::new(70.0, -5.0, -40.0), Point3::new(80.0, 5.0, -30.0))));
-    j.h.execute(&j.w, crate::commands::TagFixture::new(&j.w, "Stop", j.setup).expect("a fixture"));
+    let let_in = |min: Point3, max: Point3| {
+        let mut j = Job::new(Some("Setup1"), (100.0, 60.0));
+        let v = j.vise(&listed("125 mm"), VisePlacement::FitStock);
+        j.h.execute(&j.w, ImportModel::from_mesh("Stop", cube(min, max)));
+        j.h.execute(&j.w, crate::commands::TagFixture::new(&j.w, "Stop", j.setup).expect("a fixture"));
+        (j, v)
+    };
+    let (mut j, v) = let_in(Point3::new(50.0, 35.0, 5.0), Point3::new(60.0, 45.0, 15.0));
     let moved = j.raise(&v, 5.0);
     assert!(moved.contains(&v) && !moved.contains(&"Stop".to_owned()) && j.fact(&v).seat.is_some(), "{moved:?}");
+
+    let (j, v) = let_in(Point3::new(70.0, -5.0, -40.0), Point3::new(80.0, 5.0, -30.0));
+    let was = j.file();
+    let why = RaiseInVise::new(&j.w, j.setup, &v, 5.0).err().expect("a file in the bed").to_string();
+    assert!(why.contains("the fixture 'Stop' stands 10.000 mm in the bed of the vise"), "{why}");
+    assert_eq!(j.file(), was);
 
     let mut j = Job::new(Some("Setup1"), (100.0, 60.0));
     let v = j.vise(&listed("125 mm"), VisePlacement::FitStock);

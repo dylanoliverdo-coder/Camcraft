@@ -55,7 +55,7 @@ impl OpTime {
 /// per-frame caller walks each path's moves once, not once a frame.
 #[must_use]
 pub fn cached(world: &World, e: &Entity) -> Option<OpTime> {
-    let setup = model::operation_of(world, e).and_then(|op| op.setup);
+    let setup = model::stored_operation_of(world, e).and_then(|op| op.setup);
     crate::setup_mount::with_machine_of(world, setup.as_deref(), |machine| {
         let digest = crate::tool_list::rotary::machine_rotary_digest(machine);
         model::with_toolpath(world, e, |tp| crate::op_time_memo::of(tp, digest, |tp| tally(tp, machine)))

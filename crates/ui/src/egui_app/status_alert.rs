@@ -23,7 +23,7 @@ const REFUSAL_MARKS: [&str; 8] = [
 /// Does the status line carry a refusal? A command refused through the
 /// feedback path (its message IS the status), a gate note ("cannot …"),
 /// or one of the [`REFUSAL_MARKS`] phrasings.
-pub(super) fn is_alert(state: &State) -> bool {
+pub(crate) fn is_alert(state: &State) -> bool {
     let s = state.status.as_str();
     if s.is_empty() {
         return false;

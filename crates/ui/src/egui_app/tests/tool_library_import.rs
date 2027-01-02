@@ -219,3 +219,33 @@ fn a_hurco_export_refuses_a_drawn_holder_and_names_the_tool_on_the_status_line()
     assert!(!tcm.exists(), "a refused export writes no file");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// #9469: the status line of an export names a tool that the file makes
+/// another kind of, and has no more to say for the other tools.
+#[test]
+fn an_export_names_a_spot_drill_that_the_file_writes_as_a_drill() {
+    let dir = temp_dir("spot-note");
+    let csv = dir.join("table.csv");
+    let write = |rows: &str| {
+        std::fs::write(
+            &csv,
+            format!("Mill Tool Table,2026-11-18 - v1,This must be the first row - do not edit\r\n\
+Tool number,Description,Z offset,Diameter,Z offset wear,Diameter wear,Max RPM\r\n{rows}"),
+        )
+        .expect("write csv");
+    };
+    let tcm = dir.join("out.TCM");
+    let mut state = State::new();
+    write("1,12 mm drill,0.0,12.0,0.0,0.0,0.0\r\n");
+    state.import_tool_library_from(&csv);
+    state.export_tool_library_to(&tcm);
+    assert_eq!(state.status.to_string(), format!("tool library written to {}", tcm.display()));
+    write("2,12 mm Spot Drill,0.0,12.0,0.0,0.0,0.0\r\n");
+    state.import_tool_library_from(&csv);
+    let status = state.status.to_string();
+    assert!(status.contains("'12 mm Spot Drill'") && status.contains("120 degrees is a guess"), "{status}");
+    state.export_tool_library_to(&tcm);
+    let status = state.status.to_string();
+    assert!(status.contains("'12 mm Spot Drill'") && status.contains("written as a drill"), "{status}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

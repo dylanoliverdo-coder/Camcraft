@@ -90,7 +90,17 @@ fn searched_row<R>(ui: &mut Ui, label: &str, tip: Option<&str>, add: impl FnOnce
     row_named(ui, label, label, tip, add)
 }
 
+/// The help of a label that stands on nearly each operation page, where the row gives none.
+fn common_help(label: &str) -> Option<&'static str> {
+    match label {
+        "Feed" | "Cutting feed" => Some("How fast the tool moves along its cut."),
+        "Plunge feed" => Some("How fast the tool moves down into the material."),
+        _ => None,
+    }
+}
+
 fn row_named<R>(ui: &mut Ui, label: &str, name: &str, tip: Option<&str>, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let tip = tip.or_else(|| common_help(label));
     let w = super::card::label_width(ui, label, column(ui, CTRL_W));
     let found = super::field_find::take(ui.ctx(), name);
     super::field_ring::want_focus(ui, found);
@@ -151,6 +161,14 @@ pub fn hint(ui: &mut Ui, help: &str) {
     if !kit_row::hint_last_row(ui, help) {
         ui.label(RichText::new(help).small().weak());
     }
+}
+
+/// The result line "= text" under the row above, in the column of the fields: a fact that follows from it. It wraps.
+pub fn result(ui: &mut Ui, text: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(super::card::label_width(ui, "", column(ui, CTRL_W)) + label_gap());
+        ui.add(Label::new(RichText::new(format!("= {text}")).small().weak()).wrap());
+    });
 }
 
 /// A dimmed caption under a row - the ONE consequence line a safety rule

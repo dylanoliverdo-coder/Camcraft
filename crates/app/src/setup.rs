@@ -210,7 +210,7 @@ pub fn operation_order(world: &World) -> Vec<(String, flecs_ecs::prelude::Entity
         .into_iter()
         .filter(|(_, e)| model::is_operation(world, e))
         .map(|(n, e)| {
-            let declared = model::operation_of(world, &e).and_then(|o| o.setup);
+            let declared = model::stored_operation_of(world, &e).and_then(|o| o.setup);
             let position = model::operation_meta_of(world, &e).order.unwrap_or(u32::MAX);
             (rank(&order, declared.as_deref()), position, n, e)
         })

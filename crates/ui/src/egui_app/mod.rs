@@ -44,7 +44,7 @@ mod debug_info;
 pub(crate) mod operation_graph; // #7534: the Operation graph dock panel (View > Panels).
 mod report; // #1696: the Report door - the new-issue form window and its screenshot.
 mod report_scrub; // #2744: the shared report names each path by its last component only.
-mod status_alert;
+pub(crate) mod status_alert;
 mod stock_info;
 mod browser_open;
 mod donate;
@@ -349,6 +349,7 @@ pub(crate) mod shell_web;
 // #31: the 3D pass and repaint law both shells share.
 pub(crate) mod scene_gate;
 pub(crate) mod view_pass;
+pub(crate) mod sheet_stand;
 // #5354: the view under the cards - the visible view's lens in the ground.
 pub(crate) mod view_lens;
 // pub past egui_app from M6.1 C: the switcher's resolution seam

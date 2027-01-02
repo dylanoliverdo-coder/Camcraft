@@ -27,6 +27,8 @@ pub struct StatusReasons {
     by_area: BTreeMap<&'static str, String>,
     default_machine: RefCell<DefaultMachineNotices>,
     post_warning: Option<(crate::post_job::Stamp, Option<std::path::PathBuf>)>,
+    /// #9469: the spot drills whose point angle is a guess.
+    pub(crate) guessed_angles: crate::guessed_angles::GuessedAngles,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -93,13 +95,14 @@ impl DefaultMachineNotices {
 pub(crate) enum ReasonId {
     Area(&'static str),
     DefaultMachine(u64),
+    GuessedAngles,
 }
 
 impl ReasonId {
     pub(crate) fn area(&self) -> Option<&'static str> {
         match self {
             Self::Area(area) => Some(area),
-            Self::DefaultMachine(_) => None,
+            Self::DefaultMachine(_) | Self::GuessedAngles => None,
         }
     }
 }
@@ -133,6 +136,7 @@ impl StatusReasons {
         self.by_area.retain(|area, _| !Self::DOCUMENT_AREAS.contains(area));
         *self.default_machine.get_mut() = DefaultMachineNotices::default();
         self.post_warning = None;
+        self.guessed_angles = Default::default();
     }
 }
 
@@ -179,6 +183,7 @@ impl State {
     pub(crate) fn dismiss_reason(&mut self, id: ReasonId) {
         match id {
             ReasonId::Area(area) => self.clear_reason(area),
+            ReasonId::GuessedAngles => self.issues_view.reasons.guessed_angles = Default::default(),
             ReasonId::DefaultMachine(event) => {
                 self.issues_view.reasons.default_machine.get_mut().entries.remove(&event);
             }

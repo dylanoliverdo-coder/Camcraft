@@ -124,7 +124,8 @@ skill and this layer disagree, this layer is correct.
      heavy step where "Heavy lanes at review" gives it one (**Review
      tier**). A gate of **Quick gate takeover** counts as the author's
      quick gate. Each PR that merges to `main` outside a train also has a
-     green **Wide run** on its final head.
+     green **Wide run** on its final head, unless its **Test class** is
+     `SMALL`.
   5. Its kind can merge now (**When PRs merge**). These merges wait:
      - A PR with a new dependency, a `build.rs`, a `.cargo/` directory at
        any depth, a toolchain file or a scripts change carries
@@ -398,6 +399,8 @@ skill and this layer disagree, this layer is correct.
   merge one by one, as **Merge batches are small** and **Refresh only at
   merge time** say.
   - One **Wide run** is made on the head of each train, before the merge.
+    A train whose riders are all `SMALL` gets the **SMALL steps** on its
+    head in place of it (**Test class**).
     No other suite runs on a train: each rider has its counted review, and
     the post-merge run tests the train on `main`.
   - A train gives a rider no right. Each rule of "Merge law" stays for each
@@ -463,8 +466,8 @@ skill and this layer disagree, this layer is correct.
   origin/main` (**Wide plan**), one time, on the exact head of the train.
   - The builder of the train runs it, or orders an agent to run it, on a
     free runner or host (**The host decides its builds**).
-  - Each PR that merges to `main` outside a train gets the same run on its
-    final head, before its merge: one by one, in a batch, or a breaking PR
+  - Each PR that merges to `main` outside a train, and is not `SMALL`
+    (**Test class**), gets the same run on its final head, before its merge: one by one, in a batch, or a breaking PR
     alone, of each level. Its author runs it, or the agent of a **Quick
     gate takeover**, or an agent that the merger orders. A later head
     needs a new run.
@@ -500,7 +503,8 @@ skill and this layer disagree, this layer is correct.
      and the targeted heavy step of each `P1` rider that "Heavy lanes at
      review" gives one. Each step runs one time, on the train head. The
      named mutation stays in the review of each rider.
-  5. The record of the **Wide run** on the train head, green. The agent
+  5. The record of the **Wide run** on the train head, green (for a train
+     with only `SMALL` riders: of the **SMALL steps** on the train head). The agent
      reads it and does not run it again.
   - The check runs no other test. "Not run" is never a pass for a row.
   - A finding against a rider is a change request on that PR (**An open

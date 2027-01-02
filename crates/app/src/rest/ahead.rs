@@ -115,11 +115,22 @@ fn collect(world: &World, name: &str, with_moves: bool, include_off: bool, keep:
     else {
         return Vec::new();
     };
+    read_each(world, &ops[..self_ix], name, with_moves, include_off, keep)
+}
+
+/// The cut of `name` itself, as an operation after it would count on it, with its moves (#10179).
+pub(super) fn itself(world: &World, name: &str) -> Option<Ahead> {
+    let own: Vec<_> = crate::setup::operation_order(world).into_iter().filter(|(n, _)| n == name).collect();
+    read_each(world, &own, name, true, true, |_| true).pop()
+}
+
+fn read_each(world: &World, ops: &[(String, flecs_ecs::prelude::Entity)], name: &str, with_moves: bool, include_off: bool, keep: impl Fn(&Option<String>) -> bool) -> Vec<Ahead> {
     // #9101: a member of a pattern folder with copy 1 off is posted at the
     // other copies only. Its cached moves are at copy 1, so they prove no air.
-    let off = if include_off { std::collections::HashSet::new() } else { crate::pattern_folder::off_their_place(world, Some(name)) };
-    let mut out = Vec::with_capacity(self_ix);
-    for (n, e) in &ops[..self_ix] {
+    let reader = (!super::alone::off_is_off()).then_some(name);
+    let off = if include_off { std::collections::HashSet::new() } else { crate::pattern_folder::off_their_place(world, reader) };
+    let mut out = Vec::with_capacity(ops.len());
+    for (n, e) in ops {
         let Some(op) = model::operation_of(world, e) else {
             continue; // in the operation list; lost a beat later
         };

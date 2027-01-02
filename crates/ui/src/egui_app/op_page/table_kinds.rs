@@ -15,7 +15,7 @@ pub(super) static FACE: &[Group] = &[
         controls: &[
             on(Field::Tool, "Tool"),
             on(Field::Coolant, "Coolant"),
-            on(Field::Spindle, "Operation spindle speed"),
+            on(Field::Spindle, "Spindle speed"),
             param("feed", "Feed"),
             param("plunge_feed", "Plunge feed"),
             param("climb", "Climb milling"),
@@ -58,14 +58,14 @@ pub(super) static FACE: &[Group] = &[
 ];
 
 /// The 2D Pocket (flow slice 14): the entry, the links and the start and
-/// exit (not taken: the planner places them) on Entry and exit.
+/// exit points (#3325: typed or picked) on Entry and exit.
 pub(super) static POCKET: &[Group] = &[
     Group {
         id: GroupId::Tool,
         controls: &[
             on(Field::Tool, "Tool"),
             on(Field::Coolant, "Coolant"),
-            on(Field::Spindle, "Operation spindle speed"),
+            on(Field::Spindle, "Spindle speed"),
             param("feed", "Feed"),
             param("plunge_feed", "Plunge feed"),
             param("climb", "Climb milling"),
@@ -134,7 +134,7 @@ pub(super) static DRILL: &[Group] = &[
         controls: &[
             on(Field::Tool, "Tool"),
             on(Field::Coolant, "Coolant"),
-            on(Field::Spindle, "Operation spindle speed"),
+            on(Field::Spindle, "Spindle speed"),
             param("feed", "Feed"),
             param("plunge_feed", "Feed"),
         ],
@@ -182,7 +182,7 @@ pub(super) static ADAPTIVE: &[Group] = &[
         controls: &[
             on(Field::Tool, "Tool"),
             on(Field::Coolant, "Coolant"),
-            on(Field::Spindle, "Operation spindle speed"),
+            on(Field::Spindle, "Spindle speed"),
             param("feed", "Feed"),
             param("plunge_feed", "Plunge feed"),
             param("climb", "Climb milling"),

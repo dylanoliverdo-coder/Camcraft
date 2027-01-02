@@ -20,7 +20,7 @@ use camcraft_app::machining2d::{PassStart, entry_advice};
 use camcraft_app::machining3d::Entry3D;
 use camcraft_app::units::Unit;
 
-use super::approach_page::{arm_fields, arm_fields_as, engagement_group, feed_start_group, feeds_group, plunge_group};
+use super::approach_page::{RAMP_AUTO, arm_fields, arm_fields_as, engagement_group, feed_start_group, feeds_group, plunge_group};
 use super::fields::{combo, num, num_unit};
 use super::layout::{auto_value, check_row, consequence, group, hint, prop_row, prop_row_hint};
 
@@ -140,11 +140,15 @@ fn entry_group(ui: &mut Ui, u: Unit, tag: &str, entry: &mut Entry3D, helix_radiu
     if let Some(advice) = entry_advice(start, *entry) {
         consequence(ui, advice);
     }
-    if *entry == Entry3D::Helix {
+    // #10184: in the 3D roughs a helix stands in for a Ramp with no angle, and
+    // the refusal names this field.
+    let stands_in =
+        matches!(tag, "p3" | "ma") && *entry == Entry3D::Ramp && !links.approach.ramp_zigs();
+    if *entry == Entry3D::Helix || stands_in {
         prop_row(ui, "Helix radius", |ui| num(ui, u, helix_radius));
     }
     // #7479: on the wrap an unset ramp angle zig-zags (`developed_entry`).
-    let ramp_auto = if tag == "ro" { "zig-zag at the level-to-level ramp angle" } else { "one straight chord" };
+    let ramp_auto = if tag == "ro" { "zig-zag at the level-to-level ramp angle" } else { RAMP_AUTO };
     arm_fields_as(ui, u, *entry, &mut links.approach, ramp_auto);
 }
 

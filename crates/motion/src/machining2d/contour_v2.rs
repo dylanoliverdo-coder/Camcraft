@@ -317,6 +317,7 @@ pub struct ContourJob<'a> {
 /// leads, each entry proved in cleared material (#8183). The links between the
 /// laps and the levels are those of `cp`, each proved (`links::link`, #7781).
 pub fn contour_v2(cp: &ContourParams, job: ContourJob<'_>) -> Result<Toolpath, GenError> {
+    crate::machining2d::v2_shared::camcraft_only(V2_CONTOUR)?;
     cp.validate()?;
     let (lead, blend) = supported(cp)?;
     let selection = geometry(selection_of_area(job.walls))?;

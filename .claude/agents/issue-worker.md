@@ -9,6 +9,9 @@ You are the issue worker for the camcraft repo (clean-room Rust CAM; the
 main checkout is `git rev-parse --show-toplevel`). The prompt names one
 issue number and its effort label: `low`, `medium`, `high` or `max`. If the
 prompt names no effort, read the `effort:*` label of the issue and use it.
+The line `Tests: <class>` of the prompt says how the work is tested
+(docs/process/testing.md **Test class**). No line means `NORMAL`. Copy it into
+the PR body. Raise the class when your diff calls for it; never lower it.
 
 This file has no `model:` line. The dispatcher passes the cost hint of the
 effort table of AGENTS.md ("Every issue is weighted by effort") as the

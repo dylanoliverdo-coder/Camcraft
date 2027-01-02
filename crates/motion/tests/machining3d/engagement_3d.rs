@@ -137,6 +137,13 @@ fn the_offset_shell_slows_whole_chords_never_less_than_a_diameter() {
     // of at most the tool radius - each slowed whole (conservative).
     let facets = box_facets([-20.0, -20.0, -20.0], [20.0, 20.0, -10.0]);
     let footprint = rect(-20.0, -20.0, 20.0, 20.0);
+    // The ramp states its angle: with none, this shell's pass start in the
+    // stock is refused (#10184).
+    let p3 = |entry, strategy, limit| {
+        let mut p = p3(entry, strategy, limit);
+        p.links.approach.ramp_angle = 3.0;
+        p
+    };
     for entry in [Entry3D::Helix, Entry3D::Plunge, Entry3D::Ramp] {
         let on = pocket3d_offset(&facets, &footprint, &p3(entry, PocketStrategy::Zigzag, 0.5)).expect("shell");
         let lv = levels(&on);

@@ -20,9 +20,10 @@
 //! `margin` from every point of B. The proof needs nothing from the
 //! simplex arithmetic: rounding or a degenerate simplex there can only
 //! slow the search or end it early, and an unfinished search answers
-//! "not separated" (a hit). The supports below are exact for the shapes
-//! they name, so the bound is exact up to float dust far below
-//! `FIXTURE_HIT_TOL`.
+//! "not separated" (a hit). The proof does need the support points: each
+//! one below is a point of its shape, and no point of the shape lies
+//! farther along `d` than [`Support::dust`]. The proof takes that dust off
+//! the gap, so rounding never makes a gap (#9941).
 
 pub(super) type V = [f64; 3];
 
@@ -54,6 +55,22 @@ pub(super) fn neg(a: V) -> V {
 /// farthest along `d`.
 pub(super) trait Support {
     fn support(&self, d: V) -> V;
+    /// The most that rounding can put a support point behind the farthest
+    /// point of the shape along `d`, and the reading of its place, mm.
+    fn dust(&self) -> f64;
+}
+
+/// Rounding of a support point and of its product with a direction, for
+/// each mm of its coordinates: some ten operations of one half unit.
+const ROUNDING: f64 = 64.0 * f64::EPSILON;
+
+/// A direction nearer to the tool axis than this (the sine) has no radial
+/// part that can be read: it is rounding. Left out, the support point lies
+/// less than this times the radius behind the farthest point.
+const ON_AXIS: f64 = 1e-12;
+
+fn size(p: V) -> f64 {
+    p[0].abs() + p[1].abs() + p[2].abs()
 }
 
 /// A tool band swept along a straight tip segment: the cylinder of
@@ -92,27 +109,37 @@ impl Support for SweptBand {
         }
         let da = dot(d, self.a);
         p = add(p, scale(self.a, if da > 0.0 { self.hi } else { self.lo }));
-        // The disc's support: `d` with its axial part removed, scaled
-        // to the radius (none when `d` runs along the axis).
-        let perp = sub(d, scale(self.a, da));
-        let h = dot(perp, perp).sqrt();
-        if h > 0.0 && h.is_finite() {
-            p = add(p, scale(perp, self.r / h));
+        // The disc's support: the part of `d` square to the axis, scaled to
+        // the radius. The product with the axis comes last, so this part is
+        // square to the axis also where little of `d` is left. `d` less its
+        // axial part is not: near the axis that is rounding of any
+        // direction, and it took the point up to `r` along the axis (#9941).
+        let radial = cross(self.a, cross(d, self.a));
+        let h = dot(radial, radial).sqrt();
+        if h > ON_AXIS * dot(d, d).sqrt() && h.is_finite() {
+            p = add(p, scale(radial, self.r / h));
         }
         p
+    }
+
+    fn dust(&self) -> f64 {
+        let reach = size(self.p0) + size(self.p1) + self.lo.abs() + self.hi.abs() + self.r;
+        ON_AXIS * self.r + ROUNDING * reach
     }
 }
 
 impl SweptBand {
     /// The band's axis-aligned bounds: the parallelogram's corners
     /// (segment + axial segment), grown per axis by the disc's own
-    /// extent `r * sqrt(1 - a_k^2)`.
+    /// extent: `r` times the sine between the axis and `k`, read from the
+    /// other two parts of the axis (`sqrt(1 - a_k^2)` is zero for a lean
+    /// under 1e-8).
     pub(super) fn bounds(&self) -> (V, V) {
         let mut lo = [0.0; 3];
         let mut hi = [0.0; 3];
         for k in 0..3 {
             let (s0, s1) = (self.a[k] * self.lo, self.a[k] * self.hi);
-            let disc = self.r * (1.0 - self.a[k] * self.a[k]).max(0.0).sqrt();
+            let disc = self.r * self.a[(k + 1) % 3].hypot(self.a[(k + 2) % 3]);
             lo[k] = self.p0[k].min(self.p1[k]) + s0.min(s1) - disc;
             hi[k] = self.p0[k].max(self.p1[k]) + s0.max(s1) + disc;
         }
@@ -135,6 +162,10 @@ impl Support for Tri {
             c
         }
     }
+
+    fn dust(&self) -> f64 {
+        ROUNDING * self.0.iter().map(|p| size(*p)).sum::<f64>()
+    }
 }
 
 /// An axis-aligned box.
@@ -146,6 +177,10 @@ pub(super) struct Boxed {
 impl Support for Boxed {
     fn support(&self, d: V) -> V {
         [0, 1, 2].map(|k| if d[k] > 0.0 { self.hi[k] } else { self.lo[k] })
+    }
+
+    fn dust(&self) -> f64 {
+        ROUNDING * (size(self.lo) + size(self.hi))
     }
 }
 
@@ -159,6 +194,10 @@ const REL_EPS: f64 = 1e-12;
 /// overlapping, non-finite input, an exhausted search - is `false`.
 pub(super) fn separated(a: &impl Support, b: &impl Support, margin: f64) -> bool {
     let cso = |d: V| sub(a.support(d), b.support(neg(d)));
+    let past = margin.max(0.0) + a.dust() + b.dust();
+    if !(margin.is_finite() && past.is_finite()) {
+        return false;
+    }
     let mut v = cso([1.0, 0.0, 0.0]);
     let mut simplex: Vec<V> = Vec::with_capacity(4);
     for _ in 0..MAX_ITERS {
@@ -172,8 +211,8 @@ pub(super) fn separated(a: &impl Support, b: &impl Support, margin: f64) -> bool
             return false;
         }
         // The proof: the whole difference set lies past the plane
-        // x.v = w.v, which stands vw/|v| from the origin.
-        if vw > 0.0 && vw > margin * vv.sqrt() {
+        // x.v = w.v, which stands vw/|v| from the origin, less the dust.
+        if vw > 0.0 && vw > past * vv.sqrt() {
             return true;
         }
         if vv - vw <= REL_EPS * vv {
@@ -303,3 +342,7 @@ fn on_tetra(s: &mut Vec<V>) -> Option<V> {
     *s = keep;
     Some(p)
 }
+
+#[cfg(test)]
+#[path = "gjk_tests.rs"]
+mod tests;

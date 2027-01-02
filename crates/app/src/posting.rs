@@ -685,7 +685,7 @@ fn post_script_body_with(
 ) -> Result<Posted, Refusal> {
     // The one mount, its records and the blocking checks (#2074: shared
     // with the MCP document preview, so the two cannot disagree).
-    let preview::Gated { mount, records, not_judged, setup: mount_setup, mesh_judged, one_piece } = preview::gate(world, cps, label, post, extra)?;
+    let _fresh = crate::looked_up::fresh(); let preview::Gated { mount, records, not_judged, setup: mount_setup, mesh_judged, one_piece } = preview::gate(world, cps, label, post, extra)?;
     let machine = mount.machine;
     let id = document_program_id_for_setups(world, 1, &mount.setups)?;
     let opts = program_options_for_script(world, cps, post, mount_setup.as_deref(), extra)?;
@@ -893,7 +893,7 @@ pub fn verification_report(world: &World) -> GateReport {
 /// (an explicit script: the same for every op).
 #[must_use]
 pub fn verification_report_by(world: &World, voice: &dyn Fn(Option<&str>) -> post::dialect::ScriptVoice) -> GateReport {
-    use GateProblemKind as K;
+    let _fresh = crate::looked_up::fresh(); use GateProblemKind as K;
     let mut gate = GateReport::default();
     let joints = |declared: Option<&str>| voice(declared).joints; // #9846: whether that script writes the joints of the solver
 
@@ -1021,6 +1021,7 @@ pub fn verification_report_by(world: &World, voice: &dyn Fn(Option<&str>) -> pos
         pattern::not_judged(world),                       // #3012 the pattern copies
         crate::part_in_spindle::not_judged(world),        // #5722 the part-in-spindle contacts
         crate::fixture_struck::housing_not_judged(world), // #5775 a spindle housing
+        crate::operation::nose_not_judged(world),         // #10179 the spindle nose in a cut
         crate::operation::feed_rating::not_judged(world), // #2725 a hole op with no tool feed
         in_work.not_judged,                               // #9034 steel or work that is no closed mesh
     ]
@@ -1161,7 +1162,7 @@ pub(crate) fn join_streams(streams: Vec<(String, Vec<cnc::Record>)>) -> Vec<cnc:
 /// program order, cycle anchors local to the op - the unit one file per
 /// operation (#111) posts on its own, and [`stream_records`] joins.
 pub fn op_streams(world: &World) -> Result<Vec<(String, Vec<cnc::Record>)>, String> {
-    op_streams_by(world, true)
+    let _fresh = crate::looked_up::fresh(); op_streams_by(world, true)
 }
 
 /// [`op_streams`], with the setup-change stops (#1532) placed for files

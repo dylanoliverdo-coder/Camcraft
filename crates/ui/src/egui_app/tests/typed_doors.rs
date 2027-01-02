@@ -215,7 +215,7 @@ fn close_applies_the_typed_speed() {
     st.op_groups.show_only(kind, feeds);
     st.op_tab = feeds;
     h.run_steps(3);
-    let field = "Operation spindle speed";
+    let field = "Spindle speed";
     h.get_by_label(field).scroll_to_me();
     h.run_steps(3);
     h.get_by_label(field).click();

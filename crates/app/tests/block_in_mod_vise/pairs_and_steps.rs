@@ -94,7 +94,7 @@ fn steel_in_two_jaws_side_by_side_is_told_to_move() {
 }
 
 /// The fixed jaw of a second vise, 130 mm along the jaws from the first one.
-fn second_fixed_jaw(j: &mut Job) -> String {
+pub(super) fn second_fixed_jaw(j: &mut Job) -> String {
     let first = model::find_by_name(&j.world, &j.fixed).expect("the fixed jaw");
     let mut at = model::transform_of(&j.world, &first).expect("its place");
     at.pos.x += 130.0;

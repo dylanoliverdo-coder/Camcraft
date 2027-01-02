@@ -36,6 +36,7 @@ mod page_fit;
 mod plan_b;
 mod summary;
 pub(crate) mod table;
+mod tool_card;
 #[cfg(test)]
 pub(crate) use band::{Band, band as band_of};
 #[cfg(test)]
@@ -44,7 +45,7 @@ pub(crate) use menu::MENU_NAME;
 pub(crate) use plan_b::{GONE, feeds_warn};
 #[cfg(test)]
 pub(crate) use table::{names_of, summary_of as group_summary};
-use super::layout::{button, group, list_row, status_banner_located};
+use super::layout::{button, group, list_row, prop_grid, status_banner_located};
 use super::op_tabs::{SEC_FEEDS, SEC_GEO, SEC_LEADS, SEC_MACHINE, SEC_PASSES};
 use super::theme::Tokens;
 
@@ -64,6 +65,7 @@ const BAR_RESERVE: f32 = 112.0;
 const BAND: &str = "op_page";
 
 pub(super) fn operation_page(ui: &mut Ui, state: &mut State, name: &str, pal: &Tokens) {
+    let _frame = camcraft_app::looked_up::frame();
     let pane = ui.available_rect_before_wrap();
     state.sync_ops_ui();
     super::issues_card::refusal_field::pump(ui.ctx(), state, name); // #6442: a Show field click
@@ -159,7 +161,12 @@ fn draw_page(ui: &mut Ui, state: &mut State, name: &str, pal: &Tokens) {
         let fields = crate::frame_cost::span("ui/properties.op.fields");
         match title {
             Some(t) => {
-                group(ui, t, None, |ui| super::params_page::params_fields(ui, state, tab));
+                group(ui, t, None, |ui| {
+                    if tab == SEC_FEEDS {
+                        super::feeds_page::speed(ui, state, &target);
+                    }
+                    super::params_page::params_fields(ui, state, tab);
+                });
             }
             None => super::params_page::params_fields(ui, state, tab),
         }
@@ -185,7 +192,9 @@ fn draw_page(ui: &mut Ui, state: &mut State, name: &str, pal: &Tokens) {
         }
         if tab == SEC_FEEDS {
             // M13.2: material, edge, flutes and the suggestion.
-            super::feeds_page::cutting_group(ui, state, &target);
+            super::feeds_page::source(ui, state, &target);
+            prop_grid(ui, "op_coolant", |ui| header::coolant_row(ui, state, live.as_ref()));
+            super::feeds_page::rest(ui, state, &target);
         }
         if tab == SEC_GEO {
             // The Boundary group (M11.5): how far the area reaches, under

@@ -218,3 +218,48 @@ fn a_given_ramp_feed_keeps_the_power_refusal() {
         assert_eq!(problems.contains("Op: spindle power estimated"), refused, "{edit}: {problems}");
     }
 }
+
+/// #10022: second spindle-power reading (#7211) on already-cut stock. A 1 mm
+/// pocket cuts first, then a 2 mm pocket on a tool of F400 with a given ramp
+/// feed of 1200: the second reading must still use `for_one_feed` (1200), not
+/// the lowered cutting feed (400).
+#[test]
+fn second_power_reading_keeps_refusal_for_given_ramp_feed() {
+    let weak = |kw: f64| Machine { model: "Weak".into(), spindle_power: Some(kw), ..Default::default() };
+    let depth = |v: f64| json!({ "reference": "top_of_stock", "offset": v });
+    let mut d = Doc::new(tool(4000.0, 400.0, &[]), STEEL);
+    d.add(index("2D Pocket")).expect("Op");
+    d.h.execute(&d.w, EditOperationParams::with_params_patch(&d.w, "Op", &json!({ "top_z": depth(0.0), "bottom_z": depth(-1.0) })).expect("Op1 heights"));
+    d.h.execute(&d.w, GenerateOperation::new(&d.w, "Op").expect("generate Op1"));
+
+    let op2_params = camcraft_app::operation::seed_params(index("2D Pocket"));
+    let cmd = camcraft_app::commands::WithOpenFeeds::new(
+        camcraft_app::commands::CreateOperation::new(&d.w, "Op2", "T", camcraft_app::operation::SrcRef::Stock, op2_params).expect("Op2"),
+        "Op2",
+        OpenFeeds::BOTH,
+    );
+    d.h.execute(&d.w, cmd);
+    let heights = json!({ "top_z": depth(0.0), "bottom_z": depth(-2.0) });
+    let ramp = json!({ "links": { "approach": { "ramp_feed": 1200.0 } } });
+    for patch in [heights, ramp] {
+        d.h.execute(&d.w, EditOperationParams::with_params_patch(&d.w, "Op2", &patch).expect("edit Op2"));
+    }
+    d.h.execute(&d.w, GenerateOperation::new(&d.w, "Op2").expect("generate Op2"));
+    let e2 = model::find_by_name(&d.w, "Op2").expect("Op2");
+    let op2_run = model::operation_of(&d.w, &e2).expect("Op2 run");
+    let cache2 = model::toolpath_of(&d.w, &e2).expect("Op2 cache");
+    let params_hi = open_feeds::for_one_feed(&d.w, &e2, &op2_run);
+    let nom_hi = cutting::power_of_rpm(&params_hi, &d.tool(), WorkMaterial::MildSteel, 4000.0).expect("nominal").kw;
+    let bite = camcraft_app::cutting_bite::bitten(&d.w, "Op2", &op2_run, &d.tool(), &cache2.path.moves).expect("bite from Op1");
+    let bit_hi = camcraft_app::cutting_bite::power_bitten(&params_hi, &d.tool(), WorkMaterial::MildSteel, 4000.0, bite).expect("bitten hi").kw;
+    let bit_lo = camcraft_app::cutting_bite::power_bitten(&op2_run.params, &d.tool(), WorkMaterial::MildSteel, 4000.0, bite).expect("bitten lo").kw;
+    assert!(bit_hi < nom_hi && bit_lo < bit_hi, "expected bit_lo ({bit_lo:.3}) < bit_hi ({bit_hi:.3}) < nom_hi ({nom_hi:.3})");
+
+    let limit = 0.5 * (bit_lo + bit_hi);
+    d.h.execute(&d.w, LoadMachine::new(&d.w, "weak.mch".into(), Some(weak(limit))).expect("machine"));
+    let problems = posting::verification_report(&d.w).problems.join(" / ");
+    assert!(
+        problems.contains("Op2: spindle power estimated"),
+        "expected second power reading to keep refusal for Op2 ramp feed 1200 (limit {limit:.3}, bit_lo {bit_lo:.3}, bit_hi {bit_hi:.3}), got: {problems}"
+    );
+}

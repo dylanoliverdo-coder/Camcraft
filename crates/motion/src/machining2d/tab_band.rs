@@ -88,6 +88,8 @@ pub(super) fn band_fits(
                     keep_off(ring, fit, &cores, picked, p, legal);
                 }
                 super::tab_above::fit_under(band, lad.ring(li), ring, fit, picked, p, |z| is_tabbed(p, z));
+                #[cfg(test)]
+                reach_tests::probe(ring, fit, &off, p, legal);
             }
         }
     }
@@ -331,3 +333,7 @@ fn nearest(ring: &Ring, keeps: &[(f64, f64)], cores: &[Vec<Point2>], p: &Contour
 #[cfg(test)]
 #[path = "tab_band_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tab_band_reach_tests.rs"]
+mod reach_tests;

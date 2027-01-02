@@ -53,6 +53,8 @@ mod bodies;
 mod faces;
 #[path = "held_stock_memo.rs"]
 mod memo;
+#[path = "held_stock_near.rs"]
+mod near;
 #[path = "held_stock_piece.rs"]
 mod piece;
 #[path = "held_stock_uncut.rs"]
@@ -83,6 +85,8 @@ pub(crate) struct Kept {
     cut: bool,
     /// An uncut stock in one piece: its own surface.
     whole: Option<Uncut>,
+    /// An uncut stock of more pieces in its columns whose closed surface is one body.
+    one_body: Option<Uncut>,
 }
 
 /// The stock that a setup takes over from the setups before it.

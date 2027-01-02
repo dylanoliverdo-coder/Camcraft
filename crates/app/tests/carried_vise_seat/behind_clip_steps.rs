@@ -139,7 +139,8 @@ fn another_machine_of_the_document_asks_again() {
     let cmd = fit3(&world).expect("fits");
     let vise = cmd.name().to_owned();
     h.execute(&world, cmd);
-    h.execute(&world, ImportModel::from_mesh("My vise", cube(Point3::new(-40.0, 90.0, -60.0), Point3::new(40.0, 99.0, 0.0))));
+    // Behind the vise, whose bed ends at Y123.57: a file in the bed is held (#10164).
+    h.execute(&world, ImportModel::from_mesh("My vise", cube(Point3::new(-40.0, 130.0, -60.0), Point3::new(40.0, 139.0, 0.0))));
     h.execute(&world, TagFixture::new(&world, "My vise", Some("Setup3")).expect("a fixture"));
     let of = |name: &str| seat_check::findings(&world).into_iter().filter(|f| f.fixture == name).collect::<Vec<_>>();
     assert!(of(&vise).is_empty() && of("My vise").len() == 1);

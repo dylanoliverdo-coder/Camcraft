@@ -76,3 +76,29 @@ macro_rules! crossing {
 pub(super) const CROSSING: &str = concat!(crossing!(), on_auto!(), " ", frame!());
 pub(super) const CROSSING_PLASMA: &str = concat!(crossing!(), together_plasma!(), " ", frame!());
 pub(super) const CROSSING_CHAMFER: &str = concat!(crossing!(), frame!());
+
+/// An outline that is only a HATCH is no contour, so no cut knows it (#10168).
+macro_rules! hatch {
+    () => {
+        "Draw each outline of the part as lines and delete the HATCH"
+    };
+}
+
+/// For a chain whose outline can be a HATCH only. It has the trap of an open contour: with a stated
+/// side, a lead can go through the outline that is not drawn. The three others have their own text.
+pub(super) const HATCH: &str = concat!(
+    hatch!(),
+    ". ",
+    on_auto!(),
+    " A side that you choose is no safe way out while an outline is only a HATCH: the cut keeps clear of the closed contours of \
+     the drawing, but it can go through that outline. ",
+    frame!()
+);
+pub(super) const HATCH_PLASMA: &str = concat!(hatch!(), ". ", together_plasma!(), " ", frame!());
+pub(super) const HATCH_CHAMFER: &str = concat!(
+    hatch!(),
+    ", or pick the outlines and the holes in two operations \
+     (Outside for the outlines and the islands that stay, Inside for the holes). ",
+    frame!()
+);
+pub(super) const HATCH_LASER: &str = concat!(hatch!(), ". A laser profile has no side for one chain. ", frame!());

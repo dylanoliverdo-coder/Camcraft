@@ -226,6 +226,13 @@ impl Approach {
         self.ramp_angle > 0.0
     }
 
+    /// The angle (degrees) of a ramp along the first cut: the entry's own,
+    /// or the default ramp angle when it sets none (#5612, #10184).
+    #[must_use]
+    pub fn ramp_angle_or_default(&self) -> f64 {
+        if self.ramp_zigs() { self.ramp_angle } else { crate::links::DEFAULT_RAMP_ANGLE }
+    }
+
     /// The point a ramp chord `leg -> e` starts at under the leg limit:
     /// `leg` itself, or the point `ramp_max_len` back from `e` along the
     /// chord (a sub-segment of the proved chord - proved with it).

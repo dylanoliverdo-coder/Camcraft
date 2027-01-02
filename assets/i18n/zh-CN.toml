@@ -1049,7 +1049,7 @@
 "Rotary centerline" = "回转轴中心线"
 "Set WCS from features" = "从特征设置 WCS"
 "Sheet job" = "板材任务"
-"Show work envelope" = "显示工作范围"
+"Work envelope" = "工作范围"
 "Spiral: a spiral out of the entry bore, then passes that hold the optimal load. Trochoidal: loops along the region's medial line, kept inside the region; the optimal load is the most the loops advance a turn" = "螺旋：从进入孔向外螺旋，随后以保持最佳负载的走刀进行。摆线：沿区域中线环绕，保持在区域内；最佳负载即每圈前进的最大量"
 "Start point" = "起点"
 "The wireframe modes do not draw this. Select a shaded mode." = "线框模式不绘制此项。请选择着色模式。"

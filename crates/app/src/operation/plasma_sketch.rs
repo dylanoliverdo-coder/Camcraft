@@ -143,7 +143,9 @@ pub(super) fn validate_plan(plan: &SketchPlasmaPlan, control_comp: bool) -> Resu
             && let Some(why) = &item.auto_role_err
         {
             return Err(GenError::Invalid(
-                why.replace(dxf_way_out::CONTOUR, dxf_way_out::PLASMA).replace(dxf_way_out::CROSSING, dxf_way_out::CROSSING_PLASMA),
+                why.replace(dxf_way_out::CONTOUR, dxf_way_out::PLASMA)
+                    .replace(dxf_way_out::HATCH, dxf_way_out::HATCH_PLASMA)
+                    .replace(dxf_way_out::CROSSING, dxf_way_out::CROSSING_PLASMA),
             ));
         }
     }

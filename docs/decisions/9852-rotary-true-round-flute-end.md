@@ -54,8 +54,11 @@ not see, stock that the shank meets.
 
 **Not changed.** The field reads its rays at the middle of each cell (0.25 mm), as
 before. The module text of `verify::rotary` has the size of that error, for a round
-and for an edge of a mesh. #7667 and #9853 change the same law and come after this
-change.
+and for an edge of a mesh. The end of a round standing across the rotary axis can
+read up to `c / 2` too small, and the cell `c` grows on a large stock (at R 150,
+0.150 mm deep can read clear). Each rotary operation is still judged from the whole
+setup stock rather than subtracting material cut by an earlier operation (#9989).
+#7667 and #9853 change the same law and come after this change.
 
 **Cost to change.** Small and local: one shape in `rotary_geom.rs`, one reading in
 `rotary_field.rs`, one parameter of `rotary_into`, one stamp module.

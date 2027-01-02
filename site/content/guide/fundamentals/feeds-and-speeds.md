@@ -52,9 +52,12 @@ needs a lower speed. Lighter radial engagement is usually the first change.
 
 On an operation's **Feeds** tab:
 
-- **Spindle speed** is shown and editable as rpm, or as surface speed
-  through the tool's diameter: m/min in a millimetre document, surface
-  feet per minute (SFM) in an inch one. The speed lives on the tool.
+- **Spindle speed** is the speed that the program gets. "(tool)" behind the
+  number says that it is the one of the tool for the material of the stock. A
+  number that you type is for this operation only, and its feed stays as it
+  is; **Clear** goes back to the speed of the tool. To change that one, use
+  the tool library. Click **rpm** beside the number to type a surface speed: m/min
+  in a millimetre document, surface feet per minute (SFM) in an inch one.
 - **Feed** and **Plunge feed** are separate numbers on the operation.
 - A new milling operation takes its feed from its tool: the cutting-data row for
   the material of the stock, else the feed that the tool states, 1200 mm/min at

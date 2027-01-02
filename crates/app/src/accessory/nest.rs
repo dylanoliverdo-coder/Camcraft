@@ -200,7 +200,7 @@ impl Nest {
     }
 
     /// The jaw's top less the nest: what stands from the nest floor up.
-    fn top(&self, what: &str, width: f64, thickness: f64) -> Result<Region, String> {
+    pub(crate) fn top(&self, what: &str, width: f64, thickness: f64) -> Result<Region, String> {
         let bad = |e| format!("{what} nest: {e}");
         let hw = 0.5 * width;
         let corners = [(-hw, 0.0), (hw, 0.0), (hw, thickness), (-hw, thickness)];

@@ -28,6 +28,8 @@ use camcraft_app::tools::catalog;
 use camcraft_app::world::new_world;
 use camcraft_app::{plate, posting, project};
 
+#[path = "block_in_mod_vise/clamps_jaws_and_subplates.rs"]
+mod clamps_jaws_and_subplates;
 #[path = "block_in_mod_vise/pairs_and_steps.rs"]
 mod pairs_and_steps;
 #[path = "block_in_mod_vise/stocks_and_shapes.rs"]

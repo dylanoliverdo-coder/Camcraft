@@ -85,6 +85,7 @@ fn refuse_cut_short<T>(name: &str, result: Result<T, CommandError>) -> Result<T,
 }
 
 pub(super) fn stage_generation(world: &World, name: &str) -> Result<Staged, CommandError> {
+    let _fresh = crate::looked_up::fresh();
     let Some(entity) = model::find_by_name(world, name) else {
         return Err(CommandError::NotFound(name.to_string()));
     };
@@ -203,6 +204,7 @@ impl GenerateOperation {
     /// the one check that reads more than this operation.
     #[must_use]
     pub fn still_current(&self, world: &World) -> bool {
+        let _fresh = crate::looked_up::fresh();
         model::find_by_name(world, &self.name).is_some_and(|e| {
             e == self.entity
                 && model::operation_of(world, &e).is_some_and(|op| {

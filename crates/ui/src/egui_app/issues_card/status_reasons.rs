@@ -33,6 +33,14 @@ pub(crate) fn rows(state: &State) -> Vec<IssueRow> {
         };
         IssueRow { level, cause: notice.message(), fix: Fix::Dismiss(ReasonId::DefaultMachine(id)), op: None, say: Default::default() }
     }));
+    // #9469: the spot drills of a tool table whose point angle is a guess.
+    out.extend(state.issues_view.reasons.guessed_angles.warning(&state.world).map(|cause| IssueRow {
+        level: Level::Review,
+        cause,
+        fix: Fix::Dismiss(ReasonId::GuessedAngles),
+        op: None,
+        say: Default::default(),
+    }));
     // #6300 slice B3: the open EDM operation page's refusals.
     out.extend(super::edm_reasons::rows(state));
     out

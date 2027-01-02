@@ -68,9 +68,10 @@ impl Compensation {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Approach {
     // --- B: entry shapes ---
-    /// Maximum descent angle (degrees) of the entry Ramp; `0` keeps the
-    /// one straight chord every pre-M11.3 ramp posted. Set, the ramp
-    /// zig-zags along the first cut at no more than this angle.
+    /// Maximum descent angle (degrees) of the entry Ramp: the ramp zig-zags
+    /// along the first cut at no more than this angle. `0` sets none: the
+    /// pockets then go down at the default ramp angle or less
+    /// (`links::DEFAULT_RAMP_ANGLE`; #5612 in 2-D, #10184 in 3-D).
     pub ramp_angle: f64,
     /// Longest leg (mm, XY) of any ramp - the chord or each zig-zag leg;
     /// `0` is no limit.
@@ -263,6 +264,11 @@ pub const CENTER_CUT_REFUSAL: &str = "entry refused: the tool is not centre-cutt
 pub const RAMP_ENTRY_REFUSAL: &str =
     "entry refused: no ramp at the default ramp angle and no helix fits; try a smaller helix radius or another entry";
 
+/// The first words of [`RAMP_ENTRY_REFUSAL`], which 2-D and 3-D share. The
+/// 3-D ladder puts its own way out behind them (`machining3d::descent_ramp`):
+/// there "another entry" leads to the dive that was refused (#10184).
+pub const NO_RAMP_NO_HELIX: &str = "entry refused: no ramp at the default ramp angle and no helix fits";
+
 /// A low return crossed an earlier feed and has no proved rapid landing.
 pub const MICROLIFT_REFUSAL: &str = "entry refused: a crossing microlift has no proved rapid landing; use another entry or pocket strategy";
 
@@ -309,7 +315,7 @@ pub fn refusal(path: &crate::cl::Toolpath) -> Option<String> {
             [
                 CENTER_CUT_REFUSAL,
                 MICROLIFT_REFUSAL,
-                RAMP_ENTRY_REFUSAL,
+                NO_RAMP_NO_HELIX,
                 AIR_ENTRY_REFUSAL,
                 OUTSIDE_AIR_REFUSAL,
                 PREDRILLED_ONLY_REFUSAL,

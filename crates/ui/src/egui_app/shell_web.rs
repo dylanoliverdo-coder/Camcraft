@@ -135,6 +135,9 @@ impl WebShell {
         // shell does inside `load_prefs`.
         camcraft_i18n::init_from_env();
         let mut state = State::new();
+        // #9589: before the eye is awaited, so a refusal names the desktop
+        // program. `browser_build` is also set by tests and by menus.
+        state.stock_notice_browser = true;
         state.start_with_setup_quietly();
         let gpu_line = gpu::describe(&rs.adapter).log_line();
         console_log(&gpu_line);
@@ -195,11 +198,7 @@ impl WebShell {
     /// The awaited eye, once: taken into the shell or refused by name.
     fn take_eye(&mut self) {
         let landed = self.eye_slot.try_borrow_mut().ok().and_then(|mut s| s.take());
-        match landed {
-            Some(Ok(eye)) => self.stock_eye = Some(eye),
-            Some(Err(err)) => diag_warn!("stock eye: {err} - the deviate sheet stands in"),
-            None => {}
-        }
+        view_pass::land_stock_eye(&mut self.state, &mut self.stock_eye, landed);
     }
 
     fn sync_title(&mut self) {

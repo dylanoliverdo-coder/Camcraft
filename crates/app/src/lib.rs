@@ -97,6 +97,7 @@ pub use camcraft_motion::pathkernel;
 // #6891: the one generation job service of the GUI and MCP.
 pub mod jobs;
 pub mod logging;
+pub mod looked_up;
 pub mod machine;
 // #6885: the ribbon's mode table and the mode-switch findings, one home
 // for the UI prompt and MCP `load_machine`.

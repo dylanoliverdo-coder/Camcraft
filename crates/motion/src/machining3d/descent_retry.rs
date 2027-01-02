@@ -9,8 +9,9 @@
 //! geometry uses `entry_arc` and `links::push_zig` and crossing checks use
 //! `machining2d::moves_cross_prior`. No vendor material consulted.
 
-use super::descent::{Ask, STANDS, arc_from, zig};
-use super::level_ctx::{LevelCtx, dive_link, feed_leg, traverse};
+use super::descent::{Ask, STANDS, arc_from};
+use super::descent_ramp::zig;
+use super::level_ctx::{LevelCtx, traverse};
 use super::rest_standing::standing;
 
 use crate::cl::{MoveKind, PathBuilder};
@@ -114,7 +115,8 @@ pub(super) fn try_push_zig(
         })
 }
 
-/// The diagonal ramp from `z0`. `false`, nothing posted: stock stands over
+/// The diagonal ramp from `z0`, on the plain ladder only (`chord_start`).
+/// `false`, nothing posted: stock stands over
 /// `z0` along it (#8610) - from its top the one chord would be steeper.
 fn push_diag_ramp_at(b: &mut PathBuilder, lvl: &LevelCtx, a: &Ask, leg: Point2, s: Point2, z0: f64, add_margin: bool) -> bool {
     let p = lvl.p;
@@ -129,28 +131,7 @@ fn push_diag_ramp_at(b: &mut PathBuilder, lvl: &LevelCtx, a: &Ask, leg: Point2, 
         false
     };
     rapid_to_descent(b, lvl, s, z0, add_margin, hopped);
-    let fd = ap.descent_feed(p.feed);
-    if lvl.field.is_none() {
-        b.push(MoveKind::Feed, Point3::new(entry.x, entry.y, z), Some(fd));
-    } else {
-        // The shell's ramp rides strictly above the plane until one chord
-        // short of its destination, and only then descends to the
-        // destination's tip.
-        let cap = p.tool_diameter * 0.5;
-        let (dx, dy) = (entry.x - s.x, entry.y - s.y);
-        let l = (dx * dx + dy * dy).sqrt();
-        let t = if l > cap { 1.0 - cap / l } else { 0.0 };
-        if t > 0.0 {
-            let q1 = Point2::new(s.x + dx * t, s.y + dy * t);
-            b.push(MoveKind::Feed, Point3::new(q1.x, q1.y, z), Some(fd));
-            // The tail rides the plane this level's passes are cut at, so it
-            // answers the dive link's law: fed only when it crosses none of
-            // them, flown over to the pass start when it would.
-            dive_link(b, lvl, q1, entry);
-        } else {
-            feed_leg(b, lvl, entry, 0.0);
-        }
-    }
+    b.push(MoveKind::Feed, Point3::new(entry.x, entry.y, z), Some(ap.descent_feed(p.feed)));
     true
 }
 
@@ -229,4 +210,4 @@ pub(super) fn try_push_arc(
 
 #[cfg(test)]
 #[path = "descent_retry_tests.rs"]
-mod tests;
+pub(super) mod tests;

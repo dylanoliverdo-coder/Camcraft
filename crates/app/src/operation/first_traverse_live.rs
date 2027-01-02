@@ -292,7 +292,7 @@ pub fn post_warnings(
                     Some(n) => post_warning(op_name, format!("{op_name}: {n}"), w),
                     None => post_warning(op_name, format!("{op_name}: {w}"), w),
                 },
-                _ => post_warning(op_name, super::blocks_unread::text(world, op_name, op, w).map_or_else(|| format!("{op_name}: {w}{}", super::plunge_text::plunge_named(w, op, path)), |t| format!("{op_name}: {t}")), w), // #9377
+                _ => post_warning(op_name, super::blocks_unread::text(world, op_name, op, w).map_or_else(|| format!("{op_name}: {w}{}{}", super::plunge_text::plunge_named(w, op, path), super::tap_core::way_round(world, w, (op_name, op), path)), |t| format!("{op_name}: {t}")), w), // #9377
             },
         })
         .collect()

@@ -197,7 +197,7 @@ fn evicted_sections_are_sliced_again_and_no_finding_moves() {
         let mut w = Vec::new();
         section::tangency(&path, &cx, &rest, 0.0, cx.gouge_tol, &mut w);
         band_reach_counted(&path, &cx, &rest, cx.gouge_tol, &mut w);
-        super::rapids::rapids_in_stock(&path, &cx, &rest, &cutter, &mut w);
+        super::rapids::rapids_in_stock(&path, &cx, &rest, &cutter, || None, &mut w);
         (w, rest.sliced(), rest.island_evictions())
     };
     let (whole, once, none) = run(usize::MAX);

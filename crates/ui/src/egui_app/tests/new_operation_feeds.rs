@@ -195,6 +195,47 @@ fn a_plunge_feed_that_the_post_waits_for_is_not_hidden() {
     }
 }
 
+/// A suggestion has no plunge feed and would write over the typed feed: the page does not offer it where the plunge
+/// feed alone is missing. A row of the tool frees the operation still.
+#[test]
+fn no_suggestion_where_the_plunge_feed_alone_is_missing() {
+    let mut st = document();
+    mcp(&mut st, "edit_tool", json!({ "name": "MILL", "patch": { "feed": 5.0 } }));
+    mcp(&mut st, "edit_operation", json!({ "name": "P", "params": { "feed": 7.0 } }));
+    let h = page(st);
+    assert!(h.query_by_label_contains("type the plunge feed of the operation").is_some());
+    assert!(h.query_by_role_and_label(Role::Button, "Use suggestion").is_none());
+    assert!(h.query_by_role_and_label(Role::Button, "Save in the tool").is_some());
+}
+
+/// A frame of the page and of Issues looks up the tool of each open feed one time after a change, however many
+/// operations are on it, and not at all while nothing changes.
+#[test]
+fn a_frame_looks_up_each_tool_one_time() {
+    let looks = |more: usize| {
+        let mut st = document();
+        for i in 0..more {
+            mcp(&mut st, "add_operation", json!({ "kind": "2D Contour", "tool": "MILL", "source": "stock", "name": format!("More{i}") }));
+        }
+        let mut h = page(st);
+        let frame = |h: &mut Page| {
+            // The rows are drawn without `operation_page` here, so this holds the frame in its place.
+            let (start, _frame) = (camcraft_app::looked_up::looks(), camcraft_app::looked_up::frame());
+            h.run_steps(1);
+            crate::egui_app::issues_card::rows::collect(h.state());
+            camcraft_app::looked_up::looks() - start
+        };
+        frame(&mut h);
+        let still = frame(&mut h);
+        mcp(h.state_mut(), "edit_tool", json!({ "name": "MILL", "patch": { "feed": 333.0 } }));
+        (still, frame(&mut h), feeds(h.state(), "P").1)
+    };
+    let (few, many) = (looks(0), looks(30));
+    assert_eq!((few.0, many.0), (0, 0), "nothing changed");
+    assert_eq!((few.1, few.2), (many.1, many.2), "30 more operations take no more looks");
+    assert!(few.1 > 0 && few.2 == (333.0, 83.0), "{few:?}");
+}
+
 /// Issues says of an operation with its path that the post waits for a feed, because the tool is so slow.
 #[test]
 fn the_window_says_that_the_tool_is_too_slow() {

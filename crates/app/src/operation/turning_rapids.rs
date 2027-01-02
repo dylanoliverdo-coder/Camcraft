@@ -213,7 +213,7 @@ pub(super) fn faced_end(prior: &mut PriorCell, f: &Frame, sm: &SignedMeridian, c
     let c = sm.origin;
     // The whole face out to the stock's reach: the highest ring stands.
     let reach = cx.stock.unwrap_or(cx.part).iter().flat_map(|t| [t.a, t.b, t.c]).map(|q| f.sr(q).1).fold(0.0f64, f64::max);
-    let top = PriorRead { dex, revolved: true }.surface(crate::geo2d::Point2::new(c.x, c.y), reach + cx.nose)?;
+    let top = PriorRead { dex, per_place: None, revolved: true }.surface(crate::geo2d::Point2::new(c.x, c.y), reach + cx.nose)?;
     top.is_finite().then(|| f.station_of(top))
 }
 

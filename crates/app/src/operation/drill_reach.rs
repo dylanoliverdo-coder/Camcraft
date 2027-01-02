@@ -43,6 +43,7 @@ use crate::drilling::{CrossHole, CycleChoice, Hole, SPOT_DEPTH};
 use crate::geo2d::Point2;
 use crate::geometry::{Point3, Triangle};
 use crate::machining2d::GenError;
+use crate::rest::DrillsAhead;
 use crate::tools::Tool;
 use crate::units::{self, Unit};
 use crate::verify::BodyBands;
@@ -54,13 +55,28 @@ mod station;
 mod top;
 #[path = "drill_hull.rs"]
 mod hull;
+/// #9337's R-plane crossing proofs on the exact round stock (#9850 review).
+#[path = "drill_r_plane.rs"]
+pub(super) mod r_plane;
+/// The cross holes' holder sweep, moved to a sibling module so this
+/// module stays under the 400-line law (#9850 review, BLOCKER 3).
+#[path = "drill_holder.rs"]
+mod holder_sweep;
 #[cfg(test)]
 use hull::hull_dist;
-use hull::{holder_approach, seg_dist};
+#[cfg(test)]
+use hull::holder_approach;
+use hull::seg_dist;
 #[cfg(test)]
 use top::{facet_top, meets_disk};
-use top::r_plane_clear;
+use top::{r_plane_clear, r_plane_open};
 pub(super) use top::top_over;
+use r_plane::RoundCyl;
+#[cfg(test)]
+use holder_sweep::band_r;
+#[cfg(test)]
+pub(super) use holder_sweep::cross_holder;
+pub(super) use holder_sweep::cross_holder_excess;
 
 const TOL: f64 = 1e-6;
 
@@ -193,6 +209,12 @@ pub(super) fn cross_reach(
 /// higher than its highest covered cell ([`prior_surface`]); `None`,
 /// or a disk it cannot read, is the raw stock; a lathe's axial hole
 /// reads it revolved about the axis ([`super::drill_prior::PriorRead`]).
+/// `drills` is the program ahead's drills (#9337): the credit that
+/// lowers the R plane read over a hole they opened to the tool width.
+/// `round` is the setup's stock as an exact upright cylinder
+/// (`r_plane::RoundCyl`), or `None` when it is not one (#9337's job -
+/// the rim hole: the credit and the exact crossing proofs are the
+/// upright round stock's; a lying bar or a box keeps the grid's read).
 /// `body` is the tool's modelled band stack (#842, `Cutter::body`), the
 /// holder face law's reading where it is given.
 #[allow(clippy::too_many_arguments)] // the law's inputs + the document's unit lens (#740)
@@ -202,6 +224,8 @@ pub(super) fn axial_reach(
     part: &[Triangle],
     stock: Option<&[Triangle]>,
     prior: Option<super::drill_prior::PriorRead<'_>>,
+    drills: &DrillsAhead,
+    round: Option<RoundCyl>,
     (tool, body): (&Tool, Option<&BodyBands>),
     name: &str,
     unit: Unit,
@@ -218,8 +242,37 @@ pub(super) fn axial_reach(
         let Cycle { xy, r_z, bottom_z, .. } = *c;
         let q = Point2::new(xy.x, xy.y);
         let prior_at = |r: f64| prior.and_then(|p| p.surface(q, r));
+        // #9337: the grid's padded read (`pb`) is lowered where the
+        // program ahead opened the whole disc. The credited read (`pr`)
+        // - the hole's true full-width floor - goes to the R plane law
+        // alone; the entry, flute and holder laws keep the grid's read
+        // (#9850: the credit is the R plane law's, not the reach law's).
         let pb = prior_at(body);
-        r_tops.push(r_plane_clear(part, stock, c, body, pb)?);
+        // #9337 review (#9850): refuse only where material can still
+        // stand over R under the disc after the cuts ahead. The raw top
+        // over the disc, before the prior, stands at or under R; the mesh
+        // roof: nothing of part or stock stands over R, the rim included;
+        // or the round stock's whole-stock proof (`r_plane`): the grid's
+        // peak stands at or under R. The Place-1-local proofs (the disc
+        // wholly outside the cylinder, the disc-local padded read) prove
+        // nothing of a copy at another place: in a pattern folder every
+        // copy posts its own rapid, so they are gated off for the folder
+        // (#9850 review 6567953595 BLOCKER 2).
+        let raw_top = top_over(part, stock, xy.x, xy.y, body, None);
+        // A low part ear under Place 1 clears no copy at another place.
+        let on_raw = !drills.folded() && raw_top.is_some_and(|t| c.r_z >= t - TOL);
+        let over_all = r_plane::nothing_stands_over(part, stock, c.r_z);
+        // #9850 review: the disc-local proofs are the operation's own
+        // place's - `disc_clears_round` gates them on `!drills.folded()`;
+        // the folder's cycle keeps the crossing, and `r_plane_open` asks
+        // each place its own question beside the copies.
+        let whole = r_plane::whole_stock_grid(prior, drills.folded(), drills.first_off());
+        let on_grid = round.is_some_and(|cyl| {
+            prior.is_some() && r_plane::disc_clears_round(cyl, whole, q, body, c.r_z, pb, !drills.folded())
+        });
+        let crosses = !(on_raw || over_all || on_grid);
+        let pr = r_plane_open(drills, round, prior, q, c.r_z, body, pb, crosses)?;
+        r_tops.push(r_plane_clear(part, stock, c, body, pr)?);
         let entry = top::cut_by(Some(c.entry_z), pb).unwrap_or(c.entry_z);
         let top = top_over(part, stock, xy.x, xy.y, body, pb).unwrap_or(entry).max(entry.min(r_z));
         let depth = top - bottom_z;
@@ -304,170 +357,6 @@ fn shank_fits(
             Point3::new(c.xy.x, c.xy.y, top),
         )),
     }
-}
-
-/// The widest material radius about the spindle origin `o` within the
-/// Z band `z0..=z1`: each facet clipped to the band, read at the
-/// clipped polygon's corners (the radius is convex, so no point inside
-/// a facet stands further out than its corners). `None` when nothing
-/// is there.
-fn band_r(facets: &[Triangle], o: (f64, f64), z0: f64, z1: f64) -> Option<f64> {
-    let rad = |x: f64, y: f64| (x - o.0).hypot(y - o.1);
-    let mut best: Option<f64> = None;
-    for t in facets {
-        let v = [t.a, t.b, t.c];
-        if v.iter().any(|p| !p.is_finite()) {
-            continue;
-        }
-        for i in 0..3 {
-            let (p, q) = (v[i], v[(i + 1) % 3]);
-            let mut take = |r: f64| best = Some(best.map_or(r, |b| b.max(r)));
-            if p.z >= z0 && p.z <= z1 {
-                take(rad(p.x, p.y));
-            }
-            for zp in [z0, z1] {
-                if (p.z - zp) * (q.z - zp) < 0.0 {
-                    let s = (zp - p.z) / (q.z - p.z);
-                    take(rad(p.x + s * (q.x - p.x), p.y + s * (q.y - p.y)));
-                }
-            }
-        }
-    }
-    best
-}
-
-/// Every move of the cross-drill chain (spindle frame) proven to keep
-/// the holder clear of the material: the holder is a cylinder of
-/// radius `hr` whose face stands `reach` behind the tip along the
-/// move's tool axis. Per move, the Z band the holder occupies (both
-/// ends of the move, both ends of the holder, its radius across the
-/// axis) is measured against the widest part or stock (world facets,
-/// spindle origin `origin`) within that band - so a holder riding
-/// above the end face meets nothing, and a flange far away in Z does
-/// not refuse a hole in a slim section. The XY rectangle the holder's
-/// footprint sweeps must stay outside that radius. Anything else is
-/// refused by name - the swing is not raised to make room (a holder
-/// that wide wants a clearance the user sets, not one the kernel
-/// invents). Issue #119: that corner-radius reading is kept for the
-/// swings round the bar; a move on one station (along its hole line,
-/// across it, or in Z) reads the material in the tube its holder sweeps
-/// (`station`), so a box is met at its face, not its corner circle.
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn cross_holder(
-    t: &Toolpath,
-    part: &[Triangle],
-    stock: Option<&[Triangle]>,
-    origin: (f64, f64),
-    tool: &Tool,
-    body: Option<&BodyBands>,
-    name: &str,
-    unit: Unit,
-) -> Result<(), GenError> {
-    cross_holder_excess(t, part, stock, origin, tool, body, name, unit, 0.0)
-}
-
-/// [`cross_holder`] on a model `excess` coarser than promised (#1053):
-/// grows station slabs, Z bands and measured radii by `band_growth(excess)`.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn cross_holder_excess(
-    t: &Toolpath,
-    part: &[Triangle],
-    stock: Option<&[Triangle]>,
-    origin: (f64, f64),
-    tool: &Tool,
-    body: Option<&BodyBands>,
-    name: &str,
-    unit: Unit,
-    excess: f64,
-) -> Result<(), GenError> {
-    // #842: a body's bands each swept at their own face and radius (the
-    // stack the other laws read); no body, the one holder cylinder.
-    let (bands, what) = stack_bands(tool, body, name)?;
-    if bands.is_empty() {
-        return Ok(());
-    }
-    let grow = super::fidelity_law::band_growth(excess);
-    let mat = station::material(part, stock, origin, excess);
-    let cx = Swept { part, stock, origin, mat: &mat, grow, name, what, unit };
-    for (i, m) in t.moves.iter().enumerate() {
-        for b in &bands {
-            band_clear(&cx, i, m, *b)?;
-        }
-    }
-    Ok(())
-}
-
-/// What one cross-drill band is swept against, and how it is named.
-struct Swept<'a> {
-    part: &'a [Triangle],
-    stock: Option<&'a [Triangle]>,
-    origin: (f64, f64),
-    mat: &'a station::Material,
-    grow: f64,
-    name: &'a str,
-    what: &'a str,
-    unit: Unit,
-}
-
-/// [`cross_holder`]'s law for move `i` and one band `b` of the stack.
-fn band_clear(cx: &Swept<'_>, i: usize, m: &crate::cl::Move, b: Band) -> Result<(), GenError> {
-    let Band { above: reach, r: hr, len: hl } = b;
-    let (name, what, unit) = (cx.name, cx.what, cx.unit);
-    let axis = m.axis.unwrap_or([0.0, 0.0, 1.0]);
-    let az = axis[2].clamp(-1.0, 1.0);
-    let across = hr * (1.0 - az * az).max(0.0).sqrt();
-    let zs = [m.from.z, m.to.z].into_iter().flat_map(|z| [z + reach * az, z + (reach + hl) * az]);
-    let (lo, hi) = zs.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), z| (lo.min(z), hi.max(z)));
-    let (z0, z1) = (lo - across, hi + across);
-    if !(z0.is_finite() && z1.is_finite()) {
-        return Err(GenError::Invalid(format!(
-            "cross-drill move {i}: tool {name}'s {what} position is not finite - its clearance cannot be proven"
-        )));
-    }
-    if let Some((tube, face)) = station::on_station(m.from, m.to, axis, reach, hr) {
-        let Some(need) = station::reach_in(cx.mat, tube) else { return Ok(()) };
-        if face.is_nan() || need.is_nan() || face < need - TOL {
-            let (zl, zh) = (tube.line.z - tube.hz, tube.line.z + tube.hz);
-            return Err(GenError::Invalid(format!(
-                "cross-drill move {i}: tool {name}'s {what} (dia. {}, {} {} behind the tip) stands \
-                 {} {} out along its hole's line, inside material {} {} out on that line at Z \
-                 {} to {} - the holder feeds into the stock or part (a collision); use a tool with a \
-                 longer reach, or turn or face the material back first",
-                units::len(2.0 * hr, unit, 3),
-                units::len(reach, unit, 3),
-                unit.suffix(),
-                units::len(face, unit, 3),
-                unit.suffix(),
-                units::len(need, unit, 3),
-                unit.suffix(),
-                units::len(zl, unit, 3),
-                units::len(zh, unit, 3)
-            )));
-        }
-        return Ok(());
-    }
-    let facets = [Some(cx.part), cx.stock].into_iter().flatten();
-    let Some(wide) = facets.filter_map(|f| band_r(f, cx.origin, z0 - cx.grow, z1 + cx.grow)).reduce(f64::max) else { return Ok(()) };
-    let wide = wide + cx.grow;
-    let got = holder_approach(m.from, m.to, axis, reach, hl, hr);
-    if got.is_nan() || got < wide - TOL {
-        return Err(GenError::Invalid(format!(
-            "cross-drill move {i}: tool {name}'s {what} (dia. {}, {} {} behind the tip) passes \
-             {} {} from the spindle, inside the stock's radius {} at Z {} to {} - \
-             the holder sweeps the stock (a collision); use a longer tool, raise the clearance above the \
-             end face, or turn the bar to size first",
-            units::len(2.0 * hr, unit, 3),
-            units::len(reach, unit, 3),
-            unit.suffix(),
-            units::len(got, unit, 3),
-            unit.suffix(),
-            units::len(wide, unit, 3),
-            units::len(z0, unit, 3),
-            units::len(z1, unit, 3)
-        )));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

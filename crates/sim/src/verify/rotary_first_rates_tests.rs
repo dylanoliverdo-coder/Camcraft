@@ -126,16 +126,20 @@ fn a_strike_between_the_orders_is_read() {
     assert_eq!(law.strikes(&t, &ways), Ok(Some(true)));
 }
 
-/// Two chips far apart make a round of radius 200 with nothing in it. The turn
-/// strikes neither, but it has too many places to read: it is refused. With
-/// each rate stated, and with a turn past the end of the work, it is clear.
+/// Chips on a round of radius 200, with nothing between them. The turn strikes
+/// none of them, but no plane is between it and all of them, and it has too many
+/// places to read: it is refused. With each rate stated, and with a turn past
+/// the end of the work, it is clear.
 #[test]
 fn a_turn_with_too_many_places_is_refused_and_not_clear() {
-    let chip = |x: f64| Triangle::new(Point3::new(x, 0.0, -199.0), Point3::new(x + 1.0, 0.0, -199.0), Point3::new(x, 1.0, -200.0));
-    let law = |x: f64| FirstTurnLaw::new(&AX, (None, None), &[chip(x), chip(x + 600.0)], &held_by(10.0), &LAW).unwrap_or_else(|e| panic!("{e}"));
+    let chip = |x: f64, deg: f64| {
+        let (s, c) = deg.to_radians().sin_cos();
+        Triangle::new(Point3::new(x, 199.0 * s, 199.0 * c), Point3::new(x + 1.0, 199.0 * s, 199.0 * c), Point3::new(x, 200.0 * s, 200.0 * c))
+    };
+    let chips = |x: f64| -> Vec<Triangle> { [x, x + 600.0].into_iter().flat_map(|x| [60.0, 180.0, 300.0].map(|deg| chip(x, deg))).collect() };
+    let law = |x: f64| FirstTurnLaw::new(&AX, (None, None), &chips(x), &held_by(10.0), &LAW).unwrap_or_else(|e| panic!("{e}"));
     let t = first(60.0, 80.0, false, 60.0);
-    let why = law(-300.0).strikes(&t, &turn_ways(travel(&t), [None; 3])).expect_err("too many places");
-    assert!(why.contains("does not state the rapid rate of each axis"), "{why}");
+    assert_eq!(law(-300.0).strikes(&t, &turn_ways(travel(&t), [None; 3])), Err(Unread::TooManyPlaces));
     assert_eq!(law(-300.0).strikes(&t, &turn_ways(travel(&t), [Some(1.0); 3])), Ok(None));
     let past = law(1000.0);
     assert_eq!(past.strikes(&t, &turn_ways(travel(&t), [None; 3])), Ok(None));

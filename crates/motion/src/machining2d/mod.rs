@@ -32,6 +32,7 @@ mod arcs;
 mod axial_entry;
 mod blend;
 mod blend_cross;
+mod blend_rest;
 mod bore;
 mod bore_core;
 mod bore_helix;
@@ -274,7 +275,7 @@ mod thread_exit_tests;
 mod thread_feed_tests;
 
 pub use arcs::{fit_arcs, fit_arcs_sided, Seg, ARC_FIT_TOL};
-pub(crate) use arc_side::area_left;
+pub(crate) use {arc_side::area_left, arcs::fit_arcs_ends};
 pub use blend::MIN_BLEND_RADIUS;
 pub use bore::{bore, bore_carried, bore_started, bore_started_ranges, BoreHole, BoreParams};
 pub use bore_helix::{
@@ -357,8 +358,9 @@ pub use pass_start::{
     PASS_START_NOTE, PASS_START_REST_NOTE, PASS_START_ZIGZAG_NOTE, PassStart, StartSide, advised, entry_advice, pass_start_fallbacks,
     uncounted as uncounted_fallback,
 };
+pub use blend_rest::{BLEND_REST_FEED, tilted_blend_hold};
 pub use pocket::{
-    pocket, pocket_entered, pocket_entered_with_relief, pocket_started, pocket_started_on, pocket_started_picked_on, PocketParams, PocketStrategy,
+    pocket, pocket_entered, pocket_entered_with_relief, pocket_picked_on, pocket_started, pocket_started_on, pocket_started_picked_on, POCKET_PICK_Z_UNREAD, PocketParams, PocketStrategy,
 };
 pub use pocket_avoid::{
     pocket_avoid, pocket_avoid_entered_started, pocket_avoid_entered_started_on, pocket_avoid_entered_with_relief,

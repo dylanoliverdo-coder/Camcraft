@@ -76,6 +76,12 @@ pub(super) fn discs(op: &SimOp<'_>) -> Vec<(f64, f64)> {
 /// number, a posed move). A move in a vertical-plane arc cuts nothing
 /// here: a cut left out only keeps stock.
 pub fn simulate_sure(dex: &mut Dexel, ops: &[SimOp]) -> Result<(), StockError> {
+    simulate_sure_within(dex, ops, None)
+}
+
+/// [`simulate_sure`] for a grid whose stock stands inside the plan box `within` (`[x0, y0, x1, y1]`) alone: a cell that
+/// reaches past the box is covered when its part inside the box is, so a cut that ends flush with the box takes it (#10200).
+pub fn simulate_sure_within(dex: &mut Dexel, ops: &[SimOp], within: Option<[f64; 4]>) -> Result<(), StockError> {
     check_ops(ops)?;
     for (i, op) in ops.iter().enumerate() {
         if let Some(k) = first_posed(op.moves) {
@@ -88,21 +94,29 @@ pub fn simulate_sure(dex: &mut Dexel, ops: &[SimOp]) -> Result<(), StockError> {
     for op in ops {
         for (rho, rise) in discs(op) {
             for m in op.moves {
-                cut_move(dex, m, rho, rise);
+                cut_move(dex, m, (rho, rise), within);
             }
         }
     }
     Ok(())
 }
 
+/// The sure cut of one move of `op`, whose own moves are not read; the caller has asked [`check_ops`]. It holds for an upright tool.
+/// The tool is within `off` of the move.
+pub(crate) fn cut_surely(dex: &mut Dexel, op: &SimOp<'_>, m: &Move, off: f64) {
+    for (rho, rise) in discs(op) {
+        cut_move(dex, m, (rho - off, rise), None);
+    }
+}
+
 /// One move's sure cut by a disc of radius `rho` lifted by `rise`.
-fn cut_move(dex: &mut Dexel, m: &Move, rho: f64, rise: f64) {
+fn cut_move(dex: &mut Dexel, m: &Move, (rho, rise): (f64, f64), within: Option<[f64; 4]>) {
     if m.kind == MoveKind::Rapid || !m.is_finite() {
         return;
     }
     let lift = |p: Point3| Point3::new(p.x, p.y, p.z + rise);
     let Some(arc) = m.arc else {
-        corner_cut(dex, lift(m.from), lift(m.to), rho);
+        corner_cut(dex, lift(m.from), lift(m.to), rho, within);
         return;
     };
     if !arc.plane.is_xy() {
@@ -110,7 +124,7 @@ fn cut_move(dex: &mut Dexel, m: &Move, rho: f64, rise: f64) {
     }
     // A degenerate arc is the straight chord the column engine cuts.
     let Some(sw) = ArcSweep::of(m, arc) else {
-        corner_cut(dex, lift(m.from), lift(m.to), rho);
+        corner_cut(dex, lift(m.from), lift(m.to), rho, within);
         return;
     };
     // Chords of `h` radians deviate at most `rad * h^2 / 8` from the arc
@@ -131,14 +145,14 @@ fn cut_move(dex: &mut Dexel, m: &Move, rho: f64, rise: f64) {
     // `n` is at most MAX_ARC_CHORDS, a whole number.
     for k in 0..n as usize {
         let (t0, t1) = (k as f64 * h, ((k + 1) as f64 * h).min(sw.span));
-        corner_cut(dex, at(t0), at(t1), r);
+        corner_cut(dex, at(t0), at(t1), r, within);
     }
 }
 
 /// Lower each cell whose four corners the disc of radius `r` reaches on
 /// the straight, Z-linear chord `a -> b`, to the highest of the lowest
 /// heights the disc reaches at those corners.
-fn corner_cut(dex: &mut Dexel, a: Point3, b: Point3, r: f64) {
+fn corner_cut(dex: &mut Dexel, a: Point3, b: Point3, r: f64, within: Option<[f64; 4]>) {
     if !(a.is_finite() && b.is_finite() && r.is_finite() && r > 0.0) || dex.nx == 0 || dex.ny == 0 {
         return;
     }
@@ -164,7 +178,11 @@ fn corner_cut(dex: &mut Dexel, a: Point3, b: Point3, r: f64) {
     for iy in lo_y..=hi_y {
         let (y0, y1) = (dex.y0 + iy as f64 * cell, dex.y0 + (iy + 1) as f64 * cell);
         for ix in lo_x..=hi_x {
-            let (x0, x1) = (dex.x0 + ix as f64 * cell, dex.x0 + (ix + 1) as f64 * cell);
+            let (mut x0, mut x1) = (dex.x0 + ix as f64 * cell, dex.x0 + (ix + 1) as f64 * cell);
+            let (mut y0, mut y1) = (y0, y1);
+            if let Some([bx0, by0, bx1, by1]) = within.filter(|w| w[2] > w[0] && w[3] > w[1] && x0 < w[2] && x1 > w[0] && y0 < w[3] && y1 > w[1]) {
+                (x0, x1, y0, y1) = (x0.max(bx0), x1.min(bx1), y0.max(by0), y1.min(by1));
+            }
             let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| corner_z(x, y));
             let mut z = f64::NEG_INFINITY;
             for c in corners {
@@ -254,7 +272,7 @@ pub fn sure_top(dex: &Dexel, bounds: Option<(f64, f64, f64, f64)>) -> Option<f64
 }
 
 /// Maximum profile rise at the tool rim (`d = op.radius`).
-fn rim_rise(op: &SimOp<'_>) -> Option<f64> {
+pub(crate) fn rim_rise(op: &SimOp<'_>) -> Option<f64> {
     let rise = match (op.cone, op.corner) {
         (Some(cot), _) => op.radius * cot,
         (None, Some(c)) => c,

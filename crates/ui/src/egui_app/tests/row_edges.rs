@@ -97,7 +97,7 @@ fn the_rows_of_the_cutting_data_are_tidy() {
                     let h = cutting_data(width, inch, own, as_vc);
                     let at = format!("inch {inch}, own speed {own:?}, surface speed {as_vc}, {width} wide");
                     let field = |name: &str| h.get_by_role_and_label(Role::SpinButton, name).rect();
-                    for name in ["Spindle speed", "Operation spindle speed", "Feed per tooth (fz)", "Plunge fz"] {
+                    for name in ["Spindle speed", "Feed per tooth (fz)", "Plunge fz"] {
                         assert!((field(name).left() - field("Plunge fz").left()).abs() < 0.6 && field(name).right() <= width, "{name}: {:?}, {at}", field(name));
                     }
                     let found = faults(&h);
@@ -116,8 +116,7 @@ fn each_label_of_the_cutting_data_explains_itself() {
     for (label, words) in [
         ("Tool material", "What the cutting edge is made of"),
         ("Flutes", "number of cutting edges"),
-        ("Spindle speed", "A change is for the tool"),
-        ("Operation speed", "does not change the tool"),
+        ("Spindle speed", "is for this operation only, and the feed stays as it is"),
         ("Surface speed", "How fast the cutting edge moves"),
         ("Feed per tooth", "How much material one cutting edge takes"),
         ("Plunge fz", "a move down into the material"),
@@ -161,10 +160,10 @@ fn the_two_buttons_share_a_line() {
 #[test]
 fn a_shown_surface_speed_typed_again_keeps_the_own_speed() {
     let mut h = cutting_data(274.0, false, Some(4800.0), true);
-    let shown = h.get_by_role_and_label(Role::SpinButton, "Operation spindle speed").accesskit_node().value().unwrap_or_default();
+    let shown = h.get_by_role_and_label(Role::SpinButton, "Spindle speed").accesskit_node().value().unwrap_or_default();
     let number = shown.split(' ').next().unwrap_or_default().to_owned();
     let mut give = |number: &str| {
-        let f = h.get_by_role_and_label(Role::SpinButton, "Operation spindle speed");
+        let f = h.get_by_role_and_label(Role::SpinButton, "Spindle speed");
         f.focus();
         f.type_text(number);
         h.key_press(egui::Key::Enter);
@@ -173,16 +172,6 @@ fn a_shown_surface_speed_typed_again_keeps_the_own_speed() {
     };
     assert_eq!(give(&number), Some(4800.0), "{shown}");
     assert!(give("100").is_some_and(|rpm| (rpm - 4800.0).abs() > 1.0));
-}
-
-/// "Show field" knows the row of the operation's speed by its long name.
-#[test]
-fn show_field_finds_the_row_with_the_short_label() {
-    let mut h = cutting_data(274.0, false, None, false);
-    let before = layout::field_find::hits();
-    layout::field_find::request_row(&h.ctx, "Operation spindle speed", "P");
-    h.run_steps(3);
-    assert_eq!(layout::field_find::hits(), before + 1);
 }
 
 /// The rows of the Stock group, with each state of the material.
@@ -244,3 +233,6 @@ fn the_finish_feed_of_a_contour_is_tidy() {
         }
     }
 }
+
+#[path = "tool_block.rs"]
+mod tool_block;

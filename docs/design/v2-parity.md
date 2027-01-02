@@ -112,7 +112,7 @@ that it plans.
 | `corner_relief` | yes | refused by name | the default only | motion pocket_v2.rs:76-78 | #7795 |
 | `tilt` | yes | refused by name | none only | app v2/contour.rs:155, app v2/pocket.rs:181-183 | #7796, #7945 |
 | `pass_start` | yes | refused by name | Auto only | app v2/pocket.rs:187-189 | #7794 |
-| `picks` | no | refused by name | no start pick and no exit pick (the old planner takes none either, `PICK_OWED`) | app v2/pocket.rs:190-192 | #3325, #7794 |
+| `picks` | yes | refused by name | no start pick and no exit pick (the old planner seats them from #3325) | crates/app/tests/start_exit_shared/pocket.rs:116-157, app v2/pocket.rs:190-192 | #3325, #7794 |
 
 Inputs of the job that are not fields, each refused by name: a DXF
 sketch source, Boundary settings, 'Do not touch' items and a tool that is

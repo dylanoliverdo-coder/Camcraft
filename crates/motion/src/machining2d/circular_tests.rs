@@ -10,6 +10,9 @@ use crate::links::Links;
 use super::super::arcs::Seg;
 use super::super::levels::cut_levels;
 
+#[path = "vault_blend_pin.rs"]
+mod vault_blend_pin;
+
 /// #2004: the rim ring and a flat disk start a stepdown under Top Z;
 /// an inner vault ring keeps the previous ring's floor as its first
 /// level (its new strip opens there), the same ladder as before.

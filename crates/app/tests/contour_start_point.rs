@@ -186,6 +186,14 @@ fn mcp(s: &mut Server, name: &str, args: Value) -> (bool, Value) {
     (r["isError"] == json!(true), r)
 }
 
+/// A V-Carve named `V`: a kind that takes no start or exit pick yet (`PICK_OWED`).
+fn add_v_carve(s: &mut Server) {
+    let (err, r) = mcp(s, "add_tool", json!({ "catalog": "CM-1000-90" }));
+    assert!(!err, "{r}");
+    let (err, r) = mcp(s, "add_operation", json!({ "kind": "V-Carve", "tool": "CM-1000-90", "name": "V" }));
+    assert!(!err, "{r}");
+}
+
 #[test]
 fn mcp_edit_operation_reaches_the_start_point() {
     let mut s = Server::new();
@@ -200,11 +208,13 @@ fn mcp_edit_operation_reaches_the_start_point() {
     // Clearing via empty array round-trips cleanly.
     let (err, r) = mcp(&mut s, "edit_operation", json!({ "name": "C", "params": { "picks": { "start": [] } } }));
     assert!(!err, "clearing picks is accepted: {r}");
-    // A Pocket does not take a pick: refused in the command's words.
-    assert!(!mcp(&mut s, "add_operation", json!({ "kind": "Pocket", "tool": "EM-1000-4FL", "name": "F" })).0);
-    let face = json!({ "name": "F", "params": { "picks": { "start": [[35.0, 0.0]] } } });
-    let (err, r) = mcp(&mut s, "edit_operation", face);
-    assert!(err && r.to_string().contains("start point"), "{r}");
+    // A V-Carve does not take a pick: refused in the command's words, by the kind's name.
+    // (#3325: the 2D Pocket takes its picks, `start_exit_shared/pocket.rs`.)
+    add_v_carve(&mut s);
+    let carve = json!({ "name": "V", "params": { "picks": { "start": [[35.0, 0.0]] } } });
+    let (err, r) = mcp(&mut s, "edit_operation", carve);
+    let text = r.to_string();
+    assert!(err && text.contains("V-Carve: ") && text.contains("start point is not taken"), "{text}");
 }
 
 fn exit_op(exit: Option<Point2>) -> OpParams {
@@ -258,10 +268,12 @@ fn mcp_edit_operation_reaches_the_exit_point() {
     let patch = json!({ "name": "C", "params": { "picks": { "exit": [[0.0, 25.0]] } } });
     let (err, r) = mcp(&mut s, "edit_operation", patch);
     assert!(!err && r.to_string().contains("\"picks\""), "the patch is taken: {r}");
-    assert!(!mcp(&mut s, "add_operation", json!({ "kind": "Pocket", "tool": "EM-1000-4FL", "name": "F" })).0);
-    let face = json!({ "name": "F", "params": { "picks": { "exit": [[0.0, 25.0]] } } });
-    let (err, r) = mcp(&mut s, "edit_operation", face);
-    assert!(err && r.to_string().contains("exit point"), "{r}");
+    // The exit too: a V-Carve does not take it, and says so by the kind's name.
+    add_v_carve(&mut s);
+    let carve = json!({ "name": "V", "params": { "picks": { "exit": [[0.0, 25.0]] } } });
+    let (err, r) = mcp(&mut s, "edit_operation", carve);
+    let text = r.to_string();
+    assert!(err && text.contains("V-Carve: ") && text.contains("exit point is not taken"), "{text}");
 }
 
 #[test]

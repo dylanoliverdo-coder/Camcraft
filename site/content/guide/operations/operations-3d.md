@@ -109,6 +109,40 @@ ladder at half the step for what the levels leave standing. **Feed
 optimization** slows heavier bites below the programmed feed (never
 above it).
 
+**Ramp with no ramp angle.** A **Ramp** entry with no ramp angle set goes
+down as in [2D Pocket](@/guide/operations/operations-2d.md): at 3 degrees or less, at the ramp
+feed, or at the cutting feed when no ramp feed is set. This applies to each
+level and to each pass that starts again inside a level, with each strategy,
+in 3D Pocket and in Multi-Axis Rough. One straight ramp from the position of
+the tool is used only where it is that shallow. Elsewhere the ramp goes back
+and forth along the first cut. Where that ramp does not fit, a helix replaces
+it, and the path note names the helix. Where a helix does not fit either, the
+operation is refused by name ("entry refused: no ramp at the default ramp
+angle and no helix fits"), and the text names the place. Try the **Waterline**
+strategy or a smaller helix radius: these keep the ramp at 3 degrees or less,
+or the operation is refused again. With **Offset shells** on, neither the
+straight ramp nor a ramp along the cut is available, so a helix or the refusal
+is the usual result: turn **Offset shells** off. On a shell the helix must end
+at the start of the pass. Where it ends above it, and the feed behind it goes
+down into stock steeper than 3 degrees, the operation is refused too ("the
+helix ends over the pass start"). The other entries keep that motion, and the
+path note gives its depth, angle and place. The dialog shows **Helix radius**
+for a **Ramp** with no ramp angle, because the helix can replace it. With another entry or a set
+ramp angle, the tool can go straight down or steeply into the stock at that
+place, so look at the path first. The last levels of **Rest roughing** keep
+their own straight dive, and the path note says so where the stock is not
+proved clear. When you set a ramp angle, the ramp uses it, also when it is
+steeper than 3 degrees.
+
+With **Offset shells**, a cut that crosses an earlier cut lifts over it and
+goes straight down again, with each entry. The path note names the first such
+place where the stock is not proved clear.
+
+With **Offset shells**, a **Ramp** with no ramp angle and a tool with **Centre
+cutting** off, a helix must reach the pass. Where only a steep straight ramp
+or a plunge would take the tool down, the operation is refused by name: turn
+**Offset shells** off.
+
 **The widest stepover.** A wider stepover than the tip of the tool clears
 leaves ridges between the rows of Zigzag and Auto, or a post in the middle of
 the rings of Waterline. Thus the limit depends on the tip, and rings take half
@@ -191,6 +225,10 @@ or **Arc**) from the cut plane above; a zig-zag ramp along the pass (note
 `entry: a pass start inside the level has no room for the entry - ramp along the pass instead`);
 or a straight plunge (note
 `entry: a pass start inside the level has no room for the entry or a ramp - plunged there`).
+A **Ramp** with no ramp angle does not take that last plunge into stock: the
+operation is refused by name (see **Ramp with no ramp angle** above). Only the
+closing levels of **Rest roughing** keep it, through at most one stepdown of
+stock.
 When **Entry** is **Plunge** with a centre-cutting tool, or when the full disc
 is proved clear, the restart plunges without a note.
 
@@ -205,6 +243,10 @@ When earlier cuts cleared the core, CamCraft still tries a clean **Helix** or
 **Ramp** first; if neither fits, it does not refuse the operation and plunges
 over the cleared core with the note
 `entry: a pass start inside the level has no room for a helix or ramp - the tool is not centre-cutting, plunged over its cleared core`.
+This plunge can take stock beside the core, so read the path there. With a
+**Ramp** with no ramp angle and **Offset shells** off, a path with this plunge
+is refused by name where one straight ramp to each level, at any angle, would
+be refused too or would need no such plunge. Pick a centre-cutting tool there.
 
 **Picked faces limit the clearing.** A 3D Pocket with a face selection
 clears only the footprint of the picked faces, found as 3D Finish finds

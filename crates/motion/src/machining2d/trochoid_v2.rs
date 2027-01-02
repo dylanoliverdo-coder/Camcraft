@@ -312,6 +312,7 @@ fn level_along_x(slot: &Slot, p: &TrochoidParams, z: f64, top: f64, step: f64) -
 /// `b`; the cut starts at `a`. The forward step is the user's, made smaller
 /// until the measured contact angle is at most the engagement limit.
 pub fn trochoid_v2(a: Point2, b: Point2, p: &TrochoidParams) -> Result<Toolpath, GenError> {
+    crate::machining2d::v2_shared::camcraft_only(V2_TROCHOIDAL_SLOT)?;
     judged(a, b, p, &|path| path)
 }
 

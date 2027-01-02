@@ -127,6 +127,8 @@ pub use ramp_limit_version::RAMP_LIMIT_PROJECT_VERSION;
 mod max_chip_load_version;
 mod open_feeds_version;
 pub use open_feeds_version::OPEN_FEEDS_PROJECT_VERSION;
+mod skipped_hatch_version;
+pub use skipped_hatch_version::SKIPPED_HATCH_PROJECT_VERSION;
 mod proposed_stock_version;
 pub use proposed_stock_version::PROPOSED_STOCK_PROJECT_VERSION;
 pub use max_chip_load_version::MAX_CHIP_LOAD_PROJECT_VERSION;

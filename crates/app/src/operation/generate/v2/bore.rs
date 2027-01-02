@@ -73,11 +73,10 @@ fn facts_of(p: &BoreParams, h: &BoreHole, bands: &[machining2d::Band], (raw, bot
     let rc = h.radius - p.stock_to_leave - 0.5 * p.tool_diameter;
     let mut stands = |r: f64| if rc + r > 0.0 && told(g, h.xy, rc + r) { standing(ls, prior, raw, h.xy, rc + r) } else { raw };
     let tip = if h.through { h.floor_z - p.through_allowance } else { h.floor_z };
-    let hole = Hole { xy: h.xy, radius: h.radius, entry_z: h.top_z, floor_z: h.floor_z, through: h.through, stepped: h.stepped };
     HoleFacts {
         stands: stands(0.5 * p.tool_diameter),
         beside: bands.iter().map(|b| stands(b.r)).collect(),
-        open: g.planner.opened.open(|drills| drilled_radius(drills, &hole, tip.max(bottom))),
+        open: g.planner.opened.open(|drills| drilled_radius(drills, h.xy, tip.max(bottom))),
     }
 }
 

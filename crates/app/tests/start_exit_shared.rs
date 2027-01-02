@@ -37,6 +37,9 @@
 //! Gate map (#3325, `start_exit_shared/circular.rs`): covers
 //! app::operation (generate: the Circular arm, pick_kinds), app::mcp
 //! (edit_operation, undo), motion::machining2d (circular_picks).
+//! Gate map (#3325, `start_exit_shared/pocket.rs`): covers
+//! app::operation (generate: the 2D Pocket arm, pick_kinds), app::mcp
+//! (edit_operation, undo), motion::machining2d (pocket_seat, offset_picks).
 //! Gate map (#3327, `start_exit_shared/adaptive2d.rs`): covers
 //! app::operation (generate: the 2D Adaptive arm, pick_kinds),
 //! motion::machining2d (adaptive_pick, adaptive_predrilled, pocket).
@@ -118,9 +121,11 @@ fn chamfer_edit_takes_picks_and_undo_restores_them() {
 #[test]
 fn a_pick_on_a_kind_that_does_not_take_it_names_the_kind_and_the_reason() {
     let mut s = job();
-    // #3325: the Trace and the Circular take their picks now (`trace.rs`, `circular.rs`).
-    for (kind, label) in [("2D Pocket", "2D Pocket")] {
-        let (err, r) = call(&mut s, "add_operation", json!({ "kind": kind, "tool": "EM-1000-4FL", "name": "Op" }));
+    // #3325: the last 2D ring kind, the 2D Pocket, takes its picks now
+    // (`pocket.rs`); these kinds are still owed.
+    assert!(!call(&mut s, "add_tool", json!({ "catalog": "BN-0600" })).0);
+    for (kind, label) in [("Swarf", "Swarf"), ("Rotary Parallel", "Rotary Parallel")] {
+        let (err, r) = call(&mut s, "add_operation", json!({ "kind": kind, "tool": "BN-0600", "name": "Op" }));
         assert!(!err, "{kind}: {r}");
         for (role, what) in [("start", "start point"), ("exit", "exit point")] {
             let patch = json!({ "name": "Op", "params": { "picks": { role: [[35.0, 0.0]] } } });
@@ -153,8 +158,11 @@ fn every_kind_has_one_pick_capability_and_only_the_taken_ones_take_a_pick() {
             OpType::Trace | OpType::Engrave | OpType::Chamfer2D => {
                 assert_eq!(cap, PickCapability::Chain, "{} takes a pick on one of its loops", k.label);
             }
-            // #3329, #3325: the descent place and the end of the last pass.
-            OpType::Pocket3D | OpType::Offset2D | OpType::Circular => assert_eq!(cap, PickCapability::Region, "{} takes a region pick", k.label),
+            // #3329, #3325: the descent place and the end of the last pass;
+            // the 2D Pocket seats its rings like the 2D Offset's.
+            OpType::Pocket | OpType::Pocket3D | OpType::Offset2D | OpType::Circular => {
+                assert_eq!(cap, PickCapability::Region, "{} takes a region pick", k.label)
+            }
             // #3327: the 2D Adaptive takes a start point; its exit is the next slice.
             OpType::Adaptive2D => assert_eq!(cap, PickCapability::RegionStart, "the 2D Adaptive takes a start point only"),
             OpType::WireContour => assert_eq!(cap, PickCapability::Threading, "the wire takes its threading point"),
@@ -312,6 +320,9 @@ mod pocket3d;
 // #3325: the 2D Offset takes a start and an exit pick.
 #[path = "start_exit_shared/offset2d.rs"]
 mod offset2d;
+// #3325: the 2D Pocket takes a start and an exit pick.
+#[path = "start_exit_shared/pocket.rs"]
+mod pocket;
 #[path = "start_exit_shared/circular.rs"]
 mod circular;
 

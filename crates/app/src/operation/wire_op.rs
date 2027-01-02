@@ -461,7 +461,7 @@ pub(super) fn generate_wire(
     }
     // #3332: the exit pick is read on a vertical, single-pass, untabbed
     // cut only; beside any other cut it is refused by name here too.
-    if let Some(why) = super::pick_kinds::wire_exit_refusal(op) {
+    if let Some(why) = super::pick_refusals::wire_exit_refusal(op) {
         return Err(GenError::Invalid(why));
     }
     // #3991: the tangent arc lead is cut on a selected DXF profile

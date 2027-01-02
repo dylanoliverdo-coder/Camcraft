@@ -353,7 +353,7 @@ pub fn carried_stock_body(
     // #9212: the body as each copy of a pattern folder has it.
     let chain = match super::copies::credited(world, name, setup, true)? {
         Credited::Whole(chain) => chain,
-        Credited::Copies(common, seen) => return Ok(body_of_copies(world, &common, &seen, tool_r, read)?.and_then(|(dex, held, min_r)| round_rim::bounds(world, &common, &seen, &dex, held, min_r, block).map(|b| (b, dex)))),
+        Credited::Copies(common, seen, _) => return Ok(body_of_copies(world, &common, &seen, tool_r, read)?.and_then(|(dex, held, min_r)| round_rim::bounds(world, &common, &seen, &dex, held, min_r, block).map(|b| (b, dex)))),
     };
     if !chain.crosses() {
         return Ok(None);

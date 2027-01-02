@@ -1,5 +1,5 @@
 //! PathPilot tool-description parser (#2566): extracts optional tool
-//! kind, corner radius `R:`, length of cut `loc:`, flute count `<n>FL`,
+//! kind, a spot drill's point angle, corner radius `R:`, length of cut `loc:`, flute count `<n>FL`,
 //! tool material, and Tormach `[part]` number from a PathPilot CSV
 //! Description string.
 
@@ -8,6 +8,10 @@ use camcraft_geometry::geometry::units::Unit;
 use crate::catalog_fields::MAX_SHORT;
 use crate::cutting::ToolMaterial;
 use crate::tool_table::{base_tool, to_mm};
+use crate::tool_table_pathpilot_angle::point_angle;
+use crate::tool_table_pathpilot_spot::{SpotWords, spot_words};
+use crate::tool_table_pathpilot_tap::{TapHand, is_drill_for_a_tap, tap_hand};
+use crate::thread_hand::ThreadHand;
 use crate::tools::{Tool, ToolKind};
 
 pub(crate) fn tool_from_description(
@@ -17,13 +21,36 @@ pub(crate) fn tool_from_description(
     unit: Unit,
     line_no: usize,
 ) -> Result<Tool, String> {
+    read(desc, diameter_mm, max_rpm, unit, line_no, spot_words(&desc.to_ascii_lowercase()))
+}
+
+/// The tool as the reader made it before it knew the words for a spot drill
+/// (#9469): a drill that such an import left in a document still exports.
+pub(crate) fn tool_without_spot_words(desc: &str, diameter_mm: f64, unit: Unit) -> Result<Tool, String> {
+    read(desc, diameter_mm, 0.0, unit, 0, SpotWords::None)
+}
+
+fn read(desc: &str, diameter_mm: f64, max_rpm: f64, unit: Unit, line_no: usize, spot: SpotWords) -> Result<Tool, String> {
     let lower = desc.to_ascii_lowercase();
     if lower.contains("slitting saw") {
         return Err(format!("PathPilot row {line_no} tool '{desc}': unsupported slitting saw geometry"));
     }
-    let (mut kind, center_cutting) = infer_kind(&lower);
+    // The one rule of #9469: the words for a spot drill give the kind only
+    // where they stand alone. With another tool or a job in the name, the
+    // kind is the one of the other words, as before the reader knew a spot
+    // drill, and a tap stays a tap.
+    let (mut kind, center_cutting) = match infer_kind(&lower, diameter_mm, spot) {
+        (ToolKind::Drill | ToolKind::EndMill, true) if spot == SpotWords::Alone => (ToolKind::SpotDrill, true),
+        other => other,
+    };
     let mut tool = base_tool(kind, diameter_mm);
     tool.center_cutting = center_cutting;
+    if kind == ToolKind::SpotDrill {
+        tool.tip_angle = point_angle(&lower).degrees();
+    }
+    if kind == ToolKind::Tap && tap_hand(&lower) == TapHand::Left {
+        tool.thread_hand = ThreadHand::Left;
+    }
 
     // Negative Max RPM (such as -2.0 on T99 probes) is a PathPilot marker, not a speed.
     if max_rpm.is_finite() && max_rpm > 0.0 {
@@ -71,7 +98,7 @@ pub(crate) fn tool_from_description(
     Ok(tool)
 }
 
-fn infer_kind(lower: &str) -> (ToolKind, bool) {
+fn infer_kind(lower: &str, diameter_mm: f64, spot: SpotWords) -> (ToolKind, bool) {
     if lower.contains("probe") {
         (ToolKind::Probe, false)
     } else if lower.contains("ball") {
@@ -91,7 +118,7 @@ fn infer_kind(lower: &str) -> (ToolKind, bool) {
             (ToolKind::ThreadMill, true)
         }
     } else if has_word(lower, "tap") {
-        (ToolKind::Tap, true)
+        if spot == SpotWords::None && is_drill_for_a_tap(lower, diameter_mm) { (ToolKind::Drill, true) } else { (ToolKind::Tap, true) }
     } else if lower.contains("boring") || has_word(lower, "bore") {
         (ToolKind::Bore, true)
     } else if lower.contains("drill") {

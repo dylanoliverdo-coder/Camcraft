@@ -111,6 +111,35 @@ pub fn tilt_letters(axis: [f64; 3]) -> Option<[f64; 2]> {
     (along > 0.0 && miss <= TILT_LAND_RAD).then_some(letters)
 }
 
+/// The tool angle about X the canonical letters `[a, b, c]` stand for,
+/// or None when no rotation about X reaches the pose. The pose law
+/// (this module): axis = Rz(C)·Ry(B)·Rx(A)·Z; a turn `t` about X reaches
+/// exactly (0, -sin t, cos t), the axes with no X component - so the face
+/// underneath, canonical A0 B180, is t = 180. Read from the letters, the
+/// way the PathPilot post reads its stream (`tormach.cps` `toolAngle`),
+/// with the same tolerances, so the check and that post agree on every
+/// pose. The G43.4 dialects (`fanuc.cps`, `doosan-dnm.cps`) write the
+/// letters with their sign conventions but do not re-express the pose
+/// about a reversed X axis: each refuses by name the B of A0 B180 and
+/// a non-zero A on a lone rotary stated along -X.
+#[must_use]
+pub fn x_tool_angle([a, b, c]: [f64; 3]) -> Option<f64> {
+    if !(a.is_finite() && b.is_finite() && c.is_finite()) || c.abs() > 1e-6 {
+        return None;
+    }
+    let (sa, ca) = a.to_radians().sin_cos();
+    let (sb, cb) = b.to_radians().sin_cos();
+    let (ax, ay, az) = (ca * sb, -sa, ca * cb);
+    if ax.abs() > 1e-9 {
+        return None;
+    }
+    let mut t = (-ay).atan2(az).to_degrees();
+    if t <= -180.0 + 1e-6 {
+        t = 180.0; // one name for the face underneath
+    }
+    Some(if t.abs() < 1e-9 { 0.0 } else { t })
+}
+
 #[cfg(test)]
 #[path = "pose_tests.rs"]
 mod tests;

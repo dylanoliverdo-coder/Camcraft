@@ -5,7 +5,7 @@
 //! cut last. A pick that the rings or the entry cannot hold is refused by
 //! name.
 //!
-//! Gate map: covers camcraft_motion::machining2d (offset_picks, pocket,
+//! Gate map: covers camcraft_motion::machining2d (offset_picks, air_entry, pocket,
 //! pocket_emit, pocket_avoid, pass_start) and
 //! camcraft_motion::machining3d (level_seam).
 //! Provenance: first principles - hand-computed rectangle offsets; no
@@ -18,7 +18,7 @@ use camcraft_motion::geo2d::{Loop, Point2, Region};
 use camcraft_motion::links::Links;
 use camcraft_motion::machining2d::{
     CornerRelief, GenError, OFFSET_PICK_Z_UNREAD, PassStart, PocketParams, PocketStrategy, StartSide, offset_picked_on,
-    pocket_started_on,
+    pocket_picked_on, pocket_started_on,
 };
 use camcraft_motion::machining3d::LevelSeam;
 
@@ -54,7 +54,7 @@ type Pick = Option<(f64, f64)>;
 
 fn seam(start: Pick, exit: Pick) -> LevelSeam {
     let p = |(x, y)| Point2::new(x, y);
-    LevelSeam { start: start.map(p), exit: exit.map(p), z_unread: false }
+    LevelSeam { start: start.map(p), exit: exit.map(p), z_unread: false, kind: "2D Offset" }
 }
 
 fn cut(entry: Entry3D, side: PassStart, s: &LevelSeam) -> Result<Toolpath, GenError> {
@@ -149,7 +149,7 @@ fn an_impossible_pick_is_refused_by_name() {
     let why = refusal(Some((0.0, 0.0)), None);
     assert!(why.contains("start point (0.000, 0.000)") && why.contains("first ring of the 2D Offset"), "{why}");
     let why = refusal(None, Some((80.0, 15.0)));
-    assert!(why.contains("exit point (80.000, 15.000)") && why.contains("last ring"), "{why}");
+    assert!(why.contains("exit point (80.000, 15.000)") && why.contains("last pass"), "{why}");
 }
 
 #[test]
@@ -211,6 +211,49 @@ fn outside_arc_joins_the_outer_ring_at_the_start_pick() {
         for z in [-2.0, -4.0] {
             let (again, _) = arc_and_plunge(&t, z);
             assert!(near(again, join.x, join.y), "radius {radius} Z {z}: the arc joins the pick: {again:?}");
+        }
+    }
+}
+
+/// A closed pocket shaped as a teardrop 100 mm long (radius 4.4 at one
+/// end, 3.25 at the other): one ring for a 6 mm mill, and a tip that is
+/// too narrow for the Arc entry's lead.
+fn teardrop() -> Region {
+    let (xl, rl, xr, rr) = (-55.0_f64, 4.4_f64, 45.0_f64, 3.25_f64);
+    let tangent = ((rl - rr) / (xr - xl)).acos();
+    let arc = |cx: f64, r: f64, a0: f64, a1: f64| {
+        (0..=64).map(move |k| {
+            let a = a0 + (a1 - a0) * f64::from(k) / 64.0;
+            Point2::new(cx + r * a.cos(), r * a.sin())
+        })
+    };
+    let tau = std::f64::consts::TAU;
+    let pts = arc(xr, rr, -tangent, tangent).chain(arc(xl, rl, tangent, tau - tangent)).collect();
+    Region::new(vec![Loop::new(pts).expect("loop")]).expect("region")
+}
+
+/// #3325: where the Arc entry's lead has no room, an axial dive into the
+/// stock stands in for it. A flat link and then the ring's own first arc
+/// follow that dive, the same moves as an air entry posts. The dive is far
+/// from the start pick, so the pick is refused, under Arc as under Plunge,
+/// with and without "Do not touch" parts.
+#[test]
+fn a_far_dive_that_stands_in_for_the_arc_is_refused() {
+    let far = super::contour_band_order_ridge::far_item();
+    for entry in [Entry3D::Plunge, Entry3D::Arc] {
+        let p = PocketParams { tool_diameter: 6.0, stepover: 2.9, bottom_z: -5.0, stepdown: 5.0, ..params(entry) };
+        let pick = seam(Some((44.946, -0.25)), None).with_kind("2D Pocket");
+        let side = StartSide::from(PassStart::Auto);
+        for avoid in [None, Some(&far)] {
+            let cut = |s: &LevelSeam| pocket_picked_on(&teardrop(), &p, &[], avoid, &CornerRelief::default(), &side, s);
+            let auto = cut(&LevelSeam::default());
+            assert!(auto.is_ok(), "{entry:?}: the pocket cuts without a pick: {auto:?}");
+            let e = cut(&pick).err().map(|e| e.to_string());
+            assert!(
+                e.as_deref().is_some_and(|w| w.contains("start point (44.946, -0.250)") && w.contains("the entry rule at Z -5.000")),
+                "{entry:?}, avoid {}: the far dive is refused by name: {e:?}",
+                avoid.is_some()
+            );
         }
     }
 }

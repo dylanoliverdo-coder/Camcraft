@@ -27,6 +27,9 @@ use camcraft_app::tools::catalog;
 use camcraft_app::vise::{self, ViseParams, ViseStyle};
 use camcraft_app::world::new_world;
 
+#[path = "block_in_an_empty_vise/soft_jaw_alone.rs"]
+mod soft_jaw_alone;
+
 const CENTRED: &str = "125 mm self-centering";
 const STRIKES: &str = "strikes a fixture";
 const ADVICE: &str = "stand the block between the jaws";

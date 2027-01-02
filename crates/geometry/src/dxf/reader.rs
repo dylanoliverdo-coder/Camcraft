@@ -4,11 +4,12 @@ use super::blocks::Blocks;
 use super::curves::{EVALUATION_BUDGET, ellipse, spline};
 use super::dictionaries;
 use super::entities::{is_entity_kind, layer_name, simple};
+use super::hatch;
 use super::insert::{self, Definitions};
 use super::pairs::{Pairs, Record, integer};
 use super::polyline::{legacy, lightweight};
 use super::types::{DxfError, State, error};
-use crate::drawing::{Drawing, ImportLimits, Layer, TextAnnotation};
+use crate::drawing::{Drawing, ImportLimits, Layer, MAX_HATCH_VERTICES, TextAnnotation};
 use crate::geo2d::Point2;
 use std::collections::BTreeSet;
 
@@ -33,6 +34,8 @@ pub fn parse_with_limits(bytes: &[u8], limits: ImportLimits) -> Result<Drawing, 
         inserts: Vec::new(),
         defer_curves: false,
         curves: Vec::new(),
+        hatch_room: MAX_HATCH_VERTICES,
+        hatch_over: None,
     };
     let mut blocks = Blocks::default();
     let mut definitions = Definitions::default();
@@ -49,6 +52,7 @@ pub fn parse_with_limits(bytes: &[u8], limits: ImportLimits) -> Result<Drawing, 
                 }
                 blocks.check_owners()?;
                 insert::expand(&definitions, &mut state)?;
+                hatch::finish(&mut state);
                 return Ok(state.doc);
             }
             "SECTION" => {
@@ -182,6 +186,9 @@ pub(super) fn entity_list(
             "INSERT" => insert::read(record, input, state)?,
             "TEXT" | "MTEXT" | "DIMENSION" | "HATCH" | "POINT" => {
                 record.validate()?;
+                if record.kind == "HATCH" {
+                    hatch::keep(record, state);
+                }
                 if matches!(record.kind, "TEXT" | "MTEXT") {
                     let layer = record.field(8)?.unwrap_or("0");
                     layer_name(layer, record.kind)?;

@@ -12,7 +12,7 @@
 use camcraft_sim::cl::{ArcMove, ArcPlane, Move, MoveKind, Toolpath};
 use camcraft_sim::geo2d::{Loop, Point2, Region};
 use camcraft_sim::geometry::{Point3, Triangle, cube};
-use camcraft_sim::verify::{Mode, ToolGeom, VerifyContext, Warning, verify};
+use camcraft_sim::verify::{Cutter, Mode, ToolGeom, VerifyContext, Warning, verify};
 
 /// Tool radius, mm: a slot chord along x = 0 clears |x| <= R.
 pub(super) const R: f64 = 3.0;
@@ -363,4 +363,164 @@ fn a_set_stop_flag_ends_the_read_and_marks_it_not_complete() {
     drop(scope);
     let (w, _) = link_over_passes(40.0, &[-5.0, 0.0, 5.0]);
     assert!(w.is_empty() && !camcraft_sim::stop::cut_short(), "{w:?}");
+}
+
+fn tool_geom(r: f64, nose_radius: f64) -> ToolGeom {
+    ToolGeom {
+        radius: r,
+        nose_radius,
+        flute_len: 30.0,
+        shank_radius: r,
+        shank_len: 20.0,
+        holder_radius: r,
+        holder_len: 1.0,
+    }
+}
+
+fn judge_with_cutter(
+    region: &Region,
+    tool: ToolGeom,
+    cutter: Option<Cutter>,
+    stock_top_z: f64,
+    clearance_z: f64,
+    moves: Vec<Move>,
+) -> Vec<Warning> {
+    let p = Toolpath { moves, ..Toolpath::default() };
+    let cx = VerifyContext {
+        region,
+        stock: Some(region),
+        model: None,
+        tool: &tool,
+        cutter,
+        mode: Mode::Area,
+        stock_top_z,
+        clearance_z,
+        stock_to_leave: 0.0,
+        gouge_tol: 0.01,
+        z_tol: 1e-3,
+        finish_tol: None,
+        fixtures: &[],
+        spindle: None,
+        ..Default::default()
+    };
+    verify(&p, &cx)
+}
+
+fn judge_cutter(
+    region: &Region,
+    r: f64,
+    corner: Option<f64>,
+    stock_top_z: f64,
+    clearance_z: f64,
+    moves: Vec<Move>,
+) -> Vec<Warning> {
+    let tool = tool_geom(r, 0.0);
+    let cutter = corner.map(|c| Cutter { corner_r: c, ..Cutter::flat(&tool) });
+    judge_with_cutter(region, tool, cutter, stock_top_z, clearance_z, moves)
+}
+
+#[test]
+fn a_retract_rapid_through_the_peak_left_by_a_bull_nose_is_a_rapid_in_stock() {
+    // #9658: Circular ring at radius 3, Z 7, with R 5 cutter leaves a peak up to
+    // Z 7 + 5 - sqrt(25 - 9) = Z 8.0 when corner_r = 5 (full-radius bull / ball).
+    // A retract link at Z 7.2 crosses X0 Y0 and goes 0.8 mm through that peak.
+    let stock = rect(30.0);
+    let arc = Some(ArcMove { center: Point2::new(0.0, 0.0), ccw: true, plane: ArcPlane::Xy });
+    let make = |retract_z: f64, top_cut_z: f64| {
+        let plunge_start = stock_top_for_retract(top_cut_z);
+        let mut moves = vec![
+            at(MoveKind::Rapid, (7.0, 0.0, 20.0), (7.0, 0.0, plunge_start)),
+            at(MoveKind::Plunge, (7.0, 0.0, plunge_start), (7.0, 0.0, top_cut_z)),
+            Move { arc, ..at(MoveKind::Feed, (7.0, 0.0, top_cut_z), (-7.0, 0.0, top_cut_z)) },
+            Move { arc, ..at(MoveKind::Feed, (-7.0, 0.0, top_cut_z), (7.0, 0.0, top_cut_z)) },
+            at(MoveKind::Rapid, (7.0, 0.0, top_cut_z), (7.0, 0.0, 20.0)),
+            at(MoveKind::Rapid, (3.0, 0.0, 20.0), (3.0, 0.0, plunge_start)),
+            at(MoveKind::Plunge, (3.0, 0.0, plunge_start), (3.0, 0.0, top_cut_z)),
+            Move { arc, ..at(MoveKind::Feed, (3.0, 0.0, top_cut_z), (-3.0, 0.0, top_cut_z)) },
+            Move { arc, ..at(MoveKind::Feed, (-3.0, 0.0, top_cut_z), (3.0, 0.0, top_cut_z)) },
+            Move { arc, ..at(MoveKind::Feed, (3.0, 0.0, top_cut_z), (-3.0, 0.0, top_cut_z)) },
+            at(MoveKind::Rapid, (-3.0, 0.0, top_cut_z), (-3.0, 0.0, retract_z)),
+        ];
+        let link = moves.len();
+        moves.push(at(MoveKind::Rapid, (-3.0, 0.0, retract_z), (3.0, 0.0, retract_z)));
+        moves.push(at(MoveKind::Rapid, (3.0, 0.0, retract_z), (3.0, 0.0, 20.0)));
+        (moves, link)
+    };
+    let (moves, link) = make(7.2, 7.0);
+    // Full-radius bull nose (corner_r = 5.0) and ball (same tip shape): must convict.
+    let w_full = judge_cutter(&stock, 5.0, Some(5.0), 10.0, 20.0, moves.clone());
+    assert!(w_full.contains(&Warning::RapidInStock { at: link }), "full-radius bull at Z7.2: {w_full:?}");
+    // Small corner radius (1.0 mm) and flat end mill (0.0 / None): flat reaches X0 Y0, clean.
+    for corner in [Some(1.0), Some(0.0), None] {
+        let w = judge_cutter(&stock, 5.0, corner, 10.0, 20.0, moves.clone());
+        assert!(w.is_empty(), "corner {corner:?} at Z7.2: {w:?}");
+    }
+    // Full-radius bull with retract Z8.05 over the Z8.0 peak: clean.
+    let (over_peak, _) = make(8.05, 7.0);
+    let w_over = judge_cutter(&stock, 5.0, Some(5.0), 10.0, 20.0, over_peak);
+    assert!(w_over.is_empty(), "retract Z8.05 over peak: {w_over:?}");
+    // Top at Z10 (no stock above the peak) with retract Z10.2: clean.
+    let (at_top, _) = make(10.2, 10.0);
+    let w_top = judge_cutter(&stock, 5.0, Some(5.0), 10.0, 20.0, at_top);
+    assert!(w_top.is_empty(), "top Z10 retract Z10.2: {w_top:?}");
+}
+
+fn stock_top_for_retract(top_cut_z: f64) -> f64 {
+    10.0_f64.max(top_cut_z) + 1.0
+}
+
+#[test]
+fn a_ball_and_bull_rapid_beside_an_off_center_core_are_rapid_in_stock() {
+    // #9420 / #9658: two parallel passes at y = +-2.5 (R = 3.0) at Z 15.0 leave a
+    // peak along y = 0 whose height depends on `corner_r`, plus an uncut 0.1 mm
+    // strip at y in [2.45, 2.55] beside y = 0 (`min_rho` in rapids_capsule).
+    let stock = rect(40.0);
+    let tool = tool_geom(R, 0.0);
+    let ball_tool = tool_geom(R, R);
+    let run = |tg: ToolGeom, cutter: Option<Cutter>, (y0, y1): (f64, f64), floor: f64, y_rapid: f64, top: f64, z_rapid: f64| {
+        let mut moves = Vec::new();
+        for y in [y0, y1] {
+            moves.push(at(MoveKind::Rapid, (-20.0, y, 35.0), (-20.0, y, top + 1.0)));
+            moves.push(at(MoveKind::Plunge, (-20.0, y, top + 1.0), (-20.0, y, floor)));
+            moves.push(at(MoveKind::Feed, (-20.0, y, floor), (20.0, y, floor)));
+            moves.push(at(MoveKind::Rapid, (20.0, y, floor), (20.0, y, 35.0)));
+        }
+        moves.push(at(MoveKind::Rapid, (-15.0, y_rapid, 35.0), (-15.0, y_rapid, z_rapid)));
+        let link = moves.len();
+        moves.push(at(MoveKind::Rapid, (-15.0, y_rapid, z_rapid), (15.0, y_rapid, z_rapid)));
+        moves.push(at(MoveKind::Rapid, (15.0, y_rapid, z_rapid), (15.0, y_rapid, 35.0)));
+        (judge_with_cutter(&stock, tg, cutter, top, 35.0, moves), link)
+    };
+    let ball = Some(Cutter { corner_r: R, ..Cutter::flat(&ball_tool) });
+    let full_bull = Some(Cutter { corner_r: R, ..Cutter::flat(&tool) });
+    let small_bull = Some(Cutter { corner_r: 1.0, ..Cutter::flat(&tool) });
+    let flat = Some(Cutter::flat(&tool));
+
+    // Peak left between y = +-2.5 passes at Z 15.0: ball & full-radius bull lift by 1.342,
+    // small corner radius (1.0) lifts by 0.134, flat reaches floor.
+    for (name, tg, c) in [("ball", ball_tool, ball), ("full_bull", tool, full_bull)] {
+        let (w_hit, link) = run(tg, c, (-2.5, 2.5), FLOOR, 0.5, 25.0, 15.5);
+        assert!(w_hit.contains(&Warning::RapidInStock { at: link }), "{name} peak hit: {w_hit:?}");
+        let (w_ok, _) = run(tg, c, (-2.5, 2.5), FLOOR, 0.5, 25.0, 16.4);
+        assert!(w_ok.is_empty(), "{name} above peak: {w_ok:?}");
+    }
+    let (w_bull, link) = run(tool, small_bull, (-2.5, 2.5), FLOOR, 0.5, 25.0, 15.10);
+    assert!(w_bull.contains(&Warning::RapidInStock { at: link }), "small bull peak hit: {w_bull:?}");
+    let (w_bull_ok, _) = run(tool, small_bull, (-2.5, 2.5), FLOOR, 0.5, 25.0, 15.20);
+    assert!(w_bull_ok.is_empty(), "small bull above peak: {w_bull_ok:?}");
+    for (name, c) in [("flat", flat), ("none", None)] {
+        let (w_flat, _) = run(tool, c, (-2.5, 2.5), FLOOR, 0.5, 25.0, 15.05);
+        assert!(w_flat.is_empty(), "{name} flat Z15.05: {w_flat:?}");
+    }
+
+    // #9420: 0.1 mm strip at y in [2.45, 2.55] between passes at y = -0.55 and y = 5.55 (not reached
+    // on centerline y = 0.0). Requires `min_rho = (d_seg - hd).max(0.0)` in `rapids_capsule`.
+    for (name, tg, c, top) in [
+        ("ball", ball_tool, ball, 17.0),
+        ("full_bull", tool, full_bull, 17.0),
+        ("small_bull", tool, small_bull, 15.5),
+    ] {
+        let (w, link) = run(tg, c, (-0.55, 5.55), 12.0, 0.0, top, 15.0);
+        assert!(w.contains(&Warning::RapidInStock { at: link }), "#9420 {name} off-center strip: {w:?}");
+    }
 }

@@ -250,7 +250,7 @@ pub(super) fn post_mounts_with(
     extra: Option<&BTreeMap<String, OptionValue>>,
 ) -> Result<Vec<PostedMount>, Refusal> {
     // A dry run of an explicit script would still write: refuse it by name.
-    if !write && explicit.is_some() { return Err("A dry post of an explicit script is not supported".into()); }
+    let _fresh = crate::looked_up::fresh(); if !write && explicit.is_some() { return Err("A dry post of an explicit script is not supported".into()); }
     refuse_per_op(world, "one file per mount")?;
     super::preview::option_conflicts(world)?; // #7054
     // #1532: "One file per setup" writes each setup as its own mount's file.

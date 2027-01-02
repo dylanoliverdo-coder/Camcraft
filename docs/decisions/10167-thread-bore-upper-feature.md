@@ -1,0 +1,61 @@
+## #10167 - A thread's wall and mouth are its own by their place in the hole, not by their shape
+
+- **What was decided:**
+  - `thread_wall::wall_facets` finds the wall of each valid `ThreadBore`, through and blind, in the mesh. A grant has heights (`Grant`): a facet that stands across an end of the span keeps the grant for its part in the span.
+    - In the span of the thread (between its bottom and its entry) each wall facet on the band of the bore that is joined to the wall is its own, also with a draft. This is the grant of `main`, and no split of the mesh takes it away.
+    - Past an end of the span the wall is read as one profile: the mean radius of each ring of corners, over the height (`goes_on_to`).
+      - An edge of the wall at the declared end (within `WALL_BAND`, 0.1 mm of height) is the end of the hole. An edge counts when it moves the wall by more than `CHORD_CREDIT` over the shorter of its two lines.
+      - How far a ring can stand off a line is measured: four times the error of its mean, from the scatter of its corners. A record that stands off the centre gives the radius one wave for each turn, and that wave is no scatter. A ring under eight corners says nothing about its scatter and gets `CHORD_CREDIT`.
+      - With no edge there, the same metal goes on past the end, over later edges too, up to a line that is steeper than 1 degree (`DRAFT`). The line that crosses the end can be steeper when it is half of the wall in the span.
+    - A second body that reaches a little over a declared end proves nothing: a wall starts only from a facet in the span, or from one that covers half of it (#10101).
+  - A mouth face over the declared entry is the bore's when it touches a wall that the bore was granted. A steep face there (under 27 degrees from the axis, `MOUTH_NZ`) counts only in two cases:
+    - It is not higher than the thread is deep: an edge break, not a cone.
+    - It is the foot of a round (`opens`): the surface gets flatter than that limit before it is two thread depths wide, and up to there each corner is on one circle that is tangent to the wall, to 0.02 mm (`ROUND_TOL`). The first ring of a fine round is so steep that it reads as a wall. It is judged in the same way.
+  - **A grant is never wider than what was proved for it.** Three rules hold for each grant:
+    - All corners of the face pass. A face that ends over the height of the proved mouth gets nothing: a drafted wall that stands on a small round or on a chamfer is the part. No corner over that height is left out of the test.
+    - The grant ends at the height where the face ends. It is never open to the top.
+    - One facet has one reading (`ThreadBore::read`). In an insert bore a facet can stand on the band of the nominal circle and on that of the minor circle. It is a wall when it is a wall on one of them, and a wall is never a mouth face. The cap is read on the circle that proved the wall: a wall with a draft that leaves the band of the nominal circle gets the cap of the minor one, as on `main`. On each circle of an insert bore the cap ends at the declared major circle.
+  - A steep first face of a mouth must be joined to the wall of the span over wall facets only. A wall over a chamfer is not.
+  - A face that looks down is no mouth face.
+  - A sliver (no more than 0.02 mm high and wide) has no direction: the rounding of the mesh decides it. It is judged by its place, and the rules on direction do not apply to it.
+  - A round can end in a level face before it is flat. Then a ring between its two ends must show the circle, to a tenth of its width and not more than `ROUND_TOL`. No two rings can be so far apart that the circle rises more than a tenth of that width between them: a long cone over a small round is no round.
+    - Each corner of a round is measured from its own foot, the mean of the foot corners on its side of the hole: a record a little off the centre moves the foot with the round. Each corner is on the circle to `ROUND_TOL`. The tenth of the width is asked of the mean of each ring on each side, because one corner of a mesh with two decimals can stand further off.
+    - The width of a round is the mean of its top ring. It was that of the first corner of a hash set, so one file posted in one run and was held in the next. No order of a hash map or set decides an answer now (`neighbours` sorts its links).
+  - A mouth that ends in a level face within `WALL_BAND` is an edge break. A sliver of a mouth that is no higher than the thread is deep is one too.
+  - `SolidIndex::hits_lo` (`wall_other`) reads no vertical wall. Blind bores follow the same map as through bores, so a blind record beside a through one excuses no wall under its floor (#10247, the row with one floor).
+  - `ThreadBore::by_shape` refuses a vertical wall over `top`, and `at_top` mirrors `at_exit`: the corners on the circle stay at or under `top + WALL_BAND`.
+  - `thread_rims::note_thread_break_through_gouges` names the break-through only when the part of the cutter under `floor_z` hits a facet at or under it. It gathers the facets near a hole one time for each hole.
+  - `stamp_10167` salts each internal Thread, so a saved result is judged again one time.
+- **Why:**
+  - Three forms of this change refused the hole itself. Each asked one facet a question about its shape: the difference between its corner radii, its share of the span, its distance from one line. The mesh decides what one facet is, so each form had a mesh that broke it. Heights and the profile of the whole wall do not change with the split.
+  - This covers a wall of two and more lines and a parting line in the middle, because an edge matters only at the declared end. It covers a rounded mesh, because the mean of a ring takes out the rounding of its corners, and a ring of few corners gets more tolerance.
+  - The edge at the end is what tells the two apart. A cone that starts at the entry, and a wider wall over a cone that ends there, begin a new feature at the height that the record names. A record with a low entry names a height in the middle of a line.
+  - The same rule closes the case of #10360: the line of many thin rings is the line of the cone, and the straight wall after it is an edge.
+  - `DRAFT` is a chosen limit. No source gives it. Without it a cone that starts just over a low entry would carry the grant into a wider wall. Such a cone and a steep draft have the same geometry, so the steeper one is refused.
+  - `CHORD_CREDIT` (0.01 mm) is a chosen tolerance. It is the tolerance of the simulation verdict.
+  - The mouth face of a hole whose entry is declared too low stands over `top`, as the underside of a plate over a gap does. Only the contact with the granted wall tells the two apart.
+  - `MOUTH_NZ` is a chosen limit. Of the cones that #10288 measured, the crests stand in the one of 20 degrees and leave the one of 30.
+  - `ROUND_TOL` is a chosen limit: two times `CHORD_CREDIT`, for a mesh with two decimals.
+  - The three rules on the width of a grant make each grant a part of the grant that `main` gives. So a job that `main` holds for a real cut cannot post through them. An earlier form of this change did not have them: a wall between a round and a shelf, and a drafted wall in an insert bore, posted with a cut of 0.17 to 0.76 mm, and `main` held them.
+- **Considered and dropped:**
+  - The mean lean of the mouth as the sign of a round: a cone of 9 to 25 degrees in one ring under a chamfer leans as a round does.
+  - The place of the corner of two lines as a part of the edge test: it changed no result of 13,600 generated walls.
+  - Each facet that overlaps the span as a start: a second body that reaches 0.2 mm over the exit then gets the grant.
+  - One line of draft for the whole wall, or a line for each facet: a wall of two lines is refused, or a cone carries its own line past the exit.
+  - A radius limit for each pair of neighbours: a finely divided slow cone drifts past it.
+  - A choice of the break-through text by `entry_z` alone: a cut that goes under `floor_z` can still hit steel only over the entry.
+- **What stays open:**
+  - A cone and a chamfer whose corners are on one such circle (15 degrees, 1.2 mm high, under 45 degrees) are the same mesh as a round in two rings. They post, as on `main`.
+  - The own wall of a hole that changes its line exactly at the declared entry, for example a draft of 0.3 degrees that goes on as a straight wall 5 mm higher, is refused when the change moves the wall by more than `CHORD_CREDIT`. It is the geometry of #10360. `main` posts it. How often that is depends on the shapes that are drawn: it was 1 of 758 right jobs of our own sweep. In the sweep of a reviewer, where walls, steps and second bodies begin exactly at the declared ends, 86 of 306 right jobs are refused, most of them for a corner of the wall at a declared end.
+  - A second body with the same bore over the entry, for example a thin plate with the joint at the entry or 1 to 2 mm over it. Its wall is joined to no wall in the span, so it gets no grant. It is refused, and `main` posts it.
+  - The mouth of a hole drawn in a second body is read as in one body (#10437).
+  - A lead-in cone over a low entry of 15 to 26 degrees from the axis is refused. That is the intent of `MOUTH_NZ`: the crests can stand in such a cone. `main` posts it.
+  - In a mesh rounded to 0.01 mm, an edge of the hole's own wall 0.17 to 1.1 mm from a declared end can still be read as an edge at the end (5 of 13,600 generated walls). It is refused, and `main` posts it.
+  - In a mesh rounded to 0.01 mm, a small round at the mouth of a blind bore can be refused, when it ends in a level face: the rounding is as large as the difference between such a round and a cone. `main` posts it. Of 42 rounds of 0.05 to 0.8 mm that `main` posts (M2.5 insert, M6), 11 are refused.
+  - A wall that a cross bore cuts into loose pieces: a piece that touches no other wall facet and does not prove itself in the span gets no grant.
+  - An edge of the hole's own wall within 0.1 mm of a declared low entry is read as the end of the hole, and a line steeper than 1 degree over a low entry as a cone. Both are refused, and an entry at the mouth posts.
+  - A cone under 1 degree that crosses a declared end is read as a draft, also when a wider wall follows it.
+  - A steeper cone that crosses a declared end with no ring there, and covers half of the span, keeps the grant past that end. The bands of 0.1 mm at the two ends keep a cut of that height. The two post on `main` too (#10437).
+  - In a cut that hits only the upper feature, the text of some findings can still name the break-through, when the hole's own wall has a ring under the floor. The job is held.
+  - A cone in one ring over the entry or under the exit (#10288), and a blind record whose floor is under the exit of a through record at the same place (#10247).
+- **Cost to change later:** local to `sim::verify` (`thread_wall`, `thread_bore`, `solid_index`) and `app::operation` (`thread_rims`, `stamp_10167`). A change of the grant needs a new stamp salt.

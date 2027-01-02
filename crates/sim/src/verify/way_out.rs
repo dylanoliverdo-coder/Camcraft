@@ -172,7 +172,7 @@ fn bands(c: &Cutter) -> Vec<(f64, f64, f64)> {
 }
 
 /// The top of the assembly along the tool, where the nose stands.
-fn top(c: &Cutter) -> f64 {
+pub(super) fn top(c: &Cutter) -> f64 {
     bands(c).iter().map(|b| b.1).fold(0.0, f64::max)
 }
 

@@ -3,6 +3,7 @@
 //! Provenance: our own geometry over `vise_grip`; a block in place of parallels
 //! is plain shop practice.
 
+use super::bars;
 use super::jaw::{self, JawSteel};
 use super::{Scene, Steel};
 use crate::accessory::Accessory;
@@ -21,10 +22,14 @@ pub(super) struct Shim<'a> {
     /// How far one of its bars, or one face of it, stands in a jaw of the
     /// vise, mm; 0.0 when none does (#9447, #9674).
     pub(super) jaw: f64,
-    /// Does the part stand over it? Bars always do; a block says yes only
+    /// Does the part stand over it? A pair says yes where stock stands over
+    /// one of its own bars (#9536, `seat_check_bars`); a block only
     /// when its footprint reaches the opening between the jaws and stock
     /// stands over it (#9674, #9721 review of the rework, BLOCKER 1).
     pub(super) carries: bool,
+    /// The seat moves this pair with the jaws of a vise that is open so far
+    /// now (#9536, `bars::bring`). `None`: it is read where it stands.
+    pub(super) goes: Option<f64>,
     pub(super) kind: Kind,
 }
 
@@ -40,11 +45,22 @@ impl Shim<'_> {
     /// Where the part lies on it, with the jaws of the vise on `plan` at `on`.
     fn feet(&self, plan: &Plan, on: Range) -> Vec<(Plan, Foot)> {
         match &self.kind {
-            Kind::Bars { rails, .. } => rails.feet(on).iter().map(|f| (*plan, *f)).collect(),
+            // #9536: the bars where they stand, not at the faces of the jaws.
+            Kind::Bars { rails, spacing, .. } => match (self.goes, bars::where_they_stand(self.steel, *rails, *spacing)) {
+                (Some(opening), _) => bars::where_they_go(*rails, *spacing, opening, on).map(|f| (*plan, f)).to_vec(),
+                (None, Some(stand)) => stand.to_vec(),
+                (None, None) => rails.feet(on).map(|f| (*plan, f)).to_vec(),
+            },
             // A tilted block keeps no feet in the vise plan: it carries nothing
             // (#9669 review, BLOCKER 2).
             Kind::Block { plan, foot } => plan.iter().map(|q| (*q, *foot)).collect(),
         }
+    }
+
+    /// Are its place and its floor read for the seat? Those of a pair always, also of a
+    /// spare one (#9536); those of a block only where it carries (#9721).
+    pub(super) fn counts(&self) -> bool {
+        self.carries || matches!(self.kind, Kind::Bars { .. })
     }
 
     /// Bars that run across the jaws.
@@ -117,7 +133,8 @@ pub(super) fn between<'a>(tagged: &'a [Steel], stock: Option<&Scene>, v: &Steel,
                     let inside = along.abs() < 0.5 * (p.width + length) && stands;
                     // Under the vise, or over the part, they are not in it.
                     let level = over > -p.base_height && over < p.jaw_height + tall;
-                    (height, Kind::Bars { rails, spacing, along: own.is_some_and(|q| q.parallel_to(plan)) }, jaw, inside && level, over, true)
+                    let carries = stock.is_some_and(|s| bars::carry(s, o, rails, spacing));
+                    (height, Kind::Bars { rails, spacing, along: own.is_some_and(|q| q.parallel_to(plan)) }, jaw, inside && level, over, carries)
                 }
                 Accessory::Block { length, width, height } => {
                     let foot = (around(0.0, length), around(0.0, width));
@@ -195,7 +212,7 @@ pub(super) fn between<'a>(tagged: &'a [Steel], stock: Option<&Scene>, v: &Steel,
                 }
                 _ => return None,
             };
-            inside.then_some(Shim { steel: o, height, over: zsel, jaw, carries, kind })
+            inside.then_some(Shim { steel: o, height, over: zsel, jaw, carries, goes: None, kind })
         })
         .collect()
 }
@@ -335,7 +352,8 @@ pub(super) fn in_the_seat<'a>(s: &Scene, all: Vec<Shim<'a>>, plan: &Plan, jaws: 
 
 /// The highest ones that carry the part: the part lies on these. A block that
 /// only stands in a jaw of the vise carries nothing, and it says nothing of
-/// the height at which the part lies (#9674, #9721).
+/// the height at which the part lies (#9674, #9721). Neither does a pair with
+/// no stock over its bars (#9536).
 pub(super) fn highest<'s, 'a>(all: &'s [Shim<'a>]) -> Vec<&'s Shim<'a>> {
     let top = all.iter().filter(|t| t.carries).map(|t| t.height).fold(0.0, f64::max);
     all.iter().filter(|t| t.carries && top - t.height <= TOL).collect()

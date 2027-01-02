@@ -178,7 +178,7 @@ pub fn sketch_chain_infos_fresh(world: &World, src: &SrcRef) -> Vec<SketchChainI
     let mut infos = Vec::new();
     let mut auto = super::dxf_outline::AutoSides::default();
     let _ = visit_src_chains(world, src, |entity_name, _, chain, label| {
-        let sure = chain.nesting().filter(|_| auto.unsure(world, entity_name).is_none());
+        let sure = chain.nesting().filter(|_| auto.unsure_chain(world, entity_name, chain.id()).is_none());
         let auto_side = sure.and_then(|res| {
             res.as_ref().ok().map(|n| match n.role {
                 LoopRole::Outer => Side::Outside,
@@ -276,11 +276,10 @@ pub(super) fn collect_chains(
         } else {
             natural_auto = true;
             if let Some(nest) = chain.nesting() {
-                let unsure = nest.is_ok().then(|| auto.unsure(world, entity_name)).flatten();
+                let unsure = nest.is_ok().then(|| auto.unsure_chain(world, entity_name, chain_id)).flatten();
                 match (nest, unsure) {
-                    // #9580, #9675: the nesting does not know a contour that is not closed.
-                    (Ok(_), Some(why)) => {
-                        let way_out = super::dxf_way_out::CONTOUR;
+                    // #9580, #9675, #10168: the nesting does not know a contour that is not closed or not drawn.
+                    (Ok(_), Some((why, way_out))) => {
                         auto_role_err = Some(format!("{label}: cannot determine inside vs outside automatically, because {why} {way_out}"));
                     }
                     (Ok(n), None) => {

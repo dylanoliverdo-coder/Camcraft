@@ -336,7 +336,8 @@ pub fn tool_number_of(world: &World, entity: &Entity) -> Option<u32> {
 
 /// The operation as it runs, if this entity is an operation: a feed that nobody gave
 /// is at most that of its tool (`open_feeds`). For each reader; a command that writes
-/// the operation back starts from [`stored_operation_of`].
+/// the operation back starts from [`stored_operation_of`], and so does a walk over all of them that needs no
+/// feed: an open feed looks up the tool and the material here.
 #[must_use]
 pub fn operation_of(world: &World, entity: &Entity) -> Option<Operation> {
     let (op, open) = entity.entity_view(world).try_get::<(&Operation, Option<&OpenFeeds>)>(|(o, open)| (o.clone(), open.copied()))?;

@@ -26,24 +26,45 @@ use crate::state::{CommandKind, State};
 /// shown as its own row, never rewritten).
 const FLUTES: [u32; 7] = [1, 2, 3, 4, 5, 6, 8];
 
-/// Draw the group for the operation `name` (the live one; a page whose
-/// op is gone draws nothing).
+/// The three parts under each other, for a test. The page has its fields between them.
+#[cfg(test)]
 pub(super) fn cutting_group(ui: &mut Ui, state: &mut State, name: &str) {
-    let Some(op) = model::find_by_name(&state.world, name).and_then(|e| model::operation_of(&state.world, &e))
-    else {
-        return;
-    };
-    group(ui, "Cutting data", None, |ui| body(ui, state, name, &op));
+    speed(ui, state, name);
+    source(ui, state, name);
+    rest(ui, state, name);
+}
+
+/// The operation `name` with the tool and the speed of the page.
+fn shown(state: &State, name: &str) -> Option<camcraft_app::schema::Operation> {
+    let op = model::find_by_name(&state.world, name).and_then(|e| model::operation_of(&state.world, &e))?;
+    Some(state.drafted_operation(name, op))
+}
+
+/// The spindle speed of the operation `name`, and what follows from it.
+pub(super) fn speed(ui: &mut Ui, state: &mut State, name: &str) {
+    let Some(op) = shown(state, name) else { return };
+    let Some(tool) = model::find_by_name(&state.world, &op.tool).and_then(|t| model::tool_of(&state.world, &t)) else { return };
+    super::spindle_row::rows(ui, state, name, &op, &tool);
+}
+
+/// Under the speed and the feeds: which values run for the material, and the warning where the tool has none.
+pub(super) fn source(ui: &mut Ui, state: &mut State, name: &str) {
+    if let Some(op) = shown(state, name) {
+        recipe_rows(ui, state, name, &op);
+    }
+}
+
+/// The rest of the cutting data, in a part that folds.
+pub(super) fn rest(ui: &mut Ui, state: &mut State, name: &str) {
+    if let Some(op) = shown(state, name) {
+        group(ui, "Cutting data", None, |ui| body(ui, state, name, &op));
+    }
 }
 
 fn body(ui: &mut Ui, state: &mut State, name: &str, op: &camcraft_app::schema::Operation) {
-    // The rows show the tool and the speed of the page; what is not applied
-    // yet holds the suggestion back.
+    // What is not applied yet holds the suggestion back.
     let dirty = state.has_page_edits();
-    let shown = state.drafted_operation(name, op.clone());
-    let op = &shown;
     let u = state.units();
-    recipe_rows(ui, state, name, op);
 
     // The op's tool: edge material and flutes, edited through ChangeTool
     // (the tool is shared by every op that names it - the hover says so).
@@ -85,17 +106,7 @@ fn body(ui: &mut Ui, state: &mut State, name: &str, op: &camcraft_app::schema::O
                 tool: camcraft_app::tools::Tool { tool_material: tm, flutes, ..tool.clone() },
             });
         } else {
-            // #225: the spindle speed, editable as rpm or surface speed.
-            // (Skipped on a frame that already queued a tool change, so
-            // two ChangeTools never race on one tool.)
-            super::spindle_row::row(ui, state, &tool_name, &tool, op);
-            // #8143: the speed that posts, not the tool's own, is what the op row names.
-            let posted = camcraft_app::cutting_rows::rpm_in(&state.world, op.setup.as_deref(), &tool);
-            super::spindle_row::op_row(ui, state, name, op, &camcraft_app::tools::Tool { rpm: posted, ..tool.clone() });
-            for note in cutting::spindle_override_notes(&state.world, op, &tool) {
-                hint(ui, &note);
-            }
-            // Vc and fz of this operation read the speed it runs at: its
+            // The feeds per tooth of this operation read the speed it runs at: its
             // own spindle speed when set (#5172), else the tool's.
             let op_tool = camcraft_app::tools::Tool { rpm: op.spindle_rpm.unwrap_or_else(|| camcraft_app::cutting_rows::rpm_in(&state.world, op.setup.as_deref(), &tool)), ..tool.clone() };
             op_chip_load_rows(ui, state, &op_tool, u);
@@ -218,21 +229,22 @@ fn buttons(ui: &mut Ui, state: &mut State, name: &str, op: &camcraft_app::schema
     let same = same && !state.op_ui.to_store().1.feed;
     let typing = "apply or revert the page's own edits first - a suggestion never overwrites typing";
     let runs = "the operation already runs the suggestion";
+    // The library reads its tool again after an edit of it, and what is typed there would be gone.
+    let library = state.tool_library.as_ref().and_then(|v| v.open_tool()) == Some(op.tool.as_str()) && !state.unapplied_drafts().is_empty();
+    let typed = format!("the tool library has edits of {} that are not applied: apply or revert them first", op.tool);
+    let wait = dirty.then_some(typing).or_else(|| library.then_some(typed.as_str()));
     if !camcraft_app::open_feeds::takes(&op.params) {
-        if button_enabled(ui, !dirty && !same, "Apply suggestion")
+        if button_enabled(ui, wait.is_none() && !same, "Apply suggestion")
             .on_hover_text("write the suggested spindle and feed (one undoable command)")
-            .on_disabled_hover_text(if dirty { typing } else { runs })
+            .on_disabled_hover_text(wait.unwrap_or(runs))
             .clicked()
         {
             state.pending.push_back(CommandKind::ApplyCuttingData(name.to_owned()));
         }
         return;
     }
-    // The library reads its tool again after an edit of it, and what is typed there would be gone.
-    let library = state.tool_library.as_ref().and_then(|v| v.open_tool()) == Some(op.tool.as_str()) && !state.unapplied_drafts().is_empty();
-    let typed = format!("the tool library has edits of {} that are not applied: apply or revert them first", op.tool);
-    let wait = dirty.then_some(typing).or_else(|| library.then_some(typed.as_str()));
-    if button_enabled(ui, wait.is_none() && !same, "Use suggestion")
+    // Where the plunge feed alone is missing it would write over the typed feed, and give none.
+    if missing(state, name, op).is_none_or(|m| m.remedy != recipe::Remedy::TypeFeed) && button_enabled(ui, wait.is_none() && !same, "Use suggestion")
         .on_hover_text("the suggested speed and feed for this operation only, one undo step: the tool and its other operations keep theirs")
         .on_disabled_hover_text(wait.unwrap_or(runs))
         .clicked()
@@ -257,12 +269,6 @@ fn buttons(ui: &mut Ui, state: &mut State, name: &str, op: &camcraft_app::schema
 
 fn op_chip_load_rows(ui: &mut Ui, state: &mut State, tool: &camcraft_app::tools::Tool, u: units::Unit) {
     use super::tool_library_dialog::{recipes_derived, recipes_fill, recipes_speeds};
-    let vc_line = recipes_fill::surface_speed(tool.diameter, tool.rpm).map_or_else(
-        || "not stated (needs tool diameter and spindle rpm)".to_owned(),
-        |vc| recipes_derived::vc_text(vc, u),
-    );
-    let help = "How fast the cutting edge moves over the material (Vc): the spindle speed of this operation at the diameter of the tool. It is read only, and changes with the speed.";
-    prop_row_hint(ui, "Surface speed", help, |ui| list_row(ui, vc_line));
     let refusal = recipes_speeds::fz_refusal(tool.rpm, tool.flutes);
     let (prec, speed) = match u {
         units::Unit::Millimeters => (3, 0.001),

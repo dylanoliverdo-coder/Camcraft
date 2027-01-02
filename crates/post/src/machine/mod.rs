@@ -74,6 +74,6 @@ mod span;
 pub use span::Extent;
 pub use check::{spindle_range_warning, MachineCheck, SourceLocation, REPORT_CAP, SPINDLE_FIX};
 // Shared with the app-specific plasma, waterjet, EDM and posted-lathe checks.
-pub use judge::{fine_bore_gate, move_extremes, say, slowest_axis, tap_gate};
+pub use judge::{fine_bore_gate, move_extremes, only_x_rotary, say, slowest_axis, tap_gate};
 // #6981: each axis against its own share of a move's feed.
 pub use feed_share::{axis_shares, feed_problem, feed_problem_in, path_posed, MoveFeedCeiling};

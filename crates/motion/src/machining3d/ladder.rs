@@ -251,7 +251,7 @@ pub(super) fn ladder(
         // as seated (a picked level walks its points; a level entered down a
         // hole keeps the chords that entry was proved on).
         if hole.is_none() && !lp.hsm && seam.is_none() && picks.is_none() && matches!(p.strategy, PocketStrategy::OffsetRings | PocketStrategy::Waterline) {
-            let (runs, note) = ring_arcs(&center, &lp.passes, (z, hop_z, p.feed), |w| lead(w, 0));
+            let (runs, note) = ring_arcs(&center, &lp.passes, (z, hop_z, p.feed), |w| lead(w, 0), |fits, runs| super::ring_arc_hold::Finish::new(facets, footprint, p, shell).hold(&center, &lp.passes, fits, runs, z));
             if let Some(n) = note {
                 b.note(format!("Z {z:.3}: {n}"));
             }

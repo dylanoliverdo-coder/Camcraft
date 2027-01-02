@@ -147,7 +147,9 @@ pub(super) fn written_version(entities: &[EntityDto]) -> u32 {
     // A stock that is only proposed steps above every other step.
     let proposed = super::proposed_stock_version::written(probed, entities.iter().any(|entity| entity.stock_proposed));
     // A feed that nobody gave, on another kind than a Face, steps above it.
-    super::open_feeds_version::written(proposed, entities)
+    let feeds = super::open_feeds_version::written(proposed, entities);
+    // #10168: a profile that keeps the boundary of a skipped HATCH steps above it.
+    super::skipped_hatch_version::written(feeds, entities)
 }
 
 /// #1449: the operation's saved approach says "pre-drilled only", on any

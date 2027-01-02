@@ -117,6 +117,31 @@ pub(super) fn rotary_into(
     }
 }
 
+/// Append the flute pass (#7575: the flute in the finished part) to
+/// `warns`, after [`rotary_into`]: it only adds, and a move that the field
+/// law names keeps that finding. `turns` is what the machine's post writes
+/// for a pose (#7667, [`super::rotary_turns`]). The budget is the finish
+/// budget, tightened by the `excess` as there. With no axis to read about,
+/// [`rotary_into`] has failed closed already.
+pub(super) fn flute_into(
+    warns: &mut Vec<Warning>,
+    path: &crate::cl::Toolpath,
+    (part, stock): (&[Triangle], Option<&[Triangle]>),
+    cutter: &verify::Cutter,
+    (tolerance, excess): (f64, f64),
+    (axis, turns): (Option<&verify::RotaryAxis>, &verify::RotaryTurns),
+) {
+    let Some(ax) = axis_or_fit(axis, part) else { return };
+    let law = verify::FluteLaw { cell: CELL, step: STEP, allow: tightened(tolerance.max(GOUGE_TOL), excess) };
+    let run = || verify::rotary_flute_hits(turns, path, &ax, (stock, part), cutter, &law);
+    let found = super::rotary_live::once(path, (part, stock), &format!("{cutter:?} {law:?} {ax:?} {turns:?}"), run);
+    verify::add_flute_hits(warns, found);
+}
+
+#[cfg(test)]
+#[path = "rotary_law_flute_tests.rs"]
+mod flute_tests;
+
 #[cfg(test)]
 #[path = "rotary_law_tests.rs"]
 mod tests;

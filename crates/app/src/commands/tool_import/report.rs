@@ -75,6 +75,11 @@ pub struct ImportReport {
     pub components_reused: Vec<String>,
     /// #7045: per-tool old-to-new number assignments for imported tools.
     pub numbers: Vec<NumberAssignment>,
+    /// #9464, #9469: what the file does not state of a tool that landed (a
+    /// pitch that is not set, an angle that is a guess), with its name.
+    pub notes: Vec<String>,
+    /// #9469: the spot drills that landed with a guessed point angle.
+    pub guessed_angles: Vec<String>,
 }
 
 fn list(names: &[String]) -> String {
@@ -87,6 +92,22 @@ impl ImportReport {
     pub(super) fn number(&mut self, name: &str, old_number: Option<u32>, new_number: u32) {
         let changed = old_number.is_some_and(|old| old != new_number);
         self.numbers.push(NumberAssignment { name: name.to_owned(), old_number, new_number, changed });
+    }
+
+    /// Keep the notes, by the name in the file, of each tool that landed,
+    /// under the name that it landed with.
+    pub(super) fn take_notes(&mut self, notes: Vec<crate::tool_table::ToolNotes>) {
+        for crate::tool_table::ToolNotes { name, notes, guessed_angle } in notes {
+            let landed = match self.renamed.iter().find(|(from, _)| *from == name) {
+                Some((_, free)) => free,
+                None if [&self.added, &self.updated, &self.replaced].iter().any(|l| l.contains(&name)) => &name,
+                None => continue,
+            };
+            self.notes.extend(notes.iter().map(|n| format!("tool '{landed}': {n}")));
+            if guessed_angle {
+                self.guessed_angles.push(landed.clone());
+            }
+        }
     }
 
     /// One line: "imported 3 tools; 1 renamed (A -> A (2)); 2 already in the document (B, C)".
@@ -149,6 +170,7 @@ impl ImportReport {
                 .collect();
             parts.push(format!("numbers ({})", l.join(", ")));
         }
+        parts.extend(self.notes.iter().cloned());
         parts.join("; ")
     }
 }

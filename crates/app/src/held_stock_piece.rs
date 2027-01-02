@@ -13,7 +13,7 @@ use rayon::prelude::*;
 use super::{ALL, Held, Kept, Plan, Range, TOL, Uncut};
 use crate::fixture_carried::MESH_VISIT_BUDGET;
 use crate::geo2d::Point2;
-use crate::geometry::Point3;
+use crate::geometry::{Point3, Triangle};
 use crate::stock_sim::Body;
 use crate::{model, setup_align};
 
@@ -36,20 +36,42 @@ impl Held {
     /// Is the point in the material of the held piece? `false` when that cannot be
     /// read, or when `reads`, the exact reads that are left, are spent.
     pub(crate) fn stands_at(&self, p: Point3, reads: &mut usize) -> bool {
-        let d = &self.kept.body.dex;
-        let Some(k) = d.col(Point2::new(p.x, p.y)) else { return false };
-        // The columns round the point say which piece, and spare the exact read.
-        let (ix, iy) = (k % d.nx, k / d.nx);
-        let round = (iy.saturating_sub(1)..=(iy + 1).min(d.ny.saturating_sub(1)))
-            .flat_map(|y| (ix.saturating_sub(1)..=(ix + 1).min(d.nx.saturating_sub(1))).map(move |x| x + y * d.nx));
-        let held: Vec<Range> = round.filter_map(|k| self.kept.columns.get(k)).flatten().copied().collect();
+        let held = self.columns_round(p.x, p.y);
         if held.is_empty() || *reads == 0 {
             return false;
         }
         *reads -= 1;
         let Ok(spans) = self.kept.body.continuous_spans_at(p.x, p.y) else { return false };
-        spans.iter().any(|s| s.1 - s.0 > TOL && s.0 <= p.z && p.z <= s.1 && held.iter().any(|h| h.1.min(s.1) - h.0.max(s.0) > TOL))
+        spans.iter().any(|s| s.1 - s.0 > TOL && s.0 <= p.z && p.z <= s.1 && of_one(&held, s))
     }
+
+    /// The material of the held piece on the line at `x`, `y`, read exactly. A piece that is
+    /// cut free from it is in the body too, and it is not held. Nothing is cut free from an
+    /// uncut stock that is one body.
+    pub(crate) fn spans_at(&self, x: f64, y: f64) -> Result<Spans, String> {
+        let mut spans = self.kept.body.continuous_spans_at(x, y)?;
+        if self.kept.pieces > 1 && self.kept.one_body.is_none() {
+            let held = self.columns_round(x, y);
+            spans.retain(|s| of_one(&held, s));
+        }
+        Ok(spans)
+    }
+
+    /// The material of the held piece in the columns round a point: they say which piece
+    /// stands there.
+    fn columns_round(&self, x: f64, y: f64) -> Vec<Range> {
+        let d = &self.kept.body.dex;
+        let Some(k) = d.col(Point2::new(x, y)) else { return Vec::new() };
+        let (ix, iy) = (k % d.nx, k / d.nx);
+        let round = (iy.saturating_sub(1)..=(iy + 1).min(d.ny.saturating_sub(1)))
+            .flat_map(|y| (ix.saturating_sub(1)..=(ix + 1).min(d.nx.saturating_sub(1))).map(move |x| x + y * d.nx));
+        round.filter_map(|k| self.kept.columns.get(k)).flatten().copied().collect()
+    }
+}
+
+/// Is the span `s` of the piece whose columns near it are `held`?
+fn of_one(held: &[Range], s: &Range) -> bool {
+    held.iter().any(|h| h.1.min(s.1) - h.0.max(s.0) > TOL)
 }
 
 /// A piece with less material than this is a crumb, mm3: it is not counted.
@@ -65,9 +87,36 @@ const SAMPLES: usize = 4096;
 pub(super) fn keep(world: &World, name: &str, from: &str, body: Body, uncut: Option<Option<Uncut>>) -> Result<Read, String> {
     Ok(of_the_part(world, name, from, &body).map(|(columns, pieces)| {
         let cut = uncut.is_none();
-        let whole = uncut.flatten().filter(|_| pieces == 1); // of more pieces, only one is held
-        Arc::new(Kept { body, columns, pieces, cut, whole })
+        // Of more pieces, only one is held: where it stands, its columns say. A rib that is
+        // thinner than a column is joined to its body in none, so the small grip asks the surface.
+        let (whole, more) = if pieces == 1 { (uncut.flatten(), None) } else { (None, uncut.flatten()) };
+        let one_body = more.filter(|u| matches!(u, Uncut::Mesh(all) if body.has_continuous_history() && is_one_body(all)));
+        Arc::new(Kept { body, columns, pieces, cut, whole, one_body })
     }))
+}
+
+/// Is this closed surface one body? Two facets go on into each other over an edge that only
+/// these two have. Bodies that touch at a corner or along an edge are two: four facets meet there.
+fn is_one_body(facets: &[Triangle]) -> bool {
+    type Corner = [u64; 3];
+    let corner = |p: Point3| -> Corner { [p.x, p.y, p.z].map(|v| (v + 0.0).to_bits()) };
+    let real: Vec<[Corner; 3]> = facets.iter().map(|t| [corner(t.a), corner(t.b), corner(t.c)]).filter(|[a, b, c]| a != b && b != c && c != a).collect();
+    let mut edges = std::collections::BTreeMap::<(Corner, Corner), Vec<usize>>::new();
+    for (k, [a, b, c]) in real.iter().enumerate() {
+        for (p, q) in [(a, b), (b, c), (c, a)] {
+            edges.entry((*p.min(q), *p.max(q))).or_default().push(k);
+        }
+    }
+    let mut up: Vec<usize> = (0..real.len()).collect();
+    for two in edges.values() {
+        if let [a, b] = two[..] {
+            let (a, b) = (root(&mut up, a), root(&mut up, b));
+            if let Some(r) = up.get_mut(a.max(b)) {
+                *r = a.min(b);
+            }
+        }
+    }
+    !real.is_empty() && (0..real.len()).all(|k| root(&mut up, k) == 0)
 }
 
 /// What was read: a refusal in its own words is kept too.

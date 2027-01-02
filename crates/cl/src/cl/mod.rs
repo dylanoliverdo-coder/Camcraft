@@ -67,9 +67,10 @@ pub use torch::{parse_header as parse_plasma_header, parse_off as parse_torch_of
 pub use touch::ProbeTouch;
 pub use rotary::{stamp_c, unwrap_near};
 pub use rotary_unwind::unwind_c;
+pub mod posted_words;
 pub mod tilt_chain;
 pub mod tilt_unread;
-pub use pose::{angles_to_axis, axis_to_angles, is_vertical, normalize_axis, tilt_letters};
+pub use pose::{angles_to_axis, axis_to_angles, is_vertical, normalize_axis, tilt_letters, x_tool_angle};
 
 #[cfg(test)]
 mod tests;

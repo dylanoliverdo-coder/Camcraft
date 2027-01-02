@@ -174,7 +174,9 @@ impl Reading {
 /// The Issues card row of the open dialog's verdict: the hold's own
 /// text, the one place where its reason is shown. None when a pressed
 /// Post's refusal row stands, when another row (`rows`) already says the
-/// not-run line, or when the verdict is not a judgement.
+/// not-run line or stops the post with the same refusal (#8945: the row of
+/// the separation, which links to its setting), or when the verdict is not
+/// a judgement.
 pub(crate) fn issue_row(state: &State, rows: &[IssueRow]) -> Option<IssueRow> {
     let dlg = state.post_dialog.as_ref()?;
     let r = state.post_jobs.hold.reading()?;
@@ -186,7 +188,7 @@ pub(crate) fn issue_row(state: &State, rows: &[IssueRow]) -> Option<IssueRow> {
     }
     let setup = dlg.setup_target.clone().unwrap_or_default();
     let (level, cause) = match (&r.verdict, &r.hold) {
-        (Verdict::Failed { .. }, Err(why)) if state.post_refusal.is_none() => {
+        (Verdict::Failed { .. }, Err(why)) if state.post_refusal.is_none() && !rows.iter().any(|r| r.say.stops && r.cause == *why) => {
             (Level::Failed, format!("The post refuses this program: {}.", crate::egui_app::post_refusal::words::shop_text(why).trim_end_matches('.')))
         }
         (Verdict::Partial { .. }, Ok(Some(note))) if !rows.iter().any(|r| r.cause.contains(note.as_str())) => {

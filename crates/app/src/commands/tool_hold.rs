@@ -127,7 +127,7 @@ impl ChangeTool {
             let fz = feed / (top * f64::from(flutes));
             if fz > upper + 1e-9 {
                 let is_face = matches!(stored.params, crate::operation::OpParams::Face { .. });
-                let plunges = is_face && crate::open_feeds::pair(&op.params).is_some_and(|(cut, plunge)| feed == plunge && feed > cut);
+                let plunges = is_face && crate::open_feeds::with_tool(world, &stored, open, held).is_some_and(|(cut, plunge)| feed == plunge && feed > cut);
                 let runs = if plunges { "plunges at" } else if open.feed && !is_face { "has the stored feed" } else { "runs" };
                 return Some(CommandError::Invalid(format!(
                     "tool '{name}': {op_name} {runs} {feed:.0} at the held {top:.0} rpm. \

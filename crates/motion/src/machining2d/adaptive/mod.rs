@@ -295,6 +295,10 @@ fn plan_within(reach: &Region, center: &Region, s: &AdaptiveSpec, work: budget::
     // Round 4: the spiral (grown or morphed) cut where it bites, its air
     // returns lifted (`lift`).
     let lifted = if fronts { None } else { p.lift_returns(&ras0)? };
+    if let Some(why) = p.refused.take() {
+        // Past the crossing budget (law 4): refused by name as above.
+        return Ok(AdaptivePlan { refused: Some(why), notes: std::mem::take(&mut p.plan.notes), ..AdaptivePlan::default() });
+    }
     let mut out = std::mem::take(&mut p.plan);
     match lifted {
         Some(l) => {
@@ -356,6 +360,8 @@ impl Planner<'_> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod crossing_budget_tests;
 #[cfg(test)]
 mod lift_tests;
 #[cfg(test)]

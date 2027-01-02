@@ -61,6 +61,7 @@ fn kind_at(w: &Warning) -> (NcFindingKind, usize) {
         | Warning::ShankEnclosure { at, .. }
         | Warning::HolderHit { at, .. }
         | Warning::SweepHit { at, .. }
+        | Warning::NoseInStock { at, .. }
         | Warning::TiltedRetract { at, .. } => (K::Body, *at),
         Warning::FixtureHit { at, .. } | Warning::FirstTraverseUnderTable { at, .. } => (K::Fixture, *at),
         Warning::RapidInStock { at } => (K::RapidInStock, *at),

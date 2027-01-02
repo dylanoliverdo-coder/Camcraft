@@ -23,6 +23,7 @@ use crate::schema::Operation;
 use crate::verify::{other_ways, FirstTurn, FirstTurnSteel, RotaryAxis, SteelBand, TablePose, TurnTable, TurnWay};
 
 use super::rotary_first_law::{lone_a, NO_TURN};
+use super::rotary_first_words::why_unread;
 
 /// The letters of the joints and the line that each one turns on.
 const LETTERS: [(&str, [f64; 3]); 2] = [("A", [1.0, 0.0, 0.0]), ("B", [0.0, 1.0, 0.0])];
@@ -55,10 +56,10 @@ pub(super) struct Struck {
 }
 
 /// One way that the rotaries can go to the first pose.
-struct Way {
-    turn: FirstTurn,
+pub(super) struct Way {
+    pub(super) turn: FirstTurn,
     /// The words for a way that is not the posted one.
-    other: Option<String>,
+    pub(super) other: Option<String>,
 }
 
 impl Fixtures {
@@ -100,7 +101,8 @@ impl Fixtures {
                 let axes = ways(&way.turn);
                 let mut hits = Vec::with_capacity(frames.len());
                 for tables in &frames {
-                    let read = FirstTurnSteel::new(&way.turn, tables, &self.stack, self.pad).and_then(|r| r.meets(&axes, &f.steel, mesh));
+                    let read = FirstTurnSteel::new(&way.turn, tables, &self.stack, self.pad).map_err(str::to_owned);
+                    let read = read.and_then(|r| r.meets(&axes, &f.steel, mesh).map_err(|why| why_unread(machine, &way.turn, why)));
                     hits.push(read.map_err(|why| format!("{}: {why}", f.name))?);
                 }
                 if !hits.contains(&true) {
@@ -186,7 +188,7 @@ fn frames(machine: &Machine, turn: &FirstTurn, pivot: Option<Point3>) -> Result<
 
 /// The posted way to the first pose, then each other way round that a control
 /// can take with a table (#9841).
-fn rounds(machine: &Machine, turn: &FirstTurn) -> Vec<Way> {
+pub(super) fn rounds(machine: &Machine, turn: &FirstTurn) -> Vec<Way> {
     let mut out = vec![Way { turn: *turn, other: None }];
     for (joint, (letter, _)) in LETTERS.into_iter().enumerate() {
         let Some(table) = rotary(machine, letter).filter(|a| a.turns_part != Some(false) && way_unknown(a)) else { continue };

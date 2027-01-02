@@ -26,8 +26,12 @@ use camcraft_app::tools::catalog;
 use camcraft_app::vise;
 use camcraft_app::world::new_world;
 
+#[path = "parallels_in_soft_jaw/own_bars.rs"]
+mod own_bars;
 #[path = "parallels_in_soft_jaw/room_and_spare.rs"]
 mod room_and_spare;
+#[path = "parallels_in_soft_jaw/spare_pair.rs"]
+mod spare_pair;
 
 const FIXED: &str = "6 in";
 const CENTRED: &str = "125 mm self-centering";

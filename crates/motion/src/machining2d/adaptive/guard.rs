@@ -14,6 +14,9 @@
 
 use crate::geo2d::Point2;
 
+use super::GenError;
+use super::budget::Work;
+
 /// How near a chord end stands to one of the other chord's END points
 /// to count as that vertex (mm): 1 pm, a point-to-point distance. Kept
 /// equal to the verifier's `camcraft_sim::verify::CROSSING_TOUCH` (no
@@ -40,24 +43,6 @@ pub(super) fn proper(a: Point2, b: Point2, c: Point2, d: Point2) -> bool {
     ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0)) && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
 }
 
-/// Which side of the line through `ab` the point `p` stands, -1, 0 or
-/// 1, by the exact sign of the orientation - except that `p` within
-/// [`TOUCH`] of `a` or `b` (a shared vertex a rounding apart) reads 0.
-fn side(a: Point2, b: Point2, p: Point2) -> i8 {
-    let near = |q: Point2| (p.x - q.x).hypot(p.y - q.y) <= TOUCH;
-    if near(a) || near(b) {
-        return 0;
-    }
-    let o = orient(a, b, p);
-    if o > 0.0 {
-        1
-    } else if o < 0.0 {
-        -1
-    } else {
-        0
-    }
-}
-
 /// Do chords `ab` and `cd` cross (issue #1048)? The exact-sign
 /// proper-crossing test, with a chord end within [`TOUCH`] of one of
 /// the other chord's end points read as on its line: each chord's ends
@@ -71,9 +56,10 @@ pub(super) fn crosses(a: Point2, b: Point2, c: Point2, d: Point2) -> bool {
     if ![a, b, c, d].iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
         return true;
     }
-    let (s1, s2) = (side(a, b, c), side(a, b, d));
-    let (s3, s4) = (side(c, d, a), side(c, d, b));
-    s1 * s2 < 0 && s3 * s4 < 0
+    // The signs first (issue #9355): most pairs end there, and only a pair
+    // whose ends all stand opposed pays for the end-point distances.
+    let near = |p: Point2, q: Point2| (p.x - q.x).hypot(p.y - q.y) <= TOUCH;
+    proper(a, b, c, d) && !(near(c, a) || near(c, b) || near(d, a) || near(d, b))
 }
 
 /// The first place where two segments of the walks cross ([`crosses`];
@@ -90,7 +76,9 @@ pub(crate) fn first_crossing(walks: &[Vec<Point2>]) -> Option<Point2> {
 
 /// The pairs of walks (by index, ascending, once each) that cross
 /// ([`crosses`]); a walk crossing itself pairs with itself, as does a
-/// walk with a non-finite point.
+/// walk with a non-finite point. The plain reference [`crossed`] is
+/// tested against.
+#[cfg(test)]
 pub(super) fn crossing_pairs(walks: &[Vec<Point2>]) -> Vec<(usize, usize)> {
     let mut pairs = Vec::new();
     scan(walks, |a, b, _| {
@@ -102,17 +90,55 @@ pub(super) fn crossing_pairs(walks: &[Vec<Point2>]) -> Vec<(usize, usize)> {
     pairs
 }
 
-/// Every crossing of two segments of the walks, as (walk, walk, point),
-/// until `f` says stop; a non-finite point first, as its own walk's.
-fn scan(walks: &[Vec<Point2>], mut f: impl FnMut(usize, usize, Point2) -> bool) {
-    for (w, pts) in walks.iter().enumerate() {
-        if let Some(&p) = pts.iter().find(|p| !(p.x.is_finite() && p.y.is_finite()))
-            && f(w, w, p)
-        {
-            return;
+/// Which of the first `m` walks cross another walk or themselves
+/// ([`crosses`]), a crossing of walk `x` with walk `own(x)` (an index of
+/// `m` or more) not counted: the marks [`crossing_pairs`] gives, read
+/// without listing the pairs. Issue #9355: a grown walk rides the same
+/// walls every revolution, microns apart, so one grid cell holds hundreds
+/// of its chords and the walks past `m` cross each other a hundred million
+/// times, crossings the caller has no use for. Here only a pair that can
+/// still mark a walk is read, each counted on `work` (`budget`, law 4);
+/// `None`: past that budget. A cancel point at every chord read: one cell can
+/// hold them all.
+pub(super) fn crossed(walks: &[Vec<Point2>], m: usize, own: impl Fn(usize) -> usize, work: &Work) -> Result<Option<Vec<bool>>, GenError> {
+    let mut hit: Vec<bool> = walks.iter().take(m).map(|w| w.iter().any(|p| !(p.x.is_finite() && p.y.is_finite()))).collect();
+    let Some((segs, grid)) = buckets(walks) else { return Ok(Some(hit)) };
+    for bucket in &grid {
+        for &i in bucket {
+            let s = segs[i];
+            // Chords are bucketed walk by walk: no candidate comes later.
+            let Some(marked) = hit.get_mut(s.0) else { break };
+            if *marked {
+                continue;
+            }
+            crate::cancel::check_inner()?;
+            let mut read = 0;
+            for t in bucket.iter().map(|&j| segs[j]) {
+                if t.0 == own(s.0) || (t.0 == s.0 && t.1.abs_diff(s.1) <= 1) {
+                    continue;
+                }
+                read += 1;
+                if crosses(s.2, s.3, t.2, t.3) {
+                    *marked = true;
+                    break;
+                }
+            }
+            if !work.add_pairs(read) {
+                return Ok(None);
+            }
         }
     }
-    let segs: Vec<(usize, usize, Point2, Point2)> = walks
+    Ok(Some(hit))
+}
+
+/// A chord of the walks: its walk, its index there, its two ends.
+type Seg = (usize, usize, Point2, Point2);
+
+/// The walks' chords, walk by walk, and the grid cells each one's box
+/// meets (every cell lists its chords in that order); `None` where fewer
+/// than two chords, or none with a finite box, are left to read.
+fn buckets(walks: &[Vec<Point2>]) -> Option<(Vec<Seg>, Vec<Vec<usize>>)> {
+    let segs: Vec<Seg> = walks
         .iter()
         .enumerate()
         .flat_map(|(w, pts)| pts.windows(2).enumerate().map(move |(i, s)| (w, i, s[0], s[1])))
@@ -126,7 +152,7 @@ fn scan(walks: &[Vec<Point2>], mut f: impl FnMut(usize, usize, Point2) -> bool) 
         }
     }
     if segs.len() < 2 || !(lo.x.is_finite() && hi.x.is_finite() && lo.y.is_finite() && hi.y.is_finite()) {
-        return;
+        return None;
     }
     let n = ((segs.len() as f64).sqrt().ceil() as usize).clamp(1, 512);
     let (cw, ch) = (((hi.x - lo.x) / n as f64).max(1e-9), ((hi.y - lo.y) / n as f64).max(1e-9));
@@ -144,6 +170,20 @@ fn scan(walks: &[Vec<Point2>], mut f: impl FnMut(usize, usize, Point2) -> bool) 
             }
         }
     }
+    Some((segs, grid))
+}
+
+/// Every crossing of two segments of the walks, as (walk, walk, point),
+/// until `f` says stop; a non-finite point first, as its own walk's.
+fn scan(walks: &[Vec<Point2>], mut f: impl FnMut(usize, usize, Point2) -> bool) {
+    for (w, pts) in walks.iter().enumerate() {
+        if let Some(&p) = pts.iter().find(|p| !(p.x.is_finite() && p.y.is_finite()))
+            && f(w, w, p)
+        {
+            return;
+        }
+    }
+    let Some((segs, grid)) = buckets(walks) else { return };
     for bucket in &grid {
         for (u, &i) in bucket.iter().enumerate() {
             for &j in &bucket[u + 1..] {

@@ -103,28 +103,42 @@ pub(super) fn judge(path: &Toolpath, cx: &VerifyContext, bodies: &[std::ops::Ran
     let cx = &VerifyContext { model_excess: error, stock_top_z: cx.stock_top_z.max(top + there.rise), ..cx.clone() };
     let all: Vec<usize> = (0..path.moves.len()).collect();
     let layers = there.unproved.as_ref().filter(|_| !unknown && error.is_finite()).and_then(|blocks| layers((there.places, uncut), blocks, swept(path, cx, &all)));
-    let mut read = |near: Option<&AtCopies>, cuts: Option<CutAt<'_>>| {
+    let mut read = |near: Option<&AtCopies>, rapid: Option<CutAt<'_>>, cuts: Option<CutAt<'_>>| {
         let no = |_: &[usize]| false;
-        let rapids = super::rapid_copies::rapids(path, cx, bodies, (there.places, cuts, &[], None), near, &no, warns);
+        let rapids = super::rapid_copies::rapids(path, cx, bodies, (there.places, rapid, &[], None), near, &no, warns);
         let plunges = there.plunges.then(|| super::plunge_copies::judge(path, cx, bodies, (there.places, cuts), near, &no, warns)).flatten();
         let feeds = super::feed_copies::judge(path, cx, bodies, (there.places, cuts, &[]), near, &no, warns);
         rapids.into_iter().chain(plunges).chain(feeds).collect::<Vec<String>>()
     };
-    let Some(layers) = layers else { return read(None, None) };
+    let Some(layers) = layers else { return read(None, None, None) };
     let mut said = Vec::new();
     for layer in &layers {
-        let cut = |k: usize, dex: Dexel| match (there.cuts, there.places.get(k), layer.blocks.get(k)) {
-            (Some(cuts), Some((_, at)), Some(Some((block, false)))) => cuts.cut_block(*at, *block, dex),
+        // #10200: only the rapid reading covers whole cells, so only it takes the columns that are cut to the box of the block.
+        // The feeds and the plunges read columns at points: a column lowered to the edge would clear a holder beside it.
+        let cut_at = |boxed: bool, k: usize, dex: Dexel| match (there.cuts, there.places.get(k), layer.blocks.get(k)) {
+            (Some(cuts), Some((_, at)), Some(Some((block, false)))) => {
+                let within = if boxed { footprint(&layer.near, k, cx.model_excess, dex.cell) } else { None };
+                cuts.cut_block(*at, *block, within, dex)
+            }
             (Some(cuts), Some((_, at)), _) => cuts.cut(*at, dex),
             _ => dex,
         };
-        for note in read(Some(&layer.near), Some(&cut)) {
+        let (rapid, plain) = (|k: usize, dex: Dexel| cut_at(true, k, dex), |k: usize, dex: Dexel| cut_at(false, k, dex));
+        for note in read(Some(&layer.near), Some(&rapid), Some(&plain)) {
             if !said.contains(&note) {
                 said.push(note);
             }
         }
     }
     said
+}
+
+/// The plan box of the one block beside copy `k`, past it by the mesh error as the columns are grown by it.
+fn footprint(near: &AtCopies, k: usize, error: f64, cell: f64) -> Option<[f64; 4]> {
+    let [j] = near.of.get(k)?.as_slice() else { return None };
+    let b = crate::setup_align::bounds(near.solids.get(*j)?.iter().flat_map(|t| [t.a, t.b, t.c]))?;
+    let by = (error.max(0.0) / cell).ceil() * cell;
+    Some([b.min.x - by, b.min.y - by, b.max.x + by, b.max.y + by])
 }
 
 /// For each copy at most one of the uncut blocks beside it, as that copy has it.
@@ -166,3 +180,7 @@ fn layers((places, uncut): (&[(u32, V)], &[Uncut]), blocks: &[V], reach: Span) -
     }
     Some(out)
 }
+
+#[cfg(test)]
+#[path = "stands_there_tests.rs"]
+mod tests;

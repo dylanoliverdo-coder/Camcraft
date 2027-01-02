@@ -93,3 +93,21 @@ fn the_field_goes_to_the_end_of_a_round_that_stands_across_the_axis() {
 fn turned(p: Point3) -> Point3 {
     Point3::new(p.z, p.y, p.x)
 }
+
+/// #9989 point 2: a rapid along the crown of an R 94 bar, 0.3 mm under the skin
+/// (inside the sliver between the 32-sided mesh and the true round, sagitta 0.453 mm),
+/// must report `RapidInStock` when `cast_round` reads the declared round.
+#[test]
+fn a_rapid_between_the_mesh_and_the_true_round_is_rapid_in_stock() {
+    let r = 94.0;
+    let z = r - 0.3;
+    let m = Move { rotary: None, kind: MoveKind::Rapid, from: Point3::new(-1.0, 0.0, z), to: Point3::new(1.0, 0.0, z), feed: None, arc: None, axis: Some([0.0, 0.0, 1.0]) };
+    let path = Toolpath { moves: vec![m], cycles: Vec::new(), notes: Vec::new(), comps: Vec::new(), threads: Vec::new(), probes: Vec::new(), breaks: Vec::new(), plasma: None, skipped: 0, lost: Vec::new() };
+    let ax = RotaryAxis { origin: Point3::ZERO, dir: [1.0, 0.0, 0.0] };
+    let law = RotaryLaw { cell: 0.25, step: 0.25, allow: 0.01, rapid_allow: 0.1 };
+    let stock = bar(r);
+    let mesh_only = rotary_hits_in(&path, &ax, (Some(&stock), None), &bar(z - 1.0), &cutter(10.0), &law);
+    assert!(mesh_only.is_empty(), "mesh alone hides the 0.3 mm sliver: {mesh_only:?}");
+    let with_round = rotary_hits_in(&path, &ax, (Some(&stock), RoundBar::of(&stock)), &bar(z - 1.0), &cutter(10.0), &law);
+    assert_eq!(with_round, vec![Warning::RapidInStock { at: 0 }], "cast_round must catch the rapid in the sliver");
+}

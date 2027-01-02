@@ -154,6 +154,29 @@ mod round_cutter_9289;
 // #9335: the same beside a round that lies on its side.
 #[path = "drill_prior/lying_round_cutter_9335.rs"]
 mod lying_round_cutter_9335;
+// #9337: a dive into a hole that was drilled at the rim before.
+#[path = "drill_prior/rim_hole_dive_9337.rs"]
+mod rim_hole_dive_9337;
+// #9850: the generation-frame pins of the round stock (the review's
+// BLOCKER: the WCS yaw and the carried stock).
+#[path = "drill_prior/rim_hole_frame_9850.rs"]
+mod rim_hole_frame_9850;
+// #9850: the program harness of the rim hole review rows.
+#[path = "drill_prior/rim_hole_program_9850.rs"]
+mod rim_hole_program_9850;
+// #9850: the pattern-folder rows (split from the rows file, review
+// 6567953595 blocker 3).
+#[path = "drill_prior/rim_hole_folder_9850.rs"]
+mod rim_hole_folder_9850;
+// #9850: the delta rows of review 6567953595 (P3 to P6): the per-place
+// read, the disabled Copy 1, the ear and the air corner.
+#[path = "drill_prior/rim_hole_delta_9850.rs"]
+mod rim_hole_delta_9850;
+#[path = "drill_prior/rim_hole_place_one_9850.rs"]
+mod rim_hole_place_one_9850;
+// #9850: the later review rows of the rim hole credit.
+#[path = "drill_prior/rim_hole_rows_9850.rs"]
+mod rim_hole_rows_9850;
 // #9921: the shank and the neck on a feed in a round that lies on its side.
 #[path = "drill_prior/lying_round_feed_9921.rs"]
 mod lying_round_feed_9921;

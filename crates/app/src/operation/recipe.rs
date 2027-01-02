@@ -60,6 +60,8 @@ pub enum Remedy {
     /// The kind takes its numbers from its tool: the suggestion goes in there.
     SaveInTool,
     UseSuggestion,
+    /// The plunge feed is missing, and a suggestion has none.
+    TypeFeed,
     /// There is no suggestion: the tool does not say what the table needs.
     OpenTool,
 }
@@ -89,7 +91,7 @@ pub fn warning(world: &World, name: &str, op: &Operation, open: OpenFeeds, tool:
     let head = why.chars().take(1).flat_map(char::to_uppercase).chain(why.chars().skip(1)).collect();
     if !open.feed {
         let plunge = open_feeds::pair(&op.params).map_or(0.0, |p| p.1);
-        return Some(Missing { head, rest: format!("It plunges at F{} now.", units::feed(plunge, units::of(world))), remedy: Remedy::UseSuggestion });
+        return Some(Missing { head, rest: format!("It plunges at F{} now.", units::feed(plunge, units::of(world))), remedy: Remedy::TypeFeed });
     }
     Some(match cutting::suggest(world, name) {
         Ok(s) => Missing { head, rest: format!("Suggested: {}.", pair(s.rpm, s.feed, units::of(world))), remedy: Remedy::UseSuggestion },

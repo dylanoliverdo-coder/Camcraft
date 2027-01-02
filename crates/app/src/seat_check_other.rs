@@ -205,6 +205,7 @@ pub(super) fn chuck(s: &Scene, c: &Steel, a: &Accessory) -> Vec<Finding> {
         }
     }
     if what.is_empty() {
+        out.extend(super::grip::said(s, &c.name, super::grip::of_chuck(s, a, &c.at, low), "in its jaws"));
         return out;
     }
     f.what = what.join(", ");
@@ -221,7 +222,14 @@ pub(super) fn chuck(s: &Scene, c: &Steel, a: &Accessory) -> Vec<Finding> {
         let measured: Vec<f64> = std::iter::once(up).chain(gap).chain([grip_of(a), chuck::seat_over_frame(a)]).collect();
         f.hang = Some(s.hang(measured, &[c]));
     }
-    out.extend(s.unless_said(f, c));
+    let said = s.unless_said(f, c);
+    let quiet = said.is_none();
+    out.extend(said);
+    // The user's word is about the height, not about a small grip (#8587).
+    if quiet && holds_it() {
+        let now = super::grip::of_chuck(s, a, &c.at, c.at.pos.z + chuck::seat_over_frame(a));
+        out.extend(super::grip::said(s, &c.name, now, "in its jaws"));
+    }
     out
 }
 

@@ -107,11 +107,11 @@ axis with world Z and move the work offset onto it".
 form gauge or boring bar can state turning data on the tool page:
 **Surface speed** (m/min, ft/min in an inch document), **Feed per rev**
 (mm/rev) and its own **Max rpm**. With it stated, every turning kind
-except Threading posts constant surface speed (G96); without it, the
-tool's rpm is posted (G97). Threading always runs at a constant rpm: a
-synchronized pass needs one. The Feeds tab's suggestion reads the stock's
-swing diameter; applied, it sets the mm/min feeds that post as the
-table's feed per rev.
+except Threading posts constant surface speed (G96); without it, the tool's
+rpm is posted (G97). Threading always runs at a constant rpm. **Use fixed rpm**
+on the Feeds tab switches one operation to G97 at the largest diameter, and
+**Clear** goes back; the feed per revolution stays. The suggestion reads the
+swing diameter of the stock and gives the feed per rev of the table.
 
 **The rpm ceiling.** A setup can state its chuck's or collet's rated
 maximum rpm (the Workholding group of the setup). Constant surface

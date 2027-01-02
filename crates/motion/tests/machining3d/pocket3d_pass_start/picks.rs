@@ -22,7 +22,7 @@ const LEVELS: [f64; 3] = [8.0, 3.0, 0.0];
 
 fn seam(start: Option<(f64, f64)>, exit: Option<(f64, f64)>) -> LevelSeam {
     let pt = |(x, y)| Point2::new(x, y);
-    LevelSeam { start: start.map(pt), exit: exit.map(pt), z_unread: false }
+    LevelSeam { start: start.map(pt), exit: exit.map(pt), z_unread: false, kind: "" }
 }
 
 fn p3(strategy: PocketStrategy) -> Pocket3DParams {

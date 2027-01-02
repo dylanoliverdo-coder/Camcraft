@@ -98,6 +98,7 @@ fn wcs_yaw_rotates_avoid_spec_into_wgen_and_restores_saved_s() {
     };
     let mut sf = None;
     let mut sa = None;
+    let mut rs: Option<crate::operation::drill_reach::r_plane::RoundCyl> = None;
     let mut pr = None;
     let mut cs = None;
     let mut sc = None;
@@ -105,7 +106,7 @@ fn wcs_yaw_rotates_avoid_spec_into_wgen_and_restores_saved_s() {
     let mut dc = None;
     let mut sb = None;
     let mut prior = None;
-    let mut drills = Vec::new();
+    let mut drills = crate::rest::DrillsAhead::none();
     let mut keep = Vec::new();
     let mut neigh = Vec::new();
     let mut area = None;
@@ -127,7 +128,7 @@ fn wcs_yaw_rotates_avoid_spec_into_wgen_and_restores_saved_s() {
     };
     let saved = yaw
         .enter(
-            &mut mat, &mut sf, &mut sa, &mut pr, &mut cs, &mut sc, &mut sm, &mut dc, &mut sb,
+            &mut mat, &mut sf, &mut sa, &mut rs, &mut pr, &mut cs, &mut sc, &mut sm, &mut dc, &mut sb,
             &mut prior, &mut drills, &mut keep, &mut neigh, &mut area, &mut avoid_spec, &mut params,
         )
         .expect("enter W_gen");
@@ -166,6 +167,31 @@ fn wcs_yaw_rotates_avoid_spec_into_wgen_and_restores_saved_s() {
     };
     predrilled_typed::clear_of_avoid(&approach_clear, avoid_spec.as_ref(), 10.0, 35.0, Some(yaw))
         .expect("typed hole clear of tower in S must pass against W_gen avoid_spec");
+}
+
+#[test]
+fn a_place_offset_turns_as_a_displacement_not_about_the_origin() {
+    // #9850 review 6567953595 BLOCKER 1: the per-place offset is a free
+    // vector. `enter` turns it with `v2` (the linear part alone); `p2`
+    // reads a vector as a point about the origin and adds the origin's
+    // own shift when the WcsOrigin's XY is not the axis.
+    let yaw = WcsYaw { origin: [100.0, 100.0], yaw_rad: 90_f64.to_radians() };
+    let r = Rot2::new(yaw.origin, -yaw.yaw_rad);
+    let v = [30.0, 0.0];
+    let got = r.v2(v);
+    close(got[0], 0.0);
+    close(got[1], -30.0);
+    // The point transform of the same vector lands 170 mm off the axis:
+    // a test with a zero WcsOrigin XY cannot see this difference.
+    let p = r.p2(crate::geo2d::Point2::new(v[0], v[1]));
+    assert!(
+        (p.x - got[0]).abs() > 1.0 || (p.y - got[1]).abs() > 1.0,
+        "p2 and v2 must differ off the axis: p2 = ({}, {}), v2 = ({}, {})",
+        p.x,
+        p.y,
+        got[0],
+        got[1]
+    );
 }
 
 #[test]

@@ -180,6 +180,7 @@ pub(super) fn post_setup(
 
 /// [`super::post_setup_unwritten`], with the findings of a refusal.
 pub fn post_setup_unwritten(world: &World) -> Result<Posted, Refusal> {
+    let _fresh = crate::looked_up::fresh();
     let post = mounts::single(world, true)?.post;
     if agie::is_native(&post) {
         return Err("Agie Wire EDM jobs require a job directory on the desktop or CLI".into());

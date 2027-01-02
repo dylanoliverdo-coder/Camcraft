@@ -68,7 +68,7 @@ impl Affine {
     /// path, where the deviation is measured in drawing units against the curve tolerance.
     /// Equal INSERT scales give exact matrices, also when composed: `then` forms the two
     /// diagonal (and the two other) entries from the same products.
-    fn similarity(&self) -> Option<f64> {
+    pub fn similarity(&self) -> Option<f64> {
         let [a, b, c, d] = self.m;
         if a == d && b == -c {
             Some(1.0)

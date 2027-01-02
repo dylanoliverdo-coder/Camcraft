@@ -110,6 +110,11 @@ pub struct GenJob {
     pub(super) drills_ahead: crate::rest::DrillsAhead,
     /// The flat end mills ahead of a hole cycle, for the same bore check (#9907).
     pub(super) mills_ahead: crate::rest::MillsAhead,
+    /// #9337: the setup's stock as an exact upright cylinder (#9850
+    /// review). The R plane credit and the exact crossing proofs of the
+    /// rim hole are the upright round stock's: a lying bar, a box or a
+    /// model stock keeps the grid's read.
+    pub(super) round_stock: Option<super::drill_reach::r_plane::RoundCyl>,
     /// The turning ops ahead, for the same law (#159).
     pub(super) turned_ahead: Vec<crate::rest::TurnedAhead>,
     /// The tap and its tap-drill partner on one axis (#6125): `tap_pair::pair_of`.
@@ -130,7 +135,7 @@ pub struct GenJob {
     /// The mounted machine's rotary inventory, `(model, axes)` - None
     /// when no machine is mounted, which checks nothing (the
     /// unstated-limit law).
-    pub(super) machine_rotaries: Option<(String, Vec<crate::machine::AxisLimits>)>,
+    pub(super) machine_rotaries: Option<(String, Vec<crate::machine::AxisLimits>)>, pub(super) rotary_turns: crate::verify::RotaryTurns, // #7667
     pub(super) spindle: Option<(f64, f64)>,
     pub(super) fixtures: Vec<crate::fixture::FixtureBox>,
     /// `fixtures`' names, index for index (#339 slice 5 refusals).
@@ -562,6 +567,36 @@ pub(super) fn collect_walk(world: &World, op: &Operation, op_name: &str, walk: O
     let drills_ahead =
         if turned || predrilled || bore { crate::rest::DrillsAhead::of(world, op_name, setup) } else { crate::rest::DrillsAhead::none() };
     let mills_ahead = if bore { crate::rest::MillsAhead::of(world, op_name, setup) } else { crate::rest::MillsAhead::none() };
+    // #9337: the credit and the exact proofs are the upright round
+    // stock's - a lying bar, a box or a model stock keeps the grid's read.
+    // #9850 review: the cylinder is built in the operation's own generation
+    // frame - upright and uncut only; a carried stock is composed with the
+    // setup carry transform (a non-upright carry is None), and the WCS yaw
+    // turns its centre inside `WcsYaw::enter`.
+    let round_stock = if upright && uncut {
+        crate::setup_stock::effective_stock_entity(world, setup).and_then(|e| {
+            let loc = crate::model::transform_of(world, &e)?;
+            match crate::model::stock_def_of(world, &e) {
+                Some(crate::stock::StockShape::Cylinder { diameter, .. }) => {
+                    // FromPrevious: the entity stands in the origin setup's
+                    // frame; compose the carry transform the stock facets
+                    // take (setup_stock::effective_stock_facets), so a
+                    // non-upright carry returns None.
+                    let loc = match crate::setup_stock::carried_origin_stock(world, setup) {
+                        Some((_, _, t)) => crate::schema::Location {
+                            pos: crate::geometry::transform_point(loc.pos, t.pos, t.rot),
+                            rot: crate::geometry::quat_mul(t.rot, loc.rot),
+                        },
+                        None => loc,
+                    };
+                    super::drill_reach::r_plane::RoundCyl::of(diameter, &loc)
+                }
+                _ => None,
+            }
+        })
+    } else {
+        None
+    };
     // #10155: the drill that a turning post writes reads what the turning ahead left over R.
     let turned_ahead = if turned || super::first_traverse_turning::may_answer(crate::machine::kind_of_setup(world, setup), &op.params) { crate::rest::turned_ahead(world, op_name, setup) } else { Vec::new() };
     let area = area_ctx(world, op, tool.diameter * 0.5, &material, part_solid);
@@ -638,7 +673,7 @@ pub(super) fn collect_walk(world: &World, op: &Operation, op_name: &str, walk: O
         OpParams::SinkerBurn(p) => super::sinker_wear_op::condition_wear(world, setup, p),
         _ => None,
     };
-    let machine_rotaries = mounted.map(|m| {
+    let rotary_turns = super::rotary_turns::of(mounted.as_ref()); let machine_rotaries = mounted.map(|m| {
         let rot: Vec<_> = m.axes.iter().filter(|a| a.rotary).cloned().collect();
         (m.model, rot)
     });
@@ -677,6 +712,7 @@ pub(super) fn collect_walk(world: &World, op: &Operation, op_name: &str, walk: O
         stock_cover_carried,
         analytic_stock,
         stock_fidelity_known:crate::model_fidelity::stock_fidelity_known(world, setup),
+        round_stock,
         stack_excess: super::material::judged_excess(world, setup, &op.src),
         stack_carried,
         blocks_beside,
@@ -703,7 +739,7 @@ pub(super) fn collect_walk(world: &World, op: &Operation, op_name: &str, walk: O
         is_mill,
         machine_kind,
         mounted_kind: crate::machine::kind_of_setup(world, setup),
-        machine_rotaries,
+        machine_rotaries, rotary_turns,
         spindle,
         fixtures,
         fixture_names,

@@ -24,16 +24,20 @@ use flecs_ecs::prelude::World;
 use serde_json::{Value, json};
 
 use camcraft_app::cl::{Move, MoveKind};
-use camcraft_app::commands::{AddTool, CreateOperation, GenerateOperation, History, ImportModel, SetStock};
+use camcraft_app::commands::{AddTool, CreateOperation, CreatePatternFolder, GenerateOperation, History, ImportModel, SetStock};
 use camcraft_app::geometry::{Mesh, Point3, Triangle};
 use camcraft_app::mcp::Server;
 use camcraft_app::model;
-use camcraft_app::operation::{OpParams, SrcRef};
+use camcraft_app::operation::{LIFTED_NOTE, OpParams, SrcRef};
 use camcraft_app::{posting, project};
-use camcraft_app::schema::{Location, Toolpath};
+use camcraft_app::schema::{Location, PatternKind, PatternOrder, Toolpath};
 use camcraft_app::stock::StockShape;
-use camcraft_app::tools::catalog;
+use camcraft_app::tools::{Tool, ToolKind, catalog};
+use camcraft_app::verify::Warning;
 use camcraft_app::world::new_world;
+
+#[path = "circular_ring_links/after_a_face.rs"]
+mod after_a_face;
 
 const TOOL: &str = "EM-0600-4FL";
 const N: usize = 128;
@@ -397,4 +401,87 @@ fn circular_inside_keeps_the_post_closed_on_a_shank_hit() {
         "the 8 mm shank reaches beyond the outer ring's cut: {:?}", t.warnings
     );
     assert!(posting::post_setup_unwritten(&world).is_err(), "the shank hit holds the program");
+}
+
+#[test]
+fn bull_nose_peak_retract_rapid_is_refused_and_controls_post() {
+    // #9658: Stock 60x60x10 (top Z10), Circular R12, stepdown 1.5, stepover 4,
+    // clearance Z20, retract Z7.2, top Z7, bottom Z4, Retract links.
+    // A D10 R5 full-radius bull nose leaves a peak at X0 Y0 up to Z8.0 after the
+    // R3 ring at Z7, so the retract rapid at Z7.2 passes 0.8 mm deep through
+    // metal and must not post. #8946 lifts the links of a held program, but never
+    // those of a program that a pattern folder copies: `copied` gives the plan.
+    let base = catalog().into_iter().find(|(n, _)| *n == "EM-1200-2FL").map(|(_, t)| t).expect("tool");
+    let run_case = |tool_name: &str, tool: Tool, top_z: f64, retract_z: f64, copied: bool| {
+        let world = new_world();
+        let mut h = History::default();
+        h.execute(&world, AddTool::new(&world, tool_name, tool).expect("tool"));
+        let stock = StockShape::Box { dx: 60.0, dy: 60.0, dz: 10.0 };
+        h.execute(&world, SetStock::new(&world, stock, Location::default()).expect("stock"));
+        let params = project::params_from_json(&json!({ "circular": {
+            "center": [0.0, 0.0],
+            "radius": 12.0,
+            "vault": false,
+            "stepover": 4.0,
+            "stock_to_leave": 0.0,
+            "clearance_z": 20.0,
+            "retract_z": retract_z,
+            "top_z": top_z,
+            "bottom_z": 4.0,
+            "stepdown": 1.5,
+            "feed": 1200.0,
+            "plunge_feed": 300.0,
+            "climb": true,
+            "entry": "plunge",
+            "links": { "level": "retract", "pass": "retract" }
+        } })).expect("Circular parameters");
+        h.execute(&world, CreateOperation::new(&world, "C1", tool_name, SrcRef::Stock, params).expect("create"));
+        if copied {
+            let kind = PatternKind::Linear { dir: [1.0, 0.0, 0.0], count: 2, spacing: 60.0 };
+            h.execute(&world, CreatePatternFolder::new(&world, &kind, PatternOrder::ByTool, &["C1".to_owned()]).expect("folder"));
+        }
+        h.execute(&world, GenerateOperation::new(&world, "C1").expect("generate"));
+        let e = model::find_by_name(&world, "C1").expect("op");
+        let tp = model::toolpath_of(&world, &e).expect("path");
+        let posted = posting::post_setup_unwritten(&world);
+        (tp.warnings, posted, tp.path)
+    };
+
+    let full_bull = Tool { kind: ToolKind::BullNose, diameter: 10.0, corner_r: 5.0, shank_d: 10.0, ..base.clone() };
+    let small_bull = Tool { kind: ToolKind::BullNose, diameter: 10.0, corner_r: 1.0, shank_d: 10.0, ..base.clone() };
+    let flat = Tool { kind: ToolKind::EndMill, diameter: 10.0, corner_r: 0.0, shank_d: 10.0, ..base };
+
+    // Reported fault (full-radius bull nose D10 R5): must refuse and block post.
+    let (warns, posted, plan) = run_case("full_bull", full_bull.clone(), 7.0, 7.2, true);
+    assert!(
+        warns.iter().any(|w| matches!(w, Warning::RapidInStock { .. })),
+        "full_bull: expected RapidInStock, got {warns:?}"
+    );
+    assert!(posted.is_err(), "full_bull: rapid through peak must not post");
+
+    // The same program at one place posts with its links lifted over the peak, and with the cuts of the plan.
+    let lifted = |t: &camcraft_app::cl::Toolpath| t.notes.iter().any(|n| n == LIFTED_NOTE);
+    let feeds = |t: &camcraft_app::cl::Toolpath| t.moves.iter().filter(|m| m.kind != MoveKind::Rapid).cloned().collect::<Vec<_>>();
+    let crosses = |t: &camcraft_app::cl::Toolpath| {
+        let across = t.moves.iter().filter(|m| m.kind == MoveKind::Rapid && (m.from.x != m.to.x || m.from.y != m.to.y));
+        across.map(|m| m.from.z.min(m.to.z)).fold(f64::INFINITY, f64::min)
+    };
+    let (warns, posted, path) = run_case("full_bull", full_bull.clone(), 7.0, 7.2, false);
+    assert!(!lifted(&plan) && crosses(&plan) < 8.0, "the plan crosses at Z{}, under the peak", crosses(&plan));
+    assert!(lifted(&path) && (crosses(&path) - 20.0).abs() < 1e-9, "the links cross at Z{}", crosses(&path));
+    assert!(feeds(&path) == feeds(&plan), "the cuts are the cuts of the plan");
+    assert!(warns.is_empty() && posted.is_ok(), "lifted: {warns:?}, {:?}", posted.err());
+
+    // Control cases that must post cleanly:
+    for (label, tool, top_z, retract_z) in [
+        ("corner_r_1", small_bull, 7.0, 7.2),
+        ("flat_end_mill", flat, 7.0, 7.2),
+        ("retract_over_peak", full_bull.clone(), 7.0, 8.05),
+        ("top_at_stock_top", full_bull, 10.0, 10.2),
+    ] {
+        let (warns, posted, path) = run_case(label, tool, top_z, retract_z, false);
+        assert!(!lifted(&path), "{label}: a program that no law holds keeps its links");
+        assert!(warns.is_empty(), "{label}: expected clean, got {warns:?}");
+        assert!(posted.is_ok(), "{label}: expected post ok, got {:?}", posted.err());
+    }
 }

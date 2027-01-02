@@ -1,7 +1,8 @@
 //! The typed points an operation carries (centres, slot ends, holes,
 //! corner reliefs, an edge follow's kept run, start and exit picks),
 //! turned from Setup `S` into the generation frame `W_gen` by the WCS
-//! yaw. Split out of `wcs_yaw.rs` (#6509 review, the 400-line law).
+//! yaw, and the exact quarter-turn sine/cosine the rotation reads.
+//! Split out of `wcs_yaw.rs` (#6509 review, the 400-line law).
 //!
 //! Provenance: our own design notes (#3326, #6509); no vendor material
 //! consulted.
@@ -9,6 +10,30 @@
 use super::super::OpParams;
 use super::Rot2;
 use crate::geo2d::Point2;
+
+/// A turn this close to a quarter turn (radians) is that quarter turn.
+pub(super) const QUARTER_SNAP: f64 = 1e-9;
+
+/// `sin_cos` of a turn, exact at the quarter turns (#5603). f64 cannot hold
+/// pi/2, so the cosine of a quarter turn reads 6e-17: carried through it, a
+/// path vertex that touches another move exactly (a ring starting on the
+/// keep-down link back to the centre) lands a rounding off that move's
+/// line, and the crossing law reads the touch as a crossing. Moved here with
+/// the typed points (#9850 review 6567953595, the 400-line law): `Rot2::new`
+/// is its only reader.
+pub(super) fn sin_cos_exact(angle_rad: f64) -> (f64, f64) {
+    let quarters = (angle_rad / std::f64::consts::FRAC_PI_2).round();
+    // A non-finite turn never compares near, so it keeps `sin_cos`.
+    if (angle_rad - quarters * std::f64::consts::FRAC_PI_2).abs() <= QUARTER_SNAP {
+        return match quarters.rem_euclid(4.0) as u8 {
+            0 => (0.0, 1.0),
+            1 => (1.0, 0.0),
+            2 => (0.0, -1.0),
+            _ => (-1.0, 0.0),
+        };
+    }
+    angle_rad.sin_cos()
+}
 
 pub(super) fn rotate_params(r: &Rot2, params: &mut OpParams) {
     match params {

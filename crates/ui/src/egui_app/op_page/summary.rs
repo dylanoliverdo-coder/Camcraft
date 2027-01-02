@@ -212,10 +212,11 @@ pub(super) fn pocket_passes(state: &State) -> String {
     format!("{name}{DOT}{step}{DOT}depth {}{DOT}leave {}{rest}", len(*stepdown), len(*stock_to_leave))
 }
 
-/// The Pocket's entry; the planner places the start.
+/// The Pocket's entry; the planner places the start until it is picked.
 pub(super) fn pocket_leads(state: &State) -> String {
-    let OpParams::Pocket { entry, .. } = &state.op_ui.params else { return String::new() };
-    format!("{} entry{DOT}start automatic", super::super::lead_page::entry_name(*entry))
+    let OpParams::Pocket { entry, picks, .. } = &state.op_ui.params else { return String::new() };
+    let start = if picks.start.is_empty() { "automatic" } else { "picked" };
+    format!("{} entry{DOT}start {start}", super::super::lead_page::entry_name(*entry))
 }
 
 /// The Drill's tool, the feed that posts and the coolant.

@@ -187,3 +187,5 @@ fn what_cannot_be_read_is_never_clear() {
 
 #[path = "rotary_first_rates_tests.rs"]
 mod rates;
+#[path = "rotary_first_flat_tests.rs"]
+mod flat;

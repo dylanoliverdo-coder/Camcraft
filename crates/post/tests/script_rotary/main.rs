@@ -31,6 +31,7 @@ mod grbl_turning_a; // #8076: the Grbl 1.1 post's turning A (G93)
 mod linuxcnc_rotary_a; // #6743: the LinuxCNC post's A about X, indexed and wrapped
 mod mach4_trunnion;
 mod opening_rotary_pose;
+mod posted_words; // #7667: the words of cl::posted_words are the posted ones on every built-in A/B pair
 mod rotary_chain;
 mod rotary_sign;
 mod setup_trunnion_mount;

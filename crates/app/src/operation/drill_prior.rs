@@ -186,6 +186,17 @@ pub(super) fn stage(
 #[derive(Clone, Copy)]
 pub(super) struct PriorRead<'a> {
     pub dex: &'a Dexel,
+    /// The world grid of a pattern folder (#9850 review 6567953595
+    /// BLOCKER 2): the stock with every cutting operation at the places
+    /// it cuts, in the world frame. The R plane law's per-place read asks
+    /// each enabled place its own question at the operation's own place
+    /// against this grid - never the copy-merged grid (`dex`), whose
+    /// copies' cuts are shifted into the first place's frame, and never
+    /// a disabled Copy 1's cut, which posts no rapid. `None` for an
+    /// operation in no folder, for a carried chain, and where the work is
+    /// too much: the merged grid is then the per-place read as well, but
+    /// only while Copy 1 is on.
+    pub per_place: Option<&'a Dexel>,
     pub revolved: bool,
 }
 
@@ -274,7 +285,7 @@ pub(super) fn material_tops(
         return raw;
     }
     match prior.get() {
-        Some(dex) => read(Some(PriorRead { dex, revolved })),
+        Some(dex) => read(Some(PriorRead { dex, per_place: None, revolved })),
         None => raw,
     }
 }

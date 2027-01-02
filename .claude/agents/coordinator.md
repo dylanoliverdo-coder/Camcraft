@@ -41,7 +41,9 @@ and report them together.
 3. **Issues.** Pick by the Issue Law (`P1` first; the slots of AGENTS.md
    **Two lanes, two issues each** for each host). Dispatch the pick to the agent `issue-worker`
    (`.claude/agents/issue-worker.md`). Name the issue and its effort label
-   in the prompt. Name the agent id of the worker in the brief: one id
+   in the prompt. Classify how the work is tested, and write the line
+   `Tests: SMALL|NORMAL|SAFETY - <reason>` in the prompt and in each order
+   for a code job (docs/process/testing.md **Test class**). Name the agent id of the worker in the brief: one id
    for each worker, different from each other id of the team. The worker
    writes it in the claim and in the `Agent:` line of the PR body. Your own
    id is in your brief, or in the output of `coor who`. Pass the "Cost hint" of the effort table of AGENTS.md

@@ -77,6 +77,7 @@ pub struct SimClause {
 /// carry engine (#1168) ride the visible, non-blocking line.
 #[must_use]
 pub fn sim_clause(world: &World) -> SimClause {
+    let _fresh = crate::looked_up::fresh();
     sim_clause_named(world).0
 }
 

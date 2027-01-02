@@ -30,7 +30,7 @@ use super::*;
 use crate::schema::Sketch;
 use crate::sketch_data::{SketchData, SourceUnits};
 use camcraft_geometry::drawing::{
-    Entity2D as Primitive, ImportSummary, LayeredEntity as LayeredPrimitive, Units,
+    Entity2D as Primitive, HatchVertex, ImportSummary, LayeredEntity as LayeredPrimitive, SkippedHatch, Units,
 };
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -54,6 +54,9 @@ pub struct SketchDto {
     pub vertices: usize,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub skipped: BTreeMap<String, usize>,
+    /// #10168: the layer and the boundary of each skipped HATCH, mm (`skipped_hatch_version`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hatches: Vec<HatchDto>,
     /// #3194 (v85): the shape a recipe profile was made from; absent on
     /// a drawing or a text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -67,6 +70,30 @@ pub enum PrimitiveDto {
     Line { layer: usize, a: [f64; 2], b: [f64; 2] },
     Arc { layer: usize, c: [f64; 2], r: f64, start: f64, sweep: f64 },
     Circle { layer: usize, c: [f64; 2], r: f64 },
+}
+
+/// A skipped HATCH. Each path is closed, and a vertex is `[x, y, bulge]`. No `paths`: the
+/// boundary could not be read.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct HatchDto {
+    pub layer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paths: Option<Vec<Vec<[f64; 3]>>>,
+}
+
+impl From<&SkippedHatch> for HatchDto {
+    fn from(hatch: &SkippedHatch) -> Self {
+        let path = |path: &Vec<HatchVertex>| path.iter().map(|v| [v.at.x, v.at.y, v.bulge]).collect();
+        Self { layer: hatch.layer.clone(), paths: hatch.paths.as_ref().map(|all| all.iter().map(path).collect()) }
+    }
+}
+
+impl From<&HatchDto> for SkippedHatch {
+    fn from(dto: &HatchDto) -> Self {
+        let vertex = |v: &[f64; 3]| HatchVertex { at: Point2::new(v[0], v[1]), bulge: v[2] };
+        let path = |path: &Vec<[f64; 3]>| path.iter().map(vertex).collect();
+        Self { layer: dto.layer.clone(), paths: dto.paths.as_ref().map(|all| all.iter().map(path).collect()) }
+    }
 }
 
 /// The payload for a profile row, `None` on every other entity.
@@ -100,6 +127,7 @@ pub(super) fn collect(world: &World, entity: &flecs_ecs::prelude::Entity) -> Opt
         entities: data.summary().entities,
         vertices: data.summary().vertices,
         skipped: data.summary().skipped.clone(),
+        hatches: data.summary().hatches.iter().map(HatchDto::from).collect(),
         recipe: sketch.recipe.map(super::RecipeDto::from),
     })
 }
@@ -162,7 +190,8 @@ fn read(name: &str, dto: &SketchDto) -> Result<Sketch, ProjectError> {
         primitives.push(LayeredPrimitive { layer: layer.clone(), primitive });
     }
     let units = SourceUnits { stated: Units::from_code(dto.insunits), applied };
-    let summary = ImportSummary { entities: dto.entities, vertices: dto.vertices, skipped: dto.skipped.clone() };
+    let hatches = dto.hatches.iter().map(SkippedHatch::from).collect();
+    let summary = ImportSummary { entities: dto.entities, vertices: dto.vertices, skipped: dto.skipped.clone(), hatches };
     let data = SketchData::from_parts(primitives, dto.layers.clone(), units, Some(dto.join_tolerance), summary)
         .map_err(|e| bad(e.to_string()))?;
     let recipe = dto.recipe.map(crate::sketch_recipe::SketchRecipe::from);

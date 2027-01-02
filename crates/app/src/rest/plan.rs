@@ -31,7 +31,7 @@ pub fn prior_plan(world: &World, name: &str, setup: Option<&str>, tool_r: f64) -
             plan_of(world, setup, tool_r, (chain, full), at)
         }
         // #9212: what cuts each copy in the same way, and the rest of the program ahead as each of them sees it.
-        Credited::Copies(common, seen) => {
+        Credited::Copies(common, seen, world_chain) => {
             // One lattice for all: it resolves each tool ahead.
             let min_r = tool_r;
             let kept = highest::kept(world, setup, min_r, &seen, at);
@@ -43,12 +43,16 @@ pub fn prior_plan(world: &World, name: &str, setup: Option<&str>, tool_r: f64) -
                 // The first place is read as it is in no folder.
                 copies.push(if copies.is_empty() { plan } else { plan.proved() });
             }
+            // #9850 review 6567953595 BLOCKER 2: the program ahead in the world frame, for the R plane law's
+            // per-place read. `None` for a carried chain or where the work is too much; the law then reads no
+            // per-place grid, and a copy that stands off refuses.
+            let world_plan = world_chain.map(|w| seen_plan(world, setup, min_r, w, at)).transpose()?;
             let bare = Chain { segments: common.segments.iter().map(|s| Segment { setup: s.setup.clone(), turn: s.turn, ops: Vec::new() }).collect() };
             let plan = match plan_of(world, setup, min_r, (common, None), at)? {
                 Some(plan) => plan,
                 None => seen_plan(world, setup, min_r, bare, at)?,
             };
-            Ok(Some(PriorPlan { copies, kept, in_folder: true, ..plan }))
+            Ok(Some(PriorPlan { copies, kept, world: world_plan.map(Box::new), in_folder: true, ..plan }))
         }
     }
 }
@@ -83,7 +87,7 @@ impl SharedCuts {
     /// # Errors
     /// A refused carry.
     pub(crate) fn of(world: &World, name: &str, setup: Option<&str>) -> Result<Self, String> {
-        let (Credited::Whole(chain) | Credited::Copies(chain, _)) = credited(world, name, setup, true)?;
+        let (Credited::Whole(chain) | Credited::Copies(chain, _, _)) = credited(world, name, setup, true)?;
         Ok(Self(chain.segments.into_iter().next_back().map_or_else(Vec::new, |s| s.ops.into_iter().filter(|a| a.cut).collect())))
     }
 
@@ -125,7 +129,7 @@ fn seen_plan(world: &World, setup: Option<&str>, min_r: f64, chain: Chain, at: &
     let held = if crosses { Held::Carried(stock_sim::carry::first_carried(world, origin.as_deref(), min_r)?) } else { staged::same_setup_held(world, setup, min_r)? };
     let entry_top = entry_top(world, origin.as_deref(), &carried, over.as_ref());
     let box_xy = (!crosses).then(|| stock_sim::stock_box_xy(world, setup)).flatten();
-    Ok(PriorPlan { source: Source::Batch(Box::new(held)), upright: None, ahead, carried, box_xy, entry_top, carried_grid: None, over, past, copies: Vec::new(), kept: Vec::new(), plate: None, top: None, in_folder: false })
+    Ok(PriorPlan { source: Source::Batch(Box::new(held)), upright: None, ahead, carried, box_xy, entry_top, carried_grid: None, over, past, copies: Vec::new(), kept: Vec::new(), world: None, plate: None, top: None, in_folder: false })
 }
 
 /// The plan of one chain, and the same chain with its paths when it crosses a setup.
@@ -170,5 +174,5 @@ fn plan_of(world: &World, setup: Option<&str>, tool_r: f64, (chain, full): (Chai
     // #7577: the crossing plan's key, over the chain with its paths (the
     // key digests every cutting atom's moves).
     let carried_grid = full.filter(|_| over.is_none()).and_then(|full| carried_cache::prior_key(world, &full, min_r)).map(|k| stock_state::keyed(world, k));
-    Ok(Some(PriorPlan { source, upright, ahead: first, carried, box_xy, entry_top, carried_grid, over, past, copies: Vec::new(), kept: Vec::new(), plate: None, top: None, in_folder: false }))
+    Ok(Some(PriorPlan { source, upright, ahead: first, carried, box_xy, entry_top, carried_grid, over, past, copies: Vec::new(), kept: Vec::new(), world: None, plate: None, top: None, in_folder: false }))
 }

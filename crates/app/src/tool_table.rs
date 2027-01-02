@@ -76,6 +76,8 @@ pub fn export_unit(format: ToolTableFormat, explicit: Option<Unit>, document: Un
 pub struct TableExport {
     pub format: ToolTableFormat,
     pub text: String,
+    /// #9469: the tools that an import of the file makes another kind of.
+    pub notes: Vec<String>,
 }
 
 /// The library text of the document's tools for a file at `path`: the
@@ -91,8 +93,8 @@ pub fn export_for_path(
         .or_else(|| detect_format(path, None))
         .unwrap_or(ToolTableFormat::CamTools);
     let unit = export_unit(format, explicit_unit, crate::units::of(world));
-    let text = export(world, format, unit)?;
-    Ok(TableExport { format, text })
+    let (text, notes) = export_with_notes(world, format, unit)?;
+    Ok(TableExport { format, text, notes })
 }
 
 /// [`parse_import`] with the document's unit when the caller names none.
@@ -108,13 +110,44 @@ pub fn parse_import_for(
     parse_import(text, explicit_format, path, unit, explicit_unit.is_some())
 }
 
+/// #9464, #9469: what a table of `format` does not state of each tool of
+/// `library`, by the name in the file. For [`ImportTools::with_notes`].
+///
+/// [`ImportTools::with_notes`]: crate::commands::ImportTools::with_notes
+#[must_use]
+pub fn import_notes(format: ToolTableFormat, library: &[LibraryTool]) -> Vec<ToolNotes> {
+    use camcraft_tools::tool_table::{angle_is_a_guess, import_notes};
+    library
+        .iter()
+        .map(|l| ToolNotes {
+            name: l.name.clone(),
+            notes: import_notes(format, &l.name, &l.tool),
+            guessed_angle: angle_is_a_guess(format, &l.name, &l.tool),
+        })
+        .collect()
+}
+
+/// What a table does not state of one tool.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolNotes {
+    /// The name in the file.
+    pub name: String,
+    pub notes: Vec<String>,
+    /// Its point angle is a guess: the window warns until it is set.
+    pub guessed_angle: bool,
+}
+
 /// Export all document tools in `format` (`camtools`, `pathpilot`, or `hurco`).
 pub fn export(world: &World, format: ToolTableFormat, unit: Unit) -> Result<String, String> {
+    export_with_notes(world, format, unit).map(|(text, _)| text)
+}
+
+fn export_with_notes(world: &World, format: ToolTableFormat, unit: Unit) -> Result<(String, Vec<String>), String> {
     if format == ToolTableFormat::CamTools {
         if unit != Unit::Millimeters {
             return Err("camtools format exports millimetres only, not inch".into());
         }
-        return tool_library::export_tool_library(world);
+        return Ok((tool_library::export_tool_library(world)?, Vec::new()));
     }
     let assigned = tool_numbers::numbers(world)?;
     if assigned.is_empty() {
@@ -150,7 +183,8 @@ pub fn export(world: &World, format: ToolTableFormat, unit: Unit) -> Result<Stri
             gauge: r.gauge,
         })
         .collect();
-    camcraft_tools::tool_table::export_controller_table(format, &rows, unit)
+    let text = camcraft_tools::tool_table::export_controller_table(format, &rows, unit)?;
+    Ok((text, camcraft_tools::tool_table::export_notes(format, &rows, unit)))
 }
 
 #[cfg(test)]
@@ -174,7 +208,7 @@ mod tests {
         let mut h = crate::commands::History::default();
         h.execute(&w, crate::commands::AddTool::new(&w, name, tool).expect("tool"));
         let path = Path::new("tools.camtools");
-        let TableExport { format, text } = export_for_path(&w, path, None, None).expect("camtools export");
+        let TableExport { format, text, .. } = export_for_path(&w, path, None, None).expect("camtools export");
         assert_eq!(format, CamTools);
         assert!(export_for_path(&w, path, None, Some(Unit::Inches)).is_err());
         let (format, _) = parse_import_for(&w, &text, path, None, None).expect("camtools import");

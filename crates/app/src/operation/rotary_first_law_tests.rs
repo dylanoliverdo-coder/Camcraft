@@ -39,7 +39,7 @@ fn read() -> FirstTurnLaw {
 fn start<'a>(read: &'a FirstTurnLaw, machine: &'a Machine, deg: f64) -> Start<'a> {
     let axis = crate::cl::tilt_chain::chain_axis([deg, 0.0]);
     let to = Point3::new(0.0, 12.0 * axis[1], 12.0 * axis[2]);
-    Start { read, steel: None, machine, turn: FirstTurn { to, from_z: 30.0, joints: [deg, 0.0], a_outer: true }, axis, clearance: 30.0, zero: 0.0 }
+    Start { read, proof: None, steel: None, machine, turn: FirstTurn { to, from_z: 30.0, joints: [deg, 0.0], a_outer: true }, axis, clearance: 30.0, zero: 0.0 }
 }
 
 #[test]
@@ -147,4 +147,27 @@ fn a_lone_a_reads_a_pose_as_one_turn() {
         let mv = Move { axis: Some([0.0, y, -1.0]), ..Move::new(MoveKind::Rapid, Point3::ZERO, Point3::ZERO, None) };
         assert_eq!(joints_at(&m, &mv), Some([180.0, 0.0]), "Y{y:e}");
     }
+}
+
+/// #10108: a start is clear also where only the proof says so. The turn is that
+/// of the issue on the bar of 20 x 100 mm, with no rate stated.
+#[test]
+fn a_start_that_is_proven_clear_can_be_named() {
+    let at = |k: usize| Point3::new(if k & 1 == 0 { -25.0 } else { 25.0 }, if k & 2 == 0 { -10.0 } else { 10.0 }, if k & 4 == 0 { -50.0 } else { 50.0 });
+    let sides = [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]];
+    let part: Vec<Triangle> = sides.iter().flat_map(|&[a, b, c, d]| [Triangle::new(at(a), at(b), at(c)), Triangle::new(at(a), at(c), at(d))]).collect();
+    let cutter = Cutter { radius: 3.0, corner_r: 3.0, tip_angle: 0.0, flute_len: 10.0, shank_radius: 3.0, shank_len: 90.0, holder_radius: 31.5, holder_len: 60.0, body: None, neck: None, undercut: None, pilot: None, outline: None };
+    let ax = RotaryAxis { origin: Point3::ZERO, dir: [1.0, 0.0, 0.0] };
+    let law = RotaryLaw { cell: 2.0, step: 0.25, allow: 0.01, rapid_allow: 0.1 };
+    let read = FirstTurnLaw::new(&ax, (None, None), &part, &cutter, &law).unwrap_or_else(|e| panic!("{e}"));
+    let proof = FirstTurnProof::new(&ax, (None, None), &part, &cutter, None).expect("a proof");
+    let mut m = machine(None, 1000.0);
+    for a in &mut m.axes {
+        a.rapid = None;
+    }
+    let (s, c) = 80.485f64.to_radians().sin_cos();
+    let turn = FirstTurn { to: Point3::new(-28.0, -61.0 * s, -61.0 * c), from_z: 61.0, joints: [80.485, 180.0], a_outer: false };
+    let bare = Start { read: &read, proof: None, steel: None, machine: &m, turn, axis: [0.0, -s, -c], clearance: 61.0, zero: 0.0 };
+    assert!(!bare.clear(&turn), "too many places without the proof");
+    assert!(Start { proof: Some(&proof), ..bare }.clear(&turn));
 }

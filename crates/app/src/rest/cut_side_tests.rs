@@ -245,6 +245,12 @@ fn a_path_stored_before_the_ball_ramp_repair_reads_stale() {
     stored_before(&SKIP_RAMP_SALT);
 }
 
+/// The same for a path from before thin metal between walls that are not parallel (#10215).
+#[test]
+fn a_path_stored_before_the_slanted_rib_repair_reads_stale() {
+    stored_before(&SKIP_SLANTED_SALT);
+}
+
 fn stored_before(salt: &'static std::thread::LocalKey<std::cell::Cell<bool>>) {
     let (w, _) = faced(plate(), 12.0, Some(28.0), &[EDGE]);
     let mut h = History::default();

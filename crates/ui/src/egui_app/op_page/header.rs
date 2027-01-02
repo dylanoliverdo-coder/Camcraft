@@ -29,8 +29,28 @@ fn labelled<R>(ui: &mut Ui, label: &str, help: &str, add: impl FnOnce(&mut Ui) -
     named_by(ui, l.id, add)
 }
 
-/// The Tool and Coolant rows (call inside a property grid, or in a card).
-pub(super) fn tool_rows(ui: &mut Ui, state: &mut State, live: Option<&Operation>, exists: bool) {
+/// The Tool and Coolant rows (call inside a property grid).
+fn tool_rows(ui: &mut Ui, state: &mut State, live: Option<&Operation>, exists: bool) {
+    tool_row(ui, state, exists);
+    if state.op_ui.params.kind().info().mounts_tool() {
+        ui.end_row();
+        if let Some(words) = super::tool_card::tool_words(state, live.and_then(|op| op.setup.as_deref())) {
+            labelled(ui, "", "", |ui| list_row(ui, egui::RichText::new(format!("= {words}")).weak()));
+            ui.end_row();
+        }
+        if exists {
+            labelled(ui, "", "", |ui| library_door(ui, state));
+        }
+        ui.end_row();
+    }
+    // It stands under the feed (`op_page`); a kind without feeds has it here.
+    if !super::super::op_tabs::has_section(state.op_ui.params.kind(), super::super::op_tabs::SEC_FEEDS) {
+        coolant_row(ui, state, live);
+    }
+}
+
+/// The Tool row (call inside a property grid, or in a card).
+pub(super) fn tool_row(ui: &mut Ui, state: &mut State, exists: bool) {
     // #535: a kind that mounts no library tool (the wire EDM's) has no
     // Tool row - and must not adopt the rack's first tool into its draft.
     let toolless = !state.op_ui.params.kind().info().mounts_tool();
@@ -53,7 +73,7 @@ pub(super) fn tool_rows(ui: &mut Ui, state: &mut State, live: Option<&Operation>
         let mut t_idx = tools.iter().position(|t| *t == state.op_ui.tool).unwrap_or(0);
         let before = t_idx;
         // #1119: the combo is named by the row's label.
-        let control = labelled(ui, "Tool", "", |ui| ui.horizontal(|ui| { super::super::tool_icons::named_glyph(ui, &state.world, &state.op_ui.tool); super::super::tool_icons::tool_combo(ui, &state.world, "op_tool", &mut t_idx, &tools); }).response.rect);
+        let control = labelled(ui, "Tool", "The tool that cuts this operation, from the tools of the document.", |ui| ui.horizontal(|ui| { super::super::tool_icons::named_glyph(ui, &state.world, &state.op_ui.tool); super::super::tool_icons::tool_combo(ui, &state.world, "op_tool", &mut t_idx, &tools); }).response.rect);
         // An issue whose cause is the tool lands here (flow design 2.7).
         // A card's row does that itself.
         if !layout::in_card(ui) {
@@ -67,18 +87,6 @@ pub(super) fn tool_rows(ui: &mut Ui, state: &mut State, live: Option<&Operation>
         {
             state.put_tool_in_draft(t);
         }
-    }
-    if !toolless {
-        ui.end_row();
-        if exists {
-            labelled(ui, "", "", |ui| library_door(ui, state));
-        }
-        ui.end_row();
-    }
-    // #535: a wire EDM flushes with dielectric, which no coolant code
-    // of the machine states - no coolant row (the post ignores it).
-    if state.op_ui.params.kind().info().family() != camcraft_app::operation::Family::WireEdm {
-        coolant_row(ui, state, live);
     }
 }
 
@@ -168,8 +176,10 @@ pub(super) fn link_rows(ui: &mut Ui, state: &mut State, target: &str, live: Opti
 /// switches on for this operation. An edit of the draft, as each row here. A committed operation only - a draft
 /// takes the default (Flood) at creation and offers the row once it
 /// exists, so the row never edits a value no command would carry.
-fn coolant_row(ui: &mut Ui, state: &mut State, live: Option<&Operation>) {
-    if live.is_none() {
+pub(super) fn coolant_row(ui: &mut Ui, state: &mut State, live: Option<&Operation>) {
+    // #535: a wire EDM flushes with dielectric, which no coolant code
+    // of the machine states - no coolant row (the post ignores it).
+    if live.is_none() || state.op_ui.params.kind().info().family() == camcraft_app::operation::Family::WireEdm {
         return;
     }
     use camcraft_app::operation::CoolantMode;

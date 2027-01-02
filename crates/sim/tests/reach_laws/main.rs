@@ -3,6 +3,8 @@
 //! module keeps its own provenance and Gate map.
 
 mod axis_door;
+mod edge_field;
+mod edge_judge;
 mod leaning_holder;
 mod cycle_cut;
 mod engrave_in_stock;
@@ -13,6 +15,7 @@ mod kerf_helix;
 mod kerf_reach;
 mod kerf_round_corner;
 mod kerf_short_moves;
+mod known_surface;
 mod midmove_pose;
 mod midturn_hidden_backstop;
 mod midturn_swept_band;
@@ -22,6 +25,8 @@ mod overhang_laws;
 mod plunge_depth;
 mod posed_rapids;
 mod radial_rapids;
+mod rapid_field;
+mod peak_right_jobs;
 mod ramp_descents;
 mod ramp_limit;
 mod ramp_rest;

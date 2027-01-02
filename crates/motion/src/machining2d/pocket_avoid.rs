@@ -11,14 +11,14 @@ use super::GenError;
 use super::arc_proof::ProofTally;
 use super::{arc_side::ring_fit, arcs::{ARC_FIT_TOL, Seg}};
 use crate::machining3d::LevelSeam;
-use super::corner_relief::{CornerRelief, ResolvedRelief, plan_corner_reliefs};
+use super::corner_relief::{CornerRelief, ResolvedRelief};
 use super::corner_relief_spur::inject_relief_spurs;
 use super::equal_steps::cut_levels_for;
 use super::fillet::{Legal, fillet_corners};
 use super::fillet_tally::{FilletTally, corner_arc_radius, fillet_floor};
 use super::levels::{Cert, Motion, WalkState, walk_one_level};
 use super::pass_start::{PassStart, StartSide};
-use super::pocket::{PocketParams, PocketStrategy, non_sliver_center};
+use super::pocket::{PocketParams, PocketStrategy};
 use super::pocket_avoid_level::{check_reliefs_avoid, enforce_level_crossing_free, plan_avoid_level};
 use super::predrilled::PreHole;
 use super::rest2d::RestPlan;
@@ -79,7 +79,7 @@ pub fn pocket_avoid_started_on(
     relief: &CornerRelief,
     side: &StartSide,
 ) -> Result<Toolpath, GenError> {
-    pocket_avoid_seated_on(region, p, &[], avoid, relief, side, &LevelSeam::default())
+    super::pocket_seat::pocket_avoid_seated_on(region, p, &[], avoid, relief, side, &LevelSeam::default())
 }
 
 /// [`pocket_avoid_entered_with_relief`] with the side each level starts on
@@ -105,41 +105,7 @@ pub fn pocket_avoid_entered_started_on(
     relief: &CornerRelief,
     side: &StartSide,
 ) -> Result<Toolpath, GenError> {
-    pocket_avoid_seated_on(region, p, holes, avoid, relief, side, &LevelSeam::default())
-}
-
-pub(super) fn pocket_avoid_seated_on(
-    region: &Region,
-    p: &PocketParams,
-    holes: &[PreHole],
-    avoid: &AvoidSpec,
-    relief: &CornerRelief,
-    side: &StartSide,
-    seam: &LevelSeam,
-) -> Result<Toolpath, GenError> {
-    if avoid.is_empty() {
-        return super::pocket::pocket_seated_on(region, p, holes, relief, side, seam);
-    }
-    p.validate()?;
-    relief.validate()?;
-    if region.is_empty() {
-        return Err(GenError::Empty("empty pocket region".into()));
-    }
-    let off = p.tool_diameter * 0.5 + p.stock_to_leave;
-    let base_center = non_sliver_center(region, off)?;
-    if base_center.is_empty() {
-        return Err(GenError::Invalid("pocket is narrower than the tool".into()));
-    }
-    let relief_plan = plan_corner_reliefs(region, &base_center, off, relief)?;
-    pocket_avoid_over(
-        &base_center,
-        p,
-        super::pocket_plan::narrow_piece_notes(region, off)?,
-        false,
-        &relief_plan.reliefs,
-        avoid,
-        AvoidSource::Plain { region, side, holes, seam: *seam },
-    )
+    super::pocket_seat::pocket_avoid_seated_on(region, p, holes, avoid, relief, side, &LevelSeam::default())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -184,6 +150,7 @@ pub(super) fn pocket_avoid_over(
     let mut noted_relief_misses: Vec<Point2> = Vec::new();
     let mut tally = FilletTally::default();
     let mut proof = ProofTally::default();
+    let mut meets = Vec::new(); // #3325: the air entries posted, level by level
     crate::progress::expect(zs.len()); // #6956: one progress step per level
     for &z in &zs {
         crate::cancel::check()?; // #6956: a cancelled job stops at the next level
@@ -226,7 +193,9 @@ pub(super) fn pocket_avoid_over(
             continue;
         }
         if let AvoidSource::Plain { seam, .. } = &src {
-            super::offset_picks::seat(seam, &mut passes, z, p.tool_diameter)?;
+            // #3325: under a zigzag plan the level's open rows seat at their ends.
+            let zigzag = matches!(actual, PocketStrategy::Zigzag | PocketStrategy::Auto);
+            super::offset_picks::seat(seam, &mut passes, z, p.tool_diameter, zigzag)?;
         }
         let mut runs: Option<Vec<Vec<Seg>>> = if p.blend_turns && actual != PocketStrategy::Adaptive {
             let legal = Legal { region: &level_center, inside: true, air_left: None };
@@ -304,7 +273,7 @@ pub(super) fn pocket_avoid_over(
                 _ => None,
             })
             .with_air(air)
-            .with_stock_footprint(stock_footprint);
+            .with_stock_footprint(stock_footprint).with_blend_rest(src.blend_stock(p), p.stepdown); // #9219
         let cert_entry = room.as_ref().map(|rm| Cert::Region(&rm.tess));
         let cert_center = Cert::Region(&level_center);
         // #2032: a cleared-space plunge stands outside the rest center. Certify it against the legal centers, or the dive walks back into the cusp.
@@ -363,6 +332,7 @@ pub(super) fn pocket_avoid_over(
             prev_center.as_ref(),
             &mut ws,
         );
+        meets.extend(level_motion.air.iter().flat_map(super::air_entry::AirRoom::meets));
         prev_center = Some(links_center);
     }
 
@@ -403,6 +373,9 @@ pub(super) fn pocket_avoid_over(
     }
     if !path.all_finite() {
         return Err(GenError::Invalid("path left the finite horizon".into()));
+    }
+    if let AvoidSource::Plain { seam, .. } = &src {
+        super::offset_picks::held(&path, p, seam, &meets).map_err(|e| e.with_ghost(&path))?;
     }
     Ok(path)
 }

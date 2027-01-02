@@ -49,6 +49,8 @@ pub(super) fn box_dist(alo: V, ahi: V, blo: V, bhi: V) -> f64 {
 #[must_use]
 pub(super) fn gjk_distance_bounded(a: &impl Support, b: &impl Support, upper_bound: f64) -> f64 {
     let cso = |d: V| gjk::sub(a.support(d), b.support(gjk::neg(d)));
+    // Rounding of the support points is no clearance (#9941).
+    let dust = a.dust() + b.dust();
     let mut v = cso([1.0, 0.0, 0.0]);
     let mut simplex: Vec<V> = Vec::with_capacity(4);
     let mut best_lb = 0.0f64;
@@ -64,8 +66,8 @@ pub(super) fn gjk_distance_bounded(a: &impl Support, b: &impl Support, upper_bou
             return 0.0;
         }
         let lb = (vw / d_ub).max(0.0);
-        if lb > best_lb {
-            best_lb = lb;
+        if lb - dust > best_lb {
+            best_lb = lb - dust;
         }
         if best_lb > upper_bound {
             return best_lb;

@@ -91,10 +91,11 @@ fn run_job_arms(job: GenJob) -> Result<(Toolpath, Vec<Warning>), GenError> {
         verify_prior, stock_doubt,
         mut drills_ahead,
         mut mills_ahead,
+        mut round_stock,
         turned_ahead, tap_pair, thread_walls, copy_gap: _, alone: _, leave_ahead,
         is_mill,
         machine_kind, mounted_kind,
-        machine_rotaries,
+        machine_rotaries, rotary_turns,
         spindle,
         fixtures,
         fixture_names,
@@ -280,6 +281,35 @@ fn run_job_arms(job: GenJob) -> Result<(Toolpath, Vec<Warning>), GenError> {
     }
     // #5680: the thickest skin the program ahead may have left on a wall.
     let prior_leave = verify_prior.as_ref().map_or(0.0, crate::rest::PriorPlan::leave).max(leave_ahead);
+    // #9850 review 6567953595 BLOCKER 2: the R plane law's per-place read
+    // of a pattern folder asks each enabled place its own question at the
+    // operation's own place, against the world grid - every cutting
+    // operation at the places it cuts, a disabled Copy 1's cut excluded.
+    // The copy-merged grid answers the folder's question, not a place's,
+    // and a disabled Copy 1's cut posts no rapid. The grid is read here,
+    // before the plan is wrapped into its cell, and turned into the
+    // generation frame with the merged grid under a yaw. An unreadable
+    // grid refuses the generation: the merged read is not the safe side -
+    // it carries a disabled Copy 1's phantom cut and double-shifts each
+    // copy, and either can clear a place that stands on uncut metal.
+    let per_place: Option<crate::stock_sim::Dexel> = if drills_ahead.folded() {
+        match verify_prior.as_ref() {
+            Some(p) => p.place_grids().map_err(GenError::Invalid)?,
+            None => None,
+        }
+    } else {
+        None
+    };
+    let per_place = match wcs_yaw {
+        Some(yw) => {
+            let o2 = crate::geo2d::Point2::new(yw.origin[0], yw.origin[1]);
+            match per_place {
+                Some(g) => Some(g.rotated_z_conservative(o2, -yw.yaw_rad).map_err(|e| GenError::Invalid(e.to_string()))?),
+                None => None,
+            }
+        }
+        None => per_place,
+    };
     // The skin law of a 3D Pocket that keeps less (its arm sets it).
     let mut skin_law: Option<verify::LeaveLaw> = None;
     // The program ahead, cut only when a law asks (#89, #96 review).
@@ -303,6 +333,7 @@ fn run_job_arms(job: GenJob) -> Result<(Toolpath, Vec<Warning>), GenError> {
                 &mut material,
                 &mut stock_facets,
                 &mut stock_aabb,
+                &mut round_stock,
                 &mut picked_region,
                 &mut contour_sel,
                 &mut sketch_contour,
@@ -310,7 +341,7 @@ fn run_job_arms(job: GenJob) -> Result<(Toolpath, Vec<Warning>), GenError> {
                 &mut drive_chains,
                 &mut slot_bound,
                 &mut prior,
-                &mut drills_ahead.common,
+                &mut drills_ahead,
                 &mut keep_parts,
                 &mut neighbour_parts,
                 &mut area,
@@ -1144,12 +1175,36 @@ fn run_job_arms(job: GenJob) -> Result<(Toolpath, Vec<Warning>), GenError> {
             blend_turns,
             blend_radius,
             rest,
+            links,
             corner_relief,
+            tilt,
             pass_start,
+            picks,
             ..
         } => {
             if *strategy == PocketStrategy::Adaptive {
                 return Err(GenError::Invalid(super::POCKET_ADAPTIVE_RETIRED.into()));
+            }
+            // #3325: the start and exit picks seat each level's rings; an
+            // empty seam is the automatic path, byte for byte. The
+            // generator is the command door's second check, for a project
+            // file or a caller that skipped it: a pick seats the flat rings
+            // of a level, so a tilted (3+2) plane takes no pick, the
+            // rest pass cuts after the last level and ends where its last
+            // crumb ends, and with Pre-drilled entry on the entry dives the
+            // proved hole and reseats the plan before the picks seat - so a
+            // pick with Rest machining or with Pre-drilled entry is refused
+            // by name, all in the same words as the command door, the tilt
+            // first as the door names it.
+            let seam = machining3d::LevelSeam::of(picks).with_kind("2D Pocket");
+            if !seam.is_empty() && let Some(why) = super::pick_refusals::pocket_tilt_refusal(tilt.is_some()) {
+                return Err(GenError::Invalid(why));
+            }
+            if !seam.is_empty() && let Some(why) = super::pick_refusals::pocket_pick_refusal(rest.is_some()) {
+                return Err(GenError::Invalid(why));
+            }
+            if !seam.is_empty() && let Some(why) = super::pick_refusals::pocket_predrilled_refusal(links.approach.predrilled) {
+                return Err(GenError::Invalid(why));
             }
             let region = region_for_job(
                     &mut picked_region,
@@ -1268,20 +1323,21 @@ fn run_job_arms(job: GenJob) -> Result<(Toolpath, Vec<Warning>), GenError> {
                 ),
                 (Some(r), Some(spec)) => machining2d::rest_pocket_avoid_with_relief(&region, pp, r, spec, corner_relief),
                 (None, Some(spec)) => {
-                    machining2d::pocket_avoid_entered_started_on(
+                    machining2d::pocket_picked_on(
                         &region,
                         pp,
                         &holes,
-                        spec,
+                        Some(spec),
                         corner_relief,
                         &super::pass_start_stock::pocket(*pass_start, stock_region.as_ref(), frame.as_ref(), stock_facets.as_deref(), &src, &params, &material),
+                        &seam,
                     )
                 }
                 (Some(r), None) if from_ops => {
                     machining2d::rest_pocket_previous_with_relief(&region, pp, r, ahead_cols.as_ref(), corner_relief)
                 }
                 (Some(r), None) => machining2d::rest_pocket_with_relief(&region, pp, r, corner_relief),
-                (None, None) => machining2d::pocket_started_on(&region, pp, &holes, corner_relief, &super::pass_start_stock::pocket(*pass_start, stock_region.as_ref(), frame.as_ref(), stock_facets.as_deref(), &src, &params, &material)),
+                (None, None) => machining2d::pocket_picked_on(&region, pp, &holes, None, corner_relief, &super::pass_start_stock::pocket(*pass_start, stock_region.as_ref(), frame.as_ref(), stock_facets.as_deref(), &src, &params, &material), &seam),
             };
             if let Some(m) = ls.remaining(&relieved_region, &mut verify_prior) {
                 pp.links.approach.stock_top = Some(m);
@@ -1591,8 +1647,9 @@ fn run_job_arms(job: GenJob) -> Result<(Toolpath, Vec<Warning>), GenError> {
                 around_part: around_band,
             };
             // #3325: the start and exit picks seat each level's rings; an
-            // empty seam is the automatic path, byte for byte.
-            let seam = machining3d::LevelSeam::of(picks);
+            // empty seam is the automatic path, byte for byte. The seam
+            // names the kind in the seat's refusal texts.
+            let seam = machining3d::LevelSeam::of(picks).with_kind("2D Offset");
             let cut = |pp: &PocketParams| machining2d::offset_picked_on(&region, pp, avoid_spec.as_ref(), corner_relief, &side, &seam);
             let mut lv = Vec::new(); // #6555 (S2): the levels read the stock at the start where the plan goes.
             let mut path = cut(&pp)?;
@@ -3934,6 +3991,8 @@ fn run_job_arms(job: GenJob) -> Result<(Toolpath, Vec<Warning>), GenError> {
                             part_facets,
                             stock_read,
                             prior,
+                            &drills_ahead,
+                            round_stock,
                             (&tool, cutter.body.as_ref()),
                             &tool_name,
                             unit,
@@ -3941,10 +4000,13 @@ fn run_job_arms(job: GenJob) -> Result<(Toolpath, Vec<Warning>), GenError> {
                     };
                     let (r_tops, used_prior) = match reach(None) {
                         Ok(tops) => (tops, false),
-                        Err(raw) => match verify_prior.get() {
-                            Some(dex) => (reach(Some(super::drill_prior::PriorRead { dex, revolved: lathe_axial }))?, true),
-                            None => return Err(raw),
-                        },
+                        Err(raw) => {
+                            let prior = verify_prior.get();
+                            match prior {
+                                Some(dex) => (reach(Some(super::drill_prior::PriorRead { dex, per_place: per_place.as_ref(), revolved: lathe_axial }))?, true),
+                                None => return Err(raw),
+                            }
+                        }
                     };
                     // #5613: emit an advisory note when the R plane sits on a
                     // hole's material top with no approach gap (or tap run-in).
@@ -3954,7 +4016,7 @@ fn run_job_arms(job: GenJob) -> Result<(Toolpath, Vec<Warning>), GenError> {
                         && drilling::r_plane_on_top_note(&t.cycles, &r_tops, unit).is_some()
                     {
                         match verify_prior.get() {
-                            Some(dex) => reach(Some(super::drill_prior::PriorRead { dex, revolved: lathe_axial }))?,
+                            Some(dex) => reach(Some(super::drill_prior::PriorRead { dex, per_place: per_place.as_ref(), revolved: lathe_axial }))?,
                             None => r_tops,
                         }
                     } else {
@@ -4702,6 +4764,9 @@ fn run_job_arms(job: GenJob) -> Result<(Toolpath, Vec<Warning>), GenError> {
             (region, path)
         }
     };
+    // #9219: a tilt hides the plunge laws, so a feed through blend rest is refused
+    // for every planar pocket-family arm (2D Pocket, 2D Adaptive, 2D Offset).
+    machining2d::tilted_blend_hold(frame.is_some(), &path)?;
     Ok((region, path, relief_zones, turn_note, thread_round, broke, lk, finish_scope, open_centerline, proved_plunge_holes))
     })() {
         Ok(ok) => ok,
@@ -4901,6 +4966,7 @@ fn run_job_arms(job: GenJob) -> Result<(Toolpath, Vec<Warning>), GenError> {
                 analytic_stock, // #9289
                 round_bar: super::stock_top_law::round_bar(analytic_stock, super::stock_top_law::kerf_stock(judged_stock, &src, &material.facets)), // #9335
                 stock_facets: super::stock_top_law::kerf_stock(judged_stock, &src, &material.facets), // #9360
+                cut_ahead: verify_prior.has_ahead() || doubted, // #9658
                 // Only the mesh-driven kinds' laws are depth-dependent;
                 // every other op verifies against its static region,
                 // untouched.
@@ -5301,8 +5367,8 @@ fn run_job_arms(job: GenJob) -> Result<(Toolpath, Vec<Warning>), GenError> {
             // answer the same law inside `verify` (b2), real tip (M13.7).
             if depth_law == DepthLaw::Contain {
                 let start = warns.len();
-                contain_into(&mut warns, &path, &material.facets, &cutter, depth_law, stl, material.excess, material.file_tolerance, &params, &thread_bores);
-                super::thread_rims::note_thread_break_through_gouges(&params, hl.bottom.is_some(), &path, &mut warns[start..]);
+                let solid = contain_into(&mut warns, &path, &material.facets, &cutter, depth_law, stl, material.excess, material.file_tolerance, &params, &thread_bores);
+                super::thread_rims::note_thread_break_through_gouges(&params, hl.bottom.is_some(), &path, &material.facets, &cutter, solid, &thread_bores, &mut warns[start..]);
             }
             // #1603: the pocket family keeps the part - its own mesh
             // for a whole-model source, the setup's parts for a stock one
@@ -5316,8 +5382,8 @@ fn run_job_arms(job: GenJob) -> Result<(Toolpath, Vec<Warning>), GenError> {
             // containment law, its declared holes' modelled walls excused.
             if parts_holed {
                 let start = warns.len();
-                contain_into(&mut warns, &path, &keep_parts, &cutter, DepthLaw::Contain, stl.max(0.0), material.excess, material.file_tolerance, &params, &thread_bores);
-                super::thread_rims::note_thread_break_through_gouges(&params, hl.bottom.is_some(), &path, &mut warns[start..]);
+                let solid = contain_into(&mut warns, &path, &keep_parts, &cutter, DepthLaw::Contain, stl.max(0.0), material.excess, material.file_tolerance, &params, &thread_bores);
+                super::thread_rims::note_thread_break_through_gouges(&params, hl.bottom.is_some(), &path, &keep_parts, &cutter, solid, &thread_bores, &mut warns[start..]);
             }
             // #1595: an Engrave or Trace on the part may lower its
             // surface by the mark budget and no more (`mark_law`);
@@ -5368,6 +5434,13 @@ fn run_job_arms(job: GenJob) -> Result<(Toolpath, Vec<Warning>), GenError> {
                 }
                 w
             });
+            // #10189: the core excuses the wall of the tapped hole, not a smaller hole on its axis.
+            let judged: [&[Triangle]; 3] = [if depth_law == DepthLaw::Contain { &material.facets } else { &[] }, if parts_holed { &keep_parts } else { &[] }, &neighbour_parts];
+            super::tap_core::keep_past_own_wall(&mut warns, &tool, &params, &path, &[judged[0], &keep_parts, &neighbour_parts], &judged, |facets| {
+                let mut w = Vec::new();
+                contain_into(&mut w, &path, facets, &cutter, DepthLaw::Keep, stl.max(0.0), material.excess, material.file_tolerance, &params, &[]);
+                w
+            });
             // #2496: a hole wider than its drill is drilled undersize - named,
             // never binding (a pilot drill is a valid plan).
             super::drill_size::undersize_into(&mut warns, &path, &tool, &params);
@@ -5398,6 +5471,8 @@ fn run_job_arms(job: GenJob) -> Result<(Toolpath, Vec<Warning>), GenError> {
                     (tol, material.excess),
                     rotary_axis.as_ref(),
                 );
+                // #7575: the flute in the finished part, on the posted words.
+                super::rotary_law::flute_into(&mut warns, &path, (&material.facets, stock_facets.as_deref()), &cutter, (tol, material.excess), (rotary_axis.as_ref(), &rotary_turns));
             }
             // The all-air verdict (M13.8; a Face too, #7910): an op that provably cuts
             // nothing says so by name instead of passing silent.
@@ -5497,6 +5572,7 @@ fn run_job_arms(job: GenJob) -> Result<(Toolpath, Vec<Warning>), GenError> {
                 analytic_stock, // #9289
                 round_bar: lying_bar,
                 stock_facets: stack_stock.as_deref(), // #9360
+                cut_ahead: doubted, // #9658: no grid of the program ahead is read in a plane's frame
                 // The local facets: the path is local here, and
                 // the depth law reads the part in the same frame.
                 model: (depth_law == DepthLaw::Section).then_some(&m_gen.facets[..]),
@@ -5599,8 +5675,8 @@ fn run_job_arms(job: GenJob) -> Result<(Toolpath, Vec<Warning>), GenError> {
             // answer the same law inside `verify` (b2), real tip (M13.7).
             if depth_law == DepthLaw::Contain {
                 let start = warns.len();
-                contain_into(&mut warns, &path, &m_gen.facets, &cutter, depth_law, stl, material.excess, material.file_tolerance, &params, &thread_bores);
-                super::thread_rims::note_thread_break_through_gouges(&params, hl.bottom.is_some(), &path, &mut warns[start..]);
+                let solid = contain_into(&mut warns, &path, &m_gen.facets, &cutter, depth_law, stl, material.excess, material.file_tolerance, &params, &thread_bores);
+                super::thread_rims::note_thread_break_through_gouges(&params, hl.bottom.is_some(), &path, &m_gen.facets, &cutter, solid, &thread_bores, &mut warns[start..]);
             }
             // #1603: the keep law in the plane's frame.
             let keep_local = (!keep_parts.is_empty()).then(|| f.local_facets(&keep_parts));
@@ -5612,8 +5688,8 @@ fn run_job_arms(job: GenJob) -> Result<(Toolpath, Vec<Warning>), GenError> {
             // #1631: a hole kind off the stock, in the plane's frame.
             if let Some(kept) = keep_local.as_ref().filter(|_| parts_holed) {
                 let start = warns.len();
-                contain_into(&mut warns, &path, kept, &cutter, DepthLaw::Contain, stl.max(0.0), material.excess, material.file_tolerance, &params, &thread_bores);
-                super::thread_rims::note_thread_break_through_gouges(&params, hl.bottom.is_some(), &path, &mut warns[start..]);
+                let solid = contain_into(&mut warns, &path, kept, &cutter, DepthLaw::Contain, stl.max(0.0), material.excess, material.file_tolerance, &params, &thread_bores);
+                super::thread_rims::note_thread_break_through_gouges(&params, hl.bottom.is_some(), &path, kept, &cutter, solid, &thread_bores, &mut warns[start..]);
             }
             // #1595: the mark law in the plane's frame - local path,
             // local part, the budget measured along the tool (#1607:
@@ -5816,7 +5892,7 @@ pub(super) fn contain_into(
     file_tolerance: bool,
     params: &OpParams,
     bores: &[verify::ThreadBore],
-) {
+) -> verify::SolidLaw {
     let law = verify::SolidLaw {
         step: CONTAIN_STEP,
         // #864: less a coarse model's excess, while that is honest.
@@ -5834,4 +5910,5 @@ pub(super) fn contain_into(
             warns.push(w);
         }
     }
+    law
 }

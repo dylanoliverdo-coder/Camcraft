@@ -20,6 +20,7 @@
 
 use flecs_ecs::prelude::World;
 
+use super::grip::GRIP_SMALL;
 use super::{Finding, NOT_CHECKED, NOT_KNOWN, Scene, Steel, beside, carriers, finding, has_seat, inside, is_plain, judged, mod_jaw, steel_of};
 use crate::held_stock::{self, TOL};
 use crate::seat_check::Level;
@@ -65,10 +66,11 @@ fn of_the_stock(world: &World, declared: Option<&str>, tagged: Vec<Steel>, setup
         scene.held.tol = TOL;
         let mut within = Vec::new();
         judged::steel(&scene, &mut within);
-        within.retain(|f| f.level == Level::Hold && !found.iter().any(|o| o.fixture == f.fixture));
+        // A small grip is one more word on the same steel, and no answer to its gap (#9489).
+        within.retain(|f| f.level == Level::Hold && !found.iter().any(|o| o.fixture == f.fixture && o.kind != GRIP_SMALL));
         found.extend(within.iter().map(|f| scene.unchecked(&f.fixture, format!("{read}. Measured: {}", f.what))));
     }
     // Not the words on fixtures under each other (#8329), or on a bar that can roll.
-    found.retain(|f| f.level != Level::Unchecked || ([NOT_CHECKED, carriers::LOWER].contains(&f.kind) && !f.by_eye()));
+    found.retain(|f| f.level != Level::Unchecked || ([NOT_CHECKED, GRIP_SMALL, carriers::LOWER].contains(&f.kind) && !f.by_eye()));
     out.extend(found);
 }

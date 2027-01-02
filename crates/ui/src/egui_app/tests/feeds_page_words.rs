@@ -242,17 +242,17 @@ fn a_draft_in_the_tool_library_is_not_lost() {
 fn the_operation_speed_shows_the_speed_of_the_tool() {
     let mut h = page(document());
     let field = |h: &Page| {
-        let n = h.get_by_role_and_label(Role::SpinButton, "Operation spindle speed");
+        let n = h.get_by_role_and_label(Role::SpinButton, "Spindle speed");
         (n.accesskit_node().value().unwrap_or_default(), n.rect().left())
     };
     let (shown, at) = field(&h);
-    assert_eq!(shown, "4000 rpm (tool)");
-    let f = h.get_by_role_and_label(Role::SpinButton, "Operation spindle speed");
+    assert_eq!(shown, "4000 (tool)");
+    let f = h.get_by_role_and_label(Role::SpinButton, "Spindle speed");
     f.focus();
     f.type_text("4000");
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
-    assert_eq!((h.state().op_ui.spindle_rpm, field(&h)), (Some(4000.0), ("4000 rpm".to_owned(), at)));
+    assert_eq!((h.state().op_ui.spindle_rpm, field(&h)), (Some(4000.0), ("4000".to_owned(), at)));
     h.get_by_role_and_label(Role::Button, "Clear").click();
     h.run_steps(3);
     assert_eq!((h.state().op_ui.spindle_rpm, field(&h)), (None, (shown, at)));

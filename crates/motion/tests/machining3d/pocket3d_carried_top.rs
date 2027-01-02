@@ -82,9 +82,18 @@ fn a_3d_pocket_plunge_never_rapids_into_carried_stock() {
     );
 }
 
+/// The one case that #10184 refuses, see below.
+fn refused_landing(entry: Entry3D, stepdown: f64, ladder: &str) -> bool {
+    entry == Entry3D::Ramp && stepdown == 2.0 && ladder == "shell"
+}
+
 /// Each entry arm, each ladder, one and several levels: verify against
 /// the carried stock finds no rapid into it, and every cut (feed) move
 /// that starts over Top Z started at or over the carried top.
+///
+/// One case is refused since #10184: the Ramp with no angle in two levels of a
+/// shell. Its one chord went 26 mm down at 87 degrees, and the helix that
+/// stands in ends 2 mm over the pass start.
 #[test]
 fn every_3d_entry_arm_feeds_through_carried_stock() {
     let f = block(4.0);
@@ -97,11 +106,23 @@ fn every_3d_entry_arm_feeds_through_carried_stock() {
                 let what = format!("{entry:?} {name} {lname}");
                 let t: Toolpath = match ladder(&f, &region, &p) {
                     Ok(t) => t,
+                    Err(e) if refused_landing(entry, sd, lname) => {
+                        let said = format!("{e:?}");
+                        assert!(
+                            said.contains("the helix ends over the pass start"),
+                            "{what}: {said}"
+                        );
+                        continue;
+                    }
                     Err(e) => {
                         bad.push(format!("{what}: {e:?}"));
                         continue;
                     }
                 };
+                assert!(
+                    !refused_landing(entry, sd, lname),
+                    "{what}: posts now, take the case out"
+                );
                 let w = rapids_in_stock(&f, &region, &t);
                 if !w.is_empty() {
                     bad.push(format!("{what}: {w:?}"));

@@ -57,6 +57,8 @@ fn use_suggestion_is_for_this_operation_alone() {
     assert_eq!((runs(&op, &d.tool()), open), ((s.rpm, s.feed), OpenFeeds { feed: false, plunge_feed: true }));
     assert_eq!(d.tool(), before);
     assert_eq!(recipe::missing(&d.w, "Op", &op, &d.tool()), None, "it runs the suggestion");
+    let again = ApplyCuttingData::own(&d.w, "Op").err().expect("a second time changes nothing").to_string();
+    assert!(again.contains("Op already runs the suggestion"), "{again}");
     d.h.execute(&d.w, SetStockMaterial::new(&d.w, Some(WorkMaterial::Stainless304)).expect("material"));
     assert_eq!(runs(&d.op().1, &d.tool()), (s.rpm, s.feed), "it is given");
     assert!(d.h.undo(&d.w) && d.h.undo(&d.w));

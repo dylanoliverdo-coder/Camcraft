@@ -1,7 +1,7 @@
 //! The face names of a Solidcraft design's final body (#3915): SolidCraft's
 //! own name for each face of the body record, read from the model cache
-//! beside the body, one per record face and in record order. Only model
-//! cache format 10 is read. Names never refuse an import: names that do not
+//! beside the body, one per record face and in record order. Model cache
+//! formats 10 and 12 use this table. Names never refuse an import: names that do not
 //! fit the body are dropped with one note, and the import goes on as before.
 //! Provenance: SolidCraft's published source (tangency-labs/solidcraft,
 //! Apache-2.0) at v0.50.0. crates/doc/src/model_cache.rs writes and reads
@@ -17,7 +17,9 @@
 
 use serde_json::Value;
 
-/// The model-cache format whose face names are read
+use super::PACKED_CACHE_FORMAT;
+
+/// The first model-cache format whose face names are read
 /// (docs/decisions/4212-sc-face-names.md, D1).
 pub const NAMES_FORMAT: &str = "solidcraft-model-cache/10";
 
@@ -39,16 +41,19 @@ pub struct SourceName {
 }
 
 /// The names of the final body's `faces` record faces, for the model body
-/// whose `names` field is `entry`. `Ok(None)`: the cache is not format 10,
+/// whose `names` field is `entry`. `Ok(None)`: the cache is not format 10 or 12,
 /// so its names are not read (no note). `Ok(Some(names))`: one name for
-/// each record face, in record order. `Err(note)`: a format-10 cache whose
+/// each record face, in record order. `Err(note)`: a supported cache whose
 /// names do not fit; the caller keeps the note and imports without names.
 pub(crate) fn read(
     manifest: &Value,
     entry: Option<&Value>,
     faces: usize,
 ) -> Result<Option<Vec<SourceName>>, String> {
-    if manifest.get("format").and_then(Value::as_str) != Some(NAMES_FORMAT) {
+    if !matches!(
+        manifest.get("format").and_then(Value::as_str),
+        Some(NAMES_FORMAT | PACKED_CACHE_FORMAT)
+    ) {
         return Ok(None);
     }
     let not = |why: String| format!("the face names were not read: {why}");

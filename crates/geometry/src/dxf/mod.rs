@@ -13,6 +13,7 @@ mod curves;
 mod dictionaries;
 mod document_writer;
 mod entities;
+mod hatch;
 mod insert;
 mod insert_curve;
 mod insert_place;
@@ -29,3 +30,12 @@ pub use insert::MAX_BLOCK_DEPTH;
 pub use reader::{parse, parse_with_limits};
 pub use types::{DxfError, ZERO_LENGTH_SEGMENT};
 pub use writer::{ExportEntity, to_text};
+
+/// The line or the arc from `start` to `end` with `bulge`; `None` when it cannot be represented.
+pub(crate) fn bulge_segment(start: crate::geo2d::Point2, end: crate::geo2d::Point2, bulge: f64) -> Option<crate::drawing::Entity2D> {
+    const KIND: &str = "HATCH";
+    for value in [start.x, start.y, end.x, end.y] {
+        entities::coordinate(value, KIND).ok()?;
+    }
+    entities::segment(start, end, bulge, KIND).ok()
+}

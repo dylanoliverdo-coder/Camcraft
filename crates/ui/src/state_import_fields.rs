@@ -24,6 +24,9 @@ pub(super) struct ImportState {
     pub(super) file: Option<PathBuf>,
     /// Wall-clock start of the live import, for an elapsed-seconds readout.
     pub(super) started: Option<Instant>,
+    /// #10067: the serial of the status that this import wrote last. The
+    /// elapsed text is written only while no other line came after it.
+    pub(super) told: Option<u64>,
     /// Imports queued while one is already running (drained FIFO on finish).
     pub(super) queue: VecDeque<PathBuf>,
     /// #5955: the running import's stop flag (Cancel sets it) and its

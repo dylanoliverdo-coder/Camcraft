@@ -60,8 +60,8 @@ pub fn is_native(post: &PostRef) -> bool {
 }
 
 /// Every check of the Agie post that needs no controller file: the machine,
-/// the job rules and the verification gate. The hold of the Post dialog
-/// runs this and writes nothing (#7037).
+/// the job rules, the separation cut length (#8945) and the verification
+/// gate. The hold of the Post dialog runs this and writes nothing (#7037).
 pub(super) fn gate(world: &World) -> Result<(), String> {
     checked(world, None, None, super::verification_report)?;
     Ok(())
@@ -260,6 +260,10 @@ fn checked(
         .get("separationLengthMm")
         .and_then(|v| v.as_f64())
         .ok_or("The Agie Wire EDM post must declare its separation cut length in millimetres")?;
+    // #8945: the exports refuse with this function too, but the hold and `verify`
+    // run no export. One open cutoff is open; a die, a punch and a group are closed.
+    let open = matches!(jobs.as_slice(), [job] if job.side.is_open());
+    camcraft_post::agie::separation::check(open, separation)?;
     Ok(Checked { report, round, jobs, quality, separation })
 }
 
@@ -274,6 +278,7 @@ pub(super) fn post(
     dest: &Path,
     extra: Option<&BTreeMap<String, OptionValue>>,
 ) -> Result<Posted, Refusal> {
+    let _fresh = crate::looked_up::fresh();
     let Checked { report, round, jobs, quality, separation } = checked(world, Some(dest), extra, super::verification_report)?;
     let name = job_name(dest)?;
     let work = work(&round, &jobs, quality);

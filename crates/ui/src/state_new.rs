@@ -111,6 +111,8 @@ impl State {
             post_view: None,
             post_refusal: None,
             origin_notice: crate::origin_notice::OriginNotice::default(),
+            sheet_stand: String::new(),
+            stock_notice_browser: false,
             program_sim: None,
             play_elsewhere: false,
             field_view: None,

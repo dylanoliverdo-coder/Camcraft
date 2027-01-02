@@ -11,6 +11,9 @@
 //!
 //! The salt of #9887, in the same scope: that read holds a skin at the side of the blank,
 //! and a rib between two slots at each column, too.
+//!
+//! The salt of #10215, in the same scope: that skin and that rib are held too where their
+//! two walls are not parallel.
 //! Provenance: our own staleness design (`stamp`, the #3704 law, the #9237
 //! pattern); no vendor material.
 
@@ -35,7 +38,7 @@ fn applies(world: &World, setup: Option<&str>) -> bool {
         .any(|e| matches!(e, Ok(Entry::Carry(CarryTurn::Tilted(_)))))
 }
 
-/// Write the salts of #9351, #9670 and #9887 into `h` where [`applies`] holds.
+/// Write the salts of #9351, #9670, #9887 and #10215 into `h` where [`applies`] holds.
 pub(in crate::operation) fn write(world: &World, setup: Option<&str>, h: &mut std::hash::DefaultHasher) {
     if !skip_salt() && applies(world, setup) {
         h.write(b"tilted-carry-covering-read-9351");
@@ -44,6 +47,9 @@ pub(in crate::operation) fn write(world: &World, setup: Option<&str>, h: &mut st
         }
         if !skip_skin_salt() {
             h.write(b"tilted-carry-blank-skin-9887");
+        }
+        if !skip_slanted_salt() {
+            h.write(b"tilted-carry-slanted-skin-10215");
         }
     }
 }
@@ -56,6 +62,18 @@ thread_local! {
     static SKIP_9670: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The same for the salt of #9887 alone.
     static SKIP_9887: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The same for the salt of #10215 alone.
+    static SKIP_10215: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn skip_slanted_salt() -> bool {
+    SKIP_10215.with(std::cell::Cell::get)
+}
+
+#[cfg(not(test))]
+const fn skip_slanted_salt() -> bool {
+    false
 }
 
 #[cfg(test)]
@@ -148,6 +166,12 @@ mod tests {
     #[test]
     fn a_path_stored_before_the_blank_skin_repair_does_not_post() {
         stored_before(&SKIP_9887);
+    }
+
+    /// The salt of #10215 alone: the same.
+    #[test]
+    fn a_path_stored_before_the_slanted_skin_repair_does_not_post() {
+        stored_before(&SKIP_10215);
     }
 
     fn stored_before(seam: &'static std::thread::LocalKey<std::cell::Cell<bool>>) {

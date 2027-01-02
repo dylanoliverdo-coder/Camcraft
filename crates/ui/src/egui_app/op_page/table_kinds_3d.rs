@@ -17,7 +17,7 @@ pub(super) static FINISH3D: &[Group] = &[
         controls: &[
             on(Field::Tool, "Tool"),
             on(Field::Coolant, "Coolant"),
-            on(Field::Spindle, "Operation spindle speed"),
+            on(Field::Spindle, "Spindle speed"),
             param("feed", "Feed"),
             param("plunge_feed", "Plunge feed"),
             param("climb", "Climb milling"),
@@ -84,7 +84,7 @@ pub(super) static POCKET3D: &[Group] = &[
         controls: &[
             on(Field::Tool, "Tool"),
             on(Field::Coolant, "Coolant"),
-            on(Field::Spindle, "Operation spindle speed"),
+            on(Field::Spindle, "Spindle speed"),
             param("feed", "Feed"),
             param("plunge_feed", "Plunge feed"),
             param("climb", "Climb milling"),

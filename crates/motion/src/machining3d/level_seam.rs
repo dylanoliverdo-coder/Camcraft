@@ -58,6 +58,12 @@ pub struct LevelSeam {
     /// A pick stated a Z, which the ladder does not read: each level
     /// descends at the pick's X and Y. Said once, by name.
     pub z_unread: bool,
+    /// The kind's name in the refusal texts of the seat and the held
+    /// check (#3325): "2D Offset" or "2D Pocket", set by the entry that
+    /// owns the path. Empty where no refusal reads it: the 3D Pocket
+    /// names itself in its own texts, and the Circular reads its picks
+    /// through its own struct.
+    pub kind: &'static str,
 }
 
 /// The note of a pick whose Z the ladder does not read.
@@ -75,7 +81,16 @@ impl LevelSeam {
             start: s.map(|q| q.xy),
             exit: e.map(|q| q.xy),
             z_unread: s.is_some_and(|q| q.z.is_some()) || e.is_some_and(|q| q.z.is_some()),
+            kind: "",
         }
+    }
+
+    /// The seam with the kind's name for the refusal texts of the seat
+    /// and the held check (#3325). The entry that owns the path sets it.
+    #[must_use]
+    pub fn with_kind(mut self, kind: &'static str) -> Self {
+        self.kind = kind;
+        self
     }
 
     /// No pick of either role.

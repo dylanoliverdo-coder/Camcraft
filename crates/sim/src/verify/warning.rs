@@ -3,6 +3,7 @@
 //! rapid-budget kind (#6030) does not lengthen a file already past 400 lines.
 //! Provenance: our own verify laws, one variant for each law named in this file.
 
+use super::in_the_way::InTheWay;
 use super::types::{FallbackCause, FixturePart};
 
 /// Why the envelope law could not judge a path (#7036).
@@ -349,20 +350,11 @@ pub enum Warning {
     /// `raise_clears`: a larger clearance height was read, and it is a way
     /// round. Near 180 degrees it only takes the tool further down.
     TiltedRetract { at: usize, what: InTheWay, tilt_deg: f64, raise_clears: bool },
-}
-
-/// What the straight way up of a tilted tool meets (#9847).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum InTheWay {
-    Part,
-    Stock,
-    Fixture,
-    /// The tool or a shape cannot be read: never taken as clear.
-    NotJudged,
-    /// What the rotaries of the machine turn cannot be read, so up is not known.
-    PoseNotRead,
-    /// The machine says it, and this check does not read a rotary on that line.
-    LineNotRead,
+    /// #10179: the spindle nose, which stands on the top of the assembly, goes
+    /// into stock that still stands, from move `at`. A tool longer by `short_mm`
+    /// keeps it out on the whole path. `near`: the finest cells of the stock
+    /// cannot tell a hit from a gap that is smaller than they are.
+    NoseInStock { at: usize, short_mm: f64, near: bool },
 }
 
 impl Warning {

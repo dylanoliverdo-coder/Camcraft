@@ -42,6 +42,7 @@
 use super::descent::{self, Ask, feed_down};
 use super::feed::{guard_input, home};
 use super::floor_levels::{coarse_step, cut_levels};
+use super::held_refusal::held;
 use super::hsm::LevelPlan;
 use super::ladder::ladder;
 use super::level_ctx::{LevelCtx, feed_leg, traverse};
@@ -84,7 +85,8 @@ pub fn pocket3d_predrilled(
     guard_input(facets, footprint, p)?;
     let step = coarse_step(p);
     let zs = cut_levels(facets, p, step)?;
-    ladder(facets, footprint, p, (&zs, Some(step)), None, mask, home(p), false, None, stock, None, AdaptiveMethod::Spiral, p.stock_to_leave, None, holes)
+    let run = || ladder(facets, footprint, p, (&zs, Some(step)), None, mask, home(p), false, None, stock, None, AdaptiveMethod::Spiral, p.stock_to_leave, None, holes);
+    held(p, false, run, |t| t)
 }
 
 fn usable(h: &PreHole) -> bool {

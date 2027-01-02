@@ -78,6 +78,15 @@ pub struct Links {
 /// descent a flat end mill takes without center cutting.
 pub const DEFAULT_RAMP_ANGLE: f64 = 3.0;
 
+/// Is one ramp chord that goes down `drop` over `run` (mm) no steeper than
+/// [`DEFAULT_RAMP_ANGLE`]? The one test of a Ramp entry with no angle of
+/// its own, 2-D (#5612) and 3-D (#10184). `false` on a number that is not
+/// finite.
+#[must_use]
+pub(crate) fn gentle_ramp(run: f64, drop: f64) -> bool {
+    run.is_finite() && drop <= DEFAULT_RAMP_ANGLE.to_radians().tan() * run
+}
+
 impl Default for Links {
     /// The planar ladders' legacy shape: the entry motion at every
     /// level, clearance between levels, the retract plane between

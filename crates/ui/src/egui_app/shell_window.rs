@@ -28,6 +28,8 @@ use super::{gpu, gpu_init, icons, theme, world};
 mod capture;
 mod eye_boot;
 mod frame;
+#[cfg(test)]
+mod sheet_stand_eye;
 mod native_frame;
 mod post_timer;
 mod run;
@@ -249,13 +251,11 @@ impl Shell {
         // The eye lands on a later frame; until then the sheet stands in.
         self.eye_rx = eye_boot::spawn(device.clone(), VIEW3D_FORMAT, Arc::clone(&window));
         if self.eye_rx.is_none() {
-            self.stock_eye = match crate::trace::eye::StockEye::new(&device, VIEW3D_FORMAT) {
-                Ok(e) => Some(e),
-                Err(err) => {
-                    diag_warn!("stock eye: {err} - the deviate sheet stands in");
-                    None
-                }
-            };
+            super::view_pass::land_stock_eye(
+                &mut self.state,
+                &mut self.stock_eye,
+                Some(crate::trace::eye::StockEye::new(&device, VIEW3D_FORMAT)),
+            );
         }
         let tex =
             renderer.register_native_texture(&device, view.color_view(), wgpu::FilterMode::Linear);

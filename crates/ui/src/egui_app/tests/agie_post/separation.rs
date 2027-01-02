@@ -164,6 +164,30 @@ fn the_row_stops_the_post_as_the_post_itself_does() {
     camcraft_app::posting::post_mounts(&st.world, &dest).expect("the post writes the job");
 }
 
+/// #8945: the Post dialog said "partial" and "The post lets this program through" for a job that the
+/// post refuses. It says failed now, and Issues has the cause one time: the row of the separation.
+#[test]
+fn the_post_dialog_fails_a_job_without_its_separation_and_issues_says_it_one_time() {
+    for (mm, line) in [(0.0, "Verification: failed - 1 problem"), (1.0, "Verification: partial - 1 check did not run")] {
+        let (_fixture, mut h) = punch("dialog");
+        choose_classic(&mut h);
+        h.state_mut().state.pending.push_back(CommandKind::GenerateOperation("Punch1".into()));
+        h.state_mut().state.settle();
+        if mm > 0.0 {
+            set_separation(&mut h, mm);
+        }
+        h.state_mut().state.post_window = None;
+        h.state_mut().state.pending.push_back(CommandKind::PostProgramDialog);
+        h.run_steps(5);
+        h.get_by_label(line);
+        let list = rows::collect(&h.state().state);
+        let stops: Vec<_> = list.iter().filter(|r| r.say.stops).collect();
+        let through = list.iter().any(|r| r.cause.starts_with("The post lets this program through"));
+        assert_eq!((stops.len(), through), if mm > 0.0 { (0, true) } else { (1, false) }, "{mm} mm: {list:?}");
+        assert!(stops.iter().all(|r| r.fix == Fix::SetSeparation(String::new())), "the row with the setting stays: {stops:?}");
+    }
+}
+
 #[test]
 fn a_suppressed_job_has_no_requirement() {
     let (_fixture, mut h) = punch("suppressed");

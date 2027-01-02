@@ -67,7 +67,67 @@ tests are in `crates/ui/tests/`; they start the real app through
     selects each suite of that crate.
   - The wide plan runs before each merge to `main` (**Wide run**): one time
     for each train, on its head, and one time for each PR that merges
-    outside a train, on its final head.
+    outside a train, on its final head. The one exception is the class
+    SMALL (**Test class**).
+- **Test class** (maintainer's decision of 2027-01-01). Each job has one
+  class. It says which tests run before the merge.
+
+  | Class | The change | Before the merge |
+  |---|---|---|
+  | `SMALL` | only look, words, icons, translations or docs (the closed list below) | the quick gate, the **SMALL steps** and the counted review. No **Wide run** |
+  | `NORMAL` | all other work | as now: the quick gate, the review, and the **Wide run** of the train or of the PR |
+  | `SAFETY` | the **Safety floor**, and each `P1` | as `NORMAL`, with the evidence of the safety floor level (**Review tier**) |
+
+  - **The coordinator sets it at the handout.** The order or the prompt to
+    the worker has the line `Tests: <class> - <reason>`, and the worker
+    copies it into the PR body. An agent that picks an issue itself sets
+    the class. A job with no line is `NORMAL`.
+  - **The class can only go up.** The worker, the reviewer and the merger
+    each raise it when the diff calls for it, and say so on the PR. Only
+    the coordinator sets it lower, before the counted review. A class never
+    lowers what the diff calls for (**The class follows the diff**).
+  - **`SMALL` is a closed list.** It goes by the kind of each changed line,
+    not by the folder. A PR is `SMALL` only when all these points are true.
+    The reviewer checks them on the exact head and writes one row for them
+    in its table. The merger reads the diff again.
+    1. Each changed line is one of these:
+       - text in a Markdown file below `docs/` (not `docs/process/`) or
+         `site/`, when no test and no code reads that file. Search the file
+         name in `crates/`, `xtask/` and `site/tests/` to see this, and look
+         for tests that read its whole folder. A template, a script and a
+         configuration file are not text;
+       - a translation in a catalogue file, not the code of `crates/i18n`;
+       - a picture or an icon that no test compares;
+       - in `crates/ui/src` or `crates/ui-kit/src`: a colour, a space, an
+         icon or a word that the page shows, and the golden picture that
+         the run of its test wrote. The reviewer runs that test.
+    2. No other line of Rust changes: no condition, no number with a
+       meaning, no field, no parser, no call, no test.
+    3. It changes no value, default, unit or limit that the program reads,
+       shows or sends.
+    4. It changes no word of a warning, a refusal or a confirmation, and no
+       word that names a side, a direction, a mode or a unit (Inside and
+       Outside, Climb and Conventional), in no language. It changes no
+       status text that code compares. It changes no colour or icon that
+       stands for a warning, a refusal, an error, a plunge, a rapid or rest
+       material.
+    5. It is not a safety PR (**A safety PR is read from the diff**), not
+       breaking, not a process PR, and it has no `P1` issue.
+
+    In doubt, the PR is `NORMAL`.
+  - **SMALL steps.** The quick plan of a small change can be empty. So a
+    `SMALL` PR also runs the lib tests of `camcraft-ui`, of the crates in
+    `crates/ui-kit` and `crates/i18n`, and the site tests, on its final
+    head. A step that says `SKIP` is not a pass. A train with only `SMALL`
+    riders runs the same steps one time on its head.
+  - The quick gate prints each group that it leaves. The author names these
+    groups in the PR body, so that a red run on `main` has a first place to
+    look.
+  - **A red `main` from a `SMALL` PR.** The merger reverts the PR first. The
+    repair comes as a new PR of the class `NORMAL`.
+  - **The stop.** After two such reverts in seven days, no PR is `SMALL`
+    until the maintainer decides again. The coordinator counts them and
+    reports the second one to him.
 - **The light lane** (#2569, #6194). `cargo xtask gate light` runs the light
   twins of the heavy tests, in release. It is a tool: no review runs it, of
   each level, and it is not a condition for "ready" or for a merge of a PR to

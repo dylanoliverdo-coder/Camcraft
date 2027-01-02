@@ -19,15 +19,22 @@ impl State {
         // #5955: one import worker at most - a cancelled one that has not
         // stopped yet keeps the next import waiting.
         if self.import.rx.is_some() || self.import_draining() {
-            *self.status = format!("queued {} for import", file_label(&path));
+            self.tell_import(format!("queued {} for import", file_label(&path)));
             self.import.queue.push_back(path);
             return;
         }
-        self.begin_import(path);
+        self.begin_import(path, true);
     }
 
-    pub(super) fn begin_import(&mut self, path: PathBuf) {
-        *self.status = format!("importing {}…", file_label(&path));
+    /// #10067: the import's own line, and its place in the status.
+    pub(super) fn tell_import(&mut self, line: String) {
+        *self.status = line;
+        self.import.told = Some(self.status.serial());
+    }
+
+    /// `tell` is false where a queued import starts behind a refusal: that
+    /// stays, and the progress row names the file.
+    fn begin_import(&mut self, path: PathBuf, tell: bool) {
         self.import.file = Some(path.clone());
         self.import.started = Some(Instant::now());
         let (tx, rx) = mpsc::channel();
@@ -35,8 +42,11 @@ impl State {
         let budget = self.step_budget_for(&path);
         // #1874: the unit chosen for a STEP file that states none.
         let units = self.take_step_units(&path);
-        if let (Some(b), false) = (budget, self.step_budget.explicit) {
-            *self.status = format!("importing {} under its recorded STEP facet budget of {b}…", file_label(&path));
+        if tell {
+            self.tell_import(match (budget, self.step_budget.explicit) {
+                (Some(b), false) => format!("importing {} under its recorded STEP facet budget of {b}…", file_label(&path)),
+                _ => format!("importing {}…", file_label(&path)),
+            });
         }
         let worker = ImportWorker::new();
         let (stop, ended) = (worker.stop.clone(), worker.ended.clone());
@@ -107,8 +117,10 @@ impl State {
             }
             None => {}
         }
-        // Still running: keep the elapsed readout honest in the status bar.
+        // Still running: keep the elapsed readout honest, over the import's
+        // own line only (#10067): a refusal written since then stays.
         if self.import.rx.is_some()
+            && self.import.told == Some(self.status.serial())
             && let Some(t0) = self.import.started
         {
             let secs = t0.elapsed().as_secs_f64();
@@ -117,14 +129,15 @@ impl State {
                     .import.file
                     .as_deref()
                     .map_or_else(|| "model".to_string(), file_label);
-                *self.status = format!("importing {label}… {secs:.0}s");
+                self.tell_import(format!("importing {label}… {secs:.0}s"));
             }
         }
         if self.import.rx.is_none()
             && !self.import_draining()
             && let Some(next) = self.import.queue.pop_front()
         {
-            self.begin_import(next);
+            let tell = !crate::egui_app::status_alert::is_alert(self);
+            self.begin_import(next, tell);
         }
     }
 

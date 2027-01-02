@@ -21,9 +21,13 @@ fn camcraft_to_hurco_type(tool: &Tool) -> Result<i32, String> {
         }
         ToolKind::BullNose => Ok(0),
         ToolKind::Taper => Ok(2),
-        ToolKind::Drill => Ok(11),
+        // #9469: the file has no spot drill; a drill keeps its point angle.
+        ToolKind::Drill | ToolKind::SpotDrill => Ok(11),
         ToolKind::Tap if !tool.thread_hand.is_right() => {
             Err("left-hand tap cannot be exported to a Hurco .TCM tool library".into())
+        }
+        ToolKind::Tap if tool.pitch <= 0.0 => {
+            Err("its thread pitch is not set, and a Hurco .TCM tool library needs it - set the pitch on the tool".into())
         }
         ToolKind::Tap => Ok(12),
         ToolKind::Bore if !tool.nose_radius.is_finite() || tool.nose_radius > 0.0 => Err(format!(
@@ -133,7 +137,7 @@ fn build_tool_xml(row: &ToolTableExportRow<'_>, unit: Unit) -> Result<String, St
     }
     if matches!(
         row.tool.kind,
-        ToolKind::Taper | ToolKind::Drill | ToolKind::ThreadMill | ToolKind::ThreadMillSingle
+        ToolKind::Taper | ToolKind::Drill | ToolKind::SpotDrill | ToolKind::ThreadMill | ToolKind::ThreadMillSingle
     ) && row.tool.tip_angle > 0.0
     {
         elem("Angle", &fmt_num(row.tool.tip_angle));
@@ -155,6 +159,26 @@ fn build_tool_xml(row: &ToolTableExportRow<'_>, unit: Unit) -> Result<String, St
     let back = parse_tool_node(&node, unit, &mut seen)?;
     verify_roundtrip(row, gauge_len, &back.tool)?;
     Ok(tool_xml)
+}
+
+/// The kind that the import reads back for a tool of `kind`.
+fn kind_in_the_file(kind: ToolKind) -> ToolKind {
+    if kind == ToolKind::SpotDrill { ToolKind::Drill } else { kind }
+}
+
+/// The tools of an exported library that an import makes another kind of.
+pub(crate) fn export_notes(rows: &[ToolTableExportRow<'_>]) -> Vec<String> {
+    rows.iter()
+        .filter(|row| row.tool.kind != kind_in_the_file(row.tool.kind))
+        .map(|row| {
+            format!(
+                "tool '{}': a Hurco .TCM tool library has no {}: it is written as a {} with the same point angle",
+                row.name,
+                row.tool.kind,
+                kind_in_the_file(row.tool.kind)
+            )
+        })
+        .collect()
 }
 
 fn verify_roundtrip(row: &ToolTableExportRow<'_>, gauge_len: f64, back: &Tool) -> Result<(), String> {
@@ -188,7 +212,7 @@ fn verify_roundtrip(row: &ToolTableExportRow<'_>, gauge_len: f64, back: &Tool) -
     }
     let tip_ok = match row.tool.kind {
         ToolKind::BullNose => (back.corner_r - row.tool.corner_r).abs() <= ROUNDTRIP_TOL_MM,
-        ToolKind::Taper | ToolKind::Drill | ToolKind::ThreadMill | ToolKind::ThreadMillSingle => {
+        ToolKind::Taper | ToolKind::Drill | ToolKind::SpotDrill | ToolKind::ThreadMill | ToolKind::ThreadMillSingle => {
             (back.tip_angle - row.tool.tip_angle).abs() <= ROUNDTRIP_TOL_MM
         }
         _ => true,
@@ -208,7 +232,7 @@ fn verify_roundtrip(row: &ToolTableExportRow<'_>, gauge_len: f64, back: &Tool) -
         ToolKind::EndMill | ToolKind::BullNose | ToolKind::Taper | ToolKind::BallNose | ToolKind::Probe
     ) || back.center_cutting == row.tool.center_cutting;
     let shank_d_ok = row.tool.shank_d <= 0.0 || (back.shank_d - row.tool.shank_d).abs() <= ROUNDTRIP_TOL_MM;
-    if back.kind != row.tool.kind
+    if back.kind != kind_in_the_file(row.tool.kind)
         || !cc_ok
         || (row.tool.kind == ToolKind::Tap && back.thread_hand != row.tool.thread_hand)
         || !tip_ok

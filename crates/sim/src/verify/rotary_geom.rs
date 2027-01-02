@@ -104,6 +104,35 @@ impl Shape {
     }
 }
 
+impl Shape {
+    /// The height of the piece's lowest point along the tool axis `a`.
+    pub(super) fn foot(&self, a: V3) -> f64 {
+        match *self {
+            Shape::Cyl { p0, .. } => dot(p0, a),
+            Shape::Sph { c, r } | Shape::Nose { c, r, .. } => dot(c, a) - r,
+        }
+    }
+
+    /// #7575: the piece shrunk by `by` - the points that stand `by` or
+    /// more inside it: a ball's radius less `by`, a cylinder's radius
+    /// less `by` and, where its foot is a free face (`free_foot`, the
+    /// flat bottom of a flat or bull core), the foot raised by `by`. A
+    /// foot that joins the piece below (the flute cylinder on the ball's
+    /// centre) and the top (the shank goes on there, also where the flute
+    /// ends in the ball) stay: the union of the shrunk pieces is the
+    /// shrunk flute, or holds it. `None` when nothing that deep is left.
+    pub(super) fn shrunk(&self, by: f64, free_foot: bool) -> Option<Shape> {
+        match *self {
+            Shape::Sph { c, r } => (r > by).then_some(Shape::Sph { c, r: r - by }),
+            Shape::Nose { c, r, ax, top } => (r > by && top > by - r).then_some(Shape::Nose { c, r: r - by, ax, top }),
+            Shape::Cyl { p0, ax, len, r } => {
+                let lift = if free_foot { by } else { 0.0 };
+                (r > by && len > lift).then_some(Shape::Cyl { p0: add_s(p0, ax, lift), ax, len: len - lift, r: r - by })
+            }
+        }
+    }
+}
+
 /// Where the line `o + t·d` (unit d) is in the sphere of radius `r` about `c`.
 fn sphere(o: V3, d: V3, c: V3, r: f64) -> Option<(f64, f64)> {
     let w = sub(o, c);
@@ -166,8 +195,14 @@ pub(super) fn shapes(atoms: &[Atom], tip: Point3, a: V3, fl: f64, pilot: f64) ->
     v
 }
 
-/// Möller-Trumbore: the ray parameter of a front-or-back hit, t > 0.
+/// The ray parameter of a front-or-back hit, t > 0.
 pub(super) fn ray_tri(o: V3, d: V3, t: &Triangle) -> Option<f64> {
+    ray_hit(o, d, t).map(|(tt, _)| tt).filter(|tt| *tt > 1e-12)
+}
+
+/// Möller-Trumbore: the parameter of the line's hit, behind the origin
+/// too, and how far inside the facet's rim it stands (barycentric).
+pub(super) fn ray_hit(o: V3, d: V3, t: &Triangle) -> Option<(f64, f64)> {
     let (a, b, c) = (p3(t.a), p3(t.b), p3(t.c));
     let (e1, e2) = (sub(b, a), sub(c, a));
     let h = cross(d, e2);
@@ -187,5 +222,5 @@ pub(super) fn ray_tri(o: V3, d: V3, t: &Triangle) -> Option<f64> {
         return None;
     }
     let tt = inv * dot(e2, q);
-    (tt > 1e-12 && tt.is_finite()).then_some(tt)
+    tt.is_finite().then(|| (tt, uu.min(vv).min(1.0 - uu - vv)))
 }

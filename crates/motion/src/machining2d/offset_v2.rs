@@ -55,6 +55,7 @@ pub fn offset_v2_settings(p: &PocketParams, corner_relief: &CornerRelief) -> boo
 /// islands inside it, as `pocket_v2`), or
 /// the refusal by name. The caller checks the stock above Top of Part.
 pub fn offset_v2(p: &PocketParams, walls: &Region, corner_relief: &CornerRelief) -> Result<Toolpath, GenError> {
+    crate::machining2d::v2_shared::camcraft_only(V2_OFFSET)?;
     let mut path = pocket_v2(&on_rings(p), walls, corner_relief).map_err(renamed)?;
     for note in &mut path.notes {
         *note = in_words(note);

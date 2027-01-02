@@ -47,7 +47,7 @@ pub fn is_sequenced(world: &World, entity: &Entity) -> bool {
 /// The setup a row declares (`None` - the first).
 #[must_use]
 pub fn declared_setup(world: &World, entity: &Entity) -> Option<String> {
-    model::operation_of(world, entity)
+    model::stored_operation_of(world, entity)
         .map(|op| op.setup)
         .or_else(|| entry_of(world, entity).map(|e| e.setup))
         .or_else(|| crate::pattern_folder::pattern_of(world, entity).map(|p| p.setup))

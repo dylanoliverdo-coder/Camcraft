@@ -129,10 +129,10 @@ fn a_block_in_the_bed_has_the_words_of_the_seat_check() {
     assert!(h.query_by_label(&why).is_none(), "the seat check has its own words");
 }
 
-/// Steel of a file in the bed of the vise: the seat check does not judge an imported shape, so
-/// the card's own line says where it stands (#9721, comment 5085078374).
+/// Steel of a file in the bed of the vise: the seat check reads its shape (#10164), so the page
+/// has the same words as for a block, and not the card's own line.
 #[test]
-fn steel_of_a_file_in_the_bed_keeps_the_not_judged_line() {
+fn steel_of_a_file_in_the_bed_has_the_words_of_the_seat_check() {
     use camcraft_app::commands::{ImportModel, TagFixture};
     use camcraft_app::geometry::cube;
     let mut st = job(true, (100.0, 60.0));
@@ -144,8 +144,10 @@ fn steel_of_a_file_in_the_bed_keeps_the_not_judged_line() {
     place(&mut st, &listed("125 mm"), Some("Setup1"), VisePlacement::FitStock);
     let h = super::page_of(st, Some("Setup1"));
     assert!(super::good(&h).is_empty(), "{:?}", super::good(&h));
+    let words = "the fixture 'Stop' stands 5.000 mm in the bed of the vise";
+    assert!(h.query_by_label_contains(words).is_some(), "{words}");
     let why = "The hold is not judged: Stop stands in a jaw or in the bed of the vise.";
-    assert!(h.query_by_label(why).is_some(), "{why}");
+    assert!(h.query_by_label(why).is_none(), "the seat check has its own words");
 }
 
 /// A vise at 37 degrees that "Put the part in the vise" closed on two edges of the block: the

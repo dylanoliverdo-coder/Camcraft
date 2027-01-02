@@ -210,8 +210,9 @@ fn in_sweep((cx, cy): (f64, f64), sweep: Option<(f64, f64, f64)>, (x, y): (f64, 
 pub(super) type Place = ((f64, f64), bool);
 
 /// Where the two walls cross in the cell `[x0, x1, y0, y1]`, and the middle of the rib
-/// between two straight ones less than `gap` apart.
+/// between two straight ones where they are less than `gap` apart.
 pub(super) fn crossings(a: &Wall, b: &Wall, gap: f64, cell: [f64; 4], out: &mut Vec<Place>) {
+    rib(a, b, gap, cell, out);
     let mut cross = |x: f64, y: f64| {
         if x >= cell[0] && x < cell[1] && y >= cell[2] && y < cell[3] {
             out.push(((x, y), false));
@@ -220,8 +221,8 @@ pub(super) fn crossings(a: &Wall, b: &Wall, gap: f64, cell: [f64; 4], out: &mut 
     match (a.bound, b.bound) {
         (Bound2d::Seg { ax, ay, dx, dy, len }, Bound2d::Seg { ax: bx, ay: by, dx: ex, dy: ey, len: other }) => {
             let det = dx * ey - dy * ex;
+            // On one line or parallel: no crossing. What stands between them is a rib.
             if det.abs() <= 1e-6 {
-                rib(a, b, gap, cell, out);
                 return;
             }
             let (rx, ry) = (bx - ax, by - ay);
@@ -266,20 +267,30 @@ pub(super) fn crossings(a: &Wall, b: &Wall, gap: f64, cell: [f64; 4], out: &mut 
 /// The middle line of the rib between two walls that look at each other: a place in each
 /// half `gap` of it in the cell. Each column that the rib crosses after a turn gets one
 /// (#9887): with places further apart, the metal between two of them was in no column.
+///
+/// The walls need not be parallel (#10215). The width of the rib is a straight line over
+/// the place along `a`, so the part of it that is thinner than `gap` has two ends, at each
+/// angle. Where the walls also cross, that part starts at their crossing.
 fn rib(a: &Wall, b: &Wall, gap: f64, cell: [f64; 4], out: &mut Vec<Place>) {
     let (Bound2d::Seg { ax, ay, dx, dy, len }, Bound2d::Seg { ax: bx, ay: by, dx: ex, dy: ey, len: other }) = (a.bound, b.bound) else {
         return;
     };
-    let (rx, ry) = (bx - ax, by - ay);
-    let wide = rx * a.out.0 + ry * a.out.1;
-    if a.out.0 * b.out.0 + a.out.1 * b.out.1 > -0.5 || !(wide > RIB && wide < gap) {
+    // Over 60 degrees between them, the metal is as wide as a cell in less than one cell.
+    if a.out.0 * b.out.0 + a.out.1 * b.out.1 > -0.5 {
         return;
     }
+    let (rx, ry) = (bx - ax, by - ay);
+    // Not zero: the walls are less than 60 degrees from parallel.
+    let along = dx * ex + dy * ey;
     let first = rx * dx + ry * dy;
-    let last = first + other * (dx * ex + dy * ey);
-    let (mut from, mut to) = (first.min(last).max(0.0), first.max(last).min(len));
+    let last = first + other * along;
+    // The rib is `wide + lean * t` wide at the place `t` along `a`.
+    let lean = (ex * a.out.0 + ey * a.out.1) / along;
+    let wide = rx * a.out.0 + ry * a.out.1 - first * lean;
     let (x, y) = (ax + 0.5 * wide * a.out.0, ay + 0.5 * wide * a.out.1);
-    for (at, d, lo, hi) in [(x, dx, cell[0], cell[1]), (y, dy, cell[2], cell[3])] {
+    let (dx, dy) = (dx + 0.5 * lean * a.out.0, dy + 0.5 * lean * a.out.1);
+    let (mut from, mut to) = (first.min(last).max(0.0), first.max(last).min(len));
+    for (at, d, lo, hi) in [(wide, lean, RIB, gap), (x, dx, cell[0], cell[1]), (y, dy, cell[2], cell[3])] {
         if d.abs() < EPS {
             if at < lo || at >= hi {
                 return;

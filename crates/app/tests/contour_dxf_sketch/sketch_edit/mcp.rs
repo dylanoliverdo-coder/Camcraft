@@ -95,6 +95,22 @@ fn hole_ids(features: &Value) -> Vec<String> {
     chains.iter().filter(|c| c["nesting"] == json!("hole")).filter_map(|c| c["id"].as_str().map(str::to_owned)).collect()
 }
 
+/// #10168: nor to a hole whose outline is only a HATCH.
+#[test]
+fn list_features_gives_no_role_in_a_hatch() {
+    let dir = tmp_dir("hatch-roles");
+    let job = super::super::open_contours::hatch_only();
+    for (dxf, role) in [(&job.closed, json!("hole")), (&job.open, Value::Null)] {
+        let mut c = sheet_client();
+        c.ok("import_dxf", json!({ "path": write(&dir, "plate.dxf", dxf) }));
+        let features = c.ok("list_features", json!({ "model": "plate" }));
+        let hole = features["chains"].as_array().expect("chains").iter().find(|c| c["layer"] == json!("ring")).expect("the hole");
+        assert_eq!(hole["nesting"], role);
+        assert_eq!(hole["nesting_error"].as_str().is_some_and(|why| why.contains("a HATCH on layer 'fill'")), role.is_null(), "{hole}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #9580: `list_features` gives no role to a hole whose outline is broken, and says why.
 #[test]
 fn list_features_gives_no_role_in_a_broken_outline() {

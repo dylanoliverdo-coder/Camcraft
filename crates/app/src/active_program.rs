@@ -56,7 +56,7 @@ impl Membership {
 /// is no operation is not.
 #[must_use]
 pub fn is_suppressed(world: &World, entity: &Entity) -> bool {
-    model::operation_of(world, entity).is_some_and(|op| op.suppressed)
+    model::stored_operation_of(world, entity).is_some_and(|op| op.suppressed)
 }
 
 /// The document's operations, split by membership of the program.

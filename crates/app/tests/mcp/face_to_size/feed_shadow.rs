@@ -57,10 +57,13 @@ fn random_tool(dice: &mut Dice) -> Tool {
     Tool { rpm: 4000.0, feed: general, cutting, ..stock_tool() }
 }
 
-/// The operation as it runs, with its marks.
+/// The operation as it runs, with its marks. What is kept of its tool is what the document says, at each step.
 fn op(world: &World, name: &str) -> (Operation, OpenFeeds) {
-    let e = model::find_by_name(world, name).expect("the operation");
-    (model::operation_of(world, &e).expect("an operation"), open_feeds::of(world, &e))
+    let (_, e) = (camcraft_app::operation::display_revision(world), model::find_by_name(world, name).expect("the operation"));
+    let (read, _frame) = (model::operation_of(world, &e), camcraft_app::looked_up::frame());
+    let kept = model::operation_of(world, &e);
+    assert_eq!(kept, read, "{name}: an old number of the tool");
+    (kept.expect("an operation"), open_feeds::of(world, &e))
 }
 
 fn feeds_of(world: &World, name: &str) -> (f64, f64) {
@@ -69,8 +72,7 @@ fn feeds_of(world: &World, name: &str) -> (f64, f64) {
 
 /// The stored feeds.
 fn stored(world: &World) -> (f64, f64) {
-    let e = model::find_by_name(world, "F").expect("the operation");
-    pair(&model::stored_operation_of(world, &e).expect("an operation").params).expect("the feeds")
+    pair(&model::find_by_name(world, "F").and_then(|e| model::stored_operation_of(world, &e)).expect("an operation").params).expect("the feeds")
 }
 
 fn feeds(world: &World) -> (f64, f64) {
@@ -218,13 +220,11 @@ fn chains(seed: u64, kind: Option<&str>) {
         }
         let end = states.last().cloned();
         for want in states.iter().rev().skip(1) {
-            assert!(h.undo(&world));
-            assert_eq!((feeds(&world), stored(&world), op(&world, "F").1), *want, "{said}: undo");
+            assert!(h.undo(&world) && (feeds(&world), stored(&world), op(&world, "F").1) == *want, "{said}: undo");
         }
         while h.redo(&world) {}
         assert_eq!(Some((feeds(&world), stored(&world), op(&world, "F").1)), end, "{said}: redo");
     }
-    println!("{steps} steps {seen:?}, {lower} below the number of before, {slips} back from above 1200");
     assert!(steps > 1500 && lower > 500 && slips > 50 && seen.len() == 11, "{steps} {lower} {seen:?}");
 }
 

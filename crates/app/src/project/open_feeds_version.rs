@@ -15,7 +15,7 @@ const _: () = assert!(
     "the step of the open feeds must stand above every other conditional step"
 );
 
-/// The newer of `prev` and this step: the last link of `NEWEST_PROJECT_VERSION` (`file.rs`).
+/// The newer of `prev` and this step: a link of `NEWEST_PROJECT_VERSION` (`file.rs`).
 pub(super) const fn newest_with(prev: u32) -> u32 {
     if OPEN_FEEDS_PROJECT_VERSION > prev { OPEN_FEEDS_PROJECT_VERSION } else { prev }
 }

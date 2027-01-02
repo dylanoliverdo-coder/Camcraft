@@ -13,6 +13,8 @@ use camcraft_app::mcp::Server;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
+#[path = "tool_table/tap_pick_9464.rs"]
+mod tap_pick_9464;
 #[path = "tool_table/gauge_lengths.rs"]
 mod gauge_lengths;
 

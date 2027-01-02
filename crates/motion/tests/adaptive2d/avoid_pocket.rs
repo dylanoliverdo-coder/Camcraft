@@ -212,13 +212,22 @@ fn pocket3d_avoid_shell_rest_and_adaptive_stay_clear() {
         clearance: 0.8,
     };
 
-    for (strategy, entry, rest, shell) in [
-        (PocketStrategy::Waterline, Entry3D::Plunge, false, false),
-        (PocketStrategy::OffsetRings, Entry3D::Ramp, false, true),
-        (PocketStrategy::OffsetRings, Entry3D::Helix, true, false),
-        (PocketStrategy::Adaptive, Entry3D::Helix, false, false),
+    // #10184: on a shell a Ramp with no angle has no ramp, and at a pass start
+    // in the stock with no room for a helix it is refused by name. The Do not
+    // touch check below runs the shell with the angle set (3 deg).
+    let no_angle = pocket3d_avoid(&facets, &reg, &base_3d(PocketStrategy::OffsetRings, Entry3D::Ramp, Links::ROUGH3D), false, true, None, &spec);
+    let said = no_angle.map_or_else(|e| format!("{e:?}"), |t| panic!("posted: {:?}", t.notes));
+    assert!(said.contains(camcraft_motion::approach::NO_RAMP_NO_HELIX), "refused by name, never plunged: {said}");
+    let mut angled = Links::ROUGH3D;
+    angled.approach.ramp_angle = 3.0;
+
+    for (strategy, entry, links, rest, shell) in [
+        (PocketStrategy::Waterline, Entry3D::Plunge, Links::ROUGH3D, false, false),
+        (PocketStrategy::OffsetRings, Entry3D::Ramp, angled, false, true),
+        (PocketStrategy::OffsetRings, Entry3D::Helix, Links::ROUGH3D, true, false),
+        (PocketStrategy::Adaptive, Entry3D::Helix, Links::ROUGH3D, false, false),
     ] {
-        let p = base_3d(strategy, entry, Links::ROUGH3D);
+        let p = base_3d(strategy, entry, links);
         let path = pocket3d_avoid(&facets, &reg, &p, rest, shell, None, &spec)
             .unwrap_or_else(|e| panic!("3D {strategy:?} rest={rest} shell={shell} failed: {e:?}"));
         let hits = avoid_hits(&path, &spec, AVOID_VERIFY_TOL).expect("verify");

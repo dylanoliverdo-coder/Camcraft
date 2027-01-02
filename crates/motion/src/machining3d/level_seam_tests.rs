@@ -55,7 +55,7 @@ fn square_ring(c: f64, h: f64) -> Vec<Point2> {
 /// both moved points are named. Mutation M6 (no run-on) turns red.
 #[test]
 fn a_level_of_one_ring_laps_from_the_start_and_runs_on_to_the_exit() {
-    let sm = LevelSeam { start: Some(p(10.0, -1.0)), exit: Some(p(21.0, 10.0)), z_unread: false };
+    let sm = LevelSeam { start: Some(p(10.0, -1.0)), exit: Some(p(21.0, 10.0)), z_unread: false, kind: "" };
     let mut passes = vec![square_ring(10.0, 5.0)];
     let moved = seat_level(&sm, &mut passes, false, 0.0, 6.0).expect("seated");
     let ring = &passes[0];
@@ -70,7 +70,7 @@ fn a_level_of_one_ring_laps_from_the_start_and_runs_on_to_the_exit() {
 /// with the level's Z. Mutation M3 (no reach law) turns red.
 #[test]
 fn a_start_beyond_the_first_pass_is_refused_with_its_level() {
-    let sm = LevelSeam { start: Some(p(40.0, 40.0)), exit: None, z_unread: false };
+    let sm = LevelSeam { start: Some(p(40.0, 40.0)), exit: None, z_unread: false, kind: "" };
     let mut passes = vec![square_ring(10.0, 5.0), square_ring(10.0, 8.0)];
     let e = seat_level(&sm, &mut passes, false, 4.5, 6.0).err().map(|e| e.to_string());
     assert!(e.as_deref().is_some_and(|m| m.contains("start point (40.000, 40.000)") && m.contains("Z 4.500") && m.contains("farther than the 9.000 mm")), "{e:?}");
@@ -81,7 +81,7 @@ fn a_start_beyond_the_first_pass_is_refused_with_its_level() {
 /// Mutation M5 (no descent law) turns red.
 #[test]
 fn a_descent_far_from_the_start_point_is_refused() {
-    let sm = LevelSeam { start: Some(p(0.0, 0.0)), exit: None, z_unread: false };
+    let sm = LevelSeam { start: Some(p(0.0, 0.0)), exit: None, z_unread: false, kind: "" };
     assert!(sm.descent(None, 2.0, 6.0).is_ok());
     assert!(sm.descent(Some(p(1.0, 1.0)), 2.0, 6.0).is_ok());
     let e = sm.descent(Some(p(20.0, 0.0)), 2.0, 6.0).err().map(|e| e.to_string());
@@ -97,7 +97,7 @@ fn a_chain_keeps_its_links_and_moves_only_its_ends() {
     let inner = square_ring(10.0, 5.0);
     let outer = square_ring(10.0, 8.0);
     let chain: Vec<Point2> = inner.iter().chain(outer.iter()).copied().collect();
-    let sm = LevelSeam { start: Some(p(15.5, 10.0)), exit: Some(p(10.0, 19.0)), z_unread: false };
+    let sm = LevelSeam { start: Some(p(15.5, 10.0)), exit: Some(p(10.0, 19.0)), z_unread: false, kind: "" };
     let mut passes = vec![chain.clone()];
     let moved = seat_level(&sm, &mut passes, false, 0.0, 6.0).expect("seated");
     let got = &passes[0];

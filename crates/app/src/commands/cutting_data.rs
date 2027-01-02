@@ -109,19 +109,30 @@ pub struct ApplyCuttingData {
     suggestion: Suggestion,
 }
 
+/// The refusal of a suggestion that changes nothing.
+fn already_runs(world: &World, name: &str, s: &Suggestion) -> CommandError {
+    let u = crate::units::of(world);
+    CommandError::Invalid(format!("{name} already runs the suggestion ({:.0} rpm, {} {})", s.rpm, crate::units::feed(s.feed, u), u.feed_suffix()))
+}
+
 impl ApplyCuttingData {
     /// "Use suggestion": the speed and the cutting feed of the suggestion in the operation `name`
     /// alone. The tool and its other operations keep theirs, and nothing follows it later. Not for a
     /// kind whose speed or feed is the one that its tool states (turning, a Drill, a Thread).
     pub fn own(world: &World, name: &str) -> Result<Self, CommandError> {
         let s = cutting::suggest(world, name).map_err(CommandError::Invalid)?;
-        let op = model::find_by_name(world, name).and_then(|e| model::stored_operation_of(world, &e)).ok_or_else(|| CommandError::NotFound(name.to_owned()))?;
-        let mut params = op.params;
+        let entity = model::find_by_name(world, name).ok_or_else(|| CommandError::NotFound(name.to_owned()))?;
+        let op = model::stored_operation_of(world, &entity).ok_or_else(|| CommandError::NotFound(name.to_owned()))?;
+        let mut params = op.params.clone();
         if !crate::open_feeds::takes(&params) {
             return Err(CommandError::Invalid(format!("a {} operation takes its speed and feed from its tool: save the suggestion in the tool", params.kind())));
         }
         if let Some(feed) = cutting::feed_mut(&mut params) {
             *feed = s.feed;
+        }
+        // A second time changes nothing, so it is no undo step.
+        if params == op.params && op.spindle_rpm == Some(s.rpm) && !crate::open_feeds::of(world, &entity).feed {
+            return Err(already_runs(world, name, &s));
         }
         let edit = EditOperationParams::with_params_and_spindle_rpm(world, name, params, Some(s.rpm), false)?;
         Ok(Self { edit: Some(edit.giving(crate::open_feeds::OpenFeeds { feed: true, plunge_feed: false })), tool: None, suggestion: s })
@@ -199,13 +210,7 @@ impl ApplyCuttingData {
         // maximum. One machine judges the pair the suggestion states.
         let change = if next == tool { None } else { Some(ChangeTool::judged(world, &op.tool, next, true)?) };
         if edit.is_none() && change.is_none() {
-            let u = crate::units::of(world);
-            return Err(CommandError::Invalid(format!(
-                "{name} already runs the suggestion ({:.0} rpm, {} {})",
-                s.rpm,
-                crate::units::feed(s.feed, u),
-                u.feed_suffix()
-            )));
+            return Err(already_runs(world, name, &s));
         }
         Ok(Self { edit, tool: change, suggestion: s })
     }

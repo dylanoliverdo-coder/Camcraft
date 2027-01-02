@@ -281,14 +281,14 @@ fn a_lower_feature_wall_below_exit_is_refused_while_a_straight_hole_stays_clean(
         Point3::new(WALL, 0.0, TOP),
         Point3::new(WALL * 0.999, 0.15, TOP),
     );
-    assert!(bore.wall_on(&straight_tri, WALL).is_some(), "continuous hole stays excused");
+    assert!(bore.reach(&straight_tri).is_some(), "continuous hole stays excused");
 
     let lower_tri = Triangle::new(
         Point3::new(WALL + 0.01, 0.0, 0.0),
         Point3::new(WALL + 0.01, 0.0, 4.5),
         Point3::new((WALL + 0.01) * 0.999, 0.15, 4.5),
     );
-    assert_eq!(bore.wall_on(&lower_tri, WALL), None, "lower plate wall below exit must not be excused");
+    assert_eq!(bore.reach(&lower_tri), None, "lower plate wall below exit must not be excused");
     assert!(!law(&[lower_tri], bore, helix(MAJOR, 3.0), 1.0, SLIM, SLIM).is_empty(), "cut into lower wall must be refused");
 
     let straight = plate_through(&[(WALL, TOP), (WALL, 0.0)], 6.6);
@@ -308,3 +308,15 @@ fn a_lower_feature_wall_below_exit_is_refused_while_a_straight_hole_stays_clean(
     let under_step = ThreadBore { exit: Some(4.8), ..thread() };
     assert!(!law(&stacked.0, under_step, helix(MAJOR, 3.0), 1.0, SLIM, SLIM).is_empty(), "lower plate wall below step must be refused");
 }
+
+#[path = "thread_bore_upper_tests.rs"]
+mod upper_tests;
+
+#[path = "thread_bore_own_wall_tests.rs"]
+mod own_wall_tests;
+
+#[path = "thread_bore_wall_lines_tests.rs"]
+mod wall_lines_tests;
+
+#[path = "thread_bore_grant_law_tests.rs"]
+mod grant_law_tests;

@@ -114,19 +114,24 @@ pub struct ThreadBore {
     pub insert: Option<f64>,
 }
 
+/// A facet as a bore reads it ([`ThreadBore::read`]): on which circle (`minor`: the
+/// declared minor one), and its nearest point to the axis, with the chord credit.
+struct Reading {
+    circle: f64,
+    minor: bool,
+    nearest: f64,
+    wall: bool,
+}
+
 impl ThreadBore {
     pub(super) fn rho(&self, p: Point3) -> f64 {
         (p.x - self.xy.x).hypot(p.y - self.xy.y)
     }
 
-    /// The model's own wall radius about the axis when `t` is the thread's
-    /// own material (module doc: the minor wall, or the face the hole opens
-    /// through) - the facet's nearest point to the axis in plan, which must
-    /// itself be on the minor circle's band, credited at most
-    /// [`CHORD_CREDIT`] toward its nearest on-circle vertex - else `None`.
+    /// The nearest point of `t` when it is the thread's own material (module doc).
     #[cfg(test)]
     fn wall_radius(&self, t: &Triangle) -> Option<f64> {
-        self.wall_on(t, self.wall.unwrap_or(self.minor))
+        self.read(t).filter(|r| self.by_shape(t, r)).map(|r| r.nearest)
     }
 
     fn wall_probe(&self, t: &Triangle, circle: f64) -> Option<(f64, bool)> {
@@ -148,34 +153,43 @@ impl ThreadBore {
         Some((nearest, vertical))
     }
 
-    /// [`Self::wall_radius`] read against `circle`: minor, stated bore, or insert nominal.
-    fn wall_on(&self, t: &Triangle, circle: f64) -> Option<f64> {
-        let (nearest, vertical) = self.wall_probe(t, circle)?;
-        if vertical {
-            if let Some(exit) = self.exit.filter(|e| e.is_finite())
-                && t.a.z.max(t.b.z).max(t.c.z) <= exit + WALL_BAND
-                && t.a.z.min(t.b.z).min(t.c.z) < exit - WALL_BAND
-            {
-                return None;
-            }
-            return Some(nearest);
-        }
-        let on = |r: f64| (r - circle).abs() <= (WALL_BAND_SHARE * circle).max(WALL_BAND);
-        let at_top = t.a.z.min(t.b.z).min(t.c.z) >= self.top - WALL_BAND;
-        (at_top || self.exit.is_some_and(|exit| self.at_exit(t, exit, on))).then_some(nearest)
+    /// The one reading of `t` (#10167): each question below asks it, so a facet is
+    /// never a wall on one circle and a mouth face on another. The circle is the
+    /// stated bore; else a declared insert's nominal where `t` is on its band; else
+    /// the minor circle. A wall on any of them is a wall, read on the circle that proved it.
+    fn read(&self, t: &Triangle) -> Option<Reading> {
+        let nominal = self.insert.filter(|n| n.is_finite() && *n > 0.0 && *n <= self.minor);
+        let circles = if self.wall.is_some() { [self.wall, None] } else { [nominal, Some(self.minor)] };
+        let mut found = circles.into_iter().enumerate().filter_map(|(i, c)| {
+            let circle = c?;
+            self.wall_probe(t, circle).map(|(nearest, wall)| Reading { circle, minor: i == 1, nearest, wall })
+        });
+        let first = found.next()?;
+        Some(if first.wall { first } else { found.find(|r| r.wall).unwrap_or(first) })
     }
 
-    /// Whether `t` lies on a through hole's exit face at `exit`: no
-    /// vertex rises above the exit plane (within [`WALL_BAND`], so a
-    /// blind floor or an intermediate shelf never passes), and every
-    /// vertex on the minor circle stands at `exit` (so a lower plate or
-    /// feature below the exit never passes, even when the exit face
-    /// itself slopes downward away from the hole).
+    /// Whether `t`, read as `r`, is the thread's own by its shape and height alone.
+    fn by_shape(&self, t: &Triangle, r: &Reading) -> bool {
+        if r.wall {
+            let lo = t.a.z.min(t.b.z).min(t.c.z);
+            let hi = t.a.z.max(t.b.z).max(t.c.z);
+            let under = self.exit.is_some_and(|e| e.is_finite() && hi <= e + WALL_BAND && lo < e - WALL_BAND);
+            return !under && !(hi > self.top + WALL_BAND && lo >= self.top - WALL_BAND);
+        }
+        let on = |rho: f64| (rho - r.circle).abs() <= (WALL_BAND_SHARE * r.circle).max(WALL_BAND);
+        self.at_top(t, on) || self.exit.is_some_and(|exit| self.at_exit(t, exit, on))
+    }
+
+    /// Non-vertical entry facet at `top`: on-circle vertices stay `<= top + WALL_BAND`.
+    fn at_top(&self, t: &Triangle, on: impl Fn(f64) -> bool) -> bool {
+        t.a.z.min(t.b.z).min(t.c.z) >= self.top - WALL_BAND
+            && [t.a, t.b, t.c].into_iter().all(|p| !on(self.rho(p)) || p.z <= self.top + WALL_BAND)
+    }
+
+    /// Exit-face check at `exit`: no vertex above `exit + WALL_BAND`, on-circle `>= exit - WALL_BAND`.
     fn at_exit(&self, t: &Triangle, exit: f64, on: impl Fn(f64) -> bool) -> bool {
         t.a.z.max(t.b.z).max(t.c.z) <= exit + WALL_BAND
-            && [t.a, t.b, t.c]
-                .into_iter()
-                .all(|p| !on(self.rho(p)) || p.z >= exit - WALL_BAND)
+            && [t.a, t.b, t.c].into_iter().all(|p| !on(self.rho(p)) || p.z >= exit - WALL_BAND)
     }
 
     /// The plan distance from the axis to triangle `t`: 0 when the axis
@@ -196,37 +210,31 @@ impl ThreadBore {
         if d2.is_finite() { d2.sqrt() } else { f64::INFINITY }
     }
 
-    /// The wall `t` stands for, as the cap reads it: the radius of the
-    /// minor wall the helix's major cylinder grows from
-    /// ([`Self::wall_radius`]), or - when the operation declares a wire
-    /// thread insert and `t` is recognised on the insert's NOMINAL circle
-    /// (module doc) - the declared minor shifted by where the wall stands
-    /// in the nominal's band, never past the declared minor: a wall on the
-    /// nominal caps at the declared major circle, and a wall drawn inside
-    /// the band moves the cap in with it, as the minor-wall reading does.
-    /// A stated bore (#6374) is read on its own circle only, the same way:
-    /// the declared minor, moved in by as much as the wall stands inside
-    /// the stated circle and never out.
-    /// `None` when `t` is no wall of this bore.
-    fn wall_for(&self, t: &Triangle, vertical_only: bool) -> Option<f64> {
-        let probe = |c| if vertical_only { self.wall_probe(t, c).and_then(|(n, v)| v.then_some(n)) } else { self.wall_on(t, c) };
-        if let Some(stated) = self.wall {
-            return Some((probe(stated)? + self.minor - stated).min(self.minor));
-        }
-        if let Some(nominal) = self.insert.filter(|n| n.is_finite() && *n > 0.0 && *n <= self.minor)
-            && let Some(w) = probe(nominal)
-        {
-            return Some((w + self.minor - nominal).min(self.minor));
-        }
-        probe(self.minor)
+    /// The wall a reading stands for, as the cap reads it: the radius of the
+    /// minor wall the helix's major cylinder grows from, or - on a declared
+    /// wire insert's NOMINAL circle (module doc) - the declared minor shifted
+    /// by where the wall stands in the nominal's band, never past the declared
+    /// minor: a wall of an insert bore caps at the declared major circle, and a
+    /// wall drawn inside the band moves the cap in with it, as the minor-wall
+    /// reading does. A stated bore (#6374) is read the same way.
+    fn cap_wall(&self, r: &Reading) -> f64 {
+        if r.minor && self.insert.is_none() { r.nearest } else { (r.nearest + self.minor - r.circle).min(self.minor) }
     }
 
+    /// [`Self::cap_wall`] of a facet that is the thread's own by its shape.
     pub(super) fn reach(&self, t: &Triangle) -> Option<f64> {
-        self.wall_for(t, false)
+        self.read(t).filter(|r| self.by_shape(t, r)).map(|r| self.cap_wall(&r))
     }
 
+    /// The same of a wall facet at any height ([`super::thread_opening::wall`]).
     pub(super) fn vertical_wall_reach(&self, t: &Triangle) -> Option<f64> {
-        self.wall_for(t, true)
+        self.read(t).filter(|r| r.wall).map(|r| self.cap_wall(&r))
+    }
+
+    /// The same of a face at or over the entry that is no wall.
+    pub(super) fn mouth_reach(&self, t: &Triangle) -> Option<f64> {
+        let over = t.a.z.min(t.b.z).min(t.c.z) >= self.top - WALL_BAND;
+        self.read(t).filter(|r| over && !r.wall).map(|r| self.cap_wall(&r))
     }
 
     /// Whether a disc of radius `rho` swept between tips `p` and `q`

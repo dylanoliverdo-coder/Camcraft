@@ -210,24 +210,44 @@ fn the_stated_bore_turns_with_the_hole_in_a_wcs_yaw() {
 #[test]
 fn note_thread_break_through_gouges_matches_hole_xy_and_skips_stated_bottom() {
     use crate::cl::{Move, MoveKind, Toolpath};
-    use crate::geometry::Point3;
-    use crate::verify::Warning;
+    use crate::geometry::{Point3, Triangle};
+    use crate::verify::{Cutter, SolidLaw, Warning};
     let mut params = thread(vec![
         hole(20.0, 1.5),
         Hole { xy: Point2::new(50.0, 12.0), radius: 1.5, entry_z: 5.0, floor_z: -5.0, through: false, stepped: false },
     ]);
     let mv = |x: f64, z: f64| Move::new(MoveKind::Feed, Point3::new(x, 12.0, z), Point3::new(x + 0.2, 12.0, z), Some(100.0));
     let path = Toolpath { moves: vec![mv(20.0, -0.5), mv(50.0, -0.5), mv(85.0, -0.5)], ..Toolpath::default() };
+    let tri = |x0: f64, z: f64| {
+        Triangle::new(Point3::new(x0 - 3.0, 9.0, z), Point3::new(x0 + 3.0, 9.0, z), Point3::new(x0, 15.0, z))
+    };
+    let lower_facets = [tri(20.0, -0.2), tri(50.0, -0.2), tri(85.0, -0.2)];
+    let cutter = Cutter::flat(&crate::verify::ToolGeom {
+        radius: 1.8,
+        nose_radius: 0.0,
+        flute_len: 15.0,
+        shank_radius: 1.0,
+        shank_len: 20.0,
+        holder_radius: 5.0,
+        holder_len: 20.0,
+    });
+    let law = SolidLaw { step: 0.25, allow: 0.01, hole_walls: false };
 
     let mut w = [Warning::Gouge { at: 0 }, Warning::Gouge { at: 1 }, Warning::Gouge { at: 2 }];
-    super::note_thread_break_through_gouges(&params, false, &path, &mut w);
+    super::note_thread_break_through_gouges(&params, false, &path, &lower_facets, &cutter, law, &[], &mut w);
     assert_eq!(w, [Warning::ThreadBreakThroughGouge { at: 0 }, Warning::Gouge { at: 1 }, Warning::Gouge { at: 2 }]);
+
+    // Hitting only an upper plate above entry_z while breaking through stays plain Warning::Gouge (#10167).
+    let upper_facets = [tri(20.0, 10.0)];
+    let mut w_upper = [Warning::Gouge { at: 0 }];
+    super::note_thread_break_through_gouges(&params, false, &path, &upper_facets, &cutter, law, &[], &mut w_upper);
+    assert_eq!(w_upper, [Warning::Gouge { at: 0 }]);
 
     if let OpParams::Thread { bottom_z, .. } = &mut params {
         *bottom_z = Some(Height::fixed(-1.0));
     }
     let mut w_bottom = [Warning::Gouge { at: 0 }, Warning::Gouge { at: 1 }, Warning::Gouge { at: 2 }];
-    super::note_thread_break_through_gouges(&params, true, &path, &mut w_bottom);
+    super::note_thread_break_through_gouges(&params, true, &path, &lower_facets, &cutter, law, &[], &mut w_bottom);
     assert_eq!(w_bottom, [Warning::Gouge { at: 0 }, Warning::Gouge { at: 1 }, Warning::Gouge { at: 2 }]);
 }
 

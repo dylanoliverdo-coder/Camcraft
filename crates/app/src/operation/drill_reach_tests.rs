@@ -137,3 +137,24 @@ fn a_swing_round_the_bar_keeps_the_corner_radius() {
     let e = e.unwrap_or_else(|| panic!("the swing's holder passed inside the box corners"));
     assert!(e.contains("T1's holder") && e.contains("inside the stock's radius 42.426 at Z"), "{e}");
 }
+
+/// #9850 review SHOULD-FIX 2's pin: proof (b) - the disc wholly beyond
+/// the exact round - is the operation's own place's alone. A pattern
+/// folder's copy (`outside` false) never takes it. The mutation that
+/// drops `outside &&` in `disc_clears_round` turns the second reading
+/// true and this test red.
+#[test]
+fn the_outside_round_proof_needs_the_own_place() {
+    let loc = crate::schema::Location { pos: Point3::new(0.0, 0.0, 0.0), rot: crate::geometry::IDENTITY_Q };
+    let cyl = r_plane::RoundCyl::of(100.0, &loc).expect("an upright round of 100 mm");
+    let q = Point2::new(80.0, 0.0);
+    // The disc's whole 3 mm body stands 30 mm beyond the 50 mm wall.
+    // The operation's own place: the proof alone clears the crossing.
+    assert!(r_plane::disc_clears_round(cyl, None, q, 3.0, 12.0, None, true));
+    // A folder's copy: no proof from the disc alone; the grid is unread
+    // here, so the safe side keeps the refusal.
+    assert!(!r_plane::disc_clears_round(cyl, None, q, 3.0, 12.0, None, false));
+    // A disc that meets the wall never takes proof (b), gate or no gate.
+    let q_in = Point2::new(0.0, 0.0);
+    assert!(!r_plane::disc_clears_round(cyl, None, q_in, 3.0, 12.0, None, true));
+}

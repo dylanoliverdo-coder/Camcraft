@@ -124,7 +124,10 @@ fn the_lead_edits_the_stamp_and_off_adds_nothing() {
     // (retaken for the salt of #9852: this bar is a declared round), so no saved Rotary
     // Flow op reads as stale once this lands. A toolchain bump that
     // moves `DefaultHasher` moves this literal too: retake it on main.
-    assert_eq!(off, Some(GenStamp(0xdde6_9fb5_1305_a253)), "the lead-off stamp moved: {off:x?}");
+    // Retaken for #7575's scoped salt (`stamp_7575`), which moves every
+    // rotary kind's stamp once on purpose; without that salt the stamp is
+    // main's 0xdde6_9fb5_1305_a253 (checked when #7667 merged main).
+    assert_eq!(off, Some(GenStamp(0x208a_392f_da9e_7b37)), "the lead-off stamp moved: {off:x?}");
     assert_ne!(off, on, "a lead edit regenerates");
     assert_ne!(stamp(&world_with(RotaryLead::Tangential { radius: 0.75 })), on, "the radius is in the stamp");
 }

@@ -94,6 +94,9 @@ mod tool_table_hurco;
 mod tool_table_hurco_export;
 mod tool_table_pathpilot;
 mod tool_table_pathpilot_desc;
+mod tool_table_pathpilot_angle;
+mod tool_table_pathpilot_spot;
+mod tool_table_pathpilot_tap;
 mod tool_table_xml;
 #[cfg(test)]
 mod tool_table_xml_tests;

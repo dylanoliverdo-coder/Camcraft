@@ -167,3 +167,37 @@ fn a_clamp_on_the_other_way_round_is_struck_and_the_way_is_named() {
     on.all.push(block("right", 60.0));
     assert_eq!(read(&on, &m), Struck { names: vec!["left".into(), "right".into()], other_way: None });
 }
+
+/// #10108: many turns over a plate at 0.5 mm, with more places than are read. The
+/// refusal names the rates to state, and none where all are stated.
+#[test]
+fn a_fixture_with_too_many_places_names_the_rates_to_state() {
+    use crate::verify::FixturePart::{Flute, Holder};
+    let mut m = with([Some(false); 2]);
+    let turn = FirstTurn { to: Point3::new(0.0, 0.0, 50.0), from_z: 60.0, joints: [90.0, 36000.0], a_outer: false };
+    let steel = FixtureBox { min: Point3::new(-200.0, -200.0, -60.0), max: Point3::new(200.0, 200.0, -33.0) };
+    let stack = [(Flute, 0.0, 40.0, 3.0), (Holder, 40.0, 80.0, 20.0)].map(|(part, lo, hi, r)| SteelBand { part, lo, hi, r });
+    let on = Fixtures { all: vec![Fixture { name: "plate".into(), steel, fixed: false }], meshes: Vec::new(), stack: stack.to_vec(), pad: 0.0, pivot: None };
+    let why = |m: &Machine| on.struck(m, &turn, &|t| crate::verify::turn_ways([t.to.z - t.from_z, t.joints[0], t.joints[1]], [None; 3])).expect_err("too many places");
+    let want = "plate: the machine states no rapid rate for Z and A and B, so each order of the axes is read, and the turn has too many places to read: state it in the machine file";
+    assert_eq!(why(&m), want);
+    for a in &mut m.axes {
+        a.rapid = Some(1000.0);
+    }
+    assert_eq!(why(&m), "plate: the turn has too many places to read");
+}
+
+/// #10108: the refusal of the work tells of the other way round only where a
+/// table can take it, and only where stating the rates is the step.
+#[test]
+fn the_other_way_round_is_told_only_where_a_table_can_take_it() {
+    use super::super::rotary_first_words::why_work_unread;
+    use crate::verify::Unread;
+    let (mut m, t) = (with([Some(true); 2]), turn([60.0, 180.0], false));
+    for (rollover, why, told) in [(None, Unread::TooManyPlaces, true), (Some(true), Unread::TooManyPlaces, true), (Some(false), Unread::TooManyPlaces, false), (None, Unread::NotKnown, false)] {
+        rotary_mut(&mut m, "B").rollover = rollover;
+        let said = why_work_unread(&m, &t, why);
+        assert_eq!(said.contains("still not read on the other way round of table B"), told, "{rollover:?}: {said}");
+        assert!(said.starts_with(&why_unread(&m, &t, why)), "{said}");
+    }
+}

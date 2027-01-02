@@ -3,9 +3,11 @@
 //! running generation and one for a running import, each with its Cancel.
 //! Along the bottom, the card of a post that is checked (#7054).
 //! At the bottom right, the kit toasts in one column: a refused post (no
-//! lifetime, no close), the status message (a few seconds, or until closed
-//! when it is a refusal) and an available update. The status strip keeps
-//! its chips and doors. The viewport takes no press on a notice: the
+//! lifetime, no close), the uncut-stock notice when the cut stock cannot
+//! be drawn (#9589, no lifetime, no close), the status message (a few
+//! seconds, or until closed when it is a refusal) and an available update.
+//! The status strip keeps its chips and doors. The viewport takes no press
+//! on a notice: the
 //! notices' rects of the last frame are kept, and `covers` reads them.
 //! Provenance: our own glue over the SolidCraft kit's public toast and
 //! `progress_action`; no HSMWorks material.
@@ -18,10 +20,11 @@ pub(super) mod post_card;
 mod progress_card;
 mod toasts;
 
+pub(crate) use toasts::STATUS_CHARS;
 #[cfg(test)]
 pub(super) use progress_card::{CANCEL, CANCEL_IMPORT};
 #[cfg(test)]
-pub(super) use toasts::{DETAILS, ORIGIN_CLOSE, RELEASE_NOTES, STATUS_CHARS, STATUS_SECONDS};
+pub(super) use toasts::{DETAILS, ORIGIN_CLOSE, RELEASE_NOTES, STATUS_SECONDS};
 
 /// The gap between the toasts and the view's bottom furniture.
 const GAP: f32 = 8.0;

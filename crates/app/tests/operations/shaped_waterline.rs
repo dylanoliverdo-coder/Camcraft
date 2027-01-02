@@ -414,3 +414,41 @@ fn a_holder_tilt_is_refused_for_a_flat_tool_and_a_bull_nose_by_name() {
         assert!(model::toolpath_of(&world, &e).is_none(), "{tool}: no path is left behind");
     }
 }
+
+/// #9658 compatibility rows: representative 3D Finish jobs (Parallel and
+/// Waterline) with BallNose, small-radius BullNose, and full-radius BullNose
+/// at normal stepovers keep posting cleanly.
+#[test]
+fn ball_and_bull_nose_3d_finish_jobs_post_cleanly_at_normal_stepovers() {
+    use camcraft_app::operation::{self, OpStatus};
+    use camcraft_app::tools::Tool;
+
+    let base = catalog().into_iter().find(|(n, _)| *n == "BB-0600-R1").map(|(_, t)| t).expect("BB-0600-R1");
+    let near_full_bull = Tool { corner_r: 2.5, ..base };
+
+    let run = |tool_name: &str, custom: Option<Tool>, pattern: FinishPattern, stepdown: Option<f64>| {
+        let (world, mut h) = if let Some(tool) = custom {
+            let (world, mut h) = world_of(extrude(&convex_section(24)), 12.0, "BB-0600-R1");
+            h.execute(&world, AddTool::new(&world, tool_name, tool).expect("tool"));
+            (world, h)
+        } else {
+            world_of(extrude(&convex_section(24)), 12.0, tool_name)
+        };
+        let mut params = finish_between(pattern, stepdown, 11.5, 5.0);
+        if let OpParams::Finish3D { stepover, .. } = &mut params {
+            *stepover = Some(1.0);
+        }
+        let t = generate_in(&world, &mut h, tool_name, params);
+        let e = model::find_by_name(&world, "WL").expect("op");
+        assert_eq!(operation::status_of(&world, &e), OpStatus::Ok, "{tool_name} {pattern:?}");
+        let blocking: Vec<&Warning> = t.warnings.iter().filter(|w| w.blocks_post()).collect();
+        assert!(blocking.is_empty(), "{tool_name} {pattern:?}: unexpected blocking warnings {blocking:?}");
+        let posted = posting::post_setup_unwritten(&world).unwrap_or_else(|e| panic!("{tool_name} {pattern:?}: post failed: {e}"));
+        assert!(posted.program.contains("G01 "), "{tool_name} {pattern:?}: expected G01 moves");
+    };
+
+    run("BN-0600", None, FinishPattern::Parallel, None);
+    run("BN-0600", None, FinishPattern::Waterline, None);
+    run("BB-0600-R1", None, FinishPattern::Waterline, Some(1.0));
+    run("BB-0600-R25", Some(near_full_bull), FinishPattern::Waterline, Some(1.0));
+}

@@ -17,33 +17,55 @@ use flecs_ecs::prelude::World;
 use super::across::{Chain, chain_of};
 use super::copies::{Credited, Placing, credited, declares};
 
+/// How the reads under it see the pattern folders.
+#[derive(Clone, Copy, PartialEq)]
+enum Door {
+    Open,
+    /// Each operation is in no folder.
+    Closed,
+    /// The same, and a member with copy 1 off has no cut at its own place, also for a reader of its folder.
+    AsCut,
+}
+
 thread_local! {
-    static CLOSED: Cell<bool> = const { Cell::new(false) };
+    static DOOR: Cell<Door> = const { Cell::new(Door::Open) };
 }
 
 pub(super) fn closed() -> bool {
-    CLOSED.get()
+    DOOR.get() != Door::Open
+}
+
+/// Does a cut at a copy that is off count for no reader?
+pub(super) fn off_is_off() -> bool {
+    DOOR.get() == Door::AsCut
 }
 
 /// `read` with the door closed: each operation is in no folder.
 pub(crate) fn as_alone<T>(read: impl FnOnce() -> T) -> T {
-    with_door(true, read)
+    with_door(Door::Closed, read)
+}
+
+/// [`as_alone`] for a read that convicts (#10179): it meets only what the program cuts at its own place. A path is planned with the
+/// cut that a member of its folder has at copy 1, because each copy meets the same one. Where copy 1 is off the program makes no such
+/// cut there, and the other copies are read by [`super::CopiesAhead`].
+pub(crate) fn as_cut<T>(read: impl FnOnce() -> T) -> T {
+    with_door(Door::AsCut, read)
 }
 
 /// `read` with the door open, also while a member is made as if it were in no folder: the status of a path that is there already is
 /// the one of the program that posts, with its folders (#9299).
 pub(crate) fn as_posted<T>(read: impl FnOnce() -> T) -> T {
-    with_door(false, read)
+    with_door(Door::Open, read)
 }
 
-fn with_door<T>(closed: bool, read: impl FnOnce() -> T) -> T {
-    struct Before(bool);
+fn with_door<T>(door: Door, read: impl FnOnce() -> T) -> T {
+    struct Before(Door);
     impl Drop for Before {
         fn drop(&mut self) {
-            CLOSED.set(self.0);
+            DOOR.set(self.0);
         }
     }
-    let _before = Before(CLOSED.replace(closed));
+    let _before = Before(DOOR.replace(door));
     read()
 }
 

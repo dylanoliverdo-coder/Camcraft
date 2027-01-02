@@ -28,6 +28,10 @@ pub(super) struct State {
     /// and is fitted only after its INSERT placement, in world units.
     pub defer_curves: bool,
     pub curves: Vec<super::insert_curve::LayeredCurve>,
+    /// What the boundaries of the skipped HATCH entities can still take (`hatch`).
+    pub hatch_room: usize,
+    /// The layer of the first HATCH that had no room.
+    pub hatch_over: Option<String>,
 }
 
 impl State {

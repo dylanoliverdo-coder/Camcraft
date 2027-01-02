@@ -7,6 +7,7 @@
 // Nested under `pass_start` (#4720): the shared test prelude is two up.
 use super::super::*;
 use camcraft_app::links::FeedStart;
+use camcraft_app::machining3d::Entry3D;
 use camcraft_app::operation::{KindInfo, OpType};
 use egui::accesskit::Role;
 
@@ -59,5 +60,40 @@ fn retract_feed_row_shows_on_2d_pocket_only() {
     for ty in [OpType::Contour, OpType::Adaptive2D, OpType::Pocket3D] {
         let h = leads_of(ty);
         assert_eq!(h.query_all_by_label(RETRACT_FEED_LABEL).count(), 0, "{ty:?} has no Retract feed row");
+    }
+}
+
+/// #10184: with a Ramp and no ramp angle a helix can stand in, and the
+/// refusal names the helix radius: the 3D roughs then show that field. A
+/// Ramp with its angle set hides it, as before.
+#[test]
+fn a_3d_ramp_with_no_angle_shows_the_helix_radius() {
+    for ty in [OpType::Pocket3D, OpType::MultiAxisRough] {
+        let mut h = leads_of(ty);
+        for (entry, angle, shown) in [
+            (Entry3D::Ramp, 0.0, 1),
+            (Entry3D::Ramp, 3.0, 0),
+            (Entry3D::Helix, 0.0, 1),
+            (Entry3D::Plunge, 0.0, 0),
+        ] {
+            match &mut h.state_mut().state.op_ui.params {
+                OpParams::Pocket3D {
+                    entry: e, links, ..
+                }
+                | OpParams::MultiAxisRough {
+                    entry: e, links, ..
+                } => {
+                    *e = entry;
+                    links.approach.ramp_angle = angle;
+                }
+                _ => panic!("{ty:?}: the draft is another kind"),
+            }
+            h.run();
+            assert_eq!(
+                h.query_all_by_label("Helix radius").count(),
+                shown,
+                "{ty:?} {entry:?} at {angle}"
+            );
+        }
     }
 }

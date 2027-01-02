@@ -45,6 +45,10 @@ impl Steps {
 
 /// One path's rest-material view: the plane-section cache and the
 /// cutting chords the column surface is read from.
+// #7121: the exact sections that law (c) samples, cut ahead on several threads.
+#[path = "section_ahead.rs"]
+pub(super) mod ahead;
+
 pub(super) struct Rest<'c, 'a> {
     cx: &'c VerifyContext<'a>,
     /// The per-solid index ranges of `cx.model` when the model is a
@@ -243,24 +247,6 @@ impl<'c, 'a> Rest<'c, 'a> {
             return None;
         }
         self.slabs.get_or_init(|| Some(Slabs::new(model))).as_ref()?.of(z)
-    }
-
-    /// The section whose vertices law (c) samples at plane `z`.
-    /// A shared slab preserves geometric membership, but not the vertices
-    /// or their mean that `boundary_samples` nudges toward. No replacement
-    /// sample set proves coverage of those points, so section each such
-    /// plane exactly. Other planes reuse their exact cached section.
-    pub(super) fn reach_slice(&self, facets: &[Triangle], z: f64, at: usize) -> Option<Rc<IndexedSlice>> {
-        let s = self.island_slice(facets, z, at)?;
-        if !self.slab_cache.borrow().values().any(|v| Rc::ptr_eq(v, &s)) {
-            return Some(s);
-        }
-        self.sliced.set(self.sliced.get().saturating_add(1));
-        let exact = crate::geometry::slice::material_above_of(facets, self.bodies, z)
-            .ok()
-            .map(|r| Rc::new(IndexedSlice::unindexed(r)));
-        if exact.is_none() { self.note_failed(at, z); }
-        exact
     }
 
     /// How many model sections were sliced (#3831); the tests read it.

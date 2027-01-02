@@ -7,8 +7,11 @@ use std::collections::HashSet;
 use camcraft_geometry::geometry::units::Unit;
 
 use crate::tool_table::{ToolTableEntry, ToolTableExportRow, from_mm, to_mm};
-use crate::tool_table_pathpilot_desc::tool_from_description;
-use crate::tools::ToolKind;
+use crate::tool_table_pathpilot_desc::{tool_from_description, tool_without_spot_words};
+use crate::tool_table_pathpilot_angle::point_angle;
+use crate::tool_table_pathpilot_spot::{SpotWords, spot_words};
+use crate::tool_table_pathpilot_tap::{TapHand, tap_hand};
+use crate::tools::{Tool, ToolKind};
 
 /// PathPilot mill tool table accepts tool numbers 1-1000.
 pub const MAX_TOOL_NUMBER: u32 = 1000;
@@ -156,13 +159,41 @@ fn parse_data_row(
 
     let name = if desc.is_empty() { format!("Tool T{number}") } else { desc.to_owned() };
     let tool = tool_from_description(&name, dia_mm, max_rpm, unit, line_no)?;
-    // #7153: the PathPilot format has no pitch column, so a thread-mill
-    // row imports with its pitch not set; the operation that uses the
-    // mill asks for the pitch. Every other rule still refuses.
+    // #7153, #9464: the PathPilot format has no pitch column, so a thread
+    // mill or a tap imports with its pitch not set; an operation that uses
+    // the tool is refused until the user states it. Every other rule still
+    // refuses.
     if let Some(why) = tool.why_not_sane_with_the_pitch_unknown() {
         return Err(format!("PathPilot row {line_no} tool '{name}': {why}"));
     }
     Ok(Some(ToolTableEntry { number, name, tool }))
+}
+
+/// Whether the point angle of `tool` is the guess of this reader (#9469).
+pub(crate) fn angle_is_a_guess(name: &str, tool: &Tool) -> bool {
+    tool.kind == ToolKind::SpotDrill && point_angle(&name.to_ascii_lowercase()).note().is_some()
+}
+
+/// What the row of `tool` does not state and the user must set or check.
+pub(crate) fn unstated(name: &str, tool: &Tool) -> Vec<String> {
+    let lower = name.to_ascii_lowercase();
+    let mut notes = Vec::new();
+    match tool.kind {
+        ToolKind::Tap => {
+            let hand = match tap_hand(&lower) {
+                TapHand::Right => "",
+                TapHand::Left => "; its name states a left-hand thread: it is a left-hand tap",
+                TapHand::Unstated => "; its name states no thread hand that the reader knows: it is taken as right-hand, check it on the tool",
+            };
+            notes.push(format!("the table has no thread pitch: set the pitch on the tool, no operation uses the tap before that{hand}"));
+        }
+        ToolKind::SpotDrill => notes.extend(point_angle(&lower).note()),
+        _ => {}
+    }
+    if spot_words(&lower) != SpotWords::None && tool.kind != ToolKind::SpotDrill {
+        notes.push(format!("its name speaks of a spot drill and of something else: it is a {}, check the kind of the tool", tool.kind));
+    }
+    notes
 }
 
 fn parse_finite_f64(raw: &str, col: &str, label: &str, line_no: usize) -> Result<f64, String> {
@@ -208,16 +239,7 @@ pub(crate) fn export(rows: &[ToolTableExportRow<'_>], unit: Unit) -> Result<Stri
         }
         let dia = from_mm(row.tool.diameter, unit);
         // Refuse a lossy description: the reader uses it to reconstruct cutter geometry.
-        let written_dia: f64 = format!("{dia:.7}")
-            .parse()
-            .map_err(|_| format!("tool '{}': invalid PathPilot diameter", row.name))?;
-        let back = tool_from_description(row.name, to_mm(written_dia, unit), 0.0, unit, 0)?;
-        if !same_geometry(row.tool, &back) {
-            return Err(format!(
-                "tool '{}': PathPilot description cannot preserve the cutter geometry; use .camtools",
-                row.name
-            ));
-        }
+        read_back(row, unit)?;
         let desc = csv_escape(row.name);
         out.push_str(&format!(
             "{},{},0.0000000,{:.7},0.0000000,0.0000000,0.0\r\n",
@@ -225,6 +247,45 @@ pub(crate) fn export(rows: &[ToolTableExportRow<'_>], unit: Unit) -> Result<Stri
         ));
     }
     Ok(out)
+}
+
+/// The tool that the reader makes of the row, or the refusal. #9469: a tool
+/// from before the reader knew the words for a spot drill still exports;
+/// [`export_notes`] says that it reads back as a spot drill.
+fn read_back(row: &ToolTableExportRow<'_>, unit: Unit) -> Result<Tool, String> {
+    let dia = from_mm(row.tool.diameter, unit);
+    let written_dia: f64 = format!("{dia:.7}")
+        .parse()
+        .map_err(|_| format!("tool '{}': invalid PathPilot diameter", row.name))?;
+    let dia_mm = to_mm(written_dia, unit);
+    let back = tool_from_description(row.name, dia_mm, 0.0, unit, 0)?;
+    if same_geometry(row.tool, &back)
+        || (back.kind == ToolKind::SpotDrill && same_geometry(row.tool, &tool_without_spot_words(row.name, dia_mm, unit)?))
+    {
+        return Ok(back);
+    }
+    let way = if row.tool.kind == ToolKind::SpotDrill && back.kind == ToolKind::SpotDrill {
+        " or put its point angle in its name, such as \"90 deg\""
+    } else {
+        ""
+    };
+    Err(format!(
+        "tool '{}': PathPilot description cannot preserve the cutter geometry; use .camtools{way}",
+        row.name
+    ))
+}
+
+/// The tools of an exported table that an import makes another kind of.
+pub(crate) fn export_notes(rows: &[ToolTableExportRow<'_>], unit: Unit) -> Vec<String> {
+    rows.iter()
+        .filter_map(|row| {
+            let back = read_back(row, unit).ok().filter(|b| b.kind != row.tool.kind)?;
+            Some(format!(
+                "tool '{}': it is a {} here, and an import of the table reads its name as a {} - set the kind or the name of the tool",
+                row.name, row.tool.kind, back.kind
+            ))
+        })
+        .collect()
 }
 
 fn same_geometry(a: &crate::tools::Tool, b: &crate::tools::Tool) -> bool {
@@ -259,6 +320,7 @@ fn is_mill_table_kind(kind: ToolKind) -> bool {
             | ToolKind::BallNose
             | ToolKind::BullNose
             | ToolKind::Drill
+            | ToolKind::SpotDrill
             | ToolKind::Tap
             | ToolKind::Bore
             | ToolKind::Taper

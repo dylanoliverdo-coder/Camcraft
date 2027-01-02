@@ -59,12 +59,16 @@ this on the committed program.
   the 12 mm tool cleared that plane. The rib tops are a flat at `Z14.2`,
   so that band stays off the ribs, and the channel keeps the `Z14`
   stepdown. Its first level is at `Z14`, in the channel only, from NC
-  line 2165. Its last level, at `Z4.2`, starts at NC line 3006.
-- The 6 mm program is 1,254 mm of cut (about 1.1 minutes at feed). The 12 mm
+  line 2165. Its last level, at `Z4.2`, starts at NC line 3259.
+- The entry of the 6 mm operation is a **Ramp** with no ramp angle. Each ramp
+  goes back and forth along the first cut at 3 degrees or less, at the
+  cutting feed. The straight moves down are at the mouths only, through space
+  that the 12 mm tool cleared, or to a floor that is already cut.
+- The 6 mm program is 1,777 mm of cut (about 1.6 minutes at feed). The 12 mm
   program is 7,178 mm of cut (about 6.0 minutes at feed). The rest pass does not
   cut the large open areas again.
-- The two operations report `entry:` notes. The helix and the ramp do not
-  fit at some pass starts, so they ramp along the pass.
+- The 12 mm operation reports `entry:` notes. Its helix does not fit at some
+  pass starts, so it ramps along the pass.
 - `cam.verify()` must report no finding before the post. The script stops
   if it does.
 

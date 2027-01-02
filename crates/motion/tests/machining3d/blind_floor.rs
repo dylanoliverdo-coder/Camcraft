@@ -289,7 +289,7 @@ fn excessive_shallow_floor_levels_are_refused_by_name() {
 fn a_blind_pocket_never_enters_solid_under_any_ladder() {
     let entries = [Entry3D::Plunge, Entry3D::Ramp, Entry3D::Helix, Entry3D::Arc];
     let strategies = [PocketStrategy::Waterline, PocketStrategy::Zigzag];
-    let mut runs = 0;
+    let (mut runs, mut refused) = (0, 0);
     for d in [3.0, 5.5, 8.0, 12.0] {
         let f = block(d);
         let region = camcraft_motion::geometry::slice::project(&f, 64).expect("silhouette");
@@ -306,8 +306,15 @@ fn a_blind_pocket_never_enters_solid_under_any_ladder() {
                                 let ladder = if shell { pocket3d_offset } else { pocket3d };
                                 // #2088: a shallow floor supplies the missing
                                 // plane without moving any level below the floor.
-                                let t = ladder(&f, &region, &p)
-                                    .unwrap_or_else(|e| panic!("{tag}: the hole is always there to cut: {e}"));
+                                let t = match ladder(&f, &region, &p) {
+                                    // #10184: a Ramp with no angle has no ramp on a
+                                    // shell; where no helix fits it is refused by name.
+                                    Err(e) if shell && entry == Entry3D::Ramp && e.to_string().contains(camcraft_motion::approach::NO_RAMP_NO_HELIX) => {
+                                        refused += 1;
+                                        continue;
+                                    }
+                                    t => t.unwrap_or_else(|e| panic!("{tag}: the hole is always there to cut: {e}")),
+                                };
                                 assert!(t.all_finite() && t.is_chained(), "{tag}");
                                 if let Some((i, q)) = first_gouge(&t, d) {
                                     panic!("{tag}: move {i} enters solid at {q:?} ({:?})", t.moves[i]);
@@ -328,5 +335,7 @@ fn a_blind_pocket_never_enters_solid_under_any_ladder() {
             }
         }
     }
-    assert_eq!(runs, 4 * 3 * 3 * 4 * 2 * 2 * 2);
+    println!("#10184 blind pocket: {runs} runs, {refused} shell ramps refused by name");
+    assert_eq!(runs + refused, 4 * 3 * 3 * 4 * 2 * 2 * 2);
+    assert!(refused < 4 * 3 * 3 * 2 * 2, "a shell ramp takes a helix where one fits");
 }

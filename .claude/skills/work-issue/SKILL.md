@@ -160,7 +160,7 @@ something under the safety floor that your label didn't account for):
 - Commit (`<type>(<scope>): <subject>`, body ends `Fixes #N`, plus the
   session's Co-Authored-By line), push, open a **draft** PR with
   `--body-file`: what changed, how tested (pinning tests named), what was
-  not exercised, `Changelog:` line, `Effort: <effort label>`, the `Agent:` line of
+  not exercised, `Changelog:` line, `Effort: <effort label>`, `Tests: <class> - <reason>`, the `Agent:` line of
   the author agent (`Agent: <agent id> · <account>`, with the id of your
   claim), `Fixes #N`.
   Path-kernel PRs open against `main` with `Fixes #N` (**Path kernel on

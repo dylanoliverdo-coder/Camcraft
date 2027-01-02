@@ -53,7 +53,7 @@ pub fn post_hold(world: &World, entity: &Entity) -> PostHold {
         // #7774: a V2 path holds the post like a review note.
         review: crate::commands::turn_places::review_notes(world, entity).len()
             + usize::from(crate::posting::is_experimental(world, entity)),
-        suppressed: model::operation_of(world, entity).is_some_and(|op| op.suppressed),
+        suppressed: model::stored_operation_of(world, entity).is_some_and(|op| op.suppressed),
     }
 }
 

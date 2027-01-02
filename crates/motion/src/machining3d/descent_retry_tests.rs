@@ -3,7 +3,8 @@
 
 use std::cell::Cell;
 
-use super::super::descent::{Ask, descend, zig_fallback};
+use super::super::descent::{Ask, descend};
+use super::super::descent_ramp::zig_fallback;
 use super::super::level_ctx::LevelCtx;
 use super::super::params::{Entry3D, Pocket3DParams};
 use crate::approach::Approach;
@@ -13,7 +14,7 @@ use crate::geometry::Point3;
 use crate::links::Links;
 use crate::machining2d::{PocketStrategy, moves_cross_prior};
 
-fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Region {
+pub(in crate::machining3d) fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Region {
     Region::new(vec![
         Loop::new(vec![
             Point2::new(x0, y0),
@@ -26,7 +27,7 @@ fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Region {
     .expect("region")
 }
 
-fn base_params(arm: Entry3D, ramp_angle: f64) -> Pocket3DParams {
+pub(in crate::machining3d) fn base_params(arm: Entry3D, ramp_angle: f64) -> Pocket3DParams {
     let mut links = Links::ROUGH3D;
     links.approach = Approach {
         helix_angle: 3.0,
@@ -58,7 +59,7 @@ fn base_params(arm: Entry3D, ramp_angle: f64) -> Pocket3DParams {
     }
 }
 
-fn ctx<'a>(cen: &'a Region, passes: &'a [Vec<Point2>], p: &'a Pocket3DParams) -> LevelCtx<'a> {
+pub(in crate::machining3d) fn ctx<'a>(cen: &'a Region, passes: &'a [Vec<Point2>], p: &'a Pocket3DParams) -> LevelCtx<'a> {
     LevelCtx {
         cen,
         passes,
@@ -78,7 +79,7 @@ fn ctx<'a>(cen: &'a Region, passes: &'a [Vec<Point2>], p: &'a Pocket3DParams) ->
     }
 }
 
-fn ask<'a>(arm: Entry3D, entry: Point2, first_pass: &'a [Point2]) -> Ask<'a> {
+pub(in crate::machining3d) fn ask<'a>(arm: Entry3D, entry: Point2, first_pass: &'a [Point2]) -> Ask<'a> {
     Ask {
         arm,
         transition: false,
@@ -172,14 +173,16 @@ fn zig_ramp_prior_plane_retry_and_double_crossing_fallback() {
 
 #[test]
 fn diag_ramp_prior_plane_retry_and_double_crossing_fallback() {
-    let cen = rect(0.0, 0.0, 12.0, 6.0);
-    let pass = vec![Point2::new(9.0, 3.0), Point2::new(11.0, 3.0)];
+    // #10184: the one chord stands only at 3 deg or less: 60 mm for the 2.7 mm
+    // from the plunge height over the plane above.
+    let cen = rect(0.0, 0.0, 70.0, 6.0);
+    let pass = vec![Point2::new(61.0, 3.0), Point2::new(69.0, 3.0)];
     let passes = [pass];
     let p = base_params(Entry3D::Ramp, 0.0);
     let lvl = ctx(&cen, &passes, &p);
-    let a = ask(Entry3D::Ramp, Point2::new(9.0, 3.0), &passes[0]);
+    let a = ask(Entry3D::Ramp, Point2::new(61.0, 3.0), &passes[0]);
 
-    // Elevated diagonal (1,3)->(9,3) crosses Z 11.5..10.5 -> retries from prev_cut 10.0.
+    // Elevated diagonal (1,3)->(61,3) crosses Z 11.5..10.5 -> retries from prev_cut 10.0.
     let mut b = PathBuilder::new(Point3::new(5.0, 0.5, 16.0));
     b.push(MoveKind::Rapid, Point3::new(5.0, 0.5, 11.5), None);
     b.push(MoveKind::Feed, Point3::new(5.0, 5.5, 10.5), Some(400.0));
@@ -191,7 +194,7 @@ fn diag_ramp_prior_plane_retry_and_double_crossing_fallback() {
     assert!(b.notes().is_empty(), "expected diag-ramp retry without fallback: {:?}", b.notes());
     assert!(has_retry_plunge(added, 10.0, 2.0, |m| m.kind == MoveKind::Feed && m.to.z < m.from.z && m.to.x > m.from.x));
 
-    // Both elevated and prev_cut diagonals cross Z 9.9..9.4 -> stands down to fallback.
+    // Both elevated and prev_cut diagonals cross Z 9.9..9.4 -> the ramp along the first cut stands.
     let mut b2 = PathBuilder::new(Point3::new(5.0, 0.5, 16.0));
     b2.push(MoveKind::Rapid, Point3::new(5.0, 0.5, 9.9), None);
     b2.push(MoveKind::Feed, Point3::new(5.0, 5.5, 9.4), Some(400.0));
@@ -199,7 +202,8 @@ fn diag_ramp_prior_plane_retry_and_double_crossing_fallback() {
     let n2 = b2.moves().len();
     descend(&mut b2, &lvl, &a);
     assert!(!moves_cross_prior(&b2.moves()[n2..], &b2.moves()[..n2]));
-    assert!(b2.notes().iter().any(|n| n.contains("the ramp would cross an earlier cut")), "{:?}", b2.notes());
+    let zig: Vec<&Move> = b2.moves()[n2..].iter().filter(|m| m.kind == MoveKind::Feed).collect();
+    assert!(!zig.is_empty() && zig.iter().all(|m| m.from.x >= 61.0 && m.to.x >= 61.0), "along the first cut: {zig:?}");
 }
 
 #[test]

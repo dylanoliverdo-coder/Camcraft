@@ -1,5 +1,5 @@
 //! The words for the straight way up of a tilted tool (#9847): what it meets, and
-//! the repair that can work there.
+//! the repair that can work there. The words for the spindle nose in the stock (#10179) too.
 //!
 //! Provenance: our own words over our own warning kind; no HSMWorks material.
 
@@ -33,4 +33,11 @@ pub(super) fn said(what: InTheWay, tilt_deg: f64, raise_clears: bool) -> Said {
     } else {
         say(key, sentence, "end the operation at a smaller head angle, or turn the part with a table", None)
     }
+}
+
+/// The spindle nose in the stock. `longer`: how much longer the tool must be.
+pub(super) fn nose(near: bool, longer: String, field: Option<&'static str>) -> Said {
+    let met = if near { "is too close to the stock to be judged clear" } else { "goes into the stock that still stands" };
+    let remedy = format!("use a tool that is at least {longer} longer, or cut that stock away before");
+    say("nose stock", format!("the spindle nose {met}"), remedy, field)
 }

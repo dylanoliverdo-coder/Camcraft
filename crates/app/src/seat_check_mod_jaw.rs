@@ -1,15 +1,16 @@
-//! Steel of the table that is drawn in a jaw of a mod vise (#9966, #9984,
-//! `seat_check`): a block, parallels, a step block. On the machine it cannot
-//! stand there: the operator puts it against the jaw, nearer to the cut, and
-//! every fixture check read it in the wrong place.
+//! Steel of the table that is drawn in a jaw of a mod vise (#9966, #9984, #10134,
+//! `seat_check`): a block, parallels, a step block, a strap clamp, a soft jaw, a
+//! rotary subplate. On the machine it cannot stand there: the operator puts it
+//! against the jaw, nearer to the cut, and every fixture check read it in the
+//! wrong place.
 //!
 //! - **No stock is read.** Steel in steel is wrong with each stock, also with
 //!   none, or with one that cannot be read. The callers ask before they read it.
 //! - **The steel as it is.** A jaw is two boxes: the body, and the insert on its
 //!   face, each with its own width and height. The drawn solid takes the wider
 //!   of the two for both (`modvise::mesh`); steel can stand in that space.
-//!   Parallels are two bars, and a step block is its steps: the room between the
-//!   bars and over a low step is no steel.
+//!   Each accessory is read by its own solids ([`shapes`]): the room between two
+//!   bars, over a low step, under a strap or in a nest is no steel.
 //! - **The real pose of both.** Turned or tilted steel is read as it stands,
 //!   not by the box round it.
 //! - **Each pair of a jaw and an accessory**, whether the vise has the stock or
@@ -23,8 +24,10 @@
 //! - **An imported shape has no sizes.** A jaw that is cut for a block keeps the
 //!   sizes that it was made with, and they say nothing of the cut. Where the
 //!   boxes round the two real shapes meet, the post says that it was not checked.
+//! - **A shape that cannot be made from its sizes** holds the post where the box
+//!   round it meets a jaw: nothing is known of its steel there.
 //!
-//! Provenance: the separating axis test for two boxes, and for boxes that move
+//! Provenance: the separating axis test for convex solids, still and moving
 //! (public literature: Gottschalk, Lin and Manocha, "OBBTree", 1996; Ericson,
 //! "Real-Time Collision Detection", 2005); our own code.
 
@@ -36,10 +39,18 @@ use crate::held_stock::{Range, TOL};
 use crate::modvise::JawParams;
 use crate::schema::Location;
 
-/// A box in space: its middle, and the three half edges as vectors.
+#[path = "seat_check_mod_jaw_shapes.rs"]
+mod shapes;
+
+/// A convex prism in space.
 pub(super) struct Solid {
-    mid: Point3,
-    half: [Point3; 3],
+    /// The axes of the frame that it is made in.
+    frame: [Point3; 3],
+    points: Vec<Point3>,
+    /// The unit normals of its faces and the unit directions of its edges, one for
+    /// all that are parallel.
+    faces: Vec<Point3>,
+    edges: Vec<Point3>,
 }
 
 fn dot(a: Point3, b: Point3) -> f64 {
@@ -56,60 +67,82 @@ fn unit(a: Point3) -> Option<Point3> {
     (len > 1e-9).then(|| Point3::new(a.x / len, a.y / len, a.z / len))
 }
 
+/// The directions along which two convex solids can be apart: the faces of the
+/// two, and an edge of the one against an edge of the other. For near parallel
+/// edges the faces give the answer.
+fn apart(faces: [&[Point3]; 2], edges: [&[Point3]; 2]) -> Vec<Point3> {
+    let crossed = edges[0].iter().flat_map(|a| edges[1].iter().filter_map(|b| unit(cross(*a, *b))));
+    faces[0].iter().chain(faces[1]).copied().chain(crossed).collect()
+}
+
 impl Solid {
     /// The box from `lo` to `hi` in the frame `at`.
     pub(super) fn new(at: &Location, lo: Point3, hi: Point3) -> Self {
-        let mid = Point3::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y), 0.5 * (lo.z + hi.z));
-        let edges = [
-            Point3::new(0.5 * (hi.x - lo.x), 0.0, 0.0),
-            Point3::new(0.0, 0.5 * (hi.y - lo.y), 0.0),
-            Point3::new(0.0, 0.0, 0.5 * (hi.z - lo.z)),
-        ];
-        Self { mid: transform_point(mid, at.pos, at.rot), half: edges.map(|e| quat_rotate_point(at.rot, e)) }
+        Self::prism(at, &[(lo.x, lo.y), (hi.x, lo.y), (hi.x, hi.y), (lo.x, hi.y)], (lo.z, hi.z))
     }
 
-    /// How far it reaches from its middle along the unit direction `n`.
-    fn reach(&self, n: Point3) -> f64 {
-        self.half.iter().map(|h| dot(*h, n).abs()).sum()
+    /// The prism over the convex `outline`, over the heights `z`, in the frame `at`.
+    fn prism(at: &Location, outline: &[(f64, f64)], z: Range) -> Self {
+        let turned = |x: f64, y: f64, z: f64| quat_rotate_point(at.rot, Point3::new(x, y, z));
+        let frame = [turned(1.0, 0.0, 0.0), turned(0.0, 1.0, 0.0), turned(0.0, 0.0, 1.0)];
+        let (mut faces, mut edges) = (vec![frame[2]], vec![frame[2]]);
+        for (a, b) in outline.iter().zip(outline.iter().cycle().skip(1)) {
+            let (x, y) = (b.0 - a.0, b.1 - a.1);
+            // A side with no length has no direction.
+            let Some((edge, side)) = unit(turned(x, y, 0.0)).zip(unit(turned(y, -x, 0.0))) else { continue };
+            if edges.iter().all(|e| dot(*e, edge).abs() < 1.0 - 1e-12) {
+                edges.push(edge);
+                faces.push(side);
+            }
+        }
+        let corner = |x: f64, y: f64, z: f64| transform_point(Point3::new(x, y, z), at.pos, at.rot);
+        let points = outline.iter().flat_map(|p| [corner(p.0, p.1, z.0), corner(p.0, p.1, z.1)]).collect();
+        Self { frame, points, faces, edges }
     }
 
-    /// From the middle of `o` to its own.
-    fn from(&self, o: &Solid) -> Point3 {
-        Point3::new(self.mid.x - o.mid.x, self.mid.y - o.mid.y, self.mid.z - o.mid.z)
+    /// From where to where it goes along the unit direction `n`.
+    fn along(&self, n: Point3) -> Range {
+        self.points.iter().map(|p| dot(*p, n)).fold((f64::INFINITY, f64::NEG_INFINITY), |r, v| (r.0.min(v), r.1.max(v)))
     }
 
-    /// The directions along which two boxes can be apart: the faces of the two,
-    /// and an edge of the one against an edge of the other. For near parallel
-    /// edges the faces give the answer.
     fn axes(&self, o: &Solid) -> Vec<Point3> {
-        let directions = |s: &Solid| s.half.map(unit);
-        let (mine, other) = (directions(self), directions(o));
-        let edges = mine.iter().flatten().flat_map(|a| other.iter().flatten().filter_map(|b| unit(cross(*a, *b))));
-        mine.iter().chain(&other).flatten().copied().chain(edges).collect()
+        apart([&self.faces, &o.faces], [&self.edges, &o.edges])
+    }
+
+    /// The directions of [`way_out`]: those of a box in the frame of each.
+    fn ways(&self, o: &Solid) -> Vec<Point3> {
+        apart([&self.frame, &o.frame], [&self.frame, &o.frame])
     }
 
     /// How far it must move to be clear of `o`; zero or less when it is clear.
     pub(super) fn depth_in(&self, o: &Solid) -> f64 {
-        let apart = self.from(o);
-        self.axes(o).into_iter().map(|n| self.reach(n) + o.reach(n) - dot(apart, n).abs()).fold(f64::INFINITY, f64::min)
+        let deep = |n: Point3| {
+            let (a, b) = (self.along(n), o.along(n));
+            (a.1 - b.0).min(b.1 - a.0)
+        };
+        self.axes(o).into_iter().map(deep).fold(f64::INFINITY, f64::min)
     }
 
     /// Between which distances along the unit direction `d` it is in `o`.
     fn meets_along(&self, o: &Solid, d: Point3) -> Option<Range> {
-        let (apart, mut in_it) = (self.from(o), (f64::NEG_INFINITY, f64::INFINITY));
+        let mut in_it = (f64::NEG_INFINITY, f64::INFINITY);
         for n in self.axes(o) {
-            let (room, off, rate) = (self.reach(n) + o.reach(n), dot(apart, n), dot(d, n));
+            let (a, b, rate) = (self.along(n), o.along(n), dot(d, n));
+            let (from, to) = (b.0 - a.1, b.1 - a.0);
             if rate.abs() < 1e-9 {
                 // It moves along this side. A touch of the side is no contact.
-                if off.abs() >= room - TOL {
+                if from >= -TOL || to <= TOL {
                     return None;
                 }
                 continue;
             }
-            let (a, b) = ((-room - off) / rate, (room - off) / rate);
-            in_it = (in_it.0.max(a.min(b)), in_it.1.min(a.max(b)));
+            let (p, q) = (from / rate, to / rate);
+            in_it = (in_it.0.max(p.min(q)), in_it.1.min(p.max(q)));
+            if in_it.1 <= in_it.0 {
+                return None;
+            }
         }
-        (in_it.1 > in_it.0).then_some(in_it)
+        Some(in_it)
     }
 }
 
@@ -118,9 +151,9 @@ impl Solid {
 /// next one: the insert into the body, a bar into the place of the other. A jaw
 /// stands on its base, so nothing goes out down through it (`up` is its height).
 fn way_out(steel: &[Solid], jaw: &[Solid], up: Point3) -> f64 {
-    // The boxes of each side have one pose, so the first two have all directions.
+    // The solids of each side have one frame, so the first two have all directions.
     let (Some(one), Some(two)) = (steel.first(), jaw.first()) else { return 0.0 };
-    let ways = one.axes(two).into_iter().flat_map(|d| [d, Point3::new(-d.x, -d.y, -d.z)]).filter(|d| dot(*d, up) > -1e-9);
+    let ways = one.ways(two).into_iter().flat_map(|d| [d, Point3::new(-d.x, -d.y, -d.z)]).filter(|d| dot(*d, up) > -1e-9);
     ways.map(|d| {
         let mut full: Vec<Range> = steel.iter().flat_map(|s| jaw.iter().filter_map(move |j| s.meets_along(j, d))).collect();
         full.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -143,28 +176,6 @@ fn steel_of(j: &JawParams, at: &Location) -> [Solid; 3] {
         part(j.jaw_width, front, face, j.jaw_height),
         part(j.body_width.min(j.jaw_width), rear, face, j.body_height.min(j.jaw_height)),
     ]
-}
-
-/// The boxes of accessory `a` at `at`, in the frames of `accessory::mesh`; `None`
-/// for a kind that this law does not read.
-fn boxes_of(a: &Accessory, at: &Location) -> Option<Vec<Solid>> {
-    // Centred in x, on its own floor.
-    let part = |long: f64, y0: f64, y1: f64, tall: f64| {
-        Solid::new(at, Point3::new(-0.5 * long, y0, 0.0), Point3::new(0.5 * long, y1, tall))
-    };
-    Some(match *a {
-        Accessory::Block { length, width, height } => vec![part(length, -0.5 * width, 0.5 * width, height)],
-        Accessory::Parallels { height, thickness, length, spacing } => {
-            let (near, far) = (0.5 * spacing, 0.5 * spacing + thickness);
-            vec![part(length, -far, -near, height), part(length, near, far, height)]
-        }
-        // Each step with all the steel behind it at its height.
-        Accessory::StepBlock { steps, rise, run, width } => {
-            let step = |i: u32| part(width, f64::from(i) * run, f64::from(steps) * run, f64::from(i + 1) * rise);
-            (0..steps).map(step).collect()
-        }
-        _ => return None,
-    })
 }
 
 /// How deep `steel` stands in the jaw `j` at `at`, mm, as [`way_out`] has it; `None` for a touch.
@@ -190,8 +201,11 @@ fn boxes_meet(a: &Aabb, b: &Aabb) -> bool {
 /// stands in. `from` is the setup that leaves the stock.
 pub(super) fn judge(tagged: &[Steel], setup: &str, from: &str) -> Vec<Finding> {
     let mut out = Vec::new();
+    if tagged.iter().all(|s| s.def.mod_jaw.is_none()) {
+        return out;
+    }
     for b in tagged {
-        let Some(steel) = b.def.accessory.as_ref().and_then(|a| boxes_of(a, &b.at)) else { continue };
+        let Some(read) = b.def.accessory.as_ref().and_then(|a| shapes::solids_of(a, &b.at)) else { continue };
         let (stands, it, them, they_are) = match b.def.accessory {
             Some(Accessory::Parallels { .. }) => ("they stand", "they", "them", "They are"),
             _ => ("it stands", "it", "it", "It is"),
@@ -199,6 +213,19 @@ pub(super) fn judge(tagged: &[Steel], setup: &str, from: &str) -> Vec<Finding> {
         let mut held: Vec<(&str, f64)> = Vec::new();
         for o in tagged {
             let Some(jaw) = &o.def.mod_jaw else { continue };
+            let steel = match &read {
+                Ok(steel) => steel,
+                Err(why) => {
+                    if can_meet(b, o) {
+                        let what = format!(
+                            "{stands} at the mod vise jaw '{}', and its shape cannot be read ({why}), so nothing checked if the two are in each other: move {them} clear of the jaw",
+                            o.name
+                        );
+                        out.push(finding(&b.name, setup, from, Level::Hold, "fixture_in_a_jaw", what));
+                    }
+                    continue;
+                }
+            };
             if let Some(shape) = [b, o].into_iter().find(|s| s.reshaped) {
                 if can_meet(b, o) {
                     let what = format!(
@@ -209,7 +236,7 @@ pub(super) fn judge(tagged: &[Steel], setup: &str, from: &str) -> Vec<Finding> {
                 }
                 continue;
             }
-            let Some(deep) = deep_in(&steel, jaw, &o.at) else { continue };
+            let Some(deep) = deep_in(steel, jaw, &o.at) else { continue };
             held.push((&o.name, deep));
         }
         let advice = if held.len() > 1 {

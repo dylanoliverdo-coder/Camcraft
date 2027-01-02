@@ -35,6 +35,7 @@
 
 use crate::geo2d::{Point2, Region};
 
+use super::budget::Work;
 use super::front::{densify, dist, len};
 use super::lift_coarse::{coarsen, cut};
 use super::lift_link::{Leg, LinkLaw, Return, extend, free_map, landing, legs};
@@ -110,8 +111,9 @@ pub(super) struct Lifted {
 }
 
 /// Split `walk` at its air stretches and re-order the pieces with lifted
-/// returns; `None` when there is nothing to lift (one piece).
-pub(super) fn lift(walk: &[Point2], ras0: &Raster, center: &Region, s: &LiftSpec) -> Result<Option<Lifted>, GenError> {
+/// returns; `None` when there is nothing to lift (one piece), or past the
+/// crossing budget (`work`, law 4: the caller names it).
+pub(super) fn lift(walk: &[Point2], ras0: &Raster, center: &Region, s: &LiftSpec, work: &Work) -> Result<Option<Lifted>, GenError> {
     let Some(&w0) = walk.first() else { return Ok(None) };
     let last = walk.len() - 1;
     let ease = s.laps.0.min(last);
@@ -121,9 +123,11 @@ pub(super) fn lift(walk: &[Point2], ras0: &Raster, center: &Region, s: &LiftSpec
     if pieces.len() < 2 {
         return Ok(None);
     }
-    coarsen(&mut pieces, &walk[ease..]);
+    if !coarsen(&mut pieces, &walk[ease..], work)? {
+        return Ok(None);
+    }
     let mut out = Lifted { passes: Vec::new(), joins: Vec::new(), worst: (0.0, w0), ras: ras0.clone(), dropped: 0.0, lift: 0.0, hops: 0, rides: 0, highs: 0, links: Vec::new(), swept: Swept::new(s.r) };
-    schedule(&mut out, pieces, center, s, true);
+    schedule(&mut out, pieces, center, s, true)?;
     if out.hops > HOP_CAP {
         return Ok(Some(out));
     }
@@ -141,7 +145,7 @@ pub(super) fn lift(walk: &[Point2], ras0: &Raster, center: &Region, s: &LiftSpec
         let lead = densify(&walk[k..=fin], 0.25, false);
         laps.push(Piece { pts: walk[fin..].to_vec(), lead, tail: Vec::new(), fine: None });
     }
-    schedule(&mut out, laps, center, s, false);
+    schedule(&mut out, laps, center, s, false)?;
     let kept: f64 = out.passes.iter().map(|p| len(p)).sum();
     out.dropped = (len(walk) - kept).max(0.0);
     Ok(Some(out))
@@ -174,12 +178,13 @@ pub(super) fn ride(at: Point2, tail: &[Point2], p: &Piece) -> Option<Vec<Point2>
 /// reached by a legal microlift - straight, else routed through the
 /// cleared area - where one is (else the ladder's hop); `entry`: the
 /// first piece is the entry's own (no link).
-fn schedule(out: &mut Lifted, mut pieces: Vec<Piece>, center: &Region, s: &LiftSpec, entry: bool) {
+fn schedule(out: &mut Lifted, mut pieces: Vec<Piece>, center: &Region, s: &LiftSpec, entry: bool) -> Result<(), GenError> {
     let deps = depends(&pieces, REACH_RIMS * s.rim + 0.2);
     let mut done = vec![false; pieces.len()];
     // The air after the piece just cut: a return climbs along it.
     let mut tail: Vec<Point2> = Vec::new();
     for k in 0..pieces.len() {
+        crate::cancel::check_inner()?;
         if out.hops > HOP_CAP {
             break;
         }
@@ -278,6 +283,7 @@ fn schedule(out: &mut Lifted, mut pieces: Vec<Piece>, center: &Region, s: &LiftS
         tail.clone_from(&p.tail);
         done[next] = true;
     }
+    Ok(())
 }
 
 impl Planner<'_> {
@@ -292,7 +298,10 @@ impl Planner<'_> {
         }
         let laps = (self.laps_from.saturating_sub(1), self.fin_from.saturating_sub(1));
         let s = LiftSpec { r: self.s.r, rim: self.rim, step: self.step, bite: self.bite, bound: self.bound, laps, orbit: (self.s.seed, self.s.helix_r) };
-        let Some(l) = lift(&self.walk, ras0, self.center, &s)? else { return Ok(None) };
+        let Some(l) = lift(&self.walk, ras0, self.center, &s, &self.work)? else {
+            self.refused = self.work.over_pairs();
+            return Ok(None);
+        };
         if l.hops > HOP_CAP {
             // Over the hop budget: posted as lifted so the pocket's budget
             // law names it and the Offset rings cut instead - never the

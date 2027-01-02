@@ -111,7 +111,7 @@ pub fn sketch(spec: &TextSpec) -> Result<SketchData, TextError> {
         }
     }
     let units = SourceUnits { stated: Units::Known(Unit::Millimeters), applied: Unit::Millimeters };
-    let summary = ImportSummary { entities: primitives.len(), vertices, skipped: Default::default() };
+    let summary = ImportSummary { entities: primitives.len(), vertices, ..Default::default() };
     let data = SketchData::from_parts(primitives, vec![LAYER.into()], units, None, summary).map_err(|e| match e {
         SketchError::Empty { .. } => TextError::Empty,
         other => TextError::Font(other.to_string()),

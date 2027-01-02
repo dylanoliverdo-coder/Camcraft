@@ -12,6 +12,7 @@
 //! about X and our `cl::pose` law.
 
 use super::{AxisLimits, Machine, MachineCheck, REPORT_CAP, RotarySignConvention};
+use crate::cl::x_tool_angle;
 use crate::geometry::Point3;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -158,7 +159,7 @@ pub(super) fn pose_problems(
 /// direction along X (within the post's own 0.998 of its length squared,
 /// `tormach.cps` `aRotary`). A second rotary of any kind, or an unstated
 /// direction, keeps the letter law: capability is stated, never assumed.
-fn only_x_rotary(machine: &Machine) -> Option<&AxisLimits> {
+pub fn only_x_rotary(machine: &Machine) -> Option<&AxisLimits> {
     let mut rotaries = machine.axes.iter().filter(|a| a.rotary);
     let ax = rotaries.next()?;
     if rotaries.next().is_some() {
@@ -167,34 +168,6 @@ fn only_x_rotary(machine: &Machine) -> Option<&AxisLimits> {
     let d = ax.axis?;
     let n2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
     (d.iter().all(|v| v.is_finite()) && n2 > 0.0 && d[0] * d[0] >= 0.998 * n2).then_some(ax)
-}
-
-/// The tool angle about X the canonical letters `[a, b, c]` stand for,
-/// or None when no rotation about X reaches the pose. The pose law
-/// (`cl::pose`): axis = Rz(C)·Ry(B)·Rx(A)·Z; a turn `t` about X reaches
-/// exactly (0, -sin t, cos t), the axes with no X component - so the face
-/// underneath, canonical A0 B180, is t = 180. Read from the letters, the
-/// way the PathPilot post reads its stream (`tormach.cps` `toolAngle`),
-/// with the same tolerances, so the check and that post agree on every
-/// pose. The G43.4 dialects (`fanuc.cps`, `doosan-dnm.cps`) write the
-/// letters with their sign conventions but do not re-express the pose
-/// about a reversed X axis: each refuses by name the B of A0 B180 and
-/// a non-zero A on a lone rotary stated along -X.
-fn x_tool_angle([a, b, c]: [f64; 3]) -> Option<f64> {
-    if !(a.is_finite() && b.is_finite() && c.is_finite()) || c.abs() > 1e-6 {
-        return None;
-    }
-    let (sa, ca) = a.to_radians().sin_cos();
-    let (sb, cb) = b.to_radians().sin_cos();
-    let (ax, ay, az) = (ca * sb, -sa, ca * cb);
-    if ax.abs() > 1e-9 {
-        return None;
-    }
-    let mut t = (-ay).atan2(az).to_degrees();
-    if t <= -180.0 + 1e-6 {
-        t = 180.0; // one name for the face underneath
-    }
-    Some(if t.abs() < 1e-9 { 0.0 } else { t })
 }
 
 /// [`pose_problems`] on a machine whose one rotary `ax` turns about X:

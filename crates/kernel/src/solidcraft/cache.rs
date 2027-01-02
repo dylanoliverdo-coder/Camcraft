@@ -12,8 +12,9 @@
 
 use serde_json::Value;
 
+use super::packed;
 use super::sha256::hex_digest;
-use super::{CACHE_FORMATS, CACHE_KERNEL, CACHE_PRODUCER, MAX_COORD_MM, refused};
+use super::{CACHE_FORMATS, CACHE_KERNEL, CACHE_PRODUCER, MAX_COORD_MM, PACKED_CACHE_FORMAT, refused};
 use crate::KernelError;
 
 pub const MANIFEST: &str = "cache/model.json";
@@ -28,7 +29,7 @@ const MESH_TAG: &[u8; 8] = b"SCMESH01";
 pub struct FinalBody {
     pub name: String,
     pub record: solidcore_record::brep::Brep,
-    /// The model body's `names` field as written (#3915; in format 10 the
+    /// The model body's `names` field as written (#3915; in formats 10 and 12 the
     /// index of its face names in `model.names`), read by `names::read`.
     pub names: Option<Value>,
 }
@@ -111,18 +112,32 @@ pub fn final_body(manifest: &Value, payload: &[u8]) -> Result<FinalBody, KernelE
             "model cache payload digest does not match cache/bodies.bin",
         ));
     }
-    // The slices: contiguous, in order, covering the payload exactly.
+    // The digest covers the stored bytes. Slices describe the unpacked bytes.
+    let unpacked;
+    let payload = if text(manifest, "format") == PACKED_CACHE_FORMAT {
+        let size = manifest
+            .get("unpacked")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| refused("model cache: invalid or missing unpacked byte count"))?;
+        unpacked = packed::unpack(payload, size)?;
+        unpacked.as_slice()
+    } else {
+        payload
+    };
+    // The slices: contiguous, in order, covering the body bytes exactly.
     let slices = list(manifest, "slices", MAX_UNIQUE)?;
     let mut ranges = Vec::with_capacity(slices.len());
     let mut end = 0usize;
     for s in slices {
-        let num = |i: usize| {
-            s.get(i)
-                .and_then(Value::as_u64)
+        let Some([offset, length]) = s.as_array().map(Vec::as_slice) else {
+            return Err(refused("model cache: a slice is not two counts"));
+        };
+        let num = |v: &Value| {
+            v.as_u64()
                 .and_then(|n| usize::try_from(n).ok())
                 .ok_or_else(|| refused("model cache: a slice is not two counts"))
         };
-        let (offset, length) = (num(0)?, num(1)?);
+        let (offset, length) = (num(offset)?, num(length)?);
         if offset != end {
             return Err(refused("model cache: slices overlap or leave gaps"));
         }

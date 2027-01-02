@@ -145,6 +145,12 @@ pub fn fit_arcs(pts: &[Point2], tol: f64) -> Vec<Seg> {
 /// vertex of its run on the air side only (`arc_side`), so the fit never
 /// cuts past a point the plan verified; `None` is the two-sided fit.
 pub fn fit_arcs_sided(pts: &[Point2], tol: f64, air_left: Option<bool>) -> Vec<Seg> {
+    fit_arcs_ends(pts, tol, air_left).into_iter().map(|(seg, _)| seg).collect()
+}
+
+/// [`fit_arcs_sided`], each piece with the index in `pts` of the vertex
+/// it ends on (#8881): a walk may pass one point twice.
+pub(crate) fn fit_arcs_ends(pts: &[Point2], tol: f64, air_left: Option<bool>) -> Vec<(Seg, usize)> {
     let tol = if tol.is_finite() && tol > 0.0 { tol } else { ARC_FIT_TOL };
     let n = pts.len();
     let mut segs = Vec::new();
@@ -197,17 +203,13 @@ pub fn fit_arcs_sided(pts: &[Point2], tol: f64, air_left: Option<bool>) -> Vec<S
                 let k = split_count(total);
                 for m in 1..=k {
                     let idx = if m == k { e } else { s + (e - s) * m / k };
-                    segs.push(Seg::Arc {
-                        center,
-                        ccw,
-                        to: pts[idx],
-                    });
+                    segs.push((Seg::Arc { center, ccw, to: pts[idx] }, idx));
                 }
                 s = e;
             }
             None => {
-                segs.push(Seg::Line(vec![pts[s + 1]]));
                 s += 1;
+                segs.push((Seg::Line(vec![pts[s]]), s));
             }
         }
     }

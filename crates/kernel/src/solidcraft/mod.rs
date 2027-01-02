@@ -4,7 +4,7 @@
 //! and only when the cache is provably this document's: every version is
 //! one we read, the cache's SHA-256 digests match the document and the
 //! payload, and the body slice decodes. Anything else is refused by name,
-//! never shown stale or in part. From model cache format 10, SolidCraft's
+//! never shown stale or in part. In model cache formats 10 and 12, SolidCraft's
 //! name for each face of the body is read beside it (#3915, `names`); names
 //! that do not fit are dropped with a note and never refuse the import.
 //! Provenance: the container, model-cache and final-state layout are read
@@ -19,6 +19,7 @@
 
 mod cache;
 mod names;
+mod packed;
 mod sha256;
 mod zip;
 
@@ -52,9 +53,9 @@ const MAX_CONTAINER_BYTES: usize = 4096;
 
 /// The container format read.
 pub const CONTAINER_FORMAT: &str = "solidcraft-container/1";
-/// The model-cache formats read: 8 (the sample in testdata) and 10 (the
-/// published source); every other version is refused.
-pub const CACHE_FORMATS: [&str; 2] = ["solidcraft-model-cache/8", "solidcraft-model-cache/10"];
+const PACKED_CACHE_FORMAT: &str = "solidcraft-model-cache/12";
+/// The model-cache formats read: 8 and 10 store raw bodies, 12 packs them.
+pub const CACHE_FORMATS: [&str; 3] = ["solidcraft-model-cache/8", NAMES_FORMAT, PACKED_CACHE_FORMAT];
 /// The producer (body adapter) read.
 pub const CACHE_PRODUCER: &str = "solidcraft-truck-adapter/4";
 /// The kernel whose bodies are read.
@@ -79,10 +80,10 @@ pub struct SolidcraftImport {
     /// The Solidcraft version that wrote the cache (recorded, not compared).
     pub app: String,
     /// SolidCraft's name of each record face, in record order (`names[i]`
-    /// is `solid.record.faces[i]`), from a format-10 cache (#3915). `None`
+    /// is `solid.record.faces[i]`), from a format-10 or format-12 cache. `None`
     /// for another format, or when the names do not fit (`names_note`).
     pub names: Option<Vec<SourceName>>,
-    /// Why the names of a format-10 cache were not read; `None` otherwise.
+    /// Why the names of a supported cache were not read; `None` otherwise.
     pub names_note: Option<String>,
 }
 

@@ -293,3 +293,59 @@ fn offset_rings_rest_pass_at_a_fine_stepdown_never_crosses_or_gouges() {
 fn adaptive_rest_pass_on_the_plate_never_crosses_or_gouges() {
     rest_pass_is_clean(PocketStrategy::Adaptive, 0.635);
 }
+
+/// #9658 compatibility rows: representative 3D Rest (`Pocket3D` with
+/// `rest_rough: true`) passes with BallNose, small-radius BullNose, and
+/// full-radius BullNose at normal stepovers post cleanly.
+#[test]
+fn rest_milling_posts_cleanly_for_ball_and_bull_nose_at_normal_stepovers() {
+    use camcraft_app::operation::{self, OpStatus};
+    use camcraft_app::posting;
+
+    let mut tris = Vec::new();
+    for (lo, hi) in [
+        (Point3::new(-30.0, -25.0, 0.0), Point3::new(30.0, 25.0, 4.0)),
+        (Point3::new(-17.0, -15.0, 4.0), Point3::new(-5.0, 15.0, 18.0)),
+        (Point3::new(5.0, -15.0, 4.0), Point3::new(17.0, 15.0, 18.0)),
+    ] {
+        tris.extend(camcraft_app::geometry::cube(lo, hi).facets.iter().copied());
+    }
+    let part = Mesh::from_facets(tris);
+
+    for (label, base, kind, d, cr, load, strat, top_z) in [
+        ("small_bull", "BB-0600-R1", ToolKind::BullNose, 6.0, 1.0, 0.30, PocketStrategy::OffsetRings, 18.0),
+        ("full_bull", "BB-0600-R1", ToolKind::BullNose, 6.0, 3.0, 0.30, PocketStrategy::OffsetRings, 18.0),
+        ("ball_nose", "BN-0600", ToolKind::BallNose, 6.0, 0.0, 0.30, PocketStrategy::OffsetRings, 18.0),
+    ] {
+        let world = new_world();
+        let mut h = History::default();
+        h.execute(&world, AddTool::new(&world, "R12", cutter("EM-1200-2FL", ToolKind::EndMill, 12.0, 0.0)).expect("rough tool"));
+        h.execute(&world, AddTool::new(&world, label, cutter(base, kind, d, cr)).expect("rest tool"));
+        let stock = SetStock::new(&world, StockShape::Box { dx: 60.0, dy: 50.0, dz: 18.0 }, Location::default());
+        h.execute(&world, stock.expect("box stock"));
+        h.execute(&world, ImportModel::from_mesh("REST_PART", part.clone()));
+
+        let mut rough = pocket(0.5, 2.0, 0.2, 4.0, PocketStrategy::OffsetRings, 12.0, false);
+        let mut rest = pocket(load, 2.0, 0.2, 4.0, strat, d, true);
+        if let OpParams::Pocket3D { clearance_z, top_z: tz, .. } = &mut rough {
+            *clearance_z = Height::fixed(43.0);
+            *tz = Height::fixed(18.0);
+        }
+        if let OpParams::Pocket3D { clearance_z, top_z: tz, entry, .. } = &mut rest {
+            *clearance_z = Height::fixed(43.0);
+            *tz = Height::fixed(top_z);
+            *entry = Entry3D::Plunge;
+        }
+        for (op_name, tool, params) in [("A rough", "R12", rough), ("B rest", label, rest)] {
+            h.execute(&world, CreateOperation::new(&world, op_name, tool, SrcRef::Entity("REST_PART".into()), params).expect("create"));
+            h.execute(&world, GenerateOperation::new(&world, op_name).expect("generate"));
+            let e = model::find_by_name(&world, op_name).expect("op");
+            assert_eq!(operation::status_of(&world, &e), OpStatus::Ok, "{label} {op_name}");
+            let tp = model::toolpath_of(&world, &e).expect("toolpath");
+            let blocking: Vec<&Warning> = tp.warnings.iter().filter(|w| w.blocks_post()).collect();
+            assert!(blocking.is_empty(), "{label} {op_name}: blocking warnings {blocking:?}");
+        }
+        let posted = posting::post_setup_unwritten(&world).unwrap_or_else(|e| panic!("{label}: post failed: {e}"));
+        assert!(posted.program.contains("G01 "), "{label}: expected G01 moves");
+    }
+}

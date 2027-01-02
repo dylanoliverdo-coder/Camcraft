@@ -251,10 +251,10 @@ fn the_trochoidal_slot_lead_tab_seeds_both_authored_ends_and_applies() {
 
 #[test]
 fn kinds_without_a_picked_start_say_so_by_name() {
-    // #3324: a lead-tab kind (2D Pocket; Trace, Engrave, 2D Offset and
-    // Circular take picks since #3325): it draws both groups, no switch
-    // and no X / Y row, and a line that says why the pick is not taken.
-    for label in ["2D Pocket"] {
+    // #3324: a lead-tab kind that does not take its picks: it draws both
+    // groups, no switch and no X / Y row, and a line that says why the
+    // pick is not taken. The 2D ring kinds take theirs since #3325.
+    for label in ["Rotary Parallel"] {
         let mut state = opened(crate::operations::retype(&face(), kind(label)));
         state.op_tab = SEC_LEADS;
         let mut harness = page(state);

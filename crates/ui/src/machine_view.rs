@@ -153,7 +153,7 @@ pub(crate) fn switch(state: &State) -> (bool, String) {
     match problem(state) {
         None => (true, TIP.to_owned()),
         Some(Problem::NoMachine) => (false, TIP_NO_MACHINE.to_owned()),
-        Some(Problem::NotThreeAxisMill(what)) => (false, format!("Show machine draws {}: {what}.", model_view::ONLY_THREE_AXIS)),
+        Some(Problem::NotThreeAxisMill(what)) => (false, format!("Machine draws {}: {what}.", model_view::ONLY_THREE_AXIS)),
         Some(Problem::Refused(why)) => (false, format!("The machine model cannot be built: {why}.")),
     }
 }

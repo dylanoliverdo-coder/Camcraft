@@ -78,8 +78,8 @@ pub fn toggle(state: &mut State, role: StartExitRole) {
 
 /// The tab whose Start point / Exit point groups take the viewport pick of
 /// `params`, or `None` for a kind that has no viewport pick (#4674): the
-/// Lead in / Lead out tab for the contour, the slots and Bore; Geometry
-/// for the Face (#3998), Drill and Thread (#3960).
+/// Lead in / Lead out tab for the contour, the pocket, the slots and Bore;
+/// Geometry for the Face (#3998), Drill and Thread (#3960).
 #[must_use]
 pub(crate) fn pick_tab(params: &OpParams) -> Option<usize> {
     use crate::egui_app::op_tabs::{SEC_GEO, SEC_LEADS, has_section};
@@ -89,6 +89,7 @@ pub(crate) fn pick_tab(params: &OpParams) -> Option<usize> {
         | OpParams::TrochoidalSlot { .. }
         | OpParams::Bore { .. }
         | OpParams::Offset2D { .. }
+        | OpParams::Pocket { .. }
         | OpParams::Circular { .. }
         | OpParams::Adaptive2D { .. } => {
             Some(SEC_LEADS)
@@ -135,6 +136,7 @@ pub fn take(state: &mut State, found: &FeaturePick) {
     // #3325: both slot kinds take the same viewport pick as the 2D Contour.
     let kind = state.op_ui.params.kind().info().label;
     let tilted = state.op_ui.params.tilt().is_some();
+    let blocked = pocket_block(&state.op_ui.params);
     if pick_tab(&state.op_ui.params).is_none() {
         state.op_ui.start_exit_pick = None;
         return;
@@ -157,6 +159,10 @@ pub fn take(state: &mut State, found: &FeaturePick) {
         *state.status = format!("{kind}: clear tilt before picking the {}", role.label());
         return;
     }
+    if let Some(what) = blocked {
+        *state.status = format!("{kind}: clear {what} before picking the {}", role.label());
+        return;
+    }
     let pick = camcraft_app::path_picks::PathPick::xy(at);
     let list = match role {
         StartExitRole::Start => &mut picks.start,
@@ -177,6 +183,16 @@ pub fn take(state: &mut State, found: &FeaturePick) {
         u.as_str(),
         found.entity,
     );
+}
+
+/// #3325: the 2D Pocket setting beside which no pick is taken, as the
+/// command door refuses it: a click writes nothing and no mark draws.
+fn pocket_block(params: &OpParams) -> Option<&'static str> {
+    match params {
+        OpParams::Pocket { rest: Some(_), .. } => Some("Rest machining"),
+        OpParams::Pocket { links, .. } if links.approach.predrilled => Some("Pre-drilled entry"),
+        _ => None,
+    }
 }
 
 /// How far outside a hole's circle a click still snaps to that hole, mm:
@@ -212,9 +228,13 @@ pub(crate) fn marks(state: &State, aspect: f64) -> (Vec<Seg>, Vec<Seg>) {
     {
         return (start_segs, exit_segs);
     }
+    if pocket_block(&state.op_ui.params).is_some() {
+        return (start_segs, exit_segs);
+    }
     let (picks, top_z) = match &state.op_ui.params {
         OpParams::Contour { picks, top_z, tilt: None, .. }
         | OpParams::Offset2D { picks, top_z, tilt: None, .. }
+        | OpParams::Pocket { picks, top_z, tilt: None, .. }
         | OpParams::Circular { picks, top_z, tilt: None, .. }
         | OpParams::Adaptive2D { picks, top_z, tilt: None, .. }
         | OpParams::Slot { picks, top_z, tilt: None, .. }
@@ -264,116 +284,5 @@ fn x_marker(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use camcraft_app::operation::Tilt;
-    use camcraft_app::pick::PickTarget;
-
-    fn contour_state() -> State {
-        let mut st = State::new();
-        crate::egui_app::world::seed(&mut st);
-        st.ui_target = UiTarget::Operation("Contour1".into());
-        st.sync_ops_ui();
-        st.op_tab = crate::egui_app::op_tabs::SEC_LEADS;
-        st.op_groups.show_only(st.op_ui.params.kind(), st.op_tab); // #5502
-        st.properties_shown = true;
-        st
-    }
-
-    fn wall_hit(entity: &str, at: [f64; 3]) -> FeaturePick {
-        FeaturePick {
-            entity: entity.to_owned(),
-            target: PickTarget::Face { facet: 0, face: 0, sel: None },
-            at,
-            surface: None,
-        }
-    }
-
-    #[test]
-    fn marks_draw_for_picked_start_and_exit_and_hide_elsewhere() {
-        let mut st = contour_state();
-        if let OpParams::Contour { picks, .. } = &mut st.op_ui.params {
-            picks.start = vec![camcraft_app::path_picks::PathPick::xy(Point2::new(30.0, 0.0))];
-            picks.exit = vec![camcraft_app::path_picks::PathPick::xy(Point2::new(60.0, 30.0))];
-        }
-        let (start, exit) = marks(&st, 1.5);
-        assert_eq!(start.len(), 4, "start point renders a 4-segment diamond");
-        assert_eq!(exit.len(), 2, "exit point renders a 2-segment X-cross");
-
-        st.op_tab = crate::egui_app::op_tabs::SEC_GEO;
-        st.op_groups.show_only(st.op_ui.params.kind(), st.op_tab);
-        assert_eq!(marks(&st, 1.5), (Vec::new(), Vec::new()), "marks hide off the Lead tab");
-
-        st.op_tab = crate::egui_app::op_tabs::SEC_LEADS;
-        st.op_groups.show_only(st.op_ui.params.kind(), st.op_tab);
-        st.properties_shown = false;
-        assert_eq!(marks(&st, 1.5), (Vec::new(), Vec::new()), "marks hide when properties are hidden");
-    }
-
-    #[test]
-    fn tilted_contour_pick_is_refused_by_name() {
-        let mut st = contour_state();
-        if let OpParams::Contour { tilt, .. } = &mut st.op_ui.params {
-            *tilt = Some(Tilt { basis_version: 1, a_deg: 15.0, b_deg: 0.0, origin: [0.0; 3] });
-        }
-        arm(&mut st, StartExitRole::Start);
-        take(&mut st, &wall_hit("Block", [60.0, 18.0, 15.0]));
-        assert!(st.status.contains("tilt"), "{}", st.status);
-        if let OpParams::Contour { picks, .. } = &st.op_ui.params {
-            assert!(picks.start.is_empty());
-        }
-    }
-
-    #[test]
-    fn a_slot_takes_the_viewport_pick_and_shows_its_marks() {
-        // #3325: the Slot's Lead tab collects the same pick as the contour's.
-        let mut st = contour_state();
-        let slot = operation::KindInfo::ALL.iter().position(|k| k.label == "Slot").expect("the Slot");
-        st.op_ui.params = crate::operations::retype(&st.op_ui.params, slot);
-        assert!(matches!(st.op_ui.params, OpParams::Slot { .. }));
-        // Flow slice 18a: the Slot's page opens its Entry and exit group.
-        st.op_groups.show_only(st.op_ui.params.kind(), crate::egui_app::op_tabs::SEC_LEADS);
-        arm(&mut st, StartExitRole::Exit);
-        assert!(collecting(&st), "an armed Slot page collects the click");
-        take(&mut st, &wall_hit("Block", [60.0, 18.0, 15.0]));
-        assert!(st.status.starts_with("Slot exit point"), "{}", st.status);
-        let picks = st.op_ui.params.path_picks();
-        assert!(picks.start.is_empty());
-        assert_eq!(picks.exit, vec![camcraft_app::path_picks::PathPick::xy(Point2::new(60.0, 18.0))]);
-        assert_eq!(marks(&st, 1.5).1.len(), 2, "the exit point renders its X-cross");
-    }
-
-    #[test]
-    fn a_trochoidal_slot_takes_both_viewport_picks_and_shows_their_marks() {
-        let mut st = contour_state();
-        st.op_ui.params = crate::operations::retype(&st.op_ui.params, operation::OpType::TrochoidalSlot.ordinal());
-        // Flow slice 18c: the page opens its Entry and exit group.
-        st.op_groups.show_only(st.op_ui.params.kind(), crate::egui_app::op_tabs::SEC_LEADS);
-        let OpParams::TrochoidalSlot { a, b, .. } = &st.op_ui.params else {
-            panic!("expected a Trochoidal Slot");
-        };
-        let (a, b) = (*a, *b);
-        for (role, at) in [(StartExitRole::Start, b), (StartExitRole::Exit, a)] {
-            arm(&mut st, role);
-            assert!(collecting(&st), "the armed Lead tab collects the click");
-            take(&mut st, &wall_hit("Block", [at.x, at.y, 15.0]));
-            assert!(st.status.starts_with(&format!("Trochoidal slot {}", role.label())), "{}", st.status);
-        }
-        let picks = st.op_ui.params.path_picks();
-        assert_eq!(picks.start[0].xy, b);
-        assert_eq!(picks.exit[0].xy, a);
-        let (start, exit) = marks(&st, 1.5);
-        assert_eq!((start.len(), exit.len()), (4, 2), "the bore and exit both have viewport marks");
-    }
-
-    #[test]
-    fn non_finite_pick_is_refused_by_name() {
-        let mut st = contour_state();
-        arm(&mut st, StartExitRole::Exit);
-        take(&mut st, &wall_hit("Block", [f64::NAN, 18.0, 15.0]));
-        assert!(st.status.contains("finite"), "{}", st.status);
-        if let OpParams::Contour { picks, .. } = &st.op_ui.params {
-            assert!(picks.exit.is_empty());
-        }
-    }
-}
+#[path = "start_exit_pick_tests.rs"]
+mod tests;

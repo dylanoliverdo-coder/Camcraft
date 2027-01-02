@@ -26,7 +26,6 @@ use super::across::{Chain, Segment, carried_block, chain_of};
 use super::one_part::{OnePart, write_step};
 use super::{BehindClip, others::{cut_ahead, shown_outside, shows}};
 use super::plate::{Plate, Rounding, in_one_block};
-use crate::cl::{Toolpath, transform::translate};
 use crate::geometry::Point3;
 use crate::pattern_folder::{enabled_offsets, folders, offsets};
 use crate::stock_sim::{self, CarryTurn};
@@ -58,7 +57,7 @@ pub(super) struct Placing {
     /// Copy 1 is off.
     pub(super) first_off: bool,
     /// The members of the same folder.
-    same: HashSet<String>,
+    pub(super) same: HashSet<String>,
     /// The members of the other folders with the shifts of their copies.
     others: HashMap<String, Vec<V>>,
     /// What the pitches of all the folders can lose.
@@ -162,25 +161,6 @@ pub(super) fn turned(turns: &[CarryTurn], v: V) -> V {
     if turns.is_empty() { v } else { sub(at(v), at([0.0; 3])) }
 }
 
-/// The direction that the turns take to `v`: they are rigid.
-pub(super) fn back(turns: &[CarryTurn], v: V) -> V {
-    [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|e| turned(turns, e).iter().zip(v).map(|(a, b)| a * b).sum())
-}
-
-/// The moves of `a` moved by `v`; none where they cannot be moved.
-pub(super) fn moved(a: &Ahead, v: V) -> Option<Ahead> {
-    if near(v, [0.0; 3]) {
-        return Some(a.clone());
-    }
-    let mut out = a.clone();
-    out.moves = translate(&Toolpath::new(std::mem::take(&mut out.moves)), v).ok()?.moves;
-    out.path = v.iter().fold(out.path, |h, v| h.rotate_left(17).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ v.to_bits());
-    if out.radius > 0.0 {
-        out.radius += ROUNDING;
-    }
-    Some(out)
-}
-
 /// The box (x0, x1, y0, y1) of the cut of `a` in the frame that the turns lead to.
 pub(super) fn reach(a: &Ahead, turns: &[CarryTurn]) -> Option<[f64; 4]> {
     let r = a.radius.max(a.nose.unwrap_or(0.0)).max(a.band);
@@ -210,9 +190,13 @@ pub(super) fn reach(a: &Ahead, turns: &[CarryTurn]) -> Option<[f64; 4]> {
 pub(super) enum Credited {
     /// The operations that cut each copy in the same way (all of them outside of a folder).
     Whole(Chain),
-    /// What cuts each copy in the same way, with the rest of the program ahead as each copy sees it.
-    Copies(Chain, Vec<Seen>),
+    /// What cuts each copy in the same way, the rest as each copy sees it, and all in the world frame (#9850).
+    Copies(Chain, Vec<Seen>, Option<Chain>),
 }
+
+#[path = "copies_world.rs"]
+mod world;
+pub(super) use world::{back, moved};
 
 /// What one copy sees of the operations that do not cut them all in the same way, and of the other places of the ones that
 /// do; and the plate that it stands on with the first place. The first place has the whole program ahead, at its own place.
@@ -235,13 +219,15 @@ pub(super) fn credited(world: &World, name: &str, setup: Option<&str>, with_move
         }
     }
     let seen = seen_by_each(world, (&p, name, setup), &chain, (&shown_outside(world, &p, name, &chain), &BehindClip::of(world, name, setup)))?;
+    // #9850: built before the retain below, which drops the operations the common chain has proven.
+    let world_chain = world::unshifted(&p, &chain);
     let turns = turns_after(&chain);
     for (s, t) in chain.segments.iter_mut().zip(&turns) {
         // A tilted one stays: a grid that cannot be read is refused, as for an operation in no folder.
         s.ops.retain(|a| !a.cut || p.lacks(a, t).is_none() || stock_sim::first_posed(&a.moves).is_some());
     }
     Ok(match seen {
-        Some(seen) => Credited::Copies(chain, seen),
+        Some(seen) => Credited::Copies(chain, seen, world_chain),
         None => Credited::Whole(chain),
     })
 }

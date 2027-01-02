@@ -109,9 +109,12 @@ pub fn map(
                     let prefix = value.split('{').next().unwrap_or(&value);
                     let path = Path::new(prefix);
                     // Bare "..", "tests" or an error message must not select every input.
-                    // A literal names a fixture folder or a path of the guide.
-                    let page = normalize(path).components().collect::<Vec<_>>().windows(2).any(|w| w[0].as_os_str() == "site" && w[1].as_os_str() == "content");
-                    if !page && !fixture_component(path) {
+                    // A literal names a fixture folder, a path of the guide, or both.
+                    let fixture = fixture_component(path);
+                    let page = prefix.contains("site")
+                        && prefix.contains("content")
+                        && normalize(path).components().collect::<Vec<_>>().windows(2).any(|w| w[0].as_os_str() == "site" && w[1].as_os_str() == "content");
+                    if !page && !fixture {
                         continue;
                     }
                     for base in [
@@ -120,10 +123,15 @@ pub fn map(
                         source.path.parent().unwrap_or(root),
                     ] {
                         let reference = normalize(&base.join(path));
-                        for (file, input) in inputs.iter().filter(|(file, _)| file.starts_with(PAGES) == page) {
+                        for (file, input) in inputs.iter().filter(|(file, _)| if file.starts_with(PAGES) { page } else { fixture }) {
                             if reference.starts_with(input) || input.starts_with(&reference) {
                                 hit.get_or_insert_with(|| (*file).clone());
-                                read.insert((*file).clone());
+                                // A fixture that only a literal under `site/content` names gets its
+                                // reader, but does not count as read: `wide::map_inputs` then still
+                                // runs each suite of its crate.
+                                if file.starts_with(PAGES) || !page {
+                                    read.insert((*file).clone());
+                                }
                             }
                         }
                     }

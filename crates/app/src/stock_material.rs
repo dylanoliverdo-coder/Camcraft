@@ -29,7 +29,7 @@ pub fn of_setup(world: &World, setup: Option<&str>) -> Option<WorkMaterial> {
 /// the document's. `None` reads the tools' `Unknown` rows.
 #[must_use]
 pub fn in_force(world: &World, setup: Option<&str>) -> Option<WorkMaterial> {
-    of_setup(world, setup).or_else(|| crate::cutting::material_of(world))
+    crate::looked_up::material(world, setup, || of_setup(world, setup).or_else(|| crate::cutting::material_of(world)))
 }
 
 /// #8143: the material in force for a setup, in words for a read-only

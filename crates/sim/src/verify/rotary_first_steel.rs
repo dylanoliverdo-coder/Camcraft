@@ -35,7 +35,7 @@ use crate::geometry::Point3;
 
 use super::posed_steel::{off_axis, turn_about};
 use super::rotary::RotaryAxis;
-use super::rotary_first::{readable, FirstTurn, TurnWay};
+use super::rotary_first::{readable, FirstTurn, TurnWay, Unread};
 use super::SteelBand;
 
 /// The most that a point of the tool moves in a part that is not halved
@@ -114,9 +114,9 @@ impl<'a> FirstTurnSteel<'a> {
     /// # Errors
     /// A way has too many places to read, or a time that is not known: the
     /// caller refuses, never passes.
-    pub fn meets(&self, ways: &[TurnWay], steel: &FixtureBox, mesh: Option<&MeshedFixture>) -> Result<bool, &'static str> {
+    pub fn meets(&self, ways: &[TurnWay], steel: &FixtureBox, mesh: Option<&MeshedFixture>) -> Result<bool, Unread> {
         if !readable(self.turn, ways) {
-            return Err("the time that an axis needs is not known");
+            return Err(Unread::NotKnown);
         }
         let mesh = mesh.and_then(|m| m.mesh().ok());
         for way in ways {
@@ -146,13 +146,13 @@ impl<'a> FirstTurnSteel<'a> {
 
     /// Halves the places that `at` gives. `by` is the free number that moves
     /// each axis, and each axis goes one way only over it.
-    fn walk(&self, at: &dyn Fn(&[f64; 4]) -> [f64; 3], by: [usize; 3], steel: &FixtureBox, mesh: Option<&FixtureMesh>) -> Result<bool, &'static str> {
+    fn walk(&self, at: &dyn Fn(&[f64; 4]) -> [f64; 3], by: [usize; 3], steel: &FixtureBox, mesh: Option<&FixtureMesh>) -> Result<bool, Unread> {
         let mut parts: VecDeque<Part> = VecDeque::from([([0.0; 4], [1.0; 4])]);
         let mut read = 0usize;
         while let Some((lo, hi)) = parts.pop_front() {
             read += 1;
             if read > MOST_PARTS {
-                return Err("the turn has too many places to read against a fixture");
+                return Err(Unread::TooManyPlaces);
             }
             let mid: [f64; 4] = [0, 1, 2, 3].map(|i| f64::midpoint(lo[i], hi[i]));
             let (a, m, b) = (at(&lo), at(&mid), at(&hi));

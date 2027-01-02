@@ -40,8 +40,8 @@
 //!   so does a missing highest level on a slope (a wall still shows it).
 //! - else stock the cutter could reach and the levels left:
 //!   [`Warning::Envelope`] rest, which holds the post.
-//! - A sample facing down (no upright cutter reaches under it), or more
-//!   samples than [`MAX_SAMPLES`]: [`Warning::RestUnjudged`], held.
+//! - A downward sample above the lowest Z (flat bottom skipped: no cut
+//!   under it), or over [`MAX_SAMPLES`]: [`Warning::RestUnjudged`], held.
 //!
 //! The rest is measured against this operation's own cuts only, on the
 //! mesh the operation read (the planner's mesh limit applies).
@@ -335,6 +335,7 @@ pub(super) fn judge(path: &Toolpath, cx: &VerifyContext, cutter: Cutter, tol: f6
     }
     let band = (z_lo - 1e-9, path.moves.iter().filter(|m| m.kind != MoveKind::Rapid && m.from.z == m.to.z)
         .map(|m| m.to.z).fold(f64::NEG_INFINITY, f64::max) + stepdown);
+    let model_bottom = facets.iter().flat_map(|t| [t.a.z, t.b.z, t.c.z]).fold(f64::INFINITY, f64::min);
     let h = (0.5 * stepdown).clamp(0.05, 0.25 * sec.r);
     let (cap, eps, allow) = (sec.r + stepdown, 0.05 * tol, cx.tightened(tol));
     let mut cuts = Cuts::new(path, sec, 0.25 * tol);
@@ -342,7 +343,8 @@ pub(super) fn judge(path: &Toolpath, cx: &VerifyContext, cutter: Cutter, tol: f6
     let mut count = 0usize;
     for t in facets {
         let n = t.normal();
-        if n == Point3::ZERO || [t.a.z, t.b.z, t.c.z].iter().all(|z| *z < band.0 || *z > band.1) {
+        let bottom = n.z < -1e-6 && [t.a.z, t.b.z, t.c.z].iter().all(|z| (*z - model_bottom).abs() <= 1e-6);
+        if n == Point3::ZERO || bottom || [t.a.z, t.b.z, t.c.z].iter().all(|z| *z < band.0 || *z > band.1) {
             continue;
         }
         for p in samples(t, h).filter(|p| p.z >= band.0 && p.z <= band.1) {

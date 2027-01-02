@@ -154,6 +154,8 @@ impl ExactHelix {
     /// or above `start_at_least` by whole half-turns. `ccw` is the hand (G3
     /// when true). No value is rounded to fit.
     pub fn new(centre: Point2, radius: f64, angle_deg: f64, end_angle: f64, start_at_least: f64, floor: f64, ccw: bool) -> Result<Self, Refusal> {
+        // A helix is a path by itself: it needs no region and no plan (the Helical bore of V2).
+        crate::host::check()?;
         let bad = || Refusal::new(Stage::Entry, HELIX_GEOMETRY);
         let finite = [centre.x, centre.y, radius, angle_deg, end_angle, start_at_least, floor].iter().all(|v| v.is_finite());
         if !finite

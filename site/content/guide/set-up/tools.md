@@ -537,6 +537,32 @@ are markers, not spindle speeds. Complete missing fields such as flutes,
 flute length, speeds/feeds, and holder geometry in CamCraft before
 generating toolpaths.
 
+The table has no column for a thread pitch or a point angle. The answer of
+the import (the status line, or `notes` in MCP and scripts) names each tool
+that needs a look:
+
+- A **tap** lands with its pitch not set, also when its description has a
+  thread size. No operation and no post takes the tap until you set the
+  thread pitch on the tool. A `.camtools` library with such a tap is
+  written, but it does not import, and a Hurco export refuses it: set the
+  pitch first, then export. "LH" or "left hand" gives a left-hand tap.
+  When the name states no hand, the answer says that the tap is taken as
+  right-hand: check it on the tool.
+- A **tap drill** ("M4 tap drill", "drill for M4 tap") lands as a drill. A
+  row as wide as its thread, or a tool that can be a drill and a tap in one,
+  lands as a tap.
+- "Spot drill", "spotting drill" or "NC spot" gives a **spot drill** when
+  the description names no other tool and no job. "5 mm drill, spot drill
+  first" stays a drill. A point angle over 75 and up to 150 degrees
+  with a degree mark, such as `90 deg` or `120°`, is read. A number of 75 or
+  less can be a half angle ("2x70 deg") and is read only when the name calls
+  it included ("70 deg included"). Without one clear angle, the tool gets 120
+  degrees, and you get a warning that this is a guess: **Issues** names
+  each such tool until you set its point angle or dismiss the row. With a real
+  tool of 90 degrees the spot is then too small. With one of 135 or 142
+  degrees it is too wide. The point angle sets the depth of a spot to a
+  diameter, so set it on the tool.
+
 **Send CamCraft tools to PathPilot Hub or the machine:**
 
 1. Assign each tool the controller number you want to post (`1`–`1000`).

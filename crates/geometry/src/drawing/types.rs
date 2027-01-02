@@ -74,6 +74,8 @@ pub struct ImportSummary {
     pub entities: usize,
     pub vertices: usize,
     pub skipped: BTreeMap<String, usize>,
+    /// The layer and the boundary of each skipped HATCH: an outline can be there only (#10168).
+    pub hatches: Vec<super::SkippedHatch>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

@@ -3,7 +3,8 @@
 //! the one refusal of a pick that a kind does not take - in the kind's own
 //! name. The design is `docs/decisions/1448-start-exit-shared.md`; each
 //! family slice of #1448 changes its own arm here when its planner reads a
-//! pick.
+//! pick. The by-name refusal texts and the hole order live in
+//! `pick_refusals` (#3325 rework round 2: the 400-line split of this file).
 //!
 //! Provenance: our own parameter model over the general machining practice
 //! of a chosen entry and exit position; no vendor material.
@@ -11,6 +12,7 @@
 use crate::path_picks::{PathPicks, PickRole};
 
 use super::kinds::KindInfo;
+use super::pick_refusals;
 use super::types::{OpParams, OpType};
 
 /// What a pick means on a kind, and so how the viewport snaps it. Every
@@ -131,11 +133,11 @@ impl KindInfo {
             // pass, and the end of the last pass.
             // #3325: the 2D Offset seats its first and last rings; the
             // flat Circular reads a pick as a ray from its centre.
-            OpType::Pocket3D | OpType::Offset2D | OpType::Circular => PickCapability::Region,
+            // #3325: the 2D Pocket seats its first and last rings too.
+            OpType::Pocket | OpType::Pocket3D | OpType::Offset2D | OpType::Circular => PickCapability::Region,
             // #3327: the entry of the first pass stands at the start pick.
             OpType::Adaptive2D => PickCapability::RegionStart,
-            OpType::Pocket
-            | OpType::MultiAxisDeburr
+            OpType::MultiAxisDeburr
             | OpType::Swarf
             | OpType::AdvancedSwarf
             | OpType::RotaryContour
@@ -311,6 +313,9 @@ impl OpParams {
                 OpParams::Engrave { tilt: Some(_), .. } => Some("engrave"),
                 OpParams::Chamfer2D { tilt: Some(_), .. } => Some("2D Chamfer"),
                 OpParams::Offset2D { tilt: Some(_), .. } => Some("2D Offset"),
+                // #3325: the 2D Pocket's picks seat flat rings; a tilted
+                // (3+2) plane is not one.
+                OpParams::Pocket { tilt: Some(_), .. } => Some("2D Pocket"),
                 OpParams::Circular { tilt: Some(_), .. } => Some("circular"),
                 OpParams::Adaptive2D { tilt: Some(_), .. } => Some("2D Adaptive"),
                 _ => None,
@@ -360,29 +365,20 @@ impl OpParams {
             }
         }
         match self {
-            OpParams::WireContour(w) => wire_exit_refusal(w),
+            OpParams::WireContour(w) => pick_refusals::wire_exit_refusal(w),
             // #3333: a pick that the sinker's orbit or side move cannot hold.
             OpParams::SinkerBurn(p) => p.orbit_ends().err(),
             OpParams::SinkerSideBurn(p) => p.side_ends().err(),
             // #3329: the 3D Pocket seats its ring and zigzag levels only.
-            OpParams::Pocket3D { strategy, rest_rough, .. } => pocket3d_pick_refusal(*strategy, *rest_rough),
-            _ => self.hole_order().err(),
+            OpParams::Pocket3D { strategy, rest_rough, .. } => pick_refusals::pocket3d_pick_refusal(*strategy, *rest_rough),
+            // #3325: the 2D Pocket seats its rings only; the rest pass
+            // cuts after the last level and ends where its last crumb ends.
+            // Round 2: with Pre-drilled entry on, the entry dives the proved
+            // hole and the plan reseats on it before the picks seat.
+            OpParams::Pocket { rest, links, .. } => pick_refusals::pocket_pick_refusal(rest.is_some())
+                .or_else(|| pick_refusals::pocket_predrilled_refusal(links.approach.predrilled)),
+            _ => pick_refusals::hole_order(self).err(),
         }
-    }
-
-    /// The cut order of this operation's hole list under its picks
-    /// (#3328), as indices into the list: `None` for a kind that has no
-    /// hole order, or with no pick (the list order). The refusal names
-    /// the kind: a pick that is on no hole, or both picks on one hole.
-    fn hole_order(&self) -> Result<Option<Vec<usize>>, String> {
-        let (OpParams::Drill { holes, picks, .. } | OpParams::Bore { holes, picks, .. } | OpParams::Thread { holes, picks, .. }) = self else {
-            return Ok(None);
-        };
-        if picks.is_empty() {
-            return Ok(None);
-        }
-        let circles: Vec<_> = holes.iter().map(|h| (h.xy, h.radius)).collect();
-        crate::drilling::hole_order(&circles, picks).map(Some).map_err(|why| format!("{}: {why}", self.kind().info().label))
     }
 
     /// `items` (one for each hole of the list, in the list order) in the
@@ -390,48 +386,6 @@ impl OpParams {
     /// order unchanged. This is the generator's second check of the
     /// door's refusals, for a project file or a caller that skipped it.
     pub(super) fn holes_in_pick_order<T: Clone>(&self, items: &[T]) -> Result<Vec<T>, String> {
-        Ok(match self.hole_order()? {
-            Some(order) => crate::drilling::in_order(items, &order),
-            None => items.to_vec(),
-        })
+        pick_refusals::holes_in_pick_order(self, items)
     }
-}
-
-/// The wire's exit pick beside what it is not cut with (#3332): the exit
-/// is read on a vertical, single-pass, untabbed cut of one profile or
-/// one open run. Each other cut starts or ends its passes at the
-/// threading point, so the pair is refused by name at the command door
-/// and at generation, never cut as something else. `None` when the op
-/// states no exit point or none of those.
-#[must_use]
-pub(super) fn wire_exit_refusal(w: &super::types::WireContourOp) -> Option<String> {
-    w.picks.first(PickRole::Exit)?;
-    let with = if w.four_axis.is_some() {
-        "a 4-axis cut - its two profiles are paired from the start hole, and the wire returns there".to_owned()
-    } else if w.burnout.is_some() {
-        "a no-core burnout - its rings are cut from the start hole, and the wire returns there".to_owned()
-    } else if w.tabs.is_some() {
-        "tabs - each stretch between tabs and the tab cut-off start from the threading point with the wire threaded".to_owned()
-    } else if !w.skims.is_empty() {
-        format!("{} skim pass(es) - every pass starts and ends at the threading point", w.skims.len())
-    } else if w.taper_deg != 0.0 {
-        format!("a {:.3} degree taper - a leaning cut returns to the threading point", w.taper_deg)
-    } else {
-        return None;
-    };
-    Some(format!("Wire Contour: an exit point is stated with {with}; clear the exit point or that setting"))
-}
-
-/// #3329: the 3D Pocket strategies that take no pick, by name. The
-/// Adaptive (HSM) plan spirals out of its own entry bore, and the rest
-/// pass ends where its last crumb ends, after the coarse ladder.
-fn pocket3d_pick_refusal(strategy: crate::machining2d::PocketStrategy, rest_rough: bool) -> Option<String> {
-    if strategy == crate::machining2d::PocketStrategy::Adaptive {
-        return Some(
-            "3D Pocket: a start or exit point is not taken under the Adaptive strategy - its plan spirals out of its own entry bore; pick Zigzag, Waterline or Offset rings, or clear the point".into(),
-        );
-    }
-    rest_rough.then(|| {
-        "3D Pocket: a start or exit point is not taken with Rest roughing on - the rest pass cuts after the last level and ends where its last crumb ends; clear Rest roughing or the point".into()
-    })
 }

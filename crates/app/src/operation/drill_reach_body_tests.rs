@@ -59,7 +59,18 @@ fn cycle_to(bottom: f64) -> Toolpath {
 }
 
 fn axial(bottom: f64, body: Option<&BodyBands>) -> Result<(), String> {
-    axial_reach(&cycle_to(bottom), &[], &slab_and_wall(), None, None, (&drill(), body), "T1", Unit::Millimeters)
+    axial_reach(
+        &cycle_to(bottom),
+        &[],
+        &slab_and_wall(),
+        None,
+        None,
+        &DrillsAhead::none(),
+        None,
+        (&drill(), body),
+        "T1",
+        Unit::Millimeters,
+    )
         .map(|_| ())
         .map_err(|e| e.to_string())
 }
@@ -88,7 +99,19 @@ fn a_stepped_body_whose_flange_sinks_beside_the_wall_is_still_refused_by_the_axi
     // The nose alone: a hole drilled where the wall stands 4 mm off the
     // axis convicts the r 6 nose (face z -14) though the flange clears.
     let near = boxes(&[([-50.0, -50.0, -40.0], [50.0, 50.0, -30.0]), ([4.0, -20.0, -30.0], [30.0, 20.0, 0.0])]);
-    let e = axial_reach(&cycle_to(-40.0), &[], &near, None, None, (&tool, Some(&stepped(&tool, 46.0))), "T1", Unit::Millimeters).err();
+    let e = axial_reach(
+        &cycle_to(-40.0),
+        &[],
+        &near,
+        None,
+        None,
+        &DrillsAhead::none(),
+        None,
+        (&tool, Some(&stepped(&tool, 46.0))),
+        "T1",
+        Unit::Millimeters,
+    )
+    .err();
     let e = e.map(|e| e.to_string()).unwrap_or_else(|| panic!("the nose sank beside the near wall"));
     assert!(e.contains("T1's body band (dia. 12.000, 26.000 mm above the tip)"), "{e}");
 }

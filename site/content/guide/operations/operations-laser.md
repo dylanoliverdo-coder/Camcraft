@@ -82,6 +82,10 @@ do not cut the whole profile while it is there. With the picks of the outline an
 the holes the job is refused, but the whole profile, or the holes alone, is cut
 with no word.
 
+A ring in an [outline that is only a hatch](@/guide/operations/operations-2d.md#dxf-profiles)
+is refused too, also when the whole profile is cut. Draw each outline of the part
+as lines and delete the `HATCH`.
+
 | Tab | Setting | Default |
 |---|---|---|
 | Geometry | Kerf width | Laser head: the laser head's diameter |

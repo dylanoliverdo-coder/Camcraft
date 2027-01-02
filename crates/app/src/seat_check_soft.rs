@@ -62,12 +62,15 @@ pub(super) fn judge(s: &Scene, v: &Steel, p: &ViseParams, plan: &Plan, shims: Ve
     for j in soft {
         if j.fixed_side { jaws.1 -= j.thickness } else { jaws.0 += j.thickness }
     }
-    // A pair beyond the vise, with no stock over it, carries nothing: its height
-    // and its floor say nothing about the seat. A block with no stock over it
+    // A pair beyond the vise, with no stock over its own bars (#9536), carries
+    // nothing: its height and its floor say nothing about the seat. The height of
+    // one within the vise says nothing then too (`shims::highest`), and its floor
+    // is read. A block with no stock over it
     // carries nothing too, and its place is read whatever carries (#9669): the
     // stock over its footprint decides the seat, not the reading of its place.
-    let (shims, spare): (Vec<Shim>, Vec<Shim>) = shims.into_iter().partition(|t| {
-        (matches!(t.kind, Kind::Bars { .. }) && !beyond(t, p, plan)) || shims::lowest(&s.held, &[t], plan, jaws).is_some()
+    let (shims, spare): (Vec<Shim>, Vec<Shim>) = shims.into_iter().partition(|t| match t.kind {
+        Kind::Bars { .. } => t.carries || !beyond(t, p, plan),
+        Kind::Block { .. } => shims::lowest(&s.held, &[t], plan, jaws).is_some(),
     });
     // What carries: the highest nest floor, else the parallels or the floor.
     let nests: Vec<(f64, f64)> = soft.iter().filter_map(|j| carriers::gap_over_top(s, j.steel)).collect();
@@ -152,7 +155,7 @@ pub(super) fn judge(s: &Scene, v: &Steel, p: &ViseParams, plan: &Plan, shims: Ve
         // Plain jaws on an edge of the stock, as the jaws of the vise itself.
         let edge = soft.iter().filter(|j| j.nest.is_none()).find_map(|j| {
             let (z, wide) = ((j.steel.at.pos.z, j.steel.at.pos.z + j.height), around(0.0, j.width));
-            super::vise_seat::on_an_edge(s, plan, z, wide, s.held.faces(plan, z, wide).ok()??)
+            super::edge::on_an_edge(s, plan, z, wide, s.held.faces(plan, z, wide).ok()??)
         });
         return edge.and_then(|what| super::unless_seen(s.unchecked(&v.name, what), s.word.as_ref(), v));
     }

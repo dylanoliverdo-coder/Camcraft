@@ -133,7 +133,7 @@ pub(super) fn last_position(path: &Toolpath) -> Option<(Point3, [f64; 3])> {
 }
 
 /// The tool as the solid law reads it: its own tip, its drawn neck and body.
-fn cutter_of(world: &World, op: &Operation) -> Result<Cutter, String> {
+pub(super) fn cutter_of(world: &World, op: &Operation) -> Result<Cutter, String> {
     let entity = model::find_by_name(world, &op.tool).ok_or("the tool is gone")?;
     let tool = model::tool_of(world, &entity).ok_or("the tool is gone")?;
     let stored = tool.geom();
@@ -203,8 +203,8 @@ fn in_metal(world: &World, op_name: &str, op: &Operation, way: &WayOut, said: &d
 /// leaves that place to the laws of the path. They hold it also where stock
 /// stands over the tool: `first_traverse_low` where a 3+2 clearance is under the
 /// stock top along the tool, and `rapid_in_stock` where a rapid is in the stock
-/// (pinned in `tilted_way_out`). No law of the path reads the spindle nose against
-/// the stock, so the nose is always read here.
+/// (pinned in `tilted_way_out`). The law that reads the spindle nose
+/// against the stock ([`super::nose_in_stock`]) leaves a leaning tool out, so the nose is always read here.
 fn in_stock(way: &WayOut, stock: &[Triangle], cutter: &Cutter, allow: f64) -> Option<bool> {
     if way.nose_meets(stock, cutter, allow)? {
         return Some(true);
@@ -233,7 +233,7 @@ fn standing_clear(world: &World, op_name: &str, setup: Option<&str>, way: &WayOu
 }
 
 /// The facets of the models that the operation cuts; none where it cuts the stock.
-fn finished_part(world: &World, op: &Operation) -> Result<Vec<Triangle>, String> {
+pub(super) fn finished_part(world: &World, op: &Operation) -> Result<Vec<Triangle>, String> {
     let setup = op.setup.as_deref();
     let stock = crate::setup_stock::effective_stock_entity_name(world, setup);
     let is_stock = |name: &str| stock.as_deref() == Some(name) || name == crate::setup::stock_entity_name(world, setup);
@@ -281,7 +281,7 @@ fn in_fixture(world: &World, op_name: &str, op: &Operation, path: &Toolpath, way
     Ok(false)
 }
 
-fn moved(p: Point3, v: [f64; 3]) -> Point3 {
+pub(super) fn moved(p: Point3, v: [f64; 3]) -> Point3 {
     Point3::new(p.x + v[0], p.y + v[1], p.z + v[2])
 }
 

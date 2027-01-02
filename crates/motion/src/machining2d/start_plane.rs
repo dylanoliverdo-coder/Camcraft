@@ -66,7 +66,11 @@ pub(super) fn feed_to_floor(b: &mut PathBuilder, at: Point2, tz: f64, from: f64,
     if cur.x != at.x || cur.y != at.y {
         b.push(MoveKind::Rapid, Point3::new(at.x, at.y, tz), None);
     }
-    b.push(MoveKind::Rapid, Point3::new(at.x, at.y, from), None);
+    // Already at the stop (blend rest stands up to the traverse plane, #9219):
+    // feed the whole drop. A stop under the tool is still a rapid.
+    if from < b.at().z - 1e-9 {
+        b.push(MoveKind::Rapid, Point3::new(at.x, at.y, from), None);
+    }
     b.push(MoveKind::Plunge, Point3::new(at.x, at.y, prev_z), Some(feed));
 }
 

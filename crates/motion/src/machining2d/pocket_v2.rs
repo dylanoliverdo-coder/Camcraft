@@ -190,6 +190,7 @@ fn steps(plan: &PocketPlan, clearing: &KernelRegion, heights: Heights, choice: &
 /// with its own entry (#7791). The top of the stock must not stand above Top
 /// of Part: the caller checks it.
 pub fn pocket_v2(p: &PocketParams, walls: &Region, corner_relief: &CornerRelief) -> Result<Toolpath, GenError> {
+    crate::machining2d::v2_shared::camcraft_only(V2_POCKET)?;
     p.validate()?;
     supported(p, corner_relief)?;
     let mut paths = Vec::new();

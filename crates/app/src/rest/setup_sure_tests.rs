@@ -72,6 +72,7 @@ fn no_cut_ahead_in_the_setup_reads_no_grid() {
         past: None,
         copies: Vec::new(),
         kept: Vec::new(),
+        world: None,
         plate: None,
         top: None,
         in_folder: false,

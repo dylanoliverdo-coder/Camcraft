@@ -55,7 +55,7 @@ pub(super) fn changed(from: &Fields, to: &Fields) -> Vec<Mark> {
             SOURCE => Some((Field::Source, "Source", SEC_GEO)),
             AREA => Some((Field::Area, "Boundaries", SEC_GEO)),
             COOLANT => Some((Field::Coolant, "Coolant", SEC_FEEDS)),
-            SPINDLE => Some((Field::Spindle, "Operation spindle speed", SEC_FEEDS)),
+            SPINDLE => Some((Field::Spindle, "Spindle speed", SEC_FEEDS)),
             _ => None,
         };
         let height = HEIGHTS.iter().find(|(p, _)| *p == path).map(|(_, label)| (*label, SEC_HEIGHTS));

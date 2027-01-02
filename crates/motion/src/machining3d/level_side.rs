@@ -14,7 +14,7 @@ use crate::geo2d::{Point2, Region};
 use crate::geometry::Point3;
 use crate::machining2d::{
     ARC_FIT_TOL, GenError, PASS_START_NOTE, PASS_START_REST_NOTE, PASS_START_ZIGZAG_NOTE, PassStart, PocketStrategy,
-    ProofTally, RINGS_FALLBACK, Seg, StartSide, area_left, chord_clears, crossing_free, fit_arcs_sided, in_air,
+    ProofTally, RINGS_FALLBACK, Seg, StartSide, area_left, chord_clears, crossing_free, fit_arcs_ends, in_air,
     push_segs, uncounted_fallback,
 };
 
@@ -133,19 +133,24 @@ pub(super) fn ring_level(
 /// side only (`fit_arcs_sided`, #1579), so no arc cuts past a point the
 /// plan proved. The crossing law reads the level as it is posted at `z`:
 /// each pass entered from `hop_z` at its start, or fed in from its lead
-/// in the air where it has one (`lead`). With the proof's note, when an
-/// arc stayed chords.
+/// in the air where it has one (`lead`). Of the arcs it leaves, `hold`
+/// (given each pass's fit) puts back those that bow past the finish
+/// surface and counts them (#8881, `ring_arc_hold`); only then is the
+/// crossing law read again, on their chords. With the proof's note, when
+/// an arc stayed chords.
 pub(super) fn ring_arcs(
     center: &Region,
     passes: &[Vec<Point2>],
     (z, hop_z, feed): (f64, f64, f64),
     lead: impl Fn(&[Point2]) -> Option<Point2>,
+    hold: impl FnOnce(&[Vec<(Seg, usize)>], &mut [Vec<Seg>]) -> usize,
 ) -> (Vec<Vec<Seg>>, Option<String>) {
     let mut proof = ProofTally::default();
-    let runs: Vec<Vec<Seg>> = passes.iter().map(|w| fit_arcs_sided(w, ARC_FIT_TOL, area_left(center, w))).collect();
+    let fits: Vec<Vec<(Seg, usize)>> = passes.iter().map(|w| fit_arcs_ends(w, ARC_FIT_TOL, area_left(center, w))).collect();
+    let runs: Vec<Vec<Seg>> = fits.iter().map(|f| f.iter().map(|(seg, _)| seg.clone()).collect()).collect();
     proof.arcs += runs.iter().flatten().filter(|s| matches!(s, Seg::Arc { .. })).count();
     let start = passes.first().and_then(|w| w.first()).map_or(Point3::new(0.0, 0.0, hop_z), |e| Point3::new(e.x, e.y, hop_z));
-    let (_, runs) = crossing_free(start, passes, runs, &mut proof, |bb, runs| {
+    let post = |bb: &mut PathBuilder, runs: &[Vec<Seg>]| {
         for (w, segs) in passes.iter().zip(runs) {
             let Some(&s) = w.first() else { continue };
             let a = lead(w).unwrap_or(s);
@@ -158,7 +163,14 @@ pub(super) fn ring_arcs(
             }
             push_segs(bb, segs, z, feed);
         }
-    });
+    };
+    let (_, mut runs) = crossing_free(start, passes, runs, &mut proof, post);
+    let held = hold(&fits, &mut runs);
+    if held > 0 {
+        proof.arcs = proof.arcs.saturating_sub(held);
+        proof.refused += held;
+        runs = crossing_free(start, passes, runs, &mut proof, post).1;
+    }
     (runs, proof.note())
 }
 

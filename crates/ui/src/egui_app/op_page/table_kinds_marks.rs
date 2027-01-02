@@ -14,7 +14,7 @@ use super::{Control, Field, Group, GroupId, on, param};
 const TOOL: &[Control] = &[
     on(Field::Tool, "Tool"),
     on(Field::Coolant, "Coolant"),
-    on(Field::Spindle, "Operation spindle speed"),
+    on(Field::Spindle, "Spindle speed"),
     param("feed", "Feed"),
     param("plunge_feed", "Plunge feed"),
     param("climb", "Climb milling"),
@@ -24,7 +24,7 @@ const TOOL: &[Control] = &[
 const TOOL_NO_DIRECTION: &[Control] = &[
     on(Field::Tool, "Tool"),
     on(Field::Coolant, "Coolant"),
-    on(Field::Spindle, "Operation spindle speed"),
+    on(Field::Spindle, "Spindle speed"),
     param("feed", "Feed"),
     param("plunge_feed", "Plunge feed"),
 ];

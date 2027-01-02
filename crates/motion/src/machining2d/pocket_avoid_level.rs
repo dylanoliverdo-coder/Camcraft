@@ -29,6 +29,16 @@ use super::rest2d::{RELIEF_START_TOL, RestPlan};
 pub(super) type LevelPlan =
     (Vec<Vec<Point2>>, PocketStrategy, Option<EntryRoom>, super::pocket_hsm::Joins, Region);
 
+impl AvoidSource<'_> {
+    /// The area whose corners Blend turns can leave standing (#9219).
+    pub(super) fn blend_stock(&self, p: &PocketParams) -> Option<Region> {
+        match self {
+            Self::Plain { region, .. } if p.blend_turns => Some((*region).clone()),
+            _ => None,
+        }
+    }
+}
+
 pub(super) fn check_reliefs_avoid(
     reliefs: &[ResolvedRelief],
     ko: &Region,
@@ -279,6 +289,7 @@ pub(super) fn emit_rest_avoid_guarded(
             air: None,
             seam: LevelSeam::default(),
             stock_footprint: None,
+            blend_stock: None,
         },
     )
 }

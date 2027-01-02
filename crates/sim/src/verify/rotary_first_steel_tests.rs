@@ -35,8 +35,8 @@ fn clamp(y: f64) -> FixtureBox {
     block([-10.0, y - 10.0, 0.0], [10.0, y, 15.0])
 }
 
-fn meets(turn: &FirstTurn, tables: &[TurnTable], ways: &[TurnWay], steel: &FixtureBox) -> Result<bool, &'static str> {
-    FirstTurnSteel::new(turn, tables, &stack(), 0.0)?.meets(ways, steel, None)
+fn meets(turn: &FirstTurn, tables: &[TurnTable], ways: &[TurnWay], steel: &FixtureBox) -> Result<bool, String> {
+    FirstTurnSteel::new(turn, tables, &stack(), 0.0)?.meets(ways, steel, None).map_err(|why| format!("{why:?}"))
 }
 
 fn stops(s: &[[f64; 3]]) -> [TurnWay; 1] {
@@ -158,7 +158,7 @@ fn the_gap_of_a_closed_mesh_is_clear_and_its_steel_is_not() {
     let (stack, mut turn) = (stack(), turn());
     let mesh = MeshedFixture::new("vise", steel, hollow().into());
     let open = MeshedFixture::new("vise", steel, hollow()[1..].to_vec().into());
-    let read = |turn: &FirstTurn, mesh: Option<&MeshedFixture>| FirstTurnSteel::new(turn, &[], &stack, 0.0).and_then(|r| r.meets(&every(turn), &steel, mesh));
+    let read = |turn: &FirstTurn, mesh: Option<&MeshedFixture>| FirstTurnSteel::new(turn, &[], &stack, 0.0).expect("a reading").meets(&every(turn), &steel, mesh);
     assert_eq!(read(&turn, None), Ok(true), "the box closes the gap");
     assert_eq!(read(&turn, Some(&mesh)), Ok(false));
     assert_eq!(read(&turn, Some(&open)), Ok(true), "an open mesh proves nothing");
@@ -167,7 +167,7 @@ fn the_gap_of_a_closed_mesh_is_clear_and_its_steel_is_not() {
     // A tool that is all inside the steel touches no face of it.
     let (lo, hi) = ([-500.0; 3], [500.0; 3]);
     let solid = MeshedFixture::new("solid", block(lo, hi), cube(lo, hi).into());
-    let inside = FirstTurnSteel::new(&turn, &[], &stack, 0.0).and_then(|r| r.meets(&every(&turn), &block(lo, hi), Some(&solid)));
+    let inside = FirstTurnSteel::new(&turn, &[], &stack, 0.0).expect("a reading").meets(&every(&turn), &block(lo, hi), Some(&solid));
     assert_eq!(inside, Ok(true));
 }
 
@@ -177,7 +177,7 @@ fn the_pad_makes_a_near_miss_a_strike() {
     let (turn, stack) = (turn(), stack());
     // The holder goes out to its far corner: 17.5 + hypot(80, 20) from the axis at the most.
     let beside = clamp(-101.0);
-    let read = |pad: f64| FirstTurnSteel::new(&turn, &[], &stack, pad).and_then(|r| r.meets(&every(&turn), &beside, None));
+    let read = |pad: f64| FirstTurnSteel::new(&turn, &[], &stack, pad).expect("a reading").meets(&every(&turn), &beside, None);
     assert_eq!(read(0.0), Ok(false));
     assert_eq!(read(6.0), Ok(true));
 }

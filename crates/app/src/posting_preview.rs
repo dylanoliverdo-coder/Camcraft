@@ -132,6 +132,7 @@ pub struct ProgramContext {
 
 /// Read the document stream and its coverage message after the post gate.
 pub fn program_context(world: &World, cps: &str, label: Option<&str>) -> Result<ProgramContext, String> {
+    let _fresh = crate::looked_up::fresh();
     Ok(context_or_refused(world, cps, label)?)
 }
 

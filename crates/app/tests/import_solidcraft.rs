@@ -116,6 +116,16 @@ fn mcp_import_model_opens_a_solidcraft_design() {
 }
 
 #[test]
+fn mcp_import_model_opens_a_packed_solidcraft_design() {
+    let mut server = server();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/models/solidcraft_cache12_box.sc");
+    let reply = call(&mut server, 1, "import_model", json!({ "path": path }));
+    assert_ne!(reply["isError"], json!(true), "{reply}");
+    assert_eq!(models(&mut server), 1, "the cache-12 design landed as one model");
+}
+
+#[test]
 fn solidcraft_extension_routes_to_the_sc_importer_case_insensitively() {
     for name in ["part.solidcraft", "part.SoLiDcRaFt"] {
         assert_eq!(import::format_from_path(Path::new(name)).expect("Solidcraft extension alias"), import::Format::Solidcraft);

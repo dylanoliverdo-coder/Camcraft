@@ -134,16 +134,26 @@ fn held(job: &Job, flute: f64, bar: Bar) {
     assert!((most - missing).abs() < 0.01, "the finding says {most:.3} mm, the flute misses {missing:.3} mm");
 }
 
+fn fnv1a(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
 /// The post writes the program, and its deepest cut is at the height
 /// of the line in the issue. The issue does not say where the corners of its bar are,
 /// so the height can be a few micrometres off.
-fn posts(job: &Job) {
+fn posts(job: &Job, label: &str, want_digest: u64) {
     let (flute, deepest) = (job.needs + 0.3, job.deepest);
     let world = haas(job, flute, Bar::Declared);
     let c = cache(&world);
     assert!(blocking(&c).is_empty(), "the flute is long enough: {:?}", blocking(&c));
     let posted = posting::post_setup_unwritten(&world).unwrap_or_else(|e| panic!("posts: {e}"));
-    println!("{}", posted.program);
+    let got = fnv1a(&posted.program);
+    assert_eq!(got, want_digest, "{label} program digest changed: got 0x{got:016x}, want 0x{want_digest:016x}");
     let z = |l: &str| l.split_whitespace().find_map(|w| w.strip_prefix('Z')).and_then(|z| z.parse::<f64>().ok());
     let low = posted.program.lines().filter(|l| l.starts_with("G1 ")).filter_map(z).fold(f64::INFINITY, f64::min);
     assert!((low - deepest).abs() < 0.01, "the deepest cut is at Z{low}, not Z{deepest}");
@@ -167,6 +177,6 @@ fn the_same_bar_as_a_model_of_720_sides_holds_the_post() {
 
 #[test]
 fn a_flute_longer_than_the_cut_needs_posts() {
-    posts(&job_1());
-    posts(&job_2());
+    posts(&job_1(), "job_1", 0x9be260dec8ce51f5);
+    posts(&job_2(), "job_2", 0x50ea33b8326114fe);
 }

@@ -372,8 +372,8 @@ pub(super) fn rapids(path: &Toolpath, cx: &VerifyContext, bodies: &[std::ops::Ra
         }
         if warns.len() > before && said.is_none() {
             let whose = whose(places, *n, *at);
-            // `None`: the reading of the uncut blocks, where a cut ahead does not end the hold at an edge (#10200).
-            let (top, way) = high.map_or((exact.stock_top_z, "the uncut block"), |h| (exact.stock_top_z.max(h), "it, or cut that stock ahead at each copy"));
+            // With an uncut block beside a copy a cut ahead need not end the hold, so no note offers it then.
+            let (top, way) = high.map_or((exact.stock_top_z, "the uncut block"), |h| if h.is_finite() { (exact.stock_top_z.max(h), "it") } else { (exact.stock_top_z, "it, or cut that stock ahead at each copy") });
             said = Some(format!("{whose}: a rapid goes into stock that stands there, up to Z{top:.3} at most, and not at the first place - raise the R plane or the Retract over {way}"));
         }
     }

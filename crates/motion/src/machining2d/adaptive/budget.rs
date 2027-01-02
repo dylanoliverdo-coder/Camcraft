@@ -30,6 +30,12 @@
 //!    are deterministic (never a wall clock): the same project plans, or
 //!    is refused, on every machine.
 //!
+//! 4. **After growing** (issue #9355), the chord pairs the microlift
+//!    plan reads for crossings (`lift_coarse`) are counted; past
+//!    [`PAIRS_MAX`] the plan is refused, by name. The pieces of a long
+//!    grown walk ride the same walls microns apart, so the pairs grow with
+//!    the square of the revolutions, and no growth law sees them.
+//!
 //! Laws 2 and 3 hold **each margin attempt on its own** (issue #1051;
 //! [`Work::attempt`]). The planner grows an area from a wall margin and,
 //! where the margin is spent before the fronts are done, grows it again
@@ -77,6 +83,11 @@ pub(super) const GEOM_MAX: u64 = 600_000;
 /// user's STEP bore, 2.6 k r over 1.1 M vertices - are law 2's alone.
 pub(super) const GEOM_LEN: f64 = 5_000.0;
 
+/// The chord pairs the microlift plan of one area may read for crossings
+/// (law 4) before the plan is refused: some ten seconds of reading.
+/// Calibration: `docs/decisions/9355-adaptive-crossing-budget.md`.
+pub(super) const PAIRS_MAX: u64 = 2_000_000_000;
+
 /// The growth plan's running work: revolution length (mm, law 2) and
 /// polygon vertices (law 3), summed over one margin attempt, and the
 /// law-3 limits it is held to ([`GEOM_MAX`], [`GEOM_LEN`]; a test lowers
@@ -87,11 +98,13 @@ pub(super) struct Work {
     verts: Cell<u64>,
     geom_max: u64,
     geom_len: f64,
+    pairs: Cell<u64>,
+    pairs_max: u64,
 }
 
 impl Default for Work {
     fn default() -> Self {
-        Self { len: Cell::new(0.0), verts: Cell::new(0), geom_max: GEOM_MAX, geom_len: GEOM_LEN }
+        Self { len: Cell::new(0.0), verts: Cell::new(0), geom_max: GEOM_MAX, geom_len: GEOM_LEN, pairs: Cell::new(0), pairs_max: PAIRS_MAX }
     }
 }
 
@@ -101,6 +114,35 @@ impl Work {
     #[cfg(test)]
     pub(super) fn with_limits(geom_max: u64, geom_len: f64) -> Self {
         Self { geom_max, geom_len, ..Self::default() }
+    }
+
+    /// A plan's work held to law 4 at `pairs_max` pairs (tests).
+    #[cfg(test)]
+    pub(super) fn with_pairs(pairs_max: u64) -> Self {
+        Self { pairs_max, ..Self::default() }
+    }
+
+    /// `n` more chord pairs were read for crossings (law 4); `false`: past
+    /// the limit.
+    pub(super) fn add_pairs(&self, n: u64) -> bool {
+        self.pairs.set(self.pairs.get().saturating_add(n));
+        self.pairs.get() <= self.pairs_max
+    }
+
+    /// The chord pairs read so far.
+    #[cfg(test)]
+    pub(super) fn pairs(&self) -> u64 {
+        self.pairs.get()
+    }
+
+    /// Why the plan is refused past law 4's limit; `None` within it.
+    pub(super) fn over_pairs(&self) -> Option<String> {
+        (self.pairs.get() > self.pairs_max).then(|| {
+            format!(
+                "is refused: checking its cuts for crossings ran past its planning budget - more than {} pairs of its chords lie side by side: too many revolutions along the same walls to plan in seconds",
+                self.pairs_max
+            )
+        })
     }
 
     /// A margin attempt begins: its work is counted from nothing (issue

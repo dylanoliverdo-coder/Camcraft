@@ -9,6 +9,15 @@
 
 use super::fields::*;
 
+/// The field of the feed `label`. It is stored per minute; what the program feeds per revolution at the speed of
+/// the page stands under it, as on a Drill.
+pub(super) fn feed_row(ui: &mut Ui, cx: &Cx<'_>, label: &str, feed: &mut f64) {
+    prop_row(ui, label, |ui| num_feed(ui, cx.u, feed));
+    if let Some(rpm) = cx.rpm.filter(|r| r.is_finite() && *r > 0.0) {
+        super::layout::result(ui, &format!("{} {}/rev", units::len(*feed / rpm, cx.u, 3), cx.u.suffix()));
+    }
+}
+
 pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut Cx<'_>) {
     let (u, tab, op_ctx) = (cx.u, cx.tab, cx.op_ctx);
     let _ = (u, tab, op_ctx);
@@ -52,8 +61,8 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
                 hint(ui, "the verify budget: the swept envelope is judged against the model within it");
             }
             if tab == SEC_FEEDS {
-                prop_row(ui, "Feed", |ui| num_feed(ui, u, feed));
-                prop_row(ui, "Plunge feed", |ui| num_feed(ui, u, plunge_feed));
+                feed_row(ui, cx, "Feed", feed);
+                feed_row(ui, cx, "Plunge feed", plunge_feed);
                 hint(ui, "the descent between rungs travels in air at the plunge feed");
             }
         }
@@ -109,8 +118,8 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
                 hint(ui, "the chord budget the silhouette and each rung's ride settle at, and the envelope the verdict measures - one number, both sides");
             }
             if tab == SEC_FEEDS {
-                prop_row(ui, "Feed", |ui| num_feed(ui, u, feed));
-                prop_row(ui, "Plunge feed", |ui| num_feed(ui, u, plunge_feed));
+                feed_row(ui, cx, "Feed", feed);
+                feed_row(ui, cx, "Plunge feed", plunge_feed);
                 hint(ui, "the radial lead onto each rung feeds at the plunge number; along the rung, at the feed");
             }
         }
@@ -154,8 +163,8 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
                 hint(ui, "the chord budget the ride settles at, and the envelope the verdict measures - the surface left stands within it");
             }
             if tab == SEC_FEEDS {
-                prop_row(ui, "Feed", |ui| num_feed(ui, u, feed));
-                prop_row(ui, "Plunge feed", |ui| num_feed(ui, u, plunge_feed));
+                feed_row(ui, cx, "Feed", feed);
+                feed_row(ui, cx, "Plunge feed", plunge_feed);
                 hint(ui, "the radial lead in and slide out feed at the plunge number; along the profile, at the feed");
             }
         }
@@ -210,7 +219,7 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
                 hint(ui, "the chord budget the band settles at, and the meridian the verdict measures the swept blade against");
             }
             if tab == SEC_FEEDS {
-                prop_row(ui, "Plunge feed", |ui| num_feed(ui, u, plunge_feed));
+                feed_row(ui, cx, "Plunge feed", plunge_feed);
                 hint(ui, "the blade's only feed is radial, at this number; the step from center to center and every retract travel rapid at the bar's widest radius - the Feed the parameter carries is inert here, so the page says nothing with it (the tool page's law, M5.2 C)");
             }
         }
@@ -256,7 +265,7 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
                 hint(ui, "the chord budget the band settles at, and the meridian the verdict measures - the groove left stands within it");
             }
             if tab == SEC_FEEDS {
-                prop_row(ui, "Plunge feed", |ui| num_feed(ui, u, plunge_feed));
+                feed_row(ui, cx, "Plunge feed", plunge_feed);
                 hint(ui, "one full-depth plunge at this feed per center, to the model's floor - everything else on this path is a rapid");
             }
         }
@@ -309,7 +318,7 @@ pub(super) fn fields(ui: &mut Ui, world: &World, params: &mut OpParams, cx: &mut
                 hint(ui, "how far the whole kerf stands off the parting plane, so the part keeps this much on its end face for a later facing pass; 0 puts the blade's flank on the plane");
             }
             if tab == SEC_FEEDS {
-                prop_row(ui, "Plunge feed", |ui| num_feed(ui, u, plunge_feed));
+                feed_row(ui, cx, "Plunge feed", plunge_feed);
                 hint(ui, "the ladder down the column plunges at this feed; every retract off the kerf is a rapid back to the clear radius at the same station");
             }
             // The bar feeder's signals (M5.2 G.2): they shape no

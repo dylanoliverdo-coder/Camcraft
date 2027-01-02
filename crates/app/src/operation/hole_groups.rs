@@ -159,7 +159,8 @@ fn document_tools(world: &World) -> Vec<(String, Tool)> {
 pub fn document_tap_diameters(world: &World) -> Vec<f64> {
     let mut out = Vec::new();
     for (_, t) in document_tools(world) {
-        if t.kind != ToolKind::Tap {
+        // #9464: a tap whose pitch is not set names no tapped hole.
+        if t.kind != ToolKind::Tap || t.pitch <= 0.0 {
             continue;
         }
         if let Ok(r) = cutting_radius(&t) {
@@ -192,7 +193,12 @@ pub fn detect_hole_groups(
     Ok(group_holes(&holes, &tap_dias))
 }
 
+/// How far `tool` is from tapping a hole of `hole_dia`. Without a pitch
+/// (#9464) no hole is its hole: the thread's minor diameter is not known.
 fn tap_match_distance(tool: &Tool, hole_dia: f64) -> f64 {
+    if tool.pitch <= 0.0 {
+        return f64::INFINITY;
+    }
     let mut best = f64::INFINITY;
     if let Ok(r) = cutting_radius(tool) {
         best = best.min((2.0 * r - hole_dia).abs());

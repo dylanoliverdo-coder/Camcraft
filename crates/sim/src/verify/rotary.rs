@@ -55,6 +55,19 @@
 //! - An edge of a mesh that is on top is read the same way, `c / 2` beside it:
 //!   up to `c / 2 x tan(e)` too small, where `e` is the angle of its side from
 //!   square to the ray. A declared round has no such edge.
+//! - The end of a round stock standing across the rotary axis is sampled at
+//!   cell centres and can read up to `c / 2` too small; the cell width `c`
+//!   also grows on a large stock (e.g. at R 150, 0.150 mm deep can read clear)
+//!   (#9989).
+//! - Each operation is judged from the whole setup stock; material removed by
+//!   an earlier operation (such as a rough ahead of a short-flute ball finish)
+//!   is not carried into the rotary field (#9989).
+//! - Enclosing-cylinder and cell-sampling bounds can hold rare clear slots on
+//!   the safe side (2 of 540 measured in #9989: e.g. R 10 shank r 2 flute 3.18,
+//!   R 30 shank r 2 flute 4).
+//!
+//! The flute against the part is the pass beside this one:
+//! [`super::rotary_flute`] (#7575).
 //!
 //! The field itself (cells, carve, conviction and the spot each
 //! conviction names) is [`super::rotary_field`].

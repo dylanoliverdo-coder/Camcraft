@@ -222,10 +222,9 @@ fn with_housing(state: &State, row: CheckRow) -> CheckRow {
     if !matches!(row.verdict, Verdict::Passed | Verdict::Partial) {
         return row;
     }
-    match camcraft_app::fixture_housing::housing_not_judged(&state.world) {
-        Some(line) => CheckRow { cause: format!("{} Note: {line}.", row.cause), ..row },
-        None => row,
-    }
+    // #10179: and the nose that no read put against the stock.
+    let lines = [camcraft_app::fixture_housing::housing_not_judged(&state.world), camcraft_app::operation::nose_not_judged(&state.world)];
+    lines.into_iter().flatten().fold(row, |row, line| CheckRow { cause: format!("{} Note: {line}.", row.cause), ..row })
 }
 
 /// The machine travel row: the machine's limit check over the program.

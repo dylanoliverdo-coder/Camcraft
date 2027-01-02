@@ -26,6 +26,7 @@ mod dxf;
 #[path = "agie_native/group.rs"]
 mod group;
 #[path = "agie_native/hold.rs"] mod hold;
+#[path = "agie_native/hold_separation.rs"] mod hold_separation;
 #[path = "agie_native/hold_writer.rs"] mod hold_writer;
 #[path = "agie_native/legacy_name.rs"]
 mod legacy_name;

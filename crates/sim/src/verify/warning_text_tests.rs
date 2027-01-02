@@ -1,6 +1,7 @@
 //! Tests of the wording in `warning_text`. Provenance: our own names for the verify laws.
 
 use super::*;
+use crate::verify::InTheWay;
 
 /// #9847: a way up that cannot be read does not ask for a larger clearance
 /// height, which does not help. It names what does.

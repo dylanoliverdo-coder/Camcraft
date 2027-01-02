@@ -17,6 +17,24 @@ use crate::viewport::View3D;
 use super::shell::VIEW3D_FORMAT;
 use super::world;
 
+pub(crate) use super::sheet_stand::say_sheet_stands;
+
+/// The eye, once: stored, or refused by name onto the lasting notice (#9589).
+pub(crate) fn land_stock_eye(
+    state: &mut State,
+    stock_eye: &mut Option<StockEye>,
+    landed: Option<Result<StockEye, String>>,
+) {
+    match landed {
+        Some(Ok(eye)) => *stock_eye = Some(eye),
+        Some(Err(err)) => {
+            diag_warn!("stock eye: {err} - the deviate sheet stands in");
+            say_sheet_stands(state, &err);
+        }
+        None => {}
+    }
+}
+
 /// Re-upload only what actually changed (the imgui shell's digest gate).
 /// #7688: each half of the scene has its own identity, so camera motion
 /// costs the overlay's lines and never the document's vertex buffers -
@@ -166,7 +184,7 @@ pub(crate) fn encode(
             Some(Ok(fv)) if !state.display.is_wireframe() => Some(fv),
             _ => None,
         };
-        match se.prepare(
+        let answer = se.prepare(
             device,
             queue,
             encoder,
@@ -183,12 +201,9 @@ pub(crate) fn encode(
                 dir: v.dir,
                 angle: v.angle,
             }),
-        ) {
-            Ok(t) => traced = t,
-            Err(err) => {
-                state.say_once(&format!("the cut stock cannot be drawn, the uncut stock shows: {err}"));
-            }
-        }
+        );
+        let asked = fv.is_some();
+        traced = super::sheet_stand::after_frame(state, asked, answer);
         // #3336: the eye took the layer frame but marches it on the CPU,
         // from a stock that lacks the layer's cut: the CPU playback runs.
         let held = state.field_view.as_ref().and_then(|r| r.as_ref().ok()).and_then(|fv| se.holds_on_gpu(fv));

@@ -30,6 +30,15 @@ pub(super) fn named<T, E: std::fmt::Display>(lead: &str, r: Result<T, E>) -> Res
     r.map_err(|e| refused(lead, &format!("is refused: {e}")))
 }
 
+/// The door of each V2 planner: refused in a program that is not CamCraft
+/// (`camcraft_pathkernel::host`). It stands first in each `pub fn .._v2`
+/// that gives a path, because a route can make its moves without a part of
+/// the kernel (the islands of a pocket). `path_kernel_host` in
+/// `camcraft-app` reads that no planner is without it.
+pub(super) fn camcraft_only(lead: &str) -> Result<(), GenError> {
+    named(lead, camcraft_pathkernel::host::check())
+}
+
 /// The material before each level is solid: the planner credits no cut of
 /// an earlier operation, so it never reads a load low.
 pub(super) struct Solid;

@@ -260,8 +260,9 @@ fn the_page_says_it_and_the_suggestion_helps() {
     assert_eq!(recipe::line(&d.w, &d.op().1, d.op().2, &d.tool()), "Mild steel \u{b7} nobody gave the feed");
     d.h.execute(&d.w, ApplyCuttingData::own(&d.w, "Op").expect("use"));
     // The suggestion has no plunge feed, so that one is still for the user.
-    let said = warning(&d).expect("the plunge feed").text();
-    assert_eq!(said, format!("{}. It plunges at F300 now.", OF_THE_TOOL.replace("Op: the", "The").replace("the feed and the plunge", "the plunge")));
+    let left = warning(&d).expect("the plunge feed");
+    assert_eq!(left.remedy, recipe::Remedy::TypeFeed);
+    assert_eq!(left.text(), format!("{}. It plunges at F300 now.", OF_THE_TOOL.replace("Op: the", "The").replace("the feed and the plunge", "the plunge")));
     change(&mut d, &json!({ "plunge_feed": 5.0 }));
     assert!(warning(&d).is_none() && program(&mut d).is_ok());
     // The row that "Save in the tool" writes, and a row that is under the limit too.

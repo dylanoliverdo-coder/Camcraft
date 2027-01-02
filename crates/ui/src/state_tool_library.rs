@@ -77,9 +77,13 @@ impl State {
                 camcraft_app::data_dir::check_written_size(path, out.text.len(), limit)
                     .and_then(|()| std::fs::write(path, &out.text))
                     .map_err(|e| e.to_string())
+                    .map(|()| out.notes)
             });
         match written {
-            Ok(()) => *self.status = format!("tool library written to {}", path.display()),
+            Ok(notes) => {
+                let said: String = notes.iter().map(|n| format!("; {n}")).collect();
+                *self.status = format!("tool library written to {}{said}", path.display());
+            }
             Err(err) => self.refuse(ErrorScope::Tool, format!("tool library not exported: {err}")),
         }
     }
@@ -88,7 +92,8 @@ impl State {
         let planned = camcraft_app::data_dir::read_bounded_text(path, camcraft_app::data_dir::MAX_LIBRARY_BYTES)
             .map_err(|e| e.to_string())
             .and_then(|text| tool_table::parse_import_for(&self.world, &text, path, None, None))
-            .and_then(|(_, lib)| {
+            .and_then(|(format, lib)| {
+                let notes = tool_table::import_notes(format, &lib);
                 ImportTools::with_number_options(
                     &self.world,
                     lib,
@@ -97,14 +102,17 @@ impl State {
                     self.keep_tool_numbers,
                     false,
                 )
+                .map(|import| import.with_notes(notes))
                 .map_err(|e| e.to_string())
             });
         match planned {
             Ok(command) => {
                 let summary = command.report().summary();
+                let guessed = command.report().guessed_angles.clone();
                 self.history.execute(&self.world, command);
                 self.doc_version += 1;
                 *self.status = summary;
+                self.warn_guessed_angles(&guessed);
             }
             Err(err) => self.refuse(ErrorScope::Tool, format!("tool library not imported: {err}")),
         }

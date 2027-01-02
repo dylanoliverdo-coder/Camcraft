@@ -13,7 +13,8 @@
 //! whose rate the machine does not state can be at any place while the others
 //! move, so each such place is read ([`turn_ways`]). A turn that cannot be
 //! read to its end is refused. Each way is read on the uncut field of the
-//! rotary law: nothing is cut before the first rapid.
+//! rotary law: nothing is cut before the first rapid. [`FirstTurnProof`] is the
+//! other reading: planes about the work that prove a turn clear (#10108).
 //!
 //! Provenance: the rapid of ISO 6983 (G00: the path between the ends is not
 //! stated by the standard, each axis can go at its own rate), and Rodrigues'
@@ -28,6 +29,11 @@ use super::rotary::{lerp, pose, RotaryAxis, RotaryLaw, MAX_SAMPLES};
 use super::rotary_field::Field;
 use super::rotary_geom::{add_s, cross, dot, p3, shapes, sub, unit, V3};
 use super::RoundBar;
+
+#[path = "rotary_first_hull.rs"]
+mod hull;
+use hull::{halves, span, Hull};
+pub use hull::FirstTurnProof;
 
 /// The largest turn between two samples, degrees (the letters' law too).
 const TURN_STEP: f64 = 2.0;
@@ -145,6 +151,16 @@ pub fn turn_ways(travel: [f64; 3], rates: [Option<f64>; 3]) -> Vec<TurnWay> {
 /// declared round stands for, which is read in place of the mesh (#9852).
 type Stock<'a> = (Option<&'a [Triangle]>, Option<RoundBar>);
 
+/// Why a turn is not judged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unread {
+    /// The first pose, or the time that an axis needs, is not a number.
+    NotKnown,
+    /// An axis has no stated rapid rate, and the places that the axes can be at
+    /// are more than are read.
+    TooManyPlaces,
+}
+
 /// Why the reading of a way stopped before its end.
 enum Stop {
     /// The reader has what it needs.
@@ -163,6 +179,8 @@ struct Reach {
     ends: (f64, f64),
     atoms: Vec<Atom>,
     pilot: f64,
+    /// The planes about the work: a place in front of one is not looked up.
+    hull: Option<Hull>,
     /// The way from the tip to the farthest point of the tool.
     far: f64,
     step: f64,
@@ -182,7 +200,18 @@ impl Reach {
         let ends = spans.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (a, b)| (lo.min(a), hi.max(b)));
         let far = atoms.iter().map(|a| a.z1.hypot(a.rho_peak(a.z0, a.z1))).fold(0.0, f64::max);
         let known = !atoms.is_empty() && ends.0 <= ends.1 && far.is_finite() && step.is_finite() && step > 0.0;
-        known.then(|| Self { origin, dir, round, ends, atoms, pilot: cutter.pilot_band(), far, step })
+        known.then(|| Self { origin, dir, round, ends, atoms, pilot: cutter.pilot_band(), hull: None, far, step })
+    }
+
+    fn with_hull(self, stock: Stock<'_>, part: &[Triangle]) -> Self {
+        let axis = [self.ends.0, self.ends.1].map(|v| add_s(self.origin, self.dir, v));
+        Self { hull: Hull::of(axis, self.dir, stock, part), ..self }
+    }
+
+    /// The most that a point of the tool moves over the travel of each axis, mm.
+    fn travel(&self, turn: &FirstTurn) -> [f64; 3] {
+        let swing = turn.joints.map(|deg| self.far * deg.to_radians().abs());
+        [(turn.to.z - turn.from_z).abs(), swing[0], swing[1]]
     }
 
     /// The way from the tool to the cylinder of the work, mm. It is never more
@@ -205,7 +234,7 @@ impl Reach {
     }
 
     /// Gives `found` each place of `way` with the tool in the cylinder of the
-    /// work, until it says that it has what it needs.
+    /// work and not in front of a plane, until it says that it has what it needs.
     fn read(&self, turn: &FirstTurn, way: &TurnWay, found: &mut dyn FnMut(Point3, V3) -> bool) -> Result<(), Stop> {
         match way {
             TurnWay::Stops(stops) => self.along(turn, stops, found),
@@ -223,7 +252,7 @@ impl Reach {
             for k in 0..=n {
                 let s = k as f64 / n as f64;
                 let (tip, axis) = turn.place([0, 1, 2].map(|i| from[i] + (to[i] - from[i]) * s));
-                if self.gap(tip, axis) <= 0.0 && found(tip, axis) {
+                if self.gap(tip, axis) <= 0.0 && !self.apart(tip, axis) && found(tip, axis) {
                     return Err(Stop::Found);
                 }
             }
@@ -235,12 +264,7 @@ impl Reach {
     /// [`TurnWay::Within`], the large parts first: each is halved until the tool
     /// cannot get to the work in it, or until one place stands for it.
     fn within(&self, turn: &FirstTurn, times: &[Option<f64>; 3], found: &mut dyn FnMut(Point3, V3) -> bool) -> Result<(), Stop> {
-        let last = times.iter().flatten().copied().fold(0.0, f64::max);
-        // The fraction of each axis that is not stated, then the time of the others.
-        let at = |p: &[f64; 4]| [0, 1, 2].map(|k| times[k].map_or(p[k], |own| if own > 0.0 { (p[3] * last / own).min(1.0) } else { 1.0 }));
-        // The most that a point of the tool moves over the travel of each axis.
-        let swing = turn.joints.map(|deg| self.far * deg.to_radians().abs());
-        let travel = [(turn.to.z - turn.from_z).abs(), swing[0], swing[1]];
+        let travel = self.travel(turn);
         let mut parts = std::collections::VecDeque::from([([0.0; 4], [1.0; 4])]);
         let mut places = 0usize;
         while let Some((lo, hi)) = parts.pop_front() {
@@ -248,30 +272,21 @@ impl Reach {
             if places > MOST_PLACES {
                 return Err(Stop::TooMany);
             }
-            let mid: [f64; 4] = [0, 1, 2, 3].map(|i| f64::midpoint(lo[i], hi[i]));
-            let (a, m, b) = (at(&lo), at(&mid), at(&hi));
-            let (tip, axis) = turn.place(m);
-            let moved = [0, 1, 2].map(|k| (b[k] - m[k]).max(m[k] - a[k]) * travel[k]);
+            let (at, by) = span(times, &lo, &hi);
+            let (tip, axis) = turn.place(at);
+            let moved = [0, 1, 2].map(|k| by[k] * travel[k]);
             let most: f64 = moved.iter().sum();
             let gap = self.gap(tip, axis);
             if gap > most {
                 continue;
             }
-            if gap <= 0.0 && found(tip, axis) {
+            if gap <= 0.0 && !self.apart(tip, axis) && found(tip, axis) {
                 return Err(Stop::Found);
             }
             if most <= PLACE {
                 continue;
             }
-            // Halve what moves the tool most.
-            let mut by = [0.0; 4];
-            for k in 0..3 {
-                by[if times[k].is_none() { k } else { 3 }] += moved[k];
-            }
-            let cut = (0..4).max_by(|x, y| by[*x].total_cmp(&by[*y])).unwrap_or(3);
-            let (mut under, mut over) = (hi, lo);
-            (under[cut], over[cut]) = (mid[cut], mid[cut]);
-            parts.extend([(lo, under), (over, hi)]);
+            parts.extend(halves(times, lo, hi, moved));
         }
         Ok(())
     }
@@ -309,7 +324,7 @@ impl FirstTurnLaw {
             return Err("its tool has no shape to judge");
         }
         let field = Field::build(ax, stock.0, stock.1, part, law.cell).ok_or(NO_WORK)?;
-        let reach = Reach::new(ax, stock, part, cutter, law.step).ok_or(NO_WORK)?;
+        let reach = Reach::new(ax, stock, part, cutter, law.step).ok_or(NO_WORK)?.with_hull(stock, part);
         Ok(Self { field, reach, law: *law })
     }
 
@@ -318,11 +333,10 @@ impl FirstTurnLaw {
     /// clear.
     ///
     /// # Errors
-    /// The turn is not finite, or it has too many places to read: the caller
-    /// refuses, never passes.
-    pub fn strikes(&self, turn: &FirstTurn, ways: &[TurnWay]) -> Result<Option<bool>, &'static str> {
+    /// The turn cannot be read to its end: the caller refuses, never passes.
+    pub fn strikes(&self, turn: &FirstTurn, ways: &[TurnWay]) -> Result<Option<bool>, Unread> {
         if !readable(turn, ways) {
-            return Err("its first pose, or the time that an axis needs, is not known");
+            return Err(Unread::NotKnown);
         }
         let mut struck = None;
         for way in ways {
@@ -340,7 +354,7 @@ impl FirstTurnLaw {
             match read {
                 Ok(()) => {}
                 Err(Stop::Found) => return Ok(struck),
-                Err(Stop::TooMany) => return Err("the machine does not state the rapid rate of each axis, and the turn has too many places to read"),
+                Err(Stop::TooMany) => return Err(Unread::TooManyPlaces),
             }
         }
         Ok(struck)

@@ -208,6 +208,7 @@ fn post_per_op_with(
     extra: Option<&BTreeMap<String, OptionValue>>,
     script: impl Fn(&str) -> Option<Script>,
 ) -> Result<Vec<PostedFile>, Refusal> {
+    let _fresh = crate::looked_up::fresh();
     if mode != PerOpMode::Hold && !dir.is_dir() {
         return Err(format!("{} is not a folder", dir.display()).into());
     }

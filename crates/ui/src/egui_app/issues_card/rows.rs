@@ -327,7 +327,7 @@ fn no_program_row(w: &flecs_ecs::prelude::World) -> Option<IssueRow> {
 /// Every open issue of the document: what stops the post first, then the
 /// failed actions, the reviews and the notes; program order inside each.
 pub(crate) fn collect(state: &State) -> Vec<IssueRow> {
-    let w = &state.world;
+    let (w, _frame) = (&state.world, camcraft_app::looked_up::frame());
     let mut out = Vec::new();
     out.extend(refusal_row(state));
     out.extend(import_row(state));

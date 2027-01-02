@@ -224,6 +224,7 @@ pub fn adaptive_v2(
     walls: &Region,
     corner_relief: &CornerRelief,
 ) -> Result<Toolpath, GenError> {
+    crate::machining2d::v2_shared::camcraft_only(V2_ADAPTIVE)?;
     match method {
         AdaptiveMethod::Spiral => {}
         // `recipe_trochoidal` holds no lift between its strokes, no finish

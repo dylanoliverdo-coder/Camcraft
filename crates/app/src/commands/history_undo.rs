@@ -17,6 +17,7 @@ impl History {
 
     /// Attempt one inverse, leaving both stacks intact on refusal.
     pub fn try_undo(&mut self, world: &World) -> Result<bool, &'static str> {
+        let _fresh = crate::looked_up::fresh();
         if let Some(why) = self.undo_refusal(1) {
             return Err(why);
         }
@@ -36,6 +37,7 @@ impl History {
     }
 
     pub fn redo(&mut self, world: &World) -> bool {
+        let _fresh = crate::looked_up::fresh();
         match self.redo.pop() {
             Some(command) => {
                 command.command.apply(world);

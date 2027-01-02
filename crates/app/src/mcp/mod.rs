@@ -287,7 +287,7 @@ impl Server {
     /// One JSON-RPC message. Requests (with an `id`) get a response;
     /// notifications (no `id`) get none, as the spec requires.
     pub fn handle(&mut self, msg: &Value) -> Option<Value> {
-        let Value::Object(obj) = msg else {
+        let _fresh = crate::looked_up::fresh(); let Value::Object(obj) = msg else {
             // Batches left the protocol at 2025-06-18; a bare array or
             // scalar is an invalid request, answered once.
             return Some(rpc_error(Value::Null, INVALID_REQUEST, "a single JSON-RPC object was expected"));

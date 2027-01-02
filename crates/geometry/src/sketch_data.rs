@@ -18,9 +18,10 @@ use crate::drawing::{
 };
 use crate::geo2d::Point2;
 use crate::sketch_chains::{
-    ChainError, ChainOptions, DEFAULT_JOIN_TOLERANCE, SketchChains, chain,
+    ChainError, ChainId, ChainOptions, DEFAULT_JOIN_TOLERANCE, SketchChains, chain,
 };
-use std::collections::BTreeSet;
+use crate::sketch_hatch::{self, HatchDoubt};
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
@@ -89,6 +90,7 @@ pub struct SketchData {
     chains: SketchChains,
     summary: ImportSummary,
     skipped_total: usize,
+    hatch_doubts: BTreeMap<ChainId, HatchDoubt>,
 }
 
 impl SketchData {
@@ -128,7 +130,8 @@ impl SketchData {
             stated: doc.units,
             applied,
         };
-        Self::from_parts(primitives, layers, units, join_tolerance, doc.summary)
+        let summary = sketch_hatch::scaled(doc.summary, k);
+        Self::from_parts(primitives, layers, units, join_tolerance, summary)
     }
 
     /// Build from stored parts (the project file): `primitives` are in millimetres. The
@@ -153,6 +156,7 @@ impl SketchData {
             .chain(primitives.iter().map(|p| p.layer.clone()))
             .collect();
         Ok(SketchData {
+            hatch_doubts: sketch_hatch::doubts(&summary.hatches, &chains, join_tolerance),
             primitive_signature: primitive_signature(&primitives),
             primitives,
             layers: names.into_iter().collect(),
@@ -197,6 +201,11 @@ impl SketchData {
         &self.summary
     }
 
+    /// Why a skipped HATCH makes the role of the closed chain `id` not sure (#10168).
+    pub fn hatch_doubt(&self, id: ChainId) -> Option<&HatchDoubt> {
+        self.hatch_doubts.get(&id)
+    }
+
     /// The skipped count, checked before this sketch was constructed.
     pub fn skipped_total(&self) -> usize {
         self.skipped_total
@@ -220,7 +229,8 @@ fn checked_summary(summary: &ImportSummary) -> Result<usize, SketchError> {
         Some(total)
             if summary.entities <= limits.max_entities
                 && summary.vertices <= limits.max_vertices
-                && total <= limits.max_entities =>
+                && total <= limits.max_entities
+                && sketch_hatch::usable(&summary.hatches) =>
         {
             Ok(total)
         }

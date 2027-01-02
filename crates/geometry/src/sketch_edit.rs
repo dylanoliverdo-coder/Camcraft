@@ -11,9 +11,10 @@
 //! always the chains of its primitives. An edit that would change which primitives form which
 //! chain is refused by name. This module has no file I/O and no application state.
 
-use crate::drawing::{ImportSummary, LayeredEntity as LayeredPrimitive};
+use crate::drawing::{ImportSummary, LayeredEntity as LayeredPrimitive, SkippedHatch};
 use crate::sketch_chains::{ChainError, ChainId, ClosedChain, SketchChainRef, SketchChains};
 use crate::sketch_data::{SketchData, SketchError};
+use crate::sketch_hatch::HatchFault;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The longest layer name, in characters (the limit of a DXF symbol name).
@@ -172,10 +173,24 @@ fn root_of<'a>(
     Err(SketchEditError::Inconsistent)
 }
 
+/// The hatches that make the role of a chain with one of the primitives `part` not sure.
+fn hatches_of(data: &SketchData, part: &[usize]) -> Vec<SkippedHatch> {
+    if data.summary().hatches.is_empty() {
+        return Vec::new();
+    }
+    let here = |c: &&ClosedChain| c.segments.iter().any(|s| part.binary_search(&s.primitive).is_ok());
+    let doubts: Vec<_> = data.chains().closed.iter().filter(here).filter_map(|c| data.hatch_doubt(c.id)).collect();
+    // Without an answer for each hatch, or with one from several together, the part keeps them all.
+    let all = doubts.iter().any(|d| matches!(d.why, HatchFault::TooComplex | HatchFault::Round { .. }));
+    let keeps = |i: usize| all || doubts.iter().any(|d| d.hatch == i);
+    data.summary().hatches.iter().enumerate().filter(|(i, _)| keeps(*i)).map(|(_, h)| h.clone()).collect()
+}
+
 /// Split a drawing of several parts: one drawing for each top-level closed loop, with every
 /// loop that lies in it (its holes, the islands in them, on any layer). The parts keep their
 /// coordinates, layers, units and join tolerance, and are ordered by where their top-level
-/// loop starts (x, then y). The import summary is the first drawing's, so a part has none.
+/// loop starts (x, then y). The import summary is the first drawing's, so a part has none, but it
+/// keeps each skipped HATCH that makes a side in the part not sure.
 ///
 /// # Errors
 /// A drawing with primitives that form no chain, with an open chain, with loops that cross or
@@ -228,7 +243,7 @@ pub fn split_parts(data: &SketchData) -> Result<Vec<SketchData>, SketchEditError
             Vec::new(),
             data.units(),
             Some(data.join_tolerance()),
-            ImportSummary::default(),
+            ImportSummary { hatches: hatches_of(data, &indices), ..Default::default() },
         )?;
         parts.push(part);
     }

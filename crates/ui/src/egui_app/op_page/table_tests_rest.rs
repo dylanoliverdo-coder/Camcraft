@@ -142,3 +142,20 @@ fn an_adaptive_pocket_reads_by_its_own_name() {
     let line = super::super::super::summary::pocket_passes(&state);
     assert!(line.starts_with("Adaptive"), "{line}");
 }
+
+/// #3325 rework: the Pocket's folded Leads line says "start picked" once
+/// a start point is stored, as the other region kinds' lines say.
+#[test]
+fn a_pocket_with_a_start_pick_says_picked() {
+    let mut params = seed_params(OpType::Pocket.ordinal());
+    let OpParams::Pocket { picks, .. } = &mut params else { panic!("the seed of a Pocket is a Pocket") };
+    picks.start = vec![camcraft_app::path_picks::PathPick::xy(camcraft_app::geo2d::Point2::new(10.0, 10.0))];
+    let mut state = crate::state::State::new();
+    state.op_ui.params = params;
+    let line = super::super::super::summary::pocket_leads(&state);
+    assert!(line.ends_with("start picked"), "{line}");
+    let mut plain = crate::state::State::new();
+    plain.op_ui.params = seed_params(OpType::Pocket.ordinal());
+    let plain_line = super::super::super::summary::pocket_leads(&plain);
+    assert!(plain_line.ends_with("start automatic"), "{plain_line}");
+}

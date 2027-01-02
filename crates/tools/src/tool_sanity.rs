@@ -37,22 +37,22 @@ impl Tool {
 
     /// Project load may hold a dovetail that passes this check and fails
     /// [`Self::why_not_sane`] on the corner radius limit or arc fit.
-    /// #7153: it also holds a thread mill whose pitch is not set (a
-    /// controller table without a pitch column landed it so); the
-    /// operation that uses the mill asks for the pitch.
+    /// #7153, #9464: it also holds a thread mill or a tap whose pitch is
+    /// not set (a controller table without a pitch column landed it so);
+    /// an operation that uses the tool is refused until it is stated.
     /// #8054: it also holds a diameter outside the range of the tool's
     /// indexable body ([`Self::indexable_diameter_refusal`]).
     #[must_use]
     pub fn why_not_sane_for_project_load(&self) -> Option<String> {
-        let pitch_unset = matches!(self.kind, ToolKind::ThreadMill | ToolKind::ThreadMillSingle) && self.pitch == 0.0;
+        let pitch_unset = matches!(self.kind, ToolKind::ThreadMill | ToolKind::ThreadMillSingle | ToolKind::Tap) && self.pitch == 0.0;
         self.sanity_refusal(self.kind == ToolKind::Dovetail, pitch_unset)
     }
 
     /// #7153: a source without a pitch column (the PathPilot table)
-    /// states no pitch, so a thread mill imports with its pitch not set.
-    /// This check holds the pitch rules of a thread mill and runs every
-    /// other rule, the form angle first: the operation that uses the
-    /// mill asks for the pitch, and refuses by name until it is stated.
+    /// states no pitch, so a thread mill, and since #9464 a tap, imports
+    /// with its pitch not set. This check holds their pitch rules and runs
+    /// every other rule, the form angle first: an operation that uses the
+    /// tool is refused by name until the pitch is stated.
     /// The source that can state a pitch keeps [`Self::why_not_sane`].
     #[must_use]
     pub fn why_not_sane_with_the_pitch_unknown(&self) -> Option<String> {
@@ -180,7 +180,7 @@ impl Tool {
             // A point that cannot self-center is not a drill, and a tap
             // with no thread pitch has no feed the cycle could derive.
             ToolKind::Drill if a <= 60.0 => Some(format!("a drill's tip angle {a} degrees must be over 60")),
-            ToolKind::Tap if self.pitch <= 0.0 => Some(format!("a tap's thread pitch {} mm must be over 0", self.pitch)),
+            ToolKind::Tap if self.pitch <= 0.0 && !pitch_unknown => Some(format!("a tap's thread pitch {} mm must be over 0", self.pitch)),
             // An insert with no nose is a mathematical point, and a
             // nose wider than half the shank is no insert body's.
             ToolKind::Turning if !(r > 0.0 && r <= d * 0.5) => {
@@ -334,6 +334,9 @@ impl TurningData {
 #[cfg(test)]
 #[path = "tool_sanity_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "tool_sanity_tap_tests.rs"]
+mod tap_tests;
 
 #[cfg(test)]
 #[path = "tool_sanity_groove_tests.rs"]

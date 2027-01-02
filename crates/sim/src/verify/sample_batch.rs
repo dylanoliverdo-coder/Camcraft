@@ -2,7 +2,6 @@
 
 use super::band_read::{self, Slot};
 use super::disc_index::{Disc, DiscIndex};
-use super::laws::boundary_samples;
 use super::reach::ReachStats;
 use super::reach_points::{reach_cut, reach_points, reach_step};
 use super::rest::Rest;
@@ -120,7 +119,7 @@ pub(super) fn judge(
         cell,
     );
     // Plane counters land after the closure: it writes `sample_tests` on `stats`.
-    let (slices, max_raw, raw_sum) = for_each_grid(cx, rest, &mut |samples| {
+    let (slices, max_raw, raw_sum) = super::rest::ahead::for_each_grid(cx, rest, &mut |samples| {
         if rest.law_failed() {
             return;
         }
@@ -194,62 +193,6 @@ pub(super) fn judge(
             rest.hidden_in_cover(bx, h, probes, heights, upto, &columns)
         },
     ));
-}
-
-/// Region and stock first, then each distinct cut plane on its own.
-/// An empty plane still counts, as the old loop did.
-fn for_each_grid(
-    cx: &VerifyContext,
-    rest: &Rest,
-    each: &mut dyn FnMut(&[Point2]),
-) -> (usize, usize, usize) {
-    let mut max_raw = 0usize;
-    let mut raw_sum = 0usize;
-    let mut base = boundary_samples(cx.region);
-    if let Some(s) = cx.stock {
-        base.extend(boundary_samples(s));
-    }
-    emit(&base, &mut max_raw, &mut raw_sum, each);
-    let Some(facets) = cx.model else {
-        return (0, max_raw, raw_sum);
-    };
-    let mut zs: Vec<(u64, usize)> = rest.cut().iter().map(|c| (c.2.to_bits(), c.3)).collect();
-    zs.sort_unstable();
-    zs.dedup_by_key(|p| p.0);
-    let mut slices = 0usize;
-    for (k, at) in zs {
-        // #7121: a stopped job ends here, one plane at most after its stop.
-        if crate::stop::requested() || rest.law_failed() {
-            break;
-        }
-        slices += 1;
-        let z = f64::from_bits(k);
-        if !z.is_finite() {
-            continue;
-        }
-        let Some(s) = rest.reach_slice(facets, z, at) else {
-            break;
-        };
-        let raw = boundary_samples(s.region());
-        emit(&raw, &mut max_raw, &mut raw_sum, each);
-    }
-    (slices, max_raw, raw_sum)
-}
-
-fn emit(raw: &[Point2], max_raw: &mut usize, raw_sum: &mut usize, each: &mut dyn FnMut(&[Point2])) {
-    if raw.is_empty() {
-        return;
-    }
-    *max_raw = (*max_raw).max(raw.len());
-    *raw_sum = raw_sum.saturating_add(raw.len());
-    // The same first-seen bit dedup as one `SampleGrid`: a repeat cannot move a max.
-    let mut seen = std::collections::HashSet::with_capacity(raw.len());
-    let samples: Vec<Point2> = raw
-        .iter()
-        .copied()
-        .filter(|q| seen.insert((q.x.to_bits(), q.y.to_bits())))
-        .collect();
-    each(&samples);
 }
 
 pub(super) fn band_column(

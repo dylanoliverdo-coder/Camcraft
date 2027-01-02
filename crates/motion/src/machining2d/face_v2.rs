@@ -152,6 +152,7 @@ fn assembly(job: &FaceV2Job<'_>, zs: &[f64], stock_top: f64) -> Result<(), GenEr
 /// joined in the air; the last level is the exact Cut Z. Refused, never
 /// cut in part, when anything cannot be proved.
 pub fn face_v2(p: &FaceParams, job: &FaceV2Job<'_>) -> Result<Toolpath, GenError> {
+    crate::machining2d::v2_shared::camcraft_only(V2_FACE)?;
     p.validate()?;
     supported(p)?;
     let Some(stock_top) = p.stock_top else { return Err(refuse("cannot prove the remaining stock top under the complete tool sweep")) };

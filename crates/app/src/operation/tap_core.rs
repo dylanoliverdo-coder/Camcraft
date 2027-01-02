@@ -1,9 +1,10 @@
 //! Issue #266 (and #6125, a tap drill paired with its thread): a tap's feed moves judged at its thread's core - generate's re-reading of the cutting laws' `Gouge` convictions with `tool_law::cutting_radius` (ISO 724 basic minor diameter); our own reading of tapping practice (a tap rides a hole drilled at tap-drill size and cuts only the thread band), no vendor material consulted.
 
 use crate::drilling::CycleChoice;
+use crate::geometry::Triangle;
 use crate::operation::OpParams;
 use crate::tools::{Tool, ToolKind};
-use crate::verify::Warning;
+use crate::verify::{TappedHole, Warning, inside_the_tapped_wall};
 
 /// The tool a tap's cutting moves are judged as: `tool` with its
 /// diameter cut to its thread's minor (core) diameter, or `None` when
@@ -101,6 +102,154 @@ pub(super) fn acquit(
             warns.push(w);
         }
     }
+}
+
+/// #10189: whether an operation is a tap whose verdict reads its own wall.
+pub(super) fn has_own_wall(tool: &Tool, params: &OpParams) -> bool {
+    tool.kind == ToolKind::Tap && core_tool(tool, params, None).is_some()
+}
+
+/// #10189: put back each `Gouge` that a tap makes, at its full diameter, in
+/// metal that its thread does not own: a facet that stands nearer the axis
+/// than the wall of the tapped hole (a smaller lower hole of a stepped one;
+/// [`crate::verify::inside_the_tapped_wall`]). [`acquit`] reads the core over
+/// the whole part, and a core that fits the smaller hole hides that cut.
+///
+/// `model` is each body that can draw the hole, `judged` each one that the
+/// solid law read, and `judge` runs that law with the full tap on the facets
+/// it is handed. `path` is in their frame. Nothing happens for a tool that has no core reading.
+pub(super) fn keep_past_own_wall(
+    warns: &mut Vec<Warning>,
+    tool: &Tool,
+    params: &OpParams,
+    path: &crate::cl::Toolpath,
+    model: &[&[Triangle]],
+    judged: &[&[Triangle]],
+    judge: impl FnOnce(&[Triangle]) -> Vec<Warning>,
+) {
+    if !has_own_wall(tool, params) {
+        return;
+    }
+    let holes = tapped_holes(tool, params, path);
+    let inside: Vec<Triangle> = judged.iter().flat_map(|f| inside_the_tapped_wall(&holes, model, f)).collect();
+    if inside.is_empty() {
+        return;
+    }
+    for w in judge(&inside) {
+        if matches!(w, Warning::Gouge { .. }) && !warns.contains(&w) {
+            warns.push(w);
+        }
+    }
+}
+
+/// The holes of a tap as its wall law reads them. `path` is in their frame.
+fn tapped_holes(tool: &Tool, params: &OpParams, path: &crate::cl::Toolpath) -> Vec<TappedHole> {
+    let OpParams::Drill { holes, .. } = params else { return Vec::new() };
+    let deepest = |h: &crate::drilling::Hole| {
+        let here = path.moves.iter().filter(|m| (m.to.x - h.xy.x).hypot(m.to.y - h.xy.y) <= super::tap_pair::PAIR_AXIS_TOL);
+        here.map(|m| m.to.z).reduce(f64::min).unwrap_or(h.floor_z)
+    };
+    holes
+        .iter()
+        .map(|h| TappedHole {
+            xy: [h.xy.x, h.xy.y],
+            radius: h.radius,
+            thread_radius: tool.diameter / 2.0,
+            entry_z: h.entry_z,
+            floor_z: h.floor_z,
+            bottom_z: deepest(h),
+        })
+        .collect()
+}
+
+/// The ways round of a tap that cuts past its own wall (#10189), for the first
+/// of its holes with metal in it. The diameter is the narrowest place that the
+/// tap passes: a record with it names that place as the tapped hole, so the job
+/// posts. It is said only where the core of the tap fits there.
+fn ways(tool: &Tool, params: &OpParams, path: &crate::cl::Toolpath, model: &[&[Triangle]]) -> String {
+    const STOP: &str = " - a tap cuts its thread in one hole only: stop it above a smaller hole on the same axis";
+    let holes = tapped_holes(tool, params, path);
+    let cut = holes.iter().find(|h| model.iter().any(|m| !inside_the_tapped_wall(&[**h], model, m).is_empty()));
+    let width = cut.and_then(|h| crate::verify::narrowest_width(h, model));
+    match (width, core_tool(tool, params, None)) {
+        (Some(d), Some(core)) if d >= core.diameter => format!(
+            "{STOP}, or set the diameter of the hole to its drill size if the smaller hole is the one to tap: \
+             the narrowest place that the tap passes is {d:.2} mm wide"
+        ),
+        _ => STOP.to_owned(),
+    }
+}
+
+/// The bodies of a job in its own frame, as a generation judges them: the source
+/// where it is a part (the stock draws no hole, and its top is over each one),
+/// the kept parts and the neighbours.
+fn bodies(job: &super::GenJob) -> [Vec<Triangle>; 3] {
+    use super::generate::{DepthLaw, depth_law_of};
+    let local = |f: &[Triangle]| job.frame.as_ref().map_or_else(|| f.to_vec(), |frame| frame.local_facets(f));
+    let part = depth_law_of(&job.params, &job.src, job.part_solid) == DepthLaw::Contain;
+    [if part { local(&job.material.facets) } else { Vec::new() }, local(&job.keep_parts), local(&job.neighbour_parts)]
+}
+
+/// #10189: [`keep_past_own_wall`] at the post, on the bodies as they stand
+/// now. The own wall is read from the bodies that a generation reads (the
+/// source, the kept parts and the neighbours), and each body that a
+/// generation judges is judged: a body that comes, moves or goes can change
+/// which wall is the tap's own, also for the source. So the post and a new
+/// generation give one verdict. `path` is in the frame of the job, and
+/// `upright` says that its move numbers are those of the posted path.
+pub(super) fn own_wall_problem(
+    world: &flecs_ecs::prelude::World,
+    (name, op): (&str, &crate::operation::Operation),
+    job: &super::GenJob,
+    path: &crate::cl::Toolpath,
+    cutter: &crate::verify::Cutter,
+    upright: bool,
+) -> Option<String> {
+    use super::generate::{DepthLaw, contain_into, stock_to_leave_of};
+    use super::keep_law;
+    if !has_own_wall(&job.tool, &job.params) {
+        return None;
+    }
+    let local = |f: &[Triangle]| job.frame.as_ref().map_or_else(|| f.to_vec(), |frame| frame.local_facets(f));
+    let [source, kept, beside] = bodies(job);
+    let model: [&[Triangle]; 3] = [&source, &kept, &beside];
+    let stl = stock_to_leave_of(&job.params).max(0.0);
+    let cut = |judged: &[&[Triangle]]| {
+        let mut warns = Vec::new();
+        keep_past_own_wall(&mut warns, &job.tool, &job.params, path, &model, judged, |inside| {
+            let mut w = Vec::new();
+            contain_into(&mut w, path, inside, cutter, DepthLaw::Keep, stl, job.material.excess, job.material.file_tolerance, &job.params, &[]);
+            w
+        });
+        warns.into_iter().next()
+    };
+    let first = cut(&model)?;
+    let (body, w) = keep_law::kept_parts_named(world, op.setup.as_deref(), &job.params, &job.src, job.part_solid)
+        .into_iter()
+        .find_map(|(part, facets)| cut(&[&local(&facets)]).map(|w| (format!("part '{part}'"), w)))
+        .unwrap_or_else(|| ("the part of its source".to_owned(), first));
+    let what = if upright { format!(" ({w})") } else { String::new() };
+    Some(format!(
+        "{name} now cuts {body}{what}, past the wall of the hole that it taps - a part moved, or was added or removed, since it was generated; regenerate it{}",
+        ways(&job.tool, &job.params, path, &model)
+    ))
+}
+
+/// #10189: what the post and the verify findings say after a tap's `Gouge`:
+/// the ways round. A counterbore that is not wider than the thread, with a
+/// record at the nominal radius, has the shape of a smaller lower hole, so the
+/// user has to say which hole is tapped. Empty for each other warning and tool.
+/// `path` is the generated path of the operation `name`.
+pub(crate) fn way_round(world: &flecs_ecs::prelude::World, w: &Warning, (name, op): (&str, &crate::operation::Operation), path: &crate::cl::Toolpath) -> String {
+    let tap = || crate::model::find_by_name(world, &op.tool).and_then(|e| crate::model::tool_of(world, &e));
+    if !matches!(w, Warning::Gouge { .. }) || !tap().is_some_and(|t| has_own_wall(&t, &op.params)) {
+        return String::new();
+    }
+    // A job that cannot be read again has its own refusal.
+    let Ok(job) = super::collect_job(world, op, name) else { return String::new() };
+    let [source, kept, beside] = bodies(&job);
+    let local = job.frame.as_ref().map(|f| super::kept_rejudge::local_path(f, path));
+    ways(&job.tool, &job.params, local.as_ref().unwrap_or(path), &[&source, &kept, &beside])
 }
 
 /// A body verdict's kind and move: the warnings a fluted-edge `Gouge`

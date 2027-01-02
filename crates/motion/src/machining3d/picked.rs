@@ -11,6 +11,7 @@ use camcraft_sim::verify::{AVOID_PAD, AvoidSpec, elevate_rapid_links};
 
 use super::feed::{guard_input, home};
 use super::floor_levels::{coarse_step, cut_levels};
+use super::held_refusal::held;
 use super::ladder::ladder;
 use super::level_seam::LevelSeam;
 use super::open_side::OpenStock;
@@ -44,7 +45,8 @@ pub fn pocket3d_picked(
     let av = avoid.filter(|a| !a.is_empty());
     let picks = (!seam.is_empty()).then_some(seam);
     let stock = if shell { None } else { stock };
-    let mut path = ladder(facets, footprint, p, (&zs, Some(step)), None, mask, home(p), shell, None, stock, av, AdaptiveMethod::Spiral, p.stock_to_leave, picks, &[])?;
+    let run = || ladder(facets, footprint, p, (&zs, Some(step)), None, mask, home(p), shell, None, stock, av, AdaptiveMethod::Spiral, p.stock_to_leave, picks, &[]);
+    let mut path = held(p, shell, run, |t| t)?;
     if let Some(a) = av {
         let _ = elevate_rapid_links(&mut path, a, None, AVOID_PAD);
     }

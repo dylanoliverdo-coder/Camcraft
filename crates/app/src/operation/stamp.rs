@@ -273,16 +273,19 @@ fn stamp_full(
     super::stamp_7498::write(params, &mut h); // #7498: the ladder's entry descent at the plunge feed
     super::stamp_9382::write(params, &mut h); // #9382: the rapid to a Ramp level transition of that ladder
     super::stamp_9407::write(params, &mut h); // #9407: keep-down hop rapid stops at plunge height over floor
+    super::stamp_10184::write(params, &mut h); // #10184: the 3D ladder's Ramp with no angle holds the default ramp angle
     super::stamp_6594::write(world, src, params, &mut h); // #6594: exact edge loops
     super::stamp_8105::write_picks(src, params, &mut h); // #8105: the finish clip keeps arcs
     super::failure::lost_salt(params, &mut h); // #7072: lost-coverage notes
-    super::stamp_7442::write(params, &mut h); // #7442: the 2D Chamfer entry from its retract plane
+    super::stamp_7442::write(params, &mut h); super::stamp_7575::write(params, &mut h); // #7442: the 2D Chamfer entry from its retract plane; #7575: the rotary verify's flute read
     super::stamp_7370::write(world, op_name, setup, params, &mut h); // #7370: the level read over the sweep
     super::stamp_8407::write(world, tool_name, params, &mut h); // #8407: rows wider than the tip of the tool clears
     super::stamp_7469::write(world, tool_name, params, &mut h); // #7469: a feed plunge into stock the cuts before it left standing
     super::stamp_9441::write(world, op_name, tool_name, setup, params, &mut h); // #9441: a feed plunge into the part metal above Top of Part with no declared stock; a posed tilted op's ahead chain
     super::stamp_8540::write(world, tool_name, params, &mut h); // #8540: a 2D Pocket stepover wider than the tip of the tool clears
     super::stamp_8136::write(world, tool_name, params, &mut h); // #8136: a Waterline stepover past one tool radius
+    super::stamp_8881::write(params, &mut h); // #8881: a ring arc cut past the finish surface
+    super::stamp_8418::write(world, tool_name, params, &mut h); // #8418: shaped_rest skips a closed solid's flat bottom face
     super::stamp_8127::write(world, tool_name, params, &mut h); // #8127: a Face whose tool's flat is narrower than its stepover or its diameter
     super::stamp_9123::write(world, tool_name, src, params, &mut h); // #8134, #9123: a V-Carve floor stepover that leaves ribs; its picked face with a lower shape
     super::stamp_9097::write(src, params, &mut h); // #9097: a V-Carve of a whole model - an engraved part is refused
@@ -304,6 +307,7 @@ fn stamp_full(
     super::stamp_9056::write(params, &mut h); // #9056: the shank and the holder on a leaning rapid over standing stock
     super::stamp_9769::write(params, &mut h); // #9769: leaning cuts keep standing stock above their swept flute volume
     super::stamp_10002::write(params, &mut h); // #10002: the cutter on a rapid after a leaning cut
+    super::stamp_10189::write(world, tool_name, params, &mut h); // #10189: a tap in a smaller hole on the axis of its own
     super::stamp_10187::write(params, &mut h); // #10187: the first rapid from the clearance height down
     super::stamp_9729::write(params, &mut h); // #9729: a leaning rapid turn over 180 degrees in B on the short way round
     super::stamp_9395::write(params, &mut h); // #9395: the flutes on a leaning rapid through standing stock
@@ -315,6 +319,7 @@ fn stamp_full(
     super::stamp_9351::write(world, setup, &mut h); // #9351: the stock that a tilted turn carries is read to its edges
     super::stamp_8488::write(src, params, &mut h); // #8488: 3D paths on picked faces - the face map of another facet order
     super::stamp_9318::write(world, setup, src, params, &mut h); // #9318: a lateral rapid through a core thinner than a ring of the march
+    super::stamp_9658::write(world, tool_name, setup, src, params, &mut h); // #9658: the peak that a round end leaves between its passes
     super::stamp_8995::write(params, &mut h); // #8995: the tabs of one depth band, cut by the next one
     super::stamp_9257::write(params, &mut h); // #9257: the ring the tab fit holds whole stands whole under the tab top
     super::stamp_9439::write(params, &mut h); // #9439: close radial finish bands (< 0.15 mm apart)
@@ -327,13 +332,11 @@ fn stamp_full(
     super::stamp_9269::write(params, &mut h); // #9269: a Circular vault's helix over a high floor
     super::stamp_9237::write(params, &mut h); // #9237: an Auto vault steps the core the outer ring left
     super::stamp_9122::write(params, &mut h); // #9122: a Thread with no turn below its top
+    super::stamp_10167::write(params, &mut h); // #10167: a feature over the entry of a thread, a slow cone at an end of it
     super::stamp_9142::write(params, &mut h); // #9142: the default run past the exit of a Thread with more than 4 starts
     super::stamp_9391::write(params, &mut h); // #9391: the feed of the arcs into and out of a Thread
     super::stamp_9418::write(params, &mut h); // #9418: a leaned contour leaves along the tool axis
     // #3406: turning the part changes generation and verification (the axial Drill law too). A mode edit invalidates the cache.
-    if crate::part_in_spindle::of(world, setup).is_some() {
-        h.write(crate::part_in_spindle::work_kind(world, setup).word().as_bytes());
-    }
     super::stamp_tool::write(world, tool_name, setup, params, &mut h)?; // #8143: a tap digests the speed of its setup's row
     super::stamp_8267::write(params, &mut h);
     super::stamp_9038::write(params, &mut h); // #9038: the arc of a later depth band in a lane that nothing opened

@@ -75,7 +75,9 @@ fn part_problem(world: &World, name: &str, op: &Operation, path: &Toolpath, know
             return Some(format!("{name}: {e}"));
         }
     }
-    if job.keep_parts.is_empty() && job.neighbour_parts.is_empty() {
+    // #10189: a tap's own source is judged again too (at the end of this function).
+    let alone = job.keep_parts.is_empty() && job.neighbour_parts.is_empty();
+    if alone && !super::tap_core::has_own_wall(&job.tool, &job.params) {
         return None;
     }
     let parts = keep_law::kept_parts_named(world, op.setup.as_deref(), &op.params, &op.src, job.part_solid);
@@ -128,8 +130,8 @@ fn part_problem(world: &World, name: &str, op: &Operation, path: &Toolpath, know
                             mark_law::mark_into(&mut w, judged, &facets, c, budget, excess, job.material.file_tolerance);
                         }
                         Law::Hole => {
-                            contain_into(&mut w, judged, &facets, c, DepthLaw::Contain, stl, excess, job.material.file_tolerance, &job.params, bores);
-                            super::thread_rims::note_thread_break_through_gouges(&job.params, job.hs.bottom.is_some(), judged, &mut w);
+                            let solid = contain_into(&mut w, judged, &facets, c, DepthLaw::Contain, stl, excess, job.material.file_tolerance, &job.params, bores);
+                            super::thread_rims::note_thread_break_through_gouges(&job.params, job.hs.bottom.is_some(), judged, &facets, c, solid, bores, &mut w);
                         }
                         _ => {
                             contain_into(&mut w, judged, &facets, c, DepthLaw::Keep, stl, excess, job.material.file_tolerance, &job.params, &[]);
@@ -168,7 +170,8 @@ fn part_problem(world: &World, name: &str, op: &Operation, path: &Toolpath, know
             });
         }
     }
-    None
+    // #10189: the tap's own wall is read from all the bodies, as at generation.
+    super::tap_core::own_wall_problem(world, (name, op), &job, judged, &cutter, local.is_none())
 }
 
 /// Which of generation's part laws a kept part answers to (#1691).

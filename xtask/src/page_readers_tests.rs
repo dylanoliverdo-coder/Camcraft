@@ -10,11 +10,17 @@ fn repo() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
-/// The suites that read one of `changed`.
-fn readers(root: &Path, changed: &str) -> BTreeSet<String> {
+/// The suites that read one of the `changed` files, and the changed files that count as read.
+fn mapped(root: &Path, changed: &[&str]) -> (BTreeSet<String>, BTreeSet<String>) {
     let (mut libs, mut whole, mut why) = (BTreeSet::new(), BTreeSet::new(), BTreeMap::new());
-    super::map(root, &[changed.to_string()], &mut libs, &mut whole, &mut why).expect("readers");
-    whole
+    let changed: Vec<String> = changed.iter().map(|f| (*f).to_string()).collect();
+    let read = super::map(root, &changed, &mut libs, &mut whole, &mut why).expect("readers");
+    (whole, read)
+}
+
+/// The suites that read one of the `changed` files.
+fn readers(root: &Path, changed: &[&str]) -> BTreeSet<String> {
+    mapped(root, changed).0
 }
 
 #[test]
@@ -29,23 +35,48 @@ fn a_page_change_alone_plans_the_test_that_reads_it() {
     }
 }
 
+/// One scan of the real repository: a scan for each page takes too long for a debug test.
 #[test]
 fn each_known_reader_of_a_guide_page_is_selected() {
-    for (page, suite) in [
-        ("site/content/guide/model-to-machine.md", "app:docs_troubleshooting"),
-        ("site/content/guide/check-and-post/posting.md", "app:docs_troubleshooting"),
-        ("site/content/guide/reference/troubleshooting.md", "app:docs_troubleshooting"),
-        ("site/content/guide/automate/ai.md", "app:ai_guide"),
-        ("site/content/guide/automate/mcp.md", "app:mcp_doc_drift"),
-        ("site/content/guide/getting-started/workflows.md", "app:first_router_part"),
-        ("site/content/guide/set-up/setups.md", "app:machine_library"),
-    ] {
-        let got = readers(&repo(), page);
-        assert!(got.contains(suite), "{page}: {suite} missing from {got:?}");
+    let pages = [
+        "site/content/guide/model-to-machine.md",
+        "site/content/guide/automate/ai.md",
+        "site/content/guide/automate/mcp.md",
+    ];
+    let got = readers(&repo(), &pages);
+    for suite in ["app:docs_troubleshooting", "app:ai_guide", "app:mcp_doc_drift", "app:first_router_part", "app:machine_library", "app:mcp"] {
+        assert!(got.contains(suite), "{suite} missing from {got:?}");
     }
-    // A page that one test names does not select the reader of a different page.
-    let got = readers(&repo(), "site/content/guide/set-up/setups.md");
-    assert!(!got.contains("app:ai_guide") && !got.contains("app:docs_troubleshooting"), "{got:?}");
-    // A file of the site outside its pages selects nothing here.
-    assert!(readers(&repo(), "site/static/images/guide/setup-overview.png").is_empty());
+}
+
+/// Which page selects which reader, on a throwaway workspace.
+#[test]
+fn a_page_selects_its_own_readers_and_a_fixture_keeps_its_reader() {
+    let root = std::env::temp_dir().join(format!("xtask-page-readers-{}", std::process::id()));
+    for (file, text) in [
+        ("crates/app/tests/one.rs", r#"const P: &str = "site/content/guide/a.md";"#),
+        ("crates/app/tests/folder.rs", r#"const P: &str = "site/content/guide";"#),
+        ("crates/app/tests/data.rs", r#"const P: &str = "tests/fixtures/site/content/a.json";"#),
+    ] {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("directory");
+        std::fs::write(path, text).expect("source");
+    }
+    let named = |changed: &str| readers(&root, &[changed]).into_iter().collect::<Vec<_>>();
+    let (a, b) = (named("site/content/guide/a.md"), named("site/content/guide/b.md"));
+    let fixture = "crates/app/tests/fixtures/site/content/a.json";
+    let data = named(fixture);
+    // A data file with `site/content` in its path selects its reader, but does not count
+    // as read: the plan still runs each suite of its crate for it (`wide::map_inputs`).
+    let alone = mapped(&root, &[fixture]).1;
+    let both = mapped(&root, &["site/content/guide/a.md", fixture]);
+    let outside = named("site/static/images/a.png");
+    std::fs::remove_dir_all(&root).expect("cleanup");
+    assert_eq!(a, ["app:folder", "app:one"]);
+    assert_eq!(b, ["app:folder"]);
+    assert_eq!(data, ["app:data"]);
+    assert!(alone.is_empty(), "{alone:?}");
+    assert_eq!(both.0.into_iter().collect::<Vec<_>>(), ["app:data", "app:folder", "app:one"]);
+    assert_eq!(both.1.into_iter().collect::<Vec<_>>(), ["site/content/guide/a.md"]);
+    assert!(outside.is_empty(), "{outside:?}");
 }

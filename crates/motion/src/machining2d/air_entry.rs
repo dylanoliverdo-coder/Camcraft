@@ -17,6 +17,8 @@
 //! `descent_xy::arc_at` (inscribed fan and circumscribed hull). No vendor
 //! material consulted.
 
+use std::cell::RefCell;
+
 use crate::approach::AIR_ENTRY_REFUSAL;
 use crate::cl::{MoveKind, PathBuilder, lattice};
 use crate::entry::{Entry3D, chord_hits_plan};
@@ -34,6 +36,7 @@ use super::levels::{Cert, Motion};
 const RADIUS_TRIES: usize = 5;
 
 /// What a start-side ladder knows of the air round the stock (#3746).
+#[derive(Clone)]
 pub(super) struct AirRoom {
     /// The stock box in XY: the footprint's bounds.
     lo: Point2,
@@ -46,6 +49,19 @@ pub(super) struct AirRoom {
     legal: Region,
     /// The side the pass starts on, for the notes.
     side: &'static str,
+    /// #3325: each air entry that [`push`] posted through this room.
+    posted: RefCell<Vec<AirMeet>>,
+}
+
+/// #3325: the record of one posted air entry ([`push`]): it went down at
+/// `plunge`, off the stock box, onto the plane `z`, and its arc meets the
+/// ring at `meet`. A pick reads this record; no reader infers an air entry
+/// from the shape of the moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct AirMeet {
+    pub z: f64,
+    pub plunge: Point2,
+    pub meet: Point2,
 }
 
 impl AirRoom {
@@ -68,7 +84,7 @@ impl AirRoom {
         let shrink = 1e-3;
         let inner = rect(lo.x + shrink, lo.y + shrink, hi.x - shrink, hi.y - shrink)?;
         let legal = outer.difference(&inner).ok()?.union(center).ok()?;
-        Some(Self { lo, hi, grow, legal, side: if inside { "Inside" } else { "Outside" } })
+        Some(Self { lo, hi, grow, legal, side: if inside { "Inside" } else { "Outside" }, posted: RefCell::default() })
     }
 
     /// The room of a resolved start `side` (Inside or Outside round a
@@ -90,6 +106,11 @@ impl AirRoom {
             self.legal = self.legal.difference(keepout).ok()?;
         }
         Some(self)
+    }
+
+    /// #3325: the air entries posted through this room so far.
+    pub(super) fn meets(&self) -> Vec<AirMeet> {
+        self.posted.try_borrow().map(|v| v.clone()).unwrap_or_default()
     }
 
     /// Whether the pass starts at Outside (#3884: its Arc entry is in air
@@ -291,6 +312,9 @@ pub(super) fn push(b: &mut PathBuilder, a: &AirLead, l: &Lvl, z: f64, tz: f64, m
         b.note_once(&format!("entry: the arc onto the first ring fits only under its radius - flown at {:.3} mm", x.radius));
     }
     b.push_arc(MoveKind::Feed, Point3::new(e.x, e.y, z), Some(lf), x.center, x.ccw);
+    if let Some(mut posted) = m.air.as_ref().and_then(|room| room.posted.try_borrow_mut().ok()) {
+        posted.push(AirMeet { z, plunge: p, meet: e });
+    }
     cuts.extend(x.cuts(l.pass.len()));
     cuts
 }

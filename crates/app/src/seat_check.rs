@@ -32,7 +32,8 @@
 //!   any height it is noted, not held.
 //! - **A block or a bar in the bed, the screw housing or a jaw of a vise is held** (`bed`,
 //!   `housing`, `in_a_jaw`), in each vise: it cannot stand there on a machine (#9674, #10009,
-//!   #10034, #10057, #10061).
+//!   #10034, #10057, #10061). So is each other piece whose drawn shape is in the bed (`real_bed`,
+//!   #10164).
 //! - **An imported fixture says nothing about its seat**: a warning.
 //! - **Nothing moves by itself.** Each finding carries the steps that seat
 //!   the steel again; only `commands::SeatFixture` runs them.
@@ -57,14 +58,20 @@ use crate::vise::ViseParams;
 
 #[path = "seat_check_alone.rs"]
 mod alone;
+#[path = "seat_check_bars.rs"]
+mod bars;
 #[path = "seat_check_bed.rs"]
 mod bed;
 #[path = "seat_check_beside.rs"]
 mod beside;
 #[path = "seat_check_carriers.rs"]
 mod carriers;
+#[path = "seat_check_edge.rs"]
+mod edge;
 #[path = "seat_check_facts.rs"]
 pub mod facts;
+#[path = "seat_check_grip.rs"]
+pub(crate) mod grip;
 #[path = "seat_check_housing.rs"]
 mod housing;
 #[path = "seat_check_in_a_jaw.rs"]
@@ -83,6 +90,8 @@ mod mod_jaw;
 mod other;
 #[path = "seat_check_own.rs"]
 mod own;
+#[path = "seat_check_real_bed.rs"]
+mod real_bed;
 #[path = "seat_check_seen.rs"]
 mod seen;
 #[path = "seat_check_shims.rs"]
@@ -91,6 +100,8 @@ mod shims;
 mod soft;
 #[path = "seat_check_steel.rs"]
 mod steel;
+#[path = "seat_check_stray_jaw.rs"]
+mod stray_jaw;
 #[path = "seat_check_vise.rs"]
 mod vise_seat;
 

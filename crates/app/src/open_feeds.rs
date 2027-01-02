@@ -180,8 +180,8 @@ const LEAST: f64 = 10.0;
 
 /// What a tool gives in a material: [`cap`], and does it come from a row that names the material?
 #[derive(Clone, Copy)]
-struct Gives {
-    cap: Option<f64>,
+pub(crate) struct Gives {
+    pub(crate) cap: Option<f64>,
     named: bool,
 }
 
@@ -280,7 +280,7 @@ pub(crate) fn finding(world: &World, name: &str, op: &Operation, open: OpenFeeds
     })
 }
 
-type Caps = HashMap<(usize, String, Option<String>), Gives>;
+pub(crate) type Caps = HashMap<(usize, String, Option<String>), Gives>;
 
 thread_local! {
     static CAPS: RefCell<Option<Caps>> = const { RefCell::new(None) };
@@ -321,7 +321,7 @@ fn gives_in(world: &World, tool: &str, setup: Option<&str>) -> Gives {
     if let Some(known) = CAPS.with_borrow(|caps| caps.as_ref().and_then(|c| c.get(&key).copied())) {
         return known;
     }
-    let gives = look();
+    let gives = crate::looked_up::gives(world, &key, look);
     CAPS.with_borrow_mut(|caps| {
         if let Some(caps) = caps {
             caps.insert(key, gives);

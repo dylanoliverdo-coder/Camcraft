@@ -24,11 +24,11 @@ use crate::machine::{AxisLimits, Machine};
 use crate::model;
 use crate::post::dialect::solves_joints;
 use crate::schema::{Operation, PostRef};
-use crate::verify::{self, FirstTurn, FirstTurnLaw, TurnWay};
+use crate::verify::{self, FirstTurn, FirstTurnLaw, FirstTurnProof, TurnWay};
 
 use super::avoid::ScriptOf;
-use super::rotary_first_steel::{Fixtures, Struck};
-use super::rotary_first_words::{as_written, Words};
+use super::rotary_first_steel::{rounds, Fixtures, Struck};
+use super::rotary_first_words::{as_written, why_work_unread, Words};
 use super::rotary_turn_law::Named;
 use super::{first_traverse_posed, rotary_law, stock_top_law, OpParams};
 
@@ -186,12 +186,18 @@ fn ways(machine: &Machine, turn: &FirstTurn) -> Vec<TurnWay> {
     verify::turn_ways(travel(turn), rates(machine))
 }
 
+/// Whether `turn` is proven clear of the work with the tool and the spindle
+/// housing, on the posted way and on each other way round of a table (#10108).
+fn proven(proof: Option<&FirstTurnProof>, machine: &Machine, turn: &FirstTurn) -> bool {
+    proof.is_some_and(|proof| rounds(machine, turn).iter().all(|way| proof.clears(&way.turn)))
+}
+
 fn travel(turn: &FirstTurn) -> [f64; 3] {
     [turn.to.z - turn.from_z, turn.joints[0], turn.joints[1]]
 }
 
 /// The axes of the turn whose rapid rate the machine does not state, by name.
-fn unstated(machine: &Machine, turn: &FirstTurn) -> String {
+pub(super) fn unstated(machine: &Machine, turn: &FirstTurn) -> String {
     let (travel, rates) = (travel(turn), rates(machine));
     let missing = |k: &usize| travel[*k].abs() > NO_TURN && !rates[*k].is_some_and(|r| r.is_finite() && r > 0.0);
     let names: Vec<&str> = (0..3).filter(missing).map(|k| ["Z", "A", "B"][k]).collect();
@@ -245,21 +251,27 @@ fn problems(world: &World, t: &Turning) -> Vec<String> {
     let holder = crate::tool_body::stack(&geom, job.body.as_ref()).with_neck(job.neck.clone());
     let cutter = verify::Cutter::of(&job.tool).with_body(&geom, &holder);
     let law = rotary_law::law_of(tolerance, job.material.excess);
-    let work = rotary_law::axis_or_fit(job.rotary_axis.0.as_ref(), part).ok_or("its axis cannot be read").and_then(|ax| {
-        let out_of_reach = FirstTurnLaw::stays_out(&turn, &each(&turn), &ax, stock, part, &cutter, &law) == Some(true);
+    let work = rotary_law::axis_or_fit(job.rotary_axis.0.as_ref(), part).ok_or_else(|| "its axis cannot be read".to_owned()).and_then(|ax| {
+        let mut out_of_reach = FirstTurnLaw::stays_out(&turn, &each(&turn), &ax, stock, part, &cutter, &law) == Some(true);
+        if out_of_reach && struck.names.is_empty() {
+            return Ok(None);
+        }
+        let housing = crate::fixture_housing::housing_of(Some(machine)).map(|(r, len)| (holder.top, r, len));
+        let proof = FirstTurnProof::new(&ax, stock, part, &cutter, housing);
+        out_of_reach |= proven(proof.as_ref(), machine, &turn);
         if out_of_reach && struck.names.is_empty() {
             return Ok(None);
         }
         let read = FirstTurnLaw::new(&ax, stock, part, &cutter, &law)?;
-        let hit = if out_of_reach { None } else { read.strikes(&turn, &each(&turn))? };
-        Ok(Some((read, hit)))
+        let hit = if out_of_reach { None } else { read.strikes(&turn, &each(&turn)).map_err(|why| why_work_unread(machine, &turn, why))? };
+        Ok(Some(((read, proof), hit)))
     });
     let mut out = Vec::new();
     let (read, hit) = match work {
         Ok(Some((read, hit))) => (Some(read), hit),
         Ok(None) => return unread,
         Err(why) => {
-            out.push(refused(why));
+            out.push(refused(&why));
             (None, None)
         }
     };
@@ -283,7 +295,7 @@ fn problems(world: &World, t: &Turning) -> Vec<String> {
         format!("the machine states no rapid rate for {missing}, so each order of the axes is read: state it in the machine file, or: {cure}")
     };
     let zero = crate::posting::wcs_context(world, op.setup.as_deref()).1[2];
-    let start = read.as_ref().map(|read| Start { read, steel: steel.as_ref(), machine, turn, axis, clearance, zero });
+    let start = read.as_ref().map(|(read, proof)| Start { read, proof: proof.as_ref(), steel: steel.as_ref(), machine, turn, axis, clearance, zero });
     if let (Some(part), Some(start)) = (hit, &start) {
         // A height or a pose that a fixture was not read for is no advice.
         let cure = if unread.is_empty() {
@@ -312,6 +324,7 @@ fn problems(world: &World, t: &Turning) -> Vec<String> {
 /// answer is read itself, not worked out.
 struct Start<'a> {
     read: &'a FirstTurnLaw,
+    proof: Option<&'a FirstTurnProof>,
     /// The fixtures, which must be clear too.
     steel: Option<&'a Fixtures>,
     machine: &'a Machine,
@@ -325,7 +338,7 @@ struct Start<'a> {
 impl Start<'_> {
     fn clear(&self, turn: &FirstTurn) -> bool {
         let each = |turn: &FirstTurn| ways(self.machine, turn);
-        matches!(self.read.strikes(turn, &each(turn)), Ok(None))
+        (proven(self.proof, self.machine, turn) || matches!(self.read.strikes(turn, &each(turn)), Ok(None)))
             && self.steel.is_none_or(|s| s.struck(self.machine, turn, &each).is_ok_and(|s| s.names.is_empty()))
     }
 

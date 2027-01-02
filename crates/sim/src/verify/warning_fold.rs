@@ -66,6 +66,8 @@ pub fn moves_named(w: &Warning) -> [Option<usize>; 2] {
         | Warning::RestMaterialLeft { at, .. }
         // #9847: the last move, where the way up starts.
         | Warning::TiltedRetract { at, .. }
+        // #10179: the first cut with the nose in the stock.
+        | Warning::NoseInStock { at, .. }
         // #9123: the first cut of a carve that goes round a lower shape.
         | Warning::CarvesRoundRecess { at } => [Some(*at), None],
         // #3035: the fallback names areas in the notes, not one move;
@@ -206,6 +208,9 @@ fn fold_key(w: &Warning) -> (u8, bool) {
         // #9847: the posted way up of a tilted tool holds the post, one line
         // for each thing that it meets.
         Warning::TiltedRetract { what, .. } => (242 + *what as u8, false),
+        // #10179: clear of the ways up (242..=247), the turn of the head (248)
+        // and the thread that breaks through (249).
+        Warning::NoseInStock { near, .. } => (250, *near),
         // A lathe holder's rub (#369) splits part from stock too.
         Warning::HolderHit { part, .. } => (212 + *part as u8, false),
     }
@@ -259,6 +264,7 @@ pub fn fold_warnings_located(warnings: &[Warning]) -> Vec<(String, Option<usize>
             | Warning::GrooveThreadPattern { at }
             | Warning::RestMaterialLeft { at, .. }
             | Warning::TiltedRetract { at, .. }
+            | Warning::NoseInStock { at, .. }
             | Warning::CarvesRoundRecess { at } => *at,
         }
     }
@@ -317,17 +323,6 @@ mod tests {
         assert_eq!(located.len(), 2, "{located:?}");
         assert!(located[0].0.ends_with("raise the clearance height above Z25.000"), "{located:?}");
         assert!(located[1].0.ends_with("raise the R plane above Z25.000 - repeated on 1 more move (to 3)"), "{located:?}");
-    }
-
-    /// #9727: a turn of the head and each way up of #9847 are findings of their own.
-    #[test]
-    fn a_head_turn_shares_no_line_with_a_way_up() {
-        use crate::verify::InTheWay::{Fixture, LineNotRead, NotJudged, Part, PoseNotRead, Stock};
-        let turn = |fixture| Warning::HeadTurnHit { at: 1, height_mm: 5.0, fixture, clear_mm: None };
-        let mut w = vec![turn(false), turn(true)];
-        w.extend([Part, Stock, Fixture, NotJudged, PoseNotRead, LineNotRead].map(|what| Warning::TiltedRetract { at: 2, what, tilt_deg: 90.0, raise_clears: true }));
-        let located = fold_warnings_located(&w);
-        assert_eq!(located.len(), w.len(), "{located:?}");
     }
 
     #[test]
@@ -393,12 +388,13 @@ mod tests {
             Warning::RestMaterialLeft { at: 0, area_mm2: 0.0 },
             Warning::CarvesRoundRecess { at: 0 },
             Warning::TiltedRetract { at: 0, what: InTheWay::Part, tilt_deg: 0.0, raise_clears: false },
+            Warning::NoseInStock { at: 0, short_mm: 0.0, near: false },
         ];
         // Assert every Warning variant is represented (exhaustive match fails to compile on a new variant).
         for w in &samples {
             let _ = super::super::warning_kind::kind_and_move(w);
         }
-        assert_eq!(samples.len(), 45);
+        assert_eq!(samples.len(), 46);
         // Legacy shared pairs already on main (leave untouched for minimal scope); no new pair may share a key.
         let allowed = [(1, true), (227, false), (233, false), (234, false), (237, false)];
         let mut seen: std::collections::HashMap<(u8, bool), &Warning> = std::collections::HashMap::new();

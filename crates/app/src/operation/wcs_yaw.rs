@@ -35,28 +35,6 @@ pub(super) struct SavedS {
     pub avoid_spec: Option<crate::verify::AvoidSpec>,
 }
 
-/// A turn this close to a quarter turn (radians) is that quarter turn.
-const QUARTER_SNAP: f64 = 1e-9;
-
-/// `sin_cos` of a turn, exact at the quarter turns (#5603). f64 cannot hold
-/// pi/2, so the cosine of a quarter turn reads 6e-17: carried through it, a
-/// path vertex that touches another move exactly (a ring starting on the
-/// keep-down link back to the centre) lands a rounding off that move's
-/// line, and the crossing law reads the touch as a crossing.
-fn sin_cos_exact(angle_rad: f64) -> (f64, f64) {
-    let quarters = (angle_rad / std::f64::consts::FRAC_PI_2).round();
-    // A non-finite turn never compares near, so it keeps `sin_cos`.
-    if (angle_rad - quarters * std::f64::consts::FRAC_PI_2).abs() <= QUARTER_SNAP {
-        return match quarters.rem_euclid(4.0) as u8 {
-            0 => (0.0, 1.0),
-            1 => (1.0, 0.0),
-            2 => (0.0, -1.0),
-            _ => (-1.0, 0.0),
-        };
-    }
-    angle_rad.sin_cos()
-}
-
 pub(super) struct Rot2 {
     ox: f64,
     oy: f64,
@@ -73,6 +51,14 @@ impl Rot2 {
     pub(super) fn p2(&self, p: Point2) -> Point2 {
         let (dx, dy) = (p.x - self.ox, p.y - self.oy);
         Point2::new(self.ox + dx * self.c - dy * self.s, self.oy + dx * self.s + dy * self.c)
+    }
+
+    /// A free vector (a displacement, a direction) turned by the linear
+    /// part alone: it carries no origin, so `p2` - a point about the
+    /// origin - is the wrong transform for it (#9850 review 6567953595
+    /// BLOCKER 1: `p2` adds `origin - R(origin)` off the axis).
+    pub(super) fn v2(&self, v: [f64; 2]) -> [f64; 2] {
+        [v[0] * self.c - v[1] * self.s, v[0] * self.s + v[1] * self.c]
     }
 
     fn p3(&self, p: Point3) -> Point3 {
@@ -167,7 +153,7 @@ impl Rot2 {
                 if let Some(volume) = &mut rotated.volume {
                     // Cap frames are directions, so rotate without translating
                     // by the work-offset origin. Width and profile stay intact.
-                    let dir = |v: [f64; 3]| [v[0] * self.c - v[1] * self.s, v[0] * self.s + v[1] * self.c, v[2]];
+                    let dir = |v: [f64; 3]| { let [x, y] = self.v2([v[0], v[1]]); [x, y, v[2]] };
                     for frame in &mut volume.frames {
                         frame.outward = dir(frame.outward);
                         frame.across = dir(frame.across);
@@ -259,6 +245,7 @@ impl WcsYaw {
         material: &mut Material,
         stock_facets: &mut Option<Vec<Triangle>>,
         stock_aabb: &mut Option<(Point3, Point3)>,
+        round_stock: &mut Option<super::drill_reach::r_plane::RoundCyl>,
         picked_region: &mut Option<Result<Region, GenError>>,
         contour_sel: &mut Option<Result<SelectionGeometry, GenError>>,
         sketch_contour: &mut Option<Result<super::contour_sketch::SketchContourPlan, GenError>>,
@@ -266,7 +253,7 @@ impl WcsYaw {
         drive_chains: &mut Option<Result<Vec<Vec<Point3>>, GenError>>,
         slot_bound: &mut Option<Result<SlotBound, GenError>>,
         prior: &mut Option<Result<Arc<crate::rest::PriorState>, GenError>>,
-        drills_ahead: &mut Vec<crate::rest::DrillAhead>,
+        drills_ahead: &mut crate::rest::DrillsAhead,
         keep_parts: &mut Vec<Triangle>,
         neighbour_parts: &mut Vec<Triangle>,
         area: &mut Option<Result<AreaCtx, GenError>>,
@@ -289,6 +276,10 @@ impl WcsYaw {
         }
         if let Some(a) = stock_aabb {
             *a = r.aabb(*a);
+        }
+        // #9850 review: the round stock's centre turns with the stock facets.
+        if let Some(rs) = round_stock {
+            rs.rotate_xy(&r);
         }
         *keep_parts = r.facets(keep_parts);
         *neighbour_parts = r.facets(neighbour_parts);
@@ -325,11 +316,18 @@ impl WcsYaw {
             let rot_dex = dex.rotated_z_conservative(o2, -self.yaw_rad)?;
             *ps = Arc::new(crate::rest::PriorState { grid: Some(rot_dex), digest: ps.digest });
         }
-        for d in drills_ahead {
-            for m in &mut d.moves {
-                *m = r.mv_xy(m);
-            }
-        }
+        // #9850: rotate the moves of every pattern copy too, not the common list alone.
+        drills_ahead.each_move_mut(|m| *m = r.mv_xy(m));
+        // #9850 review 6564841833: each place's offset turns with the
+        // copies, so the per-place tests of the R plane law judge each
+        // place where the rapid travels. #9850 review 6567953595:
+        // the offset is a displacement, so it turns with `v2` alone -
+        // `p2` read it as a point and added the origin's shift.
+        drills_ahead.each_place_offset_mut(|o| {
+            let t = r.v2([o[0], o[1]]);
+            o[0] = t[0];
+            o[1] = t[1];
+        });
         if let Some(Ok(ctx)) = area {
             if let Some(s) = &mut ctx.stock {
                 *s = r.region(s)?;
@@ -393,7 +391,7 @@ impl WcsYaw {
 // file (the 400-line law).
 #[path = "wcs_yaw_params.rs"]
 mod params;
-use params::rotate_params;
+use params::{rotate_params, sin_cos_exact};
 
 #[cfg(test)]
 #[path = "wcs_yaw_tests.rs"]

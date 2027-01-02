@@ -13,6 +13,9 @@ impl State {
         }
         swap!(
             browser_build,
+            // #9589: the device refuses the cut stock for the window, not for one tab.
+            sheet_stand,
+            stock_notice_browser,
             spindle_as_vc,
             tool_search,
             tool_import_mode,

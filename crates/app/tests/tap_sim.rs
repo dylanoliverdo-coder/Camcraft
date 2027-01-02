@@ -22,6 +22,17 @@ use camcraft_app::stock_sim::simulate_document;
 use camcraft_app::tools::{Tool, ToolKind, catalog};
 use camcraft_app::world::new_world;
 
+#[path = "tap_sim/stepped_10189.rs"]
+mod stepped_10189;
+#[path = "tap_sim/random_10189.rs"]
+mod random_10189;
+#[path = "tap_sim/bodies_10189.rs"]
+mod bodies_10189;
+#[path = "tap_sim/random_bodies_10189.rs"]
+mod random_bodies_10189;
+#[path = "tap_sim/shapes_10189.rs"]
+mod shapes_10189;
+
 const TOP: f64 = 20.0;
 const BOTTOM: f64 = -10.0;
 /// 12 mm deep: inside the catalog tap's 20 mm flute, so the reach law

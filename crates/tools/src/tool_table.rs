@@ -242,3 +242,29 @@ pub fn export_controller_table(
         }
     }
 }
+
+/// #9464, #9469: what the table does not state of the imported tool `name`,
+/// and the user must set or check on it.
+#[must_use]
+pub fn import_notes(format: ToolTableFormat, name: &str, tool: &Tool) -> Vec<String> {
+    match format {
+        ToolTableFormat::PathPilot => crate::tool_table_pathpilot::unstated(name, tool),
+        ToolTableFormat::Hurco | ToolTableFormat::CamTools => Vec::new(),
+    }
+}
+
+/// Whether the point angle of the imported tool `name` is a guess (#9469).
+#[must_use]
+pub fn angle_is_a_guess(format: ToolTableFormat, name: &str, tool: &Tool) -> bool {
+    format == ToolTableFormat::PathPilot && crate::tool_table_pathpilot::angle_is_a_guess(name, tool)
+}
+
+/// What an exported table would not give back as it is (#9469), by tool name.
+#[must_use]
+pub fn export_notes(format: ToolTableFormat, rows: &[ToolTableExportRow<'_>], unit: Unit) -> Vec<String> {
+    match format {
+        ToolTableFormat::PathPilot => crate::tool_table_pathpilot::export_notes(rows, unit),
+        ToolTableFormat::Hurco => crate::tool_table_hurco_export::export_notes(rows),
+        ToolTableFormat::CamTools => Vec::new(),
+    }
+}

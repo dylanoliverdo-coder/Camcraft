@@ -46,6 +46,7 @@ pub(crate) fn class(w: &Warning) -> CheckClass {
         | Warning::StockDeburrGouge { .. }
         | Warning::ThreadBreakThroughGouge { .. }
         | Warning::TiltedRetract { what: InTheWay::Part | InTheWay::Stock, .. }
+        | Warning::NoseInStock { .. }
         | Warning::UndercutLift { .. } => CheckClass::Collision,
         Warning::FixtureHit { .. }
         | Warning::TiltedRetract { what: InTheWay::Fixture, .. }
@@ -147,6 +148,7 @@ pub(crate) fn every_kind() -> Vec<Warning> {
         Warning::TiltedRetract { at: 0, what: InTheWay::NotJudged, tilt_deg: 120.0, raise_clears: false },
         Warning::TiltedRetract { at: 0, what: InTheWay::PoseNotRead, tilt_deg: 120.0, raise_clears: false },
         Warning::TiltedRetract { at: 0, what: InTheWay::LineNotRead, tilt_deg: 120.0, raise_clears: false },
+        Warning::NoseInStock { at: 0, short_mm: 22.0, near: false },
     ]
 }
 
@@ -214,6 +216,7 @@ mod tests {
             Warning::CarvesRoundRecess { .. } => 41,
             Warning::TiltedRetract { .. } => 42,
             Warning::HeadTurnHit { .. } => 43,
+            Warning::NoseInStock { .. } => 45,
             Warning::ThreadBreakThroughGouge { .. } => 44,
         }
     }

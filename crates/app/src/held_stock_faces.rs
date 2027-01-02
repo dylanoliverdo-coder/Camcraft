@@ -144,6 +144,18 @@ impl Held {
         out.map(|[low, high]| (self.end(plan, foot, low, -1.0), self.end(plan, foot, high, 1.0)))
     }
 
+    /// Does material stand over a footprint, by more than a touch? A stock that is read
+    /// in columns is known to one of them: there, one within a cell beside it counts.
+    pub(crate) fn stands_over(&self, plan: &Plan, foot: Foot) -> bool {
+        if self.kept.whole.is_some() {
+            return self.heights(plan, foot).is_some();
+        }
+        let (cell, mut any) = (self.kept.body.dex.cell, false);
+        let grown = ((foot.0.0 - cell, foot.0.1 + cell), (foot.1.0 - cell, foot.1.1 + cell));
+        self.over(plan, grown, |_, _, _| any = true);
+        any
+    }
+
     /// The lowest Z of each material column over a footprint in X and Y.
     #[must_use]
     pub fn lows(&self, foot: Foot) -> Vec<(f64, f64, f64)> {

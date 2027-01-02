@@ -290,6 +290,10 @@ pub struct VerifyContext<'a> {
     /// their metal where [`Self::stock`], joined from slices, has none. `None`
     /// reads the outline alone.
     pub stock_facets: Option<&'a [crate::geometry::Triangle]>,
+    /// An operation ahead cut in this stock (#9658), so the raw stock is not what stands. The check of [`super::peak`]
+    /// reads then the grid that the caller gives ([`super::verify_bodies_with_prior`]), and with none it names nothing.
+    /// No other law reads it.
+    pub cut_ahead: bool,
 }
 
 /// The inert tool of [`VerifyContext::default`].
@@ -345,6 +349,7 @@ impl Default for VerifyContext<'_> {
             analytic_stock: false,
             round_bar: None,
             stock_facets: None,
+            cut_ahead: false,
         }
     }
 }

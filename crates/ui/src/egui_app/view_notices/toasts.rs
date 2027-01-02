@@ -1,12 +1,15 @@
 //! #5955: the kit toasts at the bottom right of the view, one column, the
 //! most urgent lowest: a refused post (an error dot, no lifetime and no
 //! close: it goes only when a later post succeeds or the document is
-//! switched; Details opens its notice), the status message (an error dot
-//! and no lifetime for a refusal, and no lifetime for a warning, until it
-//! is closed or replaced; else [`STATUS_SECONDS`] with the kit's countdown
-//! ring, paused while the pointer is on it), and an available update
-//! (Release notes, closed for this session by its close). Above the status,
-//! the last anchored origin a command carried (#8281), until its close.
+//! switched; Details opens its notice), the uncut-stock notice when the
+//! device cannot draw the cut stock (#9589: an error dot, no lifetime and
+//! no close; it shows while a simulation draws the raw block), the status message (an
+//! error dot and no lifetime for a refusal, and no lifetime for a warning,
+//! until it is closed or replaced; else [`STATUS_SECONDS`] with the kit's
+//! countdown ring, paused while the pointer is on it), and an available
+//! update (Release notes, closed for this session by its close). Above the
+//! status, the last anchored origin a command carried (#8281), until its
+//! close.
 //! While an import
 //! runs, its progress row says what an ordinary status would, and the
 //! standing post refusal's own status is told by its toast. A status
@@ -63,6 +66,8 @@ pub(super) fn paint(ui: &Ui, free: Rect, state: &mut State) -> Vec<Rect> {
     let mut rects = Vec::new();
     let mut free = free;
     let shown = refusal(ui, free, state);
+    stack(shown, &mut rects, &mut free);
+    let shown = sheet_stand(ui, free, state);
     stack(shown, &mut rects, &mut free);
     let shown = origin(ui, free, state);
     stack(shown, &mut rects, &mut free);
@@ -137,6 +142,25 @@ fn status(ui: &Ui, free: Rect, state: &State) -> Option<toast::Shown> {
         st.closed = true;
     }
     ui.ctx().data_mut(|d| d.insert_temp(id, st));
+    shown
+}
+
+/// #9589: the cut stock cannot be drawn. No lifetime and no close. The
+/// status line is replaced by the next command; this sentence stays while a
+/// simulation shows the uncut stock (`sheet_stand::shown`), in each project
+/// tab. It goes when the cut stock is drawn (`sheet_stand::after_frame`).
+fn sheet_stand(ui: &Ui, free: Rect, state: &State) -> Option<toast::Shown> {
+    if !crate::egui_app::sheet_stand::shown(state) {
+        return None;
+    }
+    let text = state.sheet_stand.as_str();
+    let words = if text.chars().count() > STATUS_CHARS {
+        format!("{}\u{2026}", text.chars().take(STATUS_CHARS).collect::<String>())
+    } else {
+        text.to_owned()
+    };
+    let shown = toast::show(ui, free, Place::Corner, words, Lead::Dot(true), &[], Extras::default());
+    announce(ui, shown.as_ref(), text, "sheet-stand");
     shown
 }
 

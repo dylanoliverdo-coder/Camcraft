@@ -186,6 +186,38 @@ fn a_changed_file_is_imported_again_as_one_undo_step_and_its_operations_only_go_
 }
 
 #[test]
+fn a_cache_12_save_updates_the_linked_model_and_stales_its_operation() {
+    use camcraft_app::{geometry::Mesh, source_faces};
+
+    let dir = Dir::new("cache12");
+    let path = dir.0.join("part.sc");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/models");
+    std::fs::copy(fixtures.join("solidcraft_cache12_box.sc"), &path).expect("original save");
+    let mut state = linked_job(&path);
+    let entity = model::find_by_name(&state.world, "part").expect("linked model");
+    let names = source_faces::of(&state.world, &entity).expect("original face names");
+    let max_x = |state: &State| {
+        let facets = model::facets_of(&state.world, &entity).expect("model facets");
+        Mesh::from_facets(facets.to_vec()).bounds().expect("bounds").max.x
+    };
+    let mut at = Instant::now() + INTERVAL;
+    tick(&mut state, &mut at, 2);
+    assert_eq!(rev(&state), 1);
+    assert!((max_x(&state) - 10.0).abs() < 1e-6);
+
+    std::fs::copy(fixtures.join("solidcraft_cache12_box_edited.sc"), &path).expect("edited save");
+    tick(&mut state, &mut at, 2);
+    assert_eq!(rev(&state), 2, "{}", state.status);
+    assert_eq!(model::find_by_name(&state.world, "part").as_ref(), Some(&entity));
+    assert!((max_x(&state) - 11.0).abs() < 1e-6);
+    let edited_names = source_faces::of(&state.world, &entity).expect("updated face names");
+    assert_eq!(names.names, edited_names.names);
+    assert_eq!(status(&state), OpStatus::Stale);
+    assert!(!state.gen_jobs.busy());
+    assert_eq!(model_source::of(&state.world, &entity), model_source::read(&path).ok());
+}
+
+#[test]
 fn a_missing_file_keeps_the_model_and_is_said_one_time() {
     let dir = Dir::new("missing");
     let mut state = linked_job(&dir.part());
